@@ -712,3 +712,42 @@ fn a_paste_is_marked_for_a_program_that_asks_and_sent_in_parts(cx: &mut TestAppC
         "no write is over the server's limit"
     );
 }
+
+#[gpui_kit::test]
+fn learning_the_agent_refolds_the_answered_approval(cx: &mut TestAppContext) {
+    use nexus_desktop_transcript::code_blocks::Block;
+    use nexus_desktop_transcript::transcript::TranscriptHost;
+
+    let (app, mut server, cx) = open(cx);
+    let input = json!({"command":"make check","cwd":"/fixtures","environmentId":"local"});
+    asks(&mut server, "rq_agent", "Bash", input.clone(), cx);
+    server.emit_in(
+        "cs_c",
+        json!({"kind":"approvalResolved","requestId":"rq_agent","decision":"allow"}),
+        cx,
+    );
+
+    let approval_summary = |code: &crate::code::CodeSession| {
+        code.blocks()
+            .iter()
+            .find_map(|block| match block.inner() {
+                Block::Approval {
+                    request_id,
+                    summary,
+                    answer: Some(_),
+                    ..
+                } if request_id == "rq_agent" => Some(summary.clone()),
+                _ => None,
+            })
+            .expect("answered approval")
+    };
+    let code = app.read_with(cx, |app, _| app.code.clone().expect("Code session"));
+    assert_eq!(code.read_with(cx, |code, _| approval_summary(code)), input.to_string());
+    let mut listed = row("cs_c", "Fix the login", "code", "cloud", 6);
+    listed["agent"] = json!("codex");
+    let codex = serde_json::from_value(listed).expect("listed Codex session");
+    code.update(cx, |code, cx| {
+        code.listed_as(Some(&codex), std::iter::empty(), cx);
+        assert_eq!(approval_summary(code), "make check");
+    });
+}
