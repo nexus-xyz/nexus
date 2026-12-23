@@ -566,6 +566,20 @@ fn the_browser_is_found_in_the_image_and_its_port_read() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_browser_stopped_by_its_sandbox_says_what_to_do() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let killed = std::process::ExitStatus::from_raw(6);
+    let said = "[1:1:FATAL:zygote_host_impl_linux.cc(128)] No usable sandbox! If you are running on Ubuntu 23.10+ ...";
+    let here = super::launch::Chromium::ThisComputer.stopped(killed, said);
+    assert!(here.contains("sandbox") && here.contains("open Nexus"), "{here}");
+    let cloud = super::launch::Chromium::CloudMachine.stopped(killed, said);
+    assert!(cloud.contains("sandbox") && !cloud.contains("open Nexus"), "{cloud}");
+    let other = super::launch::Chromium::ThisComputer.stopped(killed, "out of memory");
+    assert!(other.contains("signal: 6"), "{other}");
+}
+
 #[test]
 fn popups_join_the_tabs_and_closed_pages_leave() {
     let page = |target: &str, url: &str| {
