@@ -585,8 +585,10 @@ pub fn read_blocks_for_agent(
                 input,
                 description,
                 suggestions,
+                feature,
                 ..
             } => {
+                let review = nexus_session_types::event::ApprovalReview::for_request(&tool, &input, feature.as_deref());
                 let approval = Block::Approval {
                     request_id: request_id.clone(),
                     summary: input_summary(agent, &tool, &input),
@@ -594,6 +596,7 @@ pub fn read_blocks_for_agent(
                     description: description.filter(|text| !text.trim().is_empty()),
                     input,
                     suggestions,
+                    review,
                     answer: None,
                     moved: false,
                     message: None,

@@ -141,12 +141,15 @@ mod mine_view;
 mod model;
 mod org_view;
 mod policy;
+mod return_check;
 mod shelves;
 mod state;
 #[cfg(test)]
 mod tests;
 mod tiles;
 mod view;
+mod write_groups;
+mod write_labels;
 
 #[cfg(test)]
 #[path = "connectors_policy_tests.rs"]

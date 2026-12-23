@@ -14,12 +14,14 @@ use nexus_desktop_ui::permission_cards::{
     RequestHeading, allow_button, card_actions, card_footer, exact_request, needs_header, request_error,
     request_folder, request_head, request_reason,
 };
+use nexus_session_types::event::ApprovalReview;
 use nexus_session_types::tool_rows::shows_whole_line;
 use serde_json::Value;
 
 use super::preview::complete_action;
 use super::queue::PermissionQueue;
-use super::words::{ALLOW, ALLOW_ALWAYS, ALLOW_SESSION, DENY, DENY_WITH_REASON, payload};
+use super::words::{ALLOW, ALLOW_ALWAYS, ALLOW_SESSION, DENY, DENY_WITH_REASON};
+use crate::permission_input::payload_for_review;
 
 /// The answers the agent takes for a request. Only these show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +40,7 @@ pub struct Request<'a> {
     pub summary: &'a str,
     pub description: Option<&'a str>,
     pub input: &'a Value,
+    pub review: ApprovalReview,
     /// The folder it runs in.
     pub cwd: Option<String>,
     /// Its answer is on its way.
@@ -132,6 +135,7 @@ pub fn request_row(request: Request<'_>, on: &OnRequest, palette: Palette) -> (A
         summary,
         description,
         input,
+        review,
         cwd,
         busy,
         choices,
@@ -173,7 +177,11 @@ pub fn request_row(request: Request<'_>, on: &OnRequest, palette: Palette) -> (A
     let row = row
         .child(head(Some((open.mark, open.title))))
         .children(description.map(|reason| request_reason(id, reason.to_owned(), palette)))
-        .child(exact_request(id, payload(agent, tool, input), palette))
+        .child(exact_request(
+            id,
+            payload_for_review(agent, tool, input, review),
+            palette,
+        ))
         .children(cwd.map(|cwd| request_folder(id, cwd, palette).pl(px(6.)).mt(px(0.))))
         .children(open.error.map(|error| request_error(id, error.to_owned(), palette)))
         .children(open.reason.map(|reason| reason_field(reason, palette)))
