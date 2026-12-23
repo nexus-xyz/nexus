@@ -98,6 +98,7 @@ fn reads_a_nexus_childs_frame() {
         base: None,
         changes: None,
         tests: None,
+        started_by_person: true,
         seq: 3,
     };
     let text = format!("{RESULTS_HEADER}\n{}", result.frame());
@@ -120,6 +121,7 @@ fn reads_what_the_core_writes() {
         base: None,
         changes: None,
         tests: None,
+        started_by_person: false,
         seq: 12,
     };
     let text = format!("{RESULTS_HEADER}\n{}", result.frame());
@@ -158,12 +160,14 @@ fn reads_a_frames_branch_changes_and_tests_line() {
             added: 40,
             removed: 12,
             uncommitted: true,
+            started_by_person: false,
             seq: 12,
         }),
         tests: Some("Tests: cargo test -p checkout, 41 passed".into()),
         seq: 12,
     };
     let report = SessionResult {
+        started_by_person: false,
         seq: -4,
         changes: None,
         ..result.clone()
