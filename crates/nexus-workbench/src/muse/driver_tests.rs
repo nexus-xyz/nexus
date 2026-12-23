@@ -296,7 +296,7 @@ fn an_unsupported_request_between_turns_reports_without_opening_a_turn() {
     let mut d = live();
     let out = read(
         &mut d,
-        json!({"jsonrpc":"2.0","id":17,"method":"approval/request","params":{}}),
+        json!({"jsonrpc":"2.0","id":17,"method":"future/request","params":{}}),
     );
     assert!(matches!(
         out.as_slice(),
@@ -315,3 +315,6 @@ fn an_unsupported_request_between_turns_reports_without_opening_a_turn() {
         .is_empty()
     );
 }
+
+#[path = "driver/cards/tests.rs"]
+mod cards;
