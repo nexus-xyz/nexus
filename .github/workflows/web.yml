@@ -29,9 +29,15 @@ jobs:
   # out runs the checks: only an explicit run=false skips them. rust-cache's step is skipped with the rest, so its post
   # step never saves a cache over the good one.
   web:
-    runs-on: ${{ (github.event_name == 'push' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (contains(fromJSON('["1","3","5"]'), format('{0}', github.run_attempt)) && 'boat-small' || 'boat') || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
+      - name: "measure: start the memory sampler (temporary)"
+        working-directory: /tmp
+        run: |
+          echo "MEASURE-START runner=${{ runner.name }} attempt=${{ github.run_attempt }} nproc=$(nproc)"; free -m; df -h / /dev/shm | cat
+          awk '/^oom_kill /{print $2}' /proc/vmstat > /tmp/measure-oom0
+          nohup bash -c 'while :; do echo "$(date +%s) $(awk "/^(MemTotal|MemAvailable|SwapTotal|SwapFree|Shmem):/{printf \"%s \", \$2}" /proc/meminfo) $(cut -d" " -f1 /proc/loadavg) $(df -k --output=used /dev/shm | tail -1)"; sleep 2; done' > /tmp/measure-mem.log 2>&1 &
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           # A pull request's merge commit and its first parent, the base branch.
@@ -111,3 +117,10 @@ jobs:
         # install-action's cargo-binstall puts wasm-bindgen in ~/.cargo/bin. On runners whose cargo lives elsewhere
         # (/usr/local/cargo), that folder is not on PATH.
         run: PATH="$HOME/.cargo/bin:$PATH" apps/web/scripts/build.sh
+      - name: "measure: memory and swap (temporary)"
+        if: always()
+        working-directory: /tmp
+        run: |
+          awk '{ if (min=="" || $3<min) {min=$3; at=$1}; tot=$2; sw=$4-$5; if (sw>maxsw) maxsw=sw; if ($8>maxshm) maxshm=$8; if ($7>maxload) maxload=$7 } END { printf "MEASURE mem_total_kb=%s min_available_kb=%s min_at_epoch=%s peak_swap_kb=%d peak_devshm_kb=%d peak_load1=%s samples=%d\n", tot, min, at, maxsw, maxshm, maxload, NR }' /tmp/measure-mem.log | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "MEASURE oom_kill_delta=$(( $(awk '/^oom_kill /{print $2}' /proc/vmstat) - $(cat /tmp/measure-oom0) )) $(grep -E '^(pswpin|pswpout) ' /proc/vmstat | tr '\n' ' ')" | tee -a "$GITHUB_STEP_SUMMARY"
+          sed 's/^/SAMPLE /' /tmp/measure-mem.log
