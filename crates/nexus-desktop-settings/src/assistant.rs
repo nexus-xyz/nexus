@@ -1,5 +1,7 @@
 //! The Assistant's views, as Settings › Nexus lists them.
 
+use nexus_desktop_values::page_id::PageId;
+
 /// A view that Settings › Assistant lists and opens inside Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Part {
