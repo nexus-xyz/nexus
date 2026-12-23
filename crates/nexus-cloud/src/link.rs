@@ -225,13 +225,11 @@ impl CloudLink {
     }
 
     fn ssh_link(&self, target: Target) -> SshLink {
-        SshLink {
-            installer: Installer {
-                target,
-                source: self.source.clone(),
-                fetch: self.fetch.clone(),
-            },
-        }
+        SshLink::new(Installer {
+            target,
+            source: self.source.clone(),
+            fetch: self.fetch.clone(),
+        })
     }
 }
 

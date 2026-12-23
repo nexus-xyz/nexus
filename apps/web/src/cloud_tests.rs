@@ -296,6 +296,26 @@ fn a_dropped_connection_is_said_and_the_chat_catches_up(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn a_new_chat_searches_the_web_when_its_organization_allows_it(cx: &mut TestAppContext) {
+    let (app, mut server, _, cx) = signed_in(None, cx);
+    app.update(cx, |app, cx| {
+        app.cloud.update(cx, |cloud, _| cloud.set_web_search(true));
+    });
+    cx.simulate_input("What is new?");
+    cx.simulate_keystrokes("enter");
+    server.settle(cx);
+    // A chat that was there keeps its own setting.
+    app.update(cx, |app, cx| app.open_chat("cs_1".into(), cx));
+    draw(cx);
+    cx.simulate_input("And here?");
+    cx.simulate_keystrokes("enter");
+    server.settle(cx);
+    let sent = server.calls("sendSessionMessage");
+    let search: Vec<(&Value, &Value)> = sent.iter().map(|args| (&args["session"], &args["webSearch"])).collect();
+    assert_eq!(search, [(&json!("cs_2"), &json!(true)), (&json!("cs_1"), &Value::Null)]);
+}
+
+#[gpui_kit::test]
 fn a_new_chat_is_made_once_and_gets_its_first_message(cx: &mut TestAppContext) {
     let (app, mut server, made, cx) = signed_in(None, cx);
     cx.simulate_input("Where to eat?");

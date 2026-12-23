@@ -112,6 +112,8 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - GPUI Kit's icons (the code block's Copy, for one) are built into the bundle.
 - An answer goes on in Nexus, whoever watches: after another chat, a reload, sleep or a lost network, the app shows
   the rest. A lost connection comes back by itself, and the app says so only when it takes a while (`src/health.rs`).
+- A new chat may search the web when its organization allows it, as on Desktop. The organization's connectors work in
+  every chat by themselves. Neither has a button in the composer.
 - A message that did not go out returns to the composer. A failed answer offers "Try again".
 - Screen readers and the browser's find read a hidden text copy of the window (`src/a11y.rs`): the chat list as links,
   the open chat as a log that announces each finished answer. GPUI's web platform has no accessibility output yet.
