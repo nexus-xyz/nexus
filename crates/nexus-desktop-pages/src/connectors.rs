@@ -145,6 +145,8 @@ mod state;
 mod tests;
 mod tiles;
 mod view;
+mod write_groups;
+mod write_labels;
 
 #[cfg(test)]
 #[path = "connectors_policy_tests.rs"]

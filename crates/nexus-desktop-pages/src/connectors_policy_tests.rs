@@ -56,6 +56,37 @@ fn settle_refresh(gateway: &BackendFixture, level: &str, usable: bool, cx: &mut 
 }
 
 #[gpui_kit::test]
+fn an_expanded_service_uses_only_the_current_list_of_writes(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture(cx);
+    *gateway.version.lock().unwrap() = Some("\"one\"".into());
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, cx| {
+        page.open = Some("github".into());
+        page.load(cx);
+    });
+    settle_refresh(&gateway, "available", true, cx);
+    answer(
+        gateway.take("/v1/connectors/github"),
+        json!({"name":"github","operations":[{"name":"monitor_create","effect":"mutate"}]}),
+        cx,
+    );
+    page.update(cx, |page, cx| {
+        let detail = &page.chat_editor.details["github"];
+        assert!(super::policy::writes("github", detail).contains("monitor_create"));
+        page.load(cx);
+        assert!(page.chat_editor.details.is_empty());
+    });
+    settle_refresh(&gateway, "available", true, cx);
+    answer(
+        gateway.take("/v1/connectors/github"),
+        json!({"name":"different","operations":[{"name":"monitor_delete","effect":"mutate"}]}),
+        cx,
+    );
+    page.read_with(cx, |page, _| assert!(page.chat_editor.details.is_empty()));
+    assert!(gateway.pending.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
 fn the_switch_requires_an_explicit_review_of_the_current_version(cx: &mut TestAppContext) {
     let (page, gateway, _window) = fixture(cx);
     settle_refresh(&gateway, "available", true, cx);
