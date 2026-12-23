@@ -398,7 +398,7 @@ pub mod web_icons {
         // What starts one.
         Cloud, MessageSquare,
         // Settings.
-        AlarmClock, Blocks, BotMessageSquare, ChartColumn, Clock, FolderGit2, Gift, ScrollText, SlidersHorizontal,
+        AlarmClock, Blocks, BotMessageSquare, Brain, ChartColumn, Clock, FolderGit2, Gift, ScrollText, SlidersHorizontal,
         Smartphone, Sparkles,
         // Channels.
         AtSign, Bold, Code, Download, FaceSlightlySmiling, FolderPlus, Hash, Italic, Link, List, MessagesSquare, Reply,
