@@ -1845,6 +1845,11 @@ impl Api {
         self.models.each(landed).await
     }
 
+    /// `agent` alone, with the models already known: [`crate::agent_models::Cache::known`].
+    pub(crate) async fn agent_known(&self, agent: SessionAgent) -> Result<AgentInfo> {
+        self.models.known(agent).await
+    }
+
     /// Whether the organization allows an agent's own plan, false when Gateway does not say within
     /// [`OVERVIEW_ORG_TIMEOUT`].
     pub(crate) async fn subscriptions_in_time(&self) -> bool {

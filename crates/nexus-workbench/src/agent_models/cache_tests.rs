@@ -214,3 +214,14 @@ async fn the_picker_can_finish_a_discovery_past_the_tool_deadline() {
         .expect("Antigravity catalog");
     assert_eq!(info.models, Some(list("neon")));
 }
+
+/// A start waits for no agent: it takes what an earlier read found, or no models.
+#[tokio::test]
+async fn known_reads_no_models_and_keeps_those_already_read() {
+    let agent = SessionAgent::Antigravity;
+    let cache = Arc::new(Cache::new(Arc::new(probe_answers([Some(list("gemini"))]))));
+    let cold = cache.known(agent).await.expect("installed");
+    assert_eq!((cold.path.as_deref(), cold.models), (Some("/bin/agy"), None));
+    cache.get(agent).await.expect("models");
+    assert_eq!(cache.known(agent).await.expect("installed").models, Some(list("gemini")));
+}

@@ -299,3 +299,14 @@ fn a_start_asks_gateway_only_what_it_leaves_open() {
         assert!(asks(open.clone()).asks(), "{open}");
     }
 }
+
+/// A start does not ask the agent for its models, so a level is refused only when its models are known.
+#[test]
+fn a_level_is_not_refused_before_the_agents_models_are_known() {
+    let mut facts = facts(&Value::Null);
+    let asks = json!({ "agent": "claude", "model": "opus", "effort": "minimal" });
+    let refused = resolve(&intent(&asks), &facts).expect_err("opus has no such level");
+    assert_eq!(refused.param.as_deref(), Some("effort"));
+    facts.agents.iter_mut().for_each(|agent| agent.models.clear());
+    assert_eq!(answer(asks, &facts).start.effort.value.as_deref(), Some("minimal"));
+}
