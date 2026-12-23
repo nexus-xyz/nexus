@@ -295,6 +295,11 @@ fn due_schedule(project: &str, now: i64) -> Schedule {
         webhook: false,
         moved: None,
         turned_on: None,
+        overlap: Default::default(),
+        timeout_minutes: None,
+        queued: None,
+        active: Vec::new(),
+        alerted_at: None,
         newer: false,
         extra: Default::default(),
     }

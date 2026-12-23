@@ -17,8 +17,8 @@ use crate::linked::results::{Wait, WaitAnswer, WaitMode};
 use crate::linked::{
     MAX_CLOUD_PROMPT, MAX_PROMPT, OrchCode, OrchError, StartChild, SubsessionAgents, plan_only_labels,
 };
-use crate::schedules::When;
 use crate::schedules::agents::AgentSchedule;
+use crate::schedules::{Overlap, When};
 
 use super::inbox_tools;
 pub use super::inbox_tools::{EDIT as INBOX_EDIT, READ as INBOX_READ, SEND as INBOX_SEND, STATUS as INBOX_STATUS};
@@ -405,7 +405,11 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                         "description": "Never above this session's; default: this session's. An agent that does not offer the mode is refused, with the modes it offers."},
                     "max_runs_per_day": {"type": "integer", "minimum": 1, "maximum": 48, "default": 12},
                     "catch_up": {"type": "boolean", "default": true,
-                        "description": "When Nexus was closed at a run's time: run once when it opens (true), or skip it."}
+                        "description": "When Nexus was closed at a run's time: run once when it opens (true), or skip it."},
+                    "overlap": {"type": "string", "enum": ["skip", "queue", "allow"], "default": "skip",
+                        "description": "When the last run still works at a run's time: skip the run, queue one run for when the last ends, or allow both at once."},
+                    "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": crate::schedules::MAX_TIMEOUT_MINUTES,
+                        "description": "Stop a run still working this many minutes after it started. Default: no limit."}
                 },
                 "required": ["prompt"],
                 "additionalProperties": false
@@ -878,6 +882,8 @@ fn schedule_args(args: &Map<String, Value>) -> Result<AgentSchedule, OrchError> 
         )?,
         max_runs_per_day: number("max_runs_per_day")?,
         catch_up,
+        overlap: choice(args, "overlap", Overlap::parse, "skip, queue and allow")?,
+        timeout_minutes: number("timeout_minutes")?,
     })
 }
 

@@ -13,6 +13,7 @@ mod generic;
 mod grok;
 mod levels;
 pub(super) mod mode_option;
+mod permission_presentation;
 mod profile_compatibility;
 mod usage;
 #[cfg(feature = "vibe")]

@@ -4298,7 +4298,7 @@
               "type": "null"
             }
           ],
-          "description": "For a `ui` prompt: the app feature it waits for. Only an app that offers it can answer."
+          "description": "A `ui` prompt names the app feature that handles it.\nAn approval can require a full review before the person allows it."
         }
       },
       "required": [

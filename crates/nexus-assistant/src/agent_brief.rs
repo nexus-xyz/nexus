@@ -1,7 +1,7 @@
 //! The Assistant's morning brief for a native shell: the agent API's `GET /agent/brief/today` read
 //! strictly, as the kit's `agent-brief.ts`. The brief is the one Slack's DM got that morning. A shell shows it at the top
 //! of today's thread: the greeting with the count, then up to three lines. The agent API writes the words. Nexus GPUI draws it
-//! (`desktop-gpui/src/pages/agent/brief.rs`).
+//! (`nexus-desktop-assistant`'s `thread_brief.rs`).
 //!
 //! The API answers 503 `brief_off` while the brief is off for it, and an older API answers 404: both read as
 //! [`BriefRead::Off`], and the shell shows no brief.

@@ -1132,14 +1132,7 @@ pub fn set_fast(request_id: &str, on: bool) -> String {
     .to_string()
 }
 
-/// Whether `model` has fast mode: the models that have a fast speed. Others
-/// do not take `speed: "fast"`. Either spelling: `anthropic/claude-opus-5.5` (Gateway) or `claude-opus-5-5`
-/// (Claude Code).
-pub fn supports_fast(model: &str) -> bool {
-    // Later: a copy of the list of fast models; read it from Gateway's model list once that reports fast mode.
-    let key = model.rsplit('/').next().unwrap_or(model).replace('.', "-");
-    ["claude-opus-5-5", "claude-fable-5-2", "claude-opus-5"].contains(&key.as_str())
-}
+pub use nexus_session_types::fast_mode::supports_fast;
 
 /// Why fast mode is not serving, from an `init`: Claude Code's `fast_mode_disabled_reason` ("preference" when the
 /// Claude organization turned it off), else its state ("cooldown" after a rate limit). `null` when it is on; None
@@ -1421,27 +1414,6 @@ mod tests {
             serde_json::from_str::<Value>(FAST_SETTINGS).ok(),
             Some(json!({"fastMode": true}))
         );
-    }
-
-    #[test]
-    fn fast_mode_is_on_the_models_gateway_prices_it_for() {
-        for model in [
-            "anthropic/claude-opus-5.5",
-            "claude-opus-5-5",
-            "anthropic/claude-fable-5.2",
-            "claude-opus-5",
-        ] {
-            assert!(supports_fast(model), "{model}");
-        }
-        for model in [
-            "anthropic/claude-sonnet-5.5",
-            "claude-haiku-5-5",
-            "claude-opus-4-8",
-            "claude-opus-5-55",
-            "",
-        ] {
-            assert!(!supports_fast(model), "{model}");
-        }
     }
 
     /// Recorded from claude 2.1.328 through Gateway: off before the opt-in

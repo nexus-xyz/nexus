@@ -53,6 +53,7 @@ fn fixture(cx: &mut TestAppContext, tool: &'static str) -> Entity<Workspace> {
                 },
                 suggestions: vec![],
                 answer: None,
+                review: Default::default(),
                 moved: false,
                 message: None,
             }];
