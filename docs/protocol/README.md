@@ -209,6 +209,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `updateProject` | Renames a project, pins it, archives it, or changes its setup script. | engine | none | internal |
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
 | `watchAccount` | Organizations and projects, then each change. | Gateway | `org.read` | beta |
+| `watchMachines` | The person's cloud machines, then each change. | Gateway | none | internal |
+| `changeMachine` | Wakes a cloud machine, puts it to sleep, or keeps it awake. | Gateway | none | internal |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
 | `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |
 | `getSession` | One row, its open prompts and its current turn. | both | `sessions.read` | stable |

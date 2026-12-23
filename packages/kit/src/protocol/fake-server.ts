@@ -93,6 +93,7 @@ const INTERNAL = new Set([
 /** The operations that change state: each needs idempotencyKey. */
 const CHANGES_STATE = new Set([
   "addProject",
+  "changeMachine",
   "updateProject",
   "removeProject",
   "sendSessionMessage",
