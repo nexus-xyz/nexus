@@ -5,6 +5,9 @@
 //! `POST /app/api/session` from their nexus.inc sign-in. Gateway sends no CORS headers, so the app must be served from
 //! that origin (README.md). Paths, answer types and errors are Desktop's own (`nexus_client_core`).
 
+use std::rc::Rc;
+
+use futures::future::LocalBoxFuture;
 use nexus_client_core::Error;
 pub use nexus_client_core::account::Account;
 use serde::Deserialize;
@@ -29,6 +32,9 @@ pub struct Tenant {
     #[serde(default)]
     pub slug: Option<String>,
 }
+
+/// Reads the person's accounts (`GET /v1/orgs`).
+pub type ReadOrgs = Rc<dyn Fn() -> LocalBoxFuture<'static, Result<serde_json::Value, Failure>>>;
 
 /// Why a call failed.
 #[derive(Debug, Clone, PartialEq)]
@@ -116,14 +122,12 @@ pub use browser::*;
 
 #[cfg(target_family = "wasm")]
 mod browser {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
     use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
     use js_sys::Uint8Array;
     use nexus_client_core::http::Bytes;
     use nexus_client_core::{Exchange, Http, Method, Result, Streamed, Transport, chat};
     use nexus_protocol_client::{BoxFuture, Tokens};
+    use std::cell::RefCell;
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_futures::JsFuture;
     use web_sys::{Headers, Request, RequestCredentials, RequestInit, Response};
@@ -333,6 +337,20 @@ mod browser {
             answer.map(|session| session.token)
         }
 
+        /// Reads the person's accounts, with a new token when the last one ended.
+        pub fn read_orgs(&self) -> ReadOrgs {
+            let sign_in = self.clone();
+            Rc::new(move || {
+                let sign_in = sign_in.clone();
+                Box::pin(async move {
+                    match orgs(&sign_in.token(false).await?).await {
+                        Err(Failure::SignedOut) => orgs(&sign_in.token(true).await?).await,
+                        read => read,
+                    }
+                })
+            })
+        }
+
         /// Makes a chat, with a new token when the last one ended.
         pub fn make_chat(&self) -> MakeChat {
             let sign_in = self.clone();
@@ -353,6 +371,10 @@ mod browser {
             let sign_in = self.clone();
             Box::pin(async move { sign_in.token(fresh).await.map_err(|failure| failure.to_string()) })
         }
+    }
+
+    async fn orgs(token: &str) -> std::result::Result<serde_json::Value, Failure> {
+        Ok(nexus_client_core::org::list(&Fetch::signed_in(token)).await?)
     }
 
     async fn new_chat(token: &str, model: Option<&str>) -> std::result::Result<String, Failure> {
