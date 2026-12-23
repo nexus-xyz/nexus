@@ -2,13 +2,72 @@
 //! Exact turn boundaries keep the provider's native context. Other boundaries start from the retained transcript.
 //! This also works before the first turn, between messages in one turn, and without a repository.
 
+use std::borrow::Cow;
+
+use crate::driver::Out;
 use crate::event::{SessionAgent, StoredEvent, ThreadStatus, WbEvent};
 use crate::store::ThreadRecord;
 use crate::{
-    Emit, Result, Reverting, Rewind, StopReason, Workbench, conversation, copied_until, now_ms, reverted_spans,
+    Emit, Live, Result, Reverting, Rewind, StopReason, Workbench, conversation, copied_until, now_ms, reverted_spans,
 };
 
+/// The saved text still owed to this conversation.
+pub(super) struct PendingSeed {
+    text: String,
+    prompted: bool,
+}
+
+impl PendingSeed {
+    pub(super) fn new(text: String) -> Self {
+        Self { text, prompted: false }
+    }
+
+    pub(super) fn prepend(&mut self, prompt: &mut String) {
+        prompt.insert_str(0, &self.text);
+        self.prompted = true;
+    }
+
+    pub(super) fn turn_ended(&mut self) {
+        self.prompted = false;
+    }
+}
+
+pub(super) fn seeded_prompt<'a>(seed: Option<&str>, prompt: &'a str) -> Cow<'a, str> {
+    match seed {
+        Some(seed) => Cow::Owned(format!("{seed}{prompt}")),
+        None => Cow::Borrowed(prompt),
+    }
+}
+
+/// Opening a native session and echoing input do not show that its agent read the prompt.
+pub(super) fn answers_seed(out: &Out) -> bool {
+    match out {
+        Out::Title(text)
+        | Out::Delta { text, parent: None, .. }
+        | Out::Event(WbEvent::Text { text, parent: None, .. } | WbEvent::Thinking { text, parent: None, .. }) => {
+            !text.is_empty()
+        }
+        Out::Event(WbEvent::Tool { parent: None, .. }) => true,
+        _ => false,
+    }
+}
+
 impl Workbench {
+    pub(super) fn confirm_seed(&self, thread_id: &str, live: &Live) {
+        let seed = {
+            let mut state = live.state();
+            if !state.initialized || !state.seed.as_ref().is_some_and(|seed| seed.prompted) {
+                return;
+            }
+            state.seed.take()
+        };
+        if let Some(seed) = seed
+            && let Err(error) = self.store().clear_answered_seed(thread_id, &seed.text)
+        {
+            eprintln!("nexus-workbench: {thread_id}: could not retire the saved transcript: {error}");
+        }
+    }
+
     /// A refused native rewind must never send another prompt into the discarded conversation.
     pub(crate) fn restart_rewound_conversation(
         &self,

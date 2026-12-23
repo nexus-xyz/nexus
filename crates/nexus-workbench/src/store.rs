@@ -471,8 +471,7 @@ pub struct ThreadRecord {
     /// A fork whose agent has not started yet: the conversation (the agent's own id) it goes on from, forked at its
     /// first start (Claude Code's `--fork-session`, Codex's `thread/fork`).
     pub fork_from: Option<String>,
-    /// A fork whose agent has not started yet, from an earlier point than its agent can fork: what was said up to that
-    /// point, given to the agent ahead of its first message.
+    /// Saved context to send with a prompt until the agent answers in its native conversation.
     pub seed: Option<String>,
     /// False for legacy sessions, forks, or any explicit rename, even one that keeps the same text.
     pub automatic_title: bool,
@@ -1907,6 +1906,16 @@ impl Store {
             // A newer writer can change the identity after this reader loaded the session.
             self.thread(&s.id)?;
         }
+        Ok(())
+    }
+
+    pub(crate) fn clear_answered_seed(&self, thread_id: &str, seed: &str) -> Result<()> {
+        self.db
+            .execute(
+                "update threads set seed = null where id = ?1 and seed = ?2",
+                params![thread_id, seed],
+            )
+            .map_err(sql)?;
         Ok(())
     }
 

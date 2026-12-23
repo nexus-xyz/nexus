@@ -296,6 +296,18 @@ fn main() {
                 say(answer(opened));
             }
             Some("session/set_mode") => {
+                match record_history
+                    .then(|| take_action(&folder, "opening-action"))
+                    .flatten()
+                    .as_deref()
+                {
+                    Some("hold") => {
+                        append("opening-held", "");
+                        continue;
+                    }
+                    Some("crash") => std::process::exit(1),
+                    _ => {}
+                }
                 let mode = params["modeId"].as_str().unwrap_or_default();
                 if grok && mode == "plan" && std::env::var_os("FAKE_GROK_REFUSE_PLAN").is_some() {
                     say(
@@ -369,6 +381,32 @@ fn main() {
                     append("history", &json!([params["sessionId"], prompt_body]).to_string());
                 }
                 let text = prompt_body.lines().next().unwrap_or_default().to_string();
+                if record_history && let Some(action) = take_action(&folder, "prompt-action") {
+                    match action.as_str() {
+                        "refuse" => say(json!({"jsonrpc":"2.0","id":id,"error":{
+                            "code":-32000,"message":"The fixture refused the prompt."
+                        }})),
+                        "complete" | "stream" => {
+                            append("prompt-held", "");
+                            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                            while !folder.join("release-prompt").exists() {
+                                assert!(std::time::Instant::now() < deadline, "fixture prompt was not released");
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                            }
+                            if action == "complete" {
+                                say(end(&id, &text, "end_turn"));
+                            } else {
+                                say(update(json!({"sessionUpdate":"agent_message_chunk",
+                                    "content":{"type":"text","text":"The fixture started replying."}})));
+                                say(update(json!({"sessionUpdate":"agent_thought_chunk",
+                                    "content":{"type":"text","text":"Working."}})));
+                                waiting = Some((id, text));
+                            }
+                        }
+                        _ => panic!("unknown fixture prompt action {action}"),
+                    }
+                    continue;
+                }
                 if !grok
                     && std::env::var_os("FAKE_AGY_LIST_ON_PROMPT").is_some()
                     && let Some(app) = &app_tools
@@ -534,6 +572,13 @@ fn main() {
             None => {}
         }
     }
+}
+
+fn take_action(folder: &std::path::Path, file: &str) -> Option<String> {
+    let path = folder.join(file);
+    let action = std::fs::read_to_string(&path).ok()?;
+    std::fs::remove_file(path).expect("consume the fixture action");
+    Some(action)
 }
 
 fn prompt_text(params: &Value) -> String {

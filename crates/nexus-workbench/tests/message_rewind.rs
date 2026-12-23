@@ -1,6 +1,9 @@
 //! Conversation edits driven by stand-in agent processes.
 use crate::support;
 
+#[path = "message_rewind/seed.rs"]
+mod seed;
+
 use nexus_workbench::event::{
     Decision, PermissionMode, SessionAgent, StoredEvent, ThreadStatus, TurnStatus, Via, WbEvent,
 };
