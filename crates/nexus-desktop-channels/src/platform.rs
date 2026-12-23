@@ -164,6 +164,10 @@ mod place {
 pub(crate) use place::*;
 
 /// A file the person picked to send.
+#[cfg_attr(
+    all(not(feature = "native"), not(target_family = "wasm")),
+    expect(dead_code, reason = "the browser app's tests on Linux have no files to pick")
+)]
 pub(crate) enum Picked {
     #[cfg(feature = "native")]
     Path(std::path::PathBuf),
