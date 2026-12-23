@@ -1243,6 +1243,9 @@ fn unanswered_changes(changes: &mut HashMap<String, (u64, Change)>) -> Vec<(u64,
     changes
 }
 
+const INCOMPLETE_APPROVAL_ERROR: &str =
+    "The agent did not send enough information to approve this request. You can deny it.";
+
 /// An open approval: the input the agent asked about, and the sub-agent that asked (None: the session's own agent).
 struct Asked {
     deny_only: bool,
@@ -9363,9 +9366,7 @@ impl Workbench {
             }
             let asked = state.pending.get(request_id).ok_or(no_request)?;
             if asked.deny_only && matches!(decision, Decision::Allow | Decision::AllowSession) {
-                return Err(
-                    "The agent did not send enough information to approve this request. You can deny it.".into(),
-                );
+                return Err(INCOMPLETE_APPROVAL_ERROR.into());
             }
             let terminal =
                 live.agent == SessionAgent::Claude && orchestra::claude_terminal_operation(&asked.tool).is_some();

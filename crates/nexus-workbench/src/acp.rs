@@ -1959,6 +1959,15 @@ impl Driver {
 
     /// The agent asks before a tool runs.
     fn approve(&mut self, rpc: Value, params: &Value, valid_envelope: bool) -> Vec<Out> {
+        if self.profile.permission_presentation.is_some()
+            && let Some((request_id, _)) = self.asking.iter().find(|(_, asking)| asking.rpc == rpc)
+        {
+            let request_id = request_id.clone();
+            if let Some(call) = self.asking.remove(&request_id).and_then(|asking| asking.call) {
+                self.open_calls.remove(&call);
+            }
+            return vec![Out::Cancelled { request_id }, Self::cancelled_approval(&rpc)];
+        }
         let frame = &params["toolCall"];
         let generic = self.profile.is_generic();
         let options = params["options"].as_array().map_or(&[][..], Vec::as_slice);
@@ -1999,14 +2008,20 @@ impl Driver {
             use crate::event::{DENY_ONLY_APPROVAL_FEATURE, REVIEW_FULL_APPROVAL_FEATURE};
 
             let identified_tool = view.identify.and_then(|identify| identify(frame, &self.mcp));
+            let raw_input = frame.get("rawInput").unwrap_or(&Value::Null);
             let ApprovalPresentation { name, input, deny_only } = (view.present)(ApprovalCall {
                 frame,
                 identified_tool: identified_tool.as_deref(),
                 retained_tool: retained.and_then(|call| call.mcp_name.as_deref()),
                 kind: retained.map_or("", |call| call.kind.as_str()),
-                input: frame.get("rawInput").unwrap_or(&Value::Null),
+                input: raw_input,
                 working_directory: self.approval_directory.as_deref(),
             });
+            let (input, deny_only) = if raw_input.is_null() && !deny_only {
+                (json!("The agent did not send what will run."), true)
+            } else {
+                (input, deny_only)
+            };
             let unmasked = input.clone();
             let mut event = WbEvent::Tool {
                 id: tool_use_id.clone().unwrap_or_default(),

@@ -33,7 +33,7 @@ fn fixture(opt_in: bool) -> Driver {
 fn read_permission(driver: &mut dyn Protocol, call: &Value) -> Vec<WbEvent> {
     driver
         .read(
-            &json!({"jsonrpc":"2.0","id":"approval","method":"session/request_permission",
+            &json!({"jsonrpc":"2.0","id":call["toolCallId"],"method":"session/request_permission",
                 "params":{"sessionId":SESSION,"toolCall":call,"options":[]}})
             .to_string(),
         )
@@ -202,4 +202,59 @@ fn an_opted_in_profile_can_resolve_an_approval_against_the_mounted_servers() {
         };
         assert_eq!(approval(&result), (expected, &input, Some("fixture-inspect")));
     }
+}
+
+#[test]
+fn absent_raw_input_requires_denial_even_if_the_presenter_offers_allow() {
+    let mut driver = fixture(true);
+    for call in [
+        json!({"toolCallId":"missing","kind":"execute","title":"Fixture"}),
+        json!({"toolCallId":"null","kind":"execute","title":"Fixture","rawInput":null}),
+    ] {
+        let events = read_permission(&mut driver, &call);
+        assert!(events.iter().any(|event| matches!(event,
+            WbEvent::Approval { feature: Some(feature), input, .. }
+                if feature == crate::event::DENY_ONLY_APPROVAL_FEATURE
+                    && input == &json!("The agent did not send what will run.")
+        )));
+    }
+}
+
+#[test]
+fn a_duplicate_pending_wire_id_cancels_the_opted_in_request() {
+    let mut driver = fixture(true);
+    let request = |call| {
+        json!({"jsonrpc":"2.0","id":7,"method":"session/request_permission",
+        "params":{"sessionId":SESSION,"toolCall":call,"options":[{"kind":"allow_once","optionId":"allow"}]}})
+    };
+    let first = driver.read(
+        &request(json!({"toolCallId":"first","kind":"execute","title":"First",
+        "rawInput":{"command":"make check"}}))
+        .to_string(),
+    );
+    let request_id = first
+        .iter()
+        .find_map(|out| match out {
+            Out::Event(WbEvent::Approval { request_id, .. }) => Some(request_id.clone()),
+            _ => None,
+        })
+        .expect("the first approval");
+    let duplicate = driver.read(&request(json!({"toolCallId":"second","title":"Second"})).to_string());
+    let [Out::Cancelled { request_id: cancelled }, Out::Reply(reply)] = duplicate.as_slice() else {
+        panic!("expected one cancellation and one wire reply: {duplicate:?}");
+    };
+    assert_eq!(cancelled, &request_id);
+    let reply: Value = serde_json::from_str(reply).expect("a wire reply");
+    assert_eq!(reply["id"], 7);
+    assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
+    assert!(
+        driver
+            .say(Say::Allow {
+                request_id,
+                input: Value::Null,
+                answers: None,
+                remember: None
+            })
+            .is_empty()
+    );
 }

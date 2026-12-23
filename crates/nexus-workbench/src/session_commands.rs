@@ -325,8 +325,16 @@ impl Api {
             Asked::AllowSession | Asked::AllowAlways if offered => Decision::AllowSession,
             Asked::Deny => Decision::Deny,
             _ => {
-                let reason = "The prompt does not offer this decision.".to_owned();
-                return Err(Refusal::Argument("decision", reason));
+                let reason = if prompt
+                    .feature
+                    .as_ref()
+                    .is_some_and(|feature| feature.as_str() == crate::event::DENY_ONLY_APPROVAL_FEATURE)
+                {
+                    crate::INCOMPLETE_APPROVAL_ERROR
+                } else {
+                    "The prompt does not offer this decision."
+                };
+                return Err(Refusal::Argument("decision", reason.into()));
             }
         };
         let WbEvent::Approval { input, suggestions, .. } = &opened else {

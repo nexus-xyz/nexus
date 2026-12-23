@@ -1,12 +1,23 @@
 //! Exact input and concise previews for command approvals.
 
-use nexus_session_types::event::SessionAgent;
+use nexus_session_types::event::{ApprovalReview, SessionAgent};
 use nexus_session_types::tool_rows::{COMMAND_KEYS, FOLDER_KEYS, RequestFolder, request_folder};
 use serde_json::Value;
 
 /// Exact command text, including compound and multiline commands. Generic tools retain their full input.
 pub fn payload(agent: Option<SessionAgent>, tool: &str, input: &Value) -> String {
-    if let Some(command) = compact_command(agent, tool, input) {
+    payload_for_review(agent, tool, input, ApprovalReview::Standard)
+}
+
+pub(crate) fn payload_for_review(
+    agent: Option<SessionAgent>,
+    tool: &str,
+    input: &Value,
+    review: ApprovalReview,
+) -> String {
+    if review == ApprovalReview::Standard
+        && let Some(command) = compact_command(agent, tool, input)
+    {
         return command.to_string();
     }
     if let Some(text) = input.as_str() {
@@ -100,6 +111,14 @@ fn summarize_line(line: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_full_review_does_not_compact_shell_input() {
+        let input = json!({"command":"make","cwd":"/work","description":"Build it","timeout":50});
+        assert_eq!(payload(None, "Bash", &input), "make");
+        let full = payload_for_review(None, "Bash", &input, ApprovalReview::Full);
+        assert_eq!(serde_json::from_str::<Value>(&full).expect("complete input"), input);
+    }
 
     #[test]
     fn command_previews_use_the_first_non_empty_line() {

@@ -305,6 +305,7 @@ impl Workspace {
                 summary: &summary,
                 description: description.as_deref(),
                 input,
+                review: *review,
                 cwd,
                 busy,
                 choices: Choices {

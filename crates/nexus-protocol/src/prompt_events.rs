@@ -139,12 +139,12 @@ impl OpenPrompt {
             return None;
         };
         let mut prompt = Self::of_approval(request_id, tool, input, description.as_deref(), suggestions);
-        if let Some(feature) = feature
-            && feature != nexus_session_types::event::REVIEW_FULL_APPROVAL_FEATURE
-        {
-            prompt.kind = PromptKind::Ui;
+        if let Some(feature) = feature {
             prompt.feature = Some(feature.as_str().into());
-            prompt.options.retain(|option| option.decision == Decision::Deny);
+            if feature != nexus_session_types::event::REVIEW_FULL_APPROVAL_FEATURE {
+                prompt.kind = PromptKind::Ui;
+                prompt.options.retain(|option| option.decision == Decision::Deny);
+            }
         }
         Some(prompt)
     }
