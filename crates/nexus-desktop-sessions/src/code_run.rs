@@ -2167,7 +2167,13 @@ impl CodeRunner {
     fn engine_to_start(&self, input: &Option<String>) -> Option<engine_start::Engine> {
         match self.api.own() {
             Some(api) => Some(engine_start::Engine::Own(api.clone(), input.clone())),
-            None => self.core().map(engine_start::Engine::Service),
+            None => {
+                let service = self.core();
+                if service.is_none() {
+                    log::info!("the background service is not connected, so the session starts the older way");
+                }
+                service.map(engine_start::Engine::Service)
+            }
         }
     }
 
