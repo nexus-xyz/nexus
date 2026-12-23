@@ -59,6 +59,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<QueueView>, &mut VisualTestContex
                     },
                     suggestions: vec![],
                     answer: None,
+                    review: Default::default(),
                     moved: false,
                     message: None,
                 })
@@ -146,6 +147,7 @@ fn remember_fixture(cx: &mut TestAppContext) -> (Entity<QueueView>, &mut VisualT
                     "rules": [{"toolName": "Bash", "ruleContent": "git checkout:*"}]}),
             }],
             answer: None,
+            review: Default::default(),
             moved: false,
             message: None,
         }];
@@ -187,4 +189,48 @@ fn remember_shows_its_rules_inside_the_tray(cx: &mut TestAppContext) {
         rule.top() >= tray.top() && rule.bottom() <= tray.bottom(),
         "the rule {rule:?} must show inside the tray {tray:?}"
     );
+}
+
+#[gpui_kit::test]
+fn a_full_review_requires_opening_the_request_and_a_deny_only_request_has_no_allow(cx: &mut TestAppContext) {
+    use nexus_workbench::event::ApprovalReview;
+
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (queue, cx) = fixture(cx);
+    let workspace = queue.read_with(cx, |queue, _| queue.workspace.clone());
+    workspace.update(cx, |workspace, cx| {
+        let View::Code(view) = &mut workspace.view else {
+            unreachable!()
+        };
+        for (block, required) in view
+            .blocks
+            .iter_mut()
+            .zip([ApprovalReview::Full, ApprovalReview::DenyOnly])
+        {
+            let Block::Approval { review, .. } = block else {
+                unreachable!()
+            };
+            *review = required;
+        }
+        cx.notify();
+    });
+    let redraw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    redraw(cx);
+    assert!(cx.debug_bounds("permission-allow-request-0").is_some());
+    assert!(cx.debug_bounds("permission-quick-allow-request-1").is_none());
+    assert!(cx.debug_bounds("permission-quick-deny-request-1").is_some());
+    workspace.update(cx, |workspace, cx| {
+        let View::Code(view) = &mut workspace.view else {
+            unreachable!()
+        };
+        view.dock.permissions.open = Some("request-1".into());
+        cx.notify();
+    });
+    redraw(cx);
+    assert!(cx.debug_bounds("permission-quick-allow-request-0").is_none());
+    assert!(cx.debug_bounds("permission-allow-request-1").is_none());
+    assert!(cx.debug_bounds("permission-deny-request-1").is_some());
 }

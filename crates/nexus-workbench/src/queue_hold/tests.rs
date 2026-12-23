@@ -468,6 +468,7 @@ async fn an_approval_on_a_reaped_run_is_done_and_stays_pending_for_cleanup() {
     live.state().pending.insert(
         "approval".into(),
         crate::Asked {
+            deny_only: false,
             tool: "Bash".into(),
             input: json!({}),
             owner: None,

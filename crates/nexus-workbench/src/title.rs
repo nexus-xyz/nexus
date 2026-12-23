@@ -254,6 +254,10 @@ impl Protocol for Titled {
         self.inner.agent_temp_dir(path);
     }
 
+    fn agent_working_directory(&mut self, path: &std::path::Path) {
+        self.inner.agent_working_directory(path);
+    }
+
     fn text_receipt(&mut self, seqs: &[i64]) {
         self.inner.text_receipt(seqs);
     }

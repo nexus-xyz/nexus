@@ -116,7 +116,13 @@ impl Workspace {
             return false;
         };
         match answer {
-            KeyAnswer::Allow => self.answer(Decision::Allow, None, None, None, cx),
+            KeyAnswer::Allow => {
+                if matches!(view.dock.permissions.current(&view.blocks),
+                    Some(Block::Approval { review, .. }) if review.allows(true))
+                {
+                    self.answer(Decision::Allow, None, None, None, cx);
+                }
+            }
             KeyAnswer::CloseReason => self.close_deny_reason(window, cx),
             KeyAnswer::ClearReason => {
                 let reason = view.dock.reason.clone();

@@ -1245,6 +1245,7 @@ fn unanswered_changes(changes: &mut HashMap<String, (u64, Change)>) -> Vec<(u64,
 
 /// An open approval: the input the agent asked about, and the sub-agent that asked (None: the session's own agent).
 struct Asked {
+    deny_only: bool,
     /// The tool asked about: a question or a plan is not a permission ([`driver::answers_ask`]).
     tool: String,
     input: Value,
@@ -8115,6 +8116,7 @@ impl Workbench {
                     tool,
                     input,
                     parent,
+                    feature,
                     ..
                 } = &event
                 {
@@ -8128,6 +8130,7 @@ impl Workbench {
                         return self.outs(thread_id, live, outs);
                     }
                     let asked = Asked {
+                        deny_only: feature.as_deref() == Some(event::DENY_ONLY_APPROVAL_FEATURE),
                         tool: tool.clone(),
                         input: input.clone(),
                         owner: parent.clone(),
@@ -8136,22 +8139,23 @@ impl Workbench {
                         ui: None,
                     };
                     // A one-time answer carries no permission rules.
-                    let unasked = self.record(thread_id).is_ok_and(|record| {
-                        let mut state = live.state();
-                        let LiveState {
-                            terminal_review_due,
-                            grant,
-                            ..
-                        } = &mut *state;
-                        driver::answers_ask(live.agent, record.summary.permission_mode, &asked.tool)
-                            || terminal::defer_review(
+                    let unasked = !asked.deny_only
+                        && self.record(thread_id).is_ok_and(|record| {
+                            let mut state = live.state();
+                            let LiveState {
                                 terminal_review_due,
-                                grant.as_ref(),
-                                live.agent,
-                                record.summary.permission_mode,
-                                &asked,
-                            )
-                    });
+                                grant,
+                                ..
+                            } = &mut *state;
+                            driver::answers_ask(live.agent, record.summary.permission_mode, &asked.tool)
+                                || terminal::defer_review(
+                                    terminal_review_due,
+                                    grant.as_ref(),
+                                    live.agent,
+                                    record.summary.permission_mode,
+                                    &asked,
+                                )
+                        });
                     if unasked {
                         let say = Say::Allow {
                             request_id: request_id.clone(),
@@ -9358,6 +9362,11 @@ impl Workbench {
                 return Ok(());
             }
             let asked = state.pending.get(request_id).ok_or(no_request)?;
+            if asked.deny_only && matches!(decision, Decision::Allow | Decision::AllowSession) {
+                return Err(
+                    "The agent did not send enough information to approve this request. You can deny it.".into(),
+                );
+            }
             let terminal =
                 live.agent == SessionAgent::Claude && orchestra::claude_terminal_operation(&asked.tool).is_some();
             (asked.input.clone(), terminal)

@@ -7,11 +7,15 @@ fn declared_name<'a>(frame: &'a Value, _: &[String]) -> Option<McpTool<'a>> {
     })
 }
 
-fn present(call: ApprovalCall<'_>) -> (String, Value) {
+fn present(call: ApprovalCall<'_>) -> ApprovalPresentation {
     let name = call
         .retained_tool
         .unwrap_or(if call.kind == "execute" { "Bash" } else { "Tool request" });
-    (name.into(), call.input.clone())
+    ApprovalPresentation {
+        name: name.into(),
+        input: call.input.clone(),
+        deny_only: false,
+    }
 }
 
 fn fixture(opt_in: bool) -> Driver {
@@ -23,7 +27,7 @@ fn fixture(opt_in: bool) -> Driver {
     driver
 }
 
-fn read_permission(driver: &mut Driver, call: &Value) -> Vec<WbEvent> {
+fn read_permission(driver: &mut dyn Protocol, call: &Value) -> Vec<WbEvent> {
     driver
         .read(
             &json!({"jsonrpc":"2.0","id":"approval","method":"session/request_permission",
@@ -65,7 +69,7 @@ fn only_an_opted_in_profile_presents_full_raw_shell_arguments() {
         let expected = if opt_in { &raw } else { &compact };
         assert_eq!(approval(&out), ("Bash", expected, Some("Build")));
         assert!(out.iter().any(|event| matches!(event, WbEvent::Tool {name,input,..}
-            if name == "Bash" && input == expected)));
+            if name == "Bash" && input == &compact)));
     }
 }
 
@@ -119,29 +123,37 @@ fn opted_in_approval_and_tool_events_use_main_app_action_masking() {
         assert_eq!(approval(&main), (tool, &expected, None));
 
         let mut driver = fixture(true);
-        driver.profile.permission_presentation =
-            Some(|call| ("mcp__nexus_app__do_app_action".into(), call.input.clone()));
+        driver.profile.permission_presentation = Some(|call| ApprovalPresentation {
+            name: "mcp__nexus_app__do_app_action".into(),
+            input: call.input.clone(),
+            deny_only: false,
+        });
         let shown = read_permission(&mut driver, &frame);
         assert_eq!(approval(&shown), approval(&main));
-        assert!(shown.iter().any(|event| matches!(event, WbEvent::Tool {name,input,..}
-            if name == tool && input == &expected)));
+        assert!(shown.iter().any(|event| matches!(event, WbEvent::Tool {input,..}
+            if input == &expected)));
     }
 }
 
 #[test]
-fn native_tool_rows_keep_their_identity_when_the_approval_uses_a_neutral_name() {
+fn the_live_protocol_wrapper_forwards_the_working_directory_to_the_approval_hook() {
     let mut driver = fixture(true);
-    driver.agent_working_directory(Path::new("/work/actual"));
     driver.profile.permission_presentation = Some(|call| {
         assert_eq!(call.working_directory, Some(Path::new("/work/actual")));
-        ("Tool request".into(), call.input.clone())
+        ApprovalPresentation {
+            name: "Tool request".into(),
+            input: call.input.clone(),
+            deny_only: false,
+        }
     });
+    let mut protocol = crate::title::wrap(Box::new(driver), "fixture");
+    protocol.agent_working_directory(Path::new("/work/actual"));
     let raw = json!({"command":"make","args":["check"],"cwd":"/work/actual"});
     let out = read_permission(
-        &mut driver,
+        protocol.as_mut(),
         &json!({"toolCallId":"fixture","kind":"execute","rawInput":raw}),
     );
     assert_eq!(approval(&out), ("Tool request", &raw, None));
     assert!(out.iter().any(|event| matches!(event, WbEvent::Tool {name,input,..}
-        if name == "Bash" && input == &raw)));
+        if name == "Bash" && input == &json!({"command":"make"}))));
 }

@@ -202,6 +202,7 @@ fn short(prompt: &OpenPrompt) -> Block {
         input: Value::String(prompt.summary.clone()),
         suggestions: Vec::new(),
         answer: None,
+        review: Default::default(),
         moved: false,
         message: None,
     }

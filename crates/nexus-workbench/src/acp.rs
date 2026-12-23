@@ -90,7 +90,7 @@ pub struct Profile {
     /// Identifies the agent's MCP calls and unwraps their arguments.
     pub mcp_tool_name: Option<McpToolName>,
     /// Presents a permission request using the raw input and the identity reported by tool updates.
-    pub permission_presentation: Option<fn(ApprovalCall<'_>) -> (String, Value)>,
+    pub permission_presentation: Option<fn(ApprovalCall<'_>) -> ApprovalPresentation>,
     /// Reads tool results the agent wraps in a vendor-specific envelope.
     pub mcp_tool_output: Option<McpToolOutput>,
     /// Reports a tool failure that requires stopping the turn.
@@ -229,12 +229,20 @@ pub struct McpTool<'a> {
 
 /// The raw arguments and identity available when the agent requests permission.
 pub struct ApprovalCall<'a> {
+    pub frame: &'a Value,
     pub retained_tool: Option<&'a str>,
     pub name: &'a str,
     pub title: &'a str,
     pub kind: &'a str,
     pub input: &'a Value,
     pub working_directory: Option<&'a Path>,
+}
+
+/// The input and choices the agent can present for review.
+pub struct ApprovalPresentation {
+    pub name: String,
+    pub input: Value,
+    pub deny_only: bool,
 }
 
 /// Whether a name segment can be used in a qualified MCP tool name.
@@ -1943,7 +1951,7 @@ impl Driver {
 
     /// The agent asks before a tool runs.
     fn approve(&mut self, rpc: Value, params: &Value, valid_envelope: bool) -> Vec<Out> {
-        let call = &params["toolCall"];
+        let frame = &params["toolCall"];
         let generic = self.profile.is_generic();
         let options = params["options"].as_array().map_or(&[][..], Vec::as_slice);
         let tool_use_id = if generic {
@@ -1952,7 +1960,7 @@ impl Driver {
                 Err(out) => return out,
             }
         } else {
-            let id = field(call, "toolCallId");
+            let id = field(frame, "toolCallId");
             if self.tool_failure.is_some() {
                 if let Some(id) = id {
                     self.open_calls.remove(id);
@@ -1968,23 +1976,26 @@ impl Driver {
                 .any(|ask| ask.rpc == rpc && ask.call.as_deref() == tool_use_id);
         self.own_output();
         let mut out = self.taken(true);
-        out.extend(self.tool(call, true));
+        out.extend(self.tool(frame, true));
         if repeated_rpc {
             return out;
         }
         let tool_use_id = tool_use_id.map(String::from);
         let retained = tool_use_id.as_ref().and_then(|id| self.calls.get(id));
-        let presented = retained.zip(self.profile.permission_presentation);
-        let mut description = call.get("title").and_then(Value::as_str).map(String::from);
-        let (tool, input) = if let Some((call, present)) = presented {
-            let (name, input) = present(ApprovalCall {
-                retained_tool: call.mcp_name.as_deref(),
-                name: &call.name,
-                title: &call.title,
-                kind: &call.kind,
-                input: &call.raw_input,
+        let mut description = frame.get("title").and_then(Value::as_str).map(String::from);
+        let (tool, input, feature) = if let Some(present) = self.profile.permission_presentation {
+            use crate::event::{DENY_ONLY_APPROVAL_FEATURE, REVIEW_FULL_APPROVAL_FEATURE};
+
+            let ApprovalPresentation { name, input, deny_only } = present(ApprovalCall {
+                frame,
+                retained_tool: retained.and_then(|call| call.mcp_name.as_deref()),
+                name: retained.map_or("", |call| call.name.as_str()),
+                title: retained.map_or("", |call| call.title.as_str()),
+                kind: retained.map_or("", |call| call.kind.as_str()),
+                input: frame.get("rawInput").unwrap_or(&Value::Null),
                 working_directory: self.approval_directory.as_deref(),
             });
+            let unmasked = input.clone();
             let mut event = WbEvent::Tool {
                 id: tool_use_id.clone().unwrap_or_default(),
                 name,
@@ -1995,25 +2006,30 @@ impl Driver {
             let WbEvent::Tool { id, name, input, .. } = event else {
                 unreachable!("the redactor preserves the event type");
             };
-            description = (!call.title.trim().is_empty()).then(|| call.title.trim().to_owned());
-            let native_command = call.kind == "execute" && call.mcp_name.is_none();
-            for item in &mut out {
-                if let Out::Event(WbEvent::Tool {
-                    id: tool_id,
-                    name: tool,
-                    input: args,
-                    ..
-                }) = item
-                    && *tool_id == id
-                {
-                    // Terminal history reads the native Tool identity, not the approval's display name.
-                    if !native_command {
-                        tool.clone_from(&name);
+            description = retained
+                .map(|call| call.title.trim())
+                .filter(|title| !title.is_empty())
+                .map(str::to_owned)
+                .or(description);
+            if input != unmasked || deny_only {
+                for item in &mut out {
+                    if let Out::Event(WbEvent::Tool {
+                        id: tool_id,
+                        input: args,
+                        ..
+                    }) = item
+                        && *tool_id == id
+                    {
+                        args.clone_from(&input);
                     }
-                    args.clone_from(&input);
                 }
             }
-            (name, input)
+            let feature = if deny_only {
+                DENY_ONLY_APPROVAL_FEATURE
+            } else {
+                REVIEW_FULL_APPROVAL_FEATURE
+            };
+            (name, input, Some(feature.to_owned()))
         } else {
             let preview = match retained {
                 Some(call) if generic => Some(("ACP tool".into(), call.permission_snapshot.approval_input())),
@@ -2031,11 +2047,15 @@ impl Driver {
                 )));
                 return out;
             };
-            (tool, input)
+            (tool, input, None)
         };
         let suggestions = options
             .iter()
-            .filter(|option| !generic && field(option, "kind") == Some(permission::ALLOW_ALWAYS))
+            .filter(|option| {
+                !generic
+                    && feature.as_deref() != Some(crate::event::DENY_ONLY_APPROVAL_FEATURE)
+                    && field(option, "kind") == Some(permission::ALLOW_ALWAYS)
+            })
             .map(|option| PermissionSuggestion {
                 kind: permission::ALLOW_ALWAYS.into(),
                 label: option
@@ -2063,7 +2083,7 @@ impl Driver {
             description,
             suggestions,
             parent: None,
-            feature: None,
+            feature,
         }));
         out
     }

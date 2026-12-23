@@ -171,6 +171,7 @@ mod tests {
             input: json!({"command":command,"cwd":"/work"}),
             suggestions: vec![],
             answer: None,
+            review: Default::default(),
             moved: false,
             message: None,
         }
