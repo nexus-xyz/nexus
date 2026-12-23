@@ -113,3 +113,31 @@ async fn the_app_starts_reaches_and_stops_its_service() {
     drop(store);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// A killed service leaves its socket or port file. Whoever starts the next one reaches that one, at the first try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_killed_service_left_is_not_taken_for_the_next_one() {
+    let root = std::env::temp_dir().join(format!("nexus-host-local-killed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let local = service(&root);
+    let _stop = StopService(local.clone());
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(root.join("run")).expect("run folder");
+        drop(tokio::net::UnixListener::bind(&local.socket).expect("the killed service's socket"));
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(local.data.join("run")).expect("run folder");
+        let killed = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("the killed service's port");
+        let port = killed.local_addr().expect("address").port();
+        std::fs::write(local.data.join("run").join("host.port"), format!("{port}\n")).expect("port file");
+    }
+    // The token of the killed service stays valid for the next one.
+    std::fs::write(local.data.join("token"), "t".repeat(64)).expect("token");
+
+    let access = local.start_and_locate().await.expect("the next service");
+    assert!(access.connect().await.is_ok(), "it answers");
+    assert_eq!(local.stop().await, Ok(true));
+    let _ = std::fs::remove_dir_all(root);
+}
