@@ -948,10 +948,12 @@ impl Server {
         Ok(changed)
     }
 
-    /// Shows the sessions of `scope`, and ends those a crash left open.
+    /// Shows the sessions of `scope`, goes on with the turns a stop cut, and ends the sessions a crash left open.
     fn enter_scope(&self, scope: &str) {
         let workbench = self.api.workbench().clone();
         workbench.set_scope(scope);
+        // The service started before it knew whose sessions to look at: the turns its last stop cut go on now.
+        workbench.resume_cut_turns();
         // Once per run: the list of lost sessions is taken by the first call.
         nexus_task::spawn(async move { workbench.end_lost_sessions().await });
     }

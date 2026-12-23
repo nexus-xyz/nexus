@@ -6,10 +6,10 @@ name: mobile
 
 on:
   pull_request:
-    paths: ["apps/mobile/**", "packages/kit/**", "crates/nexus-protocol/conformance/**", "crates/nexus-protocol/protocol.json", "package.json", "package-lock.json", "vitest.config.ts", "tsconfig.base.json", ".github/workflows/mobile.yml"]
+    paths: ["apps/mobile/**", "packages/kit/**", "crates/nexus-protocol/conformance/**", "crates/nexus-protocol/protocol.json", "crates/nexus-session-types/fixtures/**", "crates/nexus-view-models/fixtures/**", "crates/nexus-session-store/fixtures/**", "crates/nexus-theme-rules/fixtures/**", "crates/nexus-client/tests/e2e-vectors.json", "crates/nexus-workbench/tests/fixtures/device-trust-pin.json", "package.json", "package-lock.json", "vitest.config.ts", "tsconfig.base.json", ".github/workflows/mobile.yml"]
   push:
     branches: [main]
-    paths: ["apps/mobile/**", "packages/kit/**", "crates/nexus-protocol/conformance/**", "crates/nexus-protocol/protocol.json", "package.json", "package-lock.json", "vitest.config.ts", "tsconfig.base.json", ".github/workflows/mobile.yml"]
+    paths: ["apps/mobile/**", "packages/kit/**", "crates/nexus-protocol/conformance/**", "crates/nexus-protocol/protocol.json", "crates/nexus-session-types/fixtures/**", "crates/nexus-view-models/fixtures/**", "crates/nexus-session-store/fixtures/**", "crates/nexus-theme-rules/fixtures/**", "crates/nexus-client/tests/e2e-vectors.json", "crates/nexus-workbench/tests/fixtures/device-trust-pin.json", "package.json", "package-lock.json", "vitest.config.ts", "tsconfig.base.json", ".github/workflows/mobile.yml"]
 
 permissions:
   contents: read

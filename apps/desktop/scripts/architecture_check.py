@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A ratchet for the desktop app's architecture: some counts may only go down, and some imports are not allowed.
+"""A ratchet for the desktop app and the session engine: some counts may only go down, and some imports are not allowed.
 
     python3 apps/desktop/scripts/architecture_check.py            # compare with architecture_baseline.json
     python3 apps/desktop/scripts/architecture_check.py --update   # rewrite the baseline (after a count went down)
@@ -14,6 +14,16 @@ Counts, taken from the `.rs` files under `apps/desktop/src` (comments are stripp
   sync_calls               `self.sync_*(` calls
   direct_view_assignments  `self.view = ` assignments
   top_level_modules        `.rs` files directly in src/
+
+Counts of the session engine, taken from `crates/nexus-workbench/src` outside test files:
+
+  engine_live_state_fields fields of `struct LiveState`, the state of one agent run
+  engine_inner_fields      fields of `struct Inner` in lib.rs, what every session shares
+  engine_impl_files        files with an `impl Workbench` block
+  engine_lib_lines         lines of lib.rs, comments and tests included
+
+Many pull requests change the engine at once, so its baselines are limits with a little room (ENGINE_ROOM). `--update`
+lowers them to today's count plus that room, and never raises them. Raise one by hand, and say why in the PR body.
 
 A count above its baseline fails the check. A count below it only prints a note: the ratchet blocks growth, never
 cleanup. Layer rules apply to the folders that exist (`src/ui`, `src/services`, `src/models`) and print `path:line`.
@@ -37,6 +47,7 @@ import tempfile
 from pathlib import Path
 
 DESKTOP = Path(__file__).resolve().parent.parent
+ENGINE_SRC = "crates/nexus-workbench/src"
 BASELINE = Path(__file__).resolve().parent / "architecture_baseline.json"
 
 # Where the code should go instead, printed when a count grows.
@@ -48,6 +59,19 @@ ADVICE = {
     "sync_calls": "Let the model that owns the data update its views itself, rather than Workspace calling sync_*. See apps/desktop/ARCHITECTURE.md.",
     "direct_view_assignments": "Change the view through the model or view that owns it, not by assigning `self.view`. See apps/desktop/ARCHITECTURE.md.",
     "top_level_modules": "Put new code in the folder of the feature it belongs to, not next to main.rs. See apps/desktop/ARCHITECTURE.md.",
+    "engine_live_state_fields": "Group a feature's run state in its own struct, and hold that struct as one field.",
+    "engine_inner_fields": "Group a feature's shared state in its own struct, and hold that struct as one field.",
+    "engine_impl_files": "Write a plain function or a method on the feature's own type. Call it from a file that already has an `impl Workbench`.",
+    "engine_lib_lines": "Put new code in the module of its feature, not in crates/nexus-workbench/src/lib.rs.",
+}
+
+# How far above today's count `--update` sets an engine limit. A count further below its limit than this gets the note
+# that asks for a lower one.
+ENGINE_ROOM = {
+    "engine_live_state_fields": 3,
+    "engine_inner_fields": 6,
+    "engine_impl_files": 18,
+    "engine_lib_lines": 400,
 }
 
 # One line per new item: what to do about it. `{name}` is the item's name.
@@ -60,6 +84,11 @@ FIX = {
     "sync_calls": "new `self.{name}(` call: let the owner of the data update its views itself.",
     "direct_view_assignments": "new `self.view =`: go through `set_view`.",
     "top_level_modules": "new file src/{name}: put it in the folder of its feature (src/models or a feature folder), or in the services or ui crate.",
+    "engine_live_state_fields": "new field `{name}` in LiveState: put it in its feature's own state struct, "
+    "e.g. SteeredNotices in steered_notices.rs, and hold that struct as one field.",
+    "engine_inner_fields": "new field `{name}` in Inner: put it in its feature's own state struct, "
+    "e.g. Terminals in terminal/mod.rs, and hold that struct as one field.",
+    "engine_impl_files": "new `impl Workbench` file: write plain functions, or methods on the feature's own type.",
 }
 
 # folder under src/ -> `crate::` paths its files must not reach into.
@@ -72,6 +101,8 @@ LAYERS = {
 
 def strip_comment(line: str) -> str:
     """Cut a `//` comment off a line, leaving `//` inside a string literal alone."""
+    if "//" not in line:
+        return line
     in_str = False
     i = 0
     while i < len(line):
@@ -95,10 +126,10 @@ def rust_files(src: Path) -> list[Path]:
     return sorted(p for p in src.rglob("*.rs") if "target" not in p.relative_to(src).parts)
 
 
-def workspace_fields(lines: list[str]) -> list[tuple[str, int]]:
-    """Field starts at brace depth 1 inside `pub struct Workspace { ... }` as (name, line); attributes and wrapped types are skipped."""
+def struct_fields(lines: list[str], struct: str) -> list[tuple[str, int]]:
+    """Field starts at brace depth 1 inside `struct <struct> { ... }` as (name, line); attributes and wrapped types are skipped."""
     text = "\n".join(lines)
-    m = re.search(r"\bpub\s+struct\s+Workspace\b[^{;]*\{", text)
+    m = re.search(r"\bstruct\s+%s\b[^{;]*\{" % struct, text)
     if not m:
         return []
     depth, i, body = 1, m.end(), []
@@ -132,7 +163,7 @@ def layer_violations(src: Path, files: list[Path]) -> list[str]:
 
 
 def is_test_file(rel: Path) -> bool:
-    return rel.name == "tests.rs" or rel.stem.endswith("_tests") or "tests" in rel.parts[:-1]
+    return rel.name == "tests.rs" or rel.stem.endswith(("_tests", "_test")) or "tests" in rel.parts[:-1]
 
 
 Item = tuple[str, str, int]  # (name, path relative to the repository root, line)
@@ -145,9 +176,9 @@ def find_items(desktop: Path) -> tuple[dict[str, list[Item]], list[str]]:
     lines = {p: code_lines(p) for p in files}
     workspace_impl = {p: any(re.search(r"\bimpl\s+Workspace\b", line) for line in lines[p]) for p in files}
     shown = lambda p: "apps/desktop/src/" + p.relative_to(src).as_posix()
-    items: dict[str, list[Item]] = {k: [] for k in ADVICE}
+    items: dict[str, list[Item]] = {k: [] for k in ADVICE if k not in ENGINE_ROOM}
     mod = src / "workspace" / "mod.rs"
-    items["workspace_fields"] = [(n, shown(mod), ln) for n, ln in workspace_fields(lines.get(mod, []))]
+    items["workspace_fields"] = [(n, shown(mod), ln) for n, ln in struct_fields(lines.get(mod, []), "Workspace")]
     seen_env: set[str] = set()
     for p in files:
         rel = p.relative_to(src)
@@ -170,6 +201,29 @@ def find_items(desktop: Path) -> tuple[dict[str, list[Item]], list[str]]:
                 for _ in re.findall(r"\bself\.view\s*=(?!=)", line):
                     items["direct_view_assignments"].append(("view", shown(p), n))
     return items, layer_violations(src, files)
+
+
+def engine_items(root: Path) -> dict[str, list[Item]]:
+    """Every occurrence behind each engine count but `engine_lib_lines`, under the repository root `root`."""
+    src = root / ENGINE_SRC
+    items: dict[str, list[Item]] = {k: [] for k in ENGINE_ROOM if k != "engine_lib_lines"}
+    for p in rust_files(src):
+        rel = p.relative_to(src)
+        if is_test_file(rel):
+            continue
+        shown, lines = f"{ENGINE_SRC}/{rel.as_posix()}", code_lines(p)
+        items["engine_live_state_fields"] += [(n, shown, ln) for n, ln in struct_fields(lines, "LiveState")]
+        if rel.as_posix() == "lib.rs":
+            items["engine_inner_fields"] = [(n, shown, ln) for n, ln in struct_fields(lines, "Inner")]
+        at = next((n for n, line in enumerate(lines, 1) if re.search(r"\bimpl\s+(?:\w+::)*Workbench\b", line)), None)
+        if at:
+            items["engine_impl_files"].append((rel.name, shown, at))
+    return items
+
+
+def engine_lib_lines(root: Path) -> int:
+    lib = root / ENGINE_SRC / "lib.rs"
+    return len(lib.read_text(encoding="utf-8", errors="replace").splitlines()) if lib.exists() else 0
 
 
 # The folders the crate split moves first, bottom up (ARCHITECTURE.md, "Plan for step 4").
@@ -267,14 +321,15 @@ def base_items(desktop: Path) -> dict[str, list[Item]] | None:
     if base is None:
         return None
     root = git("rev-parse", "--show-toplevel", cwd=desktop)
-    tar = git("archive", base.decode().strip(), "apps/desktop/src", cwd=Path(root.decode().strip())) if root else None
+    folders = ["apps/desktop/src", ENGINE_SRC]
+    tar = git("archive", base.decode().strip(), *folders, cwd=Path(root.decode().strip())) if root else None
     if not tar:
         return None
     tmp = Path(tempfile.mkdtemp(prefix="arch-base-"))
     try:
         with tarfile.open(fileobj=io.BytesIO(tar)) as t:
             t.extractall(tmp, filter="data") if hasattr(tarfile, "data_filter") else t.extractall(tmp)
-        return find_items(tmp / "apps" / "desktop")[0]
+        return find_items(tmp / "apps" / "desktop")[0] | engine_items(tmp)
     except (tarfile.TarError, OSError):
         return None
     finally:
@@ -299,8 +354,16 @@ def new_items(name: str, now: list[Item], before: dict[str, list[Item]] | None) 
     return fresh
 
 
-def main(argv: list[str] | None = None, desktop: Path = DESKTOP, baseline_path: Path = BASELINE) -> int:
-    parser = argparse.ArgumentParser(description="Architecture ratchet for apps/desktop.")
+def lowered(counts: dict[str, int], baseline: dict[str, int]) -> dict[str, int]:
+    """The baseline `--update` writes: today's counts, and for the engine today's count plus its room, never raised."""
+    return {k: min(n + ENGINE_ROOM[k], baseline.get(k, n + ENGINE_ROOM[k])) if k in ENGINE_ROOM else n for k, n in counts.items()}
+
+
+def main(
+    argv: list[str] | None = None, desktop: Path = DESKTOP, baseline_path: Path = BASELINE, root: Path | None = None
+) -> int:
+    """`root`: the repository, which holds the engine. None: the one `desktop` is in."""
+    parser = argparse.ArgumentParser(description="Architecture ratchet for apps/desktop and the session engine.")
     parser.add_argument("--update", action="store_true", help="rewrite the baseline with today's counts")
     parser.add_argument(
         "--split", action="store_true", help="print what keeps each folder from its own crate, and check nothing"
@@ -309,20 +372,21 @@ def main(argv: list[str] | None = None, desktop: Path = DESKTOP, baseline_path: 
     if args.split:
         print_split(split_readiness(desktop))
         return 0
+    root = root or desktop.parent.parent
     items, violations = find_items(desktop)
-    counts = {k: len(v) for k, v in items.items()}
+    items |= engine_items(root)
+    counts = {k: len(v) for k, v in items.items()} | {"engine_lib_lines": engine_lib_lines(root)}
 
+    baseline = json.loads(baseline_path.read_text()) if baseline_path.exists() else {}
     if args.update:
-        baseline_path.write_text(json.dumps(counts, indent=2) + "\n")
+        baseline = lowered(counts, baseline)
+        baseline_path.write_text(json.dumps(baseline, indent=2) + "\n")
         print(f"Wrote {baseline_path.name}.")
-        baseline = counts
-    else:
-        baseline = json.loads(baseline_path.read_text())
 
     width = max(map(len, counts))
-    print(f"{'count':<{width}}  now  baseline")
+    print(f"{'count':<{width}}  {'now':>6}  baseline")
     for name, now in counts.items():
-        print(f"{name:<{width}}  {now:>3}  {baseline.get(name, 0):>8}")
+        print(f"{name:<{width}}  {now:>6}  {baseline.get(name, 0):>8}")
 
     failed = False
     before = None
@@ -333,10 +397,10 @@ def main(argv: list[str] | None = None, desktop: Path = DESKTOP, baseline_path: 
             print(f"\nFAIL {name}: {now}, baseline {base}. {ADVICE[name]}")
             if before is None:
                 before = base_items(desktop) or {}
-            for n, path, line in new_items(name, items[name], before or None)[:20]:
+            for n, path, line in new_items(name, items.get(name, []), before or None)[:20]:
                 print(f"  {path}:{line}: {FIX[name].format(name=n)}")
             print("  If the growth is truly needed, raise the baseline in this PR and say why in the PR body.")
-        elif now < base:
+        elif now + ENGINE_ROOM.get(name, 0) < base:
             print(
                 f"\nNote: {name} went down ({now}, baseline {base}). Nice. Run "
                 "`python3 apps/desktop/scripts/architecture_check.py --update` and commit the new baseline."

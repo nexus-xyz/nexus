@@ -2603,6 +2603,16 @@ export const ERROR_CODES = [
     "meaning": "The action needs the person to confirm."
   },
   {
+    "code": "action_not_found",
+    "type": "not_found",
+    "meaning": "This server offers no such app action."
+  },
+  {
+    "code": "policy_locked",
+    "type": "permission_error",
+    "meaning": "A managed policy holds this setting. The person cannot change it either."
+  },
+  {
     "code": "client_scope",
     "type": "permission_error",
     "meaning": "The token's scopes do not allow this operation."

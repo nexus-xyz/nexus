@@ -53,10 +53,16 @@ const SKIPPED: &[(&str, &str)] = &[
         "terminal-lagged",
         "a slow app's output waits with the terminal, so no subscription ends",
     ),
-    ("queue", NO_WORDS),
-    ("interrupt", NO_WORDS),
-    ("queue-words", NO_WORDS),
-    ("stop-holds-queue", NO_WORDS),
+    ("queue", LOGS_AT_ONCE),
+    (
+        "interrupt",
+        "send now adds the message to the running turn, and does not stop it",
+    ),
+    ("queue-words", LOGS_AT_ONCE),
+    (
+        "stop-holds-queue",
+        "only a chat holds what waits, and this host runs coding sessions",
+    ),
     (
         "session-list",
         "this test's sessions start with none archived, and list pushes wait a second on a clock that stands still",
@@ -77,7 +83,9 @@ const SKIPPED: &[(&str, &str)] = &[
 
 const GUEST: &str = "a client with the host's token is the owner, and Gateway keeps anyone else out";
 
-const NO_WORDS: &str = "this host does not send the words of the messages that wait yet";
+// `commands_tests.rs` has the queue's tests.
+const LOGS_AT_ONCE: &str =
+    "this host stores a message when it is sent, also one that waits, so the events have other places";
 // `row_facts_tests.rs` has these rules' tests.
 const CLOCK: &str = "the host stores its machine's time, which no test moves";
 
@@ -129,6 +137,10 @@ fn summary(row: &Value) -> Map<String, Value> {
         let resets_at = limited.get("resetsAt").map(|_| ms(limited, "resetsAt"));
         let stop = json!({"resetsAt": resets_at, "scheduled": limited["scheduled"]});
         summary.insert("limited".to_owned(), stop);
+    }
+    if let Some(from) = row.get("handoffFrom") {
+        let from = json!({"threadId": from["session"], "title": from["title"], "agent": from["agent"]});
+        summary.insert("handoffFrom".to_owned(), from);
     }
     // A scenario's agent that no host knows stands for one with no fast mode.
     let known = row["agent"].as_str().and_then(SessionAgent::parse);
