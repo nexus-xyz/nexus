@@ -15,7 +15,7 @@ gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 # The pinned prompt's floating ground and the palette.
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 # The transcript's blocks (`code::Block`) and a session being made (`state.rs`).
-nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions", default-features = false }
 # A message edited in place (`state.rs`).
 nexus-desktop-composer = { path = "../nexus-desktop-composer" }
 # The transcript's rows, shared with the browser app.
