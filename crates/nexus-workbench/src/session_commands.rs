@@ -2,22 +2,28 @@
 //! They take the protocol's arguments: a turn's id where [`Api`] takes a `seq`, and an attachment's id for a file.
 //! The caller checks that its client may see the session.
 
+use std::collections::BTreeMap;
+use std::time::Duration;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use nexus_protocol::args::{
     AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, QueueChange, SendSessionMessageAnswer,
     SendSessionMessageArgs, UpdateSessionArgs, UploadAttachmentArgs,
 };
-use nexus_protocol::prompt_events::{always_suggestion, session_suggestion};
+use nexus_protocol::prompt_events::{always_suggestion, question_name, session_suggestion, unfit_answers};
 use nexus_protocol::turns::{Decision as Asked, PromptKind};
+use nexus_protocol::wire::Time;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::api::{Api, UpdateArgs};
 use crate::attachments::{self, About, FileInput};
-use crate::event::{Decision, Image, WbEvent};
+use crate::event::{Decision, Image, SessionAgent, WbEvent};
 use crate::turn_results::message_turn_id;
-use crate::{IMAGE_TYPES, MAX_IMAGE_BYTES, REQUEST_GONE, Result, Workbench, git, open_prompts};
+use crate::{
+    IMAGE_TYPES, MAX_IMAGE_BYTES, REQUEST_GONE, Result, Workbench, driver, git, now_ms, open_prompts, session_name,
+};
 
 /// Why a command was not done.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +32,8 @@ pub enum Refusal {
     PromptNotOpen,
     /// No message of the session has this turn.
     NoTurn,
+    /// Another session has the name.
+    NameTaken,
     /// The argument with this name is at fault.
     Argument(&'static str, String),
     /// The person has to agree first: work would be lost.
@@ -40,6 +48,18 @@ impl From<String> for Refusal {
     }
 }
 
+/// How long a change waits for the running agent to take it: this pause, this many times. An agent that starts or that
+/// is slow takes it later, and its row changes then.
+const AGENT_ANSWERS: (Duration, u32) = (Duration::from_millis(20), 100);
+
+/// The end of a snooze in epoch milliseconds. 0 wakes the session, and so does each time in the past.
+fn snooze_end(until: &Time) -> std::result::Result<i64, Refusal> {
+    let until = chrono::DateTime::parse_from_rfc3339(&until.0)
+        .map_err(|_| Refusal::Argument("snoozedUntil", "This is not an RFC 3339 time.".into()))?
+        .timestamp_millis();
+    Ok(if until > now_ms() { until } else { 0 })
+}
+
 type Done<T = ()> = std::result::Result<T, Refusal>;
 
 /// A name of the app's as this host keeps it: plain, and of one length.
@@ -48,14 +68,24 @@ fn plain_name(of: &str) -> String {
     digest.iter().take(16).map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The answers of a question's prompt. The protocol has one text for the whole prompt, so it answers each question.
-fn answers(input: &Value, text: &str) -> Map<String, Value> {
-    let questions = input.get("questions").and_then(Value::as_array);
-    let names = questions
-        .into_iter()
-        .flatten()
-        .filter_map(|question| question.get("question").and_then(Value::as_str));
-    names.map(|name| (name.to_owned(), text.into())).collect()
+/// The answers of a question's prompt, in the form its agent reads: by the question's `id` as a list, or by its text
+/// with the entries joined. `given` has each question's own entries. With none, `text` answers every question.
+pub(crate) fn answers(input: &Value, given: Option<&BTreeMap<String, Vec<String>>>, text: &str) -> Map<String, Value> {
+    let questions = input.get("questions").and_then(Value::as_array).into_iter().flatten();
+    let answer = |question: &Value| {
+        let key = question_name(question)?;
+        let entries = match given {
+            Some(given) => given.get(key)?.clone(),
+            None => vec![text.to_owned()],
+        };
+        let value: Value = if question.get("id").is_some_and(Value::is_string) {
+            entries.into()
+        } else {
+            entries.join(", ").into()
+        };
+        Some((key.to_owned(), value))
+    };
+    questions.filter_map(answer).collect()
 }
 
 /// The queued message to place `message` before, so that it is number `position` (from 1). None: it goes last.
@@ -220,6 +250,10 @@ impl Api {
     /// `answerSessionPrompt`: with one of the decisions the prompt offers.
     pub async fn answer_session_prompt(&self, args: AnswerSessionPromptArgs) -> Done {
         let (session, request) = (args.session, args.request_id);
+        if args.answers.is_some() && args.decision != Asked::Allow {
+            let reason = "Only an allowed prompt has answers.".to_owned();
+            return Err(Refusal::Argument("answers", reason));
+        }
         let opened = self
             .wb
             .open_approval(&session, &request)?
@@ -241,12 +275,18 @@ impl Api {
             return Err(Refusal::PromptNotOpen);
         };
         let message = args.message.filter(|message| !message.trim().is_empty());
+        let given = args.answers.as_ref();
+        if let Some(reason) = given.and_then(|given| unfit_answers(input, given)) {
+            return Err(Refusal::Argument("answers", reason));
+        }
         let answers = match (prompt.kind, decision, &message) {
-            (PromptKind::Question, Decision::Allow, None) => {
+            (PromptKind::Question, Decision::Allow, None) if given.is_none() => {
                 let reason = "An answer to a question needs its text.".to_owned();
                 return Err(Refusal::Argument("message", reason));
             }
-            (PromptKind::Question, Decision::Allow, Some(text)) => Some(answers(input, text)),
+            (PromptKind::Question, Decision::Allow, text) => {
+                Some(answers(input, given, text.as_deref().unwrap_or_default()))
+            }
             _ => None,
         };
         let rule = match args.decision {
@@ -263,13 +303,19 @@ impl Api {
 
     /// `configureSession`: another agent first, then what changes with the session's own.
     pub async fn configure_session(&self, args: ConfigureSessionArgs) -> Done {
-        if args.fast == Some(true) {
-            // No row of this host has `fast` yet.
+        let now = self.wb.record(&args.session)?.summary;
+        let agent = match &args.agent {
+            Some(agent) => SessionAgent::parse(agent)
+                .ok_or_else(|| Refusal::Argument("agent", "This host does not know this agent.".into()))?,
+            None => now.agent,
+        };
+        let can_be_fast = driver::fast_allowed(agent, now.via);
+        if args.fast == Some(true) && !can_be_fast {
             return Err(Refusal::Argument("fast", "This session cannot have fast mode.".into()));
         }
-        let now = self.wb.record(&args.session)?.summary;
+        let mut fast = args.fast.filter(|_| can_be_fast);
         let (mut model, mut effort) = (args.model, args.effort);
-        if let Some(agent) = args.agent.filter(|agent| *agent != now.agent.as_str()) {
+        if agent != now.agent {
             let switch = json!({
                 "threadId": args.session,
                 "expectedAgent": now.agent,
@@ -278,35 +324,58 @@ impl Api {
                 "effort": effort.take().filter(|effort| !effort.is_empty()),
                 "via": now.via,
                 "account": null,
-                "fast": now.fast,
+                "fast": fast.take().unwrap_or(now.fast) && can_be_fast,
             });
             self.call("wb_thread_switch_agent", switch).await?;
         }
-        if model.is_none() && effort.is_none() && args.mode.is_none() {
+        if model.is_none() && effort.is_none() && args.mode.is_none() && fast.is_none() {
             return Ok(());
         }
         let changes = UpdateArgs {
-            thread_id: args.session,
+            thread_id: args.session.clone(),
             model,
             effort,
+            fast,
             permission_mode: args.mode,
             ..UpdateArgs::default()
         };
         self.thread_update(changes).await?;
+        // A running agent takes a change a moment later, and the row says only what is in force.
+        for _ in 0..AGENT_ANSWERS.1 {
+            if self.wb.pending(&args.session).is_none() {
+                break;
+            }
+            tokio::time::sleep(AGENT_ANSWERS.0).await;
+        }
         Ok(())
     }
 
     /// `updateSession`.
     pub async fn update_session(&self, args: UpdateSessionArgs) -> Done {
-        if args.continue_at_reset == Some(true) {
-            // No row of this host has `limited` yet.
+        let now = self.wb.record(&args.session)?.summary;
+        if args.continue_at_reset == Some(true) && now.limited.is_none_or(|stop| stop.resets_at.is_none()) {
             let reason = "The session does not wait for a usage limit's reset.";
             return Err(Refusal::Argument("continueAtReset", reason.into()));
         }
+        if let Some(name) = args.name.as_deref().filter(|name| !name.is_empty()) {
+            session_name::check(name).map_err(|reason| Refusal::Argument("name", reason))?;
+            let holder = self.wb.store().thread_named(name)?;
+            if holder.is_some_and(|holder| holder != args.session) {
+                return Err(Refusal::NameTaken);
+            }
+        }
+        let snoozed_until = args.snoozed_until.as_ref().map(snooze_end).transpose()?;
         let changes = UpdateArgs {
             thread_id: args.session,
             title: args.title,
             archived: args.archived,
+            pinned: args.pinned,
+            settled: args.settled,
+            // Brought back by the person: the merge of a pull request does not settle it again.
+            keep_listed: args.settled.filter(|settled| !settled).map(|_| true),
+            snoozed_until,
+            continue_at_reset: args.continue_at_reset,
+            name: args.name,
             ..UpdateArgs::default()
         };
         self.thread_update(changes).await?;

@@ -5,10 +5,7 @@ use super::*;
 
 impl ConnectorsPage {
     pub(super) fn render_mine_page(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let mut page = v_flex().w_full().child(ui::lead(
-            "Your own accounts on other services. Agents act as you through them.",
-            palette,
-        ));
+        let mut page = v_flex().relative().w_full().child(self.measure_column(cx));
         let rights = match &self.me {
             Load::Loading => return page.child(ui::skeleton(5, palette).mt(px(16.))),
             Load::Failed(error) => {
@@ -19,9 +16,17 @@ impl ConnectorsPage {
             Load::Ready(rights) => *rights,
         };
         let link = rights.manage.then_some((ORG_RULES_LINK, ORG_ADDRESS));
-        page = page
-            .child(self.render_scope(Lucide::User, "Only you see and change these".into(), link, palette))
-            .child(self.render_toolbar(palette, cx));
+        page = page.child(
+            div()
+                .mb(px(20.))
+                .text_size(px(14.))
+                .text_color(palette.muted)
+                .child("Agents use your accounts on these services."),
+        );
+        if link.is_some() {
+            page = page.child(self.render_scope(Lucide::User, "Only you see and change these".into(), link, palette));
+        }
+        page = page.child(self.render_toolbar(palette, cx));
         if !self.refresh_errors.is_empty() {
             page = page.child(self.refresh_banner(palette));
         }

@@ -80,6 +80,15 @@ export default {
     await t.shot("expired");
   },
 
+  async "a sign-in withdrawn on another device"(t) {
+    const app = await t.open("/acme/sessions/cs_1");
+    t.gateway.withdrawn.add("token-1");
+    await app.openChat("cs_2");
+    const text = await app.until((text) => text.messages.length > 0 && /Wasm/.test(text.title), 4000); await t.shot("withdrawn");
+    t.check(text?.messages.length === 12, "asks nexus.inc for a new token at once and opens the chat");
+    t.check(text?.alert === "", `nothing is said, got "${text?.alert}"`);
+  },
+
   async "sign-in ends while a message is sent"(t) {
     const app = await t.open("/acme/sessions/cs_1");
     // Gateway closes the connection of a sign-in that ended, at any moment. Here it happens as Enter is pressed.

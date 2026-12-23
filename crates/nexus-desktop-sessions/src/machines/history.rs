@@ -25,8 +25,7 @@ use super::{Caller, Followed, Machines, remote_page};
 /// How many pages of the machine's [`bridge`] reads, back from its latest, to meet Gateway's copy.
 pub(super) const BRIDGE_PAGES: usize = 20;
 
-/// What an event Gateway did not keep (over its per-event cap) shows in its place.
-pub const OMITTED: &str = "This item was too large to keep.";
+pub use nexus_desktop_transcript::read::OMITTED;
 
 /// What Gateway's history held for a cloud session, as last asked.
 #[derive(Debug, Clone, PartialEq, Eq)]

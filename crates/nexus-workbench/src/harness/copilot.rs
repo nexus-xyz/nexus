@@ -6,8 +6,7 @@ use serde_json::Value;
 
 use super::{
     AccountFolders, AppTools, Harness, Instructions, LauncherDelivery, LinkedPolicy, McpDelivery, McpStatus,
-    ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures,
-    TaskControlHints, effort_under,
+    ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, effort_under,
 };
 use crate::acp::{Driver, Profile};
 use crate::driver::{Protocol, Start};
@@ -50,13 +49,6 @@ impl Harness for Copilot {
             local_only: true,
             deny_reason_as_message: true,
             steers_mid_turn: false,
-        }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        TaskControlHints {
-            update_to_stop: "This agent does not offer task controls.",
-            cannot_background: "This agent does not offer background tasks.",
         }
     }
 

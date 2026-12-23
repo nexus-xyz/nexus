@@ -64,12 +64,14 @@ pub fn build(ctx: Ctx, side: Side, window: &mut Window, cx: &mut App) -> Option<
             ctx,
             side,
             gallery: gallery::Gallery::default(),
+            columns: 1,
             abilities: HashMap::new(),
             abilities_open: None,
             me: Load::Loading,
             catalog: Load::Loading,
             connections: Load::Loading,
             availability: None,
+            access_review: None,
             chat: None,
             open: None,
             inputs: HashMap::new(),
@@ -127,6 +129,7 @@ pub fn row_anchor(connector: &str) -> Option<&'static str> {
     }
 }
 
+mod access_review;
 /// Discover (`assistant_views/discover.rs`) reads its `short_line` too.
 pub(super) mod cards;
 mod gallery;
@@ -138,6 +141,7 @@ mod shelves;
 mod state;
 #[cfg(test)]
 mod tests;
+mod tiles;
 mod view;
 
 #[cfg(test)]

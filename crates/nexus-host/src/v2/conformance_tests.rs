@@ -8,17 +8,17 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures::stream::{SplitSink, SplitStream};
 use futures::{FutureExt, SinkExt, StreamExt};
-use nexus_protocol::conformance::{AsyncTarget, Received, Scenario, Setup, Vars, bundled, play};
+use nexus_protocol::conformance::{AsyncTarget, Received, Scenario, Setup, Step, Vars, bundled, play};
 use nexus_protocol::hello::Limits;
 use nexus_workbench::api::Api;
 use nexus_workbench::core_test::{Facts, PlayedSession};
-use nexus_workbench::event::WbEvent;
+use nexus_workbench::event::{SessionAgent, WbEvent};
 use nexus_workbench::process::Shell;
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::shell_pty::{self, Shells};
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, Workbench};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::io::DuplexStream;
 use tokio::sync::watch;
 use tokio_tungstenite::WebSocketStream;
@@ -39,22 +39,15 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-shared-repository", GUEST),
     ("workspace-shared-no-repository", GUEST),
     ("workspace-owner-only", GUEST),
-    ("acted-at", NOT_SAID),
-    ("attention-at", NOT_SAID),
-    ("listing", NOT_SAID),
-    ("agent-settings", NOT_SAID),
-    ("rest-facts", NOT_SAID),
-    ("continue-after-limit", NOT_SAID),
-    ("fast-mode", NOT_SAID),
-    ("session-name", NOT_SAID),
+    ("workspace-shared-extras", GUEST),
+    (
+        "account",
+        "this host has no list of the person's organizations and projects",
+    ),
     ("ui-who-answers", GUEST),
     (
         "terminal-lagged",
         "a slow app's output waits with the terminal, so no subscription ends",
-    ),
-    (
-        "terminal-shared-command",
-        "this host does not offer the commands that the agent and the person share yet",
     ),
     ("queue", NO_WORDS),
     ("interrupt", NO_WORDS),
@@ -68,12 +61,24 @@ const SKIPPED: &[(&str, &str)] = &[
         "chat-settings",
         "this host runs coding sessions, so it has no chat to set a team or web search on",
     ),
+    ("acted-at", CLOCK),
+    ("attention-at", CLOCK),
+    ("continue-after-limit", CLOCK),
+    (
+        "listing",
+        "a settle ends the session's agent, and the next message starts a real one",
+    ),
+    ("rest-facts", "a played agent leaves no work in the background"),
 ];
 
 const GUEST: &str = "a client with the host's token is the owner, and Gateway keeps anyone else out";
 
-const NOT_SAID: &str = "the rows of this host do not have these optional facts yet";
 const NO_WORDS: &str = "this host does not send the words of the messages that wait yet";
+// `row_facts_tests.rs` has these rules' tests.
+const CLOCK: &str = "the host stores its machine's time, which no test moves";
+
+/// A session of a server that does not send every optional fact. Each row of this host has them.
+const OLDER: &str = "cs_old";
 
 /// The folders of scenarios this host does not play. It offers no operation of theirs, except of `start`: those
 /// scenarios name agents, models and places of their own, and this host answers what the computer has
@@ -96,6 +101,50 @@ fn limits(server: &Server, changed: &Map<String, Value>) -> Limits {
         limits[name] = value.clone();
     }
     serde_json::from_value(limits).expect("a scenario's limits")
+}
+
+/// What a scenario's row says of its agent and its listing, as a session's summary has it.
+fn summary(row: &Value) -> Map<String, Value> {
+    let mut summary = Map::new();
+    for (field, own) in [
+        ("model", "model"),
+        ("mode", "permissionMode"),
+        ("effort", "effort"),
+        ("fast", "fast"),
+    ] {
+        if let Some(value) = row.get(field).filter(|value| !value.is_null()) {
+            summary.insert(own.to_owned(), value.clone());
+        }
+    }
+    for (field, own) in [("actedAt", "actedAt"), ("attentionAt", "listedAt")] {
+        if row.get(field).is_some() {
+            summary.insert(own.to_owned(), ms(row, field).into());
+        }
+    }
+    if let Some(limited) = row.get("limited") {
+        let resets_at = limited.get("resetsAt").map(|_| ms(limited, "resetsAt"));
+        let stop = json!({"resetsAt": resets_at, "scheduled": limited["scheduled"]});
+        summary.insert("limited".to_owned(), stop);
+    }
+    // A scenario's agent that no host knows stands for one with no fast mode.
+    let known = row["agent"].as_str().and_then(SessionAgent::parse);
+    let agent = known.unwrap_or(SessionAgent::Nexus);
+    summary.insert("agent".to_owned(), agent.as_str().into());
+    summary
+}
+
+/// The steps without those of the [`OLDER`] server's session: a call, and its answer.
+fn without_older(steps: Vec<Step>) -> Vec<Step> {
+    let mut calls = Vec::new();
+    let mut kept = Vec::new();
+    for step in steps {
+        match &step {
+            Step::Send(frame) if frame["args"]["session"] == OLDER => calls.push(frame["id"].clone()),
+            Step::Expect(frame) if frame.get("id").is_some_and(|id| calls.contains(id)) => {}
+            _ => kept.push(step),
+        }
+    }
+    kept
 }
 
 fn event(value: &Value) -> WbEvent {
@@ -139,6 +188,8 @@ pub(super) struct Host {
     texts: BTreeMap<(String, String), String>,
     limits: Limits,
     app: Option<App>,
+    /// Who the next client is.
+    pub(super) peer: Peer,
     paused: bool,
     stop: watch::Sender<bool>,
     _root: tempfile::TempDir,
@@ -169,9 +220,11 @@ impl Host {
         ));
         let config = Config {
             scope: SCOPE.into(),
+            terminal: true,
             ..Config::default()
         };
         let workbench = Workbench::new(Store::in_memory().expect("store"), host.clone(), config).expect("workbench");
+        workbench.play_commands();
         let home = root.path().to_path_buf();
         let folder = home.join("folder");
         std::fs::create_dir(&folder).expect("a folder");
@@ -204,11 +257,18 @@ impl Host {
             sessions: BTreeMap::new(),
             texts: BTreeMap::new(),
             app: None,
+            peer: Peer::Local,
             paused: false,
             stop: watch::channel(false).0,
             folder,
             _root: root,
         }
+    }
+
+    /// Makes it the service on a person's computer that nobody signed in.
+    pub(super) fn signs_out(&mut self) {
+        let server = Arc::get_mut(&mut self.server).expect("no client yet");
+        server.local = server.tools_host.clone();
     }
 
     /// Lets everything that can go on now go on. The clock stands still: the runtime has one thread for blocking work,
@@ -268,6 +328,7 @@ impl AsyncTarget for Host {
                 parent: text("parent"),
                 created_at: ms(row, "createdAt"),
                 updated_at: ms(row, "updatedAt"),
+                summary: summary(row),
                 folder: self.folder().to_path_buf(),
             };
             if let Some(workspace) = &session.workspace {
@@ -284,12 +345,21 @@ impl AsyncTarget for Host {
                 });
                 self.server.hub.v2.play_tools(&facts.id, tools.collect());
             }
-            for terminal in &session.terminals {
-                self.shells().play(&facts.id, &terminal.id, &terminal.output);
-            }
             let events: Vec<WbEvent> = session.events.iter().map(event).collect();
             let workbench = self.server.api.workbench();
             let played = workbench.play_session(&facts, &events).expect("a session");
+            for terminal in &session.terminals {
+                let (id, output) = (terminal.id.as_str(), terminal.output.as_str());
+                if terminal.kind == "command" {
+                    let (command, waits) = (
+                        terminal.command.as_deref(),
+                        terminal.state.as_deref() == Some("awaitingUser"),
+                    );
+                    workbench.play_command(&facts.id, id, command, waits, output);
+                } else {
+                    self.shells().play(&facts.id, id, output);
+                }
+            }
             self.sessions.insert(facts.id, played);
         }
     }
@@ -300,10 +370,10 @@ impl AsyncTarget for Host {
         let theirs = WebSocketStream::from_raw_socket(theirs, Role::Server, None).await;
         let (server, stop) = (self.server.clone(), self.stop.subscribe());
         if self.limits == super::limits(&self.server) {
-            nexus_task::spawn(serve_socket(theirs, server, stop, Peer::Local));
+            nexus_task::spawn(serve_socket(theirs, server, stop, self.peer));
         } else {
             let (sink, source) = theirs.split();
-            nexus_task::spawn(super::serve(sink, source, server, stop, Peer::Local, self.limits));
+            nexus_task::spawn(super::serve(sink, source, server, stop, self.peer, self.limits));
         }
         let ours = WebSocketStream::from_raw_socket(ours, Role::Client, None).await;
         let (sink, source) = ours.split();
@@ -324,8 +394,8 @@ impl AsyncTarget for Host {
             // The output of two writes can come in one push. A scenario expects one for each.
             self.settle().await;
         }
-        if frame["call"] == "deleteSession" {
-            // The host looks again whether the agent ended after a moment.
+        if frame["call"] == "deleteSession" || frame["call"] == "configureSession" {
+            // The host looks again after a moment: whether the agent ended, or took the change.
             self.settle().await;
             tokio::time::advance(std::time::Duration::from_millis(20)).await;
         }
@@ -377,14 +447,20 @@ impl AsyncTarget for Host {
                 Some(data) => STANDARD.decode(data).expect("base64"),
                 None => print["text"].as_str().expect("a text").as_bytes().to_vec(),
             };
-            self.shells()
-                .prints(print["terminal"].as_str().expect("a terminal"), &bytes);
+            let id = print["terminal"].as_str().expect("a terminal");
+            match self.shells().has(id) {
+                true => self.shells().prints(id, &bytes),
+                false => self.server.api.workbench().command_prints(id, &bytes),
+            }
             return;
         }
         if let Some(exit) = emit.get("exit") {
             let code = exit["exitCode"].as_u64().expect("a code") as u32;
-            self.shells()
-                .exits(exit["terminal"].as_str().expect("a terminal"), code);
+            let id = exit["terminal"].as_str().expect("a terminal");
+            match self.shells().has(id) {
+                true => self.shells().exits(id, code),
+                false => self.server.api.workbench().command_exits(id, code),
+            }
             return;
         }
         if let Some(ui) = emit.get("ui") {
@@ -455,7 +531,7 @@ fn the_host_plays_every_scenario_it_offers() {
     let mut skipped: Vec<&str> = SKIPPED.iter().map(|(name, _)| *name).collect();
     let mut failures = Vec::new();
     let mut played = 0;
-    for (folder, scenario) in scenarios() {
+    for (folder, mut scenario) in scenarios() {
         if NOT_PLAYED.contains(&folder.as_str()) {
             continue;
         }
@@ -464,6 +540,7 @@ fn the_host_plays_every_scenario_it_offers() {
             continue;
         }
         played += 1;
+        scenario.steps = without_older(scenario.steps);
         on_a_still_clock(async {
             let mut host = Host::new(scenario.setup.token.as_deref().unwrap_or("the-token"));
             if let Err(error) = play(&scenario, &mut host).await {

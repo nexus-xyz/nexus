@@ -166,6 +166,14 @@ pub struct StartAuthority {
     pub identity: Option<String>,
 }
 
+impl StartAuthority {
+    /// The account's name in the core protocol (`createSession`'s `account`). It says nothing of who it is.
+    pub fn account(&self) -> String {
+        let of = format!("{}\n{}", self.scope, self.identity.as_deref().unwrap_or_default());
+        uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, of.as_bytes()).to_string()
+    }
+}
+
 /// `wb_thread_update`'s arguments. `model: ""` and `effort: ""` go back to the default; a missing one is left.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1837,6 +1845,11 @@ impl Api {
         self.models.each(landed).await
     }
 
+    /// `agent` alone, with the models already known: [`crate::agent_models::Cache::known`].
+    pub(crate) async fn agent_known(&self, agent: SessionAgent) -> Result<AgentInfo> {
+        self.models.known(agent).await
+    }
+
     /// Whether the organization allows an agent's own plan, false when Gateway does not say within
     /// [`OVERVIEW_ORG_TIMEOUT`].
     pub(crate) async fn subscriptions_in_time(&self) -> bool {
@@ -2703,6 +2716,15 @@ impl Api {
     ) -> Result<ThreadSummary> {
         let path = self.machine.tool_path();
         self.wb.open_pull_request(thread_id, title, body, &path, footer).await
+    }
+
+    /// As [`Self::pull_request`], for the core protocol: the pull request's address.
+    pub async fn open_session_pull_request(
+        &self,
+        args: nexus_protocol::workspace::OpenSessionPullRequestArgs,
+    ) -> crate::workspace::Found<nexus_protocol::workspace::OpenSessionPullRequestAnswer> {
+        let path = self.machine.tool_path();
+        self.wb.open_session_pull_request(args, &path).await
     }
 
     /// The session's folder as git sees it (its git panel).

@@ -42,7 +42,7 @@ pub mod browser_routing;
 pub mod changes_source;
 pub mod chat_queue;
 mod checkpoint_scope;
-pub mod cite;
+pub use nexus_session_types::cite;
 pub mod claude;
 pub mod claude_transcripts;
 pub mod claude_trust;
@@ -73,7 +73,7 @@ pub mod core_test;
 pub mod created_pulls;
 pub mod credential_env;
 pub use nexus_session_types::crew_chips;
-pub mod crew_fold;
+pub use nexus_session_types::crew_fold;
 pub mod cycle;
 #[cfg(unix)]
 pub mod desktop_service;
@@ -99,7 +99,7 @@ pub mod hooks;
 pub mod idle_hold;
 pub mod inline_media;
 mod input_receipts;
-pub mod interrupt;
+pub use nexus_session_types::interrupt;
 pub mod lease;
 pub use nexus_session_types::limit_stop;
 pub mod lines;
@@ -157,7 +157,7 @@ pub mod pull_link;
 pub mod pushed_branches;
 mod queue_hold;
 mod queue_races;
-pub mod queued_delivery;
+pub use nexus_session_types::queued_delivery;
 mod queued_turns;
 pub mod reader;
 mod receipt;
@@ -197,7 +197,7 @@ pub mod session_tools;
 pub use nexus_session_types::session_tree;
 mod settle;
 pub mod setup;
-pub mod setup_timeline;
+pub use nexus_session_types::setup_timeline;
 #[cfg(target_os = "linux")]
 pub mod setup_user;
 pub mod shell_pty;
@@ -211,14 +211,14 @@ mod startup_memory;
 mod steered_notices;
 pub mod store;
 pub mod stream_snapshot;
-pub mod subagent;
+pub use nexus_session_types::subagent;
 pub mod subscription_usage;
 pub mod sync;
 pub mod terminal;
 pub mod tied_spawn;
 mod title;
 mod tool_images;
-pub mod tool_rows;
+pub use nexus_session_types::tool_rows;
 pub mod turn_files;
 pub mod turn_results;
 mod turn_stop;
@@ -227,7 +227,7 @@ pub mod update_restart;
 pub mod usage;
 mod voice_call;
 pub mod wake;
-pub mod work_folds;
+pub use nexus_session_types::work_folds;
 pub mod workspace;
 
 use crate::session_scope::SessionScope;
@@ -308,14 +308,7 @@ pub(crate) enum ByNexus {
 /// features: the app hides those actions on an older host.
 pub const PROJECT_PIN_ARCHIVE: &str = "project-pin-archive";
 
-/// The refusal of an answer to an approval or question the agent no longer waits on. A client that still shows the
-/// request drops it on this refusal ([`request_gone`]): no answer can reach it.
-pub const REQUEST_GONE: &str = "That request was already answered, or the agent withdrew it.";
-
-/// Whether `error`, as a client got it (a relay may add words around it), is [`REQUEST_GONE`].
-pub fn request_gone(error: &str) -> bool {
-    error.contains(REQUEST_GONE)
-}
+pub use nexus_session_types::event::{REQUEST_GONE, request_gone};
 
 /// How long a request about one task (`Workbench::task_stop` and the others) waits for the agent's answer.
 const TASK_ASK_WAIT: Duration = Duration::from_secs(5);
@@ -4076,6 +4069,14 @@ impl Workbench {
         Ok(())
     }
 
+    /// The account that is signed in now, for [`Self::check_start_scope`].
+    pub fn start_authority(&self) -> api::StartAuthority {
+        api::StartAuthority {
+            scope: self.config().scope,
+            identity: self.inner.host.session_choice_identity(),
+        }
+    }
+
     pub fn check_start_scope(&self, source: &api::StartAuthority) -> Result<()> {
         if self.in_scope(&source.scope) && self.inner.host.session_choice_identity() == source.identity {
             Ok(())
@@ -4790,9 +4791,9 @@ impl Workbench {
             .map(|stored| (stored.at, &stored.event));
         let sync_identity =
             sync_identity.filter(|identity| self.session_sync_identity(&source.scope).as_ref() == Some(identity));
-        let saved =
-            self.store()
-                .insert_thread_with_identity(&record, copied.chain([(now, &notice)]), sync_identity.as_ref());
+        let saved = self
+            .store()
+            .insert_thread_copy(&record, copied, (now, &notice), sync_identity.as_ref());
         // Not saved (a full disk): the worktree made for it goes too, so a failed fork leaves nothing behind.
         if let Err(error) = saved {
             if let Some(worktree) = record.summary.worktree.clone() {
@@ -4999,6 +5000,19 @@ impl Workbench {
         path: &str,
         footer: Option<&attribution::PrFooter>,
     ) -> Result<ThreadSummary> {
+        self.pull_request_url(thread_id, title, body, path, footer).await?;
+        Ok(self.record(thread_id)?.summary)
+    }
+
+    /// As [`Self::open_pull_request`]: the pull request's address.
+    pub(crate) async fn pull_request_url(
+        &self,
+        thread_id: &str,
+        title: &str,
+        body: &str,
+        path: &str,
+        footer: Option<&attribution::PrFooter>,
+    ) -> Result<String> {
         let record = self.record(thread_id)?;
         let worktree = record
             .summary
@@ -5042,7 +5056,8 @@ impl Workbench {
             if let Some(worktree) = record.summary.worktree.as_mut() {
                 worktree.add_pull(&url);
             }
-        })
+        })?;
+        Ok(url)
     }
 
     /// The folder the session's agent works in: its worktree, else its project's folder.
@@ -6731,7 +6746,11 @@ impl Workbench {
             }
             _ => None,
         };
-        let after: Vec<&str> = [place.as_deref(), trust.instructions.as_deref(), footer.as_deref()]
+        let inline_project = trust
+            .instructions
+            .as_deref()
+            .filter(|_| !matches!(instruction_channel, harness::Instructions::SessionFile(_)));
+        let after: Vec<&str> = [place.as_deref(), inline_project, footer.as_deref()]
             .into_iter()
             .flatten()
             .collect();
@@ -7182,6 +7201,13 @@ impl Workbench {
         }
         start_timing::mark("account");
         live.state().account_dir = request.account_dir.clone();
+        // The Desktop host requests an MCP key before it checks the launch route.
+        #[cfg(feature = "vibe")]
+        if agent == SessionAgent::Vibe
+            && let Err(error) = harness::harness(agent).launch_refusal(request.via, None)
+        {
+            return fail(self, error, None);
+        }
         // The person's instructions and skills from their Nexus account, on the disk before the agent reads it.
         if let Some(text) = self.inner.host.agent_context(agent).await
             && let Err(error) = self.append(&thread_id, WbEvent::notice(text))
@@ -7211,6 +7237,17 @@ impl Workbench {
             return self
                 .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
                 .await;
+        }
+        #[cfg(feature = "vibe")]
+        if agent == SessionAgent::Vibe {
+            match harness::vibe::launch::program(&launch.spawn.program, &launch.spawn.env, &launch.spawn.cwd) {
+                Ok(program) => launch.spawn.program = program,
+                Err(error) => {
+                    drop(local_run.take());
+                    self.end_unspawned(launch.nexus_session.clone()).await;
+                    return fail(self, error, None);
+                }
+            }
         }
         let context_reset = if agent == SessionAgent::Nexus {
             let prepared = self.inner.host.prepare_nexus_agent(&mut launch.spawn).await;
@@ -7292,6 +7329,37 @@ impl Workbench {
                 session_memory.as_ref(),
             );
         }
+        #[cfg(feature = "vibe")]
+        let vibe_instructions = if agent == SessionAgent::Vibe {
+            let configured = harness::vibe::launch::instructions_base(
+                config.instructions.as_deref(),
+                Path::new(&project.path),
+                &launch.spawn.cwd,
+            )
+            .and_then(|directory| {
+                harness::vibe::launch::configure(
+                    &mut launch.spawn.env,
+                    &launch.session_mcp,
+                    &directory,
+                    trust.instructions.as_deref(),
+                    session_memory.as_ref().and_then(startup_memory::SessionPrompt::file),
+                )
+            });
+            match configured {
+                Ok(instructions) => {
+                    live.protocol()
+                        .additional_directories(vec![instructions.path().to_path_buf()]);
+                    Some(instructions)
+                }
+                Err(error) => {
+                    drop(local_run.take());
+                    self.end_unspawned(launch.nexus_session.clone()).await;
+                    return fail(self, error, None);
+                }
+            }
+        } else {
+            None
+        };
         self.attach_startup_memory(&live, &record, resumed || fork.is_some(), session_memory);
         // The conversation opens only once the agent answers `initialize`, which it cannot do before it spawns below.
         live.protocol().session_mcp(std::mem::take(&mut launch.session_mcp));
@@ -7674,6 +7742,8 @@ impl Workbench {
                     status
                 }
             };
+            #[cfg(feature = "vibe")]
+            drop(vibe_instructions);
             this.finish(&thread_id, &live, exit_of(status), started).await;
             let _ = exited_tx.send(true);
         });
@@ -8116,10 +8186,10 @@ impl Workbench {
                 }
                 let held = live.state().book.due(Some(Instant::now()));
                 self.append_held(thread_id, live, held);
-                let cost = if live.saved_provider && live.agent.coding() == Some(nexus_agents::Agent::Opencode) {
-                    0.0
-                } else {
-                    self.inner.host.price(&model, &usage).unwrap_or(0.0)
+                let cost = match live.agent.coding() {
+                    Some(nexus_agents::Agent::Vibe) => 0.0,
+                    Some(nexus_agents::Agent::Opencode) if live.saved_provider => 0.0,
+                    _ => self.inner.host.price(&model, &usage).unwrap_or(0.0),
                 };
                 let context = (parent.is_none() && !live.context_from_usage_update).then_some(
                     usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens + usage.output_tokens,

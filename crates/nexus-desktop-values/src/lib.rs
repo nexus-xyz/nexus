@@ -2,7 +2,33 @@
 //! them). No I/O, so the UI crate builds for WebAssembly too.
 
 pub mod chat_width;
+pub mod page_links;
 pub mod panel_motion;
 mod title_bar;
 
 pub use title_bar::DoubleClick;
+
+/// A maker's name on the rail and in search (`makerName`).
+pub fn maker_name(maker: &str) -> String {
+    match maker {
+        "anthropic" => "Anthropic".into(),
+        "openai" => "OpenAI".into(),
+        "google" => "Google".into(),
+        "xai" => "xAI".into(),
+        "deepseek" => "DeepSeek".into(),
+        "meta" => "Meta".into(),
+        "mistral" => "Mistral".into(),
+        "alibaba" => "Alibaba".into(),
+        "qwen" => "Qwen".into(),
+        "nvidia" => "NVIDIA".into(),
+        "zai" | "z-ai" => "Z.ai".into(),
+        "zhipu" => "Zhipu".into(),
+        "nexus" => "Nexus".into(),
+        other => {
+            let mut chars = other.chars();
+            chars
+                .next()
+                .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+        }
+    }
+}

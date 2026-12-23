@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
-    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
+    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, effort_under,
 };
 use crate::acp::{AppDiscovery, AppHttp, Driver, ModeMapping, Profile, ProfileKind, SessionOpen, ThinkingLevels};
 use crate::driver::{Protocol, Start};
@@ -114,6 +114,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
             })
         },
         confirm_opening: true,
+        listed_only: false,
         accepts_unreported_opening: true,
     }),
     auto: None,
@@ -122,6 +123,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     context_from_usage_update: false,
     reports_auto_offered: false,
     levels: Some(ThinkingLevels {
+        listed_only: false,
         option: "reasoning_effort",
         value: nexus_local_agents::grok::reasoning_effort,
         unsupported: Cow::Borrowed("Grok thinks at low, medium, high or extra high, as its model lists them."),
@@ -190,13 +192,6 @@ impl Harness for Grok {
             local_only: true,
             deny_reason_as_message: true,
             steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
-        }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        TaskControlHints {
-            update_to_stop: "Grok does not offer task stop in Nexus.",
-            cannot_background: "Grok does not offer background controls in Nexus.",
         }
     }
 
