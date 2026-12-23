@@ -9,6 +9,56 @@ use super::{CatalogFuture, LocalAgentT, ModelFuture};
 use crate::Login;
 use crate::launch::{CredentialEnv, LaunchOptions};
 
+#[cfg(feature = "copilot")]
+#[path = "copilot_models.rs"]
+mod models;
+
+#[cfg(feature = "copilot")]
+pub(crate) const APPROVAL_ENV: [&str; 2] = ["COPILOT_ALLOW_ALL", "COPILOT_ASSISTED_APPROVAL"];
+#[cfg(feature = "copilot")]
+const REGISTRY_VAR: &str = "COPILOT_PROVIDERS_CONFIG";
+
+#[cfg(feature = "copilot")]
+fn subscription_env(env: &mut HashMap<String, String>) {
+    for name in Agent::Copilot
+        .entry()
+        .billing
+        .plan_overrides
+        .iter()
+        .copied()
+        .chain(APPROVAL_ENV)
+    {
+        crate::remove_env_var(env, name);
+    }
+}
+
+#[cfg(feature = "copilot")]
+/// The empty registry lives with the run and leaves the person's saved providers alone.
+pub fn prepare_copilot_run(env: &mut HashMap<String, String>) -> std::io::Result<tempfile::TempDir> {
+    subscription_env(env);
+    let dir = tempfile::Builder::new().prefix("nexus-copilot-").tempdir()?;
+    write_registry(dir.path(), env)?;
+    Ok(dir)
+}
+
+#[cfg(feature = "copilot")]
+fn write_registry(dir: &Path, env: &mut HashMap<String, String>) -> std::io::Result<()> {
+    let registry = dir.canonicalize()?.join("providers.json");
+    std::fs::write(&registry, "{}")?;
+    env.insert(REGISTRY_VAR.into(), registry.to_string_lossy().into_owned());
+    Ok(())
+}
+
+#[cfg(feature = "copilot")]
+/// Probes share the run's registry and do not start the CLI updater.
+pub fn prepare_copilot_probe(env: &mut HashMap<String, String>) {
+    let registry = env.get(REGISTRY_VAR).cloned();
+    subscription_env(env);
+    env.extend(registry.map(|path| (REGISTRY_VAR.into(), path)));
+    crate::remove_env_var(env, "COPILOT_AUTO_UPDATE");
+    env.insert("COPILOT_AUTO_UPDATE".into(), "false".into());
+}
+
 impl LocalAgentT for Copilot {
     fn model_catalog<'a>(
         &self,
@@ -21,12 +71,20 @@ impl LocalAgentT for Copilot {
 
     fn models<'a>(
         &self,
-        _program: &'a Path,
-        _path: &'a str,
+        program: &'a Path,
+        path: &'a str,
         _version: Option<&'a str>,
-        _env: Option<&'a HashMap<String, String>>,
+        env: Option<&'a HashMap<String, String>>,
     ) -> ModelFuture<'a> {
-        Box::pin(async { Ok(None) })
+        #[cfg(feature = "copilot")]
+        {
+            Box::pin(models::discover(program, path, env))
+        }
+        #[cfg(not(feature = "copilot"))]
+        {
+            let _ = (program, path, env);
+            Box::pin(async { Ok(None) })
+        }
     }
 
     fn models_are_complete(&self, _version: Option<&str>) -> bool {
@@ -124,5 +182,74 @@ impl LocalAgentT for Copilot {
 
     fn transcript(&self, _home: &Path, _cwd: &Path, _id: &str) -> Option<PathBuf> {
         None
+    }
+}
+
+#[cfg(all(test, feature = "copilot"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_run_and_probe_clear_vendor_overrides_but_keep_git_authentication() {
+        let mut env: HashMap<String, String> = Agent::Copilot
+            .entry()
+            .billing
+            .plan_overrides
+            .iter()
+            .copied()
+            .chain(APPROVAL_ENV)
+            .chain(["GH_TOKEN", "GITHUB_TOKEN", "COPILOT_AUTO_UPDATE"])
+            .map(|name| (name.into(), "fixture".into()))
+            .collect();
+        for name in [
+            "copilot_allow_all",
+            "copilot_assisted_approval",
+            "copilot_providers_config",
+        ] {
+            env.insert(name.into(), "different case".into());
+        }
+        let files = prepare_copilot_run(&mut env).expect("write a run registry");
+        let registry = PathBuf::from(&env[REGISTRY_VAR]);
+        assert_eq!(
+            registry.parent(),
+            Some(files.path().canonicalize().expect("run directory").as_path())
+        );
+        assert_eq!(std::fs::read_to_string(&registry).expect("read the registry"), "{}");
+        for probe in [false, true] {
+            if probe {
+                prepare_copilot_probe(&mut env);
+            }
+            for name in Agent::Copilot
+                .entry()
+                .billing
+                .plan_overrides
+                .iter()
+                .copied()
+                .chain(APPROVAL_ENV)
+            {
+                assert!(name == REGISTRY_VAR || !env.contains_key(name), "{name}");
+            }
+            for name in [
+                "copilot_allow_all",
+                "copilot_assisted_approval",
+                "copilot_providers_config",
+            ] {
+                assert_eq!(env.contains_key(name), cfg!(not(windows)), "{name}");
+            }
+            assert_eq!(env["GH_TOKEN"], "fixture");
+            assert_eq!(env["GITHUB_TOKEN"], "fixture");
+            assert_eq!(env["COPILOT_AUTO_UPDATE"], if probe { "false" } else { "fixture" });
+            assert_eq!(Path::new(&env[REGISTRY_VAR]), registry);
+        }
+    }
+
+    #[test]
+    fn a_registry_write_failure_supplies_no_provider_path() {
+        let dir = tempfile::tempdir().expect("fixture directory");
+        std::fs::create_dir(dir.path().join("providers.json")).expect("occupy the registry path");
+        let mut env = HashMap::from([(REGISTRY_VAR.into(), "user-registry".into())]);
+        subscription_env(&mut env);
+        assert!(write_registry(dir.path(), &mut env).is_err());
+        assert!(!env.contains_key(REGISTRY_VAR));
     }
 }
