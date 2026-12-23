@@ -6072,6 +6072,17 @@
         "removed": {
           "type": "boolean",
           "description": "It is off the disk. The session can be read, and runs no more."
+        },
+        "changes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiffTotal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the branch changed against `base`, as the last turn left it. Only of a session with a `parent`."
         }
       },
       "required": [

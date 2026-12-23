@@ -355,7 +355,7 @@ No other answer has them. They change often while an agent works, so ask only wh
 ```json
 {"status": "idle", "provider": "subscription:claude:own", "costUsd": 1.25,
  "contextTokens": 40000, "contextWindow": 200000,
- "worktree": {"branch": "ada/login", "base": "origin/main"},
+ "worktree": {"branch": "ada/login", "base": "origin/main", "changes": {"files": 2, "added": 14, "removed": 3}},
  "pullRequests": ["https://github.com/acme/web/pull/9"], "pullRequest": "https://github.com/acme/web/pull/9"}
 ```
 

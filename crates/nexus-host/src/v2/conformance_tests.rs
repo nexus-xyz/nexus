@@ -188,6 +188,11 @@ fn stored(details: &Value) -> Map<String, Value> {
         worktree["pullRequest"] = pulls["pullRequest"].clone();
         worktree["pullRequests"] = pulls["pullRequests"].clone();
         worktree["review"] = details["review"].clone();
+        if let Some(changes) = worktree.get_mut("changes") {
+            changes["fileCount"] = changes["files"].take();
+            changes["files"] = json!([]);
+            changes["seq"] = 1.into();
+        }
         summary.insert("worktree".to_owned(), worktree);
     } else if let Some(urls) = details.get("pullRequests") {
         summary.insert("pullRequests".to_owned(), urls.clone());

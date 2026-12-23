@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::open_enum;
 use crate::rows::Limited;
 use crate::wire::Time;
+use crate::workspace::DiffTotal;
 
 fn none(count: &u32) -> bool {
     *count == 0
@@ -115,6 +116,9 @@ pub struct SessionWorktree {
     /// It is off the disk. The session can be read, and runs no more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
+    /// What the branch changed against `base`, as the last turn left it. Only of a session with a `parent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<DiffTotal>,
 }
 
 /// A pull request that a session reviews.

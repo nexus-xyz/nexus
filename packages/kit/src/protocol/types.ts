@@ -1481,6 +1481,8 @@ export type SessionWorktree = {
   base: string;
   /** It is off the disk. The session can be read, and runs no more. */
   removed?: boolean;
+  /** What the branch changed against `base`, as the last turn left it. Only of a session with a `parent`. */
+  changes?: DiffTotal | null;
 };
 
 /**

@@ -2,6 +2,7 @@
 
 use nexus_protocol::details::{ReviewedPull, SessionDetails, SessionStatus, SessionWorktree, SideChat, SpendLimit};
 use nexus_protocol::rows::Limited;
+use nexus_protocol::workspace::DiffTotal;
 
 use super::{count, limited};
 use crate::Workbench;
@@ -46,6 +47,11 @@ impl Workbench {
                 branch: worktree.branch.clone(),
                 base: worktree.base.clone(),
                 removed: worktree.removed,
+                changes: worktree.changes.as_ref().map(|changes| DiffTotal {
+                    files: changes.file_count,
+                    added: changes.added,
+                    removed: changes.removed,
+                }),
             }),
             loaded: self.capabilities(&summary.id).is_some(),
             started_mode: summary.started_mode.map(|mode| mode.as_str().to_owned()),
