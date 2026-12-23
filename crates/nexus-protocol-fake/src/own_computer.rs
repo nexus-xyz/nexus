@@ -33,7 +33,9 @@ impl FakeServer {
     pub(crate) fn list_projects(&self, args: &Value) -> Answer {
         let args: ListProjectsArgs = parse(args)?;
         let of = |project: &&Project| args.org.is_none() || project.org == args.org;
-        let projects: Vec<&Project> = self.projects.iter().filter(of).collect();
+        let archived = |project: &Project| self.kept_projects.get(&project.id).is_some_and(|kept| kept.archived);
+        let listed = self.projects.iter().filter(of).filter(|project| !archived(project));
+        let projects: Vec<&Project> = listed.collect();
         Ok(json!({"projects": projects}))
     }
 
@@ -43,9 +45,15 @@ impl FakeServer {
             let error = ErrorObject::new("invalid_request", format!("{} is not a folder.", args.folder));
             return Err(error.with_param("folder"));
         }
-        if !self.projects.contains(&project()) {
-            self.projects.push(project());
+        let new = project();
+        // An archived project comes back, and a renamed one keeps its name.
+        if let Some(kept) = self.kept_projects.get_mut(&new.id) {
+            kept.archived = false;
         }
-        Ok(json!({"project": project()}))
+        if let Some(known) = self.projects.iter().find(|known| known.id == new.id) {
+            return Ok(json!({ "project": known }));
+        }
+        self.projects.push(new.clone());
+        Ok(json!({ "project": new }))
     }
 }

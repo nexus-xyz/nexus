@@ -71,6 +71,16 @@ impl Home {
         serde_json::from_slice(&output.stdout).expect("JSON")
     }
 
+    /// What the engine offers, as it says on connect.
+    async fn features(&self) -> Vec<String> {
+        let token = std::fs::read_to_string(self.engine().join("token")).expect("the engine's token");
+        let socket = tokio::net::UnixStream::connect(self.engine().join("run/engine.sock")).await;
+        let opened = nexus_remote::client::open(Box::new(socket.expect("the engine")), token.trim(), None).await;
+        let (connection, info, _pushes) = opened.expect("a connection");
+        connection.close();
+        info.features
+    }
+
     /// Attaches a pull request to a session, as its agent does.
     async fn attach(&self, session: &str, pull: &str) {
         let token = std::fs::read_to_string(self.engine().join("token")).expect("the engine's token");
@@ -173,6 +183,43 @@ fn a_session_runs_with_no_desktop_app() {
         "write again"
     );
     assert_eq!(home.pid(), Some(engine));
+
+    // With no app, nobody could press Run in a Terminal tab: the agent keeps its own shell, and the CLI answers it.
+    let features = runtime.block_on(home.features());
+    assert!(
+        !features
+            .iter()
+            .any(|feature| feature == nexus_workbench::terminal::FEATURE),
+        "{features:?}"
+    );
+    for (word, says) in [("yes", "Allowed:"), ("no", "Refused:")] {
+        assert!(home.nexus(&["sessions", "send", &id, "use a tool"]).status.success());
+        let asks = home.nexus(&["sessions", "wait", &id, "--timeout", "60"]);
+        assert_eq!(asks.status.code(), Some(3), "{asks:?}");
+        assert!(text(&asks).contains(&format!("nexus sessions answer {id}")), "{asks:?}");
+        let shown = home.answer(&["sessions", "show", &id, "--json"]);
+        assert_eq!(shown["asks"][0]["kind"], "approval", "{shown}");
+        let summary = shown["asks"][0]["summary"].as_str().expect("what it asks");
+        // The summary is the agent's own words. The person sees the command itself.
+        assert_eq!(summary, "Print hi");
+        let printed = text(&home.nexus(&["sessions", "show", &id]));
+        assert!(
+            printed.contains("Asks: Print hi\nBash: echo hi\nnexus sessions answer"),
+            "{printed}"
+        );
+        let other = home.nexus(&["sessions", "answer", &id, word, "--request", "other"]);
+        assert!(text(&other).contains("does not ask that now"), "{other:?}");
+        assert_eq!(
+            text(&home.nexus(&["sessions", "answer", &id, word])),
+            format!("{says} {summary}\n")
+        );
+        let ended = home.nexus(&["sessions", "wait", &id, "--timeout", "60"]);
+        assert_eq!(text(&ended), format!("session {id} finished\n"));
+        let shown = home.answer(&["sessions", "show", &id, "--json"]);
+        assert!(shown["asks"].is_null(), "{shown}");
+    }
+    let nothing = home.nexus(&["sessions", "answer", &id, "yes"]);
+    assert_eq!(nothing.status.code(), Some(1), "{nothing:?}");
 
     // Names, as in the app: unique in any case, and a word for the session.
     assert_eq!(

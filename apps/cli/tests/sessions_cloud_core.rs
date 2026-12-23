@@ -252,7 +252,7 @@ fn wait_ends_when_the_turn_does() {
             json!({"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "Bash", "input": {},
                 "title": null, "description": null, "suggestions": [], "parent": null}),
             3,
-            "needs approval in the app",
+            "needs approval: nexus sessions show",
         ),
     ] {
         let mut events = turn(1, 0);
@@ -340,6 +340,41 @@ fn stop_ends_the_running_turn() {
     let value: Value = serde_json::from_str(&out).expect("json");
     assert_eq!(value["turns"][0]["status"], "interrupted", "{value}");
     assert!(gateway.seen().is_empty(), "{:?}", gateway.seen());
+}
+
+/// With two questions open the person names one, and an agent never answers for them.
+#[test]
+fn an_answer_goes_to_the_question_the_person_named() {
+    let mut events = turn(1, 0);
+    events.pop();
+    for (id, command) in [("rq_1", "echo one"), ("rq_2", "echo two")] {
+        events.push(
+            json!({"kind": "approval", "requestId": id, "toolUseId": null, "tool": "Bash",
+            "input": {"command": command}, "title": null, "description": null, "suggestions": [], "parent": null}),
+        );
+    }
+    let gateway = Gateway::new(events, true);
+    let (code, _, err) = gateway.run(&["sessions", "answer", ID, "yes"], 0, &[("NEXUS_SESSION_ID", "t_1")]);
+    assert_eq!(code, 1, "{err}");
+    let (code, _, err) = gateway.run(&["sessions", "answer", ID, "yes"], 0, &[]);
+    assert_eq!(code, 1);
+    assert!(err.contains("asks 2 things. Nothing was answered."), "{err}");
+    let asks = |gateway: &Gateway| {
+        let (_, out, _) = gateway.run(&["sessions", "show", ID, "--json"], 0, &[]);
+        let value: Value = serde_json::from_str(&out).expect("json");
+        value["asks"].clone()
+    };
+    assert_eq!(asks(&gateway).as_array().map(Vec::len), Some(2));
+    let (code, out, err) = gateway.run(&["sessions", "answer", ID, "no", "--request", "rq_2"], 0, &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("Refused:"), "{out}");
+    let left = asks(&gateway);
+    assert_eq!(left[0]["requestId"], "rq_1", "{left}");
+    assert_eq!(left[0]["input"]["command"], "echo one", "{left}");
+    let (code, out, err) = gateway.run(&["sessions", "answer", ID, "yes"], 0, &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("Allowed:"), "{out}");
+    assert!(asks(&gateway).is_null());
 }
 
 #[test]
