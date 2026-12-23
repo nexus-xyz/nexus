@@ -6,9 +6,11 @@
 
 mod changes;
 mod draft;
+mod extras;
 mod files;
 mod git;
 
+pub(crate) use extras::{PROJECT_COMMANDS, save_project_commands};
 pub use git::GitFacts;
 
 use std::time::Duration;
@@ -175,6 +177,12 @@ impl CoreWorkspace {
             "wb_git_pull" => self.pull(repo, args).await,
             "wb_pull_request" => self.open_pull_request(args).await,
             "wb_draft_context" => self.draft_context(repo, args).await,
+            "wb_pushed_branches" => self.pushed_branches().await,
+            "wb_link_pull_request" | "wb_attach_pull_requests" | "wb_detach_pull_requests" | "wb_settle_merged" => {
+                self.change_pull_requests(call, args).await
+            }
+            "wb_project_scripts" => self.project_commands().await,
+            "wb_project_scripts_set" => self.set_project_commands(args).await,
             _ => return None,
         };
         match done {

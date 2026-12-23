@@ -20,6 +20,9 @@ mod commands;
 mod commands_tests;
 #[cfg(test)]
 mod conformance_tests;
+mod extras;
+#[cfg(test)]
+mod extras_tests;
 #[cfg(test)]
 mod full_workspace_tests;
 #[cfg(test)]
@@ -156,6 +159,9 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::Workspace,
         Feature::FullWorkspace,
         Feature::SessionLifecycle,
+        Feature::RelatedSessions,
+        Feature::SessionCards,
+        Feature::WorkspaceExtras,
     ];
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {

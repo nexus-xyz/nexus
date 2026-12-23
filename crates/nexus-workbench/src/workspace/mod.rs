@@ -6,6 +6,7 @@
 //! file browsers, and no write goes there.
 
 mod changes;
+mod extras;
 mod files;
 mod git_panel;
 mod listing;

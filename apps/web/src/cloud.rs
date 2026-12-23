@@ -4,6 +4,8 @@
 //! A new Code session is the protocol's own `createSession`. Two calls are still Gateway's REST API, because the
 //! protocol has none for them: making a chat ([`MakeChat`]), and who is signed in (`gateway::account`).
 
+pub mod settings;
+
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
@@ -13,13 +15,16 @@ use futures::future::LocalBoxFuture;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 use nexus_desktop_protocol::{AccountFeed, SessionsFeed};
-use nexus_protocol::args::{DeleteSessionArgs, UpdateSessionArgs, WatchSessionsArgs};
+use nexus_protocol::args::{DeleteSessionArgs, StopSessionArgs, UpdateSessionArgs, WatchSessionsArgs};
 use nexus_protocol::hello::ServerHello;
-use nexus_protocol::ops::{CreateSession, DeleteSession, Operation, UpdateSession};
+use nexus_protocol::ops::{CreateSession, DeleteSession, Operation, StopSession, UpdateSession};
 use nexus_protocol::rows::{Place, PlaceKind, Project, SessionKind, SessionRow};
 use nexus_protocol::start::{CreateSessionArgs, StartIntent};
+use nexus_protocol::wire::Time;
 use nexus_protocol_client::{CallError, Client, Status};
+use nexus_session_types::code_sessions::Aside;
 
+use crate::cloud::settings::Settings;
 use crate::conversation::{self, Conversation, Told};
 use crate::gateway::Failure;
 use crate::health::Health;
@@ -31,9 +36,11 @@ const KEPT: usize = 8;
 /// The first wait before the list is asked for again after the server refused it. It doubles up to [`LONGEST`].
 const AGAIN: Duration = Duration::from_secs(2);
 const LONGEST: Duration = Duration::from_secs(60);
+/// The end of a snooze that is over: how the protocol wakes a session.
+const AWAKE: &str = "1970-01-01T00:00:00Z";
 
-/// Makes a chat and gives its id. The core protocol starts sessions in a project only, so this is Gateway's REST API.
-pub type MakeChat = Rc<dyn Fn() -> LocalBoxFuture<'static, Result<String, Failure>>>;
+/// Makes a chat with a model, or with the one that Nexus picks, and gives its id. The core protocol starts sessions in a project only, so this is Gateway's REST API.
+pub type MakeChat = Rc<dyn Fn(Option<String>) -> LocalBoxFuture<'static, Result<String, Failure>>>;
 
 /// What the server's list says of a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +54,7 @@ pub enum Listed {
     Elsewhere,
 }
 
-/// This message did not go out: it belongs in the composer of the chat, or of the new chat.
+/// This message did not go out, or was taken back: it belongs in the composer of the chat, or of the new chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unsent {
     pub chat: Option<String>,
@@ -79,6 +86,8 @@ pub struct Cloud {
     account: Option<(Entity<AccountFeed>, Subscription)>,
     /// Whether the organization lets its chats search the web. None: not read yet.
     web_search: Option<bool>,
+    /// What sessions run with, and what the person can pick.
+    settings: settings::Held,
     /// Why the server refused the list. It is asked for again.
     refused: Option<SharedString>,
     refusals: u32,
@@ -109,6 +118,7 @@ impl Cloud {
             list: None,
             account: None,
             web_search: None,
+            settings: settings::Held::default(),
             refused: None,
             refusals: 0,
             trouble: None,
@@ -135,7 +145,13 @@ impl Cloud {
         self.client = Some(client);
         self.watch_list(cx);
         self.watch_account(cx);
+        self.read_models(cx);
         self.wait_for_notice(cx);
+    }
+
+    #[cfg(test)]
+    pub fn make_chats(&mut self, make_chat: MakeChat) {
+        self.make_chat = Some(make_chat);
     }
 
     /// Shows the sample chats.
@@ -161,8 +177,22 @@ impl Cloud {
         if let Some(client) = self.client.take() {
             client.close();
         }
+        // The person comes back to what they picked, as to the message that waits.
+        let next = std::mem::take(&mut self.settings.next);
         *self = Cloud::new(cx);
+        self.settings.next = next;
         cx.notify();
+    }
+
+    /// The words of every chat's messages that the server has not taken yet, in order.
+    pub fn sending(&self, cx: &App) -> Vec<(Option<String>, String)> {
+        let chats = self.kept.iter().map(|kept| kept.chat.read(cx));
+        chats
+            .flat_map(|chat| {
+                let id = chat.id(cx).map(str::to_owned);
+                chat.sending().map(move |text| (id.clone(), text))
+            })
+            .collect()
     }
 
     fn now(&self, cx: &App) -> Duration {
@@ -192,7 +222,12 @@ impl Cloud {
             let timer = cx.background_executor().timer(due);
             cx.spawn(async move |this, cx| {
                 timer.await;
-                this.update(cx, |_, cx| cx.notify()).ok();
+                this.update(cx, |this, cx| {
+                    // A browser's timer drops the part of a millisecond, so it can ring just before the time.
+                    this.wait_for_notice(cx);
+                    cx.notify();
+                })
+                .ok();
             })
         });
     }
@@ -247,6 +282,12 @@ impl Cloud {
             Some((feed, _)) => feed.read(cx).list().projects(),
             None => &[],
         }
+    }
+
+    /// Whether the server told the whole list of the projects, or will not.
+    pub fn knows_projects(&self, cx: &App) -> bool {
+        let feed = self.account.as_ref().map(|(feed, _)| feed.read(cx));
+        feed.is_some_and(|feed| feed.list().loaded() || feed.ended().is_some())
     }
 
     fn watch_account(&mut self, cx: &mut Context<Self>) {
@@ -382,6 +423,25 @@ impl Cloud {
         self.update_chat(id, |args| args.archived = Some(archived), cx);
     }
 
+    /// Brings back a session that was snoozed or settled: it shows in its place in the list again.
+    pub fn bring_back(&mut self, id: &str, aside: Aside, cx: &mut Context<Self>) {
+        let back = |args: &mut UpdateSessionArgs| match aside {
+            Aside::Snoozed => args.snoozed_until = Some(Time(AWAKE.to_owned())),
+            Aside::Settled => args.settled = Some(false),
+        };
+        self.update_chat(id, back, cx);
+    }
+
+    /// Ends a session: its agent stops, and it stays here to read.
+    pub fn end(&mut self, id: &str, cx: &mut Context<Self>) {
+        let args = StopSessionArgs {
+            session: id.to_owned(),
+            restart: None,
+            idempotency_key: Client::new_key(),
+        };
+        self.change::<StopSession>(args, cx);
+    }
+
     fn update_chat(&mut self, id: &str, what: impl FnOnce(&mut UpdateSessionArgs), cx: &mut Context<Self>) {
         let mut args = UpdateSessionArgs {
             session: id.to_owned(),
@@ -457,8 +517,8 @@ impl Cloud {
         if let Some(project) = project {
             return self.start_code(chat, client, project, cx);
         }
-        let made = make_chat();
         let web_search = self.web_search;
+        let made = make_chat(self.settings.next.model.clone());
         let chat = chat.clone();
         cx.spawn(async move |this, cx| {
             let made = made.await;
@@ -479,8 +539,9 @@ impl Cloud {
         let Some((key, text)) = chat.read(cx).first_message() else {
             return;
         };
+        let settings = self.new_settings(&project);
         let args = CreateSessionArgs {
-            intent: in_the_cloud(project, text),
+            intent: in_the_cloud(project, text, settings),
             account: None,
             idempotency_key: key,
         };
@@ -507,8 +568,8 @@ impl Cloud {
     }
 }
 
-/// A start in `project`, on a cloud machine of its own. The server picks the rest.
-fn in_the_cloud(project: String, text: String) -> StartIntent {
+/// A start in `project`, on a cloud machine of its own. The server picks what `settings` does not name.
+fn in_the_cloud(project: String, text: String, settings: Settings) -> StartIntent {
     StartIntent {
         project,
         text,
@@ -518,10 +579,10 @@ fn in_the_cloud(project: String, text: String) -> StartIntent {
             name: None,
             online: None,
         }),
-        agent: None,
-        model: None,
-        effort: None,
-        mode: None,
+        agent: settings.agent,
+        model: settings.model,
+        effort: settings.effort,
+        mode: settings.mode,
         provider: None,
         worktree: None,
         base: None,

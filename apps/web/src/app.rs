@@ -22,9 +22,10 @@ use crate::browser;
 use crate::channels::ChannelsOpen;
 use crate::chat::{ASK, hold_focus};
 use crate::chats::KeptSidebar;
+use crate::cloud::settings::{Settings, Subject};
 use crate::cloud::{Cloud, Listed, Unsent};
 use crate::code::{Asked, CodeSession, Tab};
-use crate::composer::Drafts;
+use crate::composer::{Drafts, Kept};
 use crate::conversation::{Conversation, State, Waiting};
 use crate::fonts;
 #[cfg(target_family = "wasm")]
@@ -32,7 +33,9 @@ use crate::gateway;
 use crate::gateway::{Account, Failure, Session};
 use crate::images::Message;
 use crate::lines::{Kind, Line};
+use crate::model_menu::{self, ModelMenu};
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
+use crate::skills::Skills;
 use crate::transcript::Transcript;
 use nexus_desktop_ui::floating_dock::DockHeight;
 use nexus_desktop_ui::palette::Palette;
@@ -141,11 +144,18 @@ pub struct NexusWeb {
     /// Why a paste gave nothing (`paste.rs`, `images.rs`).
     pub(crate) paste_note: Option<SharedString>,
     pub(crate) composer: Entity<TextareaState>,
+    /// The model of the open chat (`model_menu.rs`).
+    pub(crate) model_menu: Entity<ModelMenu>,
+    /// The composer's `/` menu (`skills.rs`).
+    pub(crate) skills: Skills,
     /// The person drags files over the page.
     pub(crate) files_over: bool,
     /// How many pastes, drops and picks are being read, and whether the message goes out after them.
     pub(crate) attaching: usize,
     pub(crate) send_when_ready: bool,
+    /// The person signs out, so this page leaves nothing behind.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    signing_out: bool,
     /// The field is about to get the text that was copied with an image.
     pub(crate) words_follow: bool,
     /// The composer's placeholder as last set.
@@ -203,6 +213,10 @@ impl NexusWeb {
                 InputEvent::PressEnter { .. } => {}
             },
         );
+        let model_menu = cx.new(|_| ModelMenu::default());
+        let picks = cx.subscribe_in(&model_menu, window, Self::on_model_menu);
+        // The caret moves with no change to the text.
+        let caret = cx.observe(&composer, |this, _, cx| this.follow_skills(cx));
         let (shell, sidebar_events) = crate::shell::Shell::new(window, cx);
         let transcript = Transcript::new();
         let transcript_focus = cx.focus_handle();
@@ -242,9 +256,12 @@ impl NexusWeb {
             error: None,
             paste_note: None,
             composer,
+            model_menu,
+            skills: Skills::default(),
             files_over: false,
             attaching: 0,
             send_when_ready: false,
+            signing_out: false,
             words_follow: false,
             placeholder: ASK,
             composer_stacked: Rc::default(),
@@ -260,7 +277,7 @@ impl NexusWeb {
             transcript_focus,
             #[cfg(target_family = "wasm")]
             _sign_in: None,
-            _subscriptions: vec![subscription, sidebar_events, cloud_changes, unsent],
+            _subscriptions: vec![subscription, picks, caret, sidebar_events, cloud_changes, unsent],
         };
         this.follow_history(cx);
         #[cfg(target_family = "wasm")]
@@ -561,11 +578,20 @@ impl NexusWeb {
     #[cfg(target_family = "wasm")]
     fn follow_network(&self, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
-        let mut cx = cx.to_async();
+        let (mut now, mut then) = (cx.to_async(), cx.to_async());
+        let left = view.clone();
         browser::on_network(move || {
-            view.update(&mut cx, |this, cx| {
+            view.update(&mut now, |this, cx| {
                 this.cloud.read(cx).connect_now();
                 this.sync(cx);
+            })
+            .ok();
+        });
+        browser::on_leave(move || {
+            left.update(&mut then, |this, cx| {
+                if this.phase == Phase::Ready && !this.signing_out {
+                    this.keep_drafts(cx);
+                }
             })
             .ok();
         });
@@ -618,7 +644,7 @@ impl NexusWeb {
         self.phase = Phase::Ready;
         #[cfg(target_family = "wasm")]
         if let Some(kept) = self.org.as_deref().and_then(browser::drafts) {
-            self.drafts = Drafts::restore(&kept);
+            self.start_from(Kept::read(&kept), cx);
         }
         self.new_chat_draft(cx);
         let same_org = route.org.is_none() || route.org == self.org;
@@ -643,12 +669,31 @@ impl NexusWeb {
             .then(|| crate::notice::explain(&Failure::SignedOut, online()).into());
     }
 
+    /// Takes over what the page before kept.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub(crate) fn start_from(&mut self, kept: Kept, cx: &mut Context<Self>) {
+        self.drafts = Drafts::restore(kept.texts);
+        self.start.project = kept.project;
+        self.cloud.update(cx, |cloud, _| cloud.pick_next(kept.next));
+    }
+
+    /// What the next page of this tab needs of this one.
+    pub(crate) fn to_keep(&self, cx: &App) -> Kept {
+        Kept {
+            texts: self
+                .drafts
+                .save(&self.composer.read(cx).value(), self.cloud.read(cx).sending(cx)),
+            project: self.start.project.clone(),
+            next: self.cloud.read(cx).next().clone(),
+        }
+    }
+
     /// Keeps what the composers hold in the tab's storage: sign-in loads the page again.
-    fn keep_drafts(&self, cx: &App) {
-        let kept = self.drafts.save(&self.composer.read(cx).value());
+    pub(crate) fn keep_drafts(&self, cx: &App) {
+        let kept = self.to_keep(cx);
         #[cfg(target_family = "wasm")]
         if let Some(org) = &self.org {
-            browser::keep_drafts(org, kept.as_deref());
+            browser::keep_drafts(org, kept.json().as_deref());
         }
         #[cfg(not(target_family = "wasm"))]
         let _ = kept;
@@ -804,6 +849,7 @@ impl NexusWeb {
         } else if let Some(first) = was.first_change(&self.open) {
             self.transcript.changed(first, self.open.rows());
         }
+        self.offer_models(cx);
         let notice = self.cloud.read(cx).notice(online(), cx);
         self.error = notice.or_else(|| self.open.trouble.clone());
         if let Some(code) = &self.code {
@@ -811,6 +857,62 @@ impl NexusWeb {
             let error = self.error.clone();
             code.update(cx, |code, _| code.say(error, again));
         }
+    }
+
+    /// The composer's picker follows the open chat.
+    pub(crate) fn offer_models(&mut self, cx: &mut Context<Self>) {
+        let subject = self.subject(cx);
+        self.cloud.update(cx, |cloud, cx| cloud.ask_choices(&subject, cx));
+        let offer = self.cloud.read(cx).offer(&subject).unwrap_or_default();
+        self.model_menu.update(cx, |menu, cx| menu.offer(offer, cx));
+    }
+
+    /// What the composer's picker changes.
+    pub(crate) fn subject(&self, cx: &App) -> Subject {
+        match (&self.open.id, self.start_project(cx)) {
+            (Some(id), _) if self.open.code => Subject::Code(id.clone()),
+            (None, Some(project)) => Subject::NewCode(project.id.clone()),
+            (id, _) => Subject::Chat(id.clone()),
+        }
+    }
+
+    /// Whether the open session has a model to pick.
+    pub(crate) fn picks_model(&self, cx: &App) -> bool {
+        !self.preview && !self.open.missing && self.cloud.read(cx).offer(&self.subject(cx)).is_some()
+    }
+
+    fn on_model_menu(
+        &mut self,
+        _: &Entity<ModelMenu>,
+        told: &model_menu::Told,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let change = match told {
+            model_menu::Told::Opened => return self.cloud.update(cx, |cloud, cx| cloud.read_models(cx)),
+            model_menu::Told::Closed => {
+                return self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+            }
+            model_menu::Told::Picked(None) => Settings {
+                model: Some(String::new()),
+                ..Settings::default()
+            },
+            model_menu::Told::Picked(Some(model)) => Settings {
+                model: Some(model.id.clone()),
+                agent: model.agent.as_ref().map(|(id, _)| id.clone()),
+                ..Settings::default()
+            },
+            model_menu::Told::Effort(effort) => Settings {
+                effort: Some(effort.clone()),
+                ..Settings::default()
+            },
+            model_menu::Told::Mode(mode) => Settings {
+                mode: Some(mode.clone()),
+                ..Settings::default()
+            },
+        };
+        let subject = self.subject(cx);
+        self.cloud.update(cx, |cloud, cx| cloud.configure(&subject, change, cx));
     }
 
     /// The sidebar with nothing folded and every session shown.
@@ -948,7 +1050,7 @@ impl NexusWeb {
             self.send_when_ready = true;
             return;
         }
-        if self.start_project(cx).is_some() && !self.drafts.images(&self.open.id).is_empty() {
+        if self.start_id(cx).is_some() && !self.drafts.images(&self.open.id).is_empty() {
             // The message stays, for the person to take the images out or pick no project.
             self.paste_note = Some(crate::images::NOT_IN_CODE.into());
             cx.notify();
@@ -976,7 +1078,7 @@ impl NexusWeb {
 
     fn send(&mut self, message: Message, cx: &mut Context<Self>) {
         let chat = self.chat.clone();
-        let project = self.start_project(cx).map(|project| project.id.clone());
+        let project = self.start_id(cx);
         self.cloud
             .update(cx, |cloud, cx| cloud.send(&chat, message, project, cx));
         self.sync(cx);
@@ -1005,6 +1107,7 @@ impl NexusWeb {
             #[cfg(target_family = "wasm")]
             {
                 // The next person on this computer does not read it.
+                self.signing_out = true;
                 if let Some(org) = &self.org {
                     browser::keep_drafts(org, None);
                 }

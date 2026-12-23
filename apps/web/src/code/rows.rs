@@ -71,8 +71,8 @@ impl TranscriptHost for CodeSession {
         self.log.starts[ix]
     }
 
-    /// Under the person's message: one check once sent, two once the agent read it.
-    fn message_slots(&self, message: Message, palette: Palette, _: &mut Context<Self>) -> MessageSlots {
+    /// Under the person's message: one check once sent, two once the agent read it. Rewind is beside its Copy.
+    fn message_slots(&self, message: Message, palette: Palette, cx: &mut Context<Self>) -> MessageSlots {
         let seq = message.seq;
         let shows = !message.linked && !message.rewound;
         let receipt = shows.then(|| {
@@ -81,9 +81,20 @@ impl TranscriptHost for CodeSession {
             Box::new(move |frame| render_receipt(seq, receipt, agent, frame, palette)) as ReceiptSlot
         });
         MessageSlots {
+            actions: self.rewind_action(message, palette, cx).into_iter().collect(),
+            under: self.rewind_card(seq, palette, cx),
             receipt,
             ..MessageSlots::default()
         }
+    }
+
+    /// Rewind's question under a message, and why the rewind failed in it.
+    fn extra(&self, ix: usize, _: &App) -> u64 {
+        let Block::User { seq, .. } = self.log.blocks[ix].inner() else {
+            return 0;
+        };
+        let asking = self.rewinding.as_ref().filter(|rewinding| rewinding.seq == *seq);
+        asking.map_or(0, |rewinding| 1 + u64::from(rewinding.error.is_some()))
     }
 
     fn opens(&self, session: &str) -> bool {

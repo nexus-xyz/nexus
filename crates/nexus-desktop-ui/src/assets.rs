@@ -393,11 +393,15 @@ pub mod web_icons {
         ArrowUpRight, Circle, CircleDot, CirclePause, Image, ListChecks, SquareCheck,
         // Its side pane.
         FileDiff, Files, GitBranch,
+        // A session put aside comes back.
+        AlarmClockOff,
         // What starts one.
         Cloud, MessageSquare,
         // Channels.
         AtSign, Bold, Code, Download, FaceSlightlySmiling, FolderPlus, Hash, Italic, Link, List, MessagesSquare, Reply,
         SquareArrowOutUpRight, Strikethrough, Users,
+        // The mode a session runs in, on its model chip.
+        Shield, ShieldX,
     ]);
 
     /// What the browser app draws with: [`WebIcons`], the makers' marks and the app's own [`super::drawing`]s.
@@ -458,7 +462,7 @@ mod tests {
     /// The browser build has every icon the browser app, the shared Code session views and Channels name: a missing
     /// one draws nothing there.
     #[test]
-    fn the_browser_has_every_icon_its_views_name() {
+    fn the_browser_has_the_code_session_icons() {
         let listed = include_str!("assets.rs")
             .split("icon_assets!(")
             .nth(1)

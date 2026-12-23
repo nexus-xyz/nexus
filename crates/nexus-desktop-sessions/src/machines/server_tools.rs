@@ -170,6 +170,7 @@ impl Machines {
                 followed: Default::default(),
                 since_read: None,
                 engine: None,
+                shells: Default::default(),
             });
         }
     }

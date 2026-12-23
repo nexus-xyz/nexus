@@ -326,6 +326,33 @@ async fn a_form_keeps_an_answer_for_each_question() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_apps_own_cards_go_over_the_protocol() {
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let id = "commands-9";
+    let app = open(id).await;
+    let logs = app.logs();
+    let receipt = event(json!({
+        "kind": "receipt", "merchant": "shop.example.com", "amount": "$12.00",
+        "url": "https://shop.example.com/thanks", "at": 1000,
+    }));
+    assert_eq!(logs.add_card(id, receipt.clone()).await, Some(Ok(())));
+    let call = event(json!({
+        "kind": "voiceCall", "startedAt": 1000, "length": "4 min", "line": "4 min", "acted": false, "done": [],
+        "turns": [{"who": "you", "text": "Run the tests.", "at": 1000}],
+    }));
+    assert_eq!(logs.add_card(id, call.clone()).await, Some(Ok(())));
+    let cards = [receipt, call].map(|card| serde_json::to_value(card).expect("JSON"));
+    assert_eq!(stored(&app, id), cards);
+    // Nobody spoke, or it is no card: the engine refuses it.
+    let silent = json!({
+        "kind": "voiceCall", "startedAt": 1, "length": "1 s", "line": "1 s", "acted": false, "done": [], "turns": [],
+    });
+    assert_eq!(logs.add_card(id, event(silent)).await, None);
+    let words = event(json!({"kind": "user", "text": "Hi"}));
+    assert_eq!(logs.add_card(id, words).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rewind_goes_over_the_protocol() {
     let _serial = LOCAL_DRAFT_TEST.lock().await;
     let id = "commands-8";

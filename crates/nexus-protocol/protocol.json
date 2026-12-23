@@ -440,6 +440,25 @@
       }
     },
     {
+      "name": "addSessionCard",
+      "summary": "Adds what the app itself did in the session to the log: a voice call or a purchase.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessionCards",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/AddSessionCardArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
       "name": "uploadAttachment",
       "summary": "Uploads a file in chunks, for a later message.",
       "level": "beta",
@@ -551,6 +570,44 @@
       },
       "answer": {
         "$ref": "#/$defs/DeleteSessionAnswer"
+      }
+    },
+    {
+      "name": "startFromSession",
+      "summary": "Starts a fork, a side chat or a subsession of a session.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "relatedSessions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/StartFromSessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/RowAnswer"
+      }
+    },
+    {
+      "name": "finishSession",
+      "summary": "Sends back, merges, keeps, discards or closes a session that comes from another one.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "relatedSessions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/FinishSessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/FinishSessionAnswer"
       }
     },
     {
@@ -877,6 +934,101 @@
       },
       "answer": {
         "$ref": "#/$defs/OpenSessionPullRequestAnswer"
+      }
+    },
+    {
+      "name": "writeSessionUpload",
+      "summary": "Writes a file from an upload, if it still has the `sha256` the app read: for one over `limits.fileBytes`.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspaceExtras",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/WriteSessionUploadArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/WriteSessionFileAnswer"
+      }
+    },
+    {
+      "name": "getSessionPullRequests",
+      "summary": "The pull requests that are linked to a session, and the branches its agent pushed.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspaceExtras",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/SessionPullRequests"
+      }
+    },
+    {
+      "name": "changeSessionPullRequests",
+      "summary": "Links pull requests to a session, takes them off, or says that one merged.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspaceExtras",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ChangeSessionPullRequestsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/SessionPullRequests"
+      }
+    },
+    {
+      "name": "getProjectCommands",
+      "summary": "The shell commands that the person keeps for a project.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspaceExtras",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/GetProjectCommandsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ProjectCommands"
+      }
+    },
+    {
+      "name": "setProjectCommands",
+      "summary": "Replaces the commands of a project. It starts none.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "workspaceExtras",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SetProjectCommandsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ProjectCommands"
       }
     },
     {
@@ -1381,6 +1533,26 @@
         "idempotencyKey"
       ]
     },
+    "AddSessionCardArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "card": {
+          "$ref": "#/$defs/EventBody",
+          "description": "The event to add: a `voiceCall`, or the `receipt` of a purchase."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "card",
+        "idempotencyKey"
+      ]
+    },
     "Against": {
       "oneOf": [
         {
@@ -1752,6 +1924,25 @@
       "required": [
         "session",
         "message",
+        "change",
+        "idempotencyKey"
+      ]
+    },
+    "ChangeSessionPullRequestsArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "change": {
+          "$ref": "#/$defs/PullRequestsChange"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
         "change",
         "idempotencyKey"
       ]
@@ -2378,7 +2569,10 @@
         "fullWorkspace",
         "sharedCommands",
         "commandHistory",
-        "sessionLifecycle"
+        "sessionLifecycle",
+        "relatedSessions",
+        "sessionCards",
+        "workspaceExtras"
       ],
       "x-nexus-open": true
     },
@@ -2493,6 +2687,70 @@
         "path"
       ],
       "description": "One match: a file, or a line of one."
+    },
+    "FinishSessionAnswer": {
+      "type": "object",
+      "properties": {
+        "merge": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionMerge"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the merge did. After `merge` and `keep`."
+        },
+        "discarded": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The sessions that went to the archive."
+        },
+        "deleted": {
+          "type": "boolean",
+          "description": "The session is gone. After `close`."
+        }
+      }
+    },
+    "FinishSessionArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "how": {
+          "$ref": "#/$defs/SessionFinish"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "how",
+        "idempotencyKey"
+      ]
+    },
+    "GetProjectCommandsArgs": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "The project whose commands an app reads: `project`, or the one of `session`. A call names one of the two. Gateway\ntakes a session only, because each computer keeps its own commands."
     },
     "GetSessionAnswer": {
       "type": "object",
@@ -3078,6 +3336,17 @@
         "reconnectMaxMs"
       ],
       "description": "The limits and timings the server applies to this connection. Each server picks its own values."
+    },
+    "LinkedPullRequest": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ]
     },
     "ListAgentInputsAnswer": {
       "type": "object",
@@ -3838,6 +4107,49 @@
         "project"
       ]
     },
+    "ProjectCommand": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The app's own, and the same after a rename. No two commands of a project share an id, a name or a shortcut."
+        },
+        "name": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "shortcut": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The key that starts it, such as `Mod+Alt+Shift+KeyR`."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "command"
+      ],
+      "description": "A named shell command that a person starts in a session's terminal. The server only keeps it."
+    },
+    "ProjectCommands": {
+      "type": "object",
+      "properties": {
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProjectCommand"
+          }
+        }
+      },
+      "required": [
+        "commands"
+      ],
+      "description": "The commands as the server keeps them, with the space around each name and command taken off."
+    },
     "PromptKind": {
       "type": "string",
       "enum": [
@@ -3922,6 +4234,91 @@
       ],
       "x-nexus-open": true
     },
+    "PullRequestsChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "found"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "description": "The app found the pull request of the session's own branch. The session links it, and a settled session comes\nback. Nothing changes when the session has no branch of its own, or has the pull request already."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "attach"
+            },
+            "urls": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "urls"
+          ],
+          "description": "Links these. One that is linked already stays where it is."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "detach"
+            },
+            "urls": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "urls"
+          ],
+          "description": "Takes these off the session."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "merged"
+            },
+            "number": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "archive": {
+              "type": "boolean",
+              "description": "It goes to the archive too."
+            }
+          },
+          "required": [
+            "kind",
+            "number"
+          ],
+          "description": "The session's pull request with this number merged. A session with no work left settles, once for each merge."
+        }
+      ],
+      "description": "What happens to a session's pull requests. None of it is activity of the session."
+    },
     "Push": {
       "type": "object",
       "properties": {
@@ -3944,6 +4341,31 @@
         "payload"
       ],
       "description": "A message the server sends on its own. A push of a subscription carries its `sub`."
+    },
+    "PushedBranch": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "at": {
+          "$ref": "#/$defs/Time",
+          "description": "When the agent first pushed it."
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "branch",
+        "at"
+      ],
+      "description": "A branch on a repository, such as `feat` on `github.com` and `owner/name`."
     },
     "QueueChange": {
       "oneOf": [
@@ -4205,6 +4627,79 @@
       "required": [
         "token"
       ]
+    },
+    "RelatedStart": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fork"
+            },
+            "after": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Seq"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The `turnEnd` event to go on from: its `seq`. Absent: the latest turn."
+            },
+            "agent": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Go on with this agent, on the person's own plan. Absent: the same agent, and the same payer."
+            },
+            "account": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The plan account that pays. It needs `agent`. Absent: the agent's own sign-in."
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "It goes on from the end of a turn, in a folder of its own, with the files as they were then."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "sideChat"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "A conversation beside the session, in its folder. It knows what was said so far, and it only reads."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "child"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "description": "A session under this one, with this task."
+        }
+      ],
+      "description": "What the new session is to the one it comes from."
     },
     "Repository": {
       "type": "object",
@@ -4780,6 +5275,17 @@
       ],
       "description": "`sessionEvents`: a page of stored events, in `seq` order with no gaps."
     },
+    "SessionFinish": {
+      "type": "string",
+      "enum": [
+        "sendBack",
+        "merge",
+        "keep",
+        "discard",
+        "close"
+      ],
+      "x-nexus-open": true
+    },
     "SessionGit": {
       "type": "object",
       "properties": {
@@ -4943,6 +5449,72 @@
         "prompts"
       ],
       "description": "`sessionLive`: the catch-up has ended. Live events and deltas follow."
+    },
+    "SessionMerge": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/SessionMergeKind"
+        },
+        "branch": {
+          "type": "string",
+          "description": "The session's branch."
+        },
+        "into": {
+          "type": "string",
+          "description": "The branch of its parent."
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The merge commit. After `merged`."
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The files that conflict. After `conflict`."
+        }
+      },
+      "required": [
+        "kind",
+        "branch",
+        "into"
+      ]
+    },
+    "SessionMergeKind": {
+      "type": "string",
+      "enum": [
+        "merged",
+        "upToDate",
+        "conflict"
+      ],
+      "x-nexus-open": true
+    },
+    "SessionPullRequests": {
+      "type": "object",
+      "properties": {
+        "pullRequests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LinkedPullRequest"
+          },
+          "description": "The pull requests that are linked to the session, the latest last.",
+          "default": []
+        },
+        "pushedBranches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PushedBranch"
+          },
+          "description": "The branches the session's agent pushed, oldest first. An app finds the pull request of each with them.",
+          "default": []
+        }
+      },
+      "description": "What a session has of pull requests, on any repository."
     },
     "SessionQueue": {
       "type": "object",
@@ -5291,6 +5863,38 @@
       },
       "description": "`sessionsChanged`: the first pushes carry `reset` and the whole list, in pages, with `more` until the last page.\nLater pushes carry `rows` to add or replace and `removed` ids."
     },
+    "SetProjectCommandsArgs": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in `getProjectCommands`."
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProjectCommand"
+          },
+          "description": "The whole list, in the person's order. It replaces the one before."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "commands",
+        "idempotencyKey"
+      ]
+    },
     "SignInEngineArgs": {
       "type": "object",
       "properties": {
@@ -5399,6 +6003,26 @@
         "from"
       ],
       "description": "A field of the start that is on or off, and where its value came from."
+    },
+    "StartFromSessionArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "The session that the new one comes from."
+        },
+        "start": {
+          "$ref": "#/$defs/RelatedStart"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "start",
+        "idempotencyKey"
+      ]
     },
     "StartIntent": {
       "type": "object",
@@ -6637,6 +7261,35 @@
         "baseSha256",
         "idempotencyKey"
       ]
+    },
+    "WriteSessionUploadArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "attachment": {
+          "type": "string",
+          "description": "The id that `uploadAttachment` answered, for an upload to this same session. A write that worked uses it up."
+        },
+        "baseSha256": {
+          "$ref": "#/$defs/BaseHash"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "path",
+        "attachment",
+        "baseSha256",
+        "idempotencyKey"
+      ],
+      "description": "Writes the file that `uploadAttachment` took. It is for a file over `limits.fileBytes`, which `writeSessionFile`\nrefuses."
     },
     "WriteTerminalArgs": {
       "type": "object",

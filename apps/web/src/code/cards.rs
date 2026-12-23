@@ -34,6 +34,8 @@ use crate::chat::column;
 const STARTING: &str = "Starting a machine";
 /// The server says that the machine does not answer. It says the same of one that sleeps.
 const UNREACHABLE: &str = "Can’t reach this session’s machine. It may be asleep.";
+/// What takes the composer's place once the session is over.
+const ENDED: &str = "This session ended. Start a new one to go on.";
 /// Where a tool runs when its request names no folder. Desktop's words.
 const FOLDER: &str = "Project folder on the session’s machine";
 /// The room under the dock.
@@ -103,6 +105,7 @@ impl CodeSession {
             .child(self.dock.layout.measure_composer(cx))
             .child(match card {
                 Some(card) => card,
+                None if self.ended => render_ended(palette),
                 None => v_flex()
                     .w_full()
                     .gap(px(8.))
@@ -161,21 +164,9 @@ impl CodeSession {
                     .into_any_element(),
             );
         }
-        self.chat.read(cx).is_unreachable().then(|| {
-            h_flex()
+        (self.chat.read(cx).is_unreachable() && !self.ended).then(|| {
+            note(Lucide::Moon, UNREACHABLE, palette)
                 .debug_selector(|| "machine-unreachable".into())
-                .w_full()
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(10.))
-                .rounded(px(tokens::radius::CARD))
-                .border_1()
-                .border_color(palette.border)
-                .bg(palette.raised)
-                .text_size(px(13.))
-                .text_color(palette.muted)
-                .child(Icon::new(Lucide::Moon).size(px(14.)).text_color(palette.icon))
-                .child(div().flex_1().min_w(px(0.)).child(tr(UNREACHABLE)))
                 .into_any_element()
         })
     }
@@ -330,4 +321,28 @@ impl CodeSession {
         };
         Some(permission::tray(tray, &on, palette))
     }
+}
+
+/// The composer's place in a session that is over.
+fn render_ended(palette: Palette) -> AnyElement {
+    note(Lucide::Square, ENDED, palette)
+        .debug_selector(|| "session-ended".into())
+        .into_any_element()
+}
+
+/// A line of its own in the dock.
+fn note(icon: Lucide, text: &'static str, palette: Palette) -> Div {
+    h_flex()
+        .w_full()
+        .gap(px(8.))
+        .px(px(12.))
+        .py(px(10.))
+        .rounded(px(tokens::radius::CARD))
+        .border_1()
+        .border_color(palette.border)
+        .bg(palette.raised)
+        .text_size(px(13.))
+        .text_color(palette.muted)
+        .child(Icon::new(icon).size(px(14.)).text_color(palette.icon))
+        .child(div().flex_1().min_w(px(0.)).child(tr(text)))
 }
