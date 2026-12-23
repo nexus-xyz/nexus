@@ -860,6 +860,29 @@ impl Workspace {
         self.render_code_framed(view, None, None, palette, cx)
     }
 
+    /// Whether the lists that are read have no session of `view`, and nothing on its way can bring it.
+    pub(super) fn code_missing(&self, view: &CodeView) -> bool {
+        let connecting = self.servers.iter().any(|server| {
+            matches!(
+                server.status,
+                nexus_remote::machine::Status::Connecting { .. } | nexus_remote::machine::Status::Updating
+            )
+        });
+        missing_session(
+            self.code_list.loaded && self.code_list.error.is_none(),
+            self.session_by_id(&view.id).is_some(),
+            view.is_draft() || self.code_state.just_started.as_ref() == Some(&view.id),
+            // A cloud session is known by its machine even before its log is read (its machine may sleep).
+            connecting || self.machine_coming(view) || self.cloud_machine_of_session(&view.id).is_some(),
+        )
+    }
+
+    /// The list was read: once it has the session just started, that session can be missing like any other.
+    pub(super) fn just_started_listed(&mut self) {
+        let started = self.code_state.just_started.take();
+        self.code_state.just_started = started.filter(|id| self.session_by_id(id).is_none());
+    }
+
     /// A Code session's view, with `header` over its transcript and `dock` in place of its own: a sub-agent's view
     /// (`agent_view.rs`) is the session's, with its breadcrumbs and its dock.
     pub(super) fn render_code_framed(
@@ -877,19 +900,7 @@ impl Workspace {
         {
             return self.render_code_store_error(palette, cx).into_any_element();
         }
-        let connecting = self.servers.iter().any(|server| {
-            matches!(
-                server.status,
-                nexus_remote::machine::Status::Connecting { .. } | nexus_remote::machine::Status::Updating
-            )
-        });
-        if missing_session(
-            self.code_list.loaded && self.code_list.error.is_none(),
-            self.session_by_id(&view.id).is_some(),
-            view.is_draft(),
-            // A cloud session is known by its machine even before its log is read (its machine may sleep).
-            connecting || self.machine_coming(view) || self.cloud_machine_of_session(&view.id).is_some(),
-        ) {
+        if self.code_missing(view) {
             let offline = self
                 .servers
                 .iter()
