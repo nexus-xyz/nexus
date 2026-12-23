@@ -158,6 +158,17 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
             side::file_view::TogglePdfContents,
             Some("PdfContents"),
         ),
+        // Its Notes list, the contents' second tab, the same way.
+        KeyBinding::new(
+            side::file_view::NOTES_KEYS,
+            side::file_view::TogglePdfNotes,
+            Some("PdfPage"),
+        ),
+        KeyBinding::new(
+            side::file_view::NOTES_KEYS,
+            side::file_view::TogglePdfNotes,
+            Some("PdfContents"),
+        ),
         // Find in it, and its next and previous match, from the page and from the find bar's field, before the
         // session's find.
         KeyBinding::new(shortcut!("f"), side::file_view::FindInPdf, Some("PdfPage")),
@@ -809,6 +820,40 @@ mod tests {
             bindings
                 .iter()
                 .all(|binding| !binding.action().partial_eq(&side::file_view::TogglePdfContents))
+        );
+    }
+
+    /// ⌥⌘4 (Ctrl+Shift+4 off a Mac) opens a PDF's Notes list from its page and from the sidebar's filter or a row; outside
+    /// a PDF the keys stay whatever they were.
+    #[test]
+    fn the_notes_key_opens_a_pdfs_notes_list_from_its_page_and_its_sidebar() {
+        let session_keys = workspace::key_bindings::bindings(&nexus_desktop_core::key_bindings::Bindings::new());
+        let keymap = Keymap::new(key_bindings().into_iter().chain(session_keys).collect());
+        let stroke = [Keystroke::parse(side::file_view::NOTES_KEYS).unwrap()];
+        for stack in [
+            &["Workspace", "FileView", "PdfPage"][..],
+            &["Workspace", "FileView", "PdfContents", "Input"],
+            &["Workspace", "FileView", "PdfContents"],
+        ] {
+            let stack: Vec<KeyContext> = stack
+                .iter()
+                .map(|context| KeyContext::parse(context).unwrap())
+                .collect();
+            let (bindings, pending) = keymap.bindings_for_input(&stroke, &stack);
+            assert!(!pending, "{stack:?}");
+            assert!(
+                bindings
+                    .first()
+                    .is_some_and(|binding| binding.action().partial_eq(&side::file_view::TogglePdfNotes)),
+                "{stack:?}"
+            );
+        }
+        let outside = ["Workspace", "FileView"].map(|context| KeyContext::parse(context).unwrap());
+        let (bindings, _) = keymap.bindings_for_input(&stroke, &outside);
+        assert!(
+            bindings
+                .iter()
+                .all(|binding| !binding.action().partial_eq(&side::file_view::TogglePdfNotes))
         );
     }
 
