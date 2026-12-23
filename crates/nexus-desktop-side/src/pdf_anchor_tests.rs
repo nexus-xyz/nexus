@@ -101,6 +101,23 @@ fn a_passage_with_a_word_changed_in_a_new_version_is_found_nearby() {
 }
 
 #[test]
+fn a_passage_changed_all_over_is_found_in_the_text_around_where_it_was() {
+    let book = doc(&[PAGE_1, PAGE_2, PAGE_3]);
+    let words = "predicts the mean of a normal distribution";
+    let anchor = anchor_of(&book, 2, words);
+    // A letter changed in every sixth: no piece of the quote is left whole to seed from.
+    let changed: String = words
+        .chars()
+        .enumerate()
+        .map(|(n, c)| if n % 6 == 2 { 'x' } else { c })
+        .collect();
+    let v2 = doc(&[PAGE_1, &PAGE_2.replace(words, &changed), PAGE_3]);
+    let located = locate(&anchor, &v2).expect("found");
+    assert_eq!(located.found, Found::Near { errors: 7 });
+    assert_eq!(text_of(&v2, &located), changed);
+}
+
+#[test]
 fn a_passage_whose_words_are_gone_is_an_orphan() {
     let book = doc(&[PAGE_1, PAGE_2, PAGE_3]);
     let anchor = anchor_of(&book, 2, "predicts the mean of a normal distribution");
