@@ -723,7 +723,7 @@ An error is the object that Gateway's REST API returns under `error`:
 | 1011 | Server error. | Reconnect. |
 | 1012 | The server restarts. | Reconnect. |
 | 1013 | Try again later. | Reconnect after a wait. |
-| 4001 | The token expired. | Get a new token, then reconnect. |
+| 4001 | The token expired, or it no longer signs the person in. | Get a new token, then reconnect. |
 | 4002 | Remote control is off for this computer. Only an engine gets it. | Turn the switch off. Do not reconnect. |
 
 - Reconnect with exponential backoff and full jitter.
