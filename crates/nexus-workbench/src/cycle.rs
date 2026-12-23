@@ -3,10 +3,10 @@
 //! organization's default, then the newest model of each family (`splitModels` in `models.tsx`). Nexus GPUI calls
 //! these; the Nexus app keeps its TypeScript copy, and the tests here are its tests.
 
-use crate::agent_facts::{facts, mode_change_requires_restart, mode_restart_notice};
 use crate::event::{Effort, PermissionMode, SessionAgent};
+use crate::harness::harness;
 
-pub use crate::model_label::model_label;
+pub use nexus_session_types::model_label::model_label;
 
 /// The value after `current` in `list`, wrapping round; one not in the list steps to the first. None for an empty list.
 pub fn next_of<T: PartialEq + Clone>(list: &[T], current: &T) -> Option<T> {
@@ -49,17 +49,18 @@ pub fn next_session_mode(
     current: PermissionMode,
     started: Option<PermissionMode>,
 ) -> Result<Option<PermissionMode>, String> {
-    let offered = facts(agent).offered_modes;
+    let harness = harness(agent);
+    let offered = harness.offered_modes();
     let can_pick = |mode| mode != current && offered.contains(&mode);
     let can_switch_live =
-        |mode| can_pick(mode) && started.is_none_or(|started| !mode_change_requires_restart(agent, started, mode));
+        |mode| can_pick(mode) && started.is_none_or(|started| !harness.mode_change_requires_restart(started, mode));
     let next = next_mode_where(current, can_switch_live);
     if next.is_none()
         && let Some(started) = started
         && !can_switch_live(started)
         && next_mode_where(current, can_pick).is_some()
     {
-        return Err(mode_restart_notice(agent.label()));
+        return Err(crate::harness::mode_restart_notice(harness.label()));
     }
     Ok(next)
 }
@@ -210,7 +211,10 @@ mod tests {
         assert_eq!(next(Plan, Some(Default)), Ok(Some(Default)));
         assert_eq!(next(Plan, Some(Plan)), Ok(Some(Default)));
         for mode in [AcceptEdits, BypassPermissions] {
-            assert_eq!(next(mode, Some(mode)), Err(mode_restart_notice("OpenCode")));
+            assert_eq!(
+                next(mode, Some(mode)),
+                Err(crate::harness::mode_restart_notice("OpenCode"))
+            );
         }
         assert_eq!(next(Plan, None), Ok(Some(Default)));
     }
