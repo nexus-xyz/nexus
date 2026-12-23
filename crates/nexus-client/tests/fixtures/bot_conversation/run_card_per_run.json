@@ -9,9 +9,10 @@
   "sessionIds": [],
   "spendMicros": 0,
   "queuedAt": "2026-12-21T12:00:00Z",
-  "source": "chat",
-  "message": "What is in this screenshot?",
+  "source": "manual",
   "botSessionId": "bss_shepherd",
+  "message": "What is in this screenshot?",
+  "sessions": [],
   "turn": {
     "kind": "message",
     "generation": 4,
