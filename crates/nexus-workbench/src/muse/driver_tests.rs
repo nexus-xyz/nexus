@@ -13,7 +13,13 @@ fn driver(mode: PermissionMode) -> Driver {
 
 fn configured(mode: PermissionMode, resume: bool, trusted: bool) -> Driver {
     let mut d = Driver::new(&start(mode, resume));
-    d.project_trusted(trusted);
+    d.cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let trust = if trusted {
+        super::super::ProjectTrust::Trusted
+    } else {
+        super::super::ProjectTrust::Limited
+    };
+    d.project_trusted(ProjectCheck::new(trust, d.cwd.clone().into(), &HashMap::new()));
     attach_tools(&mut d, &[], &Values::new(), true);
     d
 }
@@ -84,6 +90,11 @@ fn event(d: &mut Driver, method: &str, mut params: Value) -> Vec<Out> {
 }
 
 fn opening(d: &mut Driver) -> Value {
+    let folder = d.cwd.clone();
+    opening_at(d, &folder)
+}
+
+fn opening_at(d: &mut Driver, folder: &str) -> Value {
     let init = wires(&d.open()).remove(0);
     assert_eq!(
         init["params"]["capabilities"]["requestedCapabilities"],
@@ -94,14 +105,14 @@ fn opening(d: &mut Driver) -> Value {
         &init,
         json!({"serverInfo":{"version":"1.5.1"},"schema":{"version":1,"compatibilityEpoch":2}}),
     ));
-    let catalog = &frames[1];
-    assert_eq!(catalog["method"], "mcpServer/list");
-    let mut frame = wires(&reply(d, catalog, json!({"servers": []}))).remove(0);
+    let frame = frames[1].clone();
     if d.resume.is_some() {
         assert_eq!(frame["method"], "session/read");
-        frame = wires(&reply(d, &frame, json!({"session":{"workspaceRoot":"/project"}}))).remove(0);
-        assert_eq!(frame["method"], "session/resume");
+        let resume = wires(&reply(d, &frame, json!({"session":{"workspaceRoot":folder}}))).remove(0);
+        assert_eq!(resume["method"], "session/resume");
+        return resume;
     }
+    assert_eq!(frame["method"], "session/start");
     frame
 }
 
@@ -378,15 +389,10 @@ mod cards;
 
 fn inventory_request(d: &mut Driver, open: &Value, profile: &str) -> Value {
     let mut result = opened(profile);
-    if !d.setup.trusted {
+    if !d.trusted() {
         result["admittedSessionMcpServers"] = json!([orchestra::SERVER]);
     }
-    let mut frame = wires(&reply(d, open, result)).remove(0);
-    if !d.setup.trusted {
-        assert_eq!(frame["method"], "hook/list");
-        let hooks = json!({"hooks":[{"handlerKind":"project","enabled":false},{"handlerKind":"user","enabled":true}]});
-        frame = wires(&reply(d, &frame, hooks)).remove(0);
-    }
+    let frame = wires(&reply(d, open, result)).remove(0);
     assert_eq!(frame["method"], session::INVENTORY);
     assert_eq!(frame["params"]["includeTools"], true);
     frame

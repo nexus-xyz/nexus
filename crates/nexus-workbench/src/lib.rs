@@ -6818,14 +6818,6 @@ impl Workbench {
         let antigravity_launch =
             is_agy.then(|| harness::antigravity::LaunchSettings::new(run.mode, sandbox, agy_auto_offered));
         let protocol = driver::protocol(agent, &run);
-        #[cfg(feature = "muse")]
-        let protocol = {
-            let mut protocol = protocol;
-            if let Some(trust) = trust.muse {
-                protocol.project_trusted(trust.is_trusted());
-            }
-            protocol
-        };
         // A new conversation asks its agent for a title, and so does a fork's first start: a side chat forked at its
         // session's end resumes the session's conversation, but is still a new session the agent names.
         let protocol = if !resumed && record.automatic_title {
@@ -7365,6 +7357,8 @@ impl Workbench {
         };
         self.attach_startup_memory(&live, &record, resumed || fork.is_some(), session_memory);
         // The conversation opens only once the agent answers `initialize`, which it cannot do before it spawns below.
+        #[cfg(feature = "muse")]
+        let stderr_redactor = trust.muse.map(|_| muse::Redactor::new(&launch.session_mcp));
         live.protocol().session_mcp(std::mem::take(&mut launch.session_mcp));
         if launch
             .local_provider
@@ -7494,9 +7488,9 @@ impl Workbench {
         live.state().sandbox = Some(sandbox);
         #[cfg(feature = "muse")]
         if let Some(trust) = trust.muse {
-            let cwd = launch.spawn.cwd.clone();
-            let profile = muse::trust_profile(&launch.spawn.env, &cwd);
-            let checked = nexus_task::spawn_blocking(move || trust.check(&cwd, profile.as_deref()))
+            let check = muse::ProjectCheck::new(trust, launch.spawn.cwd.clone(), &launch.spawn.env);
+            let for_launch = check.clone();
+            let checked = nexus_task::spawn_blocking(move || for_launch.check())
                 .await
                 .unwrap_or_else(|_| Err(muse::hooks_refusal(None)));
             if let Err(error) = checked {
@@ -7504,6 +7498,7 @@ impl Workbench {
                 self.end_unspawned(launch.nexus_session.clone()).await;
                 return fail(self, error, None);
             }
+            live.protocol().project_trusted(check);
         }
         let mut sandbox_notice = None;
         let spawned = agent_sandbox::prepare_launch(&launch.spawn, agent, &thread_id, sandbox)
@@ -7655,22 +7650,23 @@ impl Workbench {
             });
         }
         let stderr_live = live.clone();
-        #[cfg(feature = "muse")]
-        let session_http = matches!(harness::harness(agent).app_tools(), harness::AppTools::SessionHttp);
         nexus_task::spawn(async move {
-            // This wire protocol sends the tool credential directly. Its adapter supplies safe setup errors.
-            #[cfg(feature = "muse")]
-            if session_http {
-                let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-                return;
-            }
             let mut buffer = [0u8; 4096];
+            #[cfg(feature = "muse")]
+            let mut pending = Vec::new();
             while let Ok(read) = stderr.read(&mut buffer).await {
-                if read == 0 {
-                    break;
-                }
+                let bytes = &buffer[..read];
+                #[cfg(feature = "muse")]
+                let cleaned;
+                #[cfg(feature = "muse")]
+                let bytes = if let Some(redactor) = &stderr_redactor {
+                    cleaned = redactor.stderr(&mut pending, bytes, read == 0);
+                    cleaned.as_slice()
+                } else {
+                    bytes
+                };
                 let mut state = stderr_live.state();
-                state.stderr.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                state.stderr.push_str(&String::from_utf8_lossy(bytes));
                 // The last few kilobytes are enough to say why it failed.
                 if state.stderr.len() > 8192 {
                     let cut = state.stderr.len() - 8192;
@@ -7678,6 +7674,9 @@ impl Workbench {
                         .find(|i| state.stderr.is_char_boundary(*i))
                         .unwrap_or(0);
                     state.stderr.drain(..cut);
+                }
+                if read == 0 {
+                    break;
                 }
             }
         });

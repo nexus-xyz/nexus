@@ -639,7 +639,7 @@ struct Limiter {
     review: &'static str,
     changed: &'static str,
     scan: fn(&Path) -> Found,
-    turned_on: fn(&Path) -> BTreeSet<String>,
+    turned_on: fn(&Path) -> Option<BTreeSet<String>>,
 }
 
 const CLAUDE: Limiter = Limiter {
@@ -648,7 +648,7 @@ const CLAUDE: Limiter = Limiter {
     review: REVIEW_NOTICE,
     changed: CHANGED_NOTICE,
     scan,
-    turned_on,
+    turned_on: |folder| Some(turned_on(folder)),
 };
 
 const OPENCODE: Limiter = Limiter {
@@ -657,7 +657,17 @@ const OPENCODE: Limiter = Limiter {
     review: "This pull request's own OpenCode config is off",
     changed: "This worktree's OpenCode config differs from the project's",
     scan: scan_opencode,
-    turned_on: opencode_turned_on,
+    turned_on: |folder| Some(opencode_turned_on(folder)),
+};
+
+#[cfg(feature = "muse")]
+const MUSE: Limiter = Limiter {
+    name: "Muse Code",
+    notice: "This project's own Muse Code config is off",
+    review: "This pull request's own Muse Code config is off",
+    changed: "This worktree's Muse Code config differs from the project's",
+    scan: crate::muse::scan,
+    turned_on: crate::muse::turned_on,
 };
 
 /// The notice a session gets in a project nobody answered yet, read back so a window can offer the answer beside it.
@@ -673,7 +683,14 @@ pub struct TrustNotice {
 /// The notice `text` when it is the one for a project nobody answered yet ([`limited`]); None for any other notice,
 /// a review's or a changed worktree's included: trusting the project does not change those.
 pub fn trust_notice(text: &str) -> Option<TrustNotice> {
-    [CLAUDE, OPENCODE].into_iter().find_map(|agent| {
+    [
+        CLAUDE,
+        OPENCODE,
+        #[cfg(feature = "muse")]
+        MUSE,
+    ]
+    .into_iter()
+    .find_map(|agent| {
         let rest = text.strip_prefix(agent.notice)?.strip_prefix(" (")?;
         let (found, _) = rest.split_once("). ")?;
         Some(TrustNotice {
@@ -726,7 +743,8 @@ fn limited(agent: &Limiter, place: Place, events: &[StoredEvent]) -> Option<Opti
             }),
             Some(true)
                 if place.folder != place.root
-                    && !(agent.turned_on)(place.folder).is_subset(&(agent.turned_on)(place.root)) =>
+                    && (agent.turned_on)(place.folder)
+                        .is_none_or(|items| !items.is_subset(&(agent.turned_on)(place.root).unwrap_or_default())) =>
             {
                 once(
                     agent.changed,
@@ -780,9 +798,18 @@ pub(crate) fn settings_limit(agent: SessionAgent) -> Option<SettingsLimit> {
     match agent {
         SessionAgent::Claude => Some(launch),
         #[cfg(feature = "muse")]
-        SessionAgent::Muse => Some(|place, _| Launch {
-            muse: Some(crate::muse::ProjectTrust::for_project(place)),
-            ..Launch::default()
+        SessionAgent::Muse => Some(|place, events| {
+            use crate::muse::ProjectTrust;
+            let limit = limited(&MUSE, place, events);
+            Launch {
+                muse: Some(if limit.is_some() {
+                    ProjectTrust::Limited
+                } else {
+                    ProjectTrust::Trusted
+                }),
+                notice: limit.flatten(),
+                ..Launch::default()
+            }
         }),
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => Some(opencode_launch),

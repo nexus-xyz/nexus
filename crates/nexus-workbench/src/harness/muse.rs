@@ -192,10 +192,8 @@ impl Harness for Muse {
         for (_, server) in mcp_servers::enabled(servers) {
             if let Some(url) = server.url.as_ref().filter(|_| server.command.is_none()) {
                 let headers = server
-                    .secrets
-                    .iter()
-                    .filter_map(|name| Some((name.clone(), values.get(&server.name)?.get(name)?.clone())))
-                    .collect();
+                    .declared_values(values)
+                    .map_or_else(Default::default, |(_, headers)| headers);
                 session.http.insert(
                     server.name.clone(),
                     HttpEntry {

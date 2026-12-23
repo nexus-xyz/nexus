@@ -519,7 +519,7 @@ pub trait Protocol: Send {
     fn app_http_discovery(&mut self, _discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
     /// The workbench's current project decision, with review worktrees limited.
     #[cfg(feature = "muse")]
-    fn project_trusted(&mut self, _trusted: bool) {}
+    fn project_trusted(&mut self, _check: crate::muse::ProjectCheck) {}
     /// The temporary directory resolved from the child process's launch environment.
     fn agent_temp_dir(&mut self, _path: PathBuf) {}
     /// The model the host resolved for this run (for example, after Auto routing).

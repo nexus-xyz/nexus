@@ -1,12 +1,13 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use nexus_agents::Agent;
 use serde::Deserialize;
+use serde_json::Value;
 
-use crate::claude_trust::Place;
+use crate::claude_trust::Found;
 use crate::process::Spawn;
 
 const HOOKS: &str = ".muse/hooks.json";
@@ -20,14 +21,6 @@ pub(crate) enum ProjectTrust {
 }
 
 impl ProjectTrust {
-    pub(crate) fn for_project(place: Place<'_>) -> Self {
-        if place.trusted == Some(true) && !place.review {
-            Self::Trusted
-        } else {
-            Self::Limited
-        }
-    }
-
     pub(crate) fn is_trusted(self) -> bool {
         self == Self::Trusted
     }
@@ -48,16 +41,7 @@ impl ProjectTrust {
             return Ok(());
         }
         let cwd = cwd.canonicalize().map_err(|_| hooks_refusal(Some(&cwd.join(HOOKS))))?;
-        let mut folders = vec![cwd.as_path()];
-        // A worktree has its own .git file. Saved trust for another checkout does not follow it.
-        for folder in cwd.ancestors() {
-            let git = folder.join(".git");
-            if exists(&git).map_err(|_| hooks_refusal(Some(&folder.join(HOOKS))))? {
-                folders = cwd.ancestors().take_while(|dir| *dir != folder).collect();
-                folders.push(folder);
-                break;
-            }
-        }
+        let folders = folders(&cwd).map_err(|_| hooks_refusal(Some(&cwd.join(HOOKS))))?;
         let mut hooks = None;
         for folder in &folders {
             let file = folder.join(HOOKS);
@@ -74,6 +58,73 @@ impl ProjectTrust {
     }
 }
 
+/// The same folder and profile are checked on either side of session open.
+#[derive(Clone)]
+pub struct ProjectCheck {
+    pub(super) trust: ProjectTrust,
+    cwd: PathBuf,
+    profile: Option<PathBuf>,
+}
+
+impl ProjectCheck {
+    pub(crate) fn new(trust: ProjectTrust, cwd: PathBuf, env: &HashMap<String, String>) -> Self {
+        let profile = trust_profile(env, &cwd);
+        Self { trust, cwd, profile }
+    }
+
+    pub(crate) fn check(&self) -> Result<(), String> {
+        self.trust.check(&self.cwd, self.profile.as_deref())
+    }
+}
+
+fn folders(cwd: &Path) -> io::Result<Vec<&Path>> {
+    let mut folders = Vec::new();
+    // A worktree has its own .git file.
+    for folder in cwd.ancestors() {
+        folders.push(folder);
+        if exists(&folder.join(".git"))? {
+            return Ok(folders);
+        }
+    }
+    Ok(vec![cwd])
+}
+
+pub(crate) fn turned_on(folder: &Path) -> Option<BTreeSet<String>> {
+    let mut items = BTreeSet::new();
+    for (level, folder) in folders(folder).ok()?.into_iter().enumerate() {
+        for (file, key) in [(HOOKS, "hooks"), (".mcp.json", "mcpServers")] {
+            let path = folder.join(file);
+            if !exists(&path).ok()? {
+                continue;
+            }
+            let value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+            let Some(entries) = value.as_object()?.get(key) else {
+                continue;
+            };
+            for (name, value) in entries.as_object()? {
+                if file == HOOKS {
+                    items.extend(
+                        value
+                            .as_array()?
+                            .iter()
+                            .map(|item| format!("{level} {file} {name} {item}")),
+                    );
+                } else {
+                    items.insert(format!("{level} {file} {name} {value}"));
+                }
+            }
+        }
+    }
+    Some(items)
+}
+
+pub(crate) fn scan(folder: &Path) -> Found {
+    Found {
+        other: turned_on(folder).is_none_or(|items| !items.is_empty()),
+        ..Found::default()
+    }
+}
+
 fn exists(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
@@ -82,8 +133,13 @@ fn exists(path: &Path) -> io::Result<bool> {
     }
 }
 
-pub(crate) fn trust_profile(env: &HashMap<String, String>, cwd: &Path) -> Option<PathBuf> {
-    let get = |key| env.get(key).filter(|value| !value.is_empty());
+fn trust_profile(env: &HashMap<String, String>, cwd: &Path) -> Option<PathBuf> {
+    let get = |key| {
+        env.iter()
+            .find(|(name, _)| crate::local_provider::same_env_name(name, key))
+            .map(|(_, value)| value)
+            .filter(|value| !value.is_empty())
+    };
     get("XDG_CONFIG_HOME")
         .map(|dir| cwd.join(dir).join(Agent::Muse.as_str()))
         .or_else(|| {
@@ -138,6 +194,8 @@ pub(crate) fn hooks_refusal(file: Option<&Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claude_trust::{Place, settings_limit};
+    use crate::event::SessionAgent;
 
     fn place<'a>(root: &'a Path, folder: &'a Path, trusted: Option<bool>, review: bool) -> Place<'a> {
         Place {
@@ -146,6 +204,59 @@ mod tests {
             folder,
             review,
         }
+    }
+
+    fn decision(place: Place<'_>) -> ProjectTrust {
+        settings_limit(SessionAgent::Muse).expect("Muse trust rule")(place, &[])
+            .muse
+            .expect("project trust")
+    }
+
+    #[test]
+    fn profile_uses_xdg_then_home() {
+        let cwd = Path::new("/project");
+        let mut env = HashMap::from([
+            ("HOME".into(), "/person".into()),
+            ("XDG_CONFIG_HOME".into(), "/settings".into()),
+        ]);
+        assert_eq!(trust_profile(&env, cwd), Some(PathBuf::from("/settings/muse")));
+        env.remove("XDG_CONFIG_HOME");
+        assert_eq!(trust_profile(&env, cwd), Some(PathBuf::from("/person/.config/muse")));
+        assert_eq!(trust_profile(&HashMap::new(), cwd), None);
+    }
+
+    #[test]
+    fn worktrees_keep_only_the_settings_at_matching_project_levels() {
+        let fixture = tempfile::tempdir().expect("worktrees");
+        let project = fixture.path().join("project");
+        let worktree = fixture.path().join("worktree");
+        for root in [&project, &worktree] {
+            fs::create_dir_all(root.join("sub")).expect("session folder");
+            fs::create_dir(root.join(".git")).expect("repository marker");
+            fs::write(
+                root.join(".mcp.json"),
+                r#"{"mcpServers":{"test":{"command":"example"}}}"#,
+            )
+            .expect("same server");
+        }
+        let folder = worktree.join("sub");
+        let original = project.join("sub");
+        let at = place(&original, &folder, Some(true), false);
+        assert_eq!(decision(at), ProjectTrust::Trusted);
+        fs::rename(worktree.join(".mcp.json"), folder.join(".mcp.json")).expect("different level");
+        let limit = settings_limit(SessionAgent::Muse).expect("Muse trust rule");
+        let launch = limit(at, &[]);
+        assert_eq!(launch.muse, Some(ProjectTrust::Limited));
+        let text = launch.notice.expect("changed worktree notice");
+        let event = crate::event::StoredEvent {
+            thread_id: "test".into(),
+            seq: 1,
+            at: 0,
+            event: crate::event::WbEvent::notice(text),
+        };
+        assert!(limit(at, &[event]).notice.is_none());
+        fs::write(folder.join(".mcp.json"), "invalid JSON").expect("malformed settings");
+        assert_eq!(decision(at), ProjectTrust::Limited);
     }
 
     #[test]
@@ -164,7 +275,7 @@ mod tests {
                     env: HashMap::new(),
                 };
                 let path = &spawn.cwd;
-                ProjectTrust::for_project(place(path, path, answer, review)).configure(&mut spawn, terminal);
+                decision(place(path, path, answer, review)).configure(&mut spawn, terminal);
                 assert_eq!(spawn.args.iter().any(|arg| arg == "--disable-shell"), terminal);
                 assert_eq!(spawn.args.iter().any(|arg| arg == "--trust-workspace"), trusted);
                 assert_eq!(
@@ -197,7 +308,7 @@ mod tests {
         )
         .expect("saved project trust");
         fs::write(repo.join(".mcp.json"), "{}").expect("project MCP settings");
-        let limited = ProjectTrust::for_project(place(&repo, &cwd, Some(true), true));
+        let limited = decision(place(&repo, &cwd, Some(true), true));
         assert!(limited.check(&cwd, Some(&profile)).is_ok());
 
         let middle = cwd.parent().expect("parent folder");

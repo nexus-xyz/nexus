@@ -69,7 +69,7 @@ pub enum ToolNames {
     Bare,
     /// Use `<server>__<tool>`.
     ServerQualified,
-    /// Use the model-visible <mcp__server> namespace and qualified call name.
+    /// Use the model-visible qualified call name `mcp__<server>__<tool>`.
     McpQualified,
 }
 
