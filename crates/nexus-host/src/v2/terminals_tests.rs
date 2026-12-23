@@ -117,7 +117,8 @@ async fn a_terminal_closes_while_its_program_reads_no_keys() {
         let answer = until(&mut host, |frame| frame["id"].as_u64().is_some_and(|id| id >= 4)).await;
         match answer["id"].as_u64() {
             Some(20) => assert_eq!(answer["ok"], json!({}), "{answer}"),
-            Some(4) if answer["ok"].is_object() => {}
+            // macOS ends the write with an error, and Linux once the host has read the keys away.
+            Some(4) => {}
             _ => assert_eq!(answer["error"]["code"], "terminal_not_found", "{answer}"),
         }
     }
