@@ -1,0 +1,122 @@
+// Cloud Code sessions: reading one, answering its agent, and what goes to Gateway.
+import { ENDED, FAILED, FIRST, PERMISSION, PLAN, PROJECTS, QUESTION, SECOND, SECOND_PERMISSION, codeSession } from "../code-session.mjs";
+
+const AT = "/acme/sessions/cs_code";
+const running = [...FIRST, ...SECOND];
+
+/** Opens the session with these events, in light or dark. */
+async function open(t, events, { row, scheme = "light" } = {}) {
+  t.gateway.chats.push(codeSession(events, row));
+  t.gateway.projects = PROJECTS;
+  const app = await t.open(AT, { context: { colorScheme: scheme } });
+  await app.until((text) => text.title === "Keep people signed in" && text.messages.length > 0);
+  await app.quiet();
+  return app;
+}
+
+const calls = (t, name) => t.gateway.core.calls.filter(({ call }) => call === name).map(({ args }) => args);
+const both = (run) => Object.fromEntries(["light", "dark"].map((scheme) => [scheme, (t) => run(t, scheme)]));
+const reads = both(async (t, scheme) => {
+  const app = await open(t, [...running, ENDED], { scheme });
+  await t.shot("end");
+  await app.click(700, 400);
+  await app.page.keyboard.press("Home"); await app.quiet(); await t.shot("start");
+  const { messages, alert } = await app.text();
+  const said = messages.map(({ text }) => text).join("\n");
+  t.check(messages[0]?.text.startsWith("The sign-in page signs people out"), `the person's words, got ${messages[0]?.text}`);
+  t.check(said.includes("npm test") && said.includes("failed"), "the steps are read out, and that one failed");
+  t.check(said.includes("The page now renews the token first"), "the answer is read out");
+  t.check(alert === "", `no error, got ${alert}`);
+});
+const permits = both(async (t, scheme) => {
+  const app = await open(t, [...running, PERMISSION, SECOND_PERMISSION], { scheme });
+  await t.shot("asks");
+  // Its Allow has the keys, once the moment for an Enter meant for something else has passed.
+  await app.wait(800);
+  await app.page.keyboard.press("Enter");
+  await app.wait(400);
+  const [answer] = calls(t, "answerSessionPrompt");
+  t.check(answer?.requestId === "rq_1" && answer.decision === "allow", `Enter allows the first one, got ${JSON.stringify(answer)}`);
+  await app.quiet(); await t.shot("next");
+});
+const asks = both(async (t, scheme) => {
+  const app = await open(t, [...running, QUESTION], { scheme });
+  await t.shot("first");
+  await app.page.keyboard.press("1"); await app.wait(400); await app.quiet(); await t.shot("second");
+  await app.page.keyboard.press("1"); await app.page.keyboard.press("3"); await app.page.keyboard.press("Enter");
+  await app.wait(400); await app.quiet(); await t.shot("check");
+  await app.page.keyboard.press("Enter"); await app.wait(400);
+  const [answer] = calls(t, "answerSessionPrompt");
+  const wanted = { "How long should the test wait?": ["Use a fake clock"], "Which browsers should it run in?": ["Chrome", "Safari"] };
+  t.check(answer?.decision === "allow" && JSON.stringify(answer.answers) === JSON.stringify(wanted), `each question's answer goes out, got ${JSON.stringify(answer)}`);
+  await app.page.keyboard.type("Thanks"); await app.wait(150);
+  t.check((await app.draft()) === "Thanks", "the composer is back, with the keys");
+});
+
+export default {
+  "a session in light": reads.light,
+  "a session in dark": reads.dark,
+  "a permission in light": permits.light,
+  "a permission in dark": permits.dark,
+  "a question in light": asks.light,
+  "a question in dark": asks.dark,
+
+  async "a plan"(t) {
+    const app = await open(t, [...running, PLAN]);
+    await t.shot("asks");
+    t.check(calls(t, "answerSessionPrompt").length === 0, "nothing goes out by itself");
+    const { width, height } = app.page.viewportSize();
+    // "Implement", the last button of the card at the window's foot.
+    const row = height - 28 - 14 - 16;
+    const [left] = [256 + (width - 256) / 2 - 370];
+    await app.click(left + 180, row); await app.wait(500); await t.shot("answered");
+    const [answer] = calls(t, "answerSessionPrompt");
+    t.check(answer?.requestId === "rq_4" && answer.decision === "allow", `the plan is taken, got ${JSON.stringify(answer)}`);
+    t.check(calls(t, "configureSession")[0]?.mode === "acceptEdits", "the session goes on with edits allowed");
+  },
+
+  async "send, queue and stop"(t) {
+    t.gateway.stream.words = Array(400).fill("word");
+    const app = await open(t, FIRST);
+    await app.send("Now write the notes"); await app.wait(700); await t.shot("works");
+    await app.page.keyboard.type("Then open a pull request"); await app.page.keyboard.press("Enter");
+    await app.wait(500); await t.shot("queued");
+    t.check(calls(t, "sendSessionMessage").length === 2, "both messages go out");
+    await app.page.keyboard.press("Escape");
+    await app.wait(800); await t.shot("stopped");
+    t.check(calls(t, "interruptSession").length === 1, "Escape stops the turn, once");
+    const { messages } = await app.text();
+    t.check(messages.some(({ text }) => text === "Then open a pull request"), "what waited goes on");
+  },
+
+  async "a turn that failed says why"(t) {
+    const app = await open(t, [...running, FAILED]);
+    await t.shot("failed");
+    const { messages } = await app.text();
+    t.check(messages.some(({ text }) => text.includes("The model is busy")), "the reason is in the transcript");
+  },
+
+  async "a machine that starts"(t) {
+    await open(t, FIRST, { row: { state: "starting" } });
+    await t.shot("starts");
+  },
+
+  async "a machine that does not answer"(t) {
+    const app = await open(t, FIRST);
+    t.gateway.core.fail("sendSessionMessage", "offline", { times: 1 });
+    await app.send("Are you there?"); await app.wait(600); await t.shot("does-not-answer");
+    t.check((await app.draft()) === "Are you there?", "the message is not lost");
+  },
+
+  async "the list has the project, and nothing local"(t) {
+    t.gateway.chats.push({ ...codeSession(FIRST), id: "cs_child", title: "Check Safari", row: { ...codeSession([]).row, parent: "cs_code" } });
+    t.gateway.chats.push({ ...codeSession(FIRST), id: "cs_mine", title: "On my own computer", row: { ...codeSession([]).row, where: { kind: "local", machine: "laptop" } } });
+    const app = await open(t, FIRST);
+    const { chats } = await app.text();
+    t.check(chats.includes("Keep people signed in") && chats.includes("Check Safari"), `the cloud sessions, got ${chats}`);
+    t.check(!chats.includes("On my own computer"), "no session of a computer");
+    await t.shot("list");
+    await app.openChat("cs_1"); await app.until((text) => text.title === "Release plan"); await app.quiet();
+    t.check((await app.text()).messages.length === 12, "a chat still opens as a chat");
+  },
+};

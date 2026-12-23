@@ -6,7 +6,7 @@ import { type Answer, Refusal } from "./fake-refusal";
 import { refused, resolveStart } from "./fake-start";
 import { changeQueue, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
 import { FakeTerminal } from "./fake-terminals";
-import { decode, FakeWorkspace, page, total } from "./fake-workspace";
+import { type Ask, askOf, decode, FakeWorkspace, page, repoOf, total } from "./fake-workspace";
 
 const START_MS = Date.UTC(2026, 11, 21, 7, 0, 0);
 const HELLO_WITHIN_MS = 10_000;
@@ -53,8 +53,10 @@ const INTERNAL = new Set([
   "addProject",
   "signInEngine",
   "deleteSession",
+  "readSessionOutput",
   "writeSessionFile",
   "runSessionGit",
+  "openSessionPullRequest",
   "listTerminals",
   "openTerminal",
   "watchTerminal",
@@ -82,6 +84,7 @@ const CHANGES_STATE = new Set([
   "undoAppAction",
   "writeSessionFile",
   "runSessionGit",
+  "openSessionPullRequest",
   "openTerminal",
   "writeTerminal",
   "resizeTerminal",
@@ -93,6 +96,7 @@ const CHANGES_STATE = new Set([
 const REQUIRED: Record<string, string[]> = {
   ping: [],
   unwatch: ["sub"],
+  watchAccount: [],
   listProjects: [],
   addProject: ["folder"],
   signInEngine: ["gateway", "token", "org"],
@@ -118,11 +122,14 @@ const REQUIRED: Record<string, string[]> = {
   searchSessionFiles: ["session", "query", "by"],
   readSessionFile: ["session", "path"],
   writeSessionFile: ["session", "path", "content", "encoding", "baseSha256"],
+  readSessionOutput: ["session", "path"],
   getSessionChanges: ["session", "against"],
   getSessionDiff: ["session", "path", "against"],
+  listSessionDiffs: ["session", "against"],
   watchSessionChanges: ["session", "against"],
   getSessionGit: ["session"],
   runSessionGit: ["session", "action"],
+  openSessionPullRequest: ["session", "title"],
   listTerminals: ["session"],
   openTerminal: ["session", "cols", "rows"],
   watchTerminal: ["session", "terminal"],
@@ -147,6 +154,17 @@ interface Turn {
   startedAt?: string;
   endedAt?: string;
   result?: JsonObject;
+}
+
+/** Why `answers` do not answer a prompt's questions, as `unfit_answers` in the nexus-protocol crate says it. */
+function unfitAnswers(input: JsonObject | undefined, answers: Record<string, string[]>): string | undefined {
+  const questions = (input?.questions ?? []) as JsonObject[];
+  const names = questions.map((question) => question.id ?? question.question).filter((name) => typeof name === "string");
+  const unknown = Object.keys(answers).find((name) => !names.includes(name));
+  if (unknown !== undefined) return `The prompt has no question "${unknown}".`;
+  if (names.length === 0) return "The prompt asks no question.";
+  const left = names.find((name) => !answers[name]?.some((entry) => entry.trim() !== ""));
+  return left === undefined ? undefined : `The question "${left}" has no answer.`;
 }
 
 interface Prompt {
@@ -208,7 +226,8 @@ interface Watch {
   /** What it follows: a session's events (with the waiting messages said last), its changed files (with the list sent last), a terminal, or the list. */
   follows:
     | { kind: "events"; queue: string }
-    | { kind: "changes"; sent: string }
+    | { kind: "account" }
+    | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
     | ({ kind: "sessions" } & ListWatch);
   /** The last seq the app has read on this subscription. */
@@ -282,8 +301,8 @@ export class FakeServer implements Target {
   private sessionCounter = 100;
   private attachmentCounter = 100;
   private attachments = new Set<string>();
-  private folderAdded = false;
   private start: SetupStart = {};
+  private account: Pick<Setup, "orgs" | "projects"> = {};
   private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
@@ -300,6 +319,7 @@ export class FakeServer implements Target {
     this.queueLimit = setup.queue ?? QUEUE;
     this.limits = { ...LIMITS, ...setup.limits };
     this.start = setup.start ?? {};
+    this.account = { orgs: setup.orgs ?? [], projects: setup.projects ?? [] };
     this.connectsOut = setup.connectsOut ?? false;
     for (const session of setup.sessions ?? []) this.add(session);
   }
@@ -311,8 +331,8 @@ export class FakeServer implements Target {
       workspace: new FakeWorkspace(workspace ?? {}, this.now()),
       tools,
       notIncluded,
-      terminals: terminals.map(({ id, kind, state = "running", output = "" }) => {
-        const terminal = new FakeTerminal(id, kind, state, 80, 24, this.now());
+      terminals: terminals.map(({ id, kind, command, state = "running", output = "" }) => {
+        const terminal = new FakeTerminal(id, kind, state, 80, 24, this.now()).runs(command);
         terminal.print(new TextEncoder().encode(output), this.limits.terminalKeptBytes);
         return terminal;
       }),
@@ -489,7 +509,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands"],
       limits: this.limits,
       now: this.now(),
     };
@@ -548,7 +568,7 @@ export class FakeServer implements Target {
     const watch = this.app.watches.get(sub);
     if (watch) {
       this.app.watches.delete(sub);
-      const lagged: JsonObject = watch.follows.kind === "sessions" ? {} : { session: watch.session };
+      const lagged: JsonObject = watch.session === "" ? {} : { session: watch.session };
       if (watch.follows.kind === "events") lagged.after = watch.read;
       if (watch.follows.kind === "terminal") lagged.terminal = watch.follows.terminal;
       this.push({ frame: { event: "lagged", sub, payload: lagged } });
@@ -612,6 +632,15 @@ export class FakeServer implements Target {
         return {};
       case "listSessions":
         return { rows: this.rows(args), next: null };
+      case "watchAccount": {
+        const sub = this.newSub();
+        after.push(() => {
+          this.app.watches.set(sub, { session: "", follows: { kind: "account" }, read: 0 });
+          const all = { reset: true, more: false, ...this.account, removedOrgs: [], removedProjects: [] };
+          this.sendTo(sub, "accountChanged", all);
+        });
+        return { sub };
+      }
       case "watchSessions": {
         const sub = this.newSub();
         after.push(() => {
@@ -637,7 +666,7 @@ export class FakeServer implements Target {
       case "getTurn":
         return this.turnPage(args.session, args.turn, args.offset);
       case "listProjects":
-        return { projects: this.folderAdded && args.org === undefined ? [PROJECT] : [] };
+        return { projects: (this.account.projects ?? []).filter((project) => args.org === undefined || project.org === args.org) };
       case "signInEngine":
         for (const field of ["gateway", "org"]) {
           if (args[field] === "") throw new Refusal("invalid_request", `${field} is empty.`, field);
@@ -667,7 +696,8 @@ export class FakeServer implements Target {
     if (name === "uploadAttachment") return this.upload(args);
     if (name === "addProject") {
       if (args.folder !== FOLDER) throw new Refusal("invalid_request", `${String(args.folder)} is not a folder.`, "folder");
-      this.folderAdded = true;
+      const projects = this.account.projects ?? [];
+      if (!projects.some((project) => project.id === PROJECT.id)) this.account.projects = [...projects, PROJECT];
       return { project: PROJECT };
     }
     const session = this.session(args.session);
@@ -713,6 +743,14 @@ export class FakeServer implements Target {
         const requestId = String(args.requestId);
         const prompt = session.prompts.get(requestId);
         if (!prompt) throw new Refusal("prompt_not_open", `Prompt ${requestId} is not open.`, "requestId");
+        if (args.answers !== undefined && args.decision !== "allow") {
+          throw new Refusal("invalid_request", "Only an allowed prompt has answers.", "answers");
+        }
+        if (args.answers) {
+          const asked = session.events.map((stored) => stored.event as JsonObject).findLast((event) => event.kind === "approval" && event.requestId === requestId);
+          const unfit = unfitAnswers(asked?.input as JsonObject | undefined, args.answers as Record<string, string[]>);
+          if (unfit) throw new Refusal("invalid_request", unfit, "answers");
+        }
         if (prompt.feature !== undefined) {
           this.mustOffer(prompt.feature);
           if (args.decision !== "deny") {
@@ -749,6 +787,8 @@ export class FakeServer implements Target {
         }
         if (typeof args.title === "string" && args.title.trim() !== "") session.row.title = args.title.trim();
         if (typeof args.archived === "boolean") session.row.archived = args.archived;
+        // Any other change here leaves the time alone.
+        if (args.title !== undefined || args.archived !== undefined) session.row.updatedAt = this.now();
         // A row with no name in it stands for an older server's, which ignores this.
         if (typeof args.name === "string" && session.row.name !== undefined) session.row.name = args.name;
         if (typeof args.continueAtReset === "boolean" && limited) {
@@ -1037,40 +1077,51 @@ export class FakeServer implements Target {
     const { guest } = this.app;
     switch (name) {
       case "listSessionFiles": {
-        const { items, next } = page(workspace.list(String(args.path ?? ""), guest), args, limits.folderEntries);
+        const path = String(args.path ?? "");
+        const entries = args.recursive === true ? workspace.listAll(path, guest) : workspace.list(path, guest);
+        const { items, next } = page(entries, args, limits.folderEntries);
         return { entries: items, ...next };
       }
       case "searchSessionFiles": {
-        const found = workspace.search(String(args.query), String(args.by), String(args.path ?? ""), guest);
+        const { query, by, path = "", caseSensitive = false } = args;
+        const found = workspace.search(String(query), String(by), String(path), caseSensitive === true, guest);
         const { items, next } = page(found, args, limits.searchMatches);
         return { matches: items, ...next };
       }
-      case "readSessionFile": {
+      case "readSessionFile":
+      case "readSessionOutput": {
         const length = Math.min(Math.max(Number(args.length ?? limits.fileBytes), 1), limits.fileBytes);
-        return workspace.read(String(args.path), Number(args.offset ?? 0), length, guest);
+        const [path, offset] = [String(args.path), Number(args.offset ?? 0)];
+        if (name === "readSessionOutput") return workspace.readOutput(path, offset, length);
+        return workspace.read(path, offset, length, guest);
       }
       case "getSessionChanges": {
         this.knownTurn(sessionId, args.against);
-        const files = workspace.changes(guest);
+        const files = workspace.changes(askOf(args), guest);
         const { items, next } = page(files, args, limits.changedFiles);
         return { files: items, total: total(files), ...next };
       }
       case "getSessionDiff":
         this.knownTurn(sessionId, args.against);
-        return workspace.diff(String(args.path), guest, limits.diffBytes);
+        return workspace.diff(String(args.path), askOf(args), guest, limits.diffBytes);
+      case "listSessionDiffs":
+        this.knownTurn(sessionId, args.against);
+        return workspace.diffs(args, guest, { files: limits.changedFiles, bytes: limits.diffBytes });
       case "watchSessionChanges": {
         this.knownTurn(sessionId, args.against);
+        const ask = askOf(args);
+        workspace.changes(ask, guest);
         const sub = this.newSub();
         after.push(() => {
-          this.app.watches.set(sub, { session: sessionId, follows: { kind: "changes", sent: "" }, read: 0 });
+          this.app.watches.set(sub, { session: sessionId, follows: { kind: "changes", ask, sent: "" }, read: 0 });
           this.changed(sessionId);
         });
         return { sub };
       }
       case "getSessionGit":
-        return workspace.git();
+        return workspace.git(repoOf(args), guest);
       case "listTerminals":
-        return { terminals: session.terminals.map((terminal) => terminal.view()) };
+        return { terminals: session.terminals.filter(({ offTheList }) => !offTheList).map((terminal) => terminal.view()) };
       case "watchTerminal": {
         const terminal = this.terminal(session, args.terminal);
         const from = Number(args.after ?? 0);
@@ -1108,17 +1159,23 @@ export class FakeServer implements Target {
         return { sha256, size: bytes.length };
       }
       case "runSessionGit": {
-        session.workspace.runGit(args.action as JsonObject, this.now());
+        session.workspace.runGit(args.action as JsonObject, repoOf(args), this.now());
         after.push(() => this.changed(sessionId));
-        return session.workspace.git();
+        return session.workspace.git(repoOf(args), false);
+      }
+      // The fake's git has no remote.
+      case "openSessionPullRequest": {
+        const output = "Only a session with its own branch opens a pull request.";
+        throw new Refusal("git_failed", "Git refused the action.", undefined, { output });
       }
       case "openTerminal": {
         if (session.terminals.filter((terminal) => terminal.isOpen).length >= limits.terminals) {
           throw new Refusal("terminal_limit", "The session has too many open terminals.");
         }
         const id = `tm_${this.terminalCounter++}`;
-        const terminal = new FakeTerminal(id, "shell", "running", Number(args.cols), Number(args.rows), this.now());
-        session.terminals.push(terminal);
+        const kind = args.shared === true ? "command" : "shell";
+        const terminal = new FakeTerminal(id, kind, "running", Number(args.cols), Number(args.rows), this.now());
+        session.terminals.push(terminal.opened(args.command));
         return { terminal: terminal.view() };
       }
       case "writeTerminal": {
@@ -1135,14 +1192,24 @@ export class FakeServer implements Target {
         return {};
       case "closeTerminal": {
         const terminal = this.terminal(session, args.terminal);
-        terminal.end("interrupted");
+        if (terminal.isEndedCommand) {
+          terminal.offTheList = true;
+          return {};
+        }
+        terminal.end("interrupted", this.now());
         session.terminals = session.terminals.filter((other) => other !== terminal);
         after.push(() => this.exited(sessionId, terminal));
         return {};
       }
       case "changeTerminal": {
         const terminal = this.terminal(session, args.terminal);
-        terminal.change(args.change as JsonObject);
+        const change = args.change as JsonObject;
+        if (change.kind === "askAgain") {
+          const again = terminal.askAgain(`tm_${this.terminalCounter++}`, change.command, this.now());
+          session.terminals.push(again);
+          return { terminal: again.view() };
+        }
+        terminal.change(change, this.now());
         if (!terminal.isOpen) after.push(() => this.exited(sessionId, terminal));
         return { terminal: terminal.view() };
       }
@@ -1157,7 +1224,7 @@ export class FakeServer implements Target {
     return terminal;
   }
 
-  /** The fake compares with the last commit whatever `against` names, but the turn must exist. */
+  /** The fake compares with the last commit when `against` names a turn, but the turn must exist. */
   private knownTurn(sessionId: string, against: Json | undefined): void {
     const { kind, turn } = against as JsonObject;
     if (kind === "turn") this.turnPage(sessionId, turn, 0);
@@ -1178,7 +1245,7 @@ export class FakeServer implements Target {
     } else if (exit) {
       const terminal = this.terminal(session, exit.terminal);
       const code = typeof exit.exitCode === "number" ? exit.exitCode : undefined;
-      terminal.end(code === 0 ? "completed" : "failed", code);
+      terminal.end(code === 0 ? "completed" : "failed", this.now(), code);
       this.exited(sessionId, terminal);
     } else if (ui) this.askApp(sessionId, ui);
   }
@@ -1189,12 +1256,14 @@ export class FakeServer implements Target {
   }
 
   private changedHere(sessionId: string): void {
-    const files = this.session(sessionId).workspace.changes(this.app.guest);
-    const now = JSON.stringify(files);
+    const { workspace } = this.session(sessionId);
     const size = Math.max(this.limits.changedFiles, 1);
-    const pages = Math.max(Math.ceil(files.length / size), 1);
     for (const [sub, watch] of [...this.app.watches]) {
-      if (watch.session !== sessionId || watch.follows.kind !== "changes" || watch.follows.sent === now) continue;
+      if (watch.session !== sessionId || watch.follows.kind !== "changes") continue;
+      const files = workspace.changes(watch.follows.ask, this.app.guest);
+      const pages = Math.max(Math.ceil(files.length / size), 1);
+      const now = JSON.stringify(files);
+      if (watch.follows.sent === now) continue;
       watch.follows.sent = now;
       for (let index = 0; index < pages; index += 1) {
         const items = files.slice(index * size, (index + 1) * size);

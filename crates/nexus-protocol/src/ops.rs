@@ -129,6 +129,7 @@ const SESSIONS: Option<&str> = Some("sessions");
 const ACCOUNT: Option<&str> = Some("account");
 const ACTIONS: Option<&str> = Some("actions");
 const WORKSPACE: Option<&str> = Some("workspace");
+const FULL_WORKSPACE: Option<&str> = Some("fullWorkspace");
 const TERMINALS: Option<&str> = Some("terminals");
 
 operations! {
@@ -288,7 +289,12 @@ operations! {
         scope: None, level: Internal, servers: Both, feature: WORKSPACE, changes_state: true,
         pushes: []
     }
-    /// The changed files against a turn, the base or `HEAD`.
+    /// Reads a file that an answer names, also one outside the session's folder.
+    ReadSessionOutput = "readSessionOutput" (ReadSessionOutputArgs => ReadSessionFileAnswer) {
+        scope: None, level: Internal, servers: Both, feature: FULL_WORKSPACE, changes_state: false,
+        pushes: []
+    }
+    /// The changed files against a turn, a commit, the session's start, the base or `HEAD`.
     GetSessionChanges = "getSessionChanges" (GetSessionChangesArgs => GetSessionChangesAnswer) {
         scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
         pushes: []
@@ -298,19 +304,29 @@ operations! {
         scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
         pushes: []
     }
+    /// A page of the changed files with their hunks: the whole patch in few calls.
+    ListSessionDiffs = "listSessionDiffs" (ListSessionDiffsArgs => ListSessionDiffsAnswer) {
+        scope: Some("workspace.read"), level: Beta, servers: Both, feature: FULL_WORKSPACE, changes_state: false,
+        pushes: []
+    }
     /// The changed files, then the list again on each change.
     WatchSessionChanges = "watchSessionChanges" (WatchSessionChangesArgs => WatchAnswer) {
         scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
         pushes: ["sessionChanges", "lagged", "subscriptionEnded"]
     }
     /// Branch, upstream, ahead and behind, uncommitted changes, commits and pull requests.
-    GetSessionGit = "getSessionGit" (SessionArgs => SessionGit) {
+    GetSessionGit = "getSessionGit" (GetSessionGitArgs => SessionGit) {
         scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
         pushes: []
     }
-    /// Commits, fetches, pulls, creates a branch or switches branch.
+    /// Commits, fetches, pulls, pushes, creates a branch or switches branch.
     RunSessionGit = "runSessionGit" (RunSessionGitArgs => SessionGit) {
         scope: None, level: Internal, servers: Both, feature: WORKSPACE, changes_state: true,
+        pushes: []
+    }
+    /// Commits, pushes and opens the pull request of the session's own branch, or updates the open one.
+    OpenSessionPullRequest = "openSessionPullRequest" (OpenSessionPullRequestArgs => OpenSessionPullRequestAnswer) {
+        scope: None, level: Internal, servers: Both, feature: FULL_WORKSPACE, changes_state: true,
         pushes: []
     }
     /// The session's terminals: the person's shells and the shared commands.
@@ -318,7 +334,7 @@ operations! {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: false,
         pushes: []
     }
-    /// Opens a shell in the session's folder, at a size.
+    /// Opens a shell in the session's folder, at a size, or runs one command there.
     OpenTerminal = "openTerminal" (OpenTerminalArgs => TerminalAnswer) {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
         pushes: []
@@ -338,12 +354,12 @@ operations! {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
         pushes: []
     }
-    /// Hangs up a shell and ends its processes.
+    /// Hangs up a terminal, ends its processes and takes it off the list.
     CloseTerminal = "closeTerminal" (CloseTerminalArgs => Empty) {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
         pushes: []
     }
-    /// Runs, stops, takes, returns, shares, hides, declines or renames a shared command.
+    /// Runs, stops, takes, returns, shares, hides, declines, renames, moves, asks again or restores a shared command.
     ChangeTerminal = "changeTerminal" (ChangeTerminalArgs => TerminalAnswer) {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
         pushes: []

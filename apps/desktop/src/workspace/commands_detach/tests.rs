@@ -171,6 +171,25 @@ fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 #[gpui_kit::test]
+fn commands_of_the_background_service_show_in_this_window_and_stay_there(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let source = SourceStore::new(&probe);
+    let (workspace, _, cx) = setup(cx, &probe, &source);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.runner.as_ref().expect("a runner").fixture_served();
+        workspace
+            .commands_attached_source(THREAD, window.window_handle().window_id(), cx)
+            .expect("the Commands of a session that the service runs");
+        let refused = workspace
+            .detach_commands(window, cx)
+            .err()
+            .expect("a refusal")
+            .to_string();
+        assert!(refused.contains("stay in this window"), "{refused}");
+    });
+}
+#[gpui_kit::test]
 fn native_move_refocus_and_registered_close_restore_one_fresh_view(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let probe = Probe::new();

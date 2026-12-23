@@ -39,6 +39,11 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-shared-repository", GUEST),
     ("workspace-shared-no-repository", GUEST),
     ("workspace-owner-only", GUEST),
+    ("workspace-shared-extras", GUEST),
+    (
+        "account",
+        "this host has no list of the person's organizations and projects",
+    ),
     ("ui-who-answers", GUEST),
     (
         "sign-in-engine",
@@ -47,10 +52,6 @@ const SKIPPED: &[(&str, &str)] = &[
     (
         "terminal-lagged",
         "a slow app's output waits with the terminal, so no subscription ends",
-    ),
-    (
-        "terminal-shared-command",
-        "this host does not offer the commands that the agent and the person share yet",
     ),
     ("queue", NO_WORDS),
     ("interrupt", NO_WORDS),
@@ -191,6 +192,8 @@ pub(super) struct Host {
     texts: BTreeMap<(String, String), String>,
     limits: Limits,
     app: Option<App>,
+    /// Who the next client is.
+    pub(super) peer: Peer,
     paused: bool,
     stop: watch::Sender<bool>,
     _root: tempfile::TempDir,
@@ -221,9 +224,11 @@ impl Host {
         ));
         let config = Config {
             scope: SCOPE.into(),
+            terminal: true,
             ..Config::default()
         };
         let workbench = Workbench::new(Store::in_memory().expect("store"), host.clone(), config).expect("workbench");
+        workbench.play_commands();
         let home = root.path().to_path_buf();
         let folder = home.join("folder");
         std::fs::create_dir(&folder).expect("a folder");
@@ -256,11 +261,18 @@ impl Host {
             sessions: BTreeMap::new(),
             texts: BTreeMap::new(),
             app: None,
+            peer: Peer::Local,
             paused: false,
             stop: watch::channel(false).0,
             folder,
             _root: root,
         }
+    }
+
+    /// Makes it the service on a person's computer that nobody signed in.
+    pub(super) fn signs_out(&mut self) {
+        let server = Arc::get_mut(&mut self.server).expect("no client yet");
+        server.local = server.tools_host.clone();
     }
 
     /// Lets everything that can go on now go on. The clock stands still: the runtime has one thread for blocking work,
@@ -340,12 +352,21 @@ impl AsyncTarget for Host {
                 });
                 self.server.hub.v2.play_tools(&facts.id, tools.collect());
             }
-            for terminal in &session.terminals {
-                self.shells().play(&facts.id, &terminal.id, &terminal.output);
-            }
             let events: Vec<WbEvent> = session.events.iter().map(event).collect();
             let workbench = self.server.api.workbench();
             let played = workbench.play_session(&facts, &events).expect("a session");
+            for terminal in &session.terminals {
+                let (id, output) = (terminal.id.as_str(), terminal.output.as_str());
+                if terminal.kind == "command" {
+                    let (command, waits) = (
+                        terminal.command.as_deref(),
+                        terminal.state.as_deref() == Some("awaitingUser"),
+                    );
+                    workbench.play_command(&facts.id, id, command, waits, output);
+                } else {
+                    self.shells().play(&facts.id, id, output);
+                }
+            }
             self.sessions.insert(facts.id, played);
         }
     }
@@ -356,10 +377,10 @@ impl AsyncTarget for Host {
         let theirs = WebSocketStream::from_raw_socket(theirs, Role::Server, None).await;
         let (server, stop) = (self.server.clone(), self.stop.subscribe());
         if self.limits == super::limits(&self.server) {
-            nexus_task::spawn(serve_socket(theirs, server, stop, Peer::Local));
+            nexus_task::spawn(serve_socket(theirs, server, stop, self.peer));
         } else {
             let (sink, source) = theirs.split();
-            nexus_task::spawn(super::serve(sink, source, server, stop, Peer::Local, self.limits));
+            nexus_task::spawn(super::serve(sink, source, server, stop, self.peer, self.limits));
         }
         let ours = WebSocketStream::from_raw_socket(ours, Role::Client, None).await;
         let (sink, source) = ours.split();
@@ -433,14 +454,20 @@ impl AsyncTarget for Host {
                 Some(data) => STANDARD.decode(data).expect("base64"),
                 None => print["text"].as_str().expect("a text").as_bytes().to_vec(),
             };
-            self.shells()
-                .prints(print["terminal"].as_str().expect("a terminal"), &bytes);
+            let id = print["terminal"].as_str().expect("a terminal");
+            match self.shells().has(id) {
+                true => self.shells().prints(id, &bytes),
+                false => self.server.api.workbench().command_prints(id, &bytes),
+            }
             return;
         }
         if let Some(exit) = emit.get("exit") {
             let code = exit["exitCode"].as_u64().expect("a code") as u32;
-            self.shells()
-                .exits(exit["terminal"].as_str().expect("a terminal"), code);
+            let id = exit["terminal"].as_str().expect("a terminal");
+            match self.shells().has(id) {
+                true => self.shells().exits(id, code),
+                false => self.server.api.workbench().command_exits(id, code),
+            }
             return;
         }
         if let Some(ui) = emit.get("ui") {

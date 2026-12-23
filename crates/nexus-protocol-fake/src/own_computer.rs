@@ -2,6 +2,7 @@
 
 use nexus_protocol::args::{AddProjectArgs, ListProjectsArgs, SignInEngineArgs};
 use nexus_protocol::error::ErrorObject;
+use nexus_protocol::rows::Project;
 use serde_json::{Value, json};
 
 use crate::FakeServer;
@@ -10,8 +11,12 @@ use crate::calls::{Answer, parse};
 /// The one folder of the fake's computer. A scenario names it, and the fake needs no value for it.
 const FOLDER: &str = "$var:folder";
 
-fn project() -> Value {
-    json!({"id": "pr_folder", "name": "folder", "org": null})
+fn project() -> Project {
+    Project {
+        id: "pr_folder".into(),
+        name: "folder".into(),
+        org: None,
+    }
 }
 
 pub(crate) fn sign_in(args: &Value) -> Answer {
@@ -27,10 +32,8 @@ pub(crate) fn sign_in(args: &Value) -> Answer {
 impl FakeServer {
     pub(crate) fn list_projects(&self, args: &Value) -> Answer {
         let args: ListProjectsArgs = parse(args)?;
-        let projects: Vec<Value> = (self.folder_added && args.org.is_none())
-            .then(project)
-            .into_iter()
-            .collect();
+        let of = |project: &&Project| args.org.is_none() || project.org == args.org;
+        let projects: Vec<&Project> = self.projects.iter().filter(of).collect();
         Ok(json!({"projects": projects}))
     }
 
@@ -40,7 +43,9 @@ impl FakeServer {
             let error = ErrorObject::new("invalid_request", format!("{} is not a folder.", args.folder));
             return Err(error.with_param("folder"));
         }
-        self.folder_added = true;
+        if !self.projects.contains(&project()) {
+            self.projects.push(project());
+        }
         Ok(json!({"project": project()}))
     }
 }

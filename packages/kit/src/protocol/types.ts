@@ -36,6 +36,11 @@ export type Against = {
   kind: "base";
 } | {
   kind: "head";
+} | {
+  kind: "session";
+} | {
+  kind: "commit";
+  id: string;
 };
 
 /** An agent the person can pick, and its models. */
@@ -52,6 +57,13 @@ export type AnswerSessionPromptArgs = {
   decision: Decision;
   /** Words for the agent, such as why the person said no. */
   message?: string | null;
+  /**
+   * What the person answered, when the agent asked questions. Each key is the question's `id`, or its text when it
+   * has none. Each value lists the choices, or the person's own words. Every question needs an answer.
+   */
+  answers?: {
+    [key: string]: string[];
+  } | null;
   idempotencyKey: string;
 };
 
@@ -312,7 +324,16 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | (string & {});
+
+/** One changed file with its hunks. */
+export type FileDiff = {
+  file: ChangedFile;
+  /** Empty for a binary file, and with `tooLarge`. */
+  hunks: Hunk[];
+  /** Its changes alone are over `limits.diffBytes`. */
+  tooLarge?: boolean;
+};
 
 /** One entry of a folder. */
 export type FileEntry = {
@@ -320,7 +341,7 @@ export type FileEntry = {
   /** Relative to the session's folder. */
   path: string;
   kind: EntryKind;
-  /** A file's size. */
+  /** A file's size. A `recursive` list gives none. */
   size?: Bytes | null;
   /** Git ignores it. Only the owner gets such entries. */
   ignored?: boolean;
@@ -333,6 +354,10 @@ export type FileMatch = {
   line?: number | null;
   /** The line, in a search by text. A server may shorten a long one. */
   text?: string | null;
+  /** Where the line's first match starts in the whole line, from 1, in UTF-16 units: an editor's column. */
+  column?: number | null;
+  /** Where that match is in `text`. */
+  mark?: TextRange | null;
   /** Git ignores the file. Only the owner gets such matches. */
   ignored?: boolean;
 };
@@ -359,6 +384,11 @@ export type GetSessionChangesArgs = {
   cursor?: string | null;
   /** At most `limits.changedFiles`. */
   limit?: number | null;
+  /**
+   * A repository inside the session's folder, by its path in `repositories` of `getSessionGit`. Every path in the
+   * answer stays relative to the session's folder.
+   */
+  repo?: string | null;
 };
 
 /** One file's changes. Over `limits.diffBytes`, the call gets `diff_too_large`, with `added` and `removed` in `nexus`. */
@@ -373,6 +403,14 @@ export type GetSessionDiffArgs = {
   session: string;
   path: string;
   against: Against;
+  /** As in `getSessionChanges`. `path` stays relative to the session's folder. */
+  repo?: string | null;
+};
+
+export type GetSessionGitArgs = {
+  session: string;
+  /** A repository inside the session's folder, by its path in `repositories`. */
+  repo?: string | null;
 };
 
 export type GetTurnArgs = {
@@ -395,6 +433,13 @@ export type GitAction = {
   kind: "fetch";
 } | {
   kind: "pull";
+  /**
+   * Puts the branch's own commits on top of the upstream's. On a conflict nothing changes: `git_failed`, with
+   * the files in `nexus.conflicts`. Only for a server with the `fullWorkspace` feature.
+   */
+  rebase?: boolean;
+} | {
+  kind: "push";
 } | {
   kind: "createBranch";
   name: string;
@@ -416,6 +461,8 @@ export type Hunk = {
   oldLines: number;
   newStart: number;
   newLines: number;
+  /** The line above that git names for it, such as its function's. A server may leave it out. */
+  heading?: string | null;
   /**
    * Each line as git writes it: a space, `+` or `-`, then the text. `\ No newline at end of file` follows a last
    * line with no line break.
@@ -504,6 +551,25 @@ export type ListProjectsArgs = {
   org?: string | null;
 };
 
+/** The changed files with their hunks. `getSessionChanges` gives the totals. */
+export type ListSessionDiffsAnswer = {
+  /** By path. */
+  diffs: FileDiff[];
+  /** The cursor of the next page. Absent on the last page. */
+  next?: string | null;
+};
+
+export type ListSessionDiffsArgs = {
+  session: string;
+  against: Against;
+  /** The `next` of the page before. */
+  cursor?: string | null;
+  /** The most files, at most `limits.changedFiles`. A page ends earlier when its lines reach `limits.diffBytes`. */
+  limit?: number | null;
+  /** As in `getSessionChanges`. */
+  repo?: string | null;
+};
+
 export type ListSessionEventsAnswer = {
   events: StoredEvent[];
   /** The session's last stored `seq`. */
@@ -519,7 +585,7 @@ export type ListSessionEventsArgs = {
 };
 
 export type ListSessionFilesAnswer = {
-  /** By name. The entries inside a folder need their own call. */
+  /** By name, or by path in a `recursive` list. The entries inside a folder need their own call. */
   entries: FileEntry[];
   /** The cursor of the next page. Absent on the last page. */
   next?: string | null;
@@ -533,6 +599,11 @@ export type ListSessionFilesArgs = {
   cursor?: string | null;
   /** At most `limits.folderEntries`. */
   limit?: number | null;
+  /**
+   * Every file below the folder in one list, and no folder. Only a folder the list does not go into is an entry of
+   * its own: one that git ignores, or another repository. Only for a server with the `fullWorkspace` feature.
+   */
+  recursive?: boolean;
 };
 
 export type ListSessionToolsAnswer = {
@@ -606,10 +677,37 @@ export type OpenPrompt = {
   feature?: Feature | null;
 };
 
+export type OpenSessionPullRequestAnswer = {
+  url: string;
+  /** Absent when the URL holds none. */
+  number?: number | null;
+};
+
+/**
+ * Commits every change with `title`, pushes the branch, and opens its pull request. One that is open already gets the
+ * new commits, and keeps its title and text.
+ */
+export type OpenSessionPullRequestArgs = {
+  session: string;
+  title: string;
+  /** Markdown. */
+  body?: string;
+  /** A line the person chose to put below every description. */
+  footer?: PullRequestFooter | null;
+  idempotencyKey: string;
+};
+
 export type OpenTerminalArgs = {
   session: string;
   cols: number;
   rows: number;
+  /**
+   * Runs this one command in the person's login shell, and ends with it. Absent: a shell. Only for a server with the
+   * `sharedCommands` feature.
+   */
+  command?: string | null;
+  /** The agent can read it: it is of kind `command`. Only for a server with the `sharedCommands` feature. */
+  shared?: boolean;
   idempotencyKey: string;
 };
 
@@ -684,6 +782,12 @@ export type PullRequest = {
   state: PullRequestState;
 };
 
+export type PullRequestFooter = {
+  text: string;
+  /** Leave it out on a repository that is not the person's own. */
+  ownReposOnly?: boolean;
+};
+
 export type PullRequestState = "draft" | "open" | "merged" | "closed" | (string & {});
 
 /** A message the server sends on its own. A push of a subscription carries its `sub`. */
@@ -736,10 +840,26 @@ export type ReadSessionFileAnswer = {
    * characters, so it can be shorter than `length`.
    */
   nextOffset?: Bytes | null;
+  /**
+   * What the file is by its name, such as `image/png`, `video/mp4` or `application/pdf`. Absent for a name that says
+   * nothing. An app checks `size` before it reads all of a picture or a video.
+   */
+  mediaType?: string | null;
 };
 
 export type ReadSessionFileArgs = {
   session: string;
+  path: string;
+  /** Where the range starts, in bytes. Absent: 0. */
+  offset?: Bytes | null;
+  /** The range's length in bytes, at most `limits.fileBytes`. Absent: that limit. */
+  length?: number | null;
+};
+
+/** A read of a file that an answer of the session names, wherever it is on the session's computer. */
+export type ReadSessionOutputArgs = {
+  session: string;
+  /** Relative to the session's folder, absolute, or from the home folder with `~/`. */
   path: string;
   /** Where the range starts, in bytes. Absent: 0. */
   offset?: Bytes | null;
@@ -753,6 +873,16 @@ export type RefreshAuthAnswer = {
 
 export type RefreshAuthArgs = {
   token: string;
+};
+
+/** A repository inside a session's folder. */
+export type Repository = {
+  /** Relative to the session's folder: the `repo` of other calls. */
+  path: string;
+  /** Absent on a detached `HEAD`. */
+  branch?: string | null;
+  /** What a commit would take. */
+  uncommitted?: DiffTotal | null;
 };
 
 export type ResizeTerminalArgs = {
@@ -804,6 +934,8 @@ export type RunAppActionArgs = {
 export type RunSessionGitArgs = {
   session: string;
   action: GitAction;
+  /** A repository inside the session's folder, by its path in `repositories` of `getSessionGit`. */
+  repo?: string | null;
   idempotencyKey: string;
 };
 
@@ -817,7 +949,7 @@ export type SearchSessionFilesAnswer = {
 
 export type SearchSessionFilesArgs = {
   session: string;
-  /** Plain text, in any letter case. */
+  /** Plain text. It matches in any letter case, or only as written with `caseSensitive`. */
   query: string;
   by: SearchBy;
   /** Only files in this folder. Absent or empty: the whole session's folder. */
@@ -826,6 +958,8 @@ export type SearchSessionFilesArgs = {
   cursor?: string | null;
   /** At most `limits.searchMatches`. */
   limit?: number | null;
+  /** Only for a server with the `fullWorkspace` feature. */
+  caseSensitive?: boolean;
 };
 
 export type SendSessionMessageAnswer = {
@@ -934,7 +1068,7 @@ export type SessionEvents = {
   events: StoredEvent[];
 };
 
-/** A session's folder as git sees it. */
+/** A session's folder as git sees it, or the repository that `repo` names. */
 export type SessionGit = {
   /** False: the folder has no git repository, and the other fields are empty. */
   repository: boolean;
@@ -946,11 +1080,22 @@ export type SessionGit = {
   upstream?: Tracking | null;
   /** The branch the session started from. */
   base?: Tracking | null;
+  /**
+   * The branch that `against` `base` compares with, such as `origin/main`. Absent when the branch has no other to
+   * compare with: then `base` is the last commit.
+   */
+  baseBranch?: string | null;
+  /** The turns whose changes `against` can give, oldest first: the number of each one's `turnEnd` event. */
+  recordedTurns?: Seq[];
   /** What a commit would take. */
   uncommitted?: DiffTotal | null;
   /** The branch's newest commits, newest first. */
   commits?: Commit[];
   pullRequests?: PullRequest[];
+  /** The repositories right inside the folder, when the folder itself has none. The ones with changes come first. */
+  repositories?: Repository[];
+  /** The folder's full path on the session's computer. Only the owner gets it. */
+  folder?: string | null;
 };
 
 export type SessionKind = "code" | "chat" | (string & {});
@@ -1210,6 +1355,28 @@ export type Terminal = {
   createdAt: Time;
   /** Once it ended. Absent when a signal ended it. */
   exitCode?: number | null;
+  /** The whole command it runs. Absent for a shell. */
+  command?: string | null;
+  /** Why the agent asks for the command, in its words. */
+  reason?: string | null;
+  /** The folder it started in: its full path on the session's computer. */
+  folder?: string | null;
+  /** A shared command that the agent does not wait for, such as a dev server. */
+  background?: boolean;
+  /** The person asked it to stop, and it still runs. */
+  stopping?: boolean;
+  /** It is private, and the agent got the `result` of the last `share`. */
+  shared?: boolean;
+  /**
+   * Only a record: the agent's own tools ran the command, or the engine restarted since. It has no output, and takes
+   * only `rename`, `restore` and `closeTerminal`.
+   */
+  record?: boolean;
+  /** Why the agent ran it with its own tools and not here. */
+  bypass?: string | null;
+  /** When its process started. */
+  startedAt?: Time | null;
+  endedAt?: Time | null;
 };
 
 /** The answer that gives the terminal after the change. */
@@ -1221,6 +1388,10 @@ export type TerminalAnswer = {
 export type TerminalChange = {
   kind: "run";
   command?: string | null;
+  /** The text the person read. With another text by now, it does not run: `terminal_wrong_state`. */
+  expected?: string | null;
+  /** Hides it from the agent from the start. */
+  private?: boolean;
 } | {
   kind: "stop";
 } | {
@@ -1229,6 +1400,8 @@ export type TerminalChange = {
   kind: "return";
 } | {
   kind: "share";
+  /** The agent gets this text and nothing else, and the terminal stays private. */
+  result?: string | null;
 } | {
   kind: "hide";
 } | {
@@ -1236,6 +1409,14 @@ export type TerminalChange = {
 } | {
   kind: "rename";
   title: string;
+} | {
+  kind: "background";
+  on: boolean;
+} | {
+  kind: "askAgain";
+  command?: string | null;
+} | {
+  kind: "restore";
 };
 
 export type TerminalDriver = "person" | "agent" | (string & {});
@@ -1261,6 +1442,13 @@ export type TerminalOutput = {
 };
 
 export type TerminalState = "awaitingUser" | "starting" | "running" | "completed" | "failed" | "interrupted" | "declined" | "cancelled" | "denied" | "lost" | (string & {});
+
+/** A part of a text, in UTF-16 units. */
+export type TextRange = {
+  /** From 0. */
+  start: number;
+  length: number;
+};
 
 /** An RFC 3339 time in UTC, such as 2026-12-21T07:00:00Z. */
 export type Time = string;
@@ -1395,6 +1583,8 @@ export type WatchSessionArgs = {
 export type WatchSessionChangesArgs = {
   session: string;
   against: Against;
+  /** As in `getSessionChanges`. */
+  repo?: string | null;
 };
 
 /** Which rows a list or a watch covers. Every filter is optional. */
@@ -1525,15 +1715,21 @@ export interface Operations {
 
   writeSessionFile: { args: WriteSessionFileArgs; answer: WriteSessionFileAnswer };
 
+  readSessionOutput: { args: ReadSessionOutputArgs; answer: ReadSessionFileAnswer };
+
   getSessionChanges: { args: GetSessionChangesArgs; answer: GetSessionChangesAnswer };
 
   getSessionDiff: { args: GetSessionDiffArgs; answer: GetSessionDiffAnswer };
 
+  listSessionDiffs: { args: ListSessionDiffsArgs; answer: ListSessionDiffsAnswer };
+
   watchSessionChanges: { args: WatchSessionChangesArgs; answer: WatchAnswer };
 
-  getSessionGit: { args: SessionArgs; answer: SessionGit };
+  getSessionGit: { args: GetSessionGitArgs; answer: SessionGit };
 
   runSessionGit: { args: RunSessionGitArgs; answer: SessionGit };
+
+  openSessionPullRequest: { args: OpenSessionPullRequestArgs; answer: OpenSessionPullRequestAnswer };
 
   listTerminals: { args: SessionArgs; answer: ListTerminalsAnswer };
 
@@ -2008,6 +2204,18 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "readSessionOutput",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "fullWorkspace",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
     "name": "getSessionChanges",
     "level": "beta",
     "scope": "workspace.read",
@@ -2028,6 +2236,18 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "workspace",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "listSessionDiffs",
+    "level": "beta",
+    "scope": "workspace.read",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "fullWorkspace",
     "idempotencyKey": false,
     "pushes": []
   },
@@ -2068,6 +2288,18 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "workspace",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "openSessionPullRequest",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "fullWorkspace",
     "idempotencyKey": true,
     "pushes": []
   },
