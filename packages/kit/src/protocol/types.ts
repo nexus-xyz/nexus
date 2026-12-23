@@ -374,7 +374,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "projectSettings" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -434,6 +434,10 @@ export type FinishSessionArgs = {
 export type GetProjectCommandsArgs = {
   project?: string | null;
   session?: string | null;
+};
+
+export type GetProjectSettingsArgs = {
+  project: string;
 };
 
 export type GetSessionAnswer = {
@@ -882,6 +886,16 @@ export type ProjectCommands = {
   commands: ProjectCommand[];
 };
 
+/** A project as the engine keeps it, with no space around the name and the script. */
+export type ProjectSettings = {
+  project: Project;
+  pinned: boolean;
+  /** `listProjects` leaves out an archived project. Its sessions and files stay. */
+  archived: boolean;
+  /** The shell script that runs in each new worktree of the project before the agent's first turn. */
+  setup?: string | null;
+};
+
 export type PromptKind = "approval" | "question" | "ui" | (string & {});
 
 /** One decision a prompt accepts. */
@@ -1039,6 +1053,11 @@ export type RelatedStart = {
 } | {
   kind: "child";
   text: string;
+};
+
+export type RemoveProjectArgs = {
+  project: string;
+  idempotencyKey: string;
 };
 
 /** A repository inside a session's folder. */
@@ -1739,6 +1758,18 @@ export type UnwatchArgs = {
   sub: number;
 };
 
+/** Each absent field keeps what it has. The engine refuses the whole change or makes all of it. */
+export type UpdateProjectArgs = {
+  project: string;
+  /** Its name in the list. Its folder keeps its own. */
+  name?: string | null;
+  pinned?: boolean | null;
+  archived?: boolean | null;
+  /** As in [`ProjectSettings::setup`]. A blank one takes the script away. */
+  setup?: string | null;
+  idempotencyKey: string;
+};
+
 export type UpdateSessionArgs = {
   session: string;
   title?: string | null;
@@ -1895,6 +1926,12 @@ export interface Operations {
   listProjects: { args: ListProjectsArgs; answer: ListProjectsAnswer };
 
   addProject: { args: AddProjectArgs; answer: ProjectAnswer };
+
+  getProjectSettings: { args: GetProjectSettingsArgs; answer: ProjectSettings };
+
+  updateProject: { args: UpdateProjectArgs; answer: ProjectSettings };
+
+  removeProject: { args: RemoveProjectArgs; answer: Empty };
 
   watchAccount: { args: Empty; answer: WatchAnswer };
 
@@ -2087,6 +2124,39 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": null,
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "getProjectSettings",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "projectSettings",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "updateProject",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "projectSettings",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "removeProject",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "projectSettings",
     "idempotencyKey": true,
     "pushes": []
   },

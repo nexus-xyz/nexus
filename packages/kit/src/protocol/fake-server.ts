@@ -42,7 +42,6 @@ const GUEST_TOKEN = "$var:guestToken";
 /** The token of a third-party app that the owner allowed, with every scope. */
 const APP_TOKEN = "$var:appToken";
 
-
 /** The calls on a session that Gateway answers while the session's computer is offline. A new message waits there. */
 const WITHOUT_COMPUTER = new Set(["getSession", "listSessionEvents", "watchSession", "getTurn", "sendSessionMessage"]);
 

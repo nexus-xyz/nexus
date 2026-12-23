@@ -142,6 +142,60 @@
       }
     },
     {
+      "name": "getProjectSettings",
+      "summary": "A project's name, whether it is pinned or archived, and its setup script.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "projectSettings",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/GetProjectSettingsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ProjectSettings"
+      }
+    },
+    {
+      "name": "updateProject",
+      "summary": "Renames a project, pins it, archives it, or changes its setup script.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "projectSettings",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/UpdateProjectArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ProjectSettings"
+      }
+    },
+    {
+      "name": "removeProject",
+      "summary": "Takes a project off the list and archives its sessions. Its folder stays.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "projectSettings",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/RemoveProjectArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
       "name": "watchAccount",
       "summary": "Organizations and projects, then each change.",
       "level": "beta",
@@ -2572,7 +2626,8 @@
         "sessionLifecycle",
         "relatedSessions",
         "sessionCards",
-        "workspaceExtras"
+        "workspaceExtras",
+        "projectSettings"
       ],
       "x-nexus-open": true
     },
@@ -2751,6 +2806,17 @@
         }
       },
       "description": "The project whose commands an app reads: `project`, or the one of `session`. A call names one of the two. Gateway\ntakes a session only, because each computer keeps its own commands."
+    },
+    "GetProjectSettingsArgs": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project"
+      ]
     },
     "GetSessionAnswer": {
       "type": "object",
@@ -4150,6 +4216,34 @@
       ],
       "description": "The commands as the server keeps them, with the space around each name and command taken off."
     },
+    "ProjectSettings": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/Project"
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "`listProjects` leaves out an archived project. Its sessions and files stay."
+        },
+        "setup": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The shell script that runs in each new worktree of the project before the agent's first turn."
+        }
+      },
+      "required": [
+        "project",
+        "pinned",
+        "archived"
+      ],
+      "description": "A project as the engine keeps it, with no space around the name and the script."
+    },
     "PromptKind": {
       "type": "string",
       "enum": [
@@ -4700,6 +4794,21 @@
         }
       ],
       "description": "What the new session is to the one it comes from."
+    },
+    "RemoveProjectArgs": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "idempotencyKey"
+      ]
     },
     "Repository": {
       "type": "object",
@@ -6882,6 +6991,48 @@
       "required": [
         "sub"
       ]
+    },
+    "UpdateProjectArgs": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its name in the list. Its folder keeps its own."
+        },
+        "pinned": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "archived": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "setup": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in [`ProjectSettings::setup`]. A blank one takes the script away."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "idempotencyKey"
+      ],
+      "description": "Each absent field keeps what it has. The engine refuses the whole change or makes all of it."
     },
     "UpdateSessionArgs": {
       "type": "object",

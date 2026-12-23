@@ -193,6 +193,9 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `listOrgs` | The person's organizations. | Gateway | `org.read` | stable |
 | `listProjects` | The projects the person can see. | both | `projects.use` | stable |
 | `addProject` | Adds a folder on the engine's computer as a project. A folder that is one already gives that project. | engine | none | internal |
+| `getProjectSettings` | A project's name, whether it is pinned or archived, and its setup script. | engine | none | internal |
+| `updateProject` | Renames a project, pins it, archives it, or changes its setup script. | engine | none | internal |
+| `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
 | `watchAccount` | Organizations and projects, then each change. | Gateway | `org.read` | beta |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
 | `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |
