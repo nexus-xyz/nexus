@@ -47,6 +47,7 @@ pub mod logo;
 #[cfg(not(target_family = "wasm"))]
 pub mod machine_view;
 pub mod menu;
+pub mod message_image;
 pub mod message_text;
 pub mod minimap;
 pub mod minimap_span;
