@@ -62,3 +62,46 @@ pub fn capabilities() -> Capabilities {
         .get()
         .map_or(Capabilities::DESKTOP, |platform| platform.capabilities())
 }
+
+/// The icons behind [`crate::file_mark::FileMark`]: the Files tab's, by the file's type.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod file_glyph {
+    use gpui_kit::*;
+
+    pub(crate) use crate::file_icons::FileIcon as Glyph;
+    use crate::palette::Palette;
+
+    pub(crate) fn file(path: &str) -> Glyph {
+        Glyph::file(path)
+    }
+
+    pub(crate) fn folder(path: &str) -> Glyph {
+        Glyph::folder(path, false)
+    }
+
+    pub(crate) fn draw(glyph: Glyph, size: Pixels, palette: Palette) -> AnyElement {
+        img(glyph.asset(palette.dark)).flex_none().size(size).into_any_element()
+    }
+}
+
+/// The icons behind [`crate::file_mark::FileMark`]: one for every file and one for every folder. The drawings of
+/// `file_icons` would be a sixth of the browser app's download.
+#[cfg(target_family = "wasm")]
+pub(crate) mod file_glyph {
+    pub(crate) use gpui_kit::assets::IconName as Glyph;
+    use gpui_kit::*;
+
+    use crate::palette::Palette;
+
+    pub(crate) fn file(_: &str) -> Glyph {
+        Glyph::File
+    }
+
+    pub(crate) fn folder(_: &str) -> Glyph {
+        Glyph::Folder
+    }
+
+    pub(crate) fn draw(glyph: Glyph, size: Pixels, palette: Palette) -> AnyElement {
+        crate::buttons::glyph(glyph, palette.icon).size(size).into_any_element()
+    }
+}
