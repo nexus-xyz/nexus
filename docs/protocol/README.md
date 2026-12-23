@@ -566,7 +566,13 @@ Access:
 - `tier` is `read`, `reversible` or `confirm`.
 - A `confirm` action first answers `confirmation_required`, with `nexus.summary` and `nexus.confirmToken`.
   If the person agrees, call again with `confirm` set to the token.
+  With no `confirmToken`, the server cannot ask the person: the action runs only in Nexus itself. The engine sends none.
 - A third-party token runs only `read` and `reversible` actions.
+- On an engine, the actions work on the person's own sessions, projects and windows on that computer.
+  Only the app's own service offers them, to a client on the same computer. A server or a cloud machine offers none.
+- An action that changes something shows the person a notice in Nexus. It names the client in the hello, with an undo.
+  `run` in the answer names the change for `undoAppAction`. An undo works once, for 30 minutes.
+- An unknown `action` gets `action_not_found`. An action that needs an open window gets `ui_unavailable` without one.
 
 ## Requests to an app
 
@@ -638,6 +644,8 @@ An error is the object that Gateway's REST API returns under `error`:
 | `idempotency_key_required` | This operation needs `idempotencyKey`. |
 | `idempotency_key_reused` | The key came before with other arguments. |
 | `confirmation_required` | The action needs the person to confirm. |
+| `action_not_found` | This server offers no such app action. |
+| `policy_locked` | A managed policy holds this setting. The person cannot change it either. |
 | `client_scope` | The token's scopes do not allow this operation. |
 | `rate_limited` | Too many calls. |
 

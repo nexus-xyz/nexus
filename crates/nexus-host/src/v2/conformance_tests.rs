@@ -259,6 +259,28 @@ impl Host {
         }
     }
 
+    pub(super) async fn connect_as(&mut self, peer: Peer) {
+        self.app = None;
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
+        let theirs = WebSocketStream::from_raw_socket(theirs, Role::Server, None).await;
+        let (server, stop) = (self.server.clone(), self.stop.subscribe());
+        if self.limits == super::limits(&self.server) {
+            nexus_task::spawn(serve_socket(theirs, server, stop, peer));
+        } else {
+            let (sink, source) = theirs.split();
+            nexus_task::spawn(super::serve(sink, source, server, stop, peer, self.limits));
+        }
+        let ours = WebSocketStream::from_raw_socket(ours, Role::Client, None).await;
+        let (sink, source) = ours.split();
+        self.app = Some(App {
+            sink,
+            source,
+            read: VecDeque::new(),
+        });
+        self.paused = false;
+        self.settle().await;
+    }
+
     /// Lets everything that can go on now go on. The clock stands still: the runtime has one thread for blocking work,
     /// so an empty job ends after every job before it, and what those wake runs before the next round.
     pub(super) async fn settle(&self) {
@@ -344,25 +366,7 @@ impl AsyncTarget for Host {
     }
 
     async fn connect(&mut self) {
-        self.app = None;
-        let (ours, theirs) = tokio::io::duplex(1 << 20);
-        let theirs = WebSocketStream::from_raw_socket(theirs, Role::Server, None).await;
-        let (server, stop) = (self.server.clone(), self.stop.subscribe());
-        if self.limits == super::limits(&self.server) {
-            nexus_task::spawn(serve_socket(theirs, server, stop, Peer::Local));
-        } else {
-            let (sink, source) = theirs.split();
-            nexus_task::spawn(super::serve(sink, source, server, stop, Peer::Local, self.limits));
-        }
-        let ours = WebSocketStream::from_raw_socket(ours, Role::Client, None).await;
-        let (sink, source) = ours.split();
-        self.app = Some(App {
-            sink,
-            source,
-            read: VecDeque::new(),
-        });
-        self.paused = false;
-        self.settle().await;
+        self.connect_as(Peer::Local).await;
     }
 
     async fn send(&mut self, frame: Value) {
