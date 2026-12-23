@@ -1088,17 +1088,13 @@ impl Workspace {
         let read = crate::pages::local_providers::read_for_picker(cx);
         self.code_form.provider_load = Some(cx.spawn(async move |this, cx| {
             let choices = read.await.map(|settings| {
-                nexus_workbench::provider::ProviderSet::from_settings(&settings, &Default::default(), None, true)
-                    .iter()
+                nexus_workbench::start_resolver::SavedProvider::list(&settings)
+                    .into_iter()
                     .map(|provider| LocalProviderChoice {
-                        id: provider.id().clone(),
-                        name: provider.name(),
-                        agents: provider.agents(),
-                        server_models: settings
-                            .servers
-                            .iter()
-                            .find(|server| &server.id == provider.id())
-                            .map(|server| server.models.clone()),
+                        id: provider.id,
+                        name: provider.name,
+                        agents: provider.agents,
+                        server_models: provider.models,
                     })
                     .collect::<Vec<_>>()
             });

@@ -111,6 +111,17 @@ impl Host for TestHost {
         Box::pin(async { Ok(launch) })
     }
 
+    fn saved_providers(&self) -> Result<provider::ProviderSettings> {
+        Ok(provider::ProviderSettings {
+            api_keys: vec![nexus_providers::ApiKeySetting {
+                id: nexus_providers::InstanceId::new("key:test".into()),
+                vendor: nexus_providers::KeyVendor::Anthropic,
+                key: KeyRef::new("provider-key/test".into()),
+            }],
+            ..Default::default()
+        })
+    }
+
     fn saved_server_models(&self, provider: &nexus_providers::InstanceId) -> Result<Vec<String>> {
         assert_eq!(provider.as_str(), "server:test");
         Ok(vec!["team/replacement".into(), "team/other".into()])
@@ -162,6 +173,62 @@ impl api::Machine for TestHost {
 
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
         panic!("a refused request looked up subscription policy");
+    }
+}
+
+/// A computer that has Claude Code.
+struct Installed;
+
+impl api::Machine for Installed {
+    fn tool_path(&self) -> String {
+        String::new()
+    }
+
+    fn home(&self) -> Result<PathBuf> {
+        Err("This computer has no home folder.".into())
+    }
+
+    fn agent(&self, agent: SessionAgent) -> api::AgentInfo {
+        api::AgentInfo {
+            agent,
+            path: Some("/fixture/claude".into()),
+            version: None,
+            models: None,
+            problem: None,
+        }
+    }
+
+    fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
+        Box::pin(async { false })
+    }
+}
+
+/// The core protocol's `createSession` with a saved provider. Without `enabled`, no saved provider can pay.
+async fn prove_engine_start(wb: &Workbench, project: &str, enabled: bool) {
+    let engine = api::Api::new(wb.clone(), Arc::new(Installed));
+    let start = async |provider: &str| {
+        let intent = serde_json::json!({"project": project, "text": "go", "agent": "claude", "provider": provider});
+        let args = nexus_protocol::start::CreateSessionArgs {
+            intent: serde_json::from_value(intent).expect("an intent"),
+            account: Some(wb.start_authority().account()),
+            idempotency_key: format!("start-{provider}"),
+        };
+        engine.create_session(args).await
+    };
+    let param = |why| match why {
+        start_resolver::NotStarted::Refused(error) => error.param,
+        other => panic!("{other:?}"),
+    };
+    let gone = start("key:gone").await.expect_err("a provider that is not saved");
+    assert_eq!(param(gone).as_deref(), Some("provider"));
+    match start("key:test").await {
+        Ok(started) if enabled => {
+            let made = wb.record(&started.session).expect("the session").summary;
+            assert_eq!(made.provider.as_ref().map(|id| id.as_str()), Some("key:test"));
+            assert_eq!(made.branch, None);
+        }
+        Err(why) if !enabled => assert_eq!(param(why).as_deref(), Some("provider")),
+        other => panic!("{other:?}"),
     }
 }
 
@@ -322,6 +389,7 @@ async fn saved_provider_session_admission_and_launches() {
             2,
         );
         assert_eq!(host.sync_lookups.load(Ordering::Relaxed), before);
+        prove_engine_start(&wb, &project.id, true).await;
         #[cfg(feature = "opencode")]
         prove_saved_server_model_updates(&wb, &saved.id);
         prove_credential_preparation(&project_dir).await;
@@ -337,6 +405,7 @@ async fn saved_provider_session_admission_and_launches() {
         assert_launches_refused(&wb, &api, &signed_in.summary.id, SIGN_OUT).await;
     } else {
         refused(wb.create_thread(new()).await, DISABLED);
+        prove_engine_start(&wb, &project.id, false).await;
         refused(wb.check_saved_provider_creation(Some(&guard)), DISABLED);
     }
     wb.shutdown().await;
