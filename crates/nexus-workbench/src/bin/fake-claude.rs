@@ -323,7 +323,7 @@ fn main() {
         eprintln!("Claude Code could not start.");
         std::process::exit(1);
     }
-    if resume.is_some() && count == 0 {
+    if resume.is_some() && count == 0 && std::env::var_os("FAKE_CLAUDE_EMPTY_SESSION").is_none() {
         eprintln!("No conversation found with session ID: {session}");
         std::process::exit(1);
     }
@@ -651,6 +651,15 @@ fn main() {
                 }
                 if let Ok(path) = std::env::var("FAKE_AGENT_INPUT_RECORD") {
                     let _ = std::fs::write(path, &text);
+                }
+                if let Ok(dir) = std::env::var("FAKE_CLAUDE_DIR")
+                    && std::fs::remove_file(std::path::Path::new(&dir).join("refuse-next-prompt")).is_ok()
+                {
+                    out(
+                        json!({"type":"result","subtype":"error_during_execution","is_error":true,
+                        "duration_ms":1,"result":"The fixture refused the prompt.","session_id":session}),
+                    );
+                    continue;
                 }
                 let text = text
                     .rsplit("The person's new message follows.\n\n")

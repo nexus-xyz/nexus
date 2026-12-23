@@ -10,6 +10,7 @@
 //! `FAKE_AGY_DIR/project_config_off`, and its `OPENCODE_CONFIG_CONTENT` a line of `FAKE_AGY_DIR/opencode_config`. With `FAKE_AGY_SIGNED_OUT` set, it answers `session/new`, `session/load`
 //! and `authenticate` with ACP's auth-required error, as agy does with no Google sign-in.
 //! Set `FAKE_AGY_VERSION` to report an ACP version without advertising MCP capabilities.
+//! `FAKE_ACP_RECORD_HISTORY` gives new conversations unique ids and records each prompt with its conversation id.
 
 use std::io::{BufRead, Write};
 
@@ -32,6 +33,7 @@ fn main() {
     }
     let grok_dir = std::env::var("FAKE_GROK_DIR").ok();
     let grok = grok_dir.is_some();
+    let record_history = std::env::var_os("FAKE_ACP_RECORD_HISTORY").is_some();
     let mut app_tools = None;
     let ask_id = if grok { json!(0) } else { json!(ASK) };
     let folder = std::path::PathBuf::from(
@@ -111,6 +113,7 @@ fn main() {
         |update: Value| json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "update": update } });
     // The prompt waiting for the person's answer: its id and its text.
     let mut waiting: Option<(Value, String)> = None;
+    let mut held_mode = None;
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -214,7 +217,11 @@ fn main() {
                         append("app-endpoint", &app.to_string());
                     }
                 }
-                let session = params["sessionId"].as_str().unwrap_or("fake-agy-session");
+                let new_session = (record_history && method == "session/new").then(|| uuid::Uuid::new_v4().to_string());
+                let session = params["sessionId"]
+                    .as_str()
+                    .or(new_session.as_deref())
+                    .unwrap_or("fake-agy-session");
                 if method == "session/load" {
                     append("loads", session);
                 }
@@ -290,6 +297,21 @@ fn main() {
                 say(answer(opened));
             }
             Some("session/set_mode") => {
+                match record_history
+                    .then(|| take_action(&folder, "opening-action"))
+                    .flatten()
+                    .as_deref()
+                {
+                    Some(action @ ("hold" | "interrupt")) => {
+                        if action == "interrupt" {
+                            held_mode = Some(id);
+                        }
+                        append("opening-held", "");
+                        continue;
+                    }
+                    Some("crash") => std::process::exit(1),
+                    _ => {}
+                }
                 let mode = params["modeId"].as_str().unwrap_or_default();
                 if grok && mode == "plan" && std::env::var_os("FAKE_GROK_REFUSE_PLAN").is_some() {
                     say(
@@ -359,7 +381,38 @@ fn main() {
                     append("prompts", &params["prompt"].to_string());
                 }
                 let prompt_body = prompt_text(params);
+                if record_history {
+                    append("history", &json!([params["sessionId"], prompt_body]).to_string());
+                }
                 let text = prompt_body.lines().next().unwrap_or_default().to_string();
+                if record_history && let Some(action) = take_action(&folder, "prompt-action") {
+                    match action.as_str() {
+                        "refuse" => say(json!({"jsonrpc":"2.0","id":id,"error":{
+                            "code":-32000,"message":"The fixture refused the prompt."
+                        }})),
+                        "complete" | "stream" | "refuse-held" => {
+                            append("prompt-held", "");
+                            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                            while !folder.join("release-prompt").exists() {
+                                assert!(std::time::Instant::now() < deadline, "fixture prompt was not released");
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                            }
+                            if action == "complete" {
+                                say(end(&id, &text, "end_turn"));
+                            } else if action == "refuse-held" {
+                                say(end(&id, &text, "refusal"));
+                            } else {
+                                say(update(json!({"sessionUpdate":"agent_message_chunk",
+                                    "content":{"type":"text","text":"The fixture started replying."}})));
+                                say(update(json!({"sessionUpdate":"agent_thought_chunk",
+                                    "content":{"type":"text","text":"Working."}})));
+                                waiting = Some((id, text));
+                            }
+                        }
+                        _ => panic!("unknown fixture prompt action {action}"),
+                    }
+                    continue;
+                }
                 if !grok
                     && std::env::var_os("FAKE_AGY_LIST_ON_PROMPT").is_some()
                     && let Some(app) = &app_tools
@@ -441,6 +494,9 @@ fn main() {
                 }
             }
             Some("session/cancel") => {
+                if let Some(mode) = held_mode.take() {
+                    say(json!({"jsonrpc":"2.0","id":mode,"result":{}}));
+                }
                 if let Some((prompt, text)) = waiting.take() {
                     if grok {
                         append("cancels", "session/cancel");
@@ -525,6 +581,13 @@ fn main() {
             None => {}
         }
     }
+}
+
+fn take_action(folder: &std::path::Path, file: &str) -> Option<String> {
+    let path = folder.join(file);
+    let action = std::fs::read_to_string(&path).ok()?;
+    std::fs::remove_file(path).expect("consume the fixture action");
+    Some(action)
 }
 
 fn prompt_text(params: &Value) -> String {

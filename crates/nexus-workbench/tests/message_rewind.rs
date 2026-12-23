@@ -1,9 +1,14 @@
-//! Conversation edits use synthetic Codex sessions; no installed agent or personal history is read.
+//! Conversation edits driven by stand-in agent processes.
 use crate::support;
 
-use nexus_workbench::event::{Decision, SessionAgent, ThreadStatus, WbEvent};
+#[path = "message_rewind/seed.rs"]
+mod seed;
+
+use nexus_workbench::event::{
+    Decision, PermissionMode, SessionAgent, StoredEvent, ThreadStatus, TurnStatus, Via, WbEvent,
+};
 use nexus_workbench::store::Store;
-use nexus_workbench::{Config, Workbench};
+use nexus_workbench::{Config, NewThread, Workbench};
 use support::*;
 
 async fn fixture(name: &str) -> (Setup, String) {
@@ -312,6 +317,159 @@ async fn refused_native_rewind_never_sends_into_discarded_history() {
         matches!(&retried.iter().rev().find(|e| matches!(e.event, WbEvent::Text { .. })).expect("rewind fixture").event,
         WbEvent::Text { text, .. } if text == "Message 1 of this thread.")
     );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+const KEPT: &str = "Keep the first message.";
+const REMOVED: &str = "Remove this message.";
+const REPLACEMENT: &str = "Use the edited message.";
+const FOLLOW_UP: &str = "Continue the edited conversation.";
+
+async fn acp_edit_fixture() -> (Setup, String, i64) {
+    let s = setup_with("rewind-acp", Default::default(), false, |config| config);
+    s.host
+        .extra
+        .lock()
+        .expect("fixture environment")
+        .insert("FAKE_ACP_RECORD_HISTORY".into(), "1".into());
+    let session = root(
+        &s,
+        NewThread {
+            agent: SessionAgent::Antigravity,
+            via: Via::Subscription,
+            permission_mode: PermissionMode::Default,
+            orchestration: false,
+            ..new_root(&s.project, KEPT)
+        },
+    )
+    .await;
+    s.workbench
+        .send(&session.id, REMOVED)
+        .await
+        .expect("send the original message");
+    let events = wait_for(&s.workbench, &session.id, |events| turn_ends(events).len() == 2).await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed; 2], "{events:?}");
+    let selected = events
+        .iter()
+        .find(|stored| matches!(&stored.event, WbEvent::User { text, .. } if text == REMOVED))
+        .expect("original message")
+        .seq;
+    until("idle before editing", || {
+        thread(&s.workbench, &session.id).status == ThreadStatus::Idle
+    })
+    .await;
+    (s, session.id, selected)
+}
+
+fn acp_history(s: &Setup) -> Vec<(String, String)> {
+    std::fs::read_to_string(s.host.memory.join("history"))
+        .expect("read fake ACP history")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("read the conversation id and prompt"))
+        .collect()
+}
+
+async fn finish_acp_edit(s: &Setup, id: &str) -> Vec<StoredEvent> {
+    let turns = turn_ends(&s.workbench.events(id, 0).expect("events")).len();
+    s.workbench
+        .send(id, REPLACEMENT)
+        .await
+        .expect("send the edited message");
+    let events = wait_for(&s.workbench, id, |events| turn_ends(events).len() == turns + 1).await;
+    assert_eq!(turn_ends(&events).last(), Some(&TurnStatus::Completed), "{events:?}");
+    until("idle after editing", || {
+        thread(&s.workbench, id).status == ThreadStatus::Idle
+    })
+    .await;
+    s.workbench.stop(id).expect("stop the replacement process");
+    until_stopped(&s.workbench, id).await;
+    s.workbench.send(id, FOLLOW_UP).await.expect("resume after editing");
+    wait_for(&s.workbench, id, |events| turn_ends(events).len() == turns + 2).await
+}
+
+fn assert_resumed_edit(s: &Setup, events: &[StoredEvent]) {
+    let history = acp_history(s);
+    let ((original, first), (same, removed), (replacement, seed)) = (&history[0], &history[1], &history[2]);
+    assert_eq!(original, same);
+    assert_eq!(first.lines().next(), Some(KEPT));
+    assert_eq!(removed, REMOVED);
+    assert_ne!(original, replacement);
+    assert!(seed.contains("Continue from the saved transcript"));
+    assert!(seed.contains(KEPT));
+    assert!(seed.lines().any(|line| line == REPLACEMENT));
+    let loads = std::fs::read_to_string(s.host.memory.join("loads")).expect("recorded session/load");
+    assert_eq!(loads.lines().last(), Some(replacement.as_str()));
+    let last = events
+        .iter()
+        .rfind(|stored| matches!(stored.event, WbEvent::TurnEnd { .. }));
+    assert!(
+        matches!(
+            &last.expect("resumed turn ended").event,
+            WbEvent::TurnEnd {
+                status: TurnStatus::Completed,
+                ..
+            }
+        ),
+        "{last:?}"
+    );
+    assert_eq!(history[3..], [(replacement.clone(), FOLLOW_UP.into())]);
+    assert!(
+        !history
+            .iter()
+            .any(|(session, prompt)| session == replacement && prompt.contains(REMOVED))
+    );
+}
+
+#[tokio::test]
+async fn acp_resumes_the_edited_conversation_after_stop() {
+    let (s, id, selected) = acp_edit_fixture().await;
+    s.workbench
+        .rewind_message(&id, selected)
+        .await
+        .expect("edit the message");
+    let events = finish_acp_edit(&s, &id).await;
+    assert_resumed_edit(&s, &events);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn acp_resumes_the_replayed_conversation_after_stop() {
+    let (s, id, selected) = acp_edit_fixture().await;
+    s.workbench.stop(&id).expect("stop the original process");
+    until_stopped(&s.workbench, &id).await;
+    // An ACP agent can refuse a native cursor saved by a different harness.
+    Store::open(&s.root.join("workbench.sqlite3"))
+        .expect("open the fixture store")
+        .append(
+            &id,
+            3000,
+            &WbEvent::Rewind {
+                before: selected,
+                cursor: Some("unavailable".into()),
+            },
+        )
+        .expect("save a pending native rewind");
+    s.workbench
+        .send(&id, "Try the edit.")
+        .await
+        .expect("try the native rewind");
+    let refused = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 3).await;
+    assert_eq!(turn_ends(&refused).last(), Some(&TurnStatus::Error));
+    assert!(refused.iter().any(|stored| matches!(&stored.event, WbEvent::TurnEnd {
+        error: Some(error), ..
+    } if error.contains("can't rewind a conversation"))));
+    until_stopped(&s.workbench, &id).await;
+    assert_eq!(acp_history(&s).len(), 2, "the refused prompt reached the agent");
+
+    let events = finish_acp_edit(&s, &id).await;
+    assert!(
+        events
+            .iter()
+            .any(|stored| matches!(stored.event, WbEvent::Rewind { cursor: None, .. }))
+    );
+    assert_resumed_edit(&s, &events);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

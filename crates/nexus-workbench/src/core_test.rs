@@ -257,6 +257,7 @@ impl Turn {
         Turn {
             id,
             phase: TurnPhase::Active,
+            seed_prompt: false,
             started: std::time::Instant::now(),
             stopping: false,
             held: None,
