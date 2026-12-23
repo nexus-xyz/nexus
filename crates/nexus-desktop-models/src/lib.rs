@@ -33,6 +33,7 @@ pub mod gateway_project_delete;
 pub mod gateway_projects;
 pub use nexus_desktop_inbox::rules as inbox;
 pub use nexus_desktop_transcript::inbox_message;
+pub mod link_retry;
 pub mod local_clone;
 pub use nexus_desktop_values::page_id;
 pub use nexus_session_types::mention_text;

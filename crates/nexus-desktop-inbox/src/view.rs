@@ -45,6 +45,8 @@ pub struct InboxPage<'a> {
     pub unavailable: &'static str,
     /// The time now, in seconds since 1970.
     pub now: Seconds,
+    /// The page is as narrow as a phone: its text gets the room of the margins.
+    pub narrow: bool,
 }
 
 /// The Inbox's page.
@@ -55,6 +57,7 @@ pub fn inbox<H: InboxHost>(page: InboxPage<'_>, palette: Palette, cx: &mut Conte
         any_unread,
         unavailable,
         now,
+        narrow,
     } = page;
     let filter = state.filter;
     let tabs = h_flex()
@@ -176,8 +179,8 @@ pub fn inbox<H: InboxHost>(page: InboxPage<'_>, palette: Palette, cx: &mut Conte
                     .max_w(px(MAX_WIDTH))
                     // Centred in the main area, as every page there.
                     .mx_auto()
-                    .px(px(48.))
-                    .pt(px(32.))
+                    .px(px(if narrow { 16. } else { 48. }))
+                    .pt(px(if narrow { 16. } else { 32. }))
                     .pb(px(48.))
                     .child(
                         v_flex()

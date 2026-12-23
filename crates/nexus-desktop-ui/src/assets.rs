@@ -407,6 +407,8 @@ pub mod web_icons {
         Share2, UsersRound,
         // The mode a session runs in, on its model chip.
         Shield, ShieldX,
+        // The Inbox.
+        CreditCard, Hand,
     ]);
 
     /// What the browser app draws with: [`WebIcons`], the makers' marks and the app's own [`super::drawing`]s.
@@ -464,8 +466,8 @@ mod tests {
         found
     }
 
-    /// The browser build has every icon the browser app, the shared Code session views, Channels and Settings name: a missing
-    /// one draws nothing there.
+    /// The browser build has every icon the browser app, the shared Code session views, Channels, the Inbox and
+    /// Settings name: a missing one draws nothing there.
     #[test]
     fn the_browser_has_the_code_session_icons() {
         let listed = include_str!("assets.rs")
@@ -483,6 +485,7 @@ mod tests {
             "../nexus-desktop-transcript/src",
             "../nexus-desktop-assistant/src",
             "../nexus-desktop-channels/src",
+            "../nexus-desktop-inbox/src",
             "../nexus-desktop-settings/src",
             "../../apps/web/src",
         ]) {

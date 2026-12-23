@@ -1066,6 +1066,8 @@ mod tests {
                 "OpenCode",
                 #[cfg(feature = "grok")]
                 "Grok",
+                #[cfg(feature = "copilot")]
+                "GitHub Copilot",
                 #[cfg(feature = "vibe")]
                 "Mistral Vibe",
                 #[cfg(feature = "muse")]

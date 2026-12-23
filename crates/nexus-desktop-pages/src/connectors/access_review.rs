@@ -65,6 +65,7 @@ impl ConnectorsPage {
             && matches!(self.me, Load::Ready(rights) if rights.manage)
             && self.busy.is_none()
             && self.refresh_errors.is_empty()
+            && self.chat_editor.draft.is_none()
             && self.chat_editor.review.is_none()
             && self.ctx.gateway.current()
     }
