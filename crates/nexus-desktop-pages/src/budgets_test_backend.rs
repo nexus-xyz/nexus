@@ -21,12 +21,14 @@ pub struct Pending {
 pub struct BackendFixture {
     pub marker: Mutex<Option<String>>,
     pub pending: Mutex<Vec<Pending>>,
+    pub version: Mutex<Option<String>>,
+    pub matched: Mutex<Vec<(String, String)>>,
 }
 impl BackendFixture {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             marker: Mutex::new(Some("account-a".into())),
-            pending: Mutex::default(),
+            ..Self::default()
         })
     }
     pub fn take(&self, path: &str) -> Pending {
@@ -68,6 +70,22 @@ impl Backend for BackendFixture {
             consumed.store(true, Ordering::SeqCst);
             value
         })
+    }
+    fn read_versioned(&self, path: String) -> crate::backend::VersionedRead {
+        let tag = self.version.lock().unwrap().clone();
+        let request = self.request_typed(Verb::Get, path, None);
+        Box::pin(async move { request.await.map(|body| (body, tag)) })
+    }
+    fn write_matched(
+        &self,
+        verb: Verb,
+        path: String,
+        body: Option<Value>,
+        key: String,
+        tag: String,
+    ) -> DetailedRequest {
+        self.matched.lock().unwrap().push((key, tag));
+        self.request_typed(verb, path, body)
     }
     fn text(&self, path: String) -> TextRequest {
         panic!("Unexpected Budgets fixture call: text")

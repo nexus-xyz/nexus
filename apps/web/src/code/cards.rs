@@ -100,6 +100,11 @@ impl CodeSession {
         let permissions = card.is_none() && !queue.reviewing && !queue.pending(&self.asks.blocks).is_empty();
         let groups = usize::from(permissions);
         let limit = self.dock.layout.budget(&self.dock.pane, groups);
+        let primary = if card.is_some() {
+            self.dock.layout.card_limit(&self.dock.pane, groups)
+        } else {
+            self.dock.layout.primary_limit(&self.dock.pane, groups)
+        };
         let main = div()
             .relative()
             .child(self.dock.layout.measure_composer(cx))
@@ -115,9 +120,8 @@ impl CodeSession {
             });
         let place = div().id("code-dock").min_h(px(0.));
         // A scroll box cuts the composer's soft shadow, so the dock is one only while it must scroll.
-        let place = if self.dock.layout.primary_scrolls(&self.dock.pane, groups) {
-            let limit = self.dock.layout.primary_limit(&self.dock.pane, groups) + 2. * HALO_WIDTH;
-            halo_room(place.max_h(px(limit)).overflow_y_scroll())
+        let place = if self.dock.layout.scrolls_over(primary) {
+            halo_room(place.max_h(px(primary + 2. * HALO_WIDTH)).overflow_y_scroll())
         } else {
             place
         };
@@ -213,6 +217,7 @@ impl CodeSession {
             waits: input.get("isBlocking").and_then(Value::as_bool) != Some(false),
             focus: &self.dock.keys.card,
             problem,
+            room: self.dock.layout.card_limit(&self.dock.pane, 0),
         };
         let this = cx.weak_entity();
         let on: OnQuestion = Rc::new(move |act: QuestionAct, window, cx| {
@@ -243,6 +248,7 @@ impl CodeSession {
             // The browser starts no Code session yet.
             elsewhere: false,
             problem,
+            room: self.dock.layout.card_limit(&self.dock.pane, 0),
         };
         let this = cx.weak_entity();
         let on: OnPlan = Rc::new(move |act: PlanAct, _, cx| {

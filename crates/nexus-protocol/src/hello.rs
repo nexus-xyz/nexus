@@ -95,6 +95,7 @@ open_enum! {
         RelatedSessions = "relatedSessions",
         SessionCards = "sessionCards",
         WorkspaceExtras = "workspaceExtras",
+        SessionRequests = "sessionRequests",
     }
 }
 
