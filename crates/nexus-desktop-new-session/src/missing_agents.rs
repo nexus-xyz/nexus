@@ -7,24 +7,7 @@ use nexus_workbench::driver::label;
 use nexus_workbench::event::SessionAgent;
 
 use crate::harness::install_command;
-
-/// One row under the models, after the model rows in the cursor's order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MissingRow {
-    /// The fold over every agent that can't run here, with how many.
-    Fold(usize),
-    Agent(SessionAgent),
-}
-
-impl MissingRow {
-    /// The row's key for `sync_model_rows`, which keeps the cursor on it while rows come and go.
-    pub fn key(self) -> String {
-        match self {
-            MissingRow::Fold(_) => "missing:fold".into(),
-            MissingRow::Agent(agent) => format!("missing:{}", agent.as_str()),
-        }
-    }
-}
+pub use crate::model_panel::MissingRow;
 
 /// The models each agent that can't run here would run once it can, so a search finds it by one. Only OpenCode has
 /// them: Gateway's usable models, which it reaches through its injected `nexus` provider while the person is signed

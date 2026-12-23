@@ -14,13 +14,13 @@ use nexus_desktop_ui::model_panel_parts::{
 };
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip;
-use nexus_workbench::event::{Effort, PermissionMode};
-use nexus_workbench::provider::InstanceId;
+use nexus_providers::InstanceId;
+use nexus_session_types::event::{Effort, PermissionMode};
 
 use nexus_desktop_ui::buttons::primary_button;
 
-use crate::form::LaunchRow;
 use crate::host::ModelPanelHost;
+use crate::model_row::LaunchRow;
 use crate::panel_state::PanelEvent;
 
 /// What a control in the pane picks for its row.
@@ -282,6 +282,6 @@ pub fn render_model_detail<H: ModelPanelHost>(
     pane.child(permissions_section(buttons, look.mode_words, palette))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native"))]
 #[path = "model_detail_tests.rs"]
 mod tests;

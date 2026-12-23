@@ -10,13 +10,31 @@ use gpui_kit::*;
 use nexus_desktop_ui::art_glass::frost;
 use nexus_desktop_ui::menu::bottom_fade;
 use nexus_desktop_ui::palette::Palette;
+use nexus_session_types::event::SessionAgent;
 
 use crate::host::ModelPanelHost;
 use crate::menus::LAUNCH_BODY;
-use crate::missing_agents::MissingRow;
 
 /// The width of the panel's left column: the search, the list and the keys.
 pub const LIST_WIDTH: f32 = 232.;
+
+/// One row under the models, after the model rows in the cursor's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingRow {
+    /// The fold over every agent that can't run here, with how many.
+    Fold(usize),
+    Agent(SessionAgent),
+}
+
+impl MissingRow {
+    /// The row's key for `sync_model_rows`, which keeps the cursor on it while rows come and go.
+    pub fn key(self) -> String {
+        match self {
+            MissingRow::Fold(_) => "missing:fold".into(),
+            MissingRow::Agent(agent) => format!("missing:{}", agent.as_str()),
+        }
+    }
+}
 
 /// What Enter does on the cursor's row: open or close the fold of agents that can't run here, install one, or pick a
 /// model.
@@ -196,6 +214,6 @@ fn dismiss<H: ModelPanelHost>(cx: &mut Context<H>) -> impl Fn(&MouseDownEvent, &
     cx.listener(|this: &mut H, _: &MouseDownEvent, window, cx| this.dismiss_model_panel(window, cx))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native"))]
 #[path = "model_panel_tests.rs"]
 mod tests;

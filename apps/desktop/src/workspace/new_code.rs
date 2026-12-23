@@ -61,9 +61,8 @@ use nexus_desktop_new_session::model_panel::{
     PanelParts, enter_hint, panel_keys, render_model_panel, render_model_status,
 };
 use nexus_desktop_new_session::model_row::{ModelRowLook, render_model_row};
-use nexus_desktop_new_session::model_rows::{
-    render_auto_any_row, render_empty, render_gap, render_heading, render_more_models_row, render_pinned_note,
-};
+use nexus_desktop_new_session::model_rows::{render_empty, render_gap, render_heading, render_pinned_note};
+use nexus_desktop_new_session::new_session_rows::{render_auto_any_row, render_more_models_row};
 use nexus_desktop_new_session::panel_state::{self, PanelEffect, PanelEvent, PanelView, Place as PanelPlace};
 use nexus_desktop_new_session::project_row::{Badge, pick_row};
 use nexus_desktop_new_session::section_chip::render_section_chip;

@@ -5,7 +5,7 @@
 //! `harness.rs` still draw the screen and re-export what moved here at the old paths.
 //!
 //! The browser app builds this crate without the `native` feature: the where line (`where_line.rs`) with its chips and
-//! menus' placement, and the project menu's rows (`project_row.rs`).
+//! menus' placement, the project menu's rows (`project_row.rs`), and the model panel's frame, rows and detail.
 
 #[cfg(feature = "native")]
 pub mod base_pick;
@@ -24,14 +24,12 @@ pub mod menu_side;
 pub mod menus;
 #[cfg(feature = "native")]
 pub mod missing_agents;
-#[cfg(feature = "native")]
 pub mod model_detail;
-#[cfg(feature = "native")]
 pub mod model_panel;
-#[cfg(feature = "native")]
 pub mod model_row;
-#[cfg(feature = "native")]
 pub mod model_rows;
+#[cfg(feature = "native")]
+pub mod new_session_rows;
 // The panel's state machine lives with its shared parts, so the side chat runs it too.
 pub use nexus_desktop_ui::panel_state;
 pub mod place;
