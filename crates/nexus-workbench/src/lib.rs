@@ -221,6 +221,7 @@ mod tool_images;
 pub use nexus_session_types::tool_rows;
 pub mod turn_files;
 pub mod turn_results;
+mod turn_state;
 mod turn_stop;
 pub mod ui_prompts;
 pub mod update_restart;
@@ -1222,6 +1223,7 @@ impl Change {
 /// open, Running while a turn is under way, Idle between turns. None once its clean-up began (`finish` decides).
 /// Formal model: a private formal model (`derived`).
 fn live_status(state: &LiveState) -> Option<ThreadStatus> {
+    turn_state::watch(state);
     if state.done {
         None
     } else if !state.initialized {
