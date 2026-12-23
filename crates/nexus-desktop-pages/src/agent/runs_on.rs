@@ -11,9 +11,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::AgentPage;
-use super::composer::popover;
 use crate::assistant_views::call;
 use crate::palette::Palette;
+use nexus_desktop_assistant::thread_composer::popover;
 use nexus_desktop_core::agent_runs_on::{self as words, Place, Read, RunsOnView};
 use nexus_desktop_models::agent::Call;
 
@@ -140,7 +140,8 @@ impl AgentPage {
                 .relative()
                 .child(chip)
                 .when(open, |host| {
-                    host.child(popover("agent-runs-on-pop", picker, palette).left_0())
+                    // Drawn last: the composer draws its border after its children, so its line would cross the menu.
+                    host.child(deferred(popover("agent-runs-on-pop", picker, palette).left_0()))
                 })
                 .into_any_element(),
         )

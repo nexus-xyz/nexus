@@ -1,6 +1,6 @@
 //! The thread's quick replies, live step line and link cards (brand v5 A1), as Nexus UI's `agent-chat.tsx`,
 //! and `agent-session-card.tsx` draw them. The readers and the words are
-//! `nexus_desktop_core::agent_thread`'s.
+//! `nexus_assistant::agent_thread`'s.
 //!
 //! - The step line (A1·C b): while Nexus thinks, "Thinking", then the tool that runs ("Searching Linear"), in the quiet
 //!   ink with the board's shimmer. Under Reduce motion the line stays, still. [`StepLine`] is its own small view, so
@@ -16,6 +16,7 @@
 //! small view per card ([`TurningArc`]), made then too, so only the arc redraws while it turns.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -23,13 +24,14 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::AgentPage;
-use crate::palette::Palette;
-use nexus_desktop_core::agent_cards as cards;
-use nexus_desktop_core::agent_remembered::{Remembered, remembered_notes};
-use nexus_desktop_core::agent_texts::{AgentText, answer_texts};
-use nexus_desktop_core::agent_thread::{self as words, Session, SessionState, SessionWhere};
-use nexus_desktop_models::agent::Entry;
+use crate::thread::{open_link, quiet_ink};
+use nexus_assistant::agent_cards as cards;
+use nexus_assistant::agent_remembered::{Remembered, remembered_notes};
+use nexus_assistant::agent_texts::{AgentText, answer_texts};
+use nexus_assistant::agent_thread::{self as words, Session, SessionState, SessionWhere};
+use nexus_assistant::pane::Entry;
+use nexus_desktop_ui::motion;
+use nexus_desktop_ui::palette::{Palette, current};
 
 /// The cards of one message of a reply.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -103,13 +105,15 @@ pub struct StepLine {
     line: SharedString,
 }
 
-impl StepLine {
-    pub fn new() -> StepLine {
+impl Default for StepLine {
+    fn default() -> StepLine {
         StepLine {
             line: "Thinking".into(),
         }
     }
+}
 
+impl StepLine {
     /// Show `line`; a notify only when it changed.
     pub fn set(&mut self, line: &str, cx: &mut Context<Self>) {
         if self.line != line {
@@ -118,7 +122,7 @@ impl StepLine {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    /// The line shown now.
     pub fn line(&self) -> &str {
         &self.line
     }
@@ -126,19 +130,14 @@ impl StepLine {
 
 impl Render for StepLine {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = super::palette(cx);
-        let rest = super::quiet_ink(palette);
+        let palette = current(cx);
+        let rest = quiet_ink(palette);
         let line = div().id("agent-step-line").text_size(px(13.)).text_color(rest);
         if cx.reduce_motion() {
             return line.child(self.line.clone()).into_any_element();
         }
-        line.child(crate::motion::shimmer(
-            "agent-step",
-            self.line.clone(),
-            rest,
-            palette.strong,
-        ))
-        .into_any_element()
+        line.child(motion::shimmer("agent-step", self.line.clone(), rest, palette.strong))
+            .into_any_element()
     }
 }
 
@@ -151,7 +150,7 @@ const TURN: Duration = Duration::from_millis(900);
 
 impl Render for TurningArc {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = super::palette(cx);
+        let palette = current(cx);
         let arc = Icon::new(Lucide::LoaderCircle)
             .size(px(12.))
             .text_color(palette.foreground);
@@ -160,22 +159,29 @@ impl Render for TurningArc {
         }
         arc.with_animation(
             "agent-card-arc",
-            Animation::new(TURN).repeat().with_max_fps(crate::motion::LOOP_FPS),
+            Animation::new(TURN).repeat().with_max_fps(motion::LOOP_FPS),
             |icon, delta| icon.transform(Transformation::rotate(percentage(delta))),
         )
         .into_any_element()
     }
 }
 
-/// Quick replies (A1·D "Inline"): the board's 28 px pills with a hairline. A tap sends the reply's words.
-pub fn quick_replies(ix: usize, replies: &[String], palette: Palette, cx: &mut Context<AgentPage>) -> Div {
+/// Quick replies (A1·D "Inline"): the board's 28 px pills with a hairline. `pick` gets the
+/// words of the one tapped.
+pub fn quick_replies(
+    ix: usize,
+    replies: &[String],
+    palette: Palette,
+    pick: impl Fn(&String, &mut Window, &mut App) + 'static,
+) -> Div {
+    let pick = Rc::new(pick);
     h_flex()
         .flex_wrap()
         .gap(px(8.))
         .max_w(px(440.))
         .pt(px(2.))
         .children(replies.iter().enumerate().map(|(n, reply)| {
-            let words = reply.clone();
+            let (words, pick) = (reply.clone(), pick.clone());
             div()
                 .id(("agent-quick-reply", ix * 10 + n))
                 .h(px(28.))
@@ -190,7 +196,7 @@ pub fn quick_replies(ix: usize, replies: &[String], palette: Palette, cx: &mut C
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover))
-                .on_click(cx.listener(move |page, _, window, cx| page.start_with(&words, window, cx)))
+                .on_click(move |_, window, cx| pick(&words, window, cx))
                 .child(reply.clone())
         }))
 }
@@ -263,14 +269,14 @@ fn session_mark(session: &Session, arc: Option<&Entity<TurningArc>>, palette: Pa
     }
 }
 
-/// The session link card (A1·5). `open` takes its link: the browser for a web page, a New session draft for a
-/// desktop link.
+/// The session link card (A1·5). A click opens its web page in the browser. A desktop link goes to
+/// `open_draft`, which fills a New session draft.
 pub fn session_card(
     id: usize,
     session: &Session,
     arc: Option<&Entity<TurningArc>>,
     palette: Palette,
-    cx: &mut Context<AgentPage>,
+    open_draft: impl Fn(&String, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let line = words::session_card_line(session);
     let text = v_flex().gap(px(2.)).child(title(session.title.clone(), palette)).child(
@@ -302,18 +308,16 @@ pub fn session_card(
         .into_any_element();
     let url = session.url.clone();
     let place = session.place;
-    frame(("agent-session-card", id).into(), 400., tile, text, palette).on_click(cx.listener(
-        move |page, _, window, cx| match place {
-            SessionWhere::Desktop => page.open_draft(&url, window, cx),
-            SessionWhere::Synced | SessionWhere::Cloud => super::open_link(&url, cx),
-        },
-    ))
+    frame(("agent-session-card", id).into(), 400., tile, text, palette).on_click(move |_, window, cx| match place {
+        SessionWhere::Desktop => open_draft(&url, window, cx),
+        SessionWhere::Synced | SessionWhere::Cloud => open_link(&url, cx),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Entry, Links, session_key};
-    use nexus_desktop_models::agent::Message;
+    use nexus_assistant::agent::Message;
     use serde_json::json;
 
     fn message(value: serde_json::Value) -> Message {

@@ -521,9 +521,6 @@ pub trait Protocol: Send {
     fn app_http_capability(&mut self, _probe: crate::acp::AppHttpProbe) {}
     /// Evidence that a run's authenticated MCP server was asked for its tools.
     fn app_http_discovery(&mut self, _discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
-    /// The workbench's current project decision, with review worktrees limited.
-    #[cfg(feature = "muse")]
-    fn project_trusted(&mut self, _check: crate::muse::ProjectCheck) {}
     /// Restrict project settings for this run.
     fn limit_project_settings(
         &mut self,
@@ -696,17 +693,10 @@ pub fn check_mode(agent: SessionAgent, mode: PermissionMode, ceiling: Option<Per
     if behavior.offered_modes().contains(&mode) {
         return Ok(());
     }
-    #[cfg(feature = "muse")]
-    if agent == SessionAgent::Muse {
-        let modes: Vec<_> = modes_within(agent, ceiling.unwrap_or(PermissionMode::BypassPermissions))
-            .into_iter()
-            .map(|mode| nexus_session_types::mode_words::mode_words(agent, mode).0)
-            .collect();
-        let (name, _) = nexus_session_types::mode_words::mode_words(agent, mode);
-        return Err(format!("Muse Code does not offer {name}. Choose {}.", modes.join(", ")));
-    }
     let within = modes_within(agent, ceiling.unwrap_or(PermissionMode::BypassPermissions));
-    Err(auto_mode_refusal(behavior, mode, &within)
+    Err(behavior
+        .mode_refusal(mode, &within)
+        .or_else(|| auto_mode_refusal(behavior, mode, &within))
         .unwrap_or_else(|| format!("{} does not offer this permission mode.", behavior.label())))
 }
 

@@ -300,16 +300,7 @@ pub(crate) mod tests {
             install(
                 |spawn, agent, thread, _| match spawn.program.file_name().and_then(|name| name.to_str()) {
                     #[cfg(all(unix, feature = "muse"))]
-                    Some("unwrapped-muse-fixture") if agent == SessionAgent::Muse => {
-                        assert!(thread.is_some(), "Muse uses the session sandbox");
-                        if spawn.program.with_extension("blocked").exists() {
-                            return Err(io::Error::other("cannot prepare fixture sandbox"));
-                        }
-                        let mut spawn = spawn.clone();
-                        spawn.program.set_file_name("sandboxed-muse-fixture");
-                        spawn.env.insert("FIXTURE_SANDBOX".into(), "applied".into());
-                        Ok(Some(spawn))
-                    }
+                    Some("unwrapped-muse-fixture") => crate::muse::launch_tests::sandbox_fixture(spawn, agent, thread),
                     Some(SESSION_PROGRAM) => {
                         assert_eq!(agent, SessionAgent::Claude);
                         if thread == Some("blocked-session") {

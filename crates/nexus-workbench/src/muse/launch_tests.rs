@@ -15,6 +15,7 @@ use tempfile::TempDir;
 use crate::event::{PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
 use crate::{Config, Emit, Host, Launch, LaunchRequest, NewThread, ProcessEnd, Spawn, Store, Usage, Workbench};
 
+const STDERR_HEADER: &str = "fixture-stderr-header-value";
 const NATIVE_ID: &str = "018f0000-0000-7000-8000-000000000001";
 const GRANTS: &[&str] = &[
     crate::mcp_servers::APP_ADDRESS_VAR,
@@ -28,6 +29,59 @@ const GRANTS: &[&str] = &[
     "NEXUS_SESSION_ID",
     crate::run_mark::RUN_VAR,
 ];
+
+#[test]
+fn stderr_hook_redacts_across_reads_and_flushes_at_eof() {
+    use crate::driver::Start;
+    use crate::harness::SpawnFacts;
+    use crate::mcp_servers::SessionMcp;
+
+    let start = Start {
+        on_subscription: true,
+        mode: PermissionMode::Plan,
+        model: None,
+        effort: None,
+        fast: false,
+        native_id: NATIVE_ID,
+        resume: false,
+        fork: false,
+        cwd: ".",
+        rewind: None,
+        rewind_required: false,
+        instructions: None,
+        prompt: None,
+        name: None,
+    };
+    let crate::harness::Launching { mut protocol, steps } = super::launching(&start);
+    let mut steps = steps.expect("Muse steps");
+    let mcp = SessionMcp {
+        servers: vec![serde_json::json!({
+            "name": "sample",
+            "headers": [{"name": "Authorization", "value": "Bearer launcher-token"}],
+        })],
+        ..SessionMcp::default()
+    };
+    let mut spawn = Spawn {
+        program: "fixture".into(),
+        cwd: ".".into(),
+        args: vec![],
+        env: HashMap::new(),
+    };
+    steps
+        .prepare_spawn(
+            &mut spawn,
+            protocol.as_mut(),
+            &SpawnFacts {
+                session_mcp: &mcp,
+                project_settings_limited: Some(true),
+            },
+        )
+        .expect("prepare");
+    let mut read = steps.stderr_filter(&mcp).expect("stderr filter");
+    assert_eq!(read(b"before laun", false), b"before ");
+    assert_eq!(read(b"cher-token after laun", false), b"[redacted] after ");
+    assert_eq!(read(b"", true), b"laun");
+}
 
 #[tokio::test]
 async fn the_trust_answer_counts_muse_project_settings_and_still_reads_old_answers() {
@@ -64,7 +118,23 @@ async fn the_trust_answer_counts_muse_project_settings_and_still_reads_old_answe
     let trust = fixture.wb.claude_trust(&fixture.project).expect("trust answer");
     assert!(trust.asks_for(SessionAgent::Muse));
     assert_eq!(trust.muse.summary(), "1 MCP server, other settings");
-    assert!(crate::muse::turned_on(&folder).is_none());
+    assert!(super::trust::turned_on(&folder).is_none());
+}
+
+pub(crate) fn sandbox_fixture(
+    spawn: &Spawn,
+    agent: SessionAgent,
+    thread: Option<&str>,
+) -> std::io::Result<Option<Spawn>> {
+    assert_eq!(agent, SessionAgent::Muse);
+    assert!(thread.is_some(), "Muse uses the session sandbox");
+    if spawn.program.with_extension("blocked").exists() {
+        return Err(std::io::Error::other("cannot prepare fixture sandbox"));
+    }
+    let mut spawn = spawn.clone();
+    spawn.program.set_file_name("sandboxed-muse-fixture");
+    spawn.env.insert("FIXTURE_SANDBOX".into(), "applied".into());
+    Ok(Some(spawn))
 }
 
 struct LocalHost {
@@ -103,6 +173,14 @@ impl Host for LocalHost {
         if self.folder.join("fixture-grants").exists() {
             env.extend(GRANTS.iter().map(|name| (name.to_string(), "fixture-grant".into())));
         }
+        let mut session_mcp = crate::mcp_servers::SessionMcp::default();
+        if self.folder.join("stderr-fixture").exists() {
+            env.insert("FIXTURE_STDERR_HEADER".into(), STDERR_HEADER.into());
+            session_mcp.servers.push(serde_json::json!({
+                "name": "sample",
+                "headers": [{"name": "Authorization", "value": STDERR_HEADER}],
+            }));
+        }
         Box::pin(async move {
             Ok(Launch {
                 spawn: Spawn {
@@ -117,7 +195,7 @@ impl Host for LocalHost {
                 local_run: Some("test-local-muse".into()),
                 local_provider: None,
                 model: None,
-                session_mcp: Default::default(),
+                session_mcp,
             })
         })
     }
@@ -188,6 +266,15 @@ impl Fixture {
 
     fn account(&self, answer: &str) {
         fs::write(self.root.path().join("account"), format!("{answer}\n")).expect("account fixture");
+    }
+
+    fn add_project_hooks(&self) -> PathBuf {
+        let folder = self.root.path().join("project/.muse");
+        fs::create_dir_all(&folder).expect("project settings");
+        fs::write(folder.join("hooks.json"), "{}").expect("project hook file");
+        let profile = self.root.path().join(".config/muse");
+        fs::create_dir_all(&profile).expect("Muse profile");
+        profile.join("trust.json")
     }
 
     fn new_thread(&self) -> NewThread {
@@ -381,6 +468,32 @@ async fn muse_does_not_probe_or_spawn_for_nexus_or_ask_mode() {
 }
 
 #[tokio::test]
+async fn stderr_credentials_never_reach_the_workbench_log() {
+    let f = Fixture::new();
+    f.touch("stderr-fixture");
+    let thread = f.wb.create_thread(f.new_thread()).await.expect("create record");
+    let live = f.wb.live(&thread.id).expect("starting session");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while live.state().stderr.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        f.touch("exit-after-stderr");
+        while f.wb.is_live(&thread.id) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Workbench read stderr and finished the failed launch");
+    let events = serde_json::to_string(&f.events(&thread.id)).expect("stored event log");
+    assert!(events.contains("[redacted]"), "{events}");
+    assert!(
+        !events.contains(STDERR_HEADER),
+        "the header value reached the event log"
+    );
+    f.wb.shutdown().await;
+}
+
+#[tokio::test]
 async fn muse_start_times_out_if_the_session_process_never_initializes() {
     let f = Fixture::new();
     File::create(f.root.path().join("hang-initialize")).expect("stall the session process");
@@ -508,6 +621,90 @@ async fn account_probe_and_run_share_the_sandbox_and_only_the_run_gets_grants() 
 }
 
 #[tokio::test]
+async fn sandbox_failure_takes_priority_over_the_project_check() {
+    let f = Fixture::new();
+    let trust = f.add_project_hooks();
+    fs::write(trust, "invalid trust").expect("unverifiable project hooks");
+
+    let thread = f.wb.create_thread(f.new_thread()).await.expect("create record");
+    f.refused(&thread.id, 0, "hooks.json");
+
+    f.touch("unwrapped-muse-fixture.blocked");
+    let thread = f.wb.create_thread(f.new_thread()).await.expect("create record");
+    f.refused(&thread.id, 0, "Could not start");
+    assert!(f.log("checks").is_empty());
+    assert!(f.log("runs").is_empty());
+    f.wb.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_cancels_the_first_project_check_before_the_payer_probe() {
+    use std::io::{ErrorKind, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    struct ReleaseReader(PathBuf);
+    impl Drop for ReleaseReader {
+        fn drop(&mut self) {
+            // Open a writer even if the test timed out before its normal writer connected.
+            let _writer = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(nix::libc::O_NONBLOCK)
+                .open(&self.0);
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    let f = Fixture::new();
+    let trust = f.add_project_hooks();
+    nix::unistd::mkfifo(&trust, nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR)
+        .expect("blocking project check fixture");
+    let _reader = ReleaseReader(trust.clone());
+    let wb = f.wb.clone();
+    let new = f.new_thread();
+    let start = nexus_task::spawn(async move { wb.create_thread(new).await });
+    let mut writer = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(nix::libc::O_NONBLOCK)
+                .open(&trust)
+            {
+                Ok(writer) => break writer,
+                Err(error) if error.raw_os_error() == Some(nix::libc::ENXIO) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("open trust fixture: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("project check opened the trust file");
+
+    let thread = f.wb.threads().expect("threads").pop().expect("starting thread").id;
+    f.wb.stop(&thread).expect("stop while checking the project");
+    let stopped = tokio::time::timeout(Duration::from_secs(2), start).await;
+    // The worker has no process to cancel. Release its read even if the launch did not stop promptly.
+    if let Err(error) = writer.write_all(br#"{"schema_version":1,"projects":{}}"#) {
+        assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+    }
+    drop(writer);
+    stopped
+        .expect("stop cancelled the project check")
+        .expect("start task")
+        .expect("stopped session");
+    assert!(!f.wb.is_live(&thread));
+    assert!(f.log("checks").is_empty());
+    assert!(f.log("runs").is_empty());
+    assert!(
+        !f.events(&thread)
+            .iter()
+            .any(|row| matches!(&row.event, WbEvent::Error { .. }))
+    );
+    f.wb.shutdown().await;
+}
+
+#[tokio::test]
 async fn hooks_that_appear_during_the_account_check_refuse_the_spawn() {
     let f = Fixture::new();
     let project = f.root.path().join("project").canonicalize().expect("project path");
@@ -526,6 +723,40 @@ async fn hooks_that_appear_during_the_account_check_refuse_the_spawn() {
     f.refused(&thread.id, 0, "hooks.json");
     assert_eq!(f.log("checks"), ["plan"]);
     assert!(f.log("runs").is_empty());
+    f.wb.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_titled_driver_checks_the_project_again_on_the_open_reply() {
+    let f = Fixture::new();
+    let project = f.root.path().join("project").canonicalize().expect("project path");
+    let profile = f.root.path().join(".config/muse");
+    fs::create_dir_all(&profile).expect("profile folder");
+    fs::write(
+        profile.join("trust.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1, "projects": {(project.to_string_lossy().into_owned()): {"decision": "trusted"}}
+        }))
+        .expect("trust JSON"),
+    )
+    .expect("saved trust");
+    f.touch("add-hooks-on-open");
+    let thread = f.wb.create_thread(f.new_thread()).await.expect("create record");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while f.wb.is_live(&thread.id) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("driver closed the run");
+    assert_eq!(f.log("checks"), ["plan"]);
+    assert_eq!(f.log("runs"), ["start"]);
+    assert!(f.log("prompts").is_empty(), "the project changed before the first turn");
+    assert!(
+        f.events(&thread.id)
+            .iter()
+            .any(|row| { matches!(&row.event, WbEvent::Error { text, .. } if text.contains("hooks.json")) })
+    );
     f.wb.shutdown().await;
 }
 
@@ -842,6 +1073,16 @@ if [ "$MUSE_NO_AUTO_UPDATE" = 1 ]; then
     fi
 else
     test -z "${META_API_KEY+x}" || exit 6
+    if [ -n "$FIXTURE_STDERR_HEADER" ]; then
+        printf 'Fixture startup failed for %s\n' "$FIXTURE_STDERR_HEADER" >&2
+        attempt=0
+        while [ "$attempt" -lt 500 ]; do
+            if [ -f "$HOME/exit-after-stderr" ]; then exit 1; fi
+            attempt=$((attempt + 1))
+            /bin/sleep 0.01
+        done
+        exit 1
+    fi
     grants >> "$HOME/run-grants"
     IFS= read -r line || exit 7
     case "$line" in
@@ -853,6 +1094,10 @@ else
         *'"method":"session/start"'*) id=2; echo start >> "$HOME/runs" ;;
         *) exit 8 ;;
     esac
+    if [ -f "$HOME/add-hooks-on-open" ]; then
+        /bin/mkdir .muse
+        printf '{}' > .muse/hooks.json
+    fi
     printf '{"jsonrpc":"2.0","id":%s,"result":{"session":{"sessionId":"018f0000-0000-7000-8000-000000000001","permissionState":{"profileId":":read-only"}}}}\n' "$id"
 fi
 while IFS= read -r line; do

@@ -36,8 +36,8 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
         turn_order: Mutex::new(()),
         tx,
         exited,
-        #[cfg(feature = "muse")]
         launch_stop: tokio::sync::Notify::new(),
+        kills_when_closed_early: false,
         state: Mutex::new(LiveState {
             sandbox: None,
             pid: None,
