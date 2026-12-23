@@ -12,7 +12,7 @@ use super::watch_tests::{call, host};
 async fn pushes(host: &mut Host, last: impl Fn(&Value) -> bool) -> Vec<Value> {
     let mut seen = Vec::new();
     for _ in 0..200 {
-        while let Some(Received::Frame(frame)) = host.receive().await {
+        while let Received::Frame(frame) = host.receive().await {
             assert_eq!(frame["event"], "projectsChanged", "{frame}");
             seen.push(frame["payload"].clone());
             if last(&frame["payload"]) {
