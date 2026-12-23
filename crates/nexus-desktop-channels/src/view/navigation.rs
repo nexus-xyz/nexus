@@ -43,7 +43,7 @@ impl Channels {
                     rows.extend(members);
                 }
             }
-            if crate::paths::new_design() && !any {
+            if crate::platform::new_design() && !any {
                 rows.push(Row::Bare(self.why_no_channels()));
             }
             rows.extend(loose);
@@ -51,7 +51,7 @@ impl Channels {
         if self.directory.rooms.is_some() {
             rows.push(Row::Section("Direct messages"));
             if !self.folded.contains("Direct messages") {
-                if crate::paths::new_design() && private.is_empty() {
+                if crate::platform::new_design() && private.is_empty() {
                     rows.push(Row::Bare(Bare::NoDirect));
                 }
                 rows.extend(private);
@@ -228,7 +228,7 @@ impl Channels {
         let items = self.nav_items();
         let mut group = v_flex().w_full().min_w_0().flex_none().pb(px(8.));
         // Let the native sidebar own scroll for normal groups. Virtualize long lists only.
-        let visible_rows = if crate::paths::new_design() { RAIL_ROWS } else { 12 };
+        let visible_rows = if crate::platform::new_design() { RAIL_ROWS } else { 12 };
         if items.len() <= visible_rows {
             return group
                 .children(items.into_iter().filter_map(|row| self.path_row(row, p, cx)))

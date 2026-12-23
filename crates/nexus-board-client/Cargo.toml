@@ -10,14 +10,23 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
-# The app's pin: `rustls-no-provider`, with aws-lc-rs installed as rustls' provider before the first client.
+# The app's pin: `rustls-no-provider`, with aws-lc-rs installed as rustls' provider before the first client. In a
+# browser it is `fetch`, and none of its TLS is built.
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
-rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 futures.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rustls.workspace = true
 # The wait before the event feed reconnects after a failure.
 tokio = { workspace = true, features = ["time"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+# The same wait on the page's own timer.
+js-sys = "=0.3.107"
+wasm-bindgen-futures = "=0.4.80"
+web-sys = { version = "=0.3.107", features = ["Window"] }
 
 [dev-dependencies]
 nexus-task = { path = "../nexus-task" }

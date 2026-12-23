@@ -43,17 +43,17 @@ impl Progress {
 impl Channels {
     fn dismiss_intro(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = &self.session {
-            crate::paths::dismiss_slack_intro(&session.intro_key);
+            crate::platform::dismiss_slack_intro(&session.intro_key);
         }
         self.link.expanded = false;
         cx.notify();
     }
 
     pub(super) fn link_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.session.as_ref().filter(|s| s.gateway.current()) else {
+        let Some(session) = self.session.as_ref().filter(|s| s.account.current()) else {
             return;
         };
-        let gateway = session.gateway.clone();
+        let account = session.account.clone();
         let board = session.board.clone();
         self.link.problem = None;
         self.link.busy = Some(match action {
@@ -65,20 +65,14 @@ impl Channels {
         self.link.job = Some(cx.spawn_in(window, async move |this, cx| {
             let mut problem = None;
             let mut result = match action {
-                Action::Inspect | Action::Retry => runtime().spawn_boxed(async move { board.slack_link().await }).await,
-                Action::Disconnect => {
-                    runtime()
-                        .spawn_boxed(async move { board.disconnect_slack().await })
-                        .await
-                }
+                Action::Inspect | Action::Retry => start(async move { board.slack_link().await }).await,
+                Action::Disconnect => start(async move { board.disconnect_slack().await }).await,
                 Action::Connect => {
                     let client = board.clone();
-                    let started = runtime()
-                        .spawn_boxed(async move { client.start_slack_link_with_session_access().await })
-                        .await;
+                    let started = start(async move { client.start_slack_link_with_session_access().await }).await;
                     match started {
                         Ok(Ok(attempt)) => {
-                            if !gateway.current() {
+                            if !account.current() {
                                 return;
                             }
                             if this
@@ -91,14 +85,14 @@ impl Channels {
                             {
                                 return;
                             }
-                            poll(board, attempt, &gateway, cx).await
+                            poll(board, attempt, account.as_ref(), cx).await
                         }
                         Ok(Err(error)) => Ok(Err(error)),
-                        Err(join) => Err(join),
+                        Err(stopped) => Err(stopped),
                     }
                 }
             };
-            if !gateway.current() {
+            if !account.current() {
                 return;
             }
             // Completion or unlink may already have committed before a lost response.
@@ -111,9 +105,9 @@ impl Channels {
                 let Some(client) = this.update_in(cx, |view, _, _| view.board()).ok().flatten() else {
                     return;
                 };
-                result = runtime().spawn_boxed(async move { client.slack_link().await }).await;
+                result = start(async move { client.slack_link().await }).await;
             }
-            if !gateway.current() {
+            if !account.current() {
                 return;
             }
             if this
@@ -174,22 +168,20 @@ impl Channels {
 async fn poll(
     board: Board,
     mut attempt: SlackAttempt,
-    gateway: &AccountGateway,
+    account: &dyn Account,
     cx: &AsyncApp,
-) -> Result<nexus_board_client::Result<SlackLink>, tokio::task::JoinError> {
+) -> Result<nexus_board_client::Result<SlackLink>, platform::Stopped> {
     let mut delay = 1;
-    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    let deadline = web_time::Instant::now() + Duration::from_secs(600);
     loop {
         cx.background_executor()
-            .timer(crate::wakeups::pace(Duration::from_secs(delay), cx))
+            .timer(crate::platform::pace(Duration::from_secs(delay), cx))
             .await;
-        if !gateway.current() || std::time::Instant::now() >= deadline {
+        if !account.current() || web_time::Instant::now() >= deadline {
             return Ok(Err(Error::Transport("Authorization expired".into())));
         }
         let client = board.clone();
-        let (result, pending) = runtime()
-            .spawn_boxed(async move { (client.complete_slack_link(&attempt).await, attempt) })
-            .await?;
+        let (result, pending) = start(async move { (client.complete_slack_link(&attempt).await, attempt) }).await?;
         match result {
             Ok(Some(link)) => return Ok(Ok(link)),
             Err(error) => return Ok(Err(error)),

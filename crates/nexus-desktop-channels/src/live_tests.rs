@@ -45,7 +45,9 @@ fn board_window(cx: &mut TestAppContext) -> (Entity<Channels>, &mut VisualTestCo
         .expect("port");
     let url = format!("http://127.0.0.1:{port}/w/ten_local");
     let session = Session {
-        gateway: AccountGateway::fixture(Arc::new(crate::gateway::Gateway::start().0)),
+        account: Rc::new(crate::gateway::account::AccountGateway::fixture(Arc::new(
+            crate::gateway::Gateway::start().0,
+        ))),
         board: Board::new(&url, "local-fixture").expect("local board"),
         name: "Test".into(),
         own_name: "Alex".into(),

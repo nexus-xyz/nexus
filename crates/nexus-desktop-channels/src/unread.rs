@@ -1,11 +1,10 @@
 //! Which conversations hold messages the person has not seen, for the new design's Chat tab. The Board server keeps no
 //! read marks, so this computer does: it follows the whole Board's live events from the last one it handled, across
 //! restarts too, and marks a conversation until the person opens it. Only the new design starts the feed.
-use super::{Channels, Context, Destination, Leave, Window, runtime};
+use super::{Channels, Context, Destination, Leave, Window, start};
 use futures::StreamExt;
 use gpui_kit::Task;
 use nexus_board_client::{Board, Event};
-use nexus_task::SpawnBoxed;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, time::Duration};
 use tokio::sync::mpsc::Sender;
@@ -50,7 +49,7 @@ impl Unread {
     pub(super) fn load(key: Option<String>) -> Self {
         let marks = key
             .as_deref()
-            .and_then(crate::paths::board_unread)
+            .and_then(crate::platform::board_unread)
             .and_then(|kept| serde_json::from_value(kept).ok())
             .unwrap_or_default();
         Self { marks, key, feed: None }
@@ -60,7 +59,7 @@ impl Unread {
         if let Some(key) = self.key.as_deref()
             && let Ok(marks) = serde_json::to_value(&self.marks)
         {
-            crate::paths::save_board_unread(key, marks);
+            crate::platform::save_board_unread(key, marks);
         }
     }
 }
@@ -77,7 +76,7 @@ async fn place_now(board: &Board) -> Option<String> {
         match board.channels(None, None).await {
             Ok(page) => return Some(page.cursor),
             Err(error) if error.is_final() => return None,
-            Err(_) => tokio::time::sleep(AGAIN).await,
+            Err(_) => nexus_board_client::sleep(AGAIN).await,
         }
     }
 }
@@ -113,7 +112,7 @@ async fn follow(board: Board, mut kept: Option<String>, tx: &Sender<Heard>) {
 impl Channels {
     /// Whether `path` has messages the person has not seen. The classic sidebar shows no marks.
     pub(super) fn unread(&self, path: &str) -> bool {
-        crate::paths::new_design() && self.unread.marks.paths.contains(path)
+        crate::platform::new_design() && self.unread.marks.paths.contains(path)
     }
 
     #[cfg(test)]
@@ -131,18 +130,18 @@ impl Channels {
 
     /// Start following the Board's messages, once.
     pub(super) fn follow_unread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unread.feed.is_some() || !crate::paths::new_design() {
+        if self.unread.feed.is_some() || !crate::platform::new_design() {
             return;
         }
         let Some(board) = self.board() else { return };
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let kept = self.unread.marks.cursor.clone();
-        runtime().spawn_boxed(async move {
+        drop(start(async move {
             tokio::select! {
                 _ = tx.closed() => {},
                 _ = follow(board, kept, &tx) => {},
             }
-        });
+        }));
         self.unread.feed = Some(cx.spawn_in(window, async move |this, cx| {
             while let Some(first) = rx.recv().await {
                 cx.background_executor().timer(BURST).await;

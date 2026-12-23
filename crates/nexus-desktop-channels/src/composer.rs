@@ -1,6 +1,6 @@
 use super::*;
 use nexus_board_client::{Attachment, NewMessage};
-use std::{io::Read, path::PathBuf};
+use platform::Picked;
 
 #[derive(Default)]
 pub(super) struct Draft {
@@ -125,7 +125,7 @@ enum Action {
     Edit(String, u64, String),
     Delete(String, u64),
     React(String, String, bool),
-    Upload(PathBuf),
+    Upload(Picked),
 }
 
 enum Written {
@@ -147,13 +147,10 @@ async fn run(board: Board, action: Action) -> Result<Written, String> {
         Action::Delete(id, revision) => board.delete(&id, Some(revision)).await,
         Action::React(id, emoji, true) => board.unreact(&id, &emoji).await,
         Action::React(id, emoji, false) => board.react(&id, &emoji).await,
-        Action::Upload(path) => {
-            let name = path.file_name().ok_or("Select a file.")?.to_string_lossy().into_owned();
-            let data = nexus_task::spawn_blocking(move || read_file(path))
-                .await
-                .map_err(|_| "Could not read the file.")??;
-            let mime = crate::attachments::image_type(&name)
-                .or_else(|| crate::attachments::data_file_type(&name))
+        Action::Upload(picked) => {
+            let (name, data) = picked.read().await?;
+            let mime = nexus_desktop_values::file_types::image_type(&name)
+                .or_else(|| nexus_desktop_values::file_types::data_file_type(&name))
                 .unwrap_or("application/octet-stream");
             return board
                 .upload(&name, mime, data)
@@ -163,21 +160,6 @@ async fn run(board: Board, action: Action) -> Result<Written, String> {
         }
     };
     result.map(|_| Written::Updated).map_err(|e| e.to_string())
-}
-
-fn read_file(path: PathBuf) -> Result<Vec<u8>, String> {
-    const MAX: u64 = nexus_board_client::MAX_ATTACHMENT_BYTES;
-    if !path.is_file() {
-        return Err("Select a regular file.".into());
-    }
-    let mut data = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(MAX + 1).read_to_end(&mut data))
-        .map_err(|e| e.to_string())?;
-    if data.len() as u64 > MAX {
-        return Err("Files can be up to 4 MB.".into());
-    }
-    Ok(data)
 }
 
 impl Draft {
@@ -359,20 +341,14 @@ impl Channels {
         if self.writing.is_some() || editor.edit.is_some() || editor.draft.files.len() >= 10 {
             return;
         }
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
+        let picked = platform::files::pick(cx);
         let to = self.target(pane);
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
+            let Some(picked) = picked.await else { return };
             if this
                 .update_in(cx, |this, w, cx| {
                     if this.target(pane) == to && this.pane(pane).editor.edit.is_none() {
-                        this.write(pane, Action::Upload(path), w, cx)
+                        this.write(pane, Action::Upload(picked), w, cx)
                     }
                 })
                 .is_err()
@@ -402,7 +378,7 @@ impl Channels {
             field.input.update(cx, |input, cx| input.focus(window, cx));
             sent
         });
-        let job = runtime().spawn_boxed(run(board, action));
+        let job = start(run(board, action));
         self.pane_mut(pane).editor.problem = None;
         self.deleting = None;
         self.writing = Some(cx.spawn_in(window, async move |this, cx| {

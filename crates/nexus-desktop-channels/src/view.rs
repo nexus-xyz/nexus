@@ -179,12 +179,23 @@ impl Channels {
             if split {
                 body = body.child(self.panel(thread, layout, p, cx));
             }
-            body.child(self.nexus_panel(layout, p, cx))
+            body.child(self.private_panel(layout, p, cx))
         } else {
             body.when(!thread || split, |r| r.child(self.panel(false, layout, p, cx)))
                 .when(thread, |r| r.child(self.panel(true, layout, p, cx)))
         };
         body.when(split, |row| row.child(self.resize_edge(layout, p, cx)))
+    }
+
+    #[cfg(feature = "native")]
+    fn private_panel(&self, layout: Layout, p: Palette, cx: &Context<Self>) -> Div {
+        self.nexus_panel(layout, p, cx)
+    }
+
+    /// Never on screen: `agent_available` is false without the `native` feature.
+    #[cfg(not(feature = "native"))]
+    fn private_panel(&self, _: Layout, _: Palette, _: &Context<Self>) -> Div {
+        div()
     }
 }
 
@@ -243,6 +254,7 @@ mod tests {
         });
     }
 
+    #[cfg(feature = "native")]
     #[gpui_kit::test]
     fn private_answer_can_be_reviewed_without_sending_or_replacing_the_wrong_draft(cx: &mut TestAppContext) {
         super::super::init_test_window(cx);

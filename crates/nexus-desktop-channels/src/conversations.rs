@@ -209,7 +209,7 @@ impl Channels {
         panel.error = None;
         panel.results = None;
         panel.submitted = (mode == Mode::Search).then(|| query.clone());
-        let job = runtime().spawn_boxed(async move {
+        let job = start(async move {
             match mode {
                 Mode::Search => board.search(&query).await.map(Answer::Hits),
                 Mode::People => board.open_direct_message(&selected).await.map(Answer::Room),

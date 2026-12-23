@@ -5,11 +5,12 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use futures::Stream;
+use futures::{Stream, StreamExt as _};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
-use reqwest::{Method, Response, Url};
+use reqwest::{Method, Url};
 
 use crate::error::transport;
+use crate::platform::{self, Chunks, sleep};
 use crate::sse::{Frame, Parser};
 use crate::{Board, Error, Event, Result};
 
@@ -22,7 +23,7 @@ pub(crate) struct Feed {
     url: Url,
     /// The last `id` the board sent: where the next connection resumes.
     cursor: Option<String>,
-    response: Option<Response>,
+    response: Option<Chunks>,
     parser: Parser,
     ready: VecDeque<Result<Event>>,
     /// Failures in a row: the next connection waits for them.
@@ -44,7 +45,7 @@ impl Feed {
         }
     }
 
-    pub(crate) fn into_stream(self) -> impl Stream<Item = Result<Event>> + Send + 'static {
+    pub(crate) fn into_stream(self) -> impl Stream<Item = Result<Event>> + 'static {
         futures::stream::unfold(
             self,
             |mut feed| async move { feed.next().await.map(|item| (item, feed)) },
@@ -61,7 +62,7 @@ impl Feed {
             }
             let Some(response) = self.response.as_mut() else {
                 if self.failures > 0 {
-                    tokio::time::sleep(backoff(self.failures)).await;
+                    sleep(backoff(self.failures)).await;
                 }
                 match self.connect().await {
                     Ok(response) => {
@@ -76,29 +77,29 @@ impl Feed {
                 }
                 continue;
             };
-            match response.chunk().await {
-                Ok(Some(bytes)) => {
+            match response.next().await {
+                Some(Ok(bytes)) => {
                     for frame in self.parser.push(&bytes) {
                         self.read(frame);
                     }
                 }
                 // The board ended the stream, as it does every ~280 s.
-                Ok(None) => {
+                None => {
                     // A successful handshake can still be an empty proxy response.
                     self.response = None;
                     self.failures = self.failures.saturating_add(1);
                 }
-                // A drop, or 45 s without even a ping (the client's read timeout).
-                Err(error) => {
+                // A drop, or 45 s without even a ping (`platform.rs`).
+                Some(Err(error)) => {
                     self.response = None;
                     self.failures = self.failures.saturating_add(1);
-                    return Some(Err(transport(error)));
+                    return Some(Err(error));
                 }
             }
         }
     }
 
-    async fn connect(&self) -> Result<Response> {
+    async fn connect(&self) -> Result<Chunks> {
         let mut request = self
             .board
             .request(Method::GET, self.url.clone())
@@ -116,7 +117,7 @@ impl Feed {
         if !stream || response.status() == reqwest::StatusCode::NO_CONTENT {
             return Err(transport("expected a Board event stream"));
         }
-        Ok(response)
+        Ok(platform::chunks(response))
     }
 
     fn read(&mut self, frame: Frame) {
