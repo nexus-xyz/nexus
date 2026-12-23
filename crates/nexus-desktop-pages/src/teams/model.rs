@@ -160,9 +160,7 @@ pub(super) fn row_is_empty(row: &TreeRow) -> bool {
 }
 
 fn sum_counts(counts: impl Iterator<Item = Option<u64>>) -> Option<u64> {
-    counts.fold(Some(0), |total, count| {
-        total.zip(count).map(|(total, count)| total + count)
-    })
+    counts.sum()
 }
 
 /// The summary above the tree: team and level counts, then direct memberships and pending invitations.
