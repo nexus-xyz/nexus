@@ -28,6 +28,7 @@ env:
     .github/scripts/queue_proof.py
   # A push skips when a green merge queue run of this workflow on the same commit passed these (`job` or
   # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
+  # When the push's last commits touch no path, the run on an earlier commit of the push counts (push_ran).
   # A step proves the checks ran: the job concludes success when its decision skipped them. In the queue every
   # check step has the same condition, so a failed one skips the rest, and the job's success covers the steps after it.
   CI_QUEUE_PROOF: "crates :: cargo nextest"
