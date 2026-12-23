@@ -235,6 +235,13 @@ impl Host {
         }
         None
     }
+
+    /// Sends a message that can be no JSON at all.
+    pub(super) async fn send_raw(&mut self, message: Message) {
+        let app = self.app.as_mut().expect("a connection");
+        // A refused client can still write: what it reads next is the close.
+        let _ = app.sink.send(message).await;
+    }
 }
 
 impl AsyncTarget for Host {

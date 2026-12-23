@@ -18,7 +18,7 @@ export default {
     const app = await t.open("/acme/sessions/cs_1", { ready: false });
     await app.drawn(); await settled(app);
     await t.shot("signed-out");
-    t.check(t.gateway.count("GET", /chat/) === 0, "no chat is asked for without a sign-in");
+    t.check(t.gateway.core.calls.length === 0, "no chat is asked for without a sign-in");
   },
 
   async "not a member"(t) {
@@ -82,14 +82,20 @@ export default {
 
   async "sign-in ends while a message is sent"(t) {
     const app = await t.open("/acme/sessions/cs_1");
+    // Gateway closes the connection of a sign-in that ended, at any moment. Here it happens as Enter is pressed.
+    await app.type("do not lose this");
     t.gateway.expired.add("token-1");
     t.gateway.session = { status: 401, body: {}, delayMs: 0 };
-    await app.send("do not lose this");
+    await app.page.keyboard.press("Enter");
     await app.wait(1200);
     await t.shot("ended");
-    const kept = await app.page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }));
+    t.check(/sign in/i.test(await app.page.evaluate(() => document.body.innerText)), "asks to sign in again");
+    t.gateway.session = { status: 200, delayMs: 0 };
+    await app.page.reload(); await app.ready();
     const text = await app.text();
-    t.check(kept.includes("do not lose this") || text.messages.some((one) => one.text === "do not lose this"), "the unsent text survives signing in again");
+    const kept = (await app.draft()) === "do not lose this" || text.messages.some((one) => one.text === "do not lose this");
+    t.check(kept, "the unsent text survives signing in again");
+    await t.shot("again");
   },
 
   async "sign out"(t) {

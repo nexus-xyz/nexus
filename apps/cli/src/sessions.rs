@@ -4,7 +4,8 @@
 //! approves it there; the token is kept beside the CLI's config (`desktop-access.json`, 0600).
 //!
 //! `list`, `show`, `start`, `send`, `stop` and `name` call the app's MCP tools; `mcp` relays an outside agent's MCP
-//! messages. `start --cloud` is the one exception: it starts a headless cloud session through Gateway, signed in.
+//! messages. Cloud sessions are the exception: `start --cloud` starts one through Gateway, signed in, and `show`,
+//! `wait`, `send`, `stop` and `list --cloud` reach them there (`sessions_cloud.rs`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -24,11 +25,18 @@ use crate::style::{Style, pad_end};
 #[path = "sessions_desktop.rs"]
 mod desktop;
 pub use desktop::{Desktop, exchange};
+#[path = "sessions_cloud.rs"]
+mod cloud;
+pub(crate) use cloud::{Cloud, cloud_command};
 
 pub const SESSIONS_COMMANDS: &[(&str, &str)] = &[
     (
         "list [--project P] [--archived] [--limit N] [--pr <url|owner/repo#N>] [--json]",
         "Code sessions in Nexus for desktop, newest first: id, status, name, branch, pull requests (* marks one the session created), title and project. --pr lists only the sessions that hold that pull request, its owner first (the session that created it). Run in a session, --json also says whether that session can reach each one",
+    ),
+    (
+        "list --cloud [--archived] [--limit N] [--json]",
+        "Your cloud sessions through Gateway, signed in, newest first: id, status and title. show, wait, send and stop take their ids (cs_…) too",
     ),
     (
         "show <id|name|title|pr> [--turns N] [--json]",
@@ -492,6 +500,54 @@ fn line_of(style: &Style, session: &Value, widths: &[usize]) -> String {
     )
 }
 
+/// `list`'s lines.
+fn print_list(ctx: &Context, style: &Style, sessions: &[Value]) {
+    let widths: Vec<usize> = COLUMNS
+        .iter()
+        .map(|column| {
+            let width = |session: &Value| column(session).chars().count();
+            sessions.iter().map(width).max().unwrap_or(0)
+        })
+        .collect();
+    for session in sessions {
+        ctx.io.out(&line_of(style, session, &widths));
+    }
+}
+
+/// `show`'s lines: the title, the facts, then each turn.
+fn print_shown(ctx: &Context, style: &Style, shown: &Value) {
+    let out = |line: &str| ctx.io.out(line);
+    out(&style.bold(shown["title"].as_str().unwrap_or_default()));
+    let facts = [
+        shown["status"].as_str(),
+        shown["agent"].as_str(),
+        shown["model"].as_str(),
+        shown["permissionMode"].as_str(),
+        shown["name"].as_str(),
+        shown["id"].as_str(),
+    ];
+    out(&style.dim(&facts.into_iter().flatten().collect::<Vec<_>>().join(" · ")));
+    if let Some(path) = shown["worktree"]["path"].as_str().or(shown["project"]["path"].as_str()) {
+        out(&style.dim(path));
+    }
+    for turn in shown["turns"].as_array().into_iter().flatten() {
+        out("");
+        out(&format!(
+            "{} {}",
+            style.cyan("›"),
+            turn["prompt"].as_str().unwrap_or_default()
+        ));
+        if let Some(answer) = turn["answer"].as_str().filter(|answer| !answer.is_empty()) {
+            out(answer);
+        }
+        let status = turn["status"].as_str().unwrap_or_default();
+        match turn["error"].as_str() {
+            Some(error) => out(&style.dim(&format!("{status}: {error}"))),
+            None => out(&style.dim(status)),
+        }
+    }
+}
+
 pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool, style: &Style) -> Result<i32> {
     let out = |line: &str| ctx.io.out(line);
     let print = |value: &Value| {
@@ -551,16 +607,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
                 }
                 return Ok(0);
             }
-            let widths: Vec<usize> = COLUMNS
-                .iter()
-                .map(|column| {
-                    let width = |session: &Value| column(session).chars().count();
-                    sessions.iter().map(width).max().unwrap_or(0)
-                })
-                .collect();
-            for session in &sessions {
-                out(&line_of(style, session, &widths));
-            }
+            print_list(ctx, style, &sessions);
             Ok(0)
         }
         "show" => {
@@ -575,35 +622,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             if json {
                 return print(&shown);
             }
-            out(&style.bold(shown["title"].as_str().unwrap_or_default()));
-            let facts = [
-                shown["status"].as_str(),
-                shown["agent"].as_str(),
-                shown["model"].as_str(),
-                shown["permissionMode"].as_str(),
-                shown["name"].as_str(),
-                shown["id"].as_str(),
-            ];
-            out(&style.dim(&facts.into_iter().flatten().collect::<Vec<_>>().join(" · ")));
-            if let Some(path) = shown["worktree"]["path"].as_str().or(shown["project"]["path"].as_str()) {
-                out(&style.dim(path));
-            }
-            for turn in shown["turns"].as_array().into_iter().flatten() {
-                out("");
-                out(&format!(
-                    "{} {}",
-                    style.cyan("›"),
-                    turn["prompt"].as_str().unwrap_or_default()
-                ));
-                if let Some(answer) = turn["answer"].as_str().filter(|answer| !answer.is_empty()) {
-                    out(answer);
-                }
-                let status = turn["status"].as_str().unwrap_or_default();
-                match turn["error"].as_str() {
-                    Some(error) => out(&style.dim(&format!("{status}: {error}"))),
-                    None => out(&style.dim(status)),
-                }
-            }
+            print_shown(ctx, style, &shown);
             Ok(0)
         }
         "wait" => {
