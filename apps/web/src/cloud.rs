@@ -4,7 +4,9 @@
 //! A new Code session is the protocol's own `createSession`. Two calls are still Gateway's REST API, because the
 //! protocol has none for them: making a chat ([`MakeChat`]), and who is signed in (`gateway::account`).
 
-use std::collections::{HashMap, HashSet};
+pub mod settings;
+
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -13,11 +15,9 @@ use futures::future::LocalBoxFuture;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 use nexus_desktop_protocol::{AccountFeed, SessionsFeed};
-use nexus_protocol::args::{ConfigureSessionArgs, Empty, SessionCommandArgs, UpdateSessionArgs, WatchSessionsArgs};
+use nexus_protocol::args::{SessionCommandArgs, UpdateSessionArgs, WatchSessionsArgs};
 use nexus_protocol::hello::ServerHello;
-use nexus_protocol::ops::{
-    ConfigureSession, CreateSession, DeleteSession, ListModels, Operation, StopSession, UpdateSession,
-};
+use nexus_protocol::ops::{CreateSession, DeleteSession, Operation, StopSession, UpdateSession};
 use nexus_protocol::rows::{Place, PlaceKind, Project, SessionKind, SessionRow};
 use nexus_protocol::start::{CreateSessionArgs, StartIntent};
 use nexus_protocol::wire::Time;
@@ -28,7 +28,6 @@ use crate::conversation::{self, Conversation, Told};
 use crate::gateway::Failure;
 use crate::health::Health;
 use crate::images::Message;
-use crate::model_menu::{self, Choice};
 use crate::{notice, samples};
 
 /// How many chats stay live after the person leaves them.
@@ -41,9 +40,6 @@ const AWAKE: &str = "1970-01-01T00:00:00Z";
 
 /// Makes a chat with a model, or with the one that Nexus picks, and gives its id. The core protocol starts sessions in a project only, so this is Gateway's REST API.
 pub type MakeChat = Rc<dyn Fn(Option<String>) -> LocalBoxFuture<'static, Result<String, Failure>>>;
-
-/// What a chat's row says when Nexus picks the model.
-const AUTO: [&str; 3] = ["", "auto", "nexus/auto"];
 
 /// What the server's list says of a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,12 +83,8 @@ pub struct Cloud {
     /// The person's projects, whose names the sidebar groups Code sessions by. A server that does not tell them leaves
     /// the sessions in the default section.
     account: Option<(Entity<AccountFeed>, Subscription)>,
-    /// The models the person can pick. Empty: this server does not tell them, or not yet.
-    models: Rc<[Choice]>,
-    /// The model of the next new chat. It stays from one to the next.
-    new_model: Option<String>,
-    /// The models picked for a chat that the server has not answered yet.
-    picking: HashMap<String, Option<String>>,
+    /// What sessions run with, and what the person can pick.
+    settings: settings::Held,
     /// Why the server refused the list. It is asked for again.
     refused: Option<SharedString>,
     refusals: u32,
@@ -122,9 +114,7 @@ impl Cloud {
             loaded: false,
             list: None,
             account: None,
-            models: Rc::default(),
-            new_model: None,
-            picking: HashMap::new(),
+            settings: settings::Held::default(),
             refused: None,
             refusals: 0,
             trouble: None,
@@ -332,84 +322,6 @@ impl Cloud {
         AGAIN.saturating_mul(1 << self.refusals.min(5)).min(LONGEST)
     }
 
-    // The models.
-
-    pub fn models(&self) -> &Rc<[Choice]> {
-        &self.models
-    }
-
-    /// Asks for the models again: an organization's list can change.
-    pub fn read_models(&self, cx: &mut Context<Self>) {
-        let Some(client) = &self.client else { return };
-        let answer = conversation::change::<ListModels>(client, Empty {});
-        cx.spawn(async move |this, cx| match answer.await {
-            Ok(answer) => {
-                this.update(cx, |this, cx| {
-                    this.models = model_menu::choices(answer);
-                    cx.notify();
-                })
-                .ok();
-            }
-            // The chat works without: Nexus picks the model.
-            Err(error) => log::warn!("models: {error}"),
-        })
-        .detach();
-    }
-
-    /// The model picked for `chat`, or for the next new chat. None: Nexus picks one.
-    pub fn model(&self, chat: Option<&str>) -> Option<String> {
-        let Some(id) = chat else { return self.new_model.clone() };
-        match self.picking.get(id) {
-            Some(picked) => picked.clone(),
-            None => self
-                .row(id)?
-                .model
-                .clone()
-                .filter(|model| !AUTO.contains(&model.as_str())),
-        }
-    }
-
-    pub fn pick_model(&mut self, chat: Option<&str>, model: Option<String>, cx: &mut Context<Self>) {
-        cx.notify();
-        let Some(id) = chat else {
-            self.new_model = model;
-            return;
-        };
-        let Some(client) = &self.client else { return };
-        self.trouble = None;
-        let args = ConfigureSessionArgs {
-            session: id.to_owned(),
-            agent: None,
-            model: Some(model.clone().unwrap_or_default()),
-            effort: None,
-            mode: None,
-            fast: None,
-            idempotency_key: Client::new_key(),
-        };
-        let answer = conversation::change::<ConfigureSession>(client, args);
-        let id = id.to_owned();
-        self.picking.insert(id.clone(), model.clone());
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            this.update(cx, |this, cx| {
-                // The person may have picked another one since.
-                if this.picking.get(&id) == Some(&model) {
-                    this.picking.remove(&id);
-                }
-                match answer {
-                    Ok(answer) => {
-                        let newer = |row: &SessionRow| if row.id == id { answer.row.clone() } else { row.clone() };
-                        this.rows = this.rows.iter().map(newer).collect();
-                    }
-                    Err(error) => this.trouble = Some(notice::refused(&error).into()),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     // The chats.
 
     /// Chat `id`, live. One opened a moment ago is as the person left it, with its answer still arriving.
@@ -568,7 +480,7 @@ impl Cloud {
         if let Some(project) = project {
             return self.start_code(chat, client, project, cx);
         }
-        let made = make_chat(self.new_model.clone());
+        let made = make_chat(self.settings.chat_model.clone());
         let chat = chat.clone();
         cx.spawn(async move |this, cx| {
             let made = made.await;
@@ -589,8 +501,9 @@ impl Cloud {
         let Some((key, text)) = chat.read(cx).first_message() else {
             return;
         };
+        let settings = self.new_settings(&project);
         let args = CreateSessionArgs {
-            intent: in_the_cloud(project, text),
+            intent: in_the_cloud(project, text, settings),
             account: None,
             idempotency_key: key,
         };
@@ -617,8 +530,8 @@ impl Cloud {
     }
 }
 
-/// A start in `project`, on a cloud machine of its own. The server picks the rest.
-fn in_the_cloud(project: String, text: String) -> StartIntent {
+/// A start in `project`, on a cloud machine of its own. The server picks what `settings` does not name.
+fn in_the_cloud(project: String, text: String, settings: Settings) -> StartIntent {
     StartIntent {
         project,
         text,
@@ -628,10 +541,10 @@ fn in_the_cloud(project: String, text: String) -> StartIntent {
             name: None,
             online: None,
         }),
-        agent: None,
-        model: None,
-        effort: None,
-        mode: None,
+        agent: settings.agent,
+        model: settings.model,
+        effort: settings.effort,
+        mode: settings.mode,
         provider: None,
         worktree: None,
         base: None,

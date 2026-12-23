@@ -21,6 +21,7 @@ use gpui_kit::{
 use crate::browser;
 use crate::chat::{ASK, hold_focus};
 use crate::chats::KeptSidebar;
+use crate::cloud::settings::{Settings, Subject};
 use crate::cloud::{Cloud, Listed, Unsent};
 use crate::code::{Asked, CodeSession, Tab};
 use crate::composer::Drafts;
@@ -31,7 +32,7 @@ use crate::gateway;
 use crate::gateway::{Account, Failure, Session};
 use crate::images::Message;
 use crate::lines::{Kind, Line};
-use crate::model_menu::{self, ModelMenu, Offer};
+use crate::model_menu::{self, ModelMenu};
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
 use crate::transcript::Transcript;
 use nexus_desktop_ui::floating_dock::DockHeight;
@@ -738,18 +739,25 @@ impl NexusWeb {
     }
 
     /// The composer's picker follows the open chat.
-    fn offer_models(&mut self, cx: &mut Context<Self>) {
-        let cloud = self.cloud.read(cx);
-        let offer = Offer {
-            models: cloud.models().clone(),
-            picked: cloud.model(self.open.id.as_deref()),
-        };
+    pub(crate) fn offer_models(&mut self, cx: &mut Context<Self>) {
+        let subject = self.subject(cx);
+        self.cloud.update(cx, |cloud, cx| cloud.ask_choices(&subject, cx));
+        let offer = self.cloud.read(cx).offer(&subject).unwrap_or_default();
         self.model_menu.update(cx, |menu, cx| menu.offer(offer, cx));
     }
 
-    /// Whether the open chat has a model to pick. The server tells a Code session's models with its agents.
+    /// What the composer's picker changes.
+    pub(crate) fn subject(&self, cx: &App) -> Subject {
+        match (&self.open.id, self.start_project(cx)) {
+            (Some(id), _) if self.open.code => Subject::Code(id.clone()),
+            (None, Some(project)) => Subject::NewCode(project.id.clone()),
+            (id, _) => Subject::Chat(id.clone()),
+        }
+    }
+
+    /// Whether the open session has a model to pick.
     pub(crate) fn picks_model(&self, cx: &App) -> bool {
-        !self.open.code && !self.preview && !self.open.missing && !self.cloud.read(cx).models().is_empty()
+        !self.preview && !self.open.missing && self.cloud.read(cx).offer(&self.subject(cx)).is_some()
     }
 
     fn on_model_menu(
@@ -759,15 +767,31 @@ impl NexusWeb {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match told {
-            model_menu::Told::Opened => self.cloud.update(cx, |cloud, cx| cloud.read_models(cx)),
-            model_menu::Told::Picked(model) => {
-                let chat = self.open.id.clone();
-                self.cloud
-                    .update(cx, |cloud, cx| cloud.pick_model(chat.as_deref(), model.clone(), cx));
+        let change = match told {
+            model_menu::Told::Opened => return self.cloud.update(cx, |cloud, cx| cloud.read_models(cx)),
+            model_menu::Told::Closed => {
+                return self.composer.update(cx, |composer, cx| composer.focus(window, cx));
             }
-            model_menu::Told::Closed => self.composer.update(cx, |composer, cx| composer.focus(window, cx)),
-        }
+            model_menu::Told::Picked(None) => Settings {
+                model: Some(String::new()),
+                ..Settings::default()
+            },
+            model_menu::Told::Picked(Some(model)) => Settings {
+                model: Some(model.id.clone()),
+                agent: model.agent.as_ref().map(|(id, _)| id.clone()),
+                ..Settings::default()
+            },
+            model_menu::Told::Effort(effort) => Settings {
+                effort: Some(effort.clone()),
+                ..Settings::default()
+            },
+            model_menu::Told::Mode(mode) => Settings {
+                mode: Some(mode.clone()),
+                ..Settings::default()
+            },
+        };
+        let subject = self.subject(cx);
+        self.cloud.update(cx, |cloud, cx| cloud.configure(&subject, change, cx));
     }
 
     /// The sidebar with nothing folded and every session shown.

@@ -34,6 +34,9 @@ mod start;
 #[path = "steer_tests.rs"]
 mod steer;
 
+#[path = "settings_tests.rs"]
+mod settings;
+
 /// The fake server at the other end of the app's connection.
 struct Server {
     fake: FakeServer,
@@ -45,6 +48,8 @@ struct Server {
     refuses: Option<(&'static str, &'static str)>,
     /// What the server answers to `listModels`. None: it is an older one, with no such call.
     models: Option<Value>,
+    /// What the server answers to `resolveSessionStart`, from what it was asked. None: what the fake server says.
+    starts: Option<fn(&Value) -> Value>,
 }
 
 impl Server {
@@ -76,6 +81,10 @@ impl Server {
                         side.send(Incoming::Text(
                             json!({"id": frame["id"], "ok": self.models}).to_string(),
                         ));
+                    }
+                    _ if frame["call"] == "resolveSessionStart" && self.starts.is_some() => {
+                        let answer = self.starts.map(|start| start(&frame["args"]));
+                        side.send(Incoming::Text(json!({"id": frame["id"], "ok": answer}).to_string()));
                     }
                     _ => self.fake.send(frame),
                 }
@@ -189,6 +198,7 @@ fn signed_in_with<'a>(
         heard: Vec::new(),
         refuses: None,
         models: None,
+        starts: None,
     };
     let made = Rc::new(Cell::new(0));
     let count = Rc::clone(&made);

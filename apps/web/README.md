@@ -142,10 +142,9 @@ Left out, because what each one needs is not in the browser. A control that coul
   more than one shell, a way to close one other than `exit`, the agent's shared commands, and Add to Chat. The browser
   keeps some keys for itself, such as Ctrl+W. Not here: dragging the pane's edge, Git, "Open in Changes", opening a file
   from its name, a sub-agent's own page, a click on a watched command, and Run on a shell block.
-- **Starting work:** the agent, model, effort and mode of a new Code session (Gateway picks them), images in its first
-  message, the search in the project menu, a project's own menu, "Implement in a new session", fork, compare and
+- **Starting work:** fast mode and who pays for a new Code session, images in its first message, the search in the project menu, a project's own menu, "Implement in a new session", fork, compare and
   handoff.
-- **Changing a session:** the model, effort and mode pickers, Restore, Edit, Snooze and Settle.
+- **Changing a session:** fast mode, pinned models, Restore, Edit, Snooze and Settle.
 - **In the transcript:** find, the overview at the edge, the prompt pinned at the top, code highlighting, batches of
   subsession results, file and artifact cards in a sent message, and what a turn cost.
 - **In the dock:** edit and reorder for messages that wait, the usage limit row, "Move to background", secret requests,
@@ -190,7 +189,8 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/outbox.rs` | Messages on their way to Nexus. |
 | `src/health.rs` | What to say while Nexus is out of reach. |
 | `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
-| `src/model_menu.rs` | The composer's model picker: the chip, and its menu with a search. |
+| `src/model_menu.rs` | The composer's model picker: the chip, and its menu with a search. For a Code session it has the reasoning and the permissions too. |
+| `src/cloud/settings.rs` | What a session runs with, what there is to pick, and `configureSession`. |
 | `src/images.rs` | Images in a chat's message: pasted, shown as cards over the text, and uploaded before the message goes. |
 | `src/paste.rs` | Paste from the composer's menu, and what the app says when the browser refuses it. |
 | `src/composer.rs` | The message field, and each chat's unsent text. |

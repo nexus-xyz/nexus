@@ -36,7 +36,7 @@ fn press(selector: &'static str, cx: &mut VisualTestContext) {
 }
 
 fn model(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Option<String> {
-    app.read_with(cx, |app, cx| app.cloud.read(cx).model(app.open().id.as_deref()))
+    app.read_with(cx, |app, cx| app.cloud.read(cx).settings(&app.subject(cx)).model)
 }
 
 #[gpui_kit::test]
