@@ -174,6 +174,13 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
             side::file_view::FindPreviousInPdf,
             Some("PdfFind"),
         ),
+        // Focus reading, from the page: the window takes it, as only it can hide its sidebar and the Workbench's tabs
+        // (`workspace/side_pane/focus_reading.rs`).
+        KeyBinding::new(
+            side::file_view::FOCUS_READING_KEYS,
+            side::file_view::ToggleFocusReading,
+            Some("PdfPage"),
+        ),
         KeyBinding::new("f12", gpui_kit::component::input::GoToDefinition, Some("FileView")),
         KeyBinding::new(
             "ctrl-space",
@@ -813,6 +820,35 @@ mod tests {
                 bindings.iter().all(|binding| !binding.action().partial_eq(action)),
                 "outside a PDF {keys} is not the PDF's"
             );
+        }
+    }
+
+    /// ⌥⌘F (Ctrl+Alt+F off a Mac) turns focus reading on and off from a PDF's page; outside a PDF the keys are not
+    /// its. It leaves ⇧⌘F to the sidebar's filter and ⌃⌘F to the system's full screen.
+    #[test]
+    fn the_focus_reading_key_toggles_it_from_a_pdfs_page_and_takes_no_other_key() {
+        let session_keys = workspace::key_bindings::bindings(&nexus_desktop_core::key_bindings::Bindings::new());
+        let keymap = Keymap::new(key_bindings().into_iter().chain(session_keys).collect());
+        let page = ["Workspace", "FileView", "PdfPage"].map(|context| KeyContext::parse(context).unwrap());
+        let runs = |keys: &'static str, stack: &[KeyContext]| {
+            let (bindings, pending) = keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], stack);
+            assert!(!pending, "{keys} waits for more keys");
+            bindings
+                .first()
+                .is_some_and(|binding| binding.action().partial_eq(&side::file_view::ToggleFocusReading))
+        };
+        assert_eq!(
+            side::file_view::FOCUS_READING_KEYS,
+            if cfg!(target_os = "macos") {
+                "alt-cmd-f"
+            } else {
+                "ctrl-alt-f"
+            }
+        );
+        assert!(runs(side::file_view::FOCUS_READING_KEYS, &page));
+        assert!(!runs(side::file_view::FOCUS_READING_KEYS, &page[..2]), "outside a PDF");
+        for other in [shortcut!("shift-f"), "ctrl-cmd-f", shortcut!("f")] {
+            assert!(!runs(other, &page), "{other} stays what it was");
         }
     }
 

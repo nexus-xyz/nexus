@@ -99,6 +99,8 @@ pub struct Files {
     /// The editor `vim`'s mode belongs to: another one starts in Normal mode.
     vim_for: Option<EntityId>,
     _vim: [Subscription; 2],
+    /// Focus reading, as the window sets it, shared with every open file (`PdfFocus`).
+    pdf_focus: std::rc::Rc<std::cell::Cell<super::file_view::PdfFocus>>,
 }
 
 impl Files {
@@ -179,6 +181,7 @@ impl Files {
             vim: vim::Vim::default(),
             vim_for: None,
             _vim: Self::watch_vim(cx),
+            pdf_focus: Default::default(),
         };
         files.restore_tabs(state.tabs, window, cx);
         files
@@ -303,6 +306,37 @@ impl Files {
         if self.explorer_open != open {
             self.explorer_open = open;
             cx.notify();
+        }
+    }
+
+    /// Whether the open file is a PDF, read and shown: focus reading is for it.
+    pub fn shows_pdf(&self, cx: &App) -> bool {
+        self.tabs.current().is_some_and(|view| view.read(cx).shows_pdf())
+    }
+
+    /// Focus reading as the window offers it, or has it on (`PdfFocus`). On, the open file's tab strip hides too.
+    pub fn set_pdf_focus(&mut self, focus: super::file_view::PdfFocus, cx: &mut Context<Self>) {
+        if self.pdf_focus.replace(focus) == focus {
+            return;
+        }
+        if let Some(view) = self.tabs.current() {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
+    }
+
+    /// Whether Escape belongs to the open PDF now (its find bar, a menu, a link preview, its contents' filter), before
+    /// the window's own Escape.
+    pub fn pdf_takes_escape(&self, window: &Window, cx: &App) -> bool {
+        self.tabs
+            .current()
+            .is_some_and(|view| view.read(cx).pdf_takes_escape(window, cx))
+    }
+
+    /// The open PDF's page takes the keys.
+    pub fn focus_pdf(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.tabs.current() {
+            view.update(cx, |view, cx| view.focus_pdf(window, cx));
         }
     }
 
@@ -796,7 +830,8 @@ impl Render for Files {
             .h_full()
             .bg(palette.background)
             .when(
-                self.tabs.has_documents() || self.tabs.has_preview() || self.ide_source(cx).is_some(),
+                (self.tabs.has_documents() || self.tabs.has_preview() || self.ide_source(cx).is_some())
+                    && self.pdf_focus.get() != super::file_view::PdfFocus::On,
                 |files| files.child(self.render_tabs(palette, cx)),
             )
             .child(

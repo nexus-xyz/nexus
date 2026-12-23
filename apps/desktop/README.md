@@ -39,6 +39,11 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   matches ("12 of 41"), every match in view is tinted and the current one more strongly. ⌘G / Enter and ⇧⌘G / ⇧Enter
   go to the next and previous match, round at the ends; the list button shows every match with its printed page and
   the words around it. Back returns from the first jump. Escape closes the bar and clears the tints.
+  Focus reading (⌥⌘F, Ctrl+Alt+F elsewhere, or Focus reading at the end of the View menu) leaves a PDF in the
+  Workbench alone under the window's title bar: the Workbench takes the window, and the sidebar, the Workbench's tabs
+  and the Files header go; the toolbar stays. Escape (once the find bar, the contents' filter, a menu or a link preview
+  has had its own), ⌥⌘F again or the Exit button at the toolbar's end puts the window back as it was. Another file,
+  the file tree or hiding the Workbench ends it too. The hidden sidebar is never saved.
 - Searches projects from the magnifier in the Projects row. The input replaces the label beside its button.
   It matches project names, branches, and session titles. Chats stay unchanged; Escape clears, then closes search.
 - Sends a message and streams the answer as Markdown, with code highlighting.

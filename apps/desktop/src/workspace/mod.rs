@@ -2808,6 +2808,11 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        // A PDF in the Workbench keeps its own Esc first: its link preview, menus, find bar and contents' filter. The
+        // key goes on to it, past the drawer, focus reading and the maximized Workbench below.
+        if plain && key == "escape" && self.pdf_takes_escape(window, cx) {
+            return;
+        }
         // A transient drawer closes and returns the keys to the composer.
         if plain
             && key == "escape"
@@ -2818,6 +2823,12 @@ impl Workspace {
             && !self.page_focused(window, cx)
         {
             self.close_side_drawer(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // Esc leaves focus reading: the window as it was before, the Workbench maximized only if it was.
+        if plain && key == "escape" && self.focus_reading() {
+            self.leave_focus_reading(cx);
             cx.stop_propagation();
             return;
         }
@@ -3312,6 +3323,8 @@ impl Render for Workspace {
         // Also follows registries and parked pages outside the Workspace, which change without notifying it: those steps
         // run on every frame, the ones that follow the screen only when `due` (`follow_side`).
         self.follow_side(due, window, cx);
+        // Focus reading ends with its PDF, whatever took it away; the Files tool learns whether to offer it.
+        self.keep_focus_reading(cx);
         if due {
             self.sync_chat_column(window, cx);
             self.sync_title_fit(window, cx);
@@ -3342,6 +3355,9 @@ impl Render for Workspace {
         // The Workbench, and its head for the title bar when it is docked or maximized.
         let onboarding = matches!(self.auth, Auth::SignedIn) && self.onboarding.active();
         let show_navigation = self.workspace_open() && !onboarding;
+        // Focus reading keeps of the window's chrome only what the window needs: the title bar's room, to move it and
+        // reach the window's own controls.
+        let focus_reading = self.focus_reading();
         let board = show_navigation && self.org_scope.active_board().is_some();
         let board_workspace = show_navigation && channels::ChannelsOpen::available(self, cx);
         let (side_pane, side_head) = if show_navigation && !board {
@@ -3353,7 +3369,7 @@ impl Render for Workspace {
         let side_maximized = side_frame.is_some_and(|frame| frame.expanded_at_rest());
         let ide = self.ide_active();
         // The bottom panel spans under the session and the Workbench; the IDE draws its own under its files.
-        let bottom = if ide || onboarding || !show_navigation || board {
+        let bottom = if ide || onboarding || !show_navigation || board || focus_reading {
             None
         } else {
             self.render_bottom_panel(palette, window, cx)
@@ -3450,6 +3466,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_toggle_chat_browser))
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_toggle_maximize_workbench))
+            .on_action(cx.listener(Self::on_toggle_focus_reading))
             .on_action(cx.listener(Self::on_toggle_page_full_view))
             .on_action(cx.listener(Self::on_toggle_page_comment_mode))
             .on_action(cx.listener(Self::on_side_tool_1))
@@ -3527,7 +3544,13 @@ impl Render for Workspace {
             })
             .child(usage::listener(self.panel, &self.view, window))
             .child(crate::selection::release_ends_selection())
-            .child(self.render_title_bar(side_head, side_maximized && !ide, show_navigation, palette, cx))
+            .child(self.render_title_bar(
+                side_head,
+                side_maximized && !ide,
+                show_navigation && !focus_reading,
+                palette,
+                cx,
+            ))
             .children(self.render_offline_strip(palette))
             .child(div().flex_1().min_h(px(0.)).child(body))
             .children(acp_review::retry_card(self, cx).map(|card| self.dock_column().child(card)))
