@@ -2,6 +2,22 @@
 //! its output cut to four lines with the whole one click away, an edit as the lines it takes out and puts in, and long
 //! text cut to 400 lines. The same rule for the apps written in Rust, with the TypeScript tests ported. Pure.
 
+use crate::event::{DENY_ONLY_APPROVAL_FEATURE, REVIEW_FULL_APPROVAL_FEATURE};
+
+/// Whether an approval can offer Allow on its complete review.
+pub fn can_allow_request(_tool: &str, input: &serde_json::Value, feature: Option<&str>) -> bool {
+    match feature {
+        Some(DENY_ONLY_APPROVAL_FEATURE) => false,
+        Some(REVIEW_FULL_APPROVAL_FEATURE) => !input.is_null(),
+        _ => true,
+    }
+}
+
+/// Whether an approval needs its complete view before it can offer Allow.
+pub fn needs_full_approval(_tool: &str, _input: &serde_json::Value, feature: Option<&str>) -> bool {
+    feature == Some(REVIEW_FULL_APPROVAL_FEATURE)
+}
+
 /// How many lines an opened call's output shows before "Show all N lines".
 pub const PREVIEW_LINES: usize = 4;
 
@@ -170,6 +186,21 @@ pub fn diff_rows(before: &str, after: &str) -> Vec<(Sign, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approval_facts_leave_unmarked_requests_alone() {
+        let complete = serde_json::json!({"command":"make check"});
+        let missing = serde_json::Value::Null;
+        for (feature, input, can_allow, needs_full) in [
+            (None, &missing, true, false),
+            (Some(REVIEW_FULL_APPROVAL_FEATURE), &complete, true, true),
+            (Some(REVIEW_FULL_APPROVAL_FEATURE), &missing, false, true),
+            (Some(DENY_ONLY_APPROVAL_FEATURE), &complete, false, false),
+        ] {
+            assert_eq!(can_allow_request("Bash", input, feature), can_allow);
+            assert_eq!(needs_full_approval("Bash", input, feature), needs_full);
+        }
+    }
 
     fn lines(n: usize) -> String {
         (1..=n).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n")

@@ -8133,7 +8133,7 @@ impl Workbench {
                         return self.outs(thread_id, live, outs);
                     }
                     let asked = Asked {
-                        deny_only: feature.as_deref() == Some(event::DENY_ONLY_APPROVAL_FEATURE),
+                        deny_only: !tool_rows::can_allow_request(tool, input, feature.as_deref()),
                         tool: tool.clone(),
                         input: input.clone(),
                         owner: parent.clone(),

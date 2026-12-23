@@ -143,8 +143,12 @@ impl OpenPrompt {
             prompt.feature = Some(feature.as_str().into());
             if feature != nexus_session_types::event::REVIEW_FULL_APPROVAL_FEATURE {
                 prompt.kind = PromptKind::Ui;
-                prompt.options.retain(|option| option.decision == Decision::Deny);
             }
+        }
+        if prompt.kind == PromptKind::Ui
+            || !nexus_session_types::tool_rows::can_allow_request(tool, input, feature.as_deref())
+        {
+            prompt.options.retain(|option| option.decision == Decision::Deny);
         }
         Some(prompt)
     }

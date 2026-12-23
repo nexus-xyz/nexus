@@ -51,3 +51,21 @@ fn a_recorded_request_is_open_until_its_answer() {
         .expect("append");
     assert_eq!(open(&store), []);
 }
+
+#[test]
+fn an_incomplete_review_cannot_offer_an_always_rule() {
+    use nexus_protocol::turns::Decision;
+
+    let prompts = open(&log([json!({
+        "kind":"approval","requestId":"r","tool":"Bash","input":null,
+        "feature":crate::event::REVIEW_FULL_APPROVAL_FEATURE,
+        "suggestions":[{"type":"addRules","label":"Always allow","raw":{
+            "type":"addRules","destination":"localSettings","behavior":"allow","rules":[{"toolName":"Bash"}]
+        }}]
+    })]));
+    let [prompt] = prompts.as_slice() else {
+        panic!("one prompt: {prompts:?}");
+    };
+    assert_eq!(prompt.options.len(), 1);
+    assert_eq!(prompt.options[0].decision, Decision::Deny);
+}

@@ -276,11 +276,15 @@ pub enum ApprovalReview {
 }
 
 impl ApprovalReview {
-    pub fn from_feature(feature: Option<&str>) -> Self {
-        match feature {
-            Some(REVIEW_FULL_APPROVAL_FEATURE) => Self::Full,
-            Some(DENY_ONLY_APPROVAL_FEATURE) => Self::DenyOnly,
-            _ => Self::Standard,
+    pub fn for_request(tool: &str, input: &serde_json::Value, feature: Option<&str>) -> Self {
+        use crate::tool_rows::{can_allow_request, needs_full_approval};
+
+        if !can_allow_request(tool, input, feature) {
+            Self::DenyOnly
+        } else if needs_full_approval(tool, input, feature) {
+            Self::Full
+        } else {
+            Self::Standard
         }
     }
 
