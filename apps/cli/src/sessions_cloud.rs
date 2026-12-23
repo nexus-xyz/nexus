@@ -12,11 +12,15 @@ use nexus_client::agent_routes;
 use nexus_client::sessions::{self as rest, Location, State};
 use nexus_protocol::Operation;
 use nexus_protocol::args::{
-    ListSessionEventsArgs, ListSessionsArgs, SendSessionMessageArgs, SessionArgs, SessionCommandArgs, WatchSessionsArgs,
+    AnswerSessionPromptArgs, ListSessionEventsArgs, ListSessionsArgs, SendSessionMessageArgs, SessionArgs,
+    SessionCommandArgs, WatchSessionsArgs,
 };
-use nexus_protocol::ops::{GetSession, InterruptSession, ListSessionEvents, ListSessions, SendSessionMessage};
+use nexus_protocol::ops::{
+    AnswerSessionPrompt, GetSession, InterruptSession, ListSessionEvents, ListSessions, SendSessionMessage,
+};
 use nexus_protocol::rows::{PlaceKind, SessionKind, SessionRow, SessionState};
 use nexus_protocol::session::{EventBody, SessionPush, StoredEvent};
+use nexus_protocol::turns::{Decision, OpenPrompt, PromptKind};
 use nexus_protocol::wire::Seq;
 use nexus_protocol_client::transport::{TokioTransport, Transport};
 use nexus_protocol_client::{CallError, Client as Core, Config as CoreConfig, Status, TokioRuntime, Watch, WatchItem};
@@ -32,7 +36,8 @@ use crate::cli::cli_client_with_timeout;
 use crate::client::Client;
 use crate::config::Config;
 use crate::error::{CliError, Error, Result, usage};
-use crate::json::pretty;
+use crate::json::{pretty, s};
+use crate::safe_text::safe_text;
 use crate::sessions_wait;
 use crate::style::Style;
 
@@ -124,9 +129,36 @@ pub(super) fn on_one(
                 ctx.io.out(&format!("Stopped {id}."));
             }
         }
+        "answer" => {
+            let allow = match words.get(2).map(String::as_str) {
+                Some("yes") => true,
+                Some("no") => false,
+                _ => return usage("Answer yes or no.", Some(ANSWER_USAGE)),
+            };
+            if args.has("request") {
+                return usage("--request needs a value.", Some(ANSWER_USAGE));
+            }
+            person_only(ctx, "answer")?;
+            let (sessions, id) = open()?;
+            let asked = sessions.answer(&id, allow, words.get(3).cloned(), args.flag_set("request"))?;
+            if json {
+                print(&json!({"answered": if allow { "yes" } else { "no" }, "sessionId": id, "request": asked}));
+            } else {
+                let summary = safe_text(s(&asked, "summary").unwrap_or_default());
+                ctx.io
+                    .out(&format!("{} {summary}", if allow { "Allowed:" } else { "Refused:" }));
+            }
+        }
         _ => return Ok(None),
     }
     Ok(Some(0))
+}
+
+pub(super) const ANSWER_USAGE: &str = "nexus sessions answer <id|name|title> <yes|no> [\"<message>\"] [--request ID]";
+
+/// What a session asks the person, as `show` and `answer` print it.
+fn asked(prompt: &OpenPrompt) -> Value {
+    json!({"requestId": prompt.request_id, "kind": prompt.kind.as_str(), "summary": prompt.summary})
 }
 
 fn list(ctx: &Context, config: &Config, args: &Args, json: bool, style: &Style) -> Result<i32> {
@@ -267,8 +299,8 @@ struct Facts {
     state: String,
     /// A message waits, or a turn runs.
     working: bool,
-    /// A prompt waits for the person.
-    asks: bool,
+    /// What waits for the person's answer ([`asked`]).
+    asks: Vec<Value>,
     /// The session's machine and thread, for its history over REST.
     history: Option<(String, String)>,
     error: Option<String>,
@@ -495,7 +527,7 @@ impl Cloud {
         let ended = !matches!(last, None | Some("running" | "approval"));
         self.settling = ended && facts.working && facts.state == "running";
         let status = match facts.state.as_str() {
-            "running" if facts.asks => "approval",
+            "running" if !facts.asks.is_empty() => "approval",
             "running" => match last {
                 // Its agent did not take the first message yet.
                 None => "starting",
@@ -510,6 +542,9 @@ impl Cloud {
         let mut shown = facts.summary;
         shown["status"] = json!(status);
         shown["error"] = json!(facts.error);
+        if !facts.asks.is_empty() {
+            shown["asks"] = json!(facts.asks);
+        }
         shown["turns"] = turns[skip..]
             .iter()
             .map(|turn| {
@@ -530,7 +565,7 @@ impl Cloud {
                     summary: summary_of_row(row),
                     state: row.state.as_str().to_owned(),
                     working: row.busy || row.queued > 0,
-                    asks: !answer.prompts.is_empty(),
+                    asks: answer.prompts.iter().map(asked).collect(),
                     history: None,
                     error: None,
                 });
@@ -545,7 +580,7 @@ impl Cloud {
             summary: summary_of_session(&session),
             state: state_word(session.state).to_owned(),
             working: false,
-            asks: false,
+            asks: Vec::new(),
             history: session.machine_id().map(str::to_owned).zip(session.thread_id.clone()),
             error: session.error,
         })
@@ -719,6 +754,55 @@ impl Cloud {
             .post(&agent_routes::session_messages(id), body)
             .map(drop)
             .map_err(|error| not_found(error, id))
+    }
+
+    /// Answers what the session asks: the prompt `request`, else the only open one. Gives the prompt back.
+    fn answer(&self, id: &str, allow: bool, message: Option<String>, request: Option<&str>) -> Result<Value> {
+        let link = self.link().ok_or_else(|| {
+            CliError::hint(
+                "This Gateway cannot take an answer from the command line. Nothing was answered.",
+                "Open the session in Nexus to answer it.",
+            )
+        })?;
+        let open = changed(link.call::<GetSession>(&SessionArgs { session: id.to_owned() }, ANSWER))
+            .map_err(|error| not_found(error, id))?
+            .map(|answer| answer.prompts)
+            .unwrap_or_default();
+        // With two open, the person says which: they may have seen only one of them.
+        let prompt = match (request, open.as_slice()) {
+            (Some(request), open) => open.iter().find(|prompt| prompt.request_id == request),
+            (None, [prompt]) => Some(prompt),
+            (None, []) => None,
+            (None, _) => {
+                return Err(CliError::hint(
+                    format!("Session {id} asks {} things. Nothing was answered.", open.len()),
+                    format!("Name one with --request; nexus sessions show {id} --json lists them."),
+                )
+                .into());
+            }
+        };
+        let prompt = prompt.ok_or_else(|| CliError::new(format!("Session {id} does not ask that now.")))?;
+        if allow && prompt.kind != PromptKind::Approval {
+            return Err(CliError::hint(
+                format!(
+                    "Session {id} asks a question, which yes does not answer: {}",
+                    prompt.summary
+                ),
+                format!("Give your words with a no: nexus sessions answer {id} no \"<your answer>\""),
+            )
+            .into());
+        }
+        let args = AnswerSessionPromptArgs {
+            session: id.to_owned(),
+            request_id: prompt.request_id.clone(),
+            decision: if allow { Decision::Allow } else { Decision::Deny },
+            message,
+            answers: None,
+            idempotency_key: Core::new_key(),
+        };
+        changed(link.call::<AnswerSessionPrompt>(&args, ANSWER))?
+            .ok_or_else(|| CliError::new("This server cannot take an answer. Nothing was answered."))?;
+        Ok(asked(prompt))
     }
 
     /// Stops the running turn; the session stays open. REST can only end the whole session, which is not what `stop`
