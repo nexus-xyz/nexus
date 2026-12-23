@@ -1505,8 +1505,15 @@ impl Driver {
             let command = ["command", "Command", "CommandLine"]
                 .iter()
                 .find_map(|key| call.raw_input.get(*key).and_then(Value::as_str))
-                .unwrap_or(&call.title);
-            return ("Bash".into(), json!({ "command": command }));
+                .or_else(|| call.raw_input.is_null().then_some(call.title.as_str()));
+            if let Some(command) = command {
+                return ("Bash".into(), json!({ "command": command }));
+            }
+            let title = [call.title.as_str(), call.name.as_str()]
+                .into_iter()
+                .find(|name| !name.is_empty())
+                .unwrap_or(profile.name.as_ref());
+            return (crate::tool_rows::acp_title_name(title), call.raw_input.clone());
         }
         let diff = call
             .content

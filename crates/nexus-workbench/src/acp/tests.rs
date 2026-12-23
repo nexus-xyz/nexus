@@ -7,6 +7,7 @@ use nexus_agents::Antigravity;
 
 mod antigravity_app;
 mod context_usage;
+mod execute_approval;
 mod extra_folders;
 mod generic;
 mod grok;
