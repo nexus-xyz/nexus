@@ -3,11 +3,13 @@
 //! when its app leaves.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Duration;
 
 use nexus_protocol::args::{
-    AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, Empty, RewindSessionArgs, RowAnswer,
-    SendSessionMessageArgs, SessionCommandArgs, UpdateSessionArgs, UploadAttachmentAnswer, UploadAttachmentArgs,
+    AddProjectArgs, AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, Empty, ProjectAnswer,
+    RewindSessionArgs, RowAnswer, SendSessionMessageArgs, SessionCommandArgs, UpdateSessionArgs,
+    UploadAttachmentAnswer, UploadAttachmentArgs,
 };
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
@@ -20,10 +22,12 @@ use nexus_workbench::start_resolver::{NotStarted, Started};
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
-use super::calls::{Answer, Client, args, failed, no_session, ok, read};
+use super::calls::{Answer, Client, args, failed, no_session, ok, project, read};
+use crate::server::Peer;
 
 /// The operations this host offers that change something.
 const OFFERED: &[&str] = &[
+    ops::AddProject::INFO.name,
     ops::CreateSession::INFO.name,
     ops::SendSessionMessage::INFO.name,
     ops::ChangeQueuedMessage::INFO.name,
@@ -92,6 +96,8 @@ fn lane(call: &Call) -> String {
     } else if [ops::CreateSession::INFO.name, ops::StartFromSession::INFO.name].contains(&call.call.as_str()) {
         // The new session waits for no other, so a stop of the one it comes from never waits behind it.
         format!("new\n{}", field("idempotencyKey"))
+    } else if call.call == ops::AddProject::INFO.name {
+        "projects".to_owned()
     } else if ACTIONS.contains(&call.call.as_str()) {
         "actions".to_owned()
     } else if ON_FOLDER.contains(&call.call.as_str()) {
@@ -371,6 +377,21 @@ impl Client {
                 let Started { session, start, turn } = api.create_session(args).await.map_err(not_started)?;
                 let RowAnswer { row } = self.row(session).await?;
                 ok::<ops::CreateSession>(&CreateSessionAnswer { row, start, turn })
+            }
+            name if name == ops::AddProject::INFO.name => {
+                let AddProjectArgs { folder, picked, .. } = args::<ops::AddProject>(call.args)?;
+                let folder = folder.trim().to_owned();
+                let refused = |reason: String| ErrorObject::new("invalid_request", reason).with_param("folder");
+                // Any other path would be read from this process's own folder.
+                if !folder.starts_with('~') && !Path::new(&folder).is_absolute() {
+                    return Err(refused(format!("{folder} is not a full path.")));
+                }
+                // Nobody at this computer picked a folder that comes from another device, so its settings wait for a yes.
+                let picked = picked && self.peer == Peer::Local;
+                let added = api.project_add(folder, picked).await.map_err(refused)?;
+                ok::<ops::AddProject>(&ProjectAnswer {
+                    project: project(added),
+                })
             }
             name if name == ops::SendSessionMessage::INFO.name => {
                 let args: SendSessionMessageArgs = args::<ops::SendSessionMessage>(call.args)?;

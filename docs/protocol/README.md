@@ -143,7 +143,12 @@ Local engine:
   The engine asks the person once, through an app that offers `consent`. The answer to the hello waits for the person.
   This guards against mistakes, not attacks.
 - Signing the engine in is the internal operation `signInEngine`.
+  It names Gateway, the person's token and the organization, and it changes no setting of the engine.
+  Only an app on the same computer can call it. It has no `idempotencyKey`, so no token goes in the engine's store.
   An engine with no sign-in answers `engine_signed_out` to calls that need the account.
+- A Nexus app adds a folder as a project with the internal operation `addProject`.
+  It sets `picked` only when the person chose the folder themselves. The engine then trusts the folder,
+  but only when the app is on the same computer. A folder from another device is added and waits for the person's yes.
 - An engine that starts with no app connected reads the sign-in and settings the Nexus app saved on that computer.
   It only reads them. A sign-in from a connected app replaces it.
 - A change of organization applies to new sessions only.
@@ -173,6 +178,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `whoami` | The person and their current organization. | Gateway | none | stable |
 | `listOrgs` | The person's organizations. | Gateway | `org.read` | stable |
 | `listProjects` | The projects the person can see. | both | `projects.use` | stable |
+| `addProject` | Adds a folder on the engine's computer as a project. A folder that is one already gives that project. | engine | none | internal |
 | `watchAccount` | Organizations and projects, then each change. | Gateway | `org.read` | beta |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
 | `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |

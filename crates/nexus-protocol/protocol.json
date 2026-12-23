@@ -124,6 +124,24 @@
       }
     },
     {
+      "name": "addProject",
+      "summary": "Adds a folder on the engine's computer as a project. A folder that is one already gives that project.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": null,
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/AddProjectArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ProjectAnswer"
+      }
+    },
+    {
       "name": "watchAccount",
       "summary": "Organizations and projects, then each change.",
       "level": "beta",
@@ -612,6 +630,24 @@
       }
     },
     {
+      "name": "signInEngine",
+      "summary": "Signs the local engine in to an account.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": null,
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SignInEngineArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
       "name": "listSessionFiles",
       "summary": "A page of the entries in a folder.",
       "level": "beta",
@@ -982,19 +1018,7 @@
       }
     }
   ],
-  "planned": [
-    {
-      "name": "signInEngine",
-      "after": "answerUiRequest",
-      "summary": "Signs the local engine in to an account.",
-      "level": "internal",
-      "scope": null,
-      "servers": [
-        "engine"
-      ],
-      "feature": null
-    }
-  ],
+  "planned": [],
   "pushes": [
     {
       "name": "sessionEvents",
@@ -1317,6 +1341,26 @@
         "confirm"
       ],
       "x-nexus-open": true
+    },
+    "AddProjectArgs": {
+      "type": "object",
+      "properties": {
+        "folder": {
+          "type": "string",
+          "description": "The folder's full path on the engine's computer. `~` stands for the person's home folder."
+        },
+        "picked": {
+          "type": "boolean",
+          "description": "The person picked this folder themselves, so the engine trusts it unless they said no before. Absent: it asks,\nas for any folder. An app never sets it for a folder that an agent named. The engine takes it only from an app\non its own computer."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "folder",
+        "idempotencyKey"
+      ]
     },
     "Against": {
       "oneOf": [
@@ -3611,6 +3655,17 @@
       ],
       "description": "A project. On an engine, a local project is a folder."
     },
+    "ProjectAnswer": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/Project"
+        }
+      },
+      "required": [
+        "project"
+      ]
+    },
     "PromptKind": {
       "type": "string",
       "enum": [
@@ -5056,6 +5111,29 @@
         }
       },
       "description": "`sessionsChanged`: the first pushes carry `reset` and the whole list, in pages, with `more` until the last page.\nLater pushes carry `rows` to add or replace and `removed` ids."
+    },
+    "SignInEngineArgs": {
+      "type": "object",
+      "properties": {
+        "gateway": {
+          "type": "string",
+          "description": "Gateway's address, such as `https://gateway.example.com`."
+        },
+        "token": {
+          "type": "string",
+          "description": "The person's Gateway token. The engine keeps it in memory only."
+        },
+        "org": {
+          "type": "string",
+          "description": "The organization's slug, or its id when it has no slug. New sessions belong to it."
+        }
+      },
+      "required": [
+        "gateway",
+        "token",
+        "org"
+      ],
+      "description": "Whose account the engine works for from now on."
     },
     "StartChoices": {
       "type": "object",

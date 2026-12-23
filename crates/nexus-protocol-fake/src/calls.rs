@@ -16,6 +16,7 @@ use nexus_session_types::session_name;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::own_computer::sign_in;
 use crate::queue::Message;
 use crate::{FakeServer, Follows, Remembered, Session, Waiting, Watch, clock};
 
@@ -24,6 +25,9 @@ const OFFERED: &[&str] = &[
     "ping",
     "unwatch",
     "watchAccount",
+    "listProjects",
+    "addProject",
+    "signInEngine",
     "listSessions",
     "watchSessions",
     "getSession",
@@ -216,6 +220,8 @@ impl FakeServer {
                 let args: GetTurnArgs = parse(args)?;
                 self.turn_page(&args.session, &args.turn, args.offset.unwrap_or(0))
             }
+            "listProjects" => self.list_projects(args),
+            "signInEngine" => sign_in(args),
             "listSessionTools" => self.list_tools(args),
             "resolveSessionStart" => self.resolve_start(args),
             "answerUiRequest" => self.answer_request(args, after),
@@ -404,6 +410,7 @@ impl FakeServer {
             }
             "startFromSession" => self.start_from(args, after),
             "finishSession" => self.finish(args, after),
+            "addProject" => self.add_project(args),
             "uploadAttachment" => self.upload(args),
             "createSession" => self.create_session(args, after),
             _ => self.change_workspace(name, args, after),
