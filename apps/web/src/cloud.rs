@@ -562,6 +562,7 @@ fn in_the_cloud(project: String, text: String, settings: Settings) -> StartInten
         worktree: None,
         base: None,
         branch: None,
+        branch_prefix: None,
         review: None,
         attachments: Vec::new(),
     }
