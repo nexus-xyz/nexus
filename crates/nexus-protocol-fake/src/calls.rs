@@ -278,9 +278,7 @@ impl FakeServer {
                     .iter()
                     .rev()
                     .map(|stored| &stored["event"])
-                    .find(|event| {
-                        event["kind"] == "approval" && event["requestId"] == Value::from(args.request_id.as_str())
-                    });
+                    .find(|event| event["kind"] == "approval" && event["requestId"] == args.request_id.as_str());
                 let input = input.map_or(&Value::Null, |event| &event["input"]);
                 if let Some(reason) = args.answers.as_ref().and_then(|given| unfit_answers(input, given)) {
                     return Err(ErrorObject::new("invalid_request", reason).with_param("answers"));
