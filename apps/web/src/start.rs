@@ -89,8 +89,8 @@ impl NexusWeb {
     }
 
     /// The project a message from the composer starts a session in, empty when it starts without one. None: it starts a
-    /// chat. A page that has loaded again can send before the
-    /// server tells the projects: the message still goes to the one the person picked.
+    /// chat. A page that has loaded again can send before the server tells the projects: the message still goes to the
+    /// one the person picked.
     pub(crate) fn start_id(&self, cx: &App) -> Option<String> {
         if let Some(project) = self.start_project(cx) {
             return Some(project.id.clone());
