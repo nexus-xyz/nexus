@@ -66,6 +66,13 @@ const OFFERED: &[&str] = &[
     "changeSessionPullRequests",
     "getProjectCommands",
     "setProjectCommands",
+    "changeTask",
+    "readTaskOutput",
+    "compactSession",
+    "getSessionConnection",
+    "stopSessionSetup",
+    "restoreSessionFiles",
+    "changeSessionWorktree",
     "listTerminals",
     "openTerminal",
     "watchTerminal",
@@ -234,6 +241,8 @@ impl FakeServer {
             "answerUiRequest" => self.answer_request(args, after),
             "getSessionPullRequests" => self.pull_requests(args),
             "getProjectCommands" => self.commands(args),
+            "readTaskOutput" => self.task_output(args),
+            "getSessionConnection" => self.session_connection(args),
             _ => self.read_workspace(name, args, after),
         }
     }
@@ -281,6 +290,11 @@ impl FakeServer {
                 });
                 Ok(json!({"turn": id, "queued": false}))
             }
+            "changeTask" => self.change_task(args),
+            "compactSession" => self.compact(args),
+            "stopSessionSetup" => self.stop_setup(args),
+            "restoreSessionFiles" => self.restore_files(args, after),
+            "changeSessionWorktree" => self.change_worktree(args),
             "changeQueuedMessage" => self.change_queued(args, after),
             "interruptSession" => self.stop_turn(args, after),
             "addSessionCard" => {

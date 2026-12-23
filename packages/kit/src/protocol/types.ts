@@ -163,7 +163,24 @@ export type ChangeSessionPullRequestsArgs = {
   idempotencyKey: string;
 };
 
+export type ChangeSessionWorktreeArgs = {
+  session: string;
+  change: WorktreeChange;
+  idempotencyKey: string;
+};
+
 export type ChangeStatus = "added" | "modified" | "deleted" | "renamed" | (string & {});
+
+export type ChangeTaskAnswer = {
+  /** After `background`: false when the agent did not move the command. */
+  backgrounded?: boolean | null;
+};
+
+export type ChangeTaskArgs = {
+  session: string;
+  change: TaskChange;
+  idempotencyKey: string;
+};
 
 export type ChangeTerminalArgs = {
   session: string;
@@ -228,6 +245,13 @@ export type Commit = {
   subject: string;
   author: string;
   at: Time;
+};
+
+export type CompactSessionArgs = {
+  session: string;
+  /** What the summary must keep. Absent: the agent decides. */
+  instructions?: string | null;
+  idempotencyKey: string;
 };
 
 export type ConfigureSessionArgs = {
@@ -369,7 +393,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "agentWork" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -458,6 +482,13 @@ export type GetSessionChangesArgs = {
    * answer stays relative to the session's folder.
    */
   repo?: string | null;
+};
+
+export type GetSessionConnectionAnswer = {
+  /** What the agent's process reports now, as in the `connection` event: its model, who pays, its account, MCP servers, skills and plugins. */
+  connection: {
+    [key: string]: unknown;
+  };
 };
 
 /** One file's changes. Over `limits.diffBytes`, the call gets `diff_too_large`, with `added` and `removed` in `nexus`. */
@@ -1012,6 +1043,21 @@ export type ReadSessionOutputArgs = {
   length?: number | null;
 };
 
+export type ReadTaskOutputAnswer = {
+  /** The end of what the command wrote, at most 8 KiB. */
+  output: string;
+  /** All that it wrote so far. */
+  totalBytes: Bytes;
+  /** `output` does not have all of it. */
+  truncated: boolean;
+};
+
+export type ReadTaskOutputArgs = {
+  session: string;
+  /** The id of a command in the background. */
+  task: string;
+};
+
 export type RefreshAuthAnswer = {
   expiresAt?: Time | null;
 };
@@ -1062,6 +1108,20 @@ export type ResolveSessionStartAnswer = {
    * connections each have one account leaves it out.
    */
   account?: string | null;
+};
+
+export type RestoreSessionFilesAnswer = {
+  /** How many files changed, or would change. */
+  files: number;
+};
+
+export type RestoreSessionFilesArgs = {
+  session: string;
+  /** The `turnEnd` event whose files come back: its `seq`. */
+  after: Seq;
+  /** Only counts the files. */
+  dryRun?: boolean;
+  idempotencyKey: string;
 };
 
 export type RewindSessionArgs = {
@@ -1549,6 +1609,17 @@ export type SubscriptionEnded = {
   error: ErrorObject;
 };
 
+/** What happens to a task of the agent: a sub-agent, or a command it runs. */
+export type TaskChange = {
+  kind: "stop";
+  /** The task's id in the session's events. */
+  task: string;
+} | {
+  kind: "background";
+  /** The command's tool call: its id in the session's events. */
+  toolCall: string;
+};
+
 /** One terminal. */
 export type Terminal = {
   id: string;
@@ -1832,6 +1903,8 @@ export type WhoamiAnswer = {
   org?: Org | null;
 };
 
+export type WorktreeChange = "move" | "remove" | (string & {});
+
 export type WriteSessionFileAnswer = {
   /** The new content's hash: the next write's `baseSha256`. */
   sha256: string;
@@ -1933,6 +2006,20 @@ export interface Operations {
   startFromSession: { args: StartFromSessionArgs; answer: RowAnswer };
 
   finishSession: { args: FinishSessionArgs; answer: FinishSessionAnswer };
+
+  changeTask: { args: ChangeTaskArgs; answer: ChangeTaskAnswer };
+
+  readTaskOutput: { args: ReadTaskOutputArgs; answer: ReadTaskOutputAnswer };
+
+  compactSession: { args: CompactSessionArgs; answer: Empty };
+
+  getSessionConnection: { args: SessionArgs; answer: GetSessionConnectionAnswer };
+
+  stopSessionSetup: { args: SessionCommandArgs; answer: Empty };
+
+  restoreSessionFiles: { args: RestoreSessionFilesArgs; answer: RestoreSessionFilesAnswer };
+
+  changeSessionWorktree: { args: ChangeSessionWorktreeArgs; answer: RowAnswer };
 
   listAppActions: { args: Empty; answer: ListAppActionsAnswer };
 
@@ -2378,6 +2465,90 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "relatedSessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "changeTask",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "readTaskOutput",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "compactSession",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "getSessionConnection",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "stopSessionSetup",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "restoreSessionFiles",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "changeSessionWorktree",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
     "idempotencyKey": true,
     "pushes": []
   },

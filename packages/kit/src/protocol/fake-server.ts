@@ -2,6 +2,7 @@
 // (crates/nexus-protocol-fake): both play every scenario in crates/nexus-protocol/conformance. It keeps no byte
 // limit and does not merge waiting deltas: a queue fills by message count only.
 import type { Json, JsonObject, Received, Setup, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
+import { changeAgentWork, readAgentWork } from "./fake-agent-work";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { type Answer, Refusal } from "./fake-refusal";
 import { refused, resolveStart } from "./fake-start";
@@ -66,6 +67,13 @@ const INTERNAL = new Set([
   "changeSessionPullRequests",
   "getProjectCommands",
   "setProjectCommands",
+  "changeTask",
+  "readTaskOutput",
+  "compactSession",
+  "getSessionConnection",
+  "stopSessionSetup",
+  "restoreSessionFiles",
+  "changeSessionWorktree",
   "listTerminals",
   "openTerminal",
   "watchTerminal",
@@ -101,6 +109,11 @@ const CHANGES_STATE = new Set([
   "writeSessionUpload",
   "changeSessionPullRequests",
   "setProjectCommands",
+  "changeTask",
+  "compactSession",
+  "stopSessionSetup",
+  "restoreSessionFiles",
+  "changeSessionWorktree",
   "openTerminal",
   "writeTerminal",
   "resizeTerminal",
@@ -157,6 +170,13 @@ const REQUIRED: Record<string, string[]> = {
   changeSessionPullRequests: ["session", "change"],
   getProjectCommands: [],
   setProjectCommands: ["commands"],
+  changeTask: ["session", "change"],
+  readTaskOutput: ["session", "task"],
+  compactSession: ["session"],
+  getSessionConnection: ["session"],
+  stopSessionSetup: ["session"],
+  restoreSessionFiles: ["session", "after"],
+  changeSessionWorktree: ["session", "change"],
   listTerminals: ["session"],
   openTerminal: ["session", "cols", "rows"],
   watchTerminal: ["session", "terminal"],
@@ -545,7 +565,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "agentWork"],
       limits: this.limits,
       now: this.now(),
     };
@@ -726,6 +746,9 @@ export class FakeServer implements Target {
         return pullsOf(this.session(args.session));
       case "getProjectCommands":
         return this.commands.of(this.namedProject(args));
+      case "readTaskOutput":
+      case "getSessionConnection":
+        return readAgentWork(name, this.session(args.session));
       default:
         return this.readWorkspace(name, args, after);
     }
@@ -885,6 +908,12 @@ export class FakeServer implements Target {
           this.endWatches(sessionId, () => true, new Refusal("session_deleted", `Session ${sessionId} was deleted.`));
         });
         return {};
+      case "changeTask":
+      case "compactSession":
+      case "stopSessionSetup":
+      case "restoreSessionFiles":
+      case "changeSessionWorktree":
+        return changeAgentWork(name, session, args, (event) => after.push(() => this.store(session, event)));
       case "startFromSession":
         return this.startFrom(sessionId, session, args.start as JsonObject, after);
       case "finishSession":

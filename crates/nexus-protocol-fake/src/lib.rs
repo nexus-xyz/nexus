@@ -24,6 +24,7 @@ mod calls;
 mod clock;
 mod computer;
 mod engine;
+mod agent_work;
 mod extras;
 mod lists;
 mod own_computer;
@@ -205,6 +206,7 @@ impl FakeServer {
                 Feature::RelatedSessions,
                 Feature::SessionCards,
                 Feature::WorkspaceExtras,
+                Feature::AgentWork,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
