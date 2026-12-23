@@ -72,14 +72,33 @@ jobs:
             # Boat (RUNNER_OPEN_L) for a push to main or a merge group (reviewed code, as on main), or a pull request whose
             # author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else, and either variable unset:
             # ubuntu-latest. This picks a machine; it is not a security boundary.
-            runner: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
-          - os: macos-latest
-            runner: macos-latest
-          - os: windows-latest
-            runner: windows-latest
+            runner: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (contains(fromJSON('["1","3","5"]'), format('{0}', github.run_attempt)) && 'boat' || 'boat-large') || 'ubuntu-latest' }}
+            # Trial only (ENG-33639): the macOS and Windows entries are removed, so each attempt runs Linux alone.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
+      - name: "measure: start the memory sampler (ENG-33639, temporary)"
+        if: runner.os == 'Linux'
+        working-directory: /tmp
+        run: |
+          echo "MEASURE-START attempt=${{ github.run_attempt }} runner=${{ runner.name }} nproc=$(nproc)"
+          free -m; df -h / /dev/shm | cat
+          grep '^oom_kill ' /proc/vmstat | cut -d' ' -f2 > /tmp/measure-oom-start
+          cat > /tmp/measure.sh <<'SAMPLER'
+          low=999999999
+          while :; do
+            mem=$(awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/{v[$1]=$2} END {print v["MemTotal:"], v["MemAvailable:"], v["SwapTotal:"]-v["SwapFree:"]}' /proc/meminfo)
+            shm=$(df -k --output=used /dev/shm | tail -1)
+            echo "$(date +%s) $mem $shm $(cut -d' ' -f1 /proc/loadavg)" >> /tmp/measure-mem.log
+            avail=$(echo "$mem" | cut -d' ' -f2)
+            if [ "$avail" -lt "$low" ]; then
+              low=$avail
+              { date -u +%T; ps -eo rss,comm --sort=-rss | head -8; } > /tmp/measure-low.log
+            fi
+            sleep 2
+          done
+          SAMPLER
+          nohup bash /tmp/measure.sh > /dev/null 2>&1 &
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
@@ -134,6 +153,16 @@ jobs:
       - name: Feed and notice script tests
         if: runner.os == 'Linux'
         run: python3 -m unittest apps/desktop/packaging/test_feed.py apps/desktop/packaging/test_notice.py apps/desktop/packaging/homebrew/test_render.py apps/desktop/packaging/linux/test_packages.py
+      - name: "measure: memory and swap (ENG-33639, temporary)"
+        if: always() && runner.os == 'Linux'
+        working-directory: /tmp
+        run: |
+          free -m; df -h / /dev/shm | cat
+          awk 'NR==1 {min=$3} {if ($3<min) min=$3; if ($4>sw) sw=$4; if ($5>shm) shm=$5; if ($6>load) load=$6} END {printf "MEASURE total_kb=%d min_available_kb=%d peak_swap_kb=%d peak_shm_kb=%d peak_load1=%s samples=%d\n", $2, min, sw, shm, load, NR}' measure-mem.log
+          echo "MEASURE oom_kill_delta=$(( $(grep '^oom_kill ' /proc/vmstat | cut -d' ' -f2) - $(cat measure-oom-start) ))"
+          echo "MEASURE largest processes at the lowest MemAvailable (RSS kB)"; cat measure-low.log
+          echo "MEASURE timeline: epoch total available swap shm load1, lowest available in each 30 s"
+          awk '{b=int($1/30); if (b!=last && NR>1) {print row; min=""} if (min=="" || $3<min) {min=$3; row=$0} last=b} END {print row}' measure-mem.log
 
   # The one desktop check the main ruleset requires. A matrix job that `if:` skips reports one check under its
   # unexpanded name, so the three desktop (<os>) checks would never report on a change outside CI_PATHS. This job
