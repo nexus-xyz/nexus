@@ -432,6 +432,35 @@ fn a_repository_start_stays_as_it_was_with_projects_on(cx: &mut TestAppContext) 
     assert_eq!(project_start(&workspace, cx), None);
 }
 
+/// A project's repository picked on Cloud outside the project's folder starts from the project: the start names it,
+/// so its machine knows its project, as one from the project's folder does (#2820). Before, it started from the
+/// repository alone, and the machine had no project.
+#[gpui_kit::test]
+fn a_projects_repository_picked_anywhere_starts_from_its_project(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "ok", cx);
+    open_in(&workspace, "f-notes", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.run_picked(crate::project_groups::RunAt::Cloud, cx);
+        workspace.pick_cloud(window, cx);
+        let repo = CloudRepo {
+            name: "acme/web".into(),
+            url: "https://github.com/acme/web".into(),
+            private: false,
+            pushed_at: None,
+        };
+        workspace.pick_repo(repo, window, cx);
+    });
+    assert!(on_cloud(&workspace, cx));
+    assert_eq!(
+        project_start(&workspace, cx).as_deref(),
+        Some("web"),
+        "acme/web is web's alone"
+    );
+}
+
 #[gpui_kit::test]
 fn local_mode_makes_no_project_start_and_no_project_call(cx: &mut TestAppContext) {
     // A fixed agent catalog: New session reads none from the code thread.

@@ -153,6 +153,39 @@ fn a_start_failed_event_keeps_the_retry_content_and_hides_raw_text(cx: &mut Test
     });
 }
 
+/// A failed project start, taken back to New session before the Gateway projects are read (just after a restart),
+/// still starts from its project when it is sent again (#2820). Before, it went as a start from its repository alone,
+/// and its machine had no project.
+#[gpui_kit::test]
+fn a_project_start_sent_again_after_a_restart_keeps_its_project(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let (workspace, cx, draft) = pending(cx);
+    workspace.update(cx, |workspace, _| {
+        let View::Code(view) = &mut workspace.view else {
+            unreachable!()
+        };
+        let start = view
+            .pending
+            .as_mut()
+            .and_then(|pending| pending.cloud.as_mut())
+            .unwrap();
+        start.run = project_start::ProjectRun::new("prj_abcdefabcdef");
+        start.repo = "https://github.com/acme/web".into();
+    });
+    fail(&workspace, draft, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        // The window lists no Gateway project, as before the first read after a restart.
+        workspace.edit_pending(window, cx);
+        assert!(matches!(workspace.view, View::NewCode));
+        let project = workspace.project_start(cx).map(|project| project.id);
+        assert_eq!(
+            project.as_deref(),
+            Some("prj_abcdefabcdef"),
+            "sent again, it names its project"
+        );
+    });
+}
+
 #[test]
 fn only_a_finished_start_can_edit_after_its_machine_disappears() {
     use crate::cloud::CloudState::{Failed, Gone};

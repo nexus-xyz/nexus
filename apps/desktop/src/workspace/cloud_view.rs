@@ -1187,10 +1187,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The Gateway project the new session starts from, when it does (`CloudUi::project_start`).
+    /// The Gateway project the new session starts from, when it does (`CloudUi::start_project`).
     pub(super) fn project_start(&self, cx: &App) -> Option<InProject> {
-        let mode = self.org_scope.projects_mode.read(cx);
-        self.cloud_ui.project_start(mode, &self.groups.groups)
+        self.cloud_ui
+            .start_project(|key| self.gateway_view(cx)?.only_owner(key))
     }
 
     /// The machine chip while the session follows the project's cloud default (`CloudUi::default_chip`).
