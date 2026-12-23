@@ -148,6 +148,16 @@ impl Cache {
         Ok(entry)
     }
 
+    /// `agent` as it is installed now, with the models already read from it. It never waits for a read of them.
+    pub(crate) async fn known(&self, agent: SessionAgent) -> Result<AgentInfo> {
+        let machine = self.machine.clone();
+        let mut info = nexus_task::spawn_blocking(move || machine.agent(agent))
+            .await
+            .map_err(|error| error.to_string())?;
+        info.models = self.compatible(&info).and_then(|entry| entry.info.models);
+        Ok(info)
+    }
+
     /// Report the whole list as each agent finishes so a slow agent does not hold back other choices.
     pub(crate) async fn each(&self, mut landed: impl FnMut(Vec<AgentInfo>) + Send) -> Result<Vec<AgentInfo>> {
         let mut agents: Vec<_> = SessionAgent::ALL

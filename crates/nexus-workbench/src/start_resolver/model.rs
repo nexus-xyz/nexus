@@ -11,6 +11,7 @@ use crate::agent_models::{Model, levels};
 #[cfg(feature = "opencode")]
 use crate::event::Via;
 use crate::event::{Effort, SessionAgent};
+use crate::harness::harness;
 
 const AUTO: &str = "auto";
 /// Asks for the agent's own model, or the model's own effort, over what the project or the person saved.
@@ -159,8 +160,16 @@ pub(super) fn resolve(
     let effort = match &intent.effort {
         Some(asked) if asked == DEFAULT => text(None::<String>, Asked),
         Some(asked) => {
-            let levels = levels::levels(agent, &catalog.models, model.value.as_deref());
-            if !Effort::parse(asked).is_some_and(|level| levels.contains(&level)) {
+            let model = model.value.as_deref();
+            let levels = levels::levels(agent, &catalog.models, model);
+            // The agent did not say its models yet, so nothing says that this one has no such level.
+            let unknown = catalog.models.is_empty() && !model.is_some_and(levels::is_auto);
+            let features = harness(agent).session_features();
+            let may = |level| {
+                levels.contains(&level)
+                    || (unknown && features.effort_selection && features.accepts_advertised_effort(level))
+            };
+            if !Effort::parse(asked).is_some_and(may) {
                 return Err(refused("effort", format!("This model has no effort {asked}.")));
             }
             text(Some(asked), Asked)

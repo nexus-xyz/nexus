@@ -23,7 +23,7 @@ const PREVIEW_WAIT: Duration = Duration::from_secs(5);
 /// The same for a session that starts: the person waits for it.
 const START_WAIT: Duration = Duration::from_secs(2);
 
-/// What a start asks Gateway.
+/// What a start asks Gateway and the agents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Ask {
     /// Who may pay: the organization's rule for plans.
@@ -32,6 +32,8 @@ pub(super) struct Ask {
     access: bool,
     /// The organization's models.
     models: bool,
+    /// Only this agent, and it is not asked for its models: that can take many seconds. None: each agent.
+    agent: Option<SessionAgent>,
     wait: Duration,
 }
 
@@ -41,6 +43,7 @@ impl Ask {
         plans: true,
         access: true,
         models: true,
+        agent: None,
         wait: PREVIEW_WAIT,
     };
 
@@ -57,6 +60,7 @@ impl Ask {
             plans: intent.provider.as_deref() != Some(InstanceId::nexus().as_str()),
             access: intent.provider.is_none(),
             models: gateways && !names_none,
+            agent,
             wait: START_WAIT,
         }
     }
@@ -129,9 +133,15 @@ impl Api {
             let check = self.machine().subscriptions_check();
             tokio::time::timeout(ask.wait, check).await.ok()?.ok()
         };
+        let agents = async {
+            match ask.agent {
+                Some(agent) => self.agent_known(agent).await.map(|known| vec![known]),
+                None => self.agent_models().await,
+            }
+        };
         let (project, agents, plans, access, catalog) = tokio::join!(
             async { project },
-            self.agent_models(),
+            agents,
             plans,
             fetch(ask.access, "/v1/agents/access"),
             fetch(ask.models, "/v1/models?status=all"),
