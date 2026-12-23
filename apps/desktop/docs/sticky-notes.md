@@ -113,6 +113,11 @@ small `paths.json` remembers which bytes each path last had (the last 2,000 path
 by another app, a new version downloaded over it) carries the notes last kept for its path, and its passages are found
 again by their anchors. Notes are never forgotten for lack of room, unlike reading positions.
 
+Known limit: a file whose bytes change *and* that moves (edited in another app, then renamed) matches neither its
+bytes nor its path, and opens without its notes. A third key would close the gap: the first half of the PDF's `/ID`
+in its trailer, which a writer keeps across saves of the same document (not every producer writes one, and a few
+reuse it across documents, so it would only ever be a fallback after the bytes and the path).
+
 Loading (hashing the bytes and reading the file) runs off the UI thread when the PDF opens; saving runs off it a
 second after the last change and at once when the PDF closes, writing a new file and renaming it over the old one. A
 damaged note is left out, never the rest. Each PDF keeps at most 5,000 notes, 20,000 bytes of words per card and
@@ -146,19 +151,97 @@ hidden there; rotated pages are placed by the page's transform but their cards' 
 - **Selection and copy with citation.** Page text copies as before; highlights are tints and never part of a copy.
   A passage note's quote with its words and citation is what the Notes list and the export copy.
 - **Find.** Highlights draw under find's tints, and both under the selection, so the current match and a fresh
-  selection always show. Highlight hues are the five brand hues; find keeps its own colours.
+  selection always show. Highlight hues are the five brand hues; find keeps its own colours. When the current match
+  lies under a resting card, that card peeks while the match is current.
+- **Order on a page**, bottom to top: the paper, highlights and passage underlines, find's tints, ink on the page,
+  the selection, links, cards; over the view (not scrolled), flags and the desk; then popovers. This settles one
+  question the prototypes left open (whether highlights draw over or under find's tints): under, so a match is never
+  hidden by a highlight. The hook paints them in these layers (`PageMarks::under`, `ink`, `over`) in every layout.
 - **Page themes.** Notes keep their hues on Light, Sepia and Dark pages: they are paper on the page. The model keeps
   a hue, not a colour, so a theme can still choose how a hue draws.
 - **Layouts.** Places are in page points: Continuous, Book and One page all place notes the same way.
 - **Back to page N.** Going to a note (a flag, the list) is a jump Back returns from; editing a note is not.
 - **Memory.** Cards and strokes being drawn are elements and paths; finished page ink is one bitmap per page and zoom
-  bucket, counted in the reader's page budget and freed with the page's drawings. The notes themselves are bounded as
-  above; the folded text a passage anchors to is the find index the reader already keeps.
+  bucket, made on the render thread and counted by the reader's memory cap as its own holder ("note ink"), let go and
+  freed like the page drawings. The notes themselves are bounded as above; the folded text a passage anchors to is
+  the find index the reader already keeps.
+- **Link previews.** A resting card covers its links (no preview under it); peeking with ⌥ reaches them. A flag
+  preview and a link preview never show together: the newer closes the older.
+- **Contents sidebar.** One sidebar, two tabs: Contents (⌥⌘3) and Notes (⌥⌘4), sharing its width and open state.
+- **Focus reading.** Notes, flags and the desk stay; the markup tools stay in the toolbar.
 
 ## Interaction
 
-To be filled from the interaction prototypes: states, keys, the Esc order, peek, lift and put back, flags, the desk,
-and the measurements behind them.
+Settled by an interaction prototype in the real reader (branch `proto/pdf-notes-interaction`, never merged), with
+notes laid on the 541-page textbook. Timings come from an unoptimized test build, so they are upper bounds; everything
+about people (Fitts's law, keystroke-level models) is a model, not a user study.
+
+### What was measured
+
+| Choice | Measurement | Decision |
+| --- | --- | --- |
+| Peek opacity | Contrast of every glyph's ink against its ground under a note at opacities 0.06 to 0.30, five hues, three page themes, 21 text pages. At 0.16: Light 8.8:1 (64% of the page's own), Sepia 3.8:1 (76%), Dark 4.5:1 (76%); hue changes it by under 0.1 | 0.16: the largest that keeps 4.5:1 or 75% of the page's own contrast on every theme. The note's own words then read at 1.3:1, a watermark that doesn't compete |
+| Peek visibility | The faded fill stands off the paper by too little on Light and Sepia to see | Keep a 1 px edge in the note's hue at full opacity while it peeks |
+| Peek trigger | Hover alone, hover plus ⌥, ⌥ alone (all built). A pass over a card dwells about 150 ms | Hover after a 150 ms dwell (so a passing pointer doesn't blink it), and ⌥ held to peek every note on the pages shown |
+| Peek timing | The standard fade (150 ms) turns around mid-way | That fade, no other constant |
+| The note being edited | Contrast matters only for notes read under | It stays solid, level, with a 1.5 px ring |
+| Tilt | GPUI turns no box, only paths: a -2° fill path with level words reads as paper on the real book | -2° at rest, level while edited; the words don't turn (the one compromise of the look) |
+| Lift gesture | Keystroke model: L 2.7 s, drag to the desk 3.0 s, a menu 3.5 s | L (again puts it back), a drag where a desk shows, and a menu item, all one action |
+| Where a lifted note parks | The ground beside the pages: 8 px at Fit width, 245 to 365 px in a book at 58% | On the ground right of the pages when it fits a card; else a "Desk · N" pile at the view's bottom right that opens into a column. Always in the Notes list under "On the desk" |
+| Put back | 1,623 homes x 22 zooms x 2 layouts x 3 widths: 0 misses, bitwise-equal pixels after zooming away and back | The home (page and points) is never touched while lifted; nothing in pixels is stored |
+| Flag place | Book, One page and any page shown whole: page coordinates; Continuous zoomed past the view: the page's height maps onto the view's | Left edge for notes behind the pages shown, right for ahead, at the note's height share |
+| Flag size | Fitts's law, mouse and trackpad, 177 to 532 px away: 28 px wide costs 5% over a 32 px button, 24 px tall 9 to 11% | 28 x 24 px; the reach shrinks to keep 4 px off the text (never under 20) |
+| Flag crowding | 60 clustered notes: about half keep their own flag at 58% in a book, 65% at 720 px | In height order, each pushed down at most one flag height, else it joins the flag above as a stack (resting on a stack lists its notes) |
+| Ink smoothing | One-euro filter, 32 ns an event; at min cutoff 1 Hz and β 0.02 it keeps 92% of the path with a 2.6 px lag | One-euro (1 Hz, 0.02, 1 Hz) per axis in page points, then Catmull-Rom curves, 1.6 pt wide |
+| Ink latency | A frame with the live stroke alone: 3.4 ms; 100 finished strokes as paths 56 ms, 1000 535 ms; as one bitmap a page: 3.4 to 3.5 ms | Finished strokes become one bitmap per page and zoom bucket, drawn on the render thread; only the live stroke is a path. Under one frame at any stroke count |
+| Ink drawing | A Retina page: 1 stroke 41 ms, 1000 strokes 1.7 s (debug, off the UI thread); a stroke added to a kept bitmap about 2 ms | Each finished stroke is added to the kept bitmap; it is drawn whole again only on a zoom change |
+| Pressure | GPUI's pointer events carry none, and a tablet's pressure never reaches it | Constant width for now |
+| Re-finding (model) | A flag 2.2 s (in a stack 3.2 s); the Notes list 4.8 s; find by the passage's rarest word, median 6.7 s | Flags for the near and often used, the Notes list as the reliable (and accessible) way, find for text never noted. Every jump pushes Back |
+| VoiceOver | The accessibility tree: cards and flags with a role and a label appear (cards as document notes); painted ink does not; nothing is reached by Tab | Cards and flags are elements with a role and a label; the Notes list's rows are the keyboard path (↑ ↓, Enter jumps); ink gets a text summary on its card |
+
+Not measured: GPU time and true pointer-to-photon latency, trackpad pressure, VoiceOver speaking (the tree it reads
+was checked), and flags in One page (it follows the Book rules).
+
+### States
+
+| State | Looks | Enters | Leaves |
+| --- | --- | --- | --- |
+| Resting | Solid card in its hue, -2° fill, soft shadow, level words; covers the page | Made; Esc from editing; Put back | Dwell (peek), click (editing), L (lifted) |
+| Peek | Fill and words at 0.16, a 1 px edge at full opacity; clicks still reach it | The pointer rests 150 ms, or ⌥ held | The pointer leaves or ⌥ is let go: back over 150 ms |
+| Editing | Level, solid, a 1.5 px ring; a strip above with the five hues, Pen and Eraser | Click a note, Enter on a selected note, a new note | Esc, a click outside, ⌘Enter |
+| Lifted | A dashed outline in its hue at its home; the card on the desk with Put back | L, a drag off the page, the menu | Put back, L again, a drag back onto the page (the drop becomes its home) |
+| Flag preview | A popover beside the flag: the printed page and the note's words | Rest on a flag 400 ms, as on a link | Leave it (200 ms grace), or click (jumps) |
+| Passage note | Underlined 2 px in its hue, a 6 x 14 px line flag in the margin; a card only with words | Select text, then Add note or a highlight key | Delete; its text not found again makes it an orphan in the list |
+
+### Keys
+
+On the page (none clash with the reader's or the window's keys):
+
+| Key | Does |
+| --- | --- |
+| N | The Note tool for one note: the next click places it (with a selection, a note on the passage) |
+| P / E | Pen / Eraser (toggle) |
+| 1 to 5 | With a selection, highlight it in hue 1 to 5; with a note selected, recolour it |
+| H | Highlight the selection in the last hue used |
+| L | Lift the note under the pointer (or the selected one); on a lifted note, put it back |
+| ] / [ | Next / previous note in page order (a jump Back returns from); ⌘[ and ⌘] stay Back and Forward |
+| ⌥ (held) | Peek every note on the pages shown |
+| Enter | Edit the selected note |
+| ⌫ | Delete the selected note or highlight (⌘Z brings it back) |
+| ⌥⌘4 | The sidebar's Notes tab |
+
+### Esc, most local first (each step stops the key)
+
+1. A drag in progress (lifting, moving, a stroke): cancel it.
+2. Editing a note: end editing, keeping what was typed.
+3. A popover: flag preview, link preview, a menu, the open desk pile.
+4. A tool (Note, Pen, Eraser): back to the pointer.
+5. A selected note or highlight: deselect.
+6. The find bar.
+7. The go-to-page field: closes only the field.
+8. The sidebar's filter, then an overlaid sidebar.
+9. The window: drawer, focus reading, a maximized pane. The reader answers that it takes Esc while any of steps 1 to 5
+   applies, so focus reading never leaves first.
 
 ## Provisional choices
 
