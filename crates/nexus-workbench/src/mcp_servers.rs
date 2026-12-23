@@ -46,8 +46,7 @@ pub struct McpServer {
     /// keychain.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<String>,
-    /// How long Codex waits for one of a local server's tools, in seconds (its `tool_timeout_sec`, 60 by default).
-    /// Not in Settings: only the built-in server sets it, for `request_secret`, which waits for the person.
+    /// How long an agent waits for a tool call, in seconds. App servers can set it for tools that wait for the person.
     #[serde(skip)]
     pub tool_timeout_sec: Option<u64>,
     /// A plugin's folder (plugin API v0, [`crate::plugins`]). A local plugin runs there, and only through the launcher
@@ -143,6 +142,8 @@ pub struct SessionServers {
     pub remote: Vec<String>,
     #[cfg(feature = "muse")]
     pub(crate) http: BTreeMap<String, HttpEntry>,
+    #[cfg(feature = "muse")]
+    pub(crate) tool_timeouts: BTreeMap<String, u64>,
     pub invalid_names: Vec<String>,
     pub strip_inherited_fence: bool,
 }
@@ -162,6 +163,16 @@ impl std::fmt::Debug for HttpEntry {
 }
 
 impl SessionServers {
+    fn with_tool_timeout(&self, entry: serde_json::Value) -> serde_json::Value {
+        #[cfg(feature = "muse")]
+        let mut entry = entry;
+        #[cfg(feature = "muse")]
+        if let Some(seconds) = entry["name"].as_str().and_then(|name| self.tool_timeouts.get(name)) {
+            entry["toolTimeoutSec"] = serde_json::json!((*seconds).min(86_400));
+        }
+        entry
+    }
+
     /// Adds `key=value` to the built-in server's environment ([`builtin`]: named nexus, started with [`SERVE_ARG`]
     /// alone), if it is one of them. Custom servers cannot use this name.
     pub(crate) fn builtin_env(&mut self, key: &str, value: &str) {
@@ -269,7 +280,9 @@ impl SessionMcp {
             invalid_names: servers.invalid_names.clone(),
             left_out: servers.launchable.keys().cloned().collect(),
             #[cfg(feature = "muse")]
-            servers: http_entries(servers).collect(),
+            servers: http_entries(servers)
+                .map(|entry| servers.with_tool_timeout(entry))
+                .collect(),
             ..Self::default()
         }
     }
@@ -315,6 +328,7 @@ pub fn session_entries(program: &str, address: &str, token: &str, servers: &Sess
             .keys()
             .map(|name| serde_json::json!({"name": name, "command": program, "args": [launch_arg(name)], "env": env}))
             .chain(http_entries(servers))
+            .map(|entry| servers.with_tool_timeout(entry))
             .collect(),
         remote: servers.remote.clone(),
         invalid_names: servers.invalid_names.clone(),

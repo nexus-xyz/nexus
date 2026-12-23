@@ -308,6 +308,11 @@ pub async fn prepare_with_auto(
     let agent = request.agent;
     let entry = agent.coding().map(|coding| coding.entry());
     let through_gateway = entry.is_none_or(|entry| entry.billing.gateway.is_some());
+    #[cfg(feature = "muse")]
+    if agent == SessionAgent::Muse {
+        crate::muse::launch_refusal(request.via, request.provider.is_some())?;
+        crate::muse::check_payer(request.required_payer)?;
+    }
     crate::harness::harness(agent).launch_refusal(request.via, home)?;
     if request.via == Via::Subscription && !nexus_client::agent_setup::subscriptions_allowed(client).await? {
         return Err(if through_gateway {
@@ -329,7 +334,10 @@ pub async fn prepare_with_auto(
     }
     let path_env = env.get("PATH").cloned().unwrap_or_default();
     let mut routed_effort = None;
-    crate::computer::settings::check_launch_payer(request, program.to_path_buf(), env).await?;
+    // Muse checks the effective login on the prepared spawn in Workbench.
+    if agent.coding() != Some(nexus_agents::Agent::Muse) {
+        crate::computer::settings::check_launch_payer(request, program.to_path_buf(), env).await?;
+    }
     // agy's model is its own id, as `agy models` lists it. The session sets it as it opens
     // (`session/set_config_option`), never on agy's command line; none is agy's default.
     let model = if !through_gateway {
@@ -1084,6 +1092,24 @@ pub(crate) mod tests {
         server.abort();
     }
 
+    #[cfg(feature = "muse")]
+    #[tokio::test]
+    async fn muse_refuses_a_saved_provider_before_preparing_the_gateway_record() {
+        let (url, server) =
+            fake_gateway(|path, _| -> Option<(u16, Value)> { panic!("saved Muse provider reached Gateway at {path}") })
+                .await;
+        let client = Client::new(nexus_client::ClientOptions::new(&url));
+        let request = crate::LaunchRequest {
+            provider: Some(nexus_providers::InstanceId::new("saved-provider".into())),
+            ..local_request(SessionAgent::Muse)
+        };
+        assert_eq!(
+            prepare(&client, &request, Path::new("muse"), HashMap::new(), None).await,
+            Err("Muse Code runs on your local subscription only.".into())
+        );
+        server.abort();
+    }
+
     fn local_request(agent: SessionAgent) -> crate::LaunchRequest {
         crate::LaunchRequest {
             thread_id: "local".into(),
@@ -1417,18 +1443,19 @@ pub(crate) mod tests {
         })
         .await;
         let client = Client::new(nexus_client::ClientOptions::new(&url));
-        for agent in [
+        for (agent, refuses_plan) in [
             #[cfg(feature = "copilot")]
-            SessionAgent::Copilot,
+            (SessionAgent::Copilot, true),
             #[cfg(feature = "muse")]
-            SessionAgent::Muse,
+            (SessionAgent::Muse, false),
         ] {
             let entry = agent.coding().expect("coding agent").entry();
-            let plan_refusal = format!("{} sessions are not available in this build.", entry.identity.name);
-            for (via, expected) in [
-                (Via::Nexus, entry.route_unsupported()),
-                (Via::Subscription, plan_refusal.clone()),
-            ] {
+            let plan_refusal =
+                refuses_plan.then(|| format!("{} sessions are not available in this build.", entry.identity.name));
+            let routes = [(Via::Nexus, entry.route_unsupported())]
+                .into_iter()
+                .chain(plan_refusal.clone().map(|text| (Via::Subscription, text)));
+            for (via, expected) in routes {
                 let request = crate::LaunchRequest {
                     agent,
                     ..auto_request(via)
@@ -1448,15 +1475,17 @@ pub(crate) mod tests {
                 .await;
                 assert_eq!(result.err().expect("launch refused"), expected);
             }
-            let result = local_subscription(
-                SubscriptionAdmission(()),
-                &local_request(agent),
-                program.clone(),
-                env.clone(),
-                |_| panic!("refused launch reached process setup"),
-            )
-            .await;
-            assert_eq!(result.expect_err("local plan launch refused"), plan_refusal);
+            if let Some(plan_refusal) = plan_refusal {
+                let result = local_subscription(
+                    SubscriptionAdmission(()),
+                    &local_request(agent),
+                    program.clone(),
+                    env.clone(),
+                    |_| panic!("refused launch reached process setup"),
+                )
+                .await;
+                assert_eq!(result.expect_err("local plan launch refused"), plan_refusal);
+            }
         }
         server.abort();
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
