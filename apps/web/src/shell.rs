@@ -568,14 +568,12 @@ fn travel_button(
     by: i32,
     enabled: bool,
     palette: Palette,
-) -> Stateful<Div> {
+) -> impl IntoElement {
     nav_button(id, icon, enabled, palette)
         .aria_label(name)
-        .when(enabled, |button| {
-            focusable(button, palette).on_click(move |_, _, _| {
-                #[cfg(target_family = "wasm")]
-                crate::browser::travel(by);
-            })
+        .on_click(move |_, _, _| {
+            #[cfg(target_family = "wasm")]
+            crate::browser::travel(by);
         })
 }
 
