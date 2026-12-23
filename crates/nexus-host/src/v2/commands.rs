@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, project, read};
-use super::{agent_work, extras, project_settings};
+use super::{agent_work, extras, project_settings, pull_requests};
 use crate::server::Peer;
 
 /// The operations this host offers that change something.
@@ -105,6 +105,7 @@ pub(super) fn is_command(name: &str) -> bool {
         OFFERED,
         extras::COMMANDS,
         agent_work::COMMANDS,
+        pull_requests::COMMANDS,
         project_settings::COMMANDS,
     ]
     .iter()
@@ -131,6 +132,9 @@ fn lane(call: &Call) -> String {
         format!("request\n{}", field("session"))
     } else if agent_work::AT_ONCE.contains(&call.call.as_str()) {
         format!("at once\n{}", field("session"))
+    } else if pull_requests::COMMANDS.contains(&call.call.as_str()) {
+        // The code host can take half a minute, and changes nothing here.
+        format!("pull request\n{}", field("session"))
     } else if ON_FOLDER.contains(&call.call.as_str()) {
         // So an interrupt never waits behind a slow `pull`.
         format!("folder\n{}", field("session"))
@@ -235,7 +239,11 @@ impl Running {
         } else if ON_TERMINAL.contains(&name) {
             let terminal = call.args.get("terminal").and_then(Value::as_str);
             terminal.map(|terminal| Held::Terminal(terminal.to_owned()))
-        } else if is_command(name) && !SLOW.contains(&name) && !agent_work::SLOW.contains(&name) {
+        } else if is_command(name)
+            && ![SLOW, agent_work::SLOW, pull_requests::COMMANDS]
+                .iter()
+                .any(|slow| slow.contains(&name))
+        {
             session.map(Held::Log)
         } else {
             None
@@ -555,6 +563,7 @@ impl Client {
             name if name == ops::OpenSessionPullRequest::INFO.name => self.open_pull_request(call).await,
             name if extras::COMMANDS.contains(&name) => self.change_extras(call).await,
             name if agent_work::COMMANDS.contains(&name) => self.change_agent_work(call).await,
+            name if pull_requests::COMMANDS.contains(&name) => self.change_pull_request(call).await,
             name if project_settings::COMMANDS.contains(&name) => self.change_project(call).await,
             name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
             name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,

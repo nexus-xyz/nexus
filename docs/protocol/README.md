@@ -85,6 +85,7 @@ Calls about different resources do not wait for each other.
   `answerUiRequest` keeps this order too. Some commands can wait for an agent or for git, so their pushes can come
   first: `sendSessionMessage`, `configureSession`, `rewindSession`, and every one under `agentWork` but
   `stopSessionSetup`.
+- `changePullRequest` and `mergePullRequest` of a session wait only for each other: they wait for the code host.
 - A program that reads no keys can keep `writeTerminal` waiting. So `closeTerminal`, and `changeTerminal` with `stop`,
   can run before the calls sent before them. On the engine they wait 1 second first.
 - Reads have no order. A read sees every change that answered before the read was sent.
@@ -130,6 +131,7 @@ The server answers:
 - A server lists `nestedSessions` when its lists of sessions take `within`. A server without it ignores the argument.
 - A server lists `workspaceExtras` when it offers those operations. An app that finds it missing uses what it used before.
 - A server lists `agentWork` when it offers the operations on the work of a session's agent.
+- A server lists `pullRequests` when it offers `getPullRequest`, `changePullRequest` and `mergePullRequest`.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
 - An engine lists `folders` when it offers `listFolders`.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
@@ -299,6 +301,18 @@ The work of a session's agent, under the `agentWork` feature:
 | `stopSessionSetup` | Stops the project's setup script. The messages that wait then go to the agent. | none | internal |
 | `restoreSessionFiles` | Puts the files back as they were at the end of a turn, or counts them. | none | internal |
 | `changeSessionWorktree` | Moves the session to a worktree of its own, or removes its worktree. | none | internal |
+
+<!-- /protocol.json -->
+
+A pull request as its code host has it now, under the `pullRequests` feature:
+
+<!-- protocol.json: pullRequests -->
+
+| Operation | What it does | Scope | Level |
+| --- | --- | --- | --- |
+| `getPullRequest` | A session's pull request on its code host now: checks, reviews, comments, and what a merge does. | none | internal |
+| `changePullRequest` | Comments, answers, resolves or opens a review thread, or stops an automatic merge. | none | internal |
+| `mergePullRequest` | Merges a pull request as the person confirmed it. Only the person's own app may call it. | none | internal |
 
 <!-- /protocol.json -->
 
@@ -784,6 +798,18 @@ For a session on a person's computer, Gateway forwards in the same way and answe
 - `getSessionPullRequests` gives a session's linked pull requests, on any repository, and the branches its agent pushed.
   An app that can ask the code host looks for the pull request of each branch, and tells the server with
   `changeSessionPullRequests`: `found`, `attach`, `detach` or `merged`. The server asks no code host for these.
+- `getPullRequest` asks the code host now, for a pull request that is linked to the session. It takes some seconds.
+  The server signs in to the host as its computer does. On an engine that is the GitHub CLI, `gh`.
+  - It answers the checks, the reviews, the comments and the review threads. In `merge` it says what a merge does now,
+    or in `blocked` why there is none.
+  - `code_host_failed` says why the host did not answer, in `nexus.reason`: `notInstalled`, `signedOut`, `timeout`,
+    `unsupported`, `refused` or `failed`. A merge request of GitLab gets `unsupported`.
+- `changePullRequest` takes a `change` with a `kind`: `comment`, `reply`, `resolve`, `reopen` or `stopAutomaticMerge`.
+  The words go to the host under the name of the person.
+- `mergePullRequest` merges what the person saw and confirmed: the `head`, `how` and `method` of the page.
+  The server reads the pull request again first. When the head or `how` is another by now, the answer is
+  `pull_request_changed`, and nothing merges. When it cannot merge, the answer is `merge_blocked`.
+  - After a `timeout` the change may have gone through. Read the pull request again before you try with a new key.
 - `getProjectCommands` and `setProjectCommands` name a `project` or a `session`, never both. The commands stay on the
   computer that has the project. To run one, open a terminal with its text.
 - A terminal's `kind` is `shell` or `command`. A `shell` is the person's own. The agent and the person share a
@@ -824,9 +850,11 @@ Access:
 - `readSessionOutput` reads any file that the engine's own user can read. An agent can name such a file in an answer.
   Read one only when the person asks to see it.
 - So `writeSessionFile`, `runSessionGit`, `openSessionPullRequest`, `readSessionOutput`, every terminal operation and
-  every operation under `workspaceExtras` and `agentWork` are internal, and owner-only, in this version.
+  every operation under `workspaceExtras`, `agentWork` and `pullRequests` are internal, and owner-only, in this version.
   Anyone else gets `owner_only`, before any other check.
   Nothing under `.git` is readable for anyone else either: a read gets `path_private`.
+- Only the person's own app merges a pull request or writes on it. No tool of an agent offers these operations, and
+  a server refuses a token that it gave to an agent.
 - A person the owner shares the session with may read files, changes and git state.
 - For that person, the workspace operations skip git-ignored files.
   In a folder without a git repository, they skip every file.
@@ -906,6 +934,10 @@ An error is the object that Gateway's REST API returns under `error`:
 | `file_too_large` | The write is over the limit. |
 | `diff_too_large` | The diff is over the limit. The answer still carries its line counts, in `nexus`. |
 | `git_failed` | Git refused the action. `nexus.output` holds its message, and `nexus.conflicts` the files of a conflict. |
+| `pull_request_not_found` | No such pull request is linked to the session. |
+| `pull_request_changed` | The pull request changed after the app read it. Show it again before a merge. |
+| `merge_blocked` | The pull request cannot merge now. The message says why. |
+| `code_host_failed` | The code host did not do this. `nexus.reason` says why. |
 | `terminal_not_found` | No such terminal in the session. |
 | `terminal_limit` | The session has too many open terminals. |
 | `terminal_wrong_state` | The terminal's state does not allow this, such as keys after it ended. |

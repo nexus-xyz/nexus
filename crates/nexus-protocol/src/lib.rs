@@ -16,6 +16,7 @@
 //! - [`workspace`] and [`terminals`]: a session's files, changes and git state, and its terminals.
 //! - [`agent_work`]: the agent's tasks, its context, its connection, and the files and the folder it works on.
 //! - [`extras`]: large saves, a session's pull requests and its project's commands.
+//! - [`pull_requests`]: a pull request as its code host has it now, and what the person does on it.
 //! - [`folders`]: the folders of the engine's computer.
 //! - [`project_settings`]: a project's name, its place in the list and its setup script.
 //! - [`turn_events`]: how a turn ended and what it gave, by the session's events.
@@ -39,6 +40,7 @@ pub mod lint;
 pub mod ops;
 pub mod project_settings;
 pub mod prompt_events;
+pub mod pull_requests;
 pub mod related;
 pub mod requests;
 pub mod rows;

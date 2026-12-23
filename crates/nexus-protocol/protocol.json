@@ -1237,6 +1237,63 @@
       }
     },
     {
+      "name": "getPullRequest",
+      "summary": "A session's pull request on its code host now: checks, reviews, comments, and what a merge does.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "pullRequests",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/GetPullRequestArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/PullRequestPage"
+      }
+    },
+    {
+      "name": "changePullRequest",
+      "summary": "Comments, answers, resolves or opens a review thread, or stops an automatic merge.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "pullRequests",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ChangePullRequestArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "mergePullRequest",
+      "summary": "Merges a pull request as the person confirmed it. Only the person's own app may call it.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "pullRequests",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/MergePullRequestArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
       "name": "getProjectCommands",
       "summary": "The shell commands that the person keeps for a project.",
       "level": "internal",
@@ -1607,6 +1664,26 @@
       "code": "git_failed",
       "type": "invalid_request_error",
       "meaning": "Git refused the action. `nexus.output` holds its message."
+    },
+    {
+      "code": "pull_request_not_found",
+      "type": "not_found",
+      "meaning": "No such pull request is linked to the session."
+    },
+    {
+      "code": "pull_request_changed",
+      "type": "invalid_request_error",
+      "meaning": "The pull request changed after the app read it. Show it again before a merge."
+    },
+    {
+      "code": "merge_blocked",
+      "type": "invalid_request_error",
+      "meaning": "The pull request cannot merge now. The message says why."
+    },
+    {
+      "code": "code_host_failed",
+      "type": "invalid_request_error",
+      "meaning": "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`."
     },
     {
       "code": "terminal_not_found",
@@ -2050,6 +2127,22 @@
       ],
       "description": "Who the connection acts for, and when its token ends."
     },
+    "AutomaticMerge": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "$ref": "#/$defs/MergeMethod"
+        },
+        "by": {
+          "type": "string",
+          "description": "Who chose it."
+        }
+      },
+      "required": [
+        "method",
+        "by"
+      ]
+    },
     "Background": {
       "type": "object",
       "properties": {
@@ -2170,6 +2263,29 @@
         "call"
       ],
       "description": "One call. Missing `args` means `{}`."
+    },
+    "ChangePullRequestArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "change": {
+          "$ref": "#/$defs/PullRequestChange"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "url",
+        "change",
+        "idempotencyKey"
+      ]
     },
     "ChangeQueuedMessageArgs": {
       "type": "object",
@@ -2337,6 +2453,16 @@
       ],
       "description": "One changed file. A binary file counts no lines."
     },
+    "CheckState": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "passed",
+        "failed",
+        "skipped"
+      ],
+      "x-nexus-open": true
+    },
     "Choice": {
       "type": "object",
       "properties": {
@@ -2447,6 +2573,14 @@
         "terminal",
         "idempotencyKey"
       ]
+    },
+    "CodeHost": {
+      "type": "string",
+      "enum": [
+        "github",
+        "gitlab"
+      ],
+      "x-nexus-open": true
     },
     "Commit": {
       "type": "object",
@@ -2917,7 +3051,8 @@
         "sessionDetails",
         "projectSettings",
         "folders",
-        "nestedSessions"
+        "nestedSessions",
+        "pullRequests"
       ],
       "x-nexus-open": true
     },
@@ -3130,6 +3265,24 @@
       },
       "required": [
         "project"
+      ]
+    },
+    "GetPullRequestArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "One that is linked to the session. Absent: its latest."
+        }
+      },
+      "required": [
+        "session"
       ]
     },
     "GetSessionAnswer": {
@@ -4256,6 +4409,127 @@
       ],
       "description": "Where people put a session in their lists. It belongs to the session, so every person and device sees the same."
     },
+    "MergeHow": {
+      "type": "string",
+      "enum": [
+        "now",
+        "automatic",
+        "queue"
+      ],
+      "x-nexus-open": true
+    },
+    "MergeMethod": {
+      "type": "string",
+      "enum": [
+        "merge",
+        "squash",
+        "rebase"
+      ],
+      "x-nexus-open": true
+    },
+    "MergeOffer": {
+      "type": "object",
+      "properties": {
+        "how": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MergeHow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What `mergePullRequest` takes as `how`. Absent: nothing can merge now."
+        },
+        "blocked": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Why nothing can merge, in sentences for the person. Empty also for one that is merged or closed, waits in the\nqueue, or merges by itself."
+        },
+        "methods": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MergeMethod"
+          },
+          "description": "The methods the repository allows."
+        },
+        "method": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MergeMethod"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The one to offer first."
+        },
+        "automatic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomaticMerge"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Somebody chose that it merges by itself once its checks pass."
+        },
+        "queued": {
+          "type": "boolean",
+          "description": "It waits in the base branch's merge queue."
+        },
+        "position": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Its place in that queue, from 1."
+        }
+      },
+      "required": [
+        "blocked",
+        "methods"
+      ],
+      "description": "What a merge does now, or why there is none."
+    },
+    "MergePullRequestArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "head": {
+          "type": "string",
+          "description": "The `head` of the page that the person saw."
+        },
+        "how": {
+          "$ref": "#/$defs/MergeHow"
+        },
+        "method": {
+          "$ref": "#/$defs/MergeMethod"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "url",
+        "head",
+        "how",
+        "method",
+        "idempotencyKey"
+      ],
+      "description": "A merge, as the person saw and confirmed it. Any difference by now refuses it."
+    },
     "Model": {
       "type": "object",
       "properties": {
@@ -4691,6 +4965,237 @@
       ],
       "description": "A pull request, or a merge request, of the session's branch."
     },
+    "PullRequestChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "comment"
+            },
+            "body": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "description": "Comments on the whole pull request."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "reply"
+            },
+            "thread": {
+              "type": "string"
+            },
+            "body": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "thread",
+            "body"
+          ],
+          "description": "Answers a review thread."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "resolve"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "thread"
+          ],
+          "description": "The thread is settled."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "reopen"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "thread"
+          ],
+          "description": "The thread is open again."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stopAutomaticMerge"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "It does not merge by itself any more."
+        }
+      ],
+      "description": "What the person does on a pull request, under their own name on the host."
+    },
+    "PullRequestCheck": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/CheckState"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its page on the web."
+        },
+        "required": {
+          "type": "boolean",
+          "description": "A merge needs it. Only `getPullRequest` says so."
+        }
+      },
+      "required": [
+        "name",
+        "state"
+      ]
+    },
+    "PullRequestComment": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string",
+          "description": "Markdown."
+        },
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "author",
+        "body"
+      ]
+    },
+    "PullRequestFacts": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "codeHost": {
+          "$ref": "#/$defs/CodeHost"
+        },
+        "number": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "title": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestState",
+          "description": "`draft` is an open one that is not ready for review."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The branch it merges from. Absent: the host did not say."
+        },
+        "base": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The branch it merges into."
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewDecision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What its reviews say together. Absent: the repository asks for no review."
+        },
+        "conflicts": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether it has conflicts with its base branch. Absent: the host still works it out."
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PullRequestCheck"
+          },
+          "description": "The latest run of each check."
+        },
+        "reviews": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PullRequestReview"
+          },
+          "description": "The latest review of each reviewer."
+        }
+      },
+      "required": [
+        "url",
+        "codeHost",
+        "number",
+        "title",
+        "state",
+        "checks",
+        "reviews"
+      ],
+      "description": "One pull request, or a merge request of GitLab."
+    },
     "PullRequestFooter": {
       "type": "object",
       "properties": {
@@ -4704,6 +5209,78 @@
       },
       "required": [
         "text"
+      ]
+    },
+    "PullRequestPage": {
+      "type": "object",
+      "properties": {
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestFacts"
+        },
+        "head": {
+          "type": "string",
+          "description": "The id of its last commit. `mergePullRequest` takes it."
+        },
+        "comments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PullRequestComment"
+          },
+          "description": "The comments on the whole pull request, oldest first: the last 100."
+        },
+        "threads": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReviewThread"
+          },
+          "description": "The comments on places in its diff: the first 100 threads."
+        },
+        "merge": {
+          "$ref": "#/$defs/MergeOffer"
+        }
+      },
+      "required": [
+        "pullRequest",
+        "head",
+        "comments",
+        "threads",
+        "merge"
+      ],
+      "description": "A pull request with its talk and its merge, read from the host for this call."
+    },
+    "PullRequestReview": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The next review of the same person has another id."
+        },
+        "author": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/ReviewState"
+        },
+        "body": {
+          "type": "string",
+          "description": "Markdown. Empty for a review with no words."
+        },
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "author",
+        "state",
+        "body"
       ]
     },
     "PullRequestState": {
@@ -5358,6 +5935,79 @@
         "session",
         "after",
         "idempotencyKey"
+      ]
+    },
+    "ReviewDecision": {
+      "type": "string",
+      "enum": [
+        "approved",
+        "changesRequested",
+        "required"
+      ],
+      "x-nexus-open": true
+    },
+    "ReviewState": {
+      "type": "string",
+      "enum": [
+        "approved",
+        "changesRequested",
+        "commented",
+        "dismissed",
+        "pending"
+      ],
+      "x-nexus-open": true
+    },
+    "ReviewThread": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The file, from the top of the repository."
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "resolved": {
+          "type": "boolean"
+        },
+        "outdated": {
+          "type": "boolean",
+          "description": "Its lines changed since."
+        },
+        "canReply": {
+          "type": "boolean",
+          "description": "The person may answer it."
+        },
+        "canResolve": {
+          "type": "boolean",
+          "description": "The person may resolve it, or open it again when it is resolved."
+        },
+        "comments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PullRequestComment"
+          },
+          "description": "Oldest first: the first 50."
+        }
+      },
+      "required": [
+        "id",
+        "resolved",
+        "outdated",
+        "canReply",
+        "canResolve",
+        "comments"
       ]
     },
     "ReviewedPull": {

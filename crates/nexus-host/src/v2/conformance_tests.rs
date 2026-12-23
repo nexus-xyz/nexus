@@ -43,6 +43,12 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-extras-owner-only", GUEST),
     ("agent-work-owner-only", GUEST),
     (
+        "pull-request",
+        "the code host is behind this computer's `gh` (`pull_requests_tests.rs` has a stand-in)",
+    ),
+    ("pull-request-owner-only", GUEST),
+    ("pull-request-third-party", GUEST),
+    (
         "account",
         "this host has no list of the person's organizations and projects",
     ),

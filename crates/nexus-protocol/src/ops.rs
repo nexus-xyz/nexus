@@ -10,6 +10,7 @@ use crate::args::*;
 use crate::extras::*;
 use crate::folders::*;
 use crate::project_settings::*;
+use crate::pull_requests::*;
 use crate::related::*;
 use crate::requests::*;
 use crate::start::*;
@@ -140,6 +141,7 @@ const WORKSPACE: Option<&str> = Some("workspace");
 const FULL_WORKSPACE: Option<&str> = Some("fullWorkspace");
 const WORKSPACE_EXTRAS: Option<&str> = Some("workspaceExtras");
 const AGENT_WORK: Option<&str> = Some("agentWork");
+const PULL_REQUESTS: Option<&str> = Some("pullRequests");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
 const TERMINALS: Option<&str> = Some("terminals");
@@ -427,6 +429,21 @@ operations! {
     /// Links pull requests to a session, takes them off, or says that one merged.
     ChangeSessionPullRequests = "changeSessionPullRequests" (ChangeSessionPullRequestsArgs => SessionPullRequests) {
         scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: true,
+        pushes: []
+    }
+    /// A session's pull request on its code host now: checks, reviews, comments, and what a merge does.
+    GetPullRequest = "getPullRequest" (GetPullRequestArgs => PullRequestPage) {
+        scope: None, level: Internal, servers: Both, feature: PULL_REQUESTS, changes_state: false,
+        pushes: []
+    }
+    /// Comments, answers, resolves or opens a review thread, or stops an automatic merge.
+    ChangePullRequest = "changePullRequest" (ChangePullRequestArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: PULL_REQUESTS, changes_state: true,
+        pushes: []
+    }
+    /// Merges a pull request as the person confirmed it. Only the person's own app may call it.
+    MergePullRequest = "mergePullRequest" (MergePullRequestArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: PULL_REQUESTS, changes_state: true,
         pushes: []
     }
     /// The shell commands that the person keeps for a project.

@@ -2745,6 +2745,11 @@ impl Api {
         self.wb.open_pull_request(thread_id, title, body, &path, footer).await
     }
 
+    /// The `PATH` that finds this computer's `git`, `gh` and `glab`.
+    pub fn tool_path(&self) -> String {
+        self.machine.tool_path()
+    }
+
     /// As [`Self::pull_request`], for the core protocol: the pull request's address.
     pub async fn open_session_pull_request(
         &self,
