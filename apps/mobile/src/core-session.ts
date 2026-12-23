@@ -168,9 +168,14 @@ const STATUS: Record<string, number> = {
 };
 
 /** A failed call in the shape the screens already read: a server's words, or that nothing answered. */
-function shownAs(error: unknown): unknown {
+export function shownAs(error: unknown): unknown {
   if (!(error instanceof CallError)) return error;
-  if (error.error) return new CoreError(STATUS[error.error.type] ?? 400, error.error.message, error.error.code);
+  if (error.error) {
+    // Git's own words say more than the server's.
+    const output = error.error.nexus?.output;
+    const words = typeof output === "string" && output ? output : error.error.message;
+    return new CoreError(STATUS[error.error.type] ?? 400, words, error.error.code);
+  }
   return error.kind === "tooLarge" ? new Error("This message is too long to send.") : new Error("Nexus did not answer. Check your connection and try again.");
 }
 
