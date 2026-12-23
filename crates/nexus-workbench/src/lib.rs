@@ -6739,7 +6739,11 @@ impl Workbench {
             }
             _ => None,
         };
-        let after: Vec<&str> = [place.as_deref(), trust.instructions.as_deref(), footer.as_deref()]
+        let inline_project = trust
+            .instructions
+            .as_deref()
+            .filter(|_| !matches!(instruction_channel, harness::Instructions::SessionFile(_)));
+        let after: Vec<&str> = [place.as_deref(), inline_project, footer.as_deref()]
             .into_iter()
             .flatten()
             .collect();
@@ -7190,6 +7194,13 @@ impl Workbench {
         }
         start_timing::mark("account");
         live.state().account_dir = request.account_dir.clone();
+        // The Desktop host requests an MCP key before it checks the launch route.
+        #[cfg(feature = "vibe")]
+        if agent == SessionAgent::Vibe
+            && let Err(error) = harness::harness(agent).launch_refusal(request.via, None)
+        {
+            return fail(self, error, None);
+        }
         // The person's instructions and skills from their Nexus account, on the disk before the agent reads it.
         if let Some(text) = self.inner.host.agent_context(agent).await
             && let Err(error) = self.append(&thread_id, WbEvent::notice(text))
@@ -7219,6 +7230,17 @@ impl Workbench {
             return self
                 .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
                 .await;
+        }
+        #[cfg(feature = "vibe")]
+        if agent == SessionAgent::Vibe {
+            match harness::vibe::launch::program(&launch.spawn.program, &launch.spawn.env, &launch.spawn.cwd) {
+                Ok(program) => launch.spawn.program = program,
+                Err(error) => {
+                    drop(local_run.take());
+                    self.end_unspawned(launch.nexus_session.clone()).await;
+                    return fail(self, error, None);
+                }
+            }
         }
         let context_reset = if agent == SessionAgent::Nexus {
             let prepared = self.inner.host.prepare_nexus_agent(&mut launch.spawn).await;
@@ -7300,6 +7322,37 @@ impl Workbench {
                 session_memory.as_ref(),
             );
         }
+        #[cfg(feature = "vibe")]
+        let vibe_instructions = if agent == SessionAgent::Vibe {
+            let configured = harness::vibe::launch::instructions_base(
+                config.instructions.as_deref(),
+                Path::new(&project.path),
+                &launch.spawn.cwd,
+            )
+            .and_then(|directory| {
+                harness::vibe::launch::configure(
+                    &mut launch.spawn.env,
+                    &launch.session_mcp,
+                    &directory,
+                    trust.instructions.as_deref(),
+                    session_memory.as_ref().and_then(startup_memory::SessionPrompt::file),
+                )
+            });
+            match configured {
+                Ok(instructions) => {
+                    live.protocol()
+                        .additional_directories(vec![instructions.path().to_path_buf()]);
+                    Some(instructions)
+                }
+                Err(error) => {
+                    drop(local_run.take());
+                    self.end_unspawned(launch.nexus_session.clone()).await;
+                    return fail(self, error, None);
+                }
+            }
+        } else {
+            None
+        };
         self.attach_startup_memory(&live, &record, resumed || fork.is_some(), session_memory);
         // The conversation opens only once the agent answers `initialize`, which it cannot do before it spawns below.
         live.protocol().session_mcp(std::mem::take(&mut launch.session_mcp));
@@ -7682,6 +7735,8 @@ impl Workbench {
                     status
                 }
             };
+            #[cfg(feature = "vibe")]
+            drop(vibe_instructions);
             this.finish(&thread_id, &live, exit_of(status), started).await;
             let _ = exited_tx.send(true);
         });
@@ -8124,10 +8179,10 @@ impl Workbench {
                 }
                 let held = live.state().book.due(Some(Instant::now()));
                 self.append_held(thread_id, live, held);
-                let cost = if live.saved_provider && live.agent.coding() == Some(nexus_agents::Agent::Opencode) {
-                    0.0
-                } else {
-                    self.inner.host.price(&model, &usage).unwrap_or(0.0)
+                let cost = match live.agent.coding() {
+                    Some(nexus_agents::Agent::Vibe) => 0.0,
+                    Some(nexus_agents::Agent::Opencode) if live.saved_provider => 0.0,
+                    _ => self.inner.host.price(&model, &usage).unwrap_or(0.0),
                 };
                 let context = (parent.is_none() && !live.context_from_usage_update).then_some(
                     usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens + usage.output_tokens,

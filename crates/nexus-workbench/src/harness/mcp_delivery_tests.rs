@@ -89,7 +89,7 @@ fn lists_each_agents_mcp_delivery() {
         #[cfg(feature = "copilot")]
         (Copilot, NotOffered, false, AppDelivery::NotOffered),
         #[cfg(feature = "vibe")]
-        (Vibe, NotOffered, false, AppDelivery::NotOffered),
+        (Vibe, Session(values[BUILTIN].clone()), false, AppDelivery::AcpHttp),
         #[cfg(feature = "muse")]
         (Muse, NotOffered, false, AppDelivery::NotOffered),
     ];
