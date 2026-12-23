@@ -9,9 +9,10 @@
 //!
 //! The notes of a PDF are kept per file by the hash of its bytes (`key_of`), in a folder beside the app's settings, next
 //! to `pdf-reading.json`: moving or renaming the file keeps them. A file whose bytes change (saved again, a new version)
-//! carries the notes last kept for its path, for their passages to be found again. Loading and saving read and write
-//! files: call them off the UI thread. Each PDF's notes are bounded (`MOST_NOTES`, `MOST_TEXT`, `MOST_POINTS`), so a
-//! damaged or huge file never takes more than a few MB.
+//! carries the notes last kept for its path, for their passages to be found again, and failing that the notes last kept
+//! for a file with the same identifier (`id_of`): a copy edited and moved. Loading and saving read and write files: call
+//! them off the UI thread. Each PDF's notes are bounded (`MOST_NOTES`, `MOST_TEXT`, `MOST_POINTS`), so a damaged or huge
+//! file never takes more than a few MB. A notes file that cannot be read whole is kept aside, never written over.
 //!
 //! Every note maps to the standard PDF annotation types (ISO 32000-2 §12.5), in a plain model of an annotation's
 //! dictionary (`Annotation`): a card is a FreeText, a passage a Highlight (an Underline once it has a card), ink an Ink,
@@ -21,7 +22,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -422,6 +423,40 @@ pub fn key_of(bytes: &[u8]) -> NotesKey {
     ))
 }
 
+/// The first part of the PDF's file identifier (the `/ID` in its trailer, ISO 32000-2 §14.4), as hex: a writer keeps it
+/// when it saves the document again, so it names a copy whose bytes changed and that moved. None without one written in
+/// hex (as writers do), or with one too plain to tell documents apart (under 8 bytes, or one byte over and over). Reads
+/// from the end, the last trailer first: at worst a pass over the bytes, so call it off the UI thread. PROVISIONAL: a
+/// fallback after the bytes and the path (`load_from_id`), as two documents may share an identifier.
+pub fn id_of(bytes: &[u8]) -> Option<String> {
+    let mut end = bytes.len();
+    while let Some(at) = bytes[..end].windows(3).rposition(|name| name == b"/ID") {
+        end = at;
+        // `/ID [<first> <second>]`, and not a longer name (`/IDTree`).
+        let Some(first) = bytes[at + 3..]
+            .trim_ascii_start()
+            .strip_prefix(b"[")
+            .and_then(|array| array.trim_ascii_start().strip_prefix(b"<"))
+        else {
+            continue;
+        };
+        let Some(close) = first.iter().take(1024).position(|byte| *byte == b'>') else {
+            continue;
+        };
+        let hex: String = first[..close]
+            .iter()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .map(|byte| char::from(byte.to_ascii_lowercase()))
+            .collect();
+        if !hex.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+            continue;
+        }
+        let plain = hex.len() < 16 || hex.as_bytes().chunks(2).all(|pair| pair == &hex.as_bytes()[..2]);
+        return (!plain).then_some(hex);
+    }
+    None
+}
+
 /// One PDF's notes, as the view holds them while it is open.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notes {
@@ -431,6 +466,8 @@ pub struct Notes {
     revision: u64,
     /// Carried from the file's earlier bytes: the passages may have moved, and are found again before they show.
     pub carried: bool,
+    /// The file's identifier (`id_of`), remembered with its path when the notes are saved.
+    pub id: Option<String>,
 }
 
 impl Notes {
@@ -440,6 +477,7 @@ impl Notes {
             notes: Vec::new(),
             revision: 0,
             carried: false,
+            id: None,
         }
     }
 
@@ -565,9 +603,18 @@ pub fn folder() -> Option<PathBuf> {
 /// The notes kept for the PDF with key `key` at `path` (its full path, or another name the view knows it by). With
 /// none kept for these bytes, the notes last kept for `path` (marked `carried`). Reads files: off the UI thread.
 pub fn load(key: &NotesKey, path: &str) -> Notes {
+    load_with_id(key, None, path)
+}
+
+/// As `load`, for a PDF whose identifier is `id` (`id_of`): with nothing kept for its bytes or its path, the notes last
+/// kept for a file with the same identifier (a copy edited and moved), marked `carried`.
+pub fn load_with_id(key: &NotesKey, id: Option<&str>, path: &str) -> Notes {
     match folder() {
-        Some(folder) => load_from(&folder, key, path),
-        None => Notes::new(key.clone()),
+        Some(folder) => load_from_id(&folder, key, id, path),
+        None => Notes {
+            id: id.map(str::to_owned),
+            ..Notes::new(key.clone())
+        },
     }
 }
 
@@ -583,17 +630,44 @@ fn notes_file(folder: &Path, key: &NotesKey) -> PathBuf {
     folder.join(format!("{}.json", key.0))
 }
 
-fn read_notes(file: &Path) -> Option<Vec<Note>> {
-    let text = std::fs::read_to_string(file).ok()?;
-    let mut all: Value = serde_json::from_str(&text).ok()?;
+/// The version of the notes files this build writes and reads.
+const VERSION: u64 = 1;
+
+/// What a notes file holds.
+enum Read {
+    Missing,
+    /// Its notes, and how many were damaged and left out.
+    Notes(Vec<Note>, usize),
+    /// Nothing this build can read: damaged, cut short, or written by another version.
+    Unreadable,
+}
+
+fn read_notes(file: &Path) -> Read {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Read::Missing,
+        Err(_) => return Read::Unreadable,
+    };
+    let Ok(mut all) = serde_json::from_str::<Value>(&text) else {
+        return Read::Unreadable;
+    };
+    if all
+        .get("version")
+        .is_some_and(|version| version.as_u64() != Some(VERSION))
+    {
+        return Read::Unreadable;
+    }
+    let Some(notes) = all.get_mut("notes").and_then(Value::as_array_mut) else {
+        return Read::Unreadable;
+    };
     // Each note on its own: a damaged one is left out, never the rest.
-    let notes = all.get_mut("notes")?.as_array_mut()?;
-    Some(
-        notes
-            .drain(..)
-            .filter_map(|note| serde_json::from_value(note).ok())
-            .collect(),
-    )
+    let count = notes.len();
+    let read: Vec<Note> = notes
+        .drain(..)
+        .filter_map(|note| serde_json::from_value(note).ok())
+        .collect();
+    let damaged = count - read.len();
+    Read::Notes(read, damaged)
 }
 
 fn read_paths(folder: &Path) -> Map<String, Value> {
@@ -603,21 +677,96 @@ fn read_paths(folder: &Path) -> Map<String, Value> {
     }
 }
 
-fn load_from(folder: &Path, key: &NotesKey, path: &str) -> Notes {
-    if let Some(notes) = read_notes(&notes_file(folder, key)) {
-        return Notes::bounded(key.clone(), notes);
+/// One writer at a time: two views of one PDF saving at once would each write over the other's file.
+fn writing() -> MutexGuard<'static, ()> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    WRITING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Move `file`, which could not be read whole, aside as `<name>.aside-<seconds>.json` beside it: nothing is written over
+/// what could not be read. Whether it moved. PROVISIONAL: kept for good, never cleaned up.
+fn keep_aside(file: &Path) -> bool {
+    let name = file.file_stem().unwrap_or_default().to_string_lossy();
+    let at = now();
+    let aside = (0..)
+        .map(|n| match n {
+            0 => file.with_file_name(format!("{name}.aside-{at}.json")),
+            n => file.with_file_name(format!("{name}.aside-{at}-{n}.json")),
+        })
+        .find(|aside| !aside.exists())
+        .unwrap_or_default();
+    match std::fs::rename(file, &aside) {
+        Ok(()) => {
+            log::warn!(
+                "a notes file could not be read whole; kept aside as {}",
+                aside.display()
+            );
+            true
+        }
+        Err(error) => {
+            log::warn!("a notes file could not be read whole, nor kept aside: {error}");
+            false
+        }
     }
-    let earlier = read_paths(folder)
+}
+
+#[cfg(test)]
+fn load_from(folder: &Path, key: &NotesKey, path: &str) -> Notes {
+    load_from_id(folder, key, None, path)
+}
+
+fn load_from_id(folder: &Path, key: &NotesKey, id: Option<&str>, path: &str) -> Notes {
+    let identified = |notes: Notes| Notes {
+        id: id.map(str::to_owned),
+        ..notes
+    };
+    let file = notes_file(folder, key);
+    match read_notes(&file) {
+        Read::Notes(notes, 0) => return identified(Notes::bounded(key.clone(), notes)),
+        Read::Notes(notes, _) => {
+            // The damaged notes stay in the file kept aside; the rest are written back at once, so a later save never
+            // drops the damaged ones unseen.
+            let _writing = writing();
+            if keep_aside(&file)
+                && let Err(error) = write_whole(&file, &notes_text(key, &notes))
+            {
+                log::warn!("the PDF's notes could not be written back: {error}");
+            }
+            return identified(Notes::bounded(key.clone(), notes));
+        }
+        Read::Unreadable => {
+            let _writing = writing();
+            keep_aside(&file);
+        }
+        Read::Missing => {}
+    }
+    // None kept for these bytes: the notes last kept for this path, else for a file with the same identifier.
+    let paths = read_paths(folder);
+    let by_path = paths
         .get(path)
         .and_then(|entry| entry.get("key")?.as_str().map(|key| NotesKey(key.to_owned())))
         .filter(|earlier| earlier != key);
-    match earlier.and_then(|earlier| read_notes(&notes_file(folder, &earlier))) {
-        Some(notes) => Notes {
-            carried: true,
-            ..Notes::bounded(key.clone(), notes)
-        },
-        None => Notes::new(key.clone()),
+    let by_id = id.and_then(|id| key_by_id(&paths, id, key));
+    for earlier in [by_path, by_id].into_iter().flatten() {
+        if let Read::Notes(notes, _) = read_notes(&notes_file(folder, &earlier)) {
+            return identified(Notes {
+                carried: true,
+                ..Notes::bounded(key.clone(), notes)
+            });
+        }
     }
+    identified(Notes::new(key.clone()))
+}
+
+/// The key last kept for a file whose identifier is `id`, other than `key`.
+fn key_by_id(paths: &Map<String, Value>, id: &str, key: &NotesKey) -> Option<NotesKey> {
+    paths
+        .values()
+        .filter(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+        .filter_map(|entry| Some((entry.get("at")?.as_u64()?, entry.get("key")?.as_str()?)))
+        .filter(|(_, earlier)| *earlier != key.0)
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, earlier)| NotesKey(earlier.to_owned()))
 }
 
 /// Write `text` to `file` whole: a crash mid-write leaves the old file.
@@ -627,10 +776,12 @@ fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&fresh, file)
 }
 
+fn notes_text(key: &NotesKey, notes: &[Note]) -> String {
+    json!({ "version": VERSION, "key": key, "notes": notes }).to_string()
+}
+
 fn save_to(folder: &Path, notes: &Notes, path: &str, at: u64) {
-    // Two views of one PDF saving at once would each write over the other's file.
-    static WRITING: Mutex<()> = Mutex::new(());
-    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _writing = writing();
     let written = std::fs::create_dir_all(folder).and_then(|()| {
         let file = notes_file(folder, &notes.key);
         if notes.is_empty() {
@@ -640,11 +791,18 @@ fn save_to(folder: &Path, notes: &Notes, path: &str, at: u64) {
                 _ => Ok(()),
             };
         }
-        let all = json!({ "version": 1, "key": notes.key, "notes": notes.notes });
-        write_whole(&file, &all.to_string())?;
+        write_whole(&file, &notes_text(&notes.key, &notes.notes))?;
+        let paths_file = folder.join("paths.json");
         let mut paths = read_paths(folder);
+        if paths.is_empty() && paths_file.exists() {
+            // Paths that could not be read are kept aside too, never written over.
+            keep_aside(&paths_file);
+        }
         remember(&mut paths, path, &notes.key, at, PATHS_KEPT);
-        write_whole(&folder.join("paths.json"), &Value::Object(paths).to_string())
+        if let (Some(id), Some(Value::Object(entry))) = (&notes.id, paths.get_mut(path)) {
+            entry.insert("id".into(), json!(id));
+        }
+        write_whole(&paths_file, &Value::Object(paths).to_string())
     });
     if let Err(error) = written {
         log::warn!("the PDF's notes could not be saved: {error}");
