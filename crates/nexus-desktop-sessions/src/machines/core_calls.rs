@@ -6,12 +6,15 @@
 //! does not take goes to the machine over the relay, as before, and the relay's answer says why. Only a message that
 //! waits on Gateway cannot (`core_queue.rs`): the machine does not have it.
 
+use std::collections::BTreeMap;
+
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use nexus_protocol::args::{
     AnswerSessionPromptArgs, ConfigureSessionArgs, QueueChange, RewindSessionArgs, SendSessionMessageArgs,
     SessionCommandArgs,
 };
+use nexus_protocol::hello::Feature;
 use nexus_protocol::ops::{
     AnswerSessionPrompt, ConfigureSession, InterruptSession, Operation, RewindSession, SendSessionMessage,
 };
@@ -119,9 +122,8 @@ impl Machines {
             "wb_thread_update" => return self.configure(machine, args).or_else(|| self.place(machine, args)),
             "wb_rewind_message" => return self.rewind(machine, args),
             "wb_interrupt" => None,
-            // The protocol has no word for a rule to add. Answers to a question go to the machine: a server from before
-            // `answers` would drop them.
-            "wb_approve" if is_none("suggestion") && is_none("answers") => Some(match text("decision")? {
+            // The protocol has no word for a rule to add.
+            "wb_approve" if is_none("suggestion") => Some(match text("decision")? {
                 "allow" => Decision::Allow,
                 "allowSession" => Decision::AllowSession,
                 "deny" => Decision::Deny,
@@ -130,6 +132,13 @@ impl Machines {
             _ => return None,
         };
         let (client, session) = self.over_core(machine, text("threadId")?)?;
+        let answers = match args.get("answers").filter(|answers| !answers.is_null()) {
+            // A server from before `answers` drops them without a word, and the agent would read none. The two came
+            // together, so the feature stands for both.
+            Some(_) if !client.hello()?.features.contains(&Feature::FullWorkspace) => return None,
+            Some(answers) => Some(listed(answers)?),
+            None => None,
+        };
         let idempotency_key = Client::new_key();
         let done = match decision {
             None => {
@@ -145,7 +154,7 @@ impl Machines {
                     request_id: text("requestId")?.into(),
                     decision,
                     message: text("message").map(str::to_owned),
-                    answers: None,
+                    answers,
                     idempotency_key,
                 };
                 change::<AnswerSessionPrompt>(client, args).boxed()
@@ -237,6 +246,19 @@ impl Machines {
         });
         self.changed(machine);
     }
+}
+
+/// The answers to an agent's questions as the protocol has them: a list for each, also where the agent reads one text.
+fn listed(answers: &Value) -> Option<BTreeMap<String, Vec<String>>> {
+    let entries = |answer: &Value| match answer {
+        Value::String(text) => Some(vec![text.clone()]),
+        Value::Array(entries) => entries.iter().map(|entry| entry.as_str().map(str::to_owned)).collect(),
+        _ => None,
+    };
+    let answers = answers.as_object()?.iter();
+    answers
+        .map(|(name, answer)| Some((name.clone(), entries(answer)?)))
+        .collect()
 }
 
 #[cfg(test)]

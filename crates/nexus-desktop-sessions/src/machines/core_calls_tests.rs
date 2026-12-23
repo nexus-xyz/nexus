@@ -2,7 +2,7 @@ use nexus_protocol_client::transport::{Incoming, ServerSide};
 use nexus_workbench::event::ThreadStatus;
 use serde_json::json;
 
-use super::super::core_log::tests::{connect, live, opened, watched};
+use super::super::core_log::tests::{connect, greeted_with, live, opened, watched, watching};
 use super::super::tests::until;
 use super::*;
 
@@ -85,6 +85,42 @@ async fn what_the_person_does_goes_to_the_server_that_has_the_session() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn answers_to_questions_go_to_a_server_that_reads_them() {
+    let machines = opened("calls5");
+    let (_client, mut connections) = connect(&machines);
+    machines.transcript("calls5", "t1", false);
+    let side = greeted_with(&mut connections, &json!(["sessions", "fullWorkspace"])).await;
+    let mut side = watching(side, 2).await;
+    live(&side, 2, &json!([]));
+    let read = |server: &mut super::super::Server| server.followed["t1"].streams_over_core();
+    until("the session", || machines.with_server("calls5", read) == Some(true)).await;
+    let given = |answers: Value| {
+        json!({
+            "threadId": "t1", "requestId": "r_1", "decision": "allow", "message": "This\nRust, Go", "suggestion": null,
+            "answers": answers,
+        })
+    };
+    let answered = machines.call(
+        "calls5",
+        "wb_approve",
+        given(json!({"Which?": "This", "langs": ["Rust", "Go"]})),
+    );
+    let call = next(&mut side).await;
+    assert_eq!(call["call"], "answerSessionPrompt");
+    // The person's own words stay in the log.
+    assert_eq!(call["args"]["message"], "This\nRust, Go");
+    assert_eq!(
+        call["args"]["answers"],
+        json!({"Which?": ["This"], "langs": ["Rust", "Go"]})
+    );
+    answer(&side, &call, json!({"ok": {}}));
+    assert_eq!(answered.await.expect("an answer"), Ok(Value::Null));
+    // A form the protocol has no words for.
+    let other = given(json!({"Which?": {"pick": 1}}));
+    assert!(machines.call_over_core("calls5", "wb_approve", &other).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_only_the_machine_can_do_goes_to_it() {
     let machines = opened("calls2");
     let (_client, mut connections) = connect(&machines);
@@ -94,6 +130,7 @@ async fn what_only_the_machine_can_do_goes_to_it() {
     let read = |server: &mut super::super::Server| server.followed["t1"].streams_over_core();
     until("the session", || machines.with_server("calls2", read) == Some(true)).await;
     let rule = json!({"threadId": "t1", "requestId": "r_1", "decision": "allow", "suggestion": 0});
+    // This server is from before `answers`: it would drop them.
     let answers = json!({"threadId": "t1", "requestId": "r_1", "decision": "allow", "answers": {"Which?": "This"}});
     for args in [rule, answers] {
         assert!(
