@@ -5,11 +5,20 @@
 //! opened after another process's sweep lifted the mark.
 //!
 //! An open never waits for it: it runs under the cache gate, and a sweep's removal can wait on SQLite. While a sweep
-//! holds it, the open answers "not now", as it does while the mark is there, and the pass tries again later.
+//! holds it, the open fails as busy, and the pass tries again later. A sweep can hold it with no mark there, so busy
+//! never reads as "no cache".
+//!
+//! The lock is best-effort when the folder takes no file: two processes that fall back to different places, or to no
+//! file, don't exclude each other. The folder then works as it did before this lock, with the per-process gate alone.
 
+use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// The folders whose lock could not be taken, so each warns once per process.
+static WARNED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 /// A hold on the lock, released when dropped. With no file when the lock could be taken nowhere: the folder then works
 /// as it did before this lock, with the per-process gate alone.
@@ -45,8 +54,14 @@ fn file(root: &Path) -> io::Result<File> {
         .or_else(|_| open(&path_beside(root)))
 }
 
-fn unavailable(error: &io::Error) -> Held {
-    log::warn!("project memory: the cache folder lock wasn't taken: {}", error.kind());
+fn unavailable(root: &Path, error: &io::Error) -> Held {
+    let first = WARNED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(root.to_path_buf());
+    if first {
+        log::warn!("project memory: the cache folder lock wasn't taken: {}", error.kind());
+    }
     Held { _file: None }
 }
 
@@ -54,19 +69,19 @@ fn unavailable(error: &io::Error) -> Held {
 pub(super) fn exclusive(root: &Path) -> Held {
     match file(root).and_then(|file| file.lock().map(|()| file)) {
         Ok(file) => Held::locked(file),
-        Err(error) => unavailable(&error),
+        Err(error) => unavailable(root, &error),
     }
 }
 
-/// Hold the lock shared, without waiting: an open, under the cache gate. None while a sweep holds it.
-pub(super) fn try_shared(root: &Path) -> Option<Held> {
+/// Hold the lock shared, without waiting: an open, under the cache gate. A `WouldBlock` error while a sweep holds it.
+pub(super) fn try_shared(root: &Path) -> io::Result<Held> {
     let file = match file(root) {
         Ok(file) => file,
-        Err(error) => return Some(unavailable(&error)),
+        Err(error) => return Ok(unavailable(root, &error)),
     };
     match file.try_lock_shared() {
-        Ok(()) => Some(Held::locked(file)),
-        Err(TryLockError::WouldBlock) => None,
-        Err(TryLockError::Error(error)) => Some(unavailable(&error)),
+        Ok(()) => Ok(Held::locked(file)),
+        Err(TryLockError::WouldBlock) => Err(io::ErrorKind::WouldBlock.into()),
+        Err(TryLockError::Error(error)) => Ok(unavailable(root, &error)),
     }
 }

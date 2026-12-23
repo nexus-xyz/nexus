@@ -260,11 +260,23 @@ mod tests {
                 ended
             })
         };
-        let _ = other_done.recv_timeout(Duration::from_secs(2));
+        // Give the other sweep the time to lift the mark, as it would without the folder lock.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while ProjectCache::sign_out_pending_at(&root) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         // A new sign-in's sync opens its cache, as `Target::open` does.
         let new = ProjectCache::path(&root, "gw|person|org-2", "prj_2");
-        let open = || gate::locked(|| cleanup::cleared(&root).map(|_held| ProjectCache::open(&new).expect("open")));
-        let opened = open().is_some();
+        let open = || {
+            gate::locked(|| {
+                cleanup::cleared(&root).map(|held| held.map(|_held| ProjectCache::open(&new).expect("open")))
+            })
+        };
+        let first = open();
+        let opened = matches!(first, Some(Ok(_)));
+        let busy = matches!(&first, Some(Err(error)) if error.kind() == std::io::ErrorKind::WouldBlock);
+        drop(first);
+        let refused_busy = busy && other_done.try_recv().is_err();
         go.send(()).expect("let the sweep go");
         assert!(this.join().expect("this sweep"));
         assert!(other.join().expect("the other sweep"));
@@ -273,8 +285,9 @@ mod tests {
             !opened || new.exists(),
             "a cache that opened after the mark was lifted stays"
         );
+        assert!(refused_busy, "the other sweep and the open waited for this sweep");
         // With both sweeps ended, the cache opens and stays.
-        assert!(open().is_some());
+        assert!(matches!(open(), Some(Ok(_))));
         assert!(new.exists());
     }
 
