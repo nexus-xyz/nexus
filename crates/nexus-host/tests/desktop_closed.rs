@@ -4,6 +4,8 @@
 //! - A schedule that is on keeps it up, and its run starts, works and ends.
 //! - A client that says nothing of a sign-in, as the CLI does, starts a session on the saved sign-in, with the MCP
 //!   servers from Settings, and answers its question.
+//! - An agent's tools: the service watches a pull request and stays up for it, and starts a browser of its own. A note
+//!   and a secret, which need the app, are refused at once and say so, also while only the CLI is connected.
 //! - The service and an older app take turns, and what the app saved stays as it was.
 //!
 //! Its agents are the stand-in `claude`, and Gateway a stand-in on a loopback port. No network.
@@ -17,11 +19,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use nexus_desktop_core::settings::Settings;
 use nexus_host::own_account::{Org, Saved, Source};
 use nexus_host::server::SignInBody;
 use nexus_remote::client::{self, Connection};
 use nexus_remote::local::LocalService;
 use nexus_workbench::event::{PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
+use nexus_workbench::mcp_servers;
 use nexus_workbench::schedules::{RunStatus, Schedule, When};
 use nexus_workbench::store::Store;
 use serde_json::{Value, json};
@@ -62,6 +66,19 @@ impl Source for SavedByApp {
     }
 }
 
+/// The app's settings file, for the pull request watch.
+struct SettingsFile(PathBuf);
+
+impl nexus_host::pull_watch::WatchSettings for SettingsFile {
+    fn load(&self) -> Settings {
+        nexus_desktop_core::settings::load(&self.0)
+    }
+
+    fn update(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<Settings, String> {
+        nexus_desktop_core::settings::change_only(&self.0, change)
+    }
+}
+
 /// Not a test of its own: [`service`] starts this binary with it, as the service's process.
 #[test]
 fn the_service_process() {
@@ -69,10 +86,12 @@ fn the_service_process() {
     let (Some(flags), Some(gateway), Some(folder)) = (read(FLAGS), read(GATEWAY), read(SAVED_IN)) else {
         return;
     };
+    let settings = Path::new(&folder).join("settings.json");
     nexus_host::local::set_own_account(Arc::new(SavedByApp {
         gateway,
         folder: folder.into(),
     }));
+    nexus_host::local::set_watch_settings(Arc::new(SettingsFile(settings)));
     nexus_host::lifetime::set_keep_running(Arc::new(|| true));
     let flags: Vec<String> = flags.split_whitespace().map(String::from).collect();
     std::process::exit(nexus_host::local::main(&flags));
@@ -84,8 +103,8 @@ fn service(root: &Path, gateway: &str, idle_exit: Duration) -> LocalService {
     }
     // A newer app wrote the settings: the service does not know one of them.
     let vault = json!({ gateway: SAVED_TOKEN, "https://other.test": "nxc_another" });
-    let settings =
-        json!({ "mcpServers": [{ "name": "tracker", "url": "https://tracker.test/mcp" }], "aNewerSetting": 1 });
+    let settings = json!({ "mcpServers": [{ "name": "tracker", "url": "https://tracker.test/mcp" }], "aNewerSetting": 1,
+                "watchPullRequests": true });
     for (file, saved) in [("vault.json", vault), ("settings.json", settings)] {
         std::fs::write(root.join("saved").join(file), saved.to_string()).expect("what the app saved");
     }
@@ -99,6 +118,10 @@ fn service(root: &Path, gateway: &str, idle_exit: Duration) -> LocalService {
         ("NEXUS_CLAUDE_BIN", env!("CARGO_BIN_EXE_fake-claude").to_string()),
         ("FAKE_CLAUDE_DIR", root.join("memory").display().to_string()),
         ("FAKE_LAUNCH_RECORD", root.join("launch.json").display().to_string()),
+        // The agents' made-up credentials for the app's socket, which a test calls with.
+        ("FAKE_RECORD_SECRETS", "1".into()),
+        ("PATH", format!("{}:/usr/bin:/bin", root.join("bin").display())),
+        ("NEXUS_BROWSER", root.join("bin").join("browser").display().to_string()),
     ];
     LocalService {
         program: "/bin/sh".into(),
@@ -443,4 +466,161 @@ async fn an_older_app_and_the_service_take_turns_and_the_saved_sign_in_stays() {
     for token in [SAVED_TOKEN, OLDER_APPS_TOKEN] {
         assert_eq!(files_with(&local.data, token), Vec::<PathBuf>::new());
     }
+}
+
+/// A program of the test's own in the folder the service's `PATH` starts with.
+fn program(root: &Path, name: &str, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).expect("bin folder");
+    let file = bin.join(name);
+    std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).expect("program");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("executable");
+}
+
+/// Calls one tool as the agent's MCP server does, with the credential its launch got. The reply's text, and how long
+/// it took.
+async fn tool(root: &Path, tools: Option<&str>, name: &str, arguments: Value) -> (String, Duration) {
+    let launch = std::fs::read_to_string(root.join("launch.json")).expect("the launch record");
+    let env = serde_json::from_str::<Value>(&launch).expect("json")["env"].clone();
+    let (address, token) = match tools {
+        Some(_) => (mcp_servers::APP_ADDRESS_VAR, mcp_servers::APP_TOKEN_VAR),
+        None => (mcp_servers::BROWSER_ADDRESS_VAR, mcp_servers::BROWSER_TOKEN_VAR),
+    };
+    let address = env[address]
+        .as_str()
+        .and_then(|text| text.parse().ok())
+        .expect("address");
+    let request = json!({ "token": env[token], "tools": tools, "message": {
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments },
+    }});
+    let asked = std::time::Instant::now();
+    let reply = nexus_task::spawn_blocking(move || {
+        nexus_workbench::app_socket::relay(&address, &request, Duration::from_secs(60)).expect("a reply")
+    })
+    .await
+    .expect("the call");
+    (reply, asked.elapsed())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_tools_work_or_say_why_with_the_desktop_closed() {
+    const PULL: &str = "https://github.com/acme/widgets/pull/7";
+    let root = common::root("closed-tools");
+    let gateway = Gateway::start().await;
+    // Far shorter than the test's wait below: the watch alone keeps the service up.
+    let local = service(&root, &gateway.url, Duration::from_secs(5));
+    let _ends = Ends(local.clone(), root.clone());
+    let calls = root.join("gh-calls");
+    let pull = json!({
+        "number": 7, "title": "Widgets", "url": PULL, "isDraft": false, "state": "OPEN", "statusCheckRollup": [],
+        "reviewDecision": "", "latestReviews": [], "mergeable": "MERGEABLE", "comments": [], "headRefName": "widgets",
+        "baseRefName": "main",
+    });
+    program(
+        &root,
+        "gh",
+        &format!("echo \"$*\" >> '{}'\necho '{pull}'", calls.display()),
+    );
+    program(
+        &root,
+        "browser",
+        &format!(
+            "echo \"$*\" > '{}'\necho 'No usable sandbox!' >&2\nexit 1",
+            root.join("browser-args").display()
+        ),
+    );
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .current_dir(root.join("repo"))
+            .args(args)
+            .status();
+        assert!(done.expect("git").success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", "https://github.com/acme/widgets.git"]);
+    local.start().await.expect("the service starts");
+
+    let cli = plain_client(&local).await;
+    let path = json!({ "path": root.join("repo") });
+    let project = cli.call("wb_project_add", path).await.expect("project");
+    let start = json!({
+        "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+        "effort": null, "via": "nexus", "text": "hello", "images": [], "worktree": null,
+    });
+    let session = cli.call("wb_thread_create", start).await.expect("a session");
+    eventually("the turn's end", Duration::from_secs(20), async || {
+        let args = json!({ "threadId": session["id"], "afterSeq": 0 });
+        let events = cli.call("wb_thread_events", args).await.ok()?;
+        events
+            .as_array()?
+            .iter()
+            .any(|event| event["event"]["kind"] == "turnEnd")
+            .then_some(())
+    })
+    .await;
+
+    // Only the CLI is connected, then nobody: what needs the app is refused at once.
+    let note = json!({ "text": "Widgets are blue." });
+    let secret = json!({ "name": "API_KEY", "reason": "to call the API" });
+    let refused = async || {
+        for (tools, name, arguments) in [
+            (mcp_servers::MEMORY_TOOLS, "remember", &note),
+            (mcp_servers::SECRET_TOOLS, "request_secret", &secret),
+        ] {
+            let (reply, took) = tool(&root, Some(tools), name, arguments.clone()).await;
+            assert!(
+                reply.contains("\"isError\":true") && reply.contains("open"),
+                "{name}: {reply}"
+            );
+            assert!(took < Duration::from_secs(5), "{name} waited {took:?} for an app");
+        }
+    };
+    refused().await;
+    let (watching, _) = tool(
+        &root,
+        Some(mcp_servers::PULL_REQUEST_TOOLS),
+        "watch_pull_request",
+        json!({ "url": PULL }),
+    )
+    .await;
+    assert!(watching.contains("Watching pull request #7"), "{watching}");
+    cli.close();
+    refused().await;
+
+    // The browser is the service's own, on an empty profile in its folder. This one cannot start, and says why.
+    let (opened, _) = tool(&root, None, "browser_open", json!({ "url": "http://127.0.0.1:9/" })).await;
+    assert!(opened.contains("sandbox") && opened.contains("open Nexus"), "{opened}");
+    let arguments = std::fs::read_to_string(root.join("browser-args")).expect("the browser's arguments");
+    assert!(
+        arguments.contains(&format!("--user-data-dir={}", local.data.display())),
+        "{arguments}"
+    );
+    assert!(!arguments.contains("no-sandbox"), "{arguments}");
+
+    // The watch is saved beside what a newer app wrote, and only reads.
+    let settings = std::fs::read_to_string(root.join("saved").join("settings.json")).expect("settings");
+    let settings: Value = serde_json::from_str(&settings).expect("json");
+    assert_eq!(settings["aNewerSetting"], 1);
+    assert_eq!(settings["mcpServers"][0]["name"], "tracker");
+    for call in std::fs::read_to_string(&calls).expect("gh calls").lines() {
+        assert!(call.starts_with("pr view "), "not a read: {call}");
+    }
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert!(local.running().is_some(), "the service stopped with a watch on");
+
+    let (done, _) = tool(
+        &root,
+        Some(mcp_servers::PULL_REQUEST_TOOLS),
+        "unwatch_pull_request",
+        json!({ "url": PULL }),
+    )
+    .await;
+    assert!(!done.contains("\"isError\":true"), "{done}");
+    eventually(
+        "the service stops once nothing is watched",
+        Duration::from_secs(30),
+        async || local.running().is_none().then_some(()),
+    )
+    .await;
 }

@@ -549,6 +549,7 @@ These choices describe the current implementation and its remaining tradeoffs.
 - **The background service watches and browses alone.** With no app connected, it runs the pull request watch, answers
   the agents' pull request tools, and opens a headless Chrome or Chromium with an empty profile for their browser
   tools. It shows no notifications. When an app connects, the app does all of this, so no news is told twice.
+  A note change and `request_secret` need the app: without one, the agent hears so at once.
 
 ## Known gaps
 
