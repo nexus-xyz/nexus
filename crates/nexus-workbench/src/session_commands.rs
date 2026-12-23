@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::api::{Api, UpdateArgs};
 use crate::attachments::{self, About, FileInput};
-use crate::event::{Decision, Image, SessionAgent, WbEvent};
+use crate::event::{Decision, Image, SessionAgent, Via, WbEvent};
 use crate::turn_results::message_turn_id;
 use crate::{
     IMAGE_TYPES, MAX_IMAGE_BYTES, REQUEST_GONE, Result, Workbench, driver, git, now_ms, open_prompts, session_name,
@@ -231,7 +231,10 @@ impl Api {
             .find(|seq| message_turn_id(&session, *seq) == args.message)
             .ok_or(Refusal::NoTurn)?;
         match args.change {
-            QueueChange::Edit { text } => self.queue_edit(session, seq, text).await?,
+            QueueChange::Edit { text, attachments } => {
+                let (images, files) = self.attached(&session, &attachments)?;
+                self.queue_edit_attached(session, seq, text, images, files).await?;
+            }
             QueueChange::Move { position } => {
                 let before = before(&self.wb.waiting_messages(&session), seq, position);
                 self.queue_move(session, seq, before).await?;
@@ -305,26 +308,49 @@ impl Api {
                 .ok_or_else(|| Refusal::Argument("agent", "This host does not know this agent.".into()))?,
             None => now.agent,
         };
-        let can_be_fast = driver::fast_allowed(agent, now.via);
+        let via = match &args.via {
+            Some(_) if args.agent.is_none() => {
+                let reason = "Who pays changes only with the agent.";
+                return Err(Refusal::Argument("via", reason.into()));
+            }
+            Some(via) => {
+                Via::parse(via).ok_or_else(|| Refusal::Argument("via", "This host does not know this payer.".into()))?
+            }
+            None => now.via,
+        };
+        let expected = match &args.expected_agent {
+            Some(expected) => Some(
+                SessionAgent::parse(expected)
+                    .ok_or_else(|| Refusal::Argument("expectedAgent", "This host does not know this agent.".into()))?,
+            ),
+            None => None,
+        };
+        if expected.is_some_and(|expected| expected != now.agent) && agent != now.agent {
+            let reason = "The session's agent changed. Choose the model again.";
+            return Err(Refusal::Argument("expectedAgent", reason.into()));
+        }
+        let can_be_fast = driver::fast_allowed(agent, via);
         if args.fast == Some(true) && !can_be_fast {
             return Err(Refusal::Argument("fast", "This session cannot have fast mode.".into()));
         }
         let mut fast = args.fast.filter(|_| can_be_fast);
-        let (mut model, mut effort) = (args.model, args.effort);
-        if agent != now.agent {
+        let (mut model, mut effort, mut account) = (args.model, args.effort, args.account);
+        // With an expected agent, the switch itself says if the choice still holds, or is made already.
+        if agent != now.agent || expected.is_some_and(|expected| expected != agent) {
             let switch = json!({
                 "threadId": args.session,
-                "expectedAgent": now.agent,
+                "expectedAgent": expected.unwrap_or(now.agent),
                 "agent": agent,
                 "model": model.take().filter(|model| !model.is_empty()),
                 "effort": effort.take().filter(|effort| !effort.is_empty()),
-                "via": now.via,
-                "account": null,
+                "via": via,
+                "account": account.take().filter(|account| !account.is_empty()),
                 "fast": fast.take().unwrap_or(now.fast) && can_be_fast,
             });
             self.call("wb_thread_switch_agent", switch).await?;
         }
-        if model.is_none() && effort.is_none() && args.mode.is_none() && fast.is_none() {
+        let own = model.is_some() || effort.is_some() || args.mode.is_some() || fast.is_some();
+        if !own && account.is_none() && args.orchestration.is_none() {
             return Ok(());
         }
         let changes = UpdateArgs {
@@ -333,6 +359,8 @@ impl Api {
             effort,
             fast,
             permission_mode: args.mode,
+            account,
+            orchestration: args.orchestration,
             ..UpdateArgs::default()
         };
         self.thread_update(changes).await?;
@@ -382,10 +410,11 @@ impl Api {
         Ok(())
     }
 
-    /// `deleteSession`. Work that is only in the session's worktree keeps it.
-    pub async fn delete_session(&self, session: &str) -> Done {
-        let deleted = self.thread_delete(session).await;
-        deleted.map(drop).map_err(|reason| match reason.as_str() {
+    /// `deleteSession`. Work that is only in the session's worktree keeps it, unless the person agreed to lose it
+    /// (`discard`). The answer says what stayed on the disk.
+    pub async fn delete_session(&self, session: &str, discard: bool) -> Done<Option<String>> {
+        let deleted = self.thread_delete_with_options(session, discard).await;
+        deleted.map_err(|reason| match reason.as_str() {
             git::WORKTREE_UNCOMMITTED | git::WORKTREE_UNPUSHED => Refusal::Confirm(reason),
             _ => Refusal::Refused(reason),
         })

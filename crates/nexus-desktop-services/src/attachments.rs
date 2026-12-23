@@ -14,6 +14,8 @@
 //!   first ([`sendable_files`], as `attachment-upload.ts`).
 
 use nexus_desktop_ui::format::attachment_size;
+pub use nexus_desktop_ui::message_file::data_file_type;
+use nexus_desktop_ui::message_file::{self, DATA_FILE_TYPES, extension};
 use nexus_desktop_ui::message_image;
 pub use nexus_desktop_ui::message_image::{
     IMAGE_BYTES, IMAGE_COUNT, IMAGE_TOTAL_BYTES, IMAGE_TYPES, SEND_SIDE, fitted, is_image_type,
@@ -27,7 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use gpui_kit::{ClipboardEntry, ClipboardItem, SharedString};
+use gpui_kit::{App, AppContext as _, ClipboardEntry, ClipboardItem, SharedString};
 use nexus_workbench::attachment_upload::{self, Outgoing, UploadRun};
 use nexus_workbench::attachments::{
     CHUNK_BYTES, Chunk, FileInput, MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES, Progress,
@@ -36,19 +38,6 @@ use serde_json::{Value, json};
 
 use crate::artifact_refs::{self, ArtifactRef};
 
-/// The data files Gateway reads in a chat, by extension (`CHAT_FILE_LIMITS.types` in `api.ts`).
-const DATA_FILE_TYPES: [(&str, &str); 7] = [
-    ("csv", "text/csv"),
-    ("tsv", "text/tab-separated-values"),
-    ("json", "application/json"),
-    ("txt", "text/plain"),
-    ("md", "text/markdown"),
-    ("markdown", "text/markdown"),
-    (
-        "xlsx",
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    ),
-];
 /// Where the composer sends: a chat through Gateway, or a Code session through its agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -59,7 +48,7 @@ pub enum Target {
 /// What a drop takes, under its label: a chat images and data files; a session any file, within its limits.
 pub fn drop_hint(target: Target) -> SharedString {
     match target {
-        Target::Chat => nexus_desktop_ui::i18n::tr("Images, CSV, JSON, text and Excel files"),
+        Target::Chat => nexus_desktop_ui::i18n::tr(message_file::DROP_HINT),
         Target::Code => nexus_desktop_ui::i18n::tr("Up to {count} files · {size} each")
             .replace("{count}", &nexus_workbench::attachments::MAX_FILES.to_string())
             .replace("{size}", &attachment_size(nexus_workbench::attachments::MAX_FILE_BYTES))
@@ -269,11 +258,6 @@ pub fn image_attachment(name: String, media_type: &'static str, bytes: Arc<Vec<u
     }
 }
 
-fn extension(name: &str) -> Option<String> {
-    name.rsplit_once('.')
-        .map(|(_, extension)| extension.to_ascii_lowercase())
-}
-
 /// An image's type from its name's extension.
 pub fn image_type(name: &str) -> Option<&'static str> {
     match extension(name)?.as_str() {
@@ -283,15 +267,6 @@ pub fn image_type(name: &str) -> Option<&'static str> {
         "webp" => Some("image/webp"),
         _ => None,
     }
-}
-
-/// A data file's type from its name's extension, as Gateway reads it (`dataFileType` in `data-files.tsx`).
-pub fn data_file_type(name: &str) -> Option<&'static str> {
-    let extension = extension(name)?;
-    DATA_FILE_TYPES
-        .iter()
-        .find(|(known, _)| *known == extension)
-        .map(|(_, media_type)| *media_type)
 }
 
 fn file_name(path: &Path) -> String {
@@ -745,6 +720,36 @@ pub fn downloads_dir() -> PathBuf {
     dirs::download_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(std::env::temp_dir)
+}
+
+/// Ask where to save `name`, in Downloads under its own name, then write the image's `bytes` or copy the file `from`
+/// there off the UI thread.
+pub fn download(name: String, bytes: Option<Arc<Vec<u8>>>, from: Option<PathBuf>, cx: &mut App) {
+    let picked = cx.prompt_for_new_path(&downloads_dir(), Some(&name));
+    cx.spawn(async move |cx| {
+        let path = match picked.await {
+            Ok(Ok(Some(path))) => path,
+            Ok(Ok(None)) | Err(_) => return,
+            Ok(Err(error)) => {
+                log::warn!("download dialog: {error}");
+                return;
+            }
+        };
+        let written = cx
+            .background_spawn(async move {
+                match (bytes, from) {
+                    (Some(bytes), _) => std::fs::write(&path, bytes.as_slice()),
+                    (None, Some(from)) => std::fs::copy(from, &path).map(|_| ()),
+                    (None, None) => Ok(()),
+                }
+                .map_err(|error| (path, error))
+            })
+            .await;
+        if let Err((path, error)) = written {
+            log::warn!("download {}: {error}", path.display());
+        }
+    })
+    .detach();
 }
 
 /// The name the viewer's save dialog offers for `attachment`: its own name's last part, so a name with folders in it

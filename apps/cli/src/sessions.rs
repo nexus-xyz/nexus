@@ -19,6 +19,7 @@ use crate::cli::cli_client;
 use crate::config::Config;
 use crate::error::{CliError, Error, Result, usage};
 use crate::json::pretty;
+use crate::safe_text::safe_text;
 use crate::sessions_wait;
 use crate::style::{Style, pad_end};
 
@@ -65,6 +66,10 @@ pub const SESSIONS_COMMANDS: &[(&str, &str)] = &[
     (
         "stop <id|name|title>",
         "Stop a session's current turn. Name a session by its id (a word starting with t_), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
+    ),
+    (
+        "answer <id|name|title> <yes|no> [\"<message>\"] [--request ID]",
+        "Answer what a session asks before a tool runs: a cloud session, or one here when no desktop app is installed. show prints the question; --request names one when several wait. In the app, answer it there",
     ),
     (
         "name <id|name|title> [<new-name>] [--clear] [--json]",
@@ -427,7 +432,7 @@ fn number(args: &Args, name: &str) -> Result<Option<u64>> {
 pub fn sessions_help(style: &Style) -> Vec<String> {
     let mut lines = vec![
         format!(
-            "{}  nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp]",
+            "{}  nexus sessions [list|show|wait|start|send|answer|stop|name|connect|disconnect|mcp]",
             style.bold("Usage")
         ),
         String::new(),
@@ -550,6 +555,21 @@ fn print_shown(ctx: &Context, style: &Style, shown: &Value) {
             None => out(&style.dim(status)),
         }
     }
+    let id = shown["id"].as_str().unwrap_or_default();
+    for asked in shown["asks"].as_array().into_iter().flatten() {
+        out("");
+        let summary = asked["summary"].as_str().unwrap_or_default();
+        out(&format!("Asks: {}", safe_text(summary)));
+        // A summary can be the agent's own words, so what would run is there in full.
+        if let Some(tool) = asked["tool"].as_str() {
+            let input = match asked["input"]["command"].as_str() {
+                Some(command) => command.to_owned(),
+                None => pretty(&asked["input"]),
+            };
+            out(&format!("{}: {}", safe_text(tool), safe_text(&input)));
+        }
+        out(&style.dim(&format!("nexus sessions answer {id} <yes|no>")));
+    }
 }
 
 const START_USAGE: &str =
@@ -607,7 +627,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
         "help" => {
             if json {
                 return print(&json!({
-                    "usage": "nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp]",
+                    "usage": "nexus sessions [list|show|wait|start|send|answer|stop|name|connect|disconnect|mcp]",
                     "commands": ["list", "show", "wait", "start", "send", "stop", "name", "connect", "disconnect", "mcp"],
                 }));
             }
@@ -727,6 +747,14 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             }
             Ok(0)
         }
+        "answer" => {
+            word_of(cloud::ANSWER_USAGE)?;
+            Err(CliError::hint(
+                "Nexus for desktop has this computer's sessions, and answers are given there. Nothing was answered.",
+                "Open the session in Nexus to answer it.",
+            )
+            .into())
+        }
         "stop" => {
             let word = word_of("nexus sessions stop <id|name|title>")?;
             person_only(ctx, "stop")?;
@@ -787,7 +815,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
         }
         other => usage(
             format!("Unknown sessions command: {other}."),
-            Some("nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp]"),
+            Some("nexus sessions [list|show|wait|start|send|answer|stop|name|connect|disconnect|mcp]"),
         ),
     }
 }

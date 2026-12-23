@@ -20,7 +20,7 @@ pub use self::memory::{MemoryServer, MemoryTransport, ServerSide, pair};
 #[cfg(unix)]
 pub use self::tokio::UnixTransport;
 #[cfg(not(target_family = "wasm"))]
-pub use self::tokio::{TokioTransport, socket_over};
+pub use self::tokio::{TokioTransport, over};
 
 /// Opens sockets to one server.
 pub trait Transport: MaybeSend + 'static {

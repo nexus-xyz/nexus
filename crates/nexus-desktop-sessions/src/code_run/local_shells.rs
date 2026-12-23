@@ -1,5 +1,5 @@
 //! The commands that a session's agent shares with the person, over the core protocol: for the sessions on this computer,
-//! and on a server over SSH (`machines/ssh_core.rs`).
+//! and on a server over SSH (`machines/core_servers.rs`).
 //!
 //! The Commands pane makes the calls of the workbench's shared terminal ([`nexus_workbench::Workbench::terminal`]).
 //! Here they become the protocol's. The engine is this app's own workbench or the background service

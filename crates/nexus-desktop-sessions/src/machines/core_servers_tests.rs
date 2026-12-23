@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use nexus_remote::Duplex;
 use nexus_remote::machine::{Backoff, CORE_FEATURE, Link, Opened};
 use nexus_workbench::api::{HostInfo, PROTOCOL};
 use serde_json::{Value, json};
@@ -77,11 +76,7 @@ impl Link for Host {
         self.older.update()
     }
 
-    fn token(&self) -> Option<String> {
-        Some(TOKEN.into())
-    }
-
-    fn again(&self) -> BoxFuture<'_, Result<Box<dyn Duplex>, String>> {
+    fn again(&self) -> BoxFuture<'_, Result<Opened, String>> {
         Box::pin(async move {
             self.asked.fetch_add(1, Ordering::SeqCst);
             if !self.up.load(Ordering::SeqCst) {
@@ -95,8 +90,14 @@ impl Link for Host {
                 serves.await;
                 open.fetch_sub(1, Ordering::SeqCst);
             });
-            let client: Box<dyn Duplex> = Box::new(client);
-            Ok(client)
+            Ok(Opened {
+                stream: Box::new(client),
+                token: TOKEN.into(),
+                version: None,
+                keep: None,
+                protects_running_version: false,
+                sign_in: None,
+            })
         })
     }
 }
@@ -173,6 +174,10 @@ async fn an_older_host_gets_no_second_stream() {
         let older = asks(&machines, "list", json!({})).await;
         assert_eq!(older, Err("host_terminal is not served here".into()));
     }
+    assert!(
+        machines.server_engine("m1").await.is_none(),
+        "a start goes the older way"
+    );
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(host.asked(), 0);
 }
@@ -188,7 +193,13 @@ async fn the_older_call_answers_while_the_second_stream_is_down() {
     let older = Err("host_terminal is not served here".to_string());
     assert_eq!(asks(&machines, "list", json!({})).await, older);
     until("the refused stream", || host.asked() > 0).await;
-    assert_eq!(asks(&machines, "list", json!({})).await, older);
+    let start = std::time::Instant::now();
+    for _ in 0..50 {
+        assert_eq!(asks(&machines, "list", json!({})).await, older);
+    }
+    // The connection waits a second or more between two tries.
+    let tries = 2 + u32::try_from(start.elapsed().as_secs()).unwrap_or(u32::MAX);
+    assert!(host.asked() <= tries, "{} streams for 50 looks", host.asked());
 
     host.up.store(true, Ordering::SeqCst);
     assert_eq!(lists(&machines).await[0]["id"], "c1");

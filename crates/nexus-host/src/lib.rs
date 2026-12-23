@@ -431,8 +431,9 @@ pub async fn serve_locked(
         shell: shell.clone(),
         // Every host offers its sessions the shared terminal, as the app does when it runs them: the app's window shows
         // the commands and sends the person's actions (`host_terminal`). On a cloud machine they come through Gateway's
-        // relay, which joins only the machine owner's app.
-        terminal: true,
+        // relay, which joins only the machine owner's app. An engine on this computer with no app (`nexus sessions`) has
+        // nobody to press Run: its agents keep their own shell, and ask as for any other tool.
+        terminal: local.as_ref().is_none_or(|local| local.app_program.is_some()),
         // The app's service counts the phone's commands to `nexus claude` runs and `nexus devices serve` on this
         // computer in Settings › Devices' "Last used", as the app does, from the CLI's own files. A server has none.
         control_records: local

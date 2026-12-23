@@ -183,20 +183,6 @@ async fn installs_reaches_and_updates_a_host_over_a_local_sshd() {
     let Status::Connected { host: info, update } = status(&machines) else {
         unreachable!()
     };
-    // The Commands pane's way to this host: a second stream through `ssh`, for the core protocol.
-    let remote = machines.remote("m1").expect("the server");
-    assert!(remote.takes_core(), "{:?}", info.features);
-    let over_core = async || {
-        let (client, _) = machines.commands_over_ssh("m1").expect("the host takes the protocol");
-        until("the core protocol", 30, || client.hello().is_some()).await;
-        let hello = client.hello().expect("a hello");
-        assert!(
-            hello.features.contains(&nexus_protocol::hello::Feature::CommandHistory),
-            "{hello:?}"
-        );
-        hello.server.version.clone()
-    };
-    println!("core protocol: host {}", over_core().await);
     println!(
         "connected: {} protocol {} on {}",
         info.version, info.protocol, info.machine
@@ -321,6 +307,17 @@ async fn installs_reaches_and_updates_a_host_over_a_local_sshd() {
         crate::code_media::server::files_of(&files).map(|(files, _)| files),
         Ok(vec!["README.md".to_string()])
     );
+    // The server's own engine answers the core protocol over a second stream, and starts sessions by its rules.
+    let engine = machines.server_engine("m1").await.expect("the server's engine");
+    let intent = json!({ "project": project["id"], "text": "hi", "agent": "claude", "branchPrefix": "my team/" });
+    let start = nexus_protocol::start::CreateSessionArgs {
+        intent: serde_json::from_value(intent).expect("an intent"),
+        account: None,
+        idempotency_key: "sshd-1".into(),
+    };
+    let refused = engine.call::<nexus_protocol::ops::CreateSession>(&start).await;
+    println!("createSession over ssh: {refused:?}");
+    assert!(refused.is_err_and(|error| error.code() == Some("start_refused")));
     let created = machines
         .call(
             "m1",
@@ -394,9 +391,6 @@ async fn installs_reaches_and_updates_a_host_over_a_local_sshd() {
         matches!(status(&machines), Status::Connected { .. })
     })
     .await;
-
-    // The new host takes the second stream too.
-    println!("core protocol after the update: host {}", over_core().await);
 
     machines.shutdown();
     until("closed", 10, || status(&machines) == Status::Closed).await;

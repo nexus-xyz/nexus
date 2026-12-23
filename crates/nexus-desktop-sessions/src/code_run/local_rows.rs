@@ -6,14 +6,18 @@
 //!
 //! None from [`SessionLogs::change_session`] sends the change the older way, as in `local_commands.rs`.
 
-use nexus_protocol::args::{ConfigureSessionArgs, UpdateSessionArgs};
-use nexus_protocol::ops::{ConfigureSession, UpdateSession};
+use nexus_protocol::args::{ConfigureSessionArgs, DeleteSessionArgs, UpdateSessionArgs};
+use nexus_protocol::hello::Feature;
+use nexus_protocol::ops::{ConfigureSession, DeleteSession, UpdateSession};
 use nexus_protocol::rows::SessionRow;
 use nexus_protocol::wire::Time;
 use nexus_protocol_client::Client;
-use nexus_workbench::api::UpdateArgs;
+use nexus_workbench::agent_switch::AgentSwitch;
+use nexus_workbench::api::{UpdateArgs, WORKTREE_DELETE_CONFIRMATION_REQUIRED};
+use serde::Deserialize;
+use serde_json::Value;
 
-use super::local_commands::{Did, Not, UNHEARD, change};
+use super::local_commands::{Did, Not, UNHEARD, change, did};
 use super::session_logs::SessionLogs;
 
 /// A change in the protocol's words.
@@ -41,9 +45,6 @@ fn words(args: &UpdateArgs) -> Option<Words> {
         name,
         account,
     } = args.clone();
-    if orchestration.is_some() || account.is_some() {
-        return None;
-    }
     // `settled: false` also keeps the session in the list when its pull request merges.
     let settled = match (settled, keep_listed) {
         (None, None) => None,
@@ -62,7 +63,12 @@ fn words(args: &UpdateArgs) -> Option<Words> {
         || snoozed_until.is_some()
         || continue_at_reset.is_some()
         || name.is_some();
-    let configures = model.is_some() || effort.is_some() || permission_mode.is_some() || fast.is_some();
+    let configures = model.is_some()
+        || effort.is_some()
+        || permission_mode.is_some()
+        || fast.is_some()
+        || orchestration.is_some()
+        || account.is_some();
     let idempotency_key = Client::new_key();
     match (updates, configures) {
         (true, false) => Some(Words::Update(UpdateSessionArgs {
@@ -83,7 +89,10 @@ fn words(args: &UpdateArgs) -> Option<Words> {
             effort,
             mode: permission_mode,
             fast,
+            orchestration,
+            account,
             idempotency_key,
+            ..ConfigureSessionArgs::default()
         })),
         _ => None,
     }
@@ -105,6 +114,10 @@ impl SessionLogs {
     pub(super) async fn change_session(&self, args: &UpdateArgs) -> Did {
         let words = words(args)?;
         let client = self.client()?;
+        // An older engine drops these two, and says that it made the change.
+        if (args.orchestration.is_some() || args.account.is_some()) && !knows_lifecycle(&client) {
+            return None;
+        }
         let answer = match words {
             Words::Update(args) => change::<UpdateSession>(&client, &args, || true).await,
             Words::Configure(args) => {
@@ -119,6 +132,79 @@ impl SessionLogs {
             Err(Not::Heard) => Some(Err(UNHEARD.into())),
         }
     }
+
+    /// Another agent for the session (`wb_thread_switch_agent`), with who pays for it.
+    pub(super) async fn switch_agent(&self, args: &Value) -> Did {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Switch {
+            thread_id: String,
+            #[serde(flatten)]
+            to: AgentSwitch,
+        }
+        let Switch { thread_id, to } = Switch::deserialize(args).ok()?;
+        let client = self.client()?;
+        if !knows_lifecycle(&client) {
+            return None;
+        }
+        let args = ConfigureSessionArgs {
+            session: thread_id,
+            agent: Some(to.agent.as_str().into()),
+            model: Some(to.model.unwrap_or_default()),
+            effort: Some(to.effort.map_or_else(String::new, |effort| effort.as_str().into())),
+            fast: Some(to.fast),
+            expected_agent: Some(to.expected_agent.as_str().into()),
+            via: Some(to.via.as_str().into()),
+            account: Some(to.account.unwrap_or_default()),
+            idempotency_key: Client::new_key(),
+            ..ConfigureSessionArgs::default()
+        };
+        // The engine stops the old agent first. Stop must not wait behind that.
+        let _on_its_way = self.on_its_way(&args.session);
+        did(change::<ConfigureSession>(&client, &args, || true).await)
+    }
+
+    /// Deletes a session: the answer of `wb_thread_delete`, when `name` is that call. It says what stayed on the disk.
+    pub(super) async fn delete_call(&self, name: &str, args: &Value) -> Option<Result<Value, String>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Delete {
+            thread_id: String,
+            #[serde(default)]
+            discard_uncommitted: bool,
+            /// The person can be asked, so work that would be lost is a question and not a refusal.
+            #[serde(default)]
+            offer_discard_uncommitted: bool,
+        }
+        if name != "wb_thread_delete" {
+            return None;
+        }
+        let args = Delete::deserialize(args).ok()?;
+        let client = self.client()?;
+        if !knows_lifecycle(&client) {
+            return None;
+        }
+        let delete = DeleteSessionArgs {
+            session: args.thread_id,
+            discard_uncommitted: args.discard_uncommitted.then_some(true),
+            idempotency_key: Client::new_key(),
+        };
+        match change::<DeleteSession>(&client, &delete, || true).await {
+            Ok(answer) => Some(Ok(answer.left.into())),
+            Err(Not::Done(Some(error))) if error.code == "confirmation_required" && args.offer_discard_uncommitted => {
+                Some(Err(WORKTREE_DELETE_CONFIRMATION_REQUIRED.into()))
+            }
+            Err(Not::Done(_)) => None,
+            Err(Not::Heard) => Some(Err(UNHEARD.into())),
+        }
+    }
+}
+
+/// Whether the engine reads the later arguments of a stop, a delete, a new agent and an edited message. An older one
+/// drops them.
+pub(super) fn knows_lifecycle(client: &Client) -> bool {
+    let hello = client.hello();
+    hello.is_some_and(|hello| hello.features.contains(&Feature::SessionLifecycle))
 }
 
 #[cfg(test)]

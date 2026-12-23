@@ -43,12 +43,12 @@ mod core_log;
 mod core_place;
 mod core_queue;
 mod core_rows;
+mod core_servers;
 mod core_shells;
 mod core_tabs;
 mod hooks;
 mod machine_browser;
 mod server_tools;
-mod ssh_core;
 pub(crate) use core_calls::Unheard;
 pub(crate) use core_queue::waits_on_gateway;
 pub use hooks::{MachineHooks, Told};
@@ -261,8 +261,10 @@ struct Server {
     /// What changed while the connect's `wb_overview` read was on its way. It is newer than that read, so the read
     /// leaves it as it is.
     since_read: Option<SinceRead>,
-    /// The core protocol of a server's host, once a window used it.
-    core: Option<ssh_core::SshCore>,
+    /// The core protocol to a server's engine, once a call needed it (`machines/core_servers.rs`).
+    engine: Option<nexus_protocol_client::Client>,
+    /// The sessions' shared commands, as a Commands pane read them from that engine.
+    shells: Arc<crate::code_run::local_shells::LocalShells>,
 }
 
 /// The projects and sessions that a call's answer or a push changed after `wb_overview` was asked for.
@@ -277,6 +279,16 @@ struct SinceRead {
 }
 
 impl Server {
+    /// Its connections close. The host and its sessions keep running.
+    fn close(&self) {
+        if let Some(engine) = &self.engine {
+            engine.close();
+        }
+        if let Reach::Ssh(remote) = &self.reach {
+            remote.close();
+        }
+    }
+
     /// Keep the connect's read of the projects and sessions, under what changed since it was asked for.
     /// Answers what the hooks are told of it.
     fn read_overview(&mut self, projects: Vec<Project>, threads: Vec<ThreadSummary>) -> Vec<Told> {
@@ -634,9 +646,7 @@ impl Machines {
             state.servers = servers;
         }
         for server in gone {
-            if let Reach::Ssh(remote) = &server.reach {
-                remote.close();
-            }
+            server.close();
             // Removed, or at another address: its forwards reach the old one.
             self.close_previews(Some(&server.setting.id));
             self.known_features.forget(&server.setting.id);
@@ -666,18 +676,16 @@ impl Machines {
             threads: HashMap::new(),
             followed: HashMap::new(),
             since_read: None,
-            core: None,
+            engine: None,
+            shells: Arc::default(),
         }
     }
 
     /// The app is quitting: the connections close; the hosts and their sessions keep running.
     pub fn shutdown(&self) {
-        if let Ok(mut state) = self.state.lock() {
-            for server in &mut state.servers {
-                server.core = None;
-                if let Reach::Ssh(remote) = &server.reach {
-                    remote.close();
-                }
+        if let Ok(state) = self.state.lock() {
+            for server in &state.servers {
+                server.close();
             }
         }
         if let Some(cloud) = self.cloud_machines() {
@@ -1281,8 +1289,8 @@ impl Machines {
     }
 
     /// The person's action on a session's shared terminal on server or cloud machine `machine`, from the window that
-    /// checked it: over the core protocol of a server's host (`ssh_core.rs`), else the host's `host_terminal`, over SSH
-    /// or through Gateway's relay (`Cloud::call`). A Commands pane's poll does not wake a sleeping cloud machine
+    /// checked it: through a server's own engine (`core_servers.rs`), else the host's `host_terminal`, over SSH or
+    /// through Gateway's relay (`Cloud::call`). A Commands pane's poll does not wake a sleeping cloud machine
     /// ([`nexus_remote::activity::terminal_wakes`]): it waits for the connection instead.
     pub fn terminal(
         &self,
@@ -1308,10 +1316,10 @@ impl Machines {
                 return answered;
             }
         };
-        let over_ssh = self.commands_over_ssh(machine);
+        let there = self.commands_there(machine);
         let (thread, op) = (thread.to_owned(), op.to_owned());
         self.runtime.spawn_boxed(async move {
-            if let Some((client, shells)) = over_ssh
+            if let Some((client, shells)) = there
                 && let Some(done) = shells.call(Some(client), &thread, &op, &args).await
             {
                 let _ = answer.send(done);

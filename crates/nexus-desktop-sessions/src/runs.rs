@@ -14,6 +14,7 @@ use nexus_workbench::event::{Decision, Effort, PermissionMode, ThreadSummary};
 use nexus_workbench::{GitState, draft};
 use serde_json::{Map, Value, json};
 
+use crate::code_run::engine_start::{Engine, For, Start};
 use crate::code_run::{CodeEvent, CodeRunner, NewSession};
 use crate::machines::{CallError, Machines};
 
@@ -907,6 +908,18 @@ impl Runs {
         let prefix = crate::desktop_settings::load().branch_prefix;
         crate::code_run::runtime().spawn_boxed(async move {
             let created = async {
+                if let Some(engine) = machines.server_engine(&machine).await {
+                    let whose = For::Server {
+                        branch_prefix: prefix.clone(),
+                    };
+                    match Engine::Service(engine).start(&new, whose).await? {
+                        Start::Session(id) => {
+                            machines.listed(&machine, &id).await;
+                            return Ok(id);
+                        }
+                        Start::Older(_) | Start::OlderThere => {}
+                    }
+                }
                 if new.worktree && new.review.is_none() && new.base.is_none() {
                     let value = machines
                         .call(&machine, "wb_worktree_bases", json!({ "projectId": new.project_id }))
@@ -950,10 +963,11 @@ impl Runs {
                     .call(&machine, call, json!(args))
                     .await
                     .map_err(|_| "The server's answer was lost.".to_string())??;
-                serde_json::from_value::<ThreadSummary>(value).map_err(|error| error.to_string())
+                let thread = serde_json::from_value::<ThreadSummary>(value);
+                thread.map(|thread| thread.id).map_err(|error| error.to_string())
             };
             let event = match created.await {
-                Ok(thread) => CodeEvent::Created { draft, id: thread.id },
+                Ok(id) => CodeEvent::Created { draft, id },
                 Err(error) => CodeEvent::StartFailed {
                     draft,
                     error: crate::machine_view::plain_error(&error),
