@@ -225,7 +225,7 @@ async fn prove_engine_start(wb: &Workbench, project: &str, enabled: bool) {
         Ok(started) if enabled => {
             let made = wb.record(&started.session).expect("the session").summary;
             assert_eq!(made.provider.as_ref().map(|id| id.as_str()), Some("key:test"));
-            assert_eq!(made.branch, None);
+            assert_eq!(made.worktree, None);
         }
         Err(why) if !enabled => assert_eq!(param(why).as_deref(), Some("provider")),
         other => panic!("{other:?}"),
