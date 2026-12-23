@@ -80,7 +80,7 @@ nexus.inc's web app locally with `NEXUS_GPUI_WEB_URL=http://127.0.0.1:8765` and 
 ## Addresses
 
 Each chat has its own address, in nexus.inc's scheme: `<base>/<org>` for a new chat, `<base>/<org>/sessions/<id>` for
-a chat, `<base>/<org>/board` for Channels as they were last open (`src/route.rs`). Opening a chat adds its address to the tab's history; Back, Forward and reload reopen it, and
+a chat, `<base>/<org>/board` for Channels as they were last open, `<base>/<org>/settings/preferences` for Settings (`src/route.rs`). Opening a chat adds its address to the tab's history; Back, Forward and reload reopen it, and
 the tab's title is the chat's. The sample chats use the org `preview`.
 
 The page names the base: `<meta name="nexus-base" content="">` serves the app from the root (nexus.inc's scheme), a path
@@ -99,6 +99,11 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
   the open chat.
 - A long chat lays out only the messages on screen (`src/transcript.rs`). It follows a growing answer only while the
   end shows.
+- The gear at the sidebar's foot opens Settings, drawn with Desktop's pieces (`src/settings.rs`). The app draws one page
+  so far, Preferences: "Reduce motion" and "Show replies", kept in this browser. The list has every other page of
+  Settings the person may see (`src/settings_pages.rs`), and those open nexus.inc's. At nexus.inc's root the gear opens
+  nexus.inc's own Settings until nexus.inc hands `/settings/preferences` over in its boot data (`owns`), so no setting
+  goes missing. The copy for screen readers names the page and the way in; it does not have the switches yet.
 - The browser keeps its shortcuts and its zoom (Ctrl + wheel, pinch, Ctrl + plus). The app takes Ctrl+A and Ctrl+Z only
   in the composer, and Ctrl or Cmd + K everywhere.
 - Under 640 px wide the window shows one column: the chat list, or the open chat with a way back. A home address

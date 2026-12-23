@@ -41,6 +41,7 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-owner-only", GUEST),
     ("workspace-shared-extras", GUEST),
     ("workspace-extras-owner-only", GUEST),
+    ("agent-work-owner-only", GUEST),
     (
         "account",
         "this host has no list of the person's organizations and projects",
@@ -147,10 +148,56 @@ fn summary(row: &Value) -> Map<String, Value> {
         let from = json!({"threadId": from["session"], "title": from["title"], "agent": from["agent"]});
         summary.insert("handoffFrom".to_owned(), from);
     }
+    if let Some(details) = row.get("details") {
+        summary.extend(stored(details));
+    }
     // A scenario's agent that no host knows stands for one with no fast mode.
     let known = row["agent"].as_str().and_then(SessionAgent::parse);
     let agent = known.unwrap_or(SessionAgent::Nexus);
     summary.insert("agent".to_owned(), agent.as_str().into());
+    summary
+}
+
+/// What the store holds of a row's `details`.
+fn stored(details: &Value) -> Map<String, Value> {
+    let mut summary = Map::new();
+    for (field, own) in [
+        ("costUsd", "costUsd"),
+        ("contextTokens", "contextTokens"),
+        ("contextWindow", "contextWindow"),
+        ("account", "account"),
+        ("source", "sourceThreadId"),
+        ("group", "groupId"),
+        ("startedBy", "spawnedBy"),
+        ("orchestration", "orchestration"),
+        ("crossProject", "crossProject"),
+    ] {
+        if let Some(value) = details.get(field) {
+            summary.insert(own.to_owned(), value.clone());
+        }
+    }
+    if details["provider"]
+        .as_str()
+        .is_some_and(|id| id.starts_with("subscription:"))
+    {
+        summary.insert("via".to_owned(), "subscription".into());
+    }
+    let pulls = json!({"pullRequest": details["pullRequest"], "pullRequests": details["pullRequests"]});
+    if let Some(worktree) = details.get("worktree") {
+        let mut worktree = worktree.clone();
+        worktree["path"] = "/a/worktree".into();
+        worktree["pullRequest"] = pulls["pullRequest"].clone();
+        worktree["pullRequests"] = pulls["pullRequests"].clone();
+        worktree["review"] = details["review"].clone();
+        if let Some(changes) = worktree.get_mut("changes") {
+            changes["fileCount"] = changes["files"].take();
+            changes["files"] = json!([]);
+            changes["seq"] = 1.into();
+        }
+        summary.insert("worktree".to_owned(), worktree);
+    } else if let Some(urls) = details.get("pullRequests") {
+        summary.insert("pullRequests".to_owned(), urls.clone());
+    }
     summary
 }
 

@@ -65,7 +65,8 @@ fn the_servers_list_says_which_prompts_are_open() {
 #[test]
 fn a_prompt_offers_only_what_the_agent_takes() {
     let takes = [Decision::Allow, Decision::AllowAlways, Decision::Deny];
-    let asks = Asks::of(&[], &[prompt("rq_1", PromptKind::Approval, &takes)]);
+    let log = Log::read(&events(&[approval("rq_1")]), None);
+    let asks = Asks::of(&log.blocks, &[prompt("rq_1", PromptKind::Approval, &takes)]);
     let expected = Choices {
         allow: true,
         session: false,
@@ -84,16 +85,33 @@ fn a_prompt_for_another_kind_of_app_does_not_show() {
 
 #[test]
 fn a_prompt_with_no_event_shows_its_one_line() {
-    let asks = Asks::of(&[], &[prompt("rq_1", PromptKind::Approval, &[Decision::Allow])]);
+    let takes = [Decision::Allow, Decision::AllowSession, Decision::Deny];
+    let asks = Asks::of(&[], &[prompt("rq_1", PromptKind::Approval, &takes)]);
     let [
         Block::Approval {
-            tool, summary, input, ..
+            tool,
+            summary,
+            input,
+            description,
+            ..
         },
     ] = &asks.blocks[..]
     else {
         panic!("the prompt shows");
     };
     assert_eq!(summary, "Asks rq_1");
+    assert_eq!(
+        description.as_deref(),
+        Some("Nexus has not loaded the full request. If it does not load, open this session in Desktop to review it.")
+    );
+    assert_eq!(
+        asks.choices("rq_1"),
+        Choices {
+            allow: false,
+            session: false,
+            deny: true
+        }
+    );
     assert_eq!(
         nexus_desktop_transcript::prompts::words::payload(None, tool, input),
         "Asks rq_1",

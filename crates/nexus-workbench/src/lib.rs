@@ -1504,6 +1504,7 @@ struct Live {
     launch_stop: tokio::sync::Notify,
     /// The agent's protocol for this run: what goes on its stdin, what its stdout means.
     protocol: Mutex<Box<dyn Protocol>>,
+    protocol_wake: tokio::sync::Notify,
     /// Orders turn state transitions and their log rows. Take before state, and release before status writes.
     turn_order: Mutex<()>,
     /// Held across each status write of this run (`refresh_status`, a turn end, the final one), so the writes land
@@ -1583,6 +1584,10 @@ impl Live {
             .filter_map(|out| match out {
                 Out::Reply(line) => {
                     self.send(line);
+                    None
+                }
+                Out::ProtocolWake => {
+                    self.protocol_wake.notify_one();
                     None
                 }
                 // A response can release the driver's queued prompt as soon as this lock drops.
@@ -6877,6 +6882,7 @@ impl Workbench {
             recovery_identity: self.inner.host.update_recovery_identity().unwrap_or_default(),
             scope: record.scope.clone(),
             protocol: Mutex::new(protocol),
+            protocol_wake: tokio::sync::Notify::new(),
             status: Mutex::new(()),
             turn_order: Mutex::new(()),
             tx,
@@ -7334,8 +7340,24 @@ impl Workbench {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
         live.state().sandbox = windows_policy;
+        let startup_directory = if let Some(project) = trust.limited_project {
+            let prepared =
+                live.protocol()
+                    .limit_project_settings(project, &mut launch.spawn, config.instructions.as_deref());
+            match prepared {
+                Ok(directory) => directory,
+                Err(error) => {
+                    drop(local_run.take());
+                    self.end_unspawned(launch.nexus_session.clone()).await;
+                    return fail(self, error, None);
+                }
+            }
+        } else {
+            None
+        };
+        let startup_path = startup_directory.as_ref().map(tempfile::TempDir::path);
         if record.summary.provider.is_none() && !launch.session_mcp.cloud_without_tools {
-            self.arm(&record, &live, &mut launch.spawn, &mut launch.session_mcp)
+            self.arm(&record, &live, &mut launch.spawn, &mut launch.session_mcp, startup_path)
                 .await;
         }
         start_timing::mark("arm");
@@ -7568,7 +7590,8 @@ impl Workbench {
             self.end_unspawned(launch.nexus_session.clone()).await;
             return fail(self, error, None);
         }
-        let prepared = agent_sandbox::prepare_launch(&launch.spawn, agent, &thread_id, sandbox).await;
+        let process_spawn = launch.spawn.with_working_directory(startup_path);
+        let prepared = agent_sandbox::prepare_launch(&process_spawn, agent, &thread_id, sandbox).await;
         #[cfg(feature = "muse")]
         if agent == SessionAgent::Muse
             && let Ok((start, _)) = &prepared
@@ -7795,6 +7818,7 @@ impl Workbench {
                         }
                     }
                     () = billing.tick(&live) => {}
+                    () = live.protocol_wake.notified() => {}
                     // Raw lines, decoded leniently: one bad byte must not stop the reading, or the agent blocks on a
                     // full pipe. A line cut off by another branch stays in `buffer`, and the next read goes on with it.
                     read = reader.next(&mut buffer) => {
@@ -7861,6 +7885,7 @@ impl Workbench {
                     status
                 }
             };
+            drop(startup_directory);
             #[cfg(feature = "vibe")]
             drop(vibe_instructions);
             this.finish(&thread_id, &live, exit_of(status), started).await;
@@ -8756,9 +8781,13 @@ impl Workbench {
                 self.quiet_if_tripped(thread_id);
             }
             Out::Reply(line) => live.send(line),
-            Out::Close => {
+            Out::ProtocolWake => live.protocol_wake.notify_one(),
+            Out::Close | Out::Terminate => {
                 let mut state = live.state();
                 state.explained = true;
+                if matches!(out, Out::Terminate) && !state.reaped {
+                    process::kill(state.pid);
+                }
                 #[cfg(feature = "muse")]
                 if live.agent == SessionAgent::Muse && !state.initialized && !state.reaped {
                     // A Muse process stuck during startup may never read EOF.

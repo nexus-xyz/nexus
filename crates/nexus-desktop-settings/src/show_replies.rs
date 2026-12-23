@@ -4,8 +4,10 @@
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_ui::buttons::focusable;
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tokens;
 use nexus_session_types::reply_reveal::ReplyStreaming;
 
 use crate::kit;
@@ -27,6 +29,7 @@ pub fn render<F: Fn(ReplyStreaming, &mut Window, &mut App) + 'static>(
         let pick = pick.clone();
         h_flex()
             .id(SharedString::from(format!("show-replies-{mode:?}")))
+            .debug_selector(move || format!("show-replies-{mode:?}"))
             .items_start()
             .gap(px(10.))
             .py(px(4.))
@@ -38,6 +41,9 @@ pub fn render<F: Fn(ReplyStreaming, &mut Window, &mut App) + 'static>(
                     .child(div().text_size(px(13.)).child(tr(mode.label())))
                     .child(kit::note(tr(mode.detail()), palette)),
             )
+            .when(locked.is_none(), |row| {
+                focusable(row.rounded(px(tokens::radius::INLINE)), palette)
+            })
             .when(locked.is_none() && !on, |row| {
                 row.cursor_pointer()
                     .on_click(move |_, window, cx| pick(mode, window, cx))
