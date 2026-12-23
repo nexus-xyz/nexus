@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, OnceLock};
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -24,7 +25,7 @@ pub(crate) struct Driver {
     session: Option<String>,
     closed: bool,
     setup: session::Setup,
-    project: Option<ProjectCheck>,
+    project: Arc<OnceLock<ProjectCheck>>,
     redactor: Redactor,
     opening: Option<Opening>,
     next_id: i64,
@@ -60,7 +61,7 @@ enum Request {
 }
 
 impl Driver {
-    pub(crate) fn new(start: &Start) -> Self {
+    pub(crate) fn new(start: &Start, project: Arc<OnceLock<ProjectCheck>>) -> Self {
         Self {
             cwd: start.cwd.into(),
             resume: start.resume.then(|| start.native_id.into()),
@@ -70,7 +71,7 @@ impl Driver {
             session: None,
             closed: false,
             setup: session::Setup::default(),
-            project: None,
+            project,
             redactor: Redactor::default(),
             opening: None,
             next_id: 0,
@@ -110,7 +111,7 @@ impl Driver {
     }
 
     fn trusted(&self) -> bool {
-        self.project.as_ref().is_some_and(|check| check.trust.is_trusted())
+        self.project.get().is_some_and(|check| check.trust.is_trusted())
     }
 
     fn send_open(&mut self, version: String, moved: bool) -> Result<Out, String> {
@@ -148,7 +149,7 @@ impl Driver {
         if !session["activeTurnId"].is_null() {
             return Err("Muse Code has a running turn. Stop it in Muse Code and try again.".into());
         }
-        if let Some(project) = &self.project {
+        if let Some(project) = self.project.get() {
             project.check()?;
         }
         self.setup.check_deadline()?;
@@ -341,10 +342,6 @@ impl Protocol for Driver {
 
     fn child_ready(&mut self) {
         self.setup.arm_deadline();
-    }
-
-    fn project_trusted(&mut self, check: ProjectCheck) {
-        self.project = Some(check);
     }
 
     fn session_mcp(&mut self, mcp: crate::mcp_servers::SessionMcp) {

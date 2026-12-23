@@ -10,6 +10,7 @@ use std::pin::Pin;
 
 use serde_json::Value;
 
+use crate::LaunchRequest;
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
 use crate::mcp_servers::{McpServer, Values};
@@ -22,6 +23,7 @@ pub(crate) mod codex;
 #[cfg(feature = "copilot")]
 mod copilot;
 pub(crate) mod grok;
+mod launch;
 pub(crate) mod local_acp;
 #[cfg(feature = "muse")]
 pub(crate) mod muse;
@@ -40,6 +42,8 @@ pub use opencode_mcp::opencode_read_actions;
 mod mcp_delivery_tests;
 
 pub use antigravity::args as legacy_acp_args;
+pub(crate) use launch::end_launch_leftovers;
+pub use launch::{LaunchSteps, Launching, PayerCheck, SpawnFacts, StderrFilter};
 pub use nexus::Nexus;
 
 pub(crate) fn mode_restart_notice(agent: &str) -> String {
@@ -141,7 +145,6 @@ pub enum AppTools {
     },
     CodexOverride,
     AcpHttp(&'static crate::acp::AppHttp),
-    #[cfg(feature = "muse")]
     SessionHttp,
     NotOffered,
 }
@@ -298,13 +301,30 @@ pub struct LinkedPolicy {
     pub children_ready_to_count: bool,
 }
 
-/// The trait every session agent implements, in `src/harness/<agent>.rs`. No method has a default body: a new agent
-/// does not build until its file says each one, and a capability it lacks is a stated value.
+/// The trait every session agent implements, in `src/harness/<agent>.rs`. A capability the agent lacks is a stated
+/// value. The launch hooks default to the shared launch behavior.
 pub trait Harness: Sync {
     /// The agent's own arguments for one run.
     fn args(&self, start: &Start, run: &RunFacts) -> Vec<String>;
     /// The protocol for one run of its process.
     fn protocol(&self, start: &Start) -> Box<dyn Protocol>;
+    /// Refuse a request before preparing the launch.
+    fn refuse_request(&self, _request: &LaunchRequest) -> Result<(), String> {
+        Ok(())
+    }
+    fn payer_check(&self) -> PayerCheck {
+        PayerCheck::Shared
+    }
+    /// Text for a permission mode outside this agent's offered modes.
+    fn mode_refusal(&self, _mode: PermissionMode, _offered: &[PermissionMode]) -> Option<String> {
+        None
+    }
+    fn launch(&self, start: &Start) -> Launching {
+        Launching {
+            protocol: self.protocol(start),
+            steps: None,
+        }
+    }
     /// What a running agent of this version accepts. None: no task control, for an older or unknown version or an
     /// agent with none.
     fn capabilities(&self, version: Option<&str>) -> Option<AgentCapabilities>;
@@ -469,25 +489,6 @@ mod tests {
             assert_eq!(caps.commands, expected);
             assert_eq!(caps.version.as_deref(), Some("1.0.0"));
         }
-    }
-
-    /// Require an explicit implementation except for the optional restart rule.
-    #[test]
-    fn harness_requires_explicit_behavior_except_for_restart_policy() {
-        let source = include_str!("mod.rs");
-        let start = source
-            .find("pub trait Harness: Sync {")
-            .unwrap_or_else(|| panic!("no Harness trait"));
-        let body = &source[start..];
-        let end = body.find("\n}\n").unwrap_or_else(|| panic!("the trait does not close"));
-        let body = &body[body.find('{').map_or(0, |at| at + 1)..end];
-        for line in body.lines().map(str::trim).filter(|line| !line.starts_with("//")) {
-            assert!(
-                !line.contains('{') || line.starts_with("fn mode_change_requires_restart("),
-                "a Harness method has a default body: {line}"
-            );
-        }
-        assert!(body.matches("fn ").count() >= 10, "the trait's methods were not read");
     }
 
     /// Each agent reaches its own harness: the names the app and the CLI log show, and the model id it takes.
