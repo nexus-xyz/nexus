@@ -564,3 +564,86 @@ fn a_narrow_ground_keeps_lifted_notes_in_the_desk_pile_which_opens_and_closes(cx
     assert!(cx.debug_bounds("pdf-desk-pile").is_none());
     assert!(desk_bounds(cx, &id).is_some());
 }
+
+#[gpui_kit::test]
+fn a_passage_notes_card_peeks_and_lifts_as_a_card_stuck_on_a_page_does(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(
+        dir.0.join("paper.pdf"),
+        crate::pdf::tests::pdf_pages(&[
+            "BT /F1 12 Tf 72 700 Td (Shallow networks can approximate any function.) Tj ET",
+            "BT /F1 12 Tf 72 700 Td (Deep ones generalize better.) Tj ET",
+        ]),
+    )
+    .unwrap();
+    let (view, cx) = open(&dir, ReadMode::Continuous, cx);
+    zoom(&view, 0.5, cx);
+    // Its first page's text, then a note on the passage "Shallow networks" (its card under the line).
+    for _ in 0..200 {
+        let read = view.update(cx, |view, _| {
+            let canvas = pdf_of(view).canvas.as_mut().unwrap();
+            canvas.engine.text(0);
+            canvas.texts.contains_key(&0)
+        });
+        if read {
+            break;
+        }
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    view.update_in(cx, |view, window, cx| {
+        let canvas = pdf_of(view).canvas.as_mut().unwrap();
+        canvas.selection = Some((
+            crate::reader::Mark { page: 0, glyph: 0 },
+            crate::reader::Mark { page: 0, glyph: 15 },
+        ));
+        assert!(view.highlight_selection(Some(crate::pdf_notes::Hue::Mint), true, window, cx));
+        cx.notify();
+    });
+    settle(&view, cx);
+    let id = view.update(cx, |view, _| {
+        pdf_of(view).notes.notes.as_ref().unwrap().all()[0].id.clone()
+    });
+    // Words on its card (a card left empty is a highlight again), then typing ends.
+    cx.simulate_input("deep vs shallow");
+    view.update_in(cx, |view, window, cx| {
+        view.stop_editing(true, window, cx);
+        view.focus_pdf(window, cx);
+    });
+    settle(&view, cx);
+    assert!(
+        matches!(
+            view.update(cx, |view, _| pdf_of(view).notes.notes.as_ref().unwrap().all()[0]
+                .kind
+                .clone()),
+            Kind::Passage(_)
+        ),
+        "a passage note"
+    );
+    let card = card_bounds(cx, &id).expect("the passage's card, drawn as any card");
+
+    // Resting on it peeks through it.
+    let off = card.origin + point(px(-30.), card.size.height + px(60.));
+    rest(cx, off, std::time::Duration::from_millis(400));
+    rest(cx, card.center(), PEEK_DWELL * 2);
+    assert!(peeked(&view, &id, cx), "after {PEEK_DWELL:?} on it");
+    rest(cx, off, std::time::Duration::ZERO);
+
+    // L lifts it to the desk; its place under the passage stays outlined; L again puts it back there.
+    view.update(cx, |view, _| pdf_of(view).notes.selected = Some(id.clone()));
+    cx.simulate_keystrokes("l");
+    cx.run_until_parked();
+    assert!(lifted(&view, &id, cx).is_some(), "lifted");
+    assert!(card_bounds(cx, &id).is_none(), "off the page");
+    let outline = home_bounds(cx, &id).expect("its place outlined");
+    assert!(same(outline, card), "{outline:?} at {card:?}");
+    assert!(desk_bounds(cx, &id).is_some(), "on the desk");
+    view.update(cx, |view, _| pdf_of(view).notes.selected = Some(id.clone()));
+    cx.simulate_keystrokes("l");
+    cx.run_until_parked();
+    assert_eq!(lifted(&view, &id, cx), None, "put back");
+    assert!(same(card_bounds(cx, &id).expect("back under its passage"), card));
+    assert!(home_bounds(cx, &id).is_none() && desk_bounds(cx, &id).is_none());
+}

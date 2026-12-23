@@ -414,10 +414,9 @@ pub(super) fn paint(pdf: &PdfPages, place: PagePlace, marks: &mut PageMarks, cx:
             marks
                 .over
                 .push(flag(pdf, note, place.page, [x, middle], passages, palette, cx));
-            // Its card, at its offset from the passage where it is found now.
-            if note.lifted.is_none()
-                && let Some(at) = card_at(pdf, note).filter(|at| at.page == place.file_page())
-            {
+            // Its card, at its offset from the passage where it is found now; while it is lifted, its outline there
+            // (`pdf_cards::card`, as for a card stuck on a page).
+            if let Some(at) = card_at(pdf, note).filter(|at| at.page == place.file_page()) {
                 marks
                     .over
                     .extend(super::pdf_cards::card(pdf, note, place, [at.x, at.y], cx));

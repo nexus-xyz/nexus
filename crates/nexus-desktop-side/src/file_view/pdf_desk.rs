@@ -209,6 +209,10 @@ impl FileView {
         let middle = corner + point(px(size_px[0] / 2.), px(size_px[1] / 2.));
         let page = page_at(pdf, middle);
         let desk = desk_of(pdf);
+        // A passage's card is placed from the passage's first line where it is found now, as it is drawn.
+        let line = super::pdf_passages::card_at(pdf, &note)
+            .zip(note.card.as_ref())
+            .map(|(at, card)| PagePoint::new(at.page, at.x - card.offset[0], at.y - card.offset[1]));
         let Some(notes) = pdf.notes.notes.as_mut() else {
             return true;
         };
@@ -217,7 +221,7 @@ impl FileView {
                 let from_page = (f32::from(if n == 0 { corner.x } else { corner.y }) - hit.origin[n]) / hit.scale;
                 from_page.min(hit.size[n] - size[n]).max(0.)
             });
-            notes.update(id, |note| land(note, hit.page, home))
+            notes.update(id, |note| land(note, hit.page, home, line))
         } else if let Some(desk) = desk.filter(|desk| desk.has_room(size_px[0])) {
             let spot = desk.keep(
                 DeskSpot {
@@ -244,8 +248,9 @@ impl FileView {
 
 /// `note`, dropped on the page `page` with its top left at `home` (points): a loose note is stuck there; a lifted one is
 /// put back, at the drop point when it is a card stuck on a page (`DROP_REHOMES`), or moved by as much from its
-/// passage when it is on the passage's own page, else at its old home.
-fn land(note: &mut Note, page: usize, home: [f32; 2]) {
+/// passage when it is on the passage's own page, else at its old home. A passage is where `line` says it is found now
+/// (its first line's top left), else where it was marked.
+fn land(note: &mut Note, page: usize, home: [f32; 2], line: Option<PagePoint>) {
     match &mut note.kind {
         Kind::Desk { .. } => {
             note.kind = Kind::Spot {
@@ -253,9 +258,10 @@ fn land(note: &mut Note, page: usize, home: [f32; 2]) {
             };
         }
         Kind::Spot { at } if DROP_REHOMES => *at = PagePoint::new(page, home[0], home[1]),
-        Kind::Passage(passage) if DROP_REHOMES && passage.at.page == page => {
+        Kind::Passage(passage) if DROP_REHOMES && line.unwrap_or(passage.at).page == page => {
+            let line = line.unwrap_or(passage.at);
             if let Some(card) = &mut note.card {
-                card.offset = [home[0] - passage.at.x, home[1] - passage.at.y];
+                card.offset = [home[0] - line.x, home[1] - line.y];
             }
         }
         _ => {}
@@ -382,7 +388,7 @@ mod tests {
             Hue::Mint,
             None,
         );
-        land(&mut loose, 3, [20., 30.]);
+        land(&mut loose, 3, [20., 30.], None);
         assert_eq!(
             loose.kind,
             Kind::Spot {
@@ -399,7 +405,7 @@ mod tests {
             None,
         );
         lifted.lifted = Some(DeskSpot { x: 900., y: 100. });
-        land(&mut lifted, 2, [50., 60.]);
+        land(&mut lifted, 2, [50., 60.], None);
         assert_eq!(
             lifted.kind,
             Kind::Spot {
@@ -407,6 +413,41 @@ mod tests {
             }
         );
         assert_eq!(lifted.lifted, None, "put back");
+    }
+
+    #[test]
+    fn a_lifted_passage_card_dropped_on_a_page_keeps_its_place_from_where_the_passage_is_found_now() {
+        use crate::pdf_anchor::{TextAnchor, TextPosition, TextQuote};
+        use crate::pdf_notes::Passage;
+        // Marked on page 2; found now on page 3, its first line at (72, 300).
+        let mut passage = Note::new(
+            Kind::Passage(Passage {
+                anchor: TextAnchor {
+                    quote: TextQuote {
+                        exact: "deep networks".into(),
+                        prefix: String::new(),
+                        suffix: String::new(),
+                    },
+                    position: TextPosition { page: 2, start: 0 },
+                },
+                at: PagePoint::new(2, 72., 100.),
+                text: "deep networks".into(),
+            }),
+            Hue::Iris,
+            Some(Card::default()),
+        );
+        passage.lifted = Some(DeskSpot { x: 900., y: 100. });
+        let line = Some(PagePoint::new(3, 72., 300.));
+        // Dropped on page 3, where it is found: its card sits where it was dropped, measured from that line.
+        let mut dropped = passage.clone();
+        land(&mut dropped, 3, [100., 340.], line);
+        assert_eq!(dropped.card.as_ref().unwrap().offset, [28., 40.]);
+        assert_eq!(dropped.lifted, None);
+        // Dropped on the page it was first marked on, no longer its own: it goes back as it was.
+        let mut elsewhere = passage.clone();
+        land(&mut elsewhere, 2, [100., 140.], line);
+        assert_eq!(elsewhere.card, passage.card);
+        assert_eq!(elsewhere.lifted, None);
     }
 
     #[test]
