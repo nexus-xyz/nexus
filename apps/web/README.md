@@ -215,7 +215,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/lines.rs` | A chat's events as the lines the transcript shows. |
 | `src/outbox.rs` | Messages on their way to Nexus. |
 | `src/health.rs` | What to say while Nexus is out of reach. |
-| `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
+| `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message`, `composer_parts` and `composer_strip`. |
 | `src/model_menu.rs` | The composer's model picker: the chip, and its menu with a search. For a Code session it has the reasoning and the permissions too. |
 | `src/cloud/settings.rs` | What a session runs with, what there is to pick, and `configureSession`. |
 | `src/images.rs` | Images and data files in a chat's message: pasted, dropped or picked, shown as cards over the text, and uploaded before the message goes. |
