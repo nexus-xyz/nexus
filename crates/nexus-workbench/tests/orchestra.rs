@@ -11,6 +11,8 @@ mod check_usage;
 mod model_alias;
 #[path = "orchestra/read_session_result.rs"]
 mod read_session_result;
+#[path = "orchestra/schedule_enable.rs"]
+mod schedule_enable;
 #[path = "orchestra/session_choice.rs"]
 mod session_choice;
 #[path = "orchestra/session_place.rs"]
@@ -1145,6 +1147,7 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__inbox_edit",
                 "mcp__nexus_app__inbox_read",
                 "mcp__nexus_app__list_schedules",
+                "mcp__nexus_app__request_schedule_enable",
                 "mcp__nexus_app__check_usage",
             ]
         );

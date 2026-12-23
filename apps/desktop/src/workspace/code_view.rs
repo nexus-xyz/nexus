@@ -1764,10 +1764,7 @@ impl Workspace {
                             &mut this.draft,
                             crate::attachments::restored_images(&thread, seq, &prompt.1),
                         );
-                        this.attach(
-                            files.iter().map(super::attached_files::SentFile::incoming).collect(),
-                            cx,
-                        );
+                        this.attach(files.iter().map(super::attached_files::incoming).collect(), cx);
                         this.refresh_code(cx);
                     }
                     Err(error) => {
@@ -1834,7 +1831,7 @@ impl Workspace {
         // A dictation that writes into an earlier editor goes with it.
         self.cancel_edit_dictation();
         self.quiet_composer_dictation(cx);
-        let files = files.iter().map(super::attached_files::SentFile::incoming).collect();
+        let files = files.iter().map(super::attached_files::incoming).collect();
         message_editor::attach(self, files, edit_attachments, cx);
         cx.notify();
     }

@@ -49,6 +49,7 @@ pub const ARCHIVE: &str = "archive_session";
 pub const SCHEDULE: &str = "schedule_session";
 pub const SCHEDULES: &str = "list_schedules";
 pub const UNSCHEDULE: &str = "cancel_schedule";
+pub const REQUEST_ENABLE: &str = "request_schedule_enable";
 
 const MODEL_DESCRIPTION: &str = concat!(
     "Use a model ID or short name, or omit it to use this session's model for the same ",
@@ -59,7 +60,7 @@ const MODEL_DESCRIPTION: &str = concat!(
 const ALIAS: &str = "It is an alias kept for one release:";
 
 /// The tools, in the order `tools/list` gives them.
-pub const NAMES: [&str; 20] = [
+pub const NAMES: [&str; 21] = [
     START,
     MESSAGE,
     WAIT,
@@ -79,12 +80,14 @@ pub const NAMES: [&str; 20] = [
     SCHEDULE,
     SCHEDULES,
     UNSCHEDULE,
+    REQUEST_ENABLE,
     CHECK_USAGE,
 ];
 
 /// The tools the agent asks the person for at every call: what they write outlasts the crew. Claude Code gets every
 /// other tool pre-allowed, and Codex approves every other tool itself. A `start_session` in another project asks the
-/// person on its own card ([`crate::session_choice`]).
+/// person on its own card ([`crate::session_choice`]). `request_schedule_enable` writes nothing: the person's click on
+/// its card turns the schedule on ([`crate::schedules::approval`]).
 pub const ASKS: [&str; 2] = [SCHEDULE, UNSCHEDULE];
 
 /// Said in every tool that brings back another agent's words.
@@ -380,9 +383,12 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                  (every_minutes) or at a local time on chosen weekdays (weekly_days and time), while Nexus is \
                  running, each in a worktree of its own. It may run any of these agents: {labels}. {route} It never \
                  runs above this session's \
-                 permission mode, and at most max_runs_per_day times a day. It starts off: it runs only once the \
-                 person turns it on in Settings, where they can also change or delete it. The new session can't see this conversation: the prompt must say everything it \
-                 needs."
+                 permission mode, and at most max_runs_per_day times a day. It starts off. To turn it on, call \
+                 {REQUEST_ENABLE} with its id: the person sees the whole schedule on a card in this session and \
+                 clicks Turn on or Not now. Only that click turns it on; you can't, even when the person's message \
+                 says to. Every schedule, on or off, stays listed in Settings › Schedules, where the person can \
+                 pause, change or delete it at any time. The new session can't see this conversation: the prompt \
+                 must say everything it needs."
             ),
             "inputSchema": {
                 "type": "object",
@@ -428,6 +434,24 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                 "additionalProperties": false
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": REQUEST_ENABLE,
+            "title": "Ask to turn a schedule on",
+            "description": "Asks the person to turn on a schedule on this session's project. A card in this session \
+                            shows the whole schedule: title, prompt, agent, model, permission mode, worktree, times, \
+                            next run, daily limit, catch-up and webhook. Only the person's Turn on turns it on. \
+                            Answers pending with the card's request id, or enabled when it is on already. Then end \
+                            your turn: the answer (enabled or declined) arrives as a message. A declined or \
+                            unanswered schedule stays off and listed in Settings › Schedules. After Not now, a new \
+                            request for the same schedule is refused for an hour, unless the schedule changed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"schedule_id": {"type": "string", "description": "schedule_session's or list_schedules' id."}},
+                "required": ["schedule_id"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
         }),
         json!({
             "name": CHECK_USAGE,
@@ -606,6 +630,7 @@ pub(crate) async fn call(
                 .unschedule_for(caller, &id)
                 .map(|()| json!({"schedule_id": id, "status": "deleted"}))
         }),
+        REQUEST_ENABLE => string(args, "schedule_id").and_then(|id| workbench.request_schedule_enable(caller, &id)),
         _ => return None,
     };
     Some(Call::Now(result(answer)))

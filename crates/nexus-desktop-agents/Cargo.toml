@@ -19,6 +19,7 @@ muse = ["nexus-workbench/muse"]
 test-support = []
 
 [dependencies]
+nexus-session-types = { workspace = true }
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
