@@ -191,6 +191,14 @@ fn gateways_quiet_turn_reads_with_its_reason() {
 }
 
 #[test]
+fn gateways_per_run_card_is_no_turn_and_keeps_its_reason() {
+    let card = read_card(&fixture("run_card_per_run.json")).expect("a card");
+    assert_eq!(card.turn, None);
+    assert_eq!(card.legacy_reason, Some(LegacyReason::Image));
+    assert_eq!(card.message.as_deref(), Some("What is in this screenshot?"));
+}
+
+#[test]
 fn gateways_worker_end_turn_reads_with_the_turn_that_started_the_worker() {
     let card = read_card(&fixture("run_card_worker_end.json")).expect("a card");
     let turn = card.turn.expect("a turn");

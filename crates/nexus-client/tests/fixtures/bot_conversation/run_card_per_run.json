@@ -1,0 +1,19 @@
+{
+  "id": "brun_12",
+  "botId": "bot_shepherd",
+  "status": "queued",
+  "attempt": 0,
+  "readOnly": false,
+  "sessionIds": [],
+  "spendMicros": 0,
+  "queuedAt": "2026-12-21T12:00:00Z",
+  "source": "chat",
+  "message": "What is in this screenshot?",
+  "botSessionId": "bss_shepherd",
+  "turn": {
+    "kind": "message",
+    "generation": 4,
+    "state": "per_run",
+    "legacyReason": "image"
+  }
+}
