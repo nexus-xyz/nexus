@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use futures::StreamExt as _;
+use nexus_protocol::session::SessionsChanged;
 use nexus_protocol_client::transport::Incoming;
 use nexus_workbench::core_test::{Facts, PlayedSession};
 use nexus_workbench::reply_stream::ReplyStreaming;
@@ -11,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::super::draft_admission::LOCAL_DRAFT_TEST;
 use super::super::session_logs::tests::{App, SCOPE, event, hello};
+use super::State;
 use crate::code::{CodeProject, CodeSession};
 use crate::machines::tests::until;
 
@@ -153,6 +155,52 @@ async fn the_engines_list_is_the_stores_list() {
     // After a switch of the organization, nothing of the one before may show.
     app.logs().leave();
     assert_eq!(told(), None);
+}
+
+/// The engine says a long list in pages.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_of_more_than_one_page_is_whole() {
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let app = App::new("list-pages");
+    let stored = || {
+        app.reader
+            .overview()
+            .0
+            .expect("projects")
+            .iter()
+            .map(|project| project.sessions.len())
+            .sum::<usize>()
+    };
+    let before = stored();
+    for at in 0..201 {
+        plays(&app, &format!("s{at}"), None, at, json!({}));
+    }
+    assert_eq!(stored(), before + 201);
+    app.serves(ReplyStreaming::default());
+    let told = || app.logs().sessions(|rows| Some(rows.count()));
+    until("a list", || told().is_some()).await;
+    assert_eq!(told(), Some(before + 201));
+}
+
+/// A connection can drop between two pages.
+#[test]
+fn a_list_that_was_cut_off_starts_again() {
+    let page = |id: &str, more: bool| -> SessionsChanged {
+        let row = json!({"id": id, "kind": "code", "title": "T", "state": "ready", "busy": false, "openPrompts": 0,
+            "queued": 0, "where": {"kind": "thisComputer"}, "org": null, "project": null, "agent": null, "model": null,
+            "parent": null, "archived": false, "createdAt": "2026-12-22T06:30:00Z", "updatedAt": "2026-12-22T06:59:00Z"});
+        serde_json::from_value(json!({"reset": true, "more": more, "rows": [row]})).expect("a push")
+    };
+    let mut state = State::default();
+    state.start();
+    state.take(page("deleted-while-away", true));
+    state.start();
+    state.take(page("a", true));
+    assert!(!state.live);
+    state.take(page("b", false));
+    let mut ids: Vec<_> = state.known.keys().map(String::as_str).collect();
+    ids.sort_unstable();
+    assert_eq!((state.live, ids), (true, vec!["a", "b"]));
 }
 
 /// An engine that does not know the details is asked once, and the store stays the source.

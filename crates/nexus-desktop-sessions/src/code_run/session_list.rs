@@ -27,7 +27,7 @@ struct State {
     watch: u64,
     task: Option<tokio::task::AbortHandle>,
     known: HashMap<String, SessionRow>,
-    /// A whole list comes in pages: what it says so far.
+    /// A whole list comes in pages, each with `reset`: what they say so far.
     coming: Option<HashMap<String, SessionRow>>,
     /// `known` is the list now.
     live: bool,
@@ -46,9 +46,15 @@ impl State {
         self.live = false;
     }
 
+    /// The engine says the whole list from its first page, so a list that was cut off does not go on.
+    fn start(&mut self) {
+        self.coming = None;
+        self.live = false;
+    }
+
     fn take(&mut self, push: SessionsChanged) {
         let rows = push.rows.into_iter().map(|row| (row.id.clone(), row));
-        if push.reset {
+        if push.reset && self.coming.is_none() {
             self.coming = Some(HashMap::new());
         }
         if let Some(coming) = &mut self.coming {
@@ -137,7 +143,7 @@ impl SessionLogs {
             // The engine is away. It says the whole list once it is back.
             Next::Status(_) => state.live = false,
             Next::Item(Some(WatchItem::Started { .. })) => {
-                state.live = false;
+                state.start();
                 let tells = client
                     .hello()
                     .is_some_and(|hello| hello.features.contains(&Feature::SessionDetails));
