@@ -181,6 +181,66 @@ async fn stop_and_answers_go_over_the_protocol() {
     assert_eq!(logs.interrupt(id, || true).await, Some(Ok(())));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_older_calls_go_over_the_protocol() {
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let id = "commands-5";
+    let app = open(id).await;
+    let logs = app.logs();
+    let call = |name: &'static str, mut args: Value| {
+        args["threadId"] = json!(id);
+        async move { logs.call(name, &args).await }
+    };
+    let done = Some(Ok(()));
+    for text in ["One", "Two"] {
+        let args = json!({"text": text, "images": [], "files": [], "queued": true});
+        assert_eq!(call("wb_send_files", args).await, done);
+    }
+    let turns = |seqs: &[i64]| Some(seqs.iter().map(|seq| message_turn_id(id, *seq)).collect::<Vec<_>>());
+    until("the messages", || logs.waiting(id) == turns(&[3, 4])).await;
+    assert_eq!(call("wb_queue_hold", json!({"seq": 3, "on": true})).await, done);
+    assert_eq!(call("wb_queue_edit", json!({"seq": 3, "text": "One more"})).await, done);
+    assert_eq!(call("wb_queue_hold", json!({"seq": 3, "on": false})).await, done);
+    assert_eq!(call("wb_queue_move", json!({"seq": 4, "before": 3})).await, done);
+    until("the first place", || logs.waiting(id) == turns(&[4, 3])).await;
+    assert_eq!(call("wb_queue_cancel", json!({"seq": 4})).await, done);
+    assert_eq!(call("wb_queue_steer", json!({"seq": 3})).await, done);
+    let asks = json!({
+        "kind": "approval", "requestId": "p1", "tool": "Bash", "input": {"command": "ls"},
+        "description": null, "suggestions": [], "parent": null, "toolUseId": null,
+    });
+    app.session.does(event(asks)).expect("a prompt");
+    let answer = json!({"requestId": "p1", "decision": "allow", "message": null, "suggestion": null, "answers": null});
+    assert_eq!(call("wb_approve", answer).await, done);
+    let kept = stored(&app, id);
+    let kinds = kinds(&kept);
+    for kind in [
+        "queueEdit",
+        "queueMove",
+        "queueCancel",
+        "queueSteer",
+        "approvalResolved",
+    ] {
+        assert!(kinds.contains(&kind), "{kind}: {kept:?}");
+    }
+
+    // The older way has these: no word, files, an id of its own, a restart.
+    let file = json!([{"name": "a.txt"}]);
+    for (name, args) in [
+        ("wb_rewind_message", json!({"seq": 3})),
+        ("wb_send_files", json!({"text": "Look", "images": [], "files": file})),
+        ("wb_send", json!({"text": "Look", "images": [], "messageId": "m1"})),
+        ("wb_stop", json!({"restart": true})),
+        (
+            "wb_approve",
+            json!({"requestId": "p1", "decision": "allow", "answers": {"Which?": "A"}}),
+        ),
+    ] {
+        assert_eq!(call(name, args).await, None, "{name}");
+    }
+    assert_eq!(call("wb_interrupt", json!({})).await, done);
+}
+
 /// The next call of the app, past its watch.
 async fn call(side: &mut nexus_protocol_client::transport::ServerSide) -> Value {
     serde_json::from_str(&side.receive().await.expect("a call")).expect("JSON")

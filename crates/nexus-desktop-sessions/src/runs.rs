@@ -350,7 +350,7 @@ impl Runs {
             return calls(name, args);
         }
         let read = match self {
-            Runs::Here(runner) => runner.git(move |api| async move { api.call(name, args).await }),
+            Runs::Here(runner) => runner.call(name, args),
             Runs::There(relay) => relay.machines.call(&relay.machine, name, args),
         };
         settle(read, limit, |answer| match answer {

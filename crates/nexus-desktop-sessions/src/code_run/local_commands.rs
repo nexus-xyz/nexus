@@ -25,6 +25,8 @@ use nexus_protocol::turns::Decision as Asked;
 use nexus_protocol_client::{CallError, Client, Status};
 use nexus_workbench::event::{Decision, WbEvent};
 use nexus_workbench::turn_results::message_turn_id;
+use serde::Deserialize;
+use serde_json::{Map, Value};
 
 use super::session_logs::SessionLogs;
 use crate::attachments::{Attachment, Draft};
@@ -43,6 +45,41 @@ const PIECE: usize = 512 * 1024;
 const MAX_IMAGE: usize = 20 * 1024 * 1024;
 
 const UNHEARD: &str = "Nexus did not hear whether this was done. Look at the session before you try again.";
+
+/// The arguments of the older calls that [`SessionLogs::call`] knows. A call has some of them.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Older {
+    thread_id: String,
+    #[serde(default)]
+    seq: Option<i64>,
+    #[serde(default)]
+    before: Option<i64>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    images: Vec<Value>,
+    #[serde(default)]
+    files: Vec<Value>,
+    #[serde(default)]
+    queued: bool,
+    #[serde(default)]
+    message_id: Option<String>,
+    #[serde(default)]
+    on: bool,
+    #[serde(default)]
+    restart: bool,
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    decision: Option<Decision>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    suggestion: Option<usize>,
+    #[serde(default)]
+    answers: Option<Map<String, Value>>,
+}
 
 enum Not {
     /// The engine did not do it.
@@ -96,6 +133,52 @@ impl Drop for Sending<'_> {
 }
 
 impl SessionLogs {
+    /// The older call `name`, for the parts of the app that name their calls: a prompt's card, a side chat, a page's
+    /// comments. None for a call that is not here, or that brings files.
+    pub(super) async fn call(&self, name: &str, args: &Value) -> Did {
+        let known = [
+            "wb_send",
+            "wb_send_files",
+            "wb_interrupt",
+            "wb_stop",
+            "wb_approve",
+            "wb_queue_cancel",
+            "wb_queue_edit",
+            "wb_queue_move",
+            "wb_queue_hold",
+            "wb_queue_steer",
+        ];
+        if !known.contains(&name) {
+            return None;
+        }
+        let args = Older::deserialize(args).ok()?;
+        if !args.images.is_empty() || !args.files.is_empty() {
+            return None;
+        }
+        let id = args.thread_id.as_str();
+        let change = match name {
+            // A message with an id of its own is told apart by it on the older way.
+            "wb_send" | "wb_send_files" if args.message_id.is_none() => {
+                return self.send(id, &args.text?, &Draft::default(), args.queued, None).await;
+            }
+            "wb_interrupt" => return self.interrupt(id, || true).await,
+            "wb_stop" if !args.restart => return self.stop(id).await,
+            "wb_approve" if args.answers.is_none() => {
+                let request = args.request_id?;
+                return self
+                    .answer(id, &request, args.decision?, args.message, args.suggestion)
+                    .await;
+            }
+            "wb_queue_move" => return self.move_queued(id, args.seq?, args.before).await,
+            "wb_queue_cancel" => QueueChange::Cancel,
+            "wb_queue_edit" => QueueChange::Edit { text: args.text? },
+            "wb_queue_hold" => QueueChange::Hold { held: args.on },
+            "wb_queue_steer" => QueueChange::SendNow,
+            _ => return None,
+        };
+        self.change_queue(id, args.seq?, change, None).await
+    }
+
     /// A message with its attachments. `queued`: it waits for the turn that runs, else it joins that turn.
     /// `authority`: the account of the person who typed it here.
     pub(super) async fn send(

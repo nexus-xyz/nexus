@@ -1669,6 +1669,17 @@ impl CodeRunner {
         self.ask(command)
     }
 
+    /// The older call `name`: over the core protocol when it has the words (`local_commands.rs`).
+    pub(crate) fn call(&self, name: &'static str, args: Value) -> Answer<Value> {
+        let logs = self.session_logs();
+        self.ask(move |api| async move {
+            match logs.call(name, &args).await {
+                Some(done) => done.map(|()| Value::Null),
+                None => api.call(name, args).await,
+            }
+        })
+    }
+
     /// Whether this build runs the sessions' commands itself. Over the background service, Commands work in this window
     /// ([`CodeRunner::terminal`]), but cannot move to another one.
     pub fn commands_in_process(&self) -> bool {
