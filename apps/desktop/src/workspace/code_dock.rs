@@ -330,9 +330,15 @@ impl Workspace {
 
     /// Deny, with the reason typed, if any; the field empties.
     pub(super) fn deny_with_reason(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, request, ..)) = self.pending_request() else {
+            return;
+        };
         let Some(dock) = self.dock_mut() else {
             return;
         };
+        if !dock.permissions.notes_request(&request) {
+            return;
+        }
         let reason = dock.reason.clone();
         let message = reason.read(cx).value().trim().to_string();
         reason.update(cx, |state, cx| state.set_value("", window, cx));

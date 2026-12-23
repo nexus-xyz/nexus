@@ -43,6 +43,7 @@ impl Workspace {
                 .and_then(|block| tool_request(block))
                 .map(str::to_owned);
             queue.reviewing = small;
+            queue.noting = false;
             queue.scroll.set_offset(point(px(0.), px(0.)));
         } else {
             queue.collapsed = !queue.collapsed;
@@ -107,7 +108,10 @@ impl Workspace {
         view.dock.permissions.keep_focus = true;
         view.dock.menu = None;
         let reason = view.dock.reason.clone();
-        reason.update(cx, |state, cx| state.focus(window, cx));
+        reason.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.focus(window, cx);
+        });
         cx.notify();
     }
 
@@ -204,7 +208,10 @@ impl Workspace {
             }
             RequestAct::Deny => {
                 let simple = self.simple_approvals();
-                let message = if !simple && let View::Code(view) = &mut self.view {
+                let message = if !simple
+                    && let View::Code(view) = &mut self.view
+                    && view.dock.permissions.notes_request(&id)
+                {
                     let message = view.dock.reason.read(cx).value().trim().to_string();
                     view.dock.reason.update(cx, |state, cx| state.set_value("", window, cx));
                     Some(message).filter(|message| !message.is_empty())
@@ -308,6 +315,9 @@ impl Workspace {
                 },
                 open,
             };
+            if request.open.is_some() {
+                queue.scroll_to_review(rows.len());
+            }
             let (row, answers) = permission::request_row(request, &on, palette);
             rows.push(row);
             footer = footer.or(answers);

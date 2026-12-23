@@ -1,23 +1,13 @@
 //! Use the full-card formatter's action to check what a Desktop notification can show.
 
-use nexus_desktop_transcript::permission_input::directory;
 use nexus_desktop_transcript::prompts::preview::complete_action;
 use nexus_workbench::event::{SessionAgent, WbEvent};
 
-pub(crate) fn buttons(
-    event: &WbEvent,
-    agent: Option<SessionAgent>,
-    session_folder: impl FnOnce() -> Option<String>,
-) -> crate::notify::Buttons {
+pub(crate) fn buttons(event: &WbEvent, agent: Option<SessionAgent>) -> crate::notify::Buttons {
     let exact = match event {
         WbEvent::Approval { tool, input, .. } if matches!(tool.as_str(), "Bash" | "exec_command") => match agent {
-            // A local Codex command in its own folder needs no separate folder line.
-            Some(SessionAgent::Codex) => directory(input)
-                .filter(|_| input["environmentId"].as_str() == Some("local"))
-                .and_then(|_| session_folder())
-                .and_then(|folder| complete_action(agent, tool, input, Some(&folder))),
+            Some(SessionAgent::Codex) | None => None,
             Some(_) => complete_action(agent, tool, input, None),
-            None => None,
         },
         WbEvent::Approval { tool, input, .. } => complete_action(agent, tool, input, None),
         _ => None,
@@ -31,7 +21,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_recorded_codex_notification_allows_once_in_its_session_folder() {
+    fn a_recorded_codex_command_notification_opens_the_request() {
         use nexus_workbench::driver::{Out, Start};
         use nexus_workbench::event::PermissionMode;
 
@@ -77,48 +67,21 @@ mod tests {
         let WbEvent::Approval { request_id, .. } = &event else {
             unreachable!("only approval events are selected");
         };
-        let codex = Some(SessionAgent::Codex);
-        let matching = buttons(&event, codex, || Some(folder.to_owned()));
-        assert_eq!(matching.allows.as_deref(), Some(request_id.as_str()));
-        assert_eq!(matching.reviews, None);
-        for (agent, own_folder) in [(codex, Some("/another/folder")), (codex, None), (None, Some(folder))] {
-            let review = buttons(&event, agent, || own_folder.map(str::to_owned));
-            assert_eq!(review.allows, None);
-            assert_eq!(review.reviews.as_deref(), Some(request_id.as_str()));
-        }
-
-        for (agent, environment, reported_folder) in [
-            (codex, None, None),
-            (None, None, None),
-            (codex, None, Some(folder)),
-            (codex, Some("other"), Some(folder)),
-            (codex, Some("local"), None),
-        ] {
-            let mut incomplete = event.clone();
-            let WbEvent::Approval { input, .. } = &mut incomplete else {
-                unreachable!();
-            };
-            let fields = input.as_object_mut().expect("recorded input");
-            for (key, value) in [("environmentId", environment), ("cwd", reported_folder)] {
-                if let Some(value) = value {
-                    fields.insert(key.into(), json!(value));
-                } else {
-                    fields.remove(key);
-                }
-            }
-            let review = buttons(&incomplete, agent, || Some(folder.to_owned()));
-            let case = format!("{agent:?} in environment {environment:?}, folder {reported_folder:?}");
-            assert_eq!(review.allows, None, "{case}");
-            assert_eq!(review.reviews.as_deref(), Some(request_id.as_str()), "{case}");
+        for agent in [Some(SessionAgent::Codex), None] {
+            let review = buttons(&event, agent);
+            assert_eq!(review.allows, None, "{agent:?}");
+            assert_eq!(review.reviews.as_deref(), Some(request_id.as_str()), "{agent:?}");
         }
     }
 
     #[test]
     fn a_notification_uses_the_same_complete_action_as_the_card() {
-        for (input, quick) in [
-            (json!({"command": "make check"}), true),
-            (json!({"command": "make", "args": ["check"]}), false),
-            (json!({"command": "make check", "cwd": "/work"}), false),
+        let claude = Some(SessionAgent::Claude);
+        for (agent, input, quick) in [
+            (claude, json!({"command": "make check"}), true),
+            (None, json!({"command": "make check"}), false),
+            (claude, json!({"command": "make", "args": ["check"]}), false),
+            (claude, json!({"command": "make check", "cwd": "/work"}), false),
         ] {
             let event = WbEvent::Approval {
                 request_id: "request".into(),
@@ -130,7 +93,7 @@ mod tests {
                 parent: None,
                 feature: None,
             };
-            let buttons = buttons(&event, Some(SessionAgent::Claude), || None);
+            let buttons = buttons(&event, agent);
             assert_eq!(buttons.allows.as_deref(), quick.then_some("request"));
             assert_eq!(buttons.reviews.as_deref(), (!quick).then_some("request"));
         }

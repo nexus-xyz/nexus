@@ -2633,11 +2633,7 @@ impl GpuiHost {
                     .unwrap_or_default();
                 // The title is filled in from the store: the session's name and project (`notify::headline`).
                 let body = crate::notify::body(&message, Some(&context));
-                let buttons = crate::notification_approval::buttons(&event.event, agent, || {
-                    let store = crate::local_store::open_in(&self.data).ok()??;
-                    let folder = nexus_workbench::reader::folder(&store, &event.thread_id).ok()?;
-                    folder.path.into_os_string().into_string().ok()
-                });
+                let buttons = crate::notification_approval::buttons(&event.event, agent);
                 crate::notify::show_moment(moment, None, &event.thread_id, &title, &body, buttons);
             }
             Emit::Thread(thread) => {

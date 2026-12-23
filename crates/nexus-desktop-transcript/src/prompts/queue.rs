@@ -15,6 +15,8 @@ pub struct PermissionQueue {
     pub open: Option<String>,
     /// The notification's request, while its session history loads.
     review_request: Option<String>,
+    /// The reviewed row still needs to be scrolled into view.
+    review_scroll: std::cell::Cell<bool>,
     /// Requests whose answer is on its way.
     busy: HashSet<String>,
     settled: HashSet<String>,
@@ -73,6 +75,18 @@ impl PermissionQueue {
         self.follow(blocks);
     }
 
+    /// Place the reviewed row at the top of the viewport once the view knows its position.
+    pub fn scroll_to_review(&self, row: usize) {
+        if self.review_scroll.take() && self.reviewing {
+            self.scroll.scroll_to_top_of_item(row);
+        }
+    }
+
+    /// Whether the reason field belongs to this request.
+    pub fn notes_request(&self, id: &str) -> bool {
+        self.noting && self.open.as_deref() == Some(id)
+    }
+
     pub fn follow(&mut self, blocks: &[Block]) {
         let before = self.open.clone();
         let ids: HashSet<_> = blocks.iter().filter_map(open_request).map(str::to_owned).collect();
@@ -109,6 +123,7 @@ impl PermissionQueue {
                 self.open = self.review_request.take();
                 self.collapsed = false;
                 self.reviewing = true;
+                self.review_scroll.set(true);
             } else if blocks
                 .iter()
                 .any(|block| matches!(block, Block::Approval { request_id, .. } if request_id == id))

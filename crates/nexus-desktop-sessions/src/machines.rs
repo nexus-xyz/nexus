@@ -1098,11 +1098,8 @@ impl Machines {
                 {
                     let (title, body) = remote_notice(server, &stored.thread_id, &message);
                     let session = server.threads.get(&stored.thread_id);
-                    let buttons = crate::notification_approval::buttons(
-                        &stored.event,
-                        session.map(|session| session.agent),
-                        || notification_folder(server, session?),
-                    );
+                    let buttons =
+                        crate::notification_approval::buttons(&stored.event, session.map(|session| session.agent));
                     notify = Some((moment, stored.thread_id.clone(), title, body, buttons));
                 }
                 told.extend(server.told_event(&stored));
@@ -1612,23 +1609,6 @@ fn clone_stage(progress: &Value) -> Option<(String, Option<u8>)> {
         .and_then(Value::as_u64)
         .and_then(|percent| u8::try_from(percent).ok());
     Some((stage, percent))
-}
-
-fn notification_folder(server: &Server, session: &ThreadSummary) -> Option<String> {
-    let folder_session = if session.side_chat {
-        server.threads.get(session.source_thread_id.as_deref()?)?
-    } else {
-        session
-    };
-    if folder_session
-        .worktree
-        .as_ref()
-        .is_some_and(|worktree| worktree.removed)
-    {
-        return None;
-    }
-    let project = server.projects.iter().find(|project| project.id == session.project_id);
-    editor_target::folder_of(folder_session, project)
 }
 
 /// A server session's notification: its title (the session's name, its project and the server's name) and its body
