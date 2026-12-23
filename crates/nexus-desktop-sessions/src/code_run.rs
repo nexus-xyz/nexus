@@ -1700,6 +1700,9 @@ impl CodeRunner {
             if let Some(done) = logs.related_call(name, &args, &data).await {
                 return done;
             }
+            if let Some(answer) = logs.delete_call(name, &args).await {
+                return answer;
+            }
             if let Some(read) = logs.read_call(name, &args).await {
                 return Ok(read);
             }
@@ -1940,12 +1943,8 @@ impl CodeRunner {
     /// Rewrite a queued message before the agent reads it.
     pub fn queue_edit(&self, thread_id: String, seq: i64, text: String) {
         let authority = self.host.mcp_setup.authority();
-        let (id, edit, typed) = (
-            thread_id.clone(),
-            QueueChange::Edit { text: text.clone() },
-            authority.clone(),
-        );
-        let done = move |logs: Arc<SessionLogs>| async move { logs.change_queue(&id, seq, edit, typed).await };
+        let (id, edit, typed) = (thread_id.clone(), text.clone(), authority.clone());
+        let done = move |logs: Arc<SessionLogs>| async move { logs.edit_queued(&id, seq, edit, &[], &[], typed).await };
         self.change_queue(done, move |api| async move {
             nexus_workbench::app_actions::mcp::with_desktop_input(authority, api.queue_edit(thread_id, seq, text)).await
         });
@@ -1960,7 +1959,13 @@ impl CodeRunner {
         files: Vec<nexus_workbench::attachments::FileInput>,
     ) -> Answer<()> {
         let authority = self.host.mcp_setup.authority();
+        let logs = self.session_logs();
         self.ask(move |api| async move {
+            let typed = authority.clone();
+            let edited = logs.edit_queued(&thread_id, seq, text.clone(), &images, &files, typed);
+            if let Some(done) = edited.await {
+                return done;
+            }
             nexus_workbench::app_actions::mcp::with_desktop_input(
                 authority,
                 api.queue_edit_attached(thread_id, seq, text, images, files),
@@ -2182,10 +2187,8 @@ impl CodeRunner {
         let host = self.host.clone();
         let marker = host.token().as_deref().map(nexus_desktop_core::secrets::marker);
         let sessions = self.local_sessions();
-        // A saved provider and a custom agent are this app's own: the engine starts neither.
-        let engine = (new.provider.is_none() && profile.is_none())
-            .then(|| self.engine_to_start(&authority))
-            .flatten();
+        // A custom agent is this app's own: the engine does not start it.
+        let engine = profile.is_none().then(|| self.engine_to_start(&authority)).flatten();
         self.run(move |api| async move {
             let made = async move {
                 let current: crate::services::browser_calls::Guard = Arc::new(move || {
@@ -2202,6 +2205,9 @@ impl CodeRunner {
                         !new.attachments.files.is_empty(),
                     )?;
                 }
+                if new.provider.is_some() && !new.attachments.files.is_empty() {
+                    return Err("This build cannot save shared files for a local provider session.".into());
+                }
                 let mut request = None;
                 if let Some(engine) = engine {
                     match engine.start(&new, &source).await? {
@@ -2215,9 +2221,6 @@ impl CodeRunner {
                         .await?;
                     let bases: Vec<String> = serde_json::from_value(value).map_err(|error| error.to_string())?;
                     new.base = rules::usual_base(&bases).cloned();
-                }
-                if new.provider.is_some() && !new.attachments.files.is_empty() {
-                    return Err("This build cannot save shared files for a local provider session.".into());
                 }
                 // Larger files go up first, in pieces, for the session this request makes; a retry sends them again.
                 let asked = request.is_some();
@@ -2839,6 +2842,10 @@ impl Host for GpuiHost {
 
     fn saved_server_models(&self, provider: &nexus_workbench::provider::InstanceId) -> Result<Vec<String>, String> {
         nexus_desktop_core::provider_settings::saved_server_models(provider)
+    }
+
+    fn saved_providers(&self) -> Result<nexus_workbench::provider::ProviderSettings, String> {
+        nexus_desktop_core::provider_settings::read_saved_providers()
     }
 
     fn while_saved_provider_allowed(&self, action: &mut dyn FnMut()) -> Result<(), String> {

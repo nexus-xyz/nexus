@@ -403,7 +403,7 @@
     },
     {
       "name": "configureSession",
-      "summary": "Changes the agent, the model, the effort, the mode or fast mode.",
+      "summary": "Changes the agent, the model, the effort, the mode, fast mode, or who pays.",
       "level": "beta",
       "scope": "sessions.steer",
       "servers": [
@@ -509,7 +509,7 @@
       "idempotencyKey": true,
       "pushes": [],
       "args": {
-        "$ref": "#/$defs/SessionCommandArgs"
+        "$ref": "#/$defs/StopSessionArgs"
       },
       "answer": {
         "$ref": "#/$defs/Empty"
@@ -547,10 +547,10 @@
       "idempotencyKey": true,
       "pushes": [],
       "args": {
-        "$ref": "#/$defs/SessionCommandArgs"
+        "$ref": "#/$defs/DeleteSessionArgs"
       },
       "answer": {
-        "$ref": "#/$defs/Empty"
+        "$ref": "#/$defs/DeleteSessionAnswer"
       }
     },
     {
@@ -2040,6 +2040,34 @@
           ],
           "description": "Send this only when the row has `fast`: elsewhere `true` is refused."
         },
+        "expectedAgent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent that the person saw when they chose another. When the session has a third one now, nothing changes.\nThis field and the ones below are only for a server with the `sessionLifecycle` feature."
+        },
+        "via": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before."
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The plan account that pays from the next turn on. Empty: the agent's own sign-in."
+        },
+        "orchestration": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the agent may start sessions of its own."
+        },
         "idempotencyKey": {
           "type": "string"
         }
@@ -2187,6 +2215,40 @@
         "deny"
       ],
       "x-nexus-open": true
+    },
+    "DeleteSessionAnswer": {
+      "type": "object",
+      "properties": {
+        "left": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What could not be deleted from the disk, in words for the person."
+        }
+      }
+    },
+    "DeleteSessionArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "discardUncommitted": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "The person agreed to lose work that is only in the session's folder. Without it, such work answers\n`confirmation_required`. Only for a server with the `sessionLifecycle` feature."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "idempotencyKey"
+      ]
     },
     "Delta": {
       "type": "object",
@@ -2347,6 +2409,7 @@
         "fullWorkspace",
         "sharedCommands",
         "commandHistory",
+        "sessionLifecycle",
         "relatedSessions"
       ],
       "x-nexus-open": true
@@ -3971,6 +4034,13 @@
             },
             "text": {
               "type": "string"
+            },
+            "attachments": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The `attachment` ids of uploads to add to the message. It keeps the ones it has.\nOnly for a server with the `sessionLifecycle` feature."
             }
           },
           "required": [
@@ -5697,6 +5767,28 @@
         "from"
       ],
       "description": "A field of the start that holds text, and where its value came from."
+    },
+    "StopSessionArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "restart": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "The agent starts again with the next message, and the session's log says so.\nOnly for a server with the `sessionLifecycle` feature."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "idempotencyKey"
+      ]
     },
     "StoredEvent": {
       "type": "object",

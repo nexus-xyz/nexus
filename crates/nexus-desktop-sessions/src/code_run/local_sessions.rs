@@ -315,7 +315,7 @@ impl LocalSessions {
             return acp.stop(id).await;
         }
         if let Some(core) = &self.core
-            && let Some(stopped) = core.stop(&id).await
+            && let Some(stopped) = core.stop(&id, false).await
         {
             return stopped;
         }

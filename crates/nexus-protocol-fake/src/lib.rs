@@ -194,6 +194,7 @@ impl FakeServer {
                 Feature::FullWorkspace,
                 Feature::SharedCommands,
                 Feature::CommandHistory,
+                Feature::SessionLifecycle,
                 Feature::RelatedSessions,
             ],
             limits: self.limits,

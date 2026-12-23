@@ -2863,7 +2863,11 @@ impl Api {
         self.thread_delete_with_options(thread_id, false).await
     }
 
-    async fn thread_delete_with_options(&self, thread_id: &str, discard_uncommitted: bool) -> Result<Option<String>> {
+    pub(crate) async fn thread_delete_with_options(
+        &self,
+        thread_id: &str,
+        discard_uncommitted: bool,
+    ) -> Result<Option<String>> {
         self.wb
             .delete_thread_and_attachments(thread_id, discard_uncommitted, self.attachments_root())
             .await

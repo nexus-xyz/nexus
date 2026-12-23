@@ -7,9 +7,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use nexus_protocol::args::{
-    AddProjectArgs, AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, Empty, ProjectAnswer,
-    RewindSessionArgs, RowAnswer, SendSessionMessageArgs, SessionCommandArgs, UpdateSessionArgs,
-    UploadAttachmentAnswer, UploadAttachmentArgs,
+    AddProjectArgs, AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, DeleteSessionAnswer,
+    DeleteSessionArgs, Empty, ProjectAnswer, RewindSessionArgs, RowAnswer, SendSessionMessageArgs, SessionCommandArgs,
+    StopSessionArgs, UpdateSessionArgs, UploadAttachmentAnswer, UploadAttachmentArgs,
 };
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
@@ -433,9 +433,13 @@ impl Client {
                 ok::<ops::InterruptSession>(&done)
             }
             name if name == ops::StopSession::INFO.name => {
-                let SessionCommandArgs { session, .. } = args::<ops::StopSession>(call.args)?;
+                let StopSessionArgs { session, restart, .. } = args::<ops::StopSession>(call.args)?;
                 self.held(&session).await?;
-                api.stop(&session).map_err(|reason| refused(reason.into()))?;
+                let stopped = match restart {
+                    Some(true) => api.restart(&session),
+                    _ => api.stop(&session),
+                };
+                stopped.map_err(|reason| refused(reason.into()))?;
                 ok::<ops::StopSession>(&done)
             }
             name if name == ops::RewindSession::INFO.name => {
@@ -461,11 +465,12 @@ impl Client {
                 ok::<ops::UpdateSession>(&self.row(session).await?)
             }
             name if name == ops::DeleteSession::INFO.name => {
-                let SessionCommandArgs { session, .. } = args::<ops::DeleteSession>(call.args)?;
-                self.held(&session).await?;
-                api.delete_session(&session).await.map_err(refused)?;
-                self.close_terminals(session).await;
-                ok::<ops::DeleteSession>(&done)
+                let args: DeleteSessionArgs = args::<ops::DeleteSession>(call.args)?;
+                self.held(&args.session).await?;
+                let discard = args.discard_uncommitted == Some(true);
+                let left = api.delete_session(&args.session, discard).await.map_err(refused)?;
+                self.close_terminals(args.session).await;
+                ok::<ops::DeleteSession>(&DeleteSessionAnswer { left })
             }
             name if name == ops::StartFromSession::INFO.name => {
                 let args: StartFromSessionArgs = args::<ops::StartFromSession>(call.args)?;

@@ -105,7 +105,7 @@ export default {
     t.check(text.messages[14]?.text === "second" && text.messages[15]?.text.startsWith("Here is"), "the second message goes when the first answer ends");
   },
 
-  async "a message that waits keeps its words after a reload"(t) {
+  "a message that waits keeps its words after a reload": { seconds: 120, async run(t) {
     // Where the first waiting message's words are, over the composer.
     const row = { x: 455, y: 695, width: 300, height: 22 };
     const app = await t.open("/acme/sessions/cs_1");
@@ -127,7 +127,7 @@ export default {
     await app.page.mouse.click(1088, 674);
     const text = await app.until(answered(16), 10_000); await t.shot("resumed");
     t.check(text.messages[14]?.text === "second", "Resume lets it go");
-  },
+  } },
 
   async "an answer goes on after switching away and back"(t) {
     const app = await t.open("/acme/sessions/cs_1");

@@ -523,7 +523,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "relatedSessions"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions"],
       limits: this.limits,
       now: this.now(),
     };
@@ -742,6 +742,11 @@ export class FakeServer implements Target {
         return { turn: id, queued: false };
       }
       case "changeQueuedMessage": {
+        const added = (args.change as JsonObject).attachments;
+        const unknown = Array.isArray(added) ? added.find((id) => !this.attachments.has(String(id))) : undefined;
+        if (unknown !== undefined) {
+          throw new Refusal("invalid_request", `The session has no upload ${String(unknown)}.`, "attachments");
+        }
         const { queue, turn } = changeQueue(session.queue, String(args.message), args.change as JsonObject);
         session.queue = queue;
         if (turn) session.turns.set(String(args.message), { id: String(args.message), state: turn });
@@ -777,7 +782,14 @@ export class FakeServer implements Target {
         after.push(() => this.happen({ session: sessionId, event }));
         return {};
       }
-      case "configureSession":
+      case "configureSession": {
+        if (args.via !== undefined && args.agent === undefined) {
+          throw new Refusal("invalid_request", "Who pays changes only with the agent.", "via");
+        }
+        const changes = args.agent !== undefined && args.agent !== session.row.agent;
+        if (changes && args.expectedAgent !== undefined && args.expectedAgent !== session.row.agent) {
+          throw new Refusal("invalid_request", "The session has another agent now.", "expectedAgent");
+        }
         if (typeof args.fast === "boolean") {
           if (session.row.fast !== undefined) session.row.fast = args.fast;
           else if (args.fast) throw new Refusal("invalid_request", "This session cannot have fast mode.", "fast");
@@ -788,6 +800,7 @@ export class FakeServer implements Target {
         if (session.row.model === "") session.row.model = null;
         if (session.row.effort === "") delete session.row.effort;
         return { row: this.row(session) };
+      }
       case "updateSession": {
         const until = args.snoozedUntil;
         const limited = session.row.limited as JsonObject | undefined;

@@ -227,6 +227,17 @@ export type ConfigureSessionArgs = {
   mode?: string | null;
   /** Send this only when the row has `fast`: elsewhere `true` is refused. */
   fast?: boolean | null;
+  /**
+   * The agent that the person saw when they chose another. When the session has a third one now, nothing changes.
+   * This field and the ones below are only for a server with the `sessionLifecycle` feature.
+   */
+  expectedAgent?: string | null;
+  /** Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before. */
+  via?: string | null;
+  /** The plan account that pays from the next turn on. Empty: the agent's own sign-in. */
+  account?: string | null;
+  /** Whether the agent may start sessions of its own. */
+  orchestration?: boolean | null;
   idempotencyKey: string;
 };
 
@@ -276,6 +287,21 @@ export type CreateSessionArgs = {
 };
 
 export type Decision = "allow" | "allowSession" | "allowAlways" | "deny" | (string & {});
+
+export type DeleteSessionAnswer = {
+  /** What could not be deleted from the disk, in words for the person. */
+  left?: string | null;
+};
+
+export type DeleteSessionArgs = {
+  session: string;
+  /**
+   * The person agreed to lose work that is only in the session's folder. Without it, such work answers
+   * `confirmation_required`. Only for a server with the `sessionLifecycle` feature.
+   */
+  discardUncommitted?: boolean | null;
+  idempotencyKey: string;
+};
 
 /**
  * Text of one item (an answer or a thinking block) before its final event, which carries the same `id`.
@@ -330,7 +356,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "relatedSessions" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -849,6 +875,11 @@ export type Push = {
 export type QueueChange = {
   kind: "edit";
   text: string;
+  /**
+   * The `attachment` ids of uploads to add to the message. It keeps the ones it has.
+   * Only for a server with the `sessionLifecycle` feature.
+   */
+  attachments?: string[];
 } | {
   kind: "move";
   position: number;
@@ -1396,6 +1427,16 @@ export type StartText = {
   from: StartSource;
 };
 
+export type StopSessionArgs = {
+  session: string;
+  /**
+   * The agent starts again with the next message, and the session's log says so.
+   * Only for a server with the `sessionLifecycle` feature.
+   */
+  restart?: boolean | null;
+  idempotencyKey: string;
+};
+
 /**
  * One stored event and its place in the session.
  *
@@ -1784,11 +1825,11 @@ export interface Operations {
 
   createSession: { args: CreateSessionArgs; answer: CreateSessionAnswer };
 
-  stopSession: { args: SessionCommandArgs; answer: Empty };
+  stopSession: { args: StopSessionArgs; answer: Empty };
 
   updateSession: { args: UpdateSessionArgs; answer: RowAnswer };
 
-  deleteSession: { args: SessionCommandArgs; answer: Empty };
+  deleteSession: { args: DeleteSessionArgs; answer: DeleteSessionAnswer };
 
   startFromSession: { args: StartFromSessionArgs; answer: RowAnswer };
 
