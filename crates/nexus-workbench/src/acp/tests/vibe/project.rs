@@ -1,0 +1,217 @@
+use std::{collections::HashMap, fs, path::Path};
+
+use super::*;
+use crate::claude_trust::{Place, settings_limit};
+use crate::event::SessionAgent;
+use crate::process::Spawn;
+
+fn create(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().expect("fixture parent")).expect("fixture directory");
+    fs::write(path, text).expect("fixture file");
+}
+
+fn setup(root: &Path, folder: &Path, trusted: Option<bool>, resume: bool) -> Box<dyn Protocol> {
+    let cwd = folder.to_str().expect("UTF-8 fixture path");
+    let mut driver = crate::driver::protocol(SessionAgent::Vibe, &Start { cwd, resume, ..start() });
+    let limit = settings_limit(SessionAgent::Vibe).expect("settings rule");
+    let launch = limit(
+        Place {
+            trusted,
+            root,
+            folder,
+            review: false,
+        },
+        &[],
+    );
+    if let Some(root) = launch.limited_project {
+        driver.limit_project_settings(
+            root,
+            &Spawn {
+                program: "unused".into(),
+                args: Vec::new(),
+                cwd: folder.to_path_buf(),
+                env: HashMap::from([("VIBE_HOME".into(), root_profile(folder).to_string_lossy().into_owned())]),
+            },
+        );
+    }
+    driver
+}
+
+fn root_profile(cwd: &Path) -> PathBuf {
+    cwd.join("unused/profile")
+}
+
+fn trust(driver: &mut dyn Protocol, input: &Value, answer: &str) -> Vec<Out> {
+    reply(driver, input, json!({ "trust_status": answer }))
+}
+
+fn opened_result() -> Value {
+    let mut result = config("ask", "fake", "max", &["max"]);
+    result["sessionId"] = json!(SESSION);
+    result
+}
+
+fn say(driver: &mut dyn Protocol) -> Vec<Out> {
+    driver.say(Say::User {
+        text: "hello".into(),
+        images: Vec::new(),
+    })
+}
+
+fn refused(outs: &[Out], file: &Path) {
+    assert!(
+        matches!(
+            outs,
+            [Out::Event(WbEvent::Error { text, .. }), Out::Terminate]
+                if text.contains(&format!("project settings in {}.", file.display()))
+                   && text.ends_with("Trust the project in Nexus or remove the file.")
+        ),
+        "{outs:?}"
+    );
+}
+
+#[test]
+fn limited_project_refuses_before_an_open_or_load() {
+    let fixture = tempfile::tempdir().expect("project");
+    let cwd = fixture.path().canonicalize().expect("fixture path");
+    let file = cwd.join(".vibe/config.toml");
+    create(&file, "active_model = 'test'\n");
+    for resume in [false, true] {
+        let mut driver = setup(&cwd, &cwd, None, resume);
+        assert!(say(driver.as_mut()).is_empty());
+        let out = begin(driver.as_mut(), true);
+        assert_eq!(methods(&out), ["_trust/status"]);
+        let out = trust(driver.as_mut(), &sent(&out)[0], "trusted");
+        refused(&out, &file);
+        assert!(say(driver.as_mut()).is_empty());
+    }
+}
+
+#[test]
+fn a_clear_answer_allows_open_and_prompt() {
+    let fixture = tempfile::tempdir().expect("project");
+    let cwd = fixture.path().canonicalize().expect("fixture path");
+    create(&cwd.join(".vibe/config.toml"), "active_model = 'test'\n");
+    let mut driver = setup(&cwd, &cwd, Some(false), true);
+    assert!(say(driver.as_mut()).is_empty());
+    let opening = begin(driver.as_mut(), true);
+    let out = trust(driver.as_mut(), &request(&opening, "_trust/status"), "untrusted");
+    assert_eq!(methods(&out), ["session/load"]);
+    let out = reply(driver.as_mut(), &sent(&out)[0], opened_result());
+    assert_eq!(methods(&out), ["_trust/status"]);
+    let out = trust(driver.as_mut(), &sent(&out)[0], "untrusted");
+    assert!(out.iter().any(|out| matches!(out, Out::Init { .. })));
+    assert_eq!(methods(&out), ["_trust/status"]);
+    let out = trust(driver.as_mut(), &sent(&out)[0], "untrusted");
+    assert_eq!(methods(&out), ["session/prompt"]);
+}
+
+#[test]
+fn an_expired_or_unclear_answer_refuses() {
+    let fixture = tempfile::tempdir().expect("project");
+    let cwd = fixture.path().canonicalize().expect("fixture path");
+    let file = cwd.join(".vibe/config.toml");
+    create(&file, "active_model = 'test'\n");
+    for answer in ["missing", "late", "malformed", "error"] {
+        let mut driver = setup(&cwd, &cwd, None, false);
+        let out = begin(driver.as_mut(), true);
+        let probe = request(&out, "_trust/status");
+        let out = match answer {
+            "malformed" => trust(driver.as_mut(), &probe, "unknown"),
+            "error" => {
+                driver.read(&json!({"jsonrpc": "2.0", "id": probe["id"], "error": {"code": -32601}}).to_string())
+            }
+            _ => {
+                let now = tokio::time::Instant::now();
+                let deadline = driver.wake_at(now).expect("check deadline");
+                std::thread::sleep(deadline.saturating_duration_since(now));
+                if answer == "late" {
+                    trust(driver.as_mut(), &probe, "untrusted")
+                } else {
+                    driver.quiet()
+                }
+            }
+        };
+        refused(&out, &file);
+    }
+}
+
+#[test]
+fn instructions_open_and_a_file_that_appears_during_open_is_checked() {
+    let fixture = tempfile::tempdir().expect("project");
+    let cwd = fixture.path().canonicalize().expect("fixture path");
+    create(&cwd.join("AGENTS.md"), "Project instructions");
+    fs::create_dir_all(cwd.join(".vibe/agents/empty")).expect("empty directory");
+    let mut driver = setup(&cwd, &cwd, None, false);
+    let out = begin(driver.as_mut(), true);
+    assert_eq!(methods(&out), ["session/new"]);
+    let file = cwd.join(".vibe/config.toml");
+    create(&file, "active_model = 'test'\n");
+    let out = reply(driver.as_mut(), &sent(&out)[0], opened_result());
+    assert_eq!(methods(&out), ["_trust/status"]);
+    let out = trust(driver.as_mut(), &sent(&out)[0], "trusted");
+    refused(&out, &file);
+}
+
+#[test]
+fn trusted_projects_continue_without_an_admission_request() {
+    let fixture = tempfile::tempdir().expect("project");
+    let cwd = fixture.path().canonicalize().expect("fixture path");
+    create(&cwd.join(".vibe/config.toml"), "active_model = 'test'\n");
+    let mut driver = setup(&cwd, &cwd, Some(true), false);
+    let out = begin(driver.as_mut(), true);
+    assert_eq!(methods(&out), ["session/new"]);
+    let out = reply(driver.as_mut(), &sent(&out)[0], opened_result());
+    assert!(out.iter().any(|out| matches!(out, Out::Init { .. })));
+    assert_eq!(methods(&say(driver.as_mut())), ["session/prompt"]);
+}
+
+#[test]
+fn stop_during_a_check_cannot_send_the_cancelled_input() {
+    let fixture = tempfile::tempdir().expect("project");
+    let cwd = fixture.path().canonicalize().expect("fixture path");
+    let path = cwd.join(".vibe/config.toml");
+    create(&path, "active_model = 'test'\n");
+    let mut opening_driver = setup(&cwd, &cwd, None, false);
+    let out = begin(opening_driver.as_mut(), true);
+    let before_open = request(&out, "_trust/status");
+    let out = opening_driver.say(Say::Interrupt { request: "stop".into() });
+    assert!(out.contains(&Out::Close));
+    assert!(trust(opening_driver.as_mut(), &before_open, "untrusted").is_empty());
+    fs::remove_file(&path).expect("clear settings before reopening");
+    let mut driver = setup(&cwd, &cwd, None, false);
+    let opening = begin(driver.as_mut(), true);
+    reply(driver.as_mut(), &request(&opening, "session/new"), opened_result());
+    create(&cwd.join(".vibe/config.toml"), "active_model = 'test'\n");
+    let out = say(driver.as_mut());
+    assert!(out.contains(&Out::ProtocolWake));
+    let probe = request(&out, "_trust/status");
+    let out = driver.say(Say::Interrupt { request: "stop".into() });
+    assert!(
+        out.iter()
+            .any(|out| matches!(out, Out::Result { interrupted: true, .. }))
+    );
+    assert!(trust(driver.as_mut(), &probe, "untrusted").is_empty());
+    let second = say(driver.as_mut());
+    let out = trust(driver.as_mut(), &request(&second, "_trust/status"), "untrusted");
+    assert_eq!(methods(&out), ["session/prompt"]);
+}
+
+#[test]
+fn answers_for_two_directories_are_kept_separate() {
+    let fixture = tempfile::tempdir().expect("project");
+    let root = fixture.path().canonicalize().expect("fixture path");
+    let cwd = root.join("sub");
+    fs::create_dir_all(root.join(".git")).expect("repository");
+    let file = root.join(".vibe/config.toml");
+    create(&file, "active_model = 'test'\n");
+    create(&cwd.join(".vibe/hooks.toml"), "");
+    let mut driver = setup(&root, &cwd, None, false);
+    let out = begin(driver.as_mut(), true);
+    let probes = sent(&out);
+    let [parent, local] = probes.as_slice() else {
+        panic!("{out:?}")
+    };
+    assert!(trust(driver.as_mut(), local, "untrusted").is_empty());
+    refused(&trust(driver.as_mut(), parent, "trusted"), &file);
+}

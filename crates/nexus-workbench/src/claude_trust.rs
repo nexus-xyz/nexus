@@ -619,6 +619,7 @@ pub struct Launch {
     pub notice: Option<String>,
     pub instructions: Option<String>,
     pub env: Vec<(String, String)>,
+    pub(crate) limited_project: Option<PathBuf>,
     #[cfg(feature = "muse")]
     pub(crate) muse: Option<crate::muse::ProjectTrust>,
 }
@@ -634,6 +635,16 @@ pub struct Place<'a> {
     pub folder: &'a Path,
     /// A worktree checked out from someone else's pull request.
     pub review: bool,
+}
+
+impl Place<'_> {
+    pub(crate) fn limits_settings(self, turned_on: impl Fn(&Path) -> Option<BTreeSet<String>>) -> bool {
+        self.review
+            || self.trusted != Some(true)
+            || (self.folder != self.root
+                && turned_on(self.folder)
+                    .is_none_or(|items| !items.is_subset(&turned_on(self.root).unwrap_or_default())))
+    }
 }
 
 /// One agent's limit on a project's own settings: how its settings are read, and how its notices start.
@@ -718,6 +729,9 @@ pub const OPENCODE_PROJECT_CONFIG_OFF: &str = "OPENCODE_DISABLE_PROJECT_CONFIG";
 ///   not: that launch keeps the limit and says why.
 /// - Don't trust keeps the limit with no notice: the person chose it.
 fn limited(agent: &Limiter, place: Place, events: &[StoredEvent]) -> Option<Option<String>> {
+    if !place.limits_settings(agent.turned_on) {
+        return None;
+    }
     let said = |start: &str| {
         events
             .iter()
@@ -747,21 +761,14 @@ fn limited(agent: &Limiter, place: Place, events: &[StoredEvent]) -> Option<Opti
                     ),
                 )
             }),
-            Some(true)
-                if place.folder != place.root
-                    && (agent.turned_on)(place.folder)
-                        .is_none_or(|items| !items.is_subset(&(agent.turned_on)(place.root).unwrap_or_default())) =>
-            {
-                once(
-                    agent.changed,
-                    format!(
-                        "(it turns on something the project's folder does not), so {} uses only your own settings \
-                         in this session.",
-                        agent.name
-                    ),
-                )
-            }
-            Some(true) => return None,
+            Some(true) => once(
+                agent.changed,
+                format!(
+                    "(it turns on something the project's folder does not), so {} uses only your own settings \
+                     in this session.",
+                    agent.name
+                ),
+            ),
             Some(false) => None,
         }
     };

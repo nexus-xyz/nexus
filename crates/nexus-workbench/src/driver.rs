@@ -475,6 +475,10 @@ pub enum Out {
     TaskReady(String),
     /// The conversation cannot go on in this process: close the agent's input, so it ends.
     Close,
+    /// The reader must recalculate its next protocol wake-up.
+    ProtocolWake,
+    /// End a process that cannot continue this run.
+    Terminate,
     /// Where the agent's own conversation now stands, for a revert to go back to: Claude Code's latest message in the
     /// main conversation (its `uuid`), or the Codex turn under way.
     Cursor(String),
@@ -520,6 +524,8 @@ pub trait Protocol: Send {
     /// The workbench's current project decision, with review worktrees limited.
     #[cfg(feature = "muse")]
     fn project_trusted(&mut self, _check: crate::muse::ProjectCheck) {}
+    /// Restrict project settings for this run.
+    fn limit_project_settings(&mut self, _project: PathBuf, _spawn: &crate::process::Spawn) {}
     /// The temporary directory resolved from the child process's launch environment.
     fn agent_temp_dir(&mut self, _path: PathBuf) {}
     /// The model the host resolved for this run (for example, after Auto routing).

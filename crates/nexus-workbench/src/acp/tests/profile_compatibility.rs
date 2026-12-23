@@ -114,3 +114,29 @@ fn existing_profiles_keep_their_mode_requests_and_usage() {
 fn reply(driver: &mut Driver, request: &Value, result: Value) -> Vec<Out> {
     driver.read(&json!({"jsonrpc":"2.0","id":request["id"],"result":result}).to_string())
 }
+
+#[test]
+fn a_profile_without_admission_keeps_its_existing_open_path() {
+    use crate::process::Spawn;
+
+    for resume in [false, true] {
+        let mut driver = antigravity(&Start { resume, ..start() });
+        driver.limit_project_settings(
+            PathBuf::from("/work/repo"),
+            &Spawn {
+                program: "agy".into(),
+                args: Vec::new(),
+                cwd: PathBuf::from("/work/repo"),
+                env: HashMap::new(),
+            },
+        );
+        let init = sent(&driver.open()).remove(0);
+        let out = driver.read(
+            &json!({"jsonrpc": "2.0", "id": init["id"],
+                    "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}})
+            .to_string(),
+        );
+        assert_eq!(methods(&out), [if resume { "session/load" } else { "session/new" }]);
+        assert!(driver.wake_at(tokio::time::Instant::now()).is_none());
+    }
+}
