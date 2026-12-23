@@ -92,9 +92,10 @@ impl ConnectorsPage {
         {
             let ok = state.tone == Tone::On;
             let color = tone_color(state.tone, palette);
-            let subtitle = match card.mine.as_slice() {
-                [one] if ok => one.name.clone(),
-                _ => state.label,
+            let subtitle = if ok {
+                owners_label(card, &self.org_words())
+            } else {
+                state.label
             };
             return base.min_h(px(88.)).justify_center().child(
                 header
