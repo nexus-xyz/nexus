@@ -440,7 +440,7 @@ impl World {
                 self.end_turn(Outcome::Completed);
             }
         }
-        assert_eq!(self.waiting(), [], "messages wait for nothing");
+        assert_eq!(self.waiting(), Vec::<i64>::new(), "messages wait for nothing");
         assert!(!self.queue().busy(), "a turn that never ends");
         for seq in 1..self.next_seq {
             assert!(
