@@ -445,13 +445,15 @@ impl Look {
         };
         // (wash, panel, veil) at each point of `POINTS`. The panel and the veil each lie on the wash, so what the
         // desktop shows through is `(1 - wash) * (1 - panel)` under the sidebar and `(1 - wash) * (1 - veil)` under the
-        // pane. On Glass (70) about 8% of the desktop shows through the sidebar and 4% through the chat in dark, so the
+        // pane. On Glass (70) about 11% of the desktop shows through the sidebar and 5% through the chat in dark, so the
         // glass is a hint of the wallpaper's color, not a view of it: more under the sidebar would lift the card well
         // over the pane's tone on a light wallpaper. Light lets more through (20% and 6%), since its card is the lighter
-        // one. Frost (40), the default, is a step more solid (5% / 3% dark, 14% / 4% light), and still shows the blur
-        // under the sidebar. The clearest (100) lets about 30% through the sidebar and 10% through the pane.
+        // one. Frost (40), the default, is a step more solid (4% / 2% dark, 14% / 4% light), and still shows the blur
+        // under the sidebar. The clearest (100) lets about 30% through the sidebar and 10% through the pane. Near black
+        // has few bytes to round to: Frost's and Glass's dark alphas are ones the transcript's fade can match on every
+        // row (`foot_fade_tests.rs`).
         let (wash, panel_alpha, veil_alpha) = if dark {
-            ([1., 0.70, 0.60, 0.45], [1., 0.835, 0.80, 0.49], [1., 0.90, 0.90, 0.82])
+            ([1., 0.85, 0.56, 0.45], [1., 0.76, 0.76, 0.49], [1., 0.89, 0.88, 0.82])
         } else {
             ([1., 0.60, 0.50, 0.40], [1., 0.65, 0.60, 0.45], [1., 0.90, 0.88, 0.84])
         };
@@ -902,9 +904,9 @@ mod tests {
         };
         // Light, then dark: [sidebar, pane], in percent hidden.
         assert_eq!(cover(Transparency::Frost.frost(), 0), [86, 96]);
-        assert_eq!(cover(Transparency::Frost.frost(), 1), [95, 97]);
+        assert_eq!(cover(Transparency::Frost.frost(), 1), [96, 98]);
         assert_eq!(cover(Transparency::Glass.frost(), 0), [80, 94]);
-        assert_eq!(cover(Transparency::Glass.frost(), 1), [92, 96]);
+        assert_eq!(cover(Transparency::Glass.frost(), 1), [89, 95]);
         let clearest = Frost::new(Frost::MAX, Frost::DEFAULT_BLUR);
         assert_eq!(cover(clearest, 0), [67, 90]);
         assert_eq!(cover(clearest, 1), [72, 90]);
