@@ -39,6 +39,7 @@ const CHANNELS: [(&str, &str, Lucide); 2] = [("email", "Email", Lucide::Mail), (
 /// The "This computer" column's head, after the channels'.
 const COMPUTER: (&str, Lucide) = ("This computer", Lucide::Laptop);
 
+use nexus_desktop_settings::language::{self, Changed, LanguagePicker};
 pub(super) use nexus_desktop_settings::map::SettingsSection;
 
 /// What Settings shows.
@@ -70,11 +71,11 @@ pub(super) struct SettingsState {
     pub tune: transparency_tune::Tune,
     /// "Mark a found setting"'s Fine-tune: open or not, and its sliders (`found_mark_setting.rs`).
     pub found_tune: super::found_mark_setting::FoundTune,
-    /// Language's picker: its menu, and "Back to …" after a change (`language_picker.rs`).
-    pub language: super::language_picker::Picker,
+    /// Language's picker: its menu, and "Back to …" after a change (`nexus_desktop_settings::language`).
+    pub language: Entity<LanguagePicker>,
     /// The colour theme picked whose web page waits for Apply or Cancel (`theme_layout::on_pick`).
     pub theme_page_ask: Option<nexus_desktop_ui::theme_layout::ThemePage>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl SettingsState {
@@ -88,6 +89,10 @@ impl SettingsState {
                 InputEvent::Change => cx.notify(),
                 _ => {}
             }
+        });
+        let language = cx.new(|_| LanguagePicker::default());
+        let changed = cx.subscribe(&language, |this, _, Changed(status), cx| {
+            this.set_row_status("language", status.clone(), cx);
         });
         let scroll = ScrollHandle::new();
         let shell = Shell::new(window, scroll.clone(), cx);
@@ -109,9 +114,9 @@ impl SettingsState {
             shell,
             tune: Default::default(),
             found_tune: Default::default(),
-            language: Default::default(),
+            language,
             theme_page_ask: None,
-            _subscription: subscription,
+            _subscriptions: [subscription, changed],
         }
     }
 
@@ -623,23 +628,15 @@ impl Workspace {
     }
 
     /// Language (`ui/i18n.rs`): the interface's language, or the computer's. Kept on this computer, in `settings.json`.
-    /// One picker for any number of languages (`language_picker.rs`).
+    /// One picker for any number of languages (`nexus_desktop_settings::language`).
     fn render_language(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        v_flex()
-            .pt(px(14.))
-            .gap(px(10.))
-            .child(
-                v_flex()
-                    .gap(px(2.))
-                    .child(div().text_size(px(13.)).child(tr("Language")))
-                    .child(note(
-                        tr("The language of menus, buttons and settings. Agents reply in the language you write in."),
-                        palette,
-                    )),
-            )
-            .child(self.render_language_picker(palette, cx))
-            .children(self.row_status_tag("language", palette))
-            .children(self.row_failure("language").map(|why| error_line(why, palette)))
+        language::render(
+            &self.settings.language,
+            self.row_status_tag("language", palette),
+            self.row_failure("language"),
+            palette,
+            cx,
+        )
     }
 
     /// Text size: the Nexus app's zoom, 50% to 200%, shown as the body text's size (`ui/zoom.rs`).

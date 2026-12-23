@@ -42,8 +42,8 @@ export default {
   async "a choice is kept, with the keyboard alone"(t) {
     const app = await t.open(SETTINGS);
     await app.quiet();
-    // The three theme cards, Reduce motion, then the three ways to show replies.
-    for (let i = 0; i < 4; i += 1) await app.page.keyboard.press("Tab");
+    // The three theme cards, Language, Reduce motion, then the three ways to show replies.
+    for (let i = 0; i < 5; i += 1) await app.page.keyboard.press("Tab");
     await app.page.keyboard.press("Enter"); await app.wait(200);
     t.check((await kept(app)).reduceMotion === true, `Reduce motion is kept, got ${JSON.stringify(await kept(app))}`);
     await t.shot("saved");
@@ -78,13 +78,27 @@ export default {
     await other.close();
   },
 
+  async "a language, with the keyboard, and the browser's own"(t) {
+    const app = await t.open(SETTINGS);
+    await app.quiet(); await t.shot("english");
+    for (let i = 0; i < 4; i += 1) await app.page.keyboard.press("Tab");
+    await app.page.keyboard.press("Enter"); await app.wait(300); await app.quiet(); await t.shot("menu");
+    await app.page.keyboard.type("port"); await app.wait(300);
+    await app.page.keyboard.press("Enter"); await app.wait(400); await app.quiet(); await t.shot("portuguese");
+    t.check((await kept(app)).language === "pt-BR", `the language is kept with Desktop's key, got ${JSON.stringify(await kept(app))}`);
+    t.check(app.url === SETTINGS, "Enter picked it and stayed in Settings");
+    await app.page.keyboard.press("Escape"); await app.wait(300); await app.quiet(); await t.shot("the workspace in portuguese");
+    const spanish = await t.open("/acme/sessions/cs_1", { context: { locale: "es-MX" } });
+    await spanish.quiet(); await t.shot("a browser in spanish");
+  },
+
   async "a conversation width, picked here and in another tab"(t) {
     const app = await t.open("/acme/sessions/cs_1", { context: { viewport: { width: 1440, height: 1000 } } });
     await app.quiet(); await t.shot("standard");
     const before = await app.page.screenshot();
     await app.click(234, 974); await app.wait(300); await app.quiet();
-    // The theme's cards, Reduce motion, the three ways to show replies, then Standard and Wide.
-    for (let i = 0; i < 9; i += 1) await app.page.keyboard.press("Tab");
+    // The theme's cards, Language, Reduce motion, the three ways to show replies, then Standard and Wide.
+    for (let i = 0; i < 10; i += 1) await app.page.keyboard.press("Tab");
     await app.page.keyboard.press("Enter"); await app.wait(300); await app.quiet();
     await t.shot("picked");
     const picked = (await kept(app)).chatWidth;

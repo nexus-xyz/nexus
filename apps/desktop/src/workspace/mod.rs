@@ -211,7 +211,6 @@ mod inbox_view;
 mod interrupt_bars;
 mod issues_connect;
 mod issues_view;
-mod language_picker;
 mod last_place;
 mod library_view;
 mod limit_line;
@@ -292,7 +291,7 @@ mod panel_view;
 mod pay_bar;
 mod pending_sends;
 mod person_subsession;
-mod picker_navigation;
+use crate::ui::picker_navigation;
 mod place_links;
 mod plans_off;
 mod project_clone_here;
@@ -2677,7 +2676,8 @@ impl Workspace {
         if self.artifact_picker_key(keystroke, window, cx) {
             return;
         }
-        if self.language_menu_key(keystroke, window, cx) {
+        let language = self.settings.language.clone();
+        if language.update(cx, |picker, cx| picker.key(keystroke, window, cx)) {
             return;
         }
         if self.missing_dialog_key(keystroke, window, cx) {

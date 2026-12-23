@@ -307,7 +307,7 @@ impl NexusWeb {
     fn render_head(&self, palette: Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.sidebar_open(window);
         let covers = open && narrow(window);
-        let name = if open { "Hide sidebar" } else { "Show sidebar" };
+        let name = tr(if open { "Hide sidebar" } else { "Show sidebar" });
         let head = window_head::head(open, true, sidebar_width(window))
             .child(
                 focusable(bar_button("toggle-sidebar", Lucide::PanelLeft, palette), palette)
@@ -317,14 +317,14 @@ impl NexusWeb {
             .child(
                 focusable(bar_button("search-button", Lucide::Search, palette), palette)
                     .debug_selector(|| "search-button".into())
-                    .aria_label("Search")
-                    .tip_icon("Search")
+                    .aria_label(tr("Search"))
+                    .tip_icon(tr("Search"))
                     .on_click(cx.listener(|this, event, window, cx| this.press_search(event, window, cx))),
             )
             .when(!open, |head| {
                 head.child(
                     focusable(bar_button("title-new-chat", Lucide::SquarePen, palette), palette)
-                        .aria_label("New session")
+                        .aria_label(tr("New session"))
                         .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
                 )
                 .child(div().w(px(4.)).flex_none())

@@ -170,7 +170,7 @@ pub struct NexusWeb {
     /// The field is about to get the text that was copied with an image.
     pub(crate) words_follow: bool,
     /// The composer's placeholder as last set.
-    pub(crate) placeholder: &'static str,
+    pub(crate) placeholder: SharedString,
     /// Whether the composer's text has wrapped, so its button has a row of its own.
     pub(crate) composer_stacked: Rc<Cell<bool>>,
     /// The unsent text of the other chats, and the unsent images of all.
@@ -282,7 +282,7 @@ impl NexusWeb {
             send_when_ready: false,
             signing_out: false,
             words_follow: false,
-            placeholder: ASK,
+            placeholder: ASK.into(),
             composer_stacked: Rc::default(),
             drafts: Drafts::default(),
             transcript,
@@ -385,7 +385,7 @@ impl NexusWeb {
         if route.settings {
             return self.want_settings(cx);
         }
-        let left_settings = self.leave_settings();
+        let left_settings = self.leave_settings(cx);
         if route.board {
             return self.want_channels(cx);
         }
@@ -736,7 +736,7 @@ impl NexusWeb {
         let ended = self.session.take().is_some();
         self.phase = phase;
         self.channels.sign_out();
-        self.leave_settings();
+        self.leave_settings(cx);
         self.cloud.update(cx, |cloud, cx| cloud.close(cx));
         self.error = (ended && self.phase == Phase::SignedOut)
             .then(|| crate::notice::explain(&Failure::SignedOut, online()).into());
@@ -798,7 +798,7 @@ impl NexusWeb {
         self._chat_changes = vec![cx.observe(&chat, |this, _, cx| this.sync(cx))];
         self.chat = chat;
         self.leave_channels();
-        self.leave_settings();
+        self.leave_settings(cx);
         self.code = None;
         self.paste_note = None;
         self.shell.launch = None;
@@ -1083,7 +1083,7 @@ impl NexusWeb {
     /// Opens chat `id` and adds its address to the tab's history.
     pub(crate) fn open_chat(&mut self, id: String, cx: &mut Context<Self>) {
         if self.open.id.as_deref() == Some(id.as_str()) {
-            if self.leave_channels() | self.leave_settings() {
+            if self.leave_channels() | self.leave_settings(cx) {
                 self.wants_caret = true;
                 self.set_address(true);
             }

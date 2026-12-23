@@ -63,6 +63,7 @@ pub mod pane_parts;
 pub mod panel_motion;
 pub mod panel_state;
 pub mod permission_cards;
+pub mod picker_navigation;
 pub mod platform;
 pub mod profile_mark;
 pub mod prose;

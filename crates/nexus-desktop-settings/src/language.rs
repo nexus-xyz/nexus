@@ -10,12 +10,15 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::code_dock::{MenuTrigger as _, menu_box};
-use super::settings_shell::RowStatus;
-use super::{Workspace, menu_item_hover, picker_navigation};
-use crate::i18n::{self, LANGUAGES, fold, language_matches, native_name, tr};
-use crate::motion::{self, TweenExt as _};
-use crate::palette::Palette;
+use nexus_desktop_ui::i18n::{self, LANGUAGES, fold, language_matches, native_name, tr};
+use nexus_desktop_ui::menu::{MenuTrigger as _, menu_box, menu_item_hover};
+use nexus_desktop_ui::motion::{self, TweenExt as _};
+use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::picker_navigation;
+use web_time::Instant;
+
+use crate::change::RowStatus;
+use crate::kit;
 
 /// The picker's width, closed and open.
 const WIDTH: f32 = 320.;
@@ -27,11 +30,15 @@ const ROWS: f32 = 6.;
 const DROP: f32 = -4.;
 
 /// A row of the menu: the computer's language (`None`), or a language this build ships.
-pub(super) type Choice = Option<&'static str>;
+type Choice = Option<&'static str>;
 
-/// The menu's state. The search field is made at each opening, so its placeholder is in the current language.
+/// What a pick did, for the window to say beside the setting.
+pub struct Changed(pub RowStatus);
+
+/// The picker and its menu. It saves a pick itself (`i18n::set`). The search field is made at each opening, so its
+/// placeholder is in the current language.
 #[derive(Default)]
-pub(super) struct Picker {
+pub struct LanguagePicker {
     open: bool,
     query: String,
     cursor: usize,
@@ -39,11 +46,15 @@ pub(super) struct Picker {
     scroll: ScrollHandle,
     /// After a change: the choice before it, and the language it showed, for "Back to …".
     back: Option<(Choice, &'static str)>,
+    /// The window's colours at this frame ([`render`]).
+    palette: Option<Palette>,
 }
+
+impl EventEmitter<Changed> for LanguagePicker {}
 
 /// The rows a search shows: "Same as this computer" first (`system` is its label in the current language), then the
 /// languages by their own names. An empty search shows every row.
-pub(super) fn rows(query: &str, system: &str) -> Vec<Choice> {
+fn rows(query: &str, system: &str) -> Vec<Choice> {
     let mut languages: Vec<_> = LANGUAGES
         .iter()
         .copied()
@@ -68,21 +79,20 @@ fn saved() -> Choice {
         .map(|&(code, _, _)| code)
 }
 
-impl Workspace {
+impl LanguagePicker {
     fn language_rows(&self) -> Vec<Choice> {
-        rows(&self.settings.language.query, &tr("Same as this computer"))
+        rows(&self.query, &tr("Same as this computer"))
     }
 
     fn open_language_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search languages")));
         let subscription = cx.subscribe_in(&search, window, |this, state, event: &InputEvent, window, cx| {
-            if !this.settings.language.open {
+            if !this.open {
                 return;
             }
             match event {
                 InputEvent::Change => {
                     let value = state.read(cx).value().to_string();
-                    let picker = &mut this.settings.language;
                     if picker_navigation::query_changed(&mut picker.query, &value) {
                         picker.cursor = 0;
                         picker.scroll.set_offset(point(px(0.), px(0.)));
@@ -98,7 +108,7 @@ impl Workspace {
             .iter()
             .position(|&choice| choice == saved())
             .unwrap_or(0);
-        let picker = &mut self.settings.language;
+        let picker = &mut *self;
         picker.open = true;
         picker.query.clear();
         picker.cursor = cursor;
@@ -108,39 +118,40 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn close_language_menu(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.settings.language.open) {
+    fn close_language_menu(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.open) {
             cx.notify();
         }
     }
 
     /// Leaving Settings ends the visit: the menu closes and "Back to …" goes.
-    pub(super) fn leave_language_setting(&mut self) {
-        self.settings.language.open = false;
-        self.settings.language.back = None;
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        self.back = None;
+        cx.notify();
     }
 
     /// Keep the cursor's row in sight. The computer's row sits above the list, outside its scroll.
     fn reveal_language_cursor(&mut self) {
         let computer = self.language_rows().first() == Some(&None);
-        let picker = &self.settings.language;
+        let picker = self;
         match picker.cursor.checked_sub(usize::from(computer)) {
             Some(ix) => picker.scroll.scroll_to_item(ix),
             None => picker.scroll.set_offset(point(px(0.), px(0.))),
         }
     }
 
-    /// Up, Down, Enter and Esc while the menu is open, before its search field sees them.
-    pub(super) fn language_menu_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Up, Down, Enter and Esc while the menu is open, before its search field sees them. True: the key was the menu's.
+    pub fn key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mods = key.modifiers;
-        if !self.settings.language.open || mods.alt || mods.shift || mods.control || mods.platform {
+        if !self.open || mods.alt || mods.shift || mods.control || mods.platform {
             return false;
         }
         match key.key.as_str() {
             "escape" => self.close_language_menu(cx),
             "up" | "down" => {
                 let count = self.language_rows().len();
-                let picker = &mut self.settings.language;
+                let picker = &mut *self;
                 picker.cursor = picker_navigation::step(picker.cursor, count, key.key == "down");
                 self.reveal_language_cursor();
                 cx.notify();
@@ -153,11 +164,11 @@ impl Workspace {
     }
 
     fn pick_language_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.settings.language.open {
+        if !self.open {
             return;
         }
         let rows = self.language_rows();
-        let cursor = picker_navigation::clamp(self.settings.language.cursor, rows.len());
+        let cursor = picker_navigation::clamp(self.cursor, rows.len());
         if let Some(&choice) = rows.get(cursor) {
             self.pick_language(choice, window, cx);
         }
@@ -172,28 +183,30 @@ impl Workspace {
         }
         let status = match i18n::set(choice, cx) {
             Ok(()) => {
-                self.settings.language.back = (i18n::current() != shown).then_some((before, shown));
-                RowStatus::Saved(std::time::Instant::now())
+                self.back = (i18n::current() != shown).then_some((before, shown));
+                RowStatus::Saved(Instant::now())
             }
             Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
         };
-        self.set_row_status("language", status, cx);
+        cx.emit(Changed(status));
+        cx.notify();
     }
 
     fn go_back_language(&mut self, cx: &mut Context<Self>) {
-        let Some((before, _)) = self.settings.language.back.take() else {
+        let Some((before, _)) = self.back.take() else {
             return;
         };
         let status = match i18n::set(before, cx) {
-            Ok(()) => RowStatus::Saved(std::time::Instant::now()),
+            Ok(()) => RowStatus::Saved(Instant::now()),
             Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
         };
-        self.set_row_status("language", status, cx);
+        cx.emit(Changed(status));
+        cx.notify();
     }
 
     /// The closed picker, the menu under it while open, and "Back to …" after a change.
-    pub(super) fn render_language_picker(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let open = self.settings.language.open;
+    fn render_picker(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let open = self.open;
         let choice = saved();
         let value = match choice {
             Some(code) => h_flex().child(native_name(code).to_string()),
@@ -203,11 +216,11 @@ impl Workspace {
                     .child(format!("· {}", native_name(i18n::system_language()))),
             ),
         };
-        let trigger = crate::pages::ui::focusable(h_flex().id("language-picker"), palette)
+        let trigger = kit::focusable(h_flex().id("language-picker"), palette)
             .debug_selector(|| "language-picker".into())
             .w(px(WIDTH))
             .max_w_full()
-            .h(px(crate::pages::ui::CONTROL_HEIGHT + 4.))
+            .h(px(kit::CONTROL_HEIGHT + 4.))
             .pl(px(12.))
             .pr(px(10.))
             .gap(px(8.))
@@ -233,9 +246,9 @@ impl Workspace {
             .menu_trigger(
                 open,
                 cx,
-                |this: &Workspace| this.settings.language.open,
+                |this: &LanguagePicker| this.open,
                 |this, window, cx| {
-                    if this.settings.language.open {
+                    if this.open {
                         this.close_language_menu(cx);
                     } else {
                         this.open_language_menu(window, cx);
@@ -243,7 +256,7 @@ impl Workspace {
                 },
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if !this.settings.language.open && matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
+                if !this.open && matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
                     cx.stop_propagation();
                     this.open_language_menu(window, cx);
                 }
@@ -266,6 +279,9 @@ impl Workspace {
             },
         );
         h_flex()
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.key(&event.keystroke, window, cx);
+            }))
             .gap(px(10.))
             .flex_wrap()
             .child(picker)
@@ -275,7 +291,7 @@ impl Workspace {
     /// "Back to …", in the language just left: a person who picked a language they cannot read still reads the way
     /// back. It fades in where it appears (`motion::fade_in`).
     fn render_language_back(&self, palette: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (_, shown) = self.settings.language.back?;
+        let (_, shown) = self.back?;
         let text = i18n::tr_in(shown, i18n::BACK_TO).replace("{language}", native_name(shown));
         let link = div()
             .id("language-back")
@@ -294,7 +310,7 @@ impl Workspace {
     }
 
     fn render_language_menu(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let picker = &self.settings.language;
+        let picker = self;
         let rows = self.language_rows();
         let picked = saved();
         let cursor = picker_navigation::clamp(picker.cursor, rows.len());
@@ -372,6 +388,7 @@ impl Workspace {
         };
         h_flex()
             .id(("language-row", ix))
+            .debug_selector(move || format!("language-row-{}", choice.unwrap_or("computer")))
             .flex_none()
             .h(px(ROW))
             .px(px(10.))
@@ -381,8 +398,8 @@ impl Workspace {
             .hover(|style| menu_item_hover(style, palette))
             .when(active, |row| row.bg(palette.menu_hover))
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                if this.settings.language.cursor != ix {
-                    this.settings.language.cursor = ix;
+                if this.cursor != ix {
+                    this.cursor = ix;
                     cx.notify();
                 }
             }))
@@ -407,12 +424,47 @@ impl Workspace {
                 row.child(
                     div()
                         .flex_none()
-                        .font_family(crate::pages::ui::MONO)
+                        .font_family(kit::MONO)
                         .text_size(px(11.5))
                         .text_color(palette.faint)
                         .child(code),
                 )
             })
+    }
+}
+
+/// The setting: its name, `picker`, and what happened to the last change.
+pub fn render(
+    picker: &Entity<LanguagePicker>,
+    tag: Option<Div>,
+    failure: Option<SharedString>,
+    palette: Palette,
+    cx: &mut App,
+) -> Div {
+    picker.update(cx, |picker, _| picker.palette = Some(palette));
+    v_flex()
+        .pt(px(14.))
+        .gap(px(10.))
+        .child(
+            v_flex()
+                .gap(px(2.))
+                .child(div().text_size(px(13.)).child(tr("Language")))
+                .child(kit::note(
+                    tr("The language of menus, buttons and settings. Agents reply in the language you write in."),
+                    palette,
+                )),
+        )
+        .child(picker.clone())
+        .children(tag)
+        .children(failure.map(|why| kit::error_line(why, palette)))
+}
+
+impl Render for LanguagePicker {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.palette {
+            Some(palette) => self.render_picker(palette, cx),
+            None => div(),
+        }
     }
 }
 

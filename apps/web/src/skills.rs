@@ -8,6 +8,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Anchor, AnyElement, App, Context, Div, Focusable as _, ScrollHandle, SharedString, Window, div, px};
 use nexus_client_core::skills::{self, Skill, Token};
+use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::menu::{menu_box, menu_item_hover, menu_layer};
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::{buttons, motion};
@@ -289,28 +290,27 @@ impl NexusWeb {
         });
         let none = self.skills.rows.as_ref().is_some_and(Vec::is_empty);
         let width = WIDTH.min(f32::from(window.viewport_size().width) - 2. * MARGIN);
-        let menu = menu_box("skills-menu", width, palette)
-            .debug_selector(|| "skills-menu".into())
-            // A press in the menu keeps the caret in the message.
-            .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| window.prevent_default())
-            .when(!found.is_empty(), |menu| menu.child(list))
-            .children(unclear)
-            .when(self.skills.reading && self.skills.rows.is_none(), |menu| {
-                menu.child(says("Reading skills…".into()))
-            })
-            .when(none, |menu| menu.child(says("No skills yet.".into())))
-            .children(self.skills.error.clone().map(|error| {
-                h_flex()
-                    .child(says(error))
-                    .child(
-                        buttons::button("skills-again", "Try again", palette).on_click(cx.listener(
+        let menu =
+            menu_box("skills-menu", width, palette)
+                .debug_selector(|| "skills-menu".into())
+                // A press in the menu keeps the caret in the message.
+                .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| window.prevent_default())
+                .when(!found.is_empty(), |menu| menu.child(list))
+                .children(unclear)
+                .when(self.skills.reading && self.skills.rows.is_none(), |menu| {
+                    menu.child(says("Reading skills…".into()))
+                })
+                .when(none, |menu| menu.child(says("No skills yet.".into())))
+                .children(self.skills.error.clone().map(|error| {
+                    h_flex().child(says(error)).child(
+                        buttons::button("skills-again", tr("Try again"), palette).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.skills.error = None;
                                 this.read_skills(cx);
                             },
                         )),
                     )
-            }));
+                }));
         let menu = motion::arrive(div().child(menu), "skills-menu", 4.).into_any_element();
         Some(menu_layer(menu, Anchor::BottomLeft).into_any_element())
     }

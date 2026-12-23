@@ -10,11 +10,12 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_settings::change::{RowStatus, SAVED_FOR};
+use nexus_desktop_settings::language::{self, Changed, LanguagePicker};
 use nexus_desktop_settings::map::Part;
 use nexus_desktop_settings::{chat_width as width_setting, frame, kit, motion, show_replies, theme_cards};
 use nexus_desktop_sidebar::panel;
 use nexus_desktop_ui::buttons::{focusable, glyph};
-use nexus_desktop_ui::i18n::tr;
+use nexus_desktop_ui::i18n::{self, tr};
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 use nexus_desktop_ui::{chat_width, zoom};
 use nexus_desktop_values::chat_width::ChatWidth;
@@ -28,6 +29,7 @@ use crate::settings_pages::{self, Place};
 use crate::shell;
 
 const THEME: &str = "theme";
+const LANGUAGE: &str = "language";
 const WIDTH: &str = "chat-width";
 const REPLIES: &str = "show-replies";
 const MOTION: &str = "reduce-motion";
@@ -57,24 +59,24 @@ fn save_theme(_: ThemeChoice) -> Result<(), String> {
     Ok(())
 }
 
-/// Takes the kept theme and conversation width, now and when another tab of nexus.inc picks one.
+/// Takes the kept theme, conversation width and language, now and when another tab of nexus.inc picks one.
 fn follow_kept(cx: &mut Context<NexusWeb>) {
     shell::wear_theme(ThemeChoice::saved(), cx);
     chat_width::load(cx);
+    // A test's window stays in English, whatever this computer speaks.
     #[cfg(target_family = "wasm")]
     {
+        i18n::start();
         let cx = cx.to_async();
         crate::browser::on_storage(move || {
             cx.update(|cx| {
+                i18n::start();
                 let kept = ThemeChoice::saved();
                 if kept != shell::theme(cx) {
                     shell::wear_theme(kept, cx);
                 }
-                let width = chat_width::choice(cx);
                 chat_width::load(cx);
-                if chat_width::choice(cx) != width {
-                    cx.refresh_windows();
-                }
+                cx.refresh_windows();
             });
         });
     }
@@ -90,6 +92,8 @@ pub struct SettingsOpen {
     keys: FocusHandle,
     /// The theme's cards.
     themes: [FocusHandle; 3],
+    pub(crate) language: Entity<LanguagePicker>,
+    _language: Subscription,
     /// What happened to each setting's last change.
     status: HashMap<&'static str, RowStatus>,
 }
@@ -98,12 +102,18 @@ impl SettingsOpen {
     pub(crate) fn new(cx: &mut Context<NexusWeb>) -> SettingsOpen {
         cx.set_global(Replies(kept_replies()));
         follow_kept(cx);
+        let language = cx.new(|_| LanguagePicker::default());
+        let changed = cx.subscribe(&language, |this, _, Changed(status), cx| {
+            this.report(LANGUAGE, status.clone(), cx)
+        });
         SettingsOpen {
             open: false,
             over_channels: false,
             wants_keys: false,
             keys: cx.focus_handle(),
             themes: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            language,
+            _language: changed,
             status: HashMap::new(),
         }
     }
@@ -151,14 +161,15 @@ impl NexusWeb {
     }
 
     /// Settings are no longer on screen. False: they were not.
-    pub(crate) fn leave_settings(&mut self) -> bool {
+    pub(crate) fn leave_settings(&mut self, cx: &mut Context<Self>) -> bool {
         self.settings.status.clear();
+        self.settings.language.update(cx, |picker, cx| picker.leave(cx));
         std::mem::take(&mut self.settings.open)
     }
 
     /// "Back to app": the chat or the channel under Settings.
     fn close_settings(&mut self, cx: &mut Context<Self>) {
-        if !self.leave_settings() {
+        if !self.leave_settings(cx) {
             return;
         }
         if self.settings.over_channels {
@@ -227,6 +238,13 @@ impl NexusWeb {
             )
             .pt(px(20.))
         });
+        let language = language::render(
+            &self.settings.language,
+            status(LANGUAGE).and_then(|status| status.tag(palette)),
+            status(LANGUAGE).and_then(RowStatus::failure),
+            palette,
+            cx,
+        );
         let pick = cx.listener(|this, mode: &ReplyStreaming, _, cx| {
             let kept = save_replies(*mode);
             if kept.is_ok() {
@@ -268,6 +286,7 @@ impl NexusWeb {
                     .child(frame::page_title(tr("Preferences"), palette))
                     .child(kit::note(tr("Kept in this browser."), palette).pt(px(8.)))
                     .child(theme)
+                    .child(language)
                     .child(motion)
                     .child(replies)
                     .children(width),
@@ -287,6 +306,10 @@ impl NexusWeb {
             Ok(()) => RowStatus::Saved(Instant::now()),
             Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
         };
+        self.report(anchor, status, cx);
+    }
+
+    fn report(&mut self, anchor: &'static str, status: RowStatus, cx: &mut Context<Self>) {
         if matches!(status, RowStatus::Saved(_)) {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(SAVED_FOR).await;

@@ -149,6 +149,8 @@ mod tests {
             })
             .map(|dir| dir.join("src"))
             .filter(|src| src.is_dir())
+            // The browser app reads the same table.
+            .chain([crates.join("../apps/web/src")])
             .collect();
         let texts = split.iter().flat_map(|src| tr_texts(src));
         for (path, text) in tr_texts(ours).into_iter().chain(tr_texts(app)).chain(texts) {

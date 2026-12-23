@@ -4,12 +4,12 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::{App, Entity, Window};
 
 /// Empty lists use zero as a sentinel; a nonempty list always has a valid cursor.
-pub(super) fn clamp(cursor: usize, count: usize) -> usize {
+pub fn clamp(cursor: usize, count: usize) -> usize {
     cursor.min(count.saturating_sub(1))
 }
 
 /// Move from a valid current row, including after the list has shrunk.
-pub(super) fn step(cursor: usize, count: usize, down: bool) -> usize {
+pub fn step(cursor: usize, count: usize, down: bool) -> usize {
     if count == 0 {
         return 0;
     }
@@ -24,14 +24,14 @@ pub(super) fn step(cursor: usize, count: usize, down: bool) -> usize {
 }
 
 /// Catalog and Favorites updates preserve the highlighted identity when it still exists.
-pub(super) fn reconcile(cursor: usize, old: &[String], new: &[String]) -> usize {
+pub fn reconcile(cursor: usize, old: &[String], new: &[String]) -> usize {
     old.get(cursor)
         .and_then(|key| new.iter().position(|candidate| candidate == key))
         .unwrap_or_else(|| clamp(cursor, new.len()))
 }
 
 /// Queued duplicate input notifications must not reset a restored cursor.
-pub(super) fn query_changed(query: &mut String, value: &str) -> bool {
+pub fn query_changed(query: &mut String, value: &str) -> bool {
     if query == value {
         return false;
     }
@@ -41,7 +41,7 @@ pub(super) fn query_changed(query: &mut String, value: &str) -> bool {
 }
 
 /// Keep the stored query, visible input, and focus in the same state.
-pub(super) fn clear_search(query: &mut String, input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+pub fn clear_search(query: &mut String, input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
     query.clear();
     input.update(cx, |state, cx| {
         state.set_value("", window, cx);

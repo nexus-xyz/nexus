@@ -12,6 +12,7 @@ use nexus_desktop_ui::buttons::{self, focusable};
 use nexus_desktop_ui::composer_parts::{self as composer, ComposerBody};
 use nexus_desktop_ui::composer_strip::{strip_row, strip_tier};
 use nexus_desktop_ui::floating_dock::floating_dock;
+use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::message_text::MessageText;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::{chat_message, code_block, external_link, frost, motion};
@@ -51,8 +52,9 @@ impl NexusWeb {
             false if open.is_empty() => ASK,
             false => REPLY,
         };
+        let placeholder = tr(placeholder);
         if self.placeholder != placeholder {
-            self.placeholder = placeholder;
+            self.placeholder = placeholder.clone();
             self.composer
                 .update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
         }
@@ -195,7 +197,7 @@ impl NexusWeb {
         let again = self.open().again && self.open().trouble.as_ref() == Some(&error);
         error_row(error, palette).when(again, |row| {
             row.child(
-                buttons::button("try-again", "Try again", palette)
+                buttons::button("try-again", tr("Try again"), palette)
                     .on_click(cx.listener(|this, _, _, cx| this.try_again(cx))),
             )
         })

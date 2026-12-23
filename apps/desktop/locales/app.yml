@@ -1690,3 +1690,78 @@ _version: 2
 "Reduce motion is on, so the mark shows still for the hold, then goes.":
   es: "Reducir movimiento está activado: la marca se muestra quieta durante la pausa y luego desaparece."
   pt-BR: "Reduzir movimento está ativado: a marca aparece parada durante a pausa e depois some."
+"Ask Nexus anything":
+  es: "Pregúntale lo que quieras a Nexus"
+  pt-BR: "Pergunte qualquer coisa ao Nexus"
+"Enter queues for after this turn":
+  es: "Enter lo pone en cola para después de este turno"
+  pt-BR: "Enter coloca na fila para depois deste turno"
+"Your chats show here.":
+  es: "Tus chats aparecen aquí."
+  pt-BR: "Seus chats aparecem aqui."
+"Archived":
+  es: "Archivadas"
+  pt-BR: "Arquivadas"
+"Find a model":
+  es: "Buscar un modelo"
+  pt-BR: "Buscar um modelo"
+"Nexus picks":
+  es: "Elige Nexus"
+  pt-BR: "O Nexus escolhe"
+"Model":
+  es: "Modelo"
+  pt-BR: "Modelo"
+"No model has that name":
+  es: "Ningún modelo tiene ese nombre"
+  pt-BR: "Nenhum modelo tem esse nome"
+"Resume":
+  es: "Reanudar"
+  pt-BR: "Retomar"
+"Search chats, people and pages":
+  es: "Buscar chats, personas y páginas"
+  pt-BR: "Buscar chats, pessoas e páginas"
+"Searching…":
+  es: "Buscando…"
+  pt-BR: "Buscando…"
+"Search is unavailable. This is what the page already has.":
+  es: "La búsqueda no está disponible. Esto es lo que la página ya tiene."
+  pt-BR: "A busca não está disponível. Isto é o que a página já tem."
+"Toggle sidebar":
+  es: "Mostrar u ocultar la barra lateral"
+  pt-BR: "Mostrar ou ocultar a barra lateral"
+"Hide sidebar":
+  es: "Ocultar la barra lateral"
+  pt-BR: "Ocultar a barra lateral"
+"Show sidebar":
+  es: "Mostrar la barra lateral"
+  pt-BR: "Mostrar a barra lateral"
+"You":
+  es: "Tú"
+  pt-BR: "Você"
+"Leave preview":
+  es: "Salir de la vista previa"
+  pt-BR: "Sair da prévia"
+"End session…":
+  es: "Terminar sesión…"
+  pt-BR: "Encerrar sessão…"
+"End":
+  es: "Terminar"
+  pt-BR: "Encerrar"
+"Keep":
+  es: "Conservar"
+  pt-BR: "Manter"
+"End it? Its agent stops, and you cannot go on with it. The conversation stays here.":
+  es: "¿Terminarla? Su agente se detiene y no podrás continuarla. La conversación se queda aquí."
+  pt-BR: "Encerrar? O agente para e você não poderá continuar. A conversa fica aqui."
+"Delete…":
+  es: "Eliminar…"
+  pt-BR: "Excluir…"
+"Delete it and its messages?":
+  es: "¿Eliminarla junto con sus mensajes?"
+  pt-BR: "Excluir junto com as mensagens?"
+"Unsnooze":
+  es: "Dejar de posponer"
+  pt-BR: "Parar de adiar"
+"Keep in list":
+  es: "Mantener en la lista"
+  pt-BR: "Manter na lista"

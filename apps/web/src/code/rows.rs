@@ -269,7 +269,7 @@ impl CodeSession {
             .child(code_block::copy_button(trouble, palette))
             .when(self.again, |row| {
                 row.child(
-                    buttons::button("try-again", "Try again", palette)
+                    buttons::button("try-again", tr("Try again"), palette)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(Asked::TryAgain))),
                 )
             })

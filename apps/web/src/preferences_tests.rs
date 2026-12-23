@@ -167,3 +167,20 @@ fn a_picked_width_holds_for_the_chat_behind_settings(cx: &mut TestAppContext) {
     draw(cx);
     assert!(wide(cx) > standard, "{:?} over {standard:?}", wide(cx));
 }
+
+#[gpui_kit::test]
+fn the_languages_menu_takes_the_keys_before_settings_do(cx: &mut TestAppContext) {
+    let (_app, _server, _, cx) = signed_in(Some("cs_1"), cx);
+    click("open-settings", cx);
+    click("language-picker", cx);
+    assert!(drawn("language-row-pt-BR", cx) && drawn("language-row-es", cx));
+    cx.simulate_input("span");
+    draw(cx);
+    assert!(drawn("language-row-es", cx) && !drawn("language-row-pt-BR", cx));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(drawn("settings", cx), "Escape was for the menu");
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(!drawn("settings", cx));
+}
