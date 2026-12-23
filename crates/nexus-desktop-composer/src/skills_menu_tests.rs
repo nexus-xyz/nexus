@@ -100,4 +100,6 @@ fn a_list_read_again_shows_the_last_one_meanwhile() {
     menu.loading = true;
     let shown = menu.shown(at("/"), |_| None).expect("the menu");
     assert!(!shown.loading && shown.rows.len() == 2);
+    assert!(menu.shown(at("/zzz"), |_| None).is_none(), "it is only text");
+    assert_eq!(menu.complete(at("/zzz")), Complete::Closed, "Enter sends it");
 }
