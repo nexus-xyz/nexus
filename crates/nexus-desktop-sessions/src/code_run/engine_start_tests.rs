@@ -63,7 +63,7 @@ async fn another_account_starts_nothing_and_a_refused_value_goes_the_older_way()
     let api = Arc::new(Api::new(workbench, Arc::new(GpuiMachine { host, home })));
     let start = async |account: &StartAuthority| {
         let engine = Engine::Own(api.clone(), None);
-        engine.start(&new_session(), account).await
+        engine.start(&new_session(), For::Here(account)).await
     };
 
     let other = StartAuthority {
@@ -86,5 +86,5 @@ fn only_an_answer_that_settles_it_ends_the_start() {
     assert_eq!(refused("invalid_request", "text"), ends);
     assert!(matches!(refused("start_refused", "model"), Why::Older(_)));
     assert!(matches!(refused("unknown_call", "call"), Why::Older(_)));
-    assert!(matches!(Why::from(CallError::Lost), Why::Older(_)));
+    assert_eq!(Why::from(CallError::Lost), Why::Lost);
 }
