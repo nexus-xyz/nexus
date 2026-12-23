@@ -1145,14 +1145,14 @@ impl Driver {
             )),
             _ => None,
         });
-        let generic = self.profile.is_generic();
+        let validates_approval = self.profile.is_generic() || self.profile.lists_every_change;
         for (request_id, asking) in self.asking.drain() {
-            if generic && !self.closed {
+            if validates_approval && !self.closed {
                 out.push(Self::cancelled_approval(&asking.rpc));
             }
             out.push(Out::Cancelled { request_id });
         }
-        if generic {
+        if validates_approval {
             // A peer can reuse a tool ID on its next prompt.
             self.calls.clear();
         }
@@ -1669,6 +1669,19 @@ impl Driver {
             .mcp_tool_name
             .and_then(|normalize| normalize(update, &self.mcp.names()));
         let call = self.calls.entry(id.clone()).or_default();
+        let pending_preview = (self.profile.lists_every_change
+            && !generic
+            && call.mcp_name.is_none()
+            && change_preview::applies_to(&call.kind)
+            && self.asking.values().any(|ask| ask.call.as_deref() == Some(id.as_str())))
+        .then(|| {
+            let input_changed = update.get("rawInput").is_some_and(|input| input != &call.raw_input);
+            (
+                input_changed,
+                call.kind.clone(),
+                Self::tool_preview(call, &self.profile),
+            )
+        });
         let native_shell = self.profile.app_http.is_some_and(|app| {
             update["title"]
                 .as_str()
@@ -1740,6 +1753,12 @@ impl Driver {
             self.open_calls.remove(&id);
         } else {
             self.open_calls.insert(id.clone());
+        }
+        // An answer must apply to the preview the person saw.
+        if let Some((input_changed, kind, preview)) = pending_preview
+            && (ended || input_changed || kind != call.kind || preview != Self::tool_preview(call, &self.profile))
+        {
+            out.extend(self.cancel_tool_approvals(&id));
         }
         let call = self.calls.entry(id.clone()).or_default();
         let waits_for_kind = self.profile.wait_for_tool_kind
@@ -1888,9 +1907,7 @@ impl Driver {
                 Some(wrapper) => Some((wrapper.into(), call.raw_input.clone())),
                 None => Self::tool_preview(call, &self.profile),
             },
-            None if self.profile.lists_every_change && field(call, "kind").is_some_and(change_preview::applies_to) => {
-                None
-            }
+            None if self.profile.lists_every_change => None,
             None => Some((self.profile.name.to_string(), Value::Null)),
         };
         let Some((tool, input)) = preview else {

@@ -4,7 +4,7 @@ use super::{Call, Value, field, json, usable_file_path};
 use nexus_session_types::tool_rows::COMMAND_KEYS;
 
 pub(super) fn applies_to(kind: &str) -> bool {
-    matches!(kind, "edit" | "move" | "execute")
+    matches!(kind, "" | "edit" | "delete" | "move" | "execute")
 }
 
 pub(super) fn shown_as(call: &Call) -> Option<(String, Value)> {
@@ -30,7 +30,7 @@ pub(super) fn tool_name(call: &Call) -> &str {
     [&call.name, &call.title, &call.kind]
         .into_iter()
         .find(|name| !name.trim().is_empty())
-        .map_or("", String::as_str)
+        .map_or("tool", String::as_str)
 }
 
 fn replaces_every_occurrence(input: &Value) -> bool {
@@ -73,6 +73,12 @@ impl<'a> Change<'a> {
 }
 
 fn edits(call: &Call) -> Option<(String, Value)> {
+    if call.raw_input["changes"]
+        .as_array()
+        .is_some_and(|changes| changes.len() != call.content.len())
+    {
+        return None;
+    }
     let changes: Vec<_> = call.content.iter().map(Change::from_diff).collect::<Option<_>>()?;
     let first = changes.first()?;
     let path = first.path;

@@ -36,6 +36,17 @@ fn ask(driver: &mut Driver, tool_call: Value) -> Vec<Out> {
     )
 }
 
+fn update(driver: &mut Driver, update: Value) -> Vec<Out> {
+    driver.read(
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": SESSION, "update": update }
+        })
+        .to_string(),
+    )
+}
+
 fn approval(out: &[Out]) -> Option<(&str, &Value)> {
     out.iter().find_map(|out| match out {
         Out::Event(WbEvent::Approval { tool, input, .. }) => Some((tool.as_str(), input)),
@@ -114,22 +125,15 @@ fn an_incomplete_preview_cancels_the_request_and_explains_why() {
 fn the_card_uses_the_latest_edit_when_the_ask_omits_content() {
     for (lists_every_change, expected) in [(true, "final"), (false, "partial")] {
         let mut driver = driver(lists_every_change);
-        for (update, new) in [("tool_call", "partial"), ("tool_call_update", "final")] {
-            driver.read(
-                &json!({
-                    "jsonrpc": "2.0",
-                    "method": "session/update",
-                    "params": {
-                        "sessionId": SESSION,
-                        "update": {
-                            "sessionUpdate": update,
-                            "toolCallId": "edit",
-                            "kind": "edit",
-                            "content": [diff("notes.txt", "old", new)]
-                        }
-                    }
-                })
-                .to_string(),
+        for (frame, new) in [("tool_call", "partial"), ("tool_call_update", "final")] {
+            update(
+                &mut driver,
+                json!({
+                    "sessionUpdate": frame,
+                    "toolCallId": "edit",
+                    "kind": "edit",
+                    "content": [diff("notes.txt", "old", new)]
+                }),
             );
         }
         let out = ask(&mut driver, json!({ "toolCallId": "edit" }));
@@ -215,4 +219,116 @@ fn process_input_is_shown_under_its_own_title() {
         }),
     );
     assert_eq!(approval(&out), Some(("Bash", &json!({ "command": "cat" }))));
+}
+
+#[test]
+fn fewer_diffs_than_input_changes_show_the_full_input() {
+    let input = json!({
+        "filePath": "notes.txt",
+        "changes": [
+            { "oldString": "old first", "newString": "new first" },
+            { "oldString": "old second", "newString": "new second" }
+        ]
+    });
+    let out = ask(
+        &mut driver(true),
+        json!({
+            "toolCallId": "edit",
+            "kind": "edit",
+            "title": "Editing notes.txt",
+            "rawInput": input,
+            "content": [diff("notes.txt", "old first", "new first")]
+        }),
+    );
+    assert_eq!(approval(&out), Some(("Editing notes.txt", &input)));
+}
+
+#[test]
+fn changing_an_edit_cancels_the_pending_approval() {
+    let mut driver = driver(true);
+    let out = ask(
+        &mut driver,
+        json!({
+            "toolCallId": "edit",
+            "kind": "edit",
+            "content": [diff("notes.txt", "old first", "new first")]
+        }),
+    );
+    let request_id = out
+        .iter()
+        .find_map(|event| match event {
+            Out::Event(WbEvent::Approval { request_id, .. }) => Some(request_id),
+            _ => None,
+        })
+        .expect("initial approval");
+    let status = update(
+        &mut driver,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "edit", "status": "pending"}),
+    );
+    assert!(sent(&status).is_empty());
+    assert!(driver.asking.contains_key(request_id));
+    let out = update(
+        &mut driver,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "edit",
+            "content": [diff("notes.txt", "old first", "new first"), diff("notes.txt", "old second", "new second")]
+        }),
+    );
+    assert_eq!(sent(&out)[0]["result"]["outcome"]["outcome"], "cancelled");
+    assert!(
+        out.iter()
+            .any(|event| matches!(event, Out::Cancelled { request_id: id } if id == request_id))
+    );
+    assert!(driver.resolve_approval(request_id, true, None).is_empty());
+}
+
+#[test]
+fn a_delete_without_a_target_cancels_the_request() {
+    let out = ask(
+        &mut driver(true),
+        json!({"toolCallId": "delete", "kind": "delete", "title": "Delete file", "rawInput": {}}),
+    );
+    assert!(approval(&out).is_none());
+    assert_eq!(sent(&out)[0]["result"]["outcome"]["outcome"], "cancelled");
+}
+
+#[test]
+fn a_new_turn_does_not_reuse_the_previous_turns_call_preview() {
+    use crate::driver::Say;
+
+    let mut driver = driver(true);
+    let prompt = driver.say(Say::User {
+        text: "First turn".into(),
+        images: Vec::new(),
+    });
+    let prompt = sent(&prompt)
+        .into_iter()
+        .find(|request| request["method"] == "session/prompt")
+        .expect("first prompt");
+    let out = ask(
+        &mut driver,
+        json!({
+            "toolCallId": "edit",
+            "kind": "edit",
+            "content": [diff("notes.txt", "old", "new")]
+        }),
+    );
+    assert!(approval(&out).is_some());
+    let ended = driver.read(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": prompt["id"],
+            "result": { "stopReason": "end_turn" }
+        })
+        .to_string(),
+    );
+    assert_eq!(sent(&ended)[0]["result"]["outcome"]["outcome"], "cancelled");
+    driver.say(Say::User {
+        text: "Next turn".into(),
+        images: Vec::new(),
+    });
+    let out = ask(&mut driver, json!({"toolCallId": "edit"}));
+    assert!(approval(&out).is_none());
+    assert_eq!(sent(&out)[0]["result"]["outcome"]["outcome"], "cancelled");
 }
