@@ -105,11 +105,13 @@ fn the_head_holds_with_the_workbench_maximized(cx: &mut TestAppContext) {
     );
 }
 
-/// `button` is as far in from the window's right edge as from its top.
+/// `button` is as far in from the window's right edge as from its top. Where the app draws the window's own buttons
+/// (Windows), they are the edge.
 fn even_in_the_corner(cx: &mut VisualTestContext, button: &'static str) {
-    let viewport = cx.update(|window, _| window.viewport_size().width);
+    let edge =
+        cx.update(|window, _| window.viewport_size().width - px(crate::title_bar::window_controls_width(window)));
     let bounds = bounds(cx, button);
-    assert_eq!(viewport - bounds.right(), bounds.top(), "{button}: {bounds:?}");
+    assert_eq!(edge - bounds.right(), bounds.top(), "{button}: {bounds:?}");
 }
 
 #[gpui_kit::test]

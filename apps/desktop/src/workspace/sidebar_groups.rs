@@ -19,7 +19,7 @@ use super::project_import_view::{
     OnClick, gap_line, local_head, local_head_menu, local_offer_foot, local_projects_more, offer_card,
 };
 use super::sidebar::Sidebar;
-use super::sidebar::{ROW, ROW_TEXT, hint, note, small_button};
+use super::sidebar::{ROW, ROW_TEXT, hint, small_button};
 use super::{SettingsSection, View, Workspace, glyph};
 use crate::code;
 use crate::code::CodeProject;
@@ -1304,7 +1304,7 @@ impl Workspace {
             .child(head)
             .children(rows)
             .when(!folded && chats.is_empty(), |column| {
-                column.child(div().pl(px(40.)).child(note(tr("No sessions yet"), palette.faint)))
+                column.child(super::session_hints::empty_project_hint(palette))
             })
             .into_any_element();
         match slot {
