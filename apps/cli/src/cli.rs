@@ -455,6 +455,8 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         Some("logout") => {
             // While the token still works, Gateway forgets a Remote control yes: signing out withdraws it.
             crate::remote_control::sign_out(ctx, config);
+            // It closes its sessions on Gateway as it stops.
+            crate::sessions::sign_out_of_engine(ctx);
             // Revoke the token on Gateway too (best effort). An API key from --with-token is only forgotten.
             let revoked = match (&config.api_key, config.kind.as_deref()) {
                 (Some(key), kind) if kind != Some("api") => cli_client(&config.url, Some(key))
@@ -464,7 +466,6 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
                 _ => false,
             };
             save(ctx, &Config::with_url(&config.url))?;
-            crate::sessions::sign_out_of_engine(ctx);
             if json {
                 return Ok(print(&json!({ "loggedOut": true, "url": config.url })));
             }
