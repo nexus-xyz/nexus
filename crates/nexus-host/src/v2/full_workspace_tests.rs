@@ -163,32 +163,6 @@ fn a_list_of_every_file_stays_out_of_ignored_folders_and_other_repositories() {
 }
 
 #[test]
-fn the_pages_of_one_list_read_the_folder_once() {
-    on_a_still_clock(async {
-        let mut host = host(&["a"], json!({})).await;
-        let folder = host.folder().to_path_buf();
-        make(
-            &folder,
-            &setup(json!({"files": {"a.rs": {"text": "a\n"}, "c.rs": {"text": "c\n"}}})),
-        );
-        let page = |cursor: Value| json!({"recursive": true, "limit": 1, "cursor": cursor});
-
-        let first = read(&mut host, "listSessionFiles", page(Value::Null)).await;
-        assert_eq!(paths(&first["entries"]), ["a.rs"]);
-        assert_eq!(first["next"], "a.rs");
-        write(&folder, "b.rs", "b\n");
-        let second = read(&mut host, "listSessionFiles", page(json!("a.rs"))).await;
-        assert_eq!(paths(&second["entries"]), ["c.rs"]);
-        assert_eq!(second["next"], Value::Null);
-
-        let again = read(&mut host, "listSessionFiles", json!({"recursive": true})).await;
-        assert_eq!(paths(&again["entries"]), ["a.rs", "b.rs", "c.rs"]);
-        let anew = read(&mut host, "listSessionFiles", page(json!("a.rs"))).await;
-        assert_eq!(paths(&anew["entries"]), ["b.rs"], "no page before it is kept");
-    });
-}
-
-#[test]
 fn a_rename_in_an_inner_repository_has_both_paths_from_the_folder() {
     on_a_still_clock(async {
         let mut host = host(&["a"], json!({})).await;

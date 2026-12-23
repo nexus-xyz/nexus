@@ -38,22 +38,13 @@ def make(files):
     return root
 
 
-def make_engine(files):
-    root = Path(tempfile.mkdtemp())
-    for rel, text in files.items():
-        p = root / ac.ENGINE_SRC / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
-    return root
-
-
-def run(root, baseline, *args, engine=None):
+def run(root, baseline, *args):
     path = root / "baseline.json"
     if baseline is not None:
         path.write_text(json.dumps(baseline))
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        code = ac.main(list(args), desktop=root, baseline_path=path, root=engine or root)
+        code = ac.main(list(args), desktop=root, baseline_path=path)
     return code, out.getvalue()
 
 
@@ -145,37 +136,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads((root / "baseline.json").read_text())["workspace_fields"], 3)
 
-    def test_engine_counts(self):
-        root = make_engine({
-            "lib.rs": "struct LiveState {\n    /// a: b\n    a: u8,\n    b: Vec<(u8, u8)>,\n}\n"
-            "struct Inner {\n    #[cfg(test)]\n    c: u8,\n}\nimpl Workbench {}\nimpl Workbench {}\n",
-            "cloud.rs": "struct Inner {\n    d: u8,\n}\nimpl crate::Workbench {}\n",
-            "ledger.rs": "impl Ledger for Workbench {}\n",
-            "queue_tests.rs": "impl Workbench {}\n",
-            "core_test.rs": "impl Workbench {}\n",
-            "queue/tests/a.rs": "impl Workbench {}\n",
-        })
-        items = ac.engine_items(root)
-        self.assertEqual([i[0] for i in items["engine_live_state_fields"]], ["a", "b"])
-        self.assertEqual([i[0] for i in items["engine_inner_fields"]], ["c"])
-        self.assertEqual([i[0] for i in items["engine_impl_files"]], ["cloud.rs", "lib.rs"])
-        self.assertEqual(ac.engine_lib_lines(root), 11)
 
-    def test_engine_growth_past_its_limit_fails(self):
-        engine = make_engine({"lib.rs": "struct LiveState {\n    a: u8,\n}\n"})
-        base = dict.fromkeys(ac.ADVICE, 0)
-        code, out = run(make({}), {**base, "engine_live_state_fields": 1, "engine_lib_lines": 3}, engine=engine)
-        self.assertEqual((code, "went down" in out), (0, False), out)
-        code, out = run(make({}), {**base, "engine_live_state_fields": 1, "engine_lib_lines": 2}, engine=engine)
-        self.assertEqual(code, 1)
-        self.assertIn("FAIL engine_lib_lines: 3, baseline 2", out)
-
-    def test_update_leaves_the_engine_room_and_never_raises_its_limit(self):
-        room = ac.ENGINE_ROOM["engine_lib_lines"]
-        now = {"engine_lib_lines": 1000, "sync_calls": 5}
-        self.assertEqual(ac.lowered(now, {}), {"engine_lib_lines": 1000 + room, "sync_calls": 5})
-        self.assertEqual(ac.lowered(now, {"engine_lib_lines": 1001, "sync_calls": 4})["engine_lib_lines"], 1001)
-        self.assertEqual(ac.lowered(now, {"engine_lib_lines": 9000})["engine_lib_lines"], 1000 + room)
 
     def test_split_readiness(self):
         root = make({

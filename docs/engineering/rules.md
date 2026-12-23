@@ -13,8 +13,6 @@ The review rules in [`.review-bot/rules/`](../../.review-bot/rules/) outside `sh
   Call these functions from the view.
 - Put session logic shared by Desktop and the host or CLI in `nexus-workbench`.
   See [`nexus_workbench::tool_rows`](../../crates/nexus-workbench/src/tool_rows.rs).
-- Change the layout of the session store with a numbered step in
-  [`store/layout.rs`](../../crates/nexus-workbench/src/store/layout.rs), not in `Store::init`.
 - Give each Desktop feature a module or view that owns its state.
   Keep feature fields off `Workspace`.
 - Split a file when it gains a separate responsibility.

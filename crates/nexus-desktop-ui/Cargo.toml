@@ -12,8 +12,6 @@ license = "MIT"
 
 [dependencies]
 unicode-segmentation = "1.13"
-# A terminal's screen (`terminal_grid`). The copy in `vendor` builds for WebAssembly too.
-alacritty_terminal = "=0.26.0"
 # Logos and maker marks shrunk once to device pixels (`logo.rs`).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 smallvec = "1"

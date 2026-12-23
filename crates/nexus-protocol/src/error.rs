@@ -235,16 +235,6 @@ pub const CODES: &[CodeInfo] = &[
         "The action needs the person to confirm.",
     ),
     code(
-        "action_not_found",
-        "not_found",
-        "This server offers no such app action.",
-    ),
-    code(
-        "policy_locked",
-        "permission_error",
-        "A managed policy holds this setting. The person cannot change it either.",
-    ),
-    code(
         "client_scope",
         "permission_error",
         "The token's scopes do not allow this operation.",

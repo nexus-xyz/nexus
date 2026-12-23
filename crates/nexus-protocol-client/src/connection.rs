@@ -24,7 +24,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::client::CallError;
 use crate::config::Timings;
 use crate::hello::timing;
-use crate::reconnect::{End, Waits};
+use crate::reconnect::Waits;
 use crate::watch::Items;
 
 use calls::Pending;
@@ -95,7 +95,7 @@ pub(crate) enum Subject {
     },
 }
 
-/// The connection answered nothing for too long.
+/// The connection answered nothing for too long, or answered something that is not the protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Broken;
 
@@ -201,22 +201,17 @@ impl Connection {
         }
     }
 
-    /// Reads a frame. An error says how the connection ended.
-    pub(crate) fn frame(&mut self, text: &str, now: Duration) -> Result<(), End> {
+    pub(crate) fn frame(&mut self, text: &str, now: Duration) -> Result<(), Broken> {
         self.heard(now);
         match serde_json::from_str(text) {
             Ok(ServerFrame::Ok { id, ok }) => self.answered(id, Ok(ok), now),
-            // The server closes the connection of such a token too, but only at its next check.
-            Ok(ServerFrame::Error { id: Some(id), error }) if error.code == "invalid_token" && self.ask_again(id) => {
-                return Err(End::token_over());
-            }
             Ok(ServerFrame::Error { id: Some(id), error }) => self.answered(id, Err(Box::new(error)), now),
             Ok(ServerFrame::Push(push)) => self.pushed(push, text.len(), now),
             // A second hello, or an error about no call: the close that follows says what to do.
             Ok(ServerFrame::Hello { .. } | ServerFrame::Error { id: None, .. }) => {}
             // A later server may send a frame this version does not know. Text that is not JSON is a broken connection.
             Err(why) => {
-                let frame: Map<String, Value> = serde_json::from_str(text).map_err(|_| End::default())?;
+                let frame: Map<String, Value> = serde_json::from_str(text).map_err(|_| Broken)?;
                 let answers = frame.contains_key("ok") || frame.contains_key("error");
                 if let Some(id) = frame.get("id").and_then(Value::as_u64).filter(|_| answers) {
                     self.answered_unreadably(id, &why);

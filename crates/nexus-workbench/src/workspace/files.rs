@@ -5,7 +5,7 @@ use std::fs::{File, Metadata};
 use std::io::{ErrorKind, Read as _, Seek as _, SeekFrom, Write as _};
 use std::ops::Range;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
@@ -18,7 +18,7 @@ use nexus_protocol::workspace::{
 use sha2::{Digest as _, Sha256};
 
 use super::path::{Inside, is_git, join, resolve};
-use super::{Found, Problem, listing, page};
+use super::{Found, Problem, page};
 use crate::{git, output_files, output_media};
 
 /// How long git may take to say which names it ignores. Past it, none is marked.
@@ -125,45 +125,30 @@ pub(super) fn list(root: &Path, path: &str, cursor: Option<&str>, size: usize) -
 
 /// Every file below the folder `path`, by path, and the folders that this does not go into.
 pub(super) fn list_below(root: &Path, path: &str, cursor: Option<&str>, size: usize) -> Found<ListSessionFilesAnswer> {
-    let folder = folder(root, path)?;
-    let key = (root.to_path_buf(), folder.relative.clone());
-    let kept = cursor.and_then(|_| listing::kept(&key));
-    let all = match kept {
-        Some(all) => all,
-        None => Arc::new(outermost(below(&folder)?)),
-    };
-    let from = cursor.map_or(0, |cursor| all.partition_point(|it| it.path.as_str() <= cursor));
-    let found = all.iter().skip(from).filter_map(|it| {
+    let all = below(&folder(root, path)?)?;
+    let folders: HashSet<String> = all.iter().filter(|it| it.folder).map(|it| it.path.clone()).collect();
+    // Git names some of what is in an ignored folder too.
+    let inside_one = |path: &str| path.match_indices('/').any(|(at, _)| folders.contains(&path[..at]));
+    let found = all.into_iter().filter_map(|it| {
+        if cursor.is_some_and(|cursor| it.path.as_str() <= cursor) || inside_one(&it.path) {
+            return None;
+        }
         // What is gone from the disk and not yet from git is no file.
         let kind = kind_of(root.join(&it.path).symlink_metadata().ok()?.file_type());
         Some(FileEntry {
             name: it.path.rsplit('/').next().unwrap_or_default().to_owned(),
-            path: it.path.clone(),
+            path: it.path,
             kind,
             size: None,
             ignored: it.ignored,
         })
     });
     let (entries, next) = page(found, None, size, |entry| &entry.path);
-    if next.is_some() {
-        listing::keep(key, all);
-    }
     Ok(ListSessionFilesAnswer { entries, next })
 }
 
-/// `all` without what is in a folder that is there itself: git names some of what is in an ignored folder too.
-fn outermost(mut all: Vec<Candidate>) -> Vec<Candidate> {
-    let folders: HashSet<String> = all.iter().filter(|it| it.folder).map(|it| it.path.clone()).collect();
-    all.retain(|it| {
-        !it.path
-            .match_indices('/')
-            .any(|(at, _)| folders.contains(&it.path[..at]))
-    });
-    all
-}
-
 /// A file below a folder, or a folder that git does not go into.
-pub(super) struct Candidate {
+struct Candidate {
     /// From the session's folder.
     path: String,
     ignored: bool,

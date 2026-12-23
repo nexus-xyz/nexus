@@ -40,9 +40,6 @@ nexus-desktop-command-tray = { path = "../../crates/nexus-desktop-command-tray" 
 # Desktop's sidebar: its view, rows and panel, which the browser draws as Desktop does (`shell.rs`). Without `native`:
 # there is no computer to read here, and the tests on Linux run the code the browser runs.
 nexus-desktop-sidebar = { path = "../../crates/nexus-desktop-sidebar", default-features = false }
-# A shell's screen (`code/terminal.rs`), as Desktop's Terminal tab reads it. The protocol carries its bytes in base64.
-alacritty_terminal = "=0.26.0"
-base64 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = "=0.4.35"

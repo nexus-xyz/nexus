@@ -194,18 +194,6 @@ impl Connection {
         }
     }
 
-    /// The server refused the token, so it did nothing for call `id`: the next connection asks again. False for a call
-    /// that belongs to this connection.
-    pub(super) fn ask_again(&mut self, id: CallId) -> bool {
-        match self.calls.get_mut(&id) {
-            Some(call) if matches!(call.reply, Reply::App(_) | Reply::Watch(_)) => {
-                call.sent = false;
-                true
-            }
-            _ => false,
-        }
-    }
-
     /// An answer to a call that timed out. The app watched again since, so a late `watch…` answer brings a second
     /// subscription: end it.
     fn answered_late(&mut self, id: CallId, answer: Answer, now: Duration) {

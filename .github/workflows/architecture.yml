@@ -1,6 +1,5 @@
-# The architecture ratchet of the desktop app and the session engine (apps/desktop/scripts/architecture_check.py).
-# Python only, so it reports in seconds and does not wait for the Rust jobs. When a count grows, the log lists what is
-# new and where it should go.
+# The desktop app's architecture ratchet (apps/desktop/scripts/architecture_check.py). Python only, so it reports in
+# seconds and does not wait for the Rust jobs. When a count grows, the log lists what is new and where it should go.
 name: architecture
 
 on:
@@ -9,7 +8,7 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: ["apps/desktop/**", "crates/nexus-workbench/src/**", ".github/workflows/architecture.yml", ".github/scripts/ci_changed.py"]
+    paths: ["apps/desktop/**", ".github/workflows/architecture.yml", ".github/scripts/ci_changed.py"]
 
 permissions:
   contents: read
@@ -23,7 +22,7 @@ concurrency:
 env:
   # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the changes job.
   CI_PATHS: >-
-    apps/desktop/** crates/nexus-workbench/src/** .github/workflows/architecture.yml .github/scripts/ci_changed.py
+    apps/desktop/** .github/workflows/architecture.yml .github/scripts/ci_changed.py
 
 jobs:
   # Whether this change touches CI_PATHS. The required checks must report on every pull request and merge group, so

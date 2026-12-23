@@ -4,7 +4,7 @@
 use gpui_kit::component::input::Paste;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClipboardItem, ClipboardReadError, Context, Div, IntoElement, OperatingSystem, SharedString, Window, div, px,
+    ClipboardItem, ClipboardReadError, Context, Div, IntoElement, OperatingSystem, SharedString, Window, div, px,
 };
 use nexus_desktop_ui::composer_parts::composer_tray;
 use nexus_desktop_ui::palette::Palette;
@@ -38,12 +38,6 @@ fn keys(os: OperatingSystem) -> Keys {
         OperatingSystem::Ios | OperatingSystem::Android => Keys::None,
         _ => Keys::Control,
     }
-}
-
-/// What to say when the browser gave no text, on this computer.
-pub fn refusal(error: &ClipboardReadError, cx: &App) -> &'static str {
-    log::warn!("paste: {error}");
-    sentence(error, keys(cx.platform_info().os))
 }
 
 impl NexusWeb {
@@ -89,7 +83,8 @@ impl NexusWeb {
                 }
             }
             Err(error) => {
-                self.paste_note = Some(refusal(&error, cx).into());
+                log::warn!("paste: {error}");
+                self.paste_note = Some(sentence(&error, keys(cx.platform_info().os)).into());
             }
         }
         cx.notify();

@@ -253,33 +253,6 @@ async fn a_refusal_counts_when_the_server_never_closes() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_call_refused_for_its_token_goes_again_with_a_new_one() {
-    let tokens = Counted::default();
-    let (client, mut server) = start(tokens.clone());
-    let refusal =
-        |id| json!({"id": id, "error": {"type": "authentication_error", "code": "invalid_token", "message": "No."}});
-    let begin = Instant::now();
-    // The server refuses each call at once, and closes the connection seconds later. No key: the app could not repeat it.
-    let mut side = server.up().await;
-    let answer = client.request("stopSession", args(json!({"session": "cs_a"})));
-    let (id, _) = side.call("stopSession").await;
-    side.send(refusal(id));
-    let mut side = server.up().await;
-    let (id, _) = side.call("stopSession").await;
-    side.send(json!({"id": id, "ok": {}}));
-    assert!(answer.await.is_ok());
-
-    let mut session = client.watch_session("cs_a", Seq(4));
-    let (id, _) = side.call("watchSession").await;
-    assert!(begin.elapsed().is_zero(), "the app waits for nothing");
-    side.send(refusal(id));
-    let mut side = server.up().await;
-    assert_eq!(side.watched(1).await, 4);
-    assert_eq!(started(&mut session).await, 4, "the app hears of no refusal");
-    assert_eq!(*tokens.0.lock().expect("the list"), [false, true, true]);
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_hello_without_the_reconnect_limits_gets_the_specs_waits() {
     let (client, mut server) = start("t".to_owned());
     let old = json!({"frameBytes": 1000, "pingIntervalMs": 20_000, "quietTimeoutMs": 45_000});
