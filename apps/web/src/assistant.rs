@@ -16,10 +16,12 @@ use nexus_assistant::agent::{self as rules, Message};
 use nexus_assistant::agent_cards::{self as cards, Decision, Intro};
 use nexus_assistant::agent_compaction::MARKER_LABEL;
 use nexus_assistant::decisions::Decisions;
-use nexus_assistant::pane::{Asks, Call, Chunk, Compaction, Draft, Entry, Pane, Sent};
+use nexus_assistant::gather::{self, Reply};
+use nexus_assistant::pane::{Asks, Call, Chunk, Compaction, Draft, Entry, Pane, Sent, placeholder};
 use nexus_assistant::thread_layout::{self, Item};
 use nexus_desktop_assistant::thread::{self, ROW_GAP, header, notice_error, quiet_ink, time_line};
 use nexus_desktop_assistant::thread_cards::{Decides, EditBoxes, first_open, starters};
+use nexus_desktop_assistant::thread_composer::{ComposerBox, Composes};
 use nexus_desktop_assistant::thread_links::{Links, StepLine, TurningArc, quick_replies};
 use nexus_desktop_assistant::thread_message::{self, Key, Thread};
 use nexus_desktop_ui::buttons::{self, focusable};
@@ -37,9 +39,6 @@ use crate::composer::{self, Stop};
 const RESEND_EVERY: Duration = Duration::from_secs(15);
 /// How near its end the thread still follows an answer.
 const NEAR_END: f32 = 48.;
-
-/// Desktop's words without "/ for skills, @ for context": the browser offers neither yet.
-const PLACEHOLDER: &str = "Delegate anything";
 
 /// The conversation changed: another one is open, or a new one has its id now.
 pub struct Moved;
@@ -79,6 +78,8 @@ pub struct AssistantPage {
     step: Entity<StepLine>,
     typing: Entity<TypingDots>,
     composer: Entity<TextareaState>,
+    /// The model's chip, the `@` and `/` menus and the chips they leave in the box.
+    boxed: ComposerBox,
     scroll: ScrollHandle,
     asking: Option<Task<()>>,
     reading: Option<Task<()>>,
@@ -86,7 +87,7 @@ pub struct AssistantPage {
     side: Vec<Task<()>>,
     deciding: HashMap<String, Task<()>>,
     resend: Option<Task<()>>,
-    _composer: Subscription,
+    _composer: [Subscription; 2],
 }
 
 impl AssistantPage {
@@ -100,14 +101,34 @@ impl AssistantPage {
         let (mut pane, _) = Pane::new(None);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder(PLACEHOLDER)
+                .placeholder(placeholder(&pane))
                 .submit_on_enter(true)
                 .auto_grow(1, 10)
         });
         let events = cx.subscribe_in(&composer, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => this.composer_changed(window, cx),
             _ => {}
+        });
+        // The menus' keys and the chips' Backspace come before the field's own.
+        let this = cx.entity().downgrade();
+        let window_id = window.window_handle().window_id();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle().window_id() != window_id || event.keystroke.modifiers.modified() {
+                return;
+            }
+            let key = event.keystroke.key.as_str();
+            let took = this.update(cx, |this, cx| {
+                let focused = this.composer.read(cx).focus_handle(cx).is_focused(window);
+                let took = focused && this.composer_wants(key, this.typed(cx).trim().is_empty());
+                if took {
+                    this.composer_key(key, window, cx);
+                }
+                took
+            });
+            if took.unwrap_or(false) {
+                cx.stop_propagation();
+            }
         });
         let intro = pane.intro_call();
         let mut page = AssistantPage {
@@ -126,14 +147,16 @@ impl AssistantPage {
             step: cx.new(|_| StepLine::default()),
             typing: cx.new(|_| TypingDots),
             composer,
+            boxed: ComposerBox::default(),
             scroll: ScrollHandle::new(),
             asking: None,
             reading: None,
             side: Vec::new(),
             deciding: HashMap::new(),
             resend: None,
-            _composer: events,
+            _composer: [events, keys],
         };
+        page.load_model(window, cx);
         if let Some(call) = intro {
             let task = page.run(call, Kind::Intro, window, cx);
             page.side.push(task);
@@ -231,7 +254,11 @@ impl AssistantPage {
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().to_string();
-        if let Some(call) = self.pane.ask(&text, Instant::now()) {
+        let Some((shown, wire)) = self.boxed.wire(&text) else {
+            return;
+        };
+        if let Some(call) = self.pane.ask_with(&shown, wire, Instant::now()) {
+            self.boxed.clear();
             self.composer.update(cx, |state, cx| state.set_value("", window, cx));
             self.start(call, window, cx);
         }
@@ -503,7 +530,7 @@ impl AssistantPage {
 
     fn render_composer(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.pane.busy();
-        let ready = !self.composer.read(cx).value().trim().is_empty();
+        let ready = self.boxed.wire(&self.typed(cx)).is_some();
         let button = if busy {
             thread::stop_button(palette)
                 .debug_selector(|| "agent-stop".into())
@@ -518,6 +545,8 @@ impl AssistantPage {
         composer::keys().w_full().flex().justify_center().child(
             thread::composer_box(STANDARD_PX, palette)
                 .debug_selector(|| "agent-composer".into())
+                .children(self.composer_menu(palette, cx))
+                .children(self.composer_chips(palette, cx))
                 .child(
                     div()
                         .min_h(px(20.))
@@ -528,6 +557,7 @@ impl AssistantPage {
                 .child(
                     h_flex()
                         .h(px(28.))
+                        .children(self.model_chip(palette, cx))
                         .child(div().flex_1())
                         .child(focusable(button, palette)),
                 ),
@@ -578,6 +608,43 @@ impl Decides for AssistantPage {
             self.deciding.insert(card.to_string(), task);
         }
         cx.notify();
+    }
+}
+
+impl Composes for AssistantPage {
+    fn boxed(&self) -> &ComposerBox {
+        &self.boxed
+    }
+
+    fn boxed_mut(&mut self) -> &mut ComposerBox {
+        &mut self.boxed
+    }
+
+    fn field(&self) -> &Entity<TextareaState> {
+        &self.composer
+    }
+
+    fn org_name(&self) -> SharedString {
+        self.scope.clone()
+    }
+
+    fn answer_of(
+        &self,
+        call: Call,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut Self, Reply, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Task<()> {
+        let nexus_assistant::pane::Stream { mut chunks, _stop } = self.asks.ask(call);
+        cx.spawn_in(window, async move |this, cx| {
+            let _stop = _stop;
+            let reply = gather::whole(&mut chunks).await;
+            this.update_in(cx, |this, window, cx| {
+                apply(this, reply, window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
     }
 }
 

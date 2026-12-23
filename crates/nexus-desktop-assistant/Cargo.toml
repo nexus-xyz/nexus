@@ -17,6 +17,8 @@ nexus-assistant.workspace = true
 # The settings pages' buttons, tiles and notes, which the cards use too.
 nexus-desktop-settings = { path = "../nexus-desktop-settings" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# The makers' marks, for the model picker.
+nexus-desktop-transcript = { path = "../nexus-desktop-transcript" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
