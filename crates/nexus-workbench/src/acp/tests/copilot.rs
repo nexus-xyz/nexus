@@ -33,7 +33,15 @@ fn approval_driver(mode: PermissionMode, servers: &[&str]) -> Driver {
         ..SessionMcp::default()
     });
     let init = sent(&driver.open()).remove(0);
-    let open = sent(&reply(&mut driver, &init, json!({"protocolVersion":1}))).remove(0);
+    let init = reply(
+        &mut driver,
+        &init,
+        json!({"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true}}}),
+    );
+    let open = sent(&init)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("no session/new: {init:?}"));
     let native = if mode == PermissionMode::Plan { "plan" } else { "agent" };
     let mode_id = format!("https://agentclientprotocol.com/protocol/session-modes#{native}");
     let allow_all = if mode == PermissionMode::BypassPermissions {
@@ -269,6 +277,21 @@ fn genuine_app_actions_use_the_configured_name_and_current_masking() {
             )
         );
     }
+}
+
+#[test]
+fn a_wrong_shaped_action_approval_keeps_the_full_request() {
+    let mut driver = approval_driver(PermissionMode::Default, &["nexus_app"]);
+    let input = json!({"id":"mcp.add","args":{"fixture":"shown"},"extra":"shown too"});
+    let out = ask(
+        &mut driver,
+        "different-shape",
+        json!({"toolCallId":"different-shape","title":"nexus_app-do_app_action","kind":"other","rawInput":input}),
+    );
+    assert_eq!(
+        approval(&out),
+        ("Copilot tool", &input, Some("nexus_app-do_app_action"))
+    );
 }
 
 #[test]

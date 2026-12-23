@@ -138,6 +138,9 @@ fn app_action_input(frame: &Value) -> bool {
     frame["kind"] == "other"
         && raw["id"].as_str().is_some_and(|id| !id.trim().is_empty())
         && raw.get("args").is_none_or(Value::is_object)
+        && raw
+            .as_object()
+            .is_some_and(|fields| fields.keys().all(|key| matches!(key.as_str(), "id" | "args")))
 }
 
 fn configured_tool(frame: &Value, mcp: &SessionMcp) -> Option<String> {
