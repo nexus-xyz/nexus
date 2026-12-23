@@ -483,14 +483,18 @@ impl Workspace {
         };
         let state = &self.repos[&folder];
         let commits: Vec<&Value> = state.commits.iter().map(|commit| &commit.view).collect();
-        Ok(json!({
+        let mut git = json!({
             "repository": true,
             "branch": state.branch,
             "branches": state.branches,
             "uncommitted": total(&self.changes(ask(repo))?),
             "commits": commits,
             "pullRequests": [],
-        }))
+        });
+        if state.branch != "main" {
+            git["baseBranch"] = "main".into();
+        }
+        Ok(git)
     }
 
     pub fn run_git(&mut self, action: &GitAction, repo: Option<&str>, at: &str) -> Answer<()> {
@@ -731,6 +735,7 @@ fn hunk(was: &str, now: &str) -> (Option<Hunk>, u32, u32) {
         old_lines: old_lines as u32,
         new_start: start(new_lines),
         new_lines: new_lines as u32,
+        heading: None,
         lines,
     };
     (Some(hunk), added.len() as u32, removed.len() as u32)

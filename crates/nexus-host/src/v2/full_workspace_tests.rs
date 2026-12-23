@@ -97,6 +97,8 @@ fn what_a_session_changed_is_from_its_first_checkpoint_to_its_last() {
             ["one.txt"],
             "what the person did since is theirs"
         );
+        let git = read(&mut host, "getSessionGit", json!({})).await;
+        assert_eq!(git["recordedTurns"], json!([3]), "the first checkpoint is of no turn");
     });
 }
 
