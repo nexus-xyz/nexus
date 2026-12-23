@@ -504,6 +504,7 @@ fn millis(time: &Time) -> i64 {
 }
 
 /// What a followed session hears.
+#[expect(clippy::large_enum_variant, reason = "one is made, read and dropped at a time")]
 enum Next {
     Item(Option<WatchItem<SessionPush>>),
     Status(Status),
