@@ -1,3 +1,5 @@
+// The command and workbench tests run on Unix only: their helpers and imports are unused on Windows.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -96,6 +98,7 @@ fn log_events_map_to_turn_finished_and_needs_you() {
         description: None,
         suggestions: vec![],
         parent: None,
+        feature: None,
     };
     assert_eq!(
         fire_for("t", &stored(approval)).map(|f| f.event),

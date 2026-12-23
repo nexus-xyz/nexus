@@ -22,6 +22,7 @@ pub mod acp_setup;
 mod confirm;
 mod outside;
 mod owned;
+pub mod schedules;
 pub mod settings;
 pub mod setup_rights;
 mod store;
@@ -34,11 +35,12 @@ use crate::Workbench;
 use crate::event::Project;
 use crate::linked::{OrchCode, OrchError};
 use crate::store::ThreadRecord;
+pub(crate) use confirm::NOT_WAITING;
 pub(crate) use confirm::Requests;
 pub use confirm::{ActionRequest, MAX_WAITING, mcp};
 pub use owned::Owned;
 pub(crate) use undo::Undos;
-pub use undo::{Notice, UNDO, done_text};
+pub use undo::{Notice, UNDO, UndoGrant, done_text};
 pub use window::{WindowCall, WindowCommand, WindowRun};
 
 /// The most sessions or projects one call may change.
@@ -169,6 +171,12 @@ pub trait Targets {
     fn sessions(&self) -> Result<Vec<ThreadRecord>, OrchError>;
     fn project(&self, id: &str) -> Result<Project, OrchError>;
     fn projects(&self) -> Result<Vec<Project>, OrchError>;
+    /// The undo executor's grant, when it runs this call for a step it kept ([`undo`]): only such a step may put back
+    /// what an earlier change took away. A caller's own arguments never can, and no code outside the undo executor can
+    /// make a grant ([`UndoGrant`]).
+    fn undo_grant(&self) -> Option<&UndoGrant> {
+        None
+    }
 }
 
 /// Every action, in the order `find_app_action` lists them.
@@ -243,6 +251,14 @@ pub const CATALOG: &[Action] = &[
         args: store::no_args,
         tier: Tier::Read,
         runs: Runs::Store(store::project_list),
+        ui: None,
+    },
+    Action {
+        id: "schedule.list",
+        summary: "List scheduled sessions, the person's and agents': project, when, on or off, next run, who added it.",
+        args: schedules::list_args,
+        tier: Tier::Read,
+        runs: Runs::Store(schedules::list),
         ui: None,
     },
     Action {
@@ -376,6 +392,46 @@ pub const CATALOG: &[Action] = &[
         args: window::settings_open_args,
         tier: Tier::Reversible,
         runs: Runs::Window(window::settings_open),
+        ui: None,
+    },
+    Action {
+        id: "schedule.open",
+        summary: "Open Settings › Schedules at a schedule, where the person turns it on, edits or deletes it.",
+        args: schedules::id_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(schedules::open),
+        ui: None,
+    },
+    Action {
+        id: "schedule.pause",
+        summary: "Turn scheduled sessions off. Only the person turns one on again, in Settings › Schedules.",
+        args: schedules::ids_args,
+        tier: Tier::Reversible,
+        runs: Runs::Store(schedules::pause),
+        ui: None,
+    },
+    Action {
+        id: "schedule.delete",
+        summary: "Delete a schedule an agent added. Its undo brings it back turned off.",
+        args: schedules::id_args,
+        tier: Tier::Reversible,
+        runs: Runs::Store(schedules::delete),
+        ui: None,
+    },
+    Action {
+        id: "schedule.delete_person",
+        summary: "Delete a schedule the person added. The person confirms first; undo brings it back turned off.",
+        args: schedules::id_args,
+        tier: Tier::Confirm,
+        runs: Runs::Store(schedules::delete_person),
+        ui: None,
+    },
+    Action {
+        id: "schedule.restore",
+        summary: "Undo only: bring back a deleted schedule, turned off, by the undo_token schedule.delete gave.",
+        args: schedules::restore_args,
+        tier: Tier::Reversible,
+        runs: Runs::Store(schedules::restore),
         ui: None,
     },
     Action {

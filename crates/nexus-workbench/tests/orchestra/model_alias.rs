@@ -11,7 +11,7 @@ use nexus_workbench::schedules::When;
 use nexus_workbench::schedules::agents::AgentSchedule;
 use nexus_workbench::session_choice::Preference;
 
-use super::support::{bounded, new_root, root, setup_with_workbench};
+use super::support::{bounded, new_root, root, setup_with_workbench, until_stopped};
 use super::{
     Config, Lead, SessionAgent, done, endpoint, json, launched, post, result_data, stream_result, thread, timing,
     tool_answer, tool_call,
@@ -83,7 +83,7 @@ impl Machine for Catalog {
         Box::pin(async { true })
     }
 
-    fn discover_models(&self, agent: &AgentInfo, _: &str) -> BoxFuture<'static, Option<Vec<Model>>> {
+    fn discover_models(&self, agent: &AgentInfo, _: &str) -> BoxFuture<'static, Result<Option<Vec<Model>>, String>> {
         *self
             .probes
             .lock()
@@ -121,7 +121,7 @@ impl Machine for Catalog {
             if upgraded {
                 tokio::time::sleep(Duration::from_secs(21)).await;
             }
-            Some(models)
+            Ok(Some(models))
         })
     }
 }
@@ -159,6 +159,10 @@ async fn a_schedule_never_uses_the_previous_version_model_on_timeout() {
     let first = schedule().await.expect("initial schedule");
     assert_eq!(first.schedule.model.as_deref(), Some("gemini-4-neon"));
 
+    // Paused time skips ahead only while no blocking task runs. On Windows, tokio reads a live agent's pipes on blocking
+    // threads, so the lead's agent must end first, or the discovery's sleep never ends and the test hangs.
+    s.workbench.stop(&lead.id).expect("stop the lead");
+    until_stopped(&s.workbench, &lead.id).await;
     machine.upgraded.store(true, Ordering::Relaxed);
     tokio::time::pause();
     let pending = schedule().await.expect("schedule during discovery");

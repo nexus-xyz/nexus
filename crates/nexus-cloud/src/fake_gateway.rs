@@ -22,7 +22,8 @@
 //!   [`FakeGateway::set_history_enabled`] is the organization's `cloudHistory` switch.
 //! - `/v1/sessions`: a start (`POST`, with a repository, a project or neither) makes the session and its machine, and
 //!   answers the session as Gateway does; `GET /v1/sessions/{id}` names the thread on its machine at the first read
-//!   ([`FakeGateway::thread`]), and `POST /v1/sessions/{id}/stop` stops it. A start with no `prompt`, or with a
+//!   ([`FakeGateway::thread`]) unless [`FakeGateway::hold_threads`] holds it, as Gateway does while it still waits for
+//!   the app, and `POST /v1/sessions/{id}/stop` stops it. A start with no `prompt`, or with a
 //!   project (the fake has none), is refused as Gateway refuses it.
 //! - [`FakeGateway::host_online`] brings a machine's host online: the machine says `hostOnline`, and `GET …/{id}/connect`
 //!   upgrades to a host that takes every call ([`FakeGateway::host_calls`]). Before it, the machine has no
@@ -122,6 +123,8 @@ struct Shared {
     history: Mutex<HashMap<(String, String), BTreeMap<i64, Value>>>,
     /// The organization's `cloudHistory`.
     history_off: AtomicBool,
+    /// A session read names no thread: Gateway still waits for the app ([`FakeGateway::hold_threads`]).
+    hold_threads: AtomicBool,
     /// The person's sessions, by Gateway's id (`cs_…`).
     sessions: Mutex<BTreeMap<String, SessionRecord>>,
     /// A start's idempotency key, and its session.
@@ -214,6 +217,7 @@ impl FakeGateway {
             next: AtomicU64::new(1),
             history: Mutex::new(HashMap::new()),
             history_off: AtomicBool::new(false),
+            hold_threads: AtomicBool::new(false),
             sessions: Mutex::new(BTreeMap::new()),
             session_keys: Mutex::new(HashMap::new()),
             connections: Mutex::new(Vec::new()),
@@ -271,6 +275,12 @@ impl FakeGateway {
         if let Ok(mut slot) = self.shared.refusal.lock() {
             *slot = refusal.map(|(status, code)| (status, code.to_string()));
         }
+    }
+
+    /// From now on a session read names no new thread, as Gateway while it still waits for the app; false names one
+    /// at the next read again.
+    pub fn hold_threads(&self, hold: bool) {
+        self.shared.hold_threads.store(hold, Ordering::SeqCst);
     }
 
     /// From now on the machine list says why no new machine can start (`cloud_not_enabled`); None says nothing.
@@ -1077,7 +1087,7 @@ async fn session_json(shared: &Shared, id: &str, read: bool) -> (u16, Value) {
     };
     let thread = match thread {
         Some(thread) => Some(thread),
-        None if !read => None,
+        None if !read || shared.hold_threads.load(Ordering::SeqCst) => None,
         None => {
             let n = shared.next.fetch_add(1, Ordering::SeqCst);
             let thread = format!("t_{n:040x}");

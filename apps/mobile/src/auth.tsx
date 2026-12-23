@@ -43,7 +43,7 @@ import { setHiddenOwner } from "./use-hidden-authors";
 import { setSignedInUi } from "./web-links";
 
 const uiOf = (saved: Saved) => saved.ui ?? saved.gateway;
-const CLIENT = "mobile/0.1.5";
+export const CLIENT = "mobile/0.1.5";
 /**
  * The Assistant's `x-nexus-client`, with the phone's OS as build metadata (`mobile/0.1.5+ios`), the form Gateway
  * already reads (`cli/0.5.0+abc1234`). The agent API can then answer an iPhone with no way to buy (App Review 3.1.1).
@@ -174,7 +174,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     SecureStore.getItemAsync(KEY, STORE)
       .then((raw) => {
         const stored = raw ? (JSON.parse(raw) as Saved) : null;
-        const moved = stored && movedSignIn(stored, BUILD_HOSTS);
+        const moved = stored && movedSignIn(stored, BUILD_HOSTS, DEVELOPMENT_GATEWAY);
         if (moved) keep(moved).catch(() => setSaved(moved));
         else setSaved(stored);
       })

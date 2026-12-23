@@ -5,8 +5,12 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 
 use super::*;
+use nexus_protocol::requests::{SessionRequestAnswer, StartPlace as Place};
+use nexus_workbench::api::{AgentInfo, Api, Machine};
+use nexus_workbench::event::SessionAgent;
 use nexus_workbench::linked::cloud::{CloudRefusal, CloudSession, CloudSessions, CloudStart, Location};
 use nexus_workbench::session_choice::{Preference, StartPlace};
+use nexus_workbench::session_commands::Refusal;
 
 /// A Gateway that keeps each cloud start and answers it as `cs_<n>`. Its clones share the starts.
 #[derive(Default, Clone)]
@@ -208,5 +212,66 @@ async fn dont_ask_again_saves_where_with_whether() {
     // "Use this for all projects" clears the place too.
     assert_eq!(wb.session_start_overrides(true), Ok(0));
     assert_eq!(wb.session_start_place(&project), Ok(StartPlace::Agent));
+    done(lead).await;
+}
+
+struct NoMachineCalls;
+
+impl Machine for NoMachineCalls {
+    fn tool_path(&self) -> String {
+        panic!("an answer does not read PATH")
+    }
+    fn home(&self) -> nexus_workbench::Result<std::path::PathBuf> {
+        panic!("an answer does not read the home folder")
+    }
+    fn agent(&self, _: SessionAgent) -> AgentInfo {
+        panic!("an answer does not look at agents")
+    }
+    fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
+        panic!("an answer does not check subscriptions")
+    }
+}
+
+/// `answerSessionRequest`: the card's place and its saved choice, one answer only, and which words are refused.
+#[tokio::test]
+async fn the_protocols_answers_do_what_the_card_does() {
+    let (lead, fake) = placed_lead("place-protocol", Preference::Ask, true).await;
+    let api = Api::new(lead.s.workbench.clone(), Arc::new(NoMachineCalls));
+    let answers = |request: &str, answer: SessionRequestAnswer| {
+        api.answer_session_request(lead.id.clone(), request.to_owned(), answer)
+    };
+    let new = |place: Option<Place>, remember, later| SessionRequestAnswer::New { place, remember, later };
+
+    let mut stream = open_call(&lead.at, &start_at("protocol-new", "cloud")).await;
+    let card = pending_choice(&lead).await;
+    for wrong in [Place::Agent, Place::Other("moon".into())] {
+        let refused = answers(&card.id, new(Some(wrong), false, None)).await;
+        assert!(matches!(refused, Err(Refusal::Argument("answer", _))), "{refused:?}");
+    }
+    let unsaved = answers(&card.id, new(None, false, Some(Place::Cloud))).await;
+    assert_eq!(
+        unsaved,
+        Err(Refusal::Refused("A place is saved only with Don't ask again.".into()))
+    );
+    assert_eq!(answers(&card.id, new(Some(Place::Computer), false, None)).await, Ok(()));
+    assert_eq!(result_data(&read_answer(&mut stream).await)["location"], "local");
+    let late = answers(&card.id, SessionRequestAnswer::Dismiss).await;
+    assert_eq!(late, Err(Refusal::PromptNotOpen));
+
+    let mut stream = open_call(&lead.at, &start_at("protocol-dismiss", "cloud")).await;
+    let card = pending_choice(&lead).await;
+    assert_eq!(answers(&card.id, SessionRequestAnswer::Dismiss).await, Ok(()));
+    let closed = stream_result(&read_answer(&mut stream).await);
+    assert!(closed.to_string().contains("dismissed"), "{closed}");
+
+    let mut stream = open_call(&lead.at, &start_at("protocol-remember", "local")).await;
+    let card = pending_choice(&lead).await;
+    let always = new(Some(Place::Cloud), true, Some(Place::Agent));
+    assert_eq!(answers(&card.id, always).await, Ok(()));
+    assert_eq!(result_data(&read_answer(&mut stream).await)["location"], "cloud");
+    let (wb, project) = (&lead.s.workbench, &lead.s.project);
+    assert_eq!(wb.session_start_preference(project), Ok(Preference::New));
+    assert_eq!(wb.session_start_place(project), Ok(StartPlace::Agent));
+    assert_eq!(fake.started(), 1);
     done(lead).await;
 }

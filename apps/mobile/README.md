@@ -186,6 +186,10 @@ TestFlight ("TestFlight" below).
     (`src/use-cloud-list.ts`). The served screen links to the cloud screen for files, changes and the machine.
   - Otherwise, a working session opens on its transcript, from Gateway's history of its machine, read again every 5 s
     while it is on screen (`src/use-cloud-session.ts`). The head of the transcript is `src/cloud-session-header.tsx`.
+    - Where Gateway serves the core protocol, the new events come over it as they happen, with the answer the agent
+      writes (`src/core-session.ts`). Send, an answer to a request and Stop go the same way, with no stream to the
+      machine. Files, and the answers to an agent's questions, still go to the machine.
+    - A Gateway without it closes the connection. After three tries the screen reads the history as before.
   - A finished or paused session with output opens on its Summary. A control under the head switches Summary and
     Transcript. The screen goes back to the transcript when the agent starts again.
     - The Summary (`src/session-output-summary.tsx`) shows what changed in plain words, the preview, the agent's
@@ -208,21 +212,23 @@ TestFlight ("TestFlight" below).
   - A message to a Gateway session goes through Gateway (`POST /v1/sessions/{id}/messages`). A desktop session's
     message, an answer and Stop go to the machine's host over its stream (`GET /v1/cloud/machines/{id}/connect`), as
     the desktop sends them (`src/cloud-steer.ts`, `kit/src/cloud-relay.ts`). A sleeping machine wakes first.
-- **Push**: the phone registers as the sign-in's push device after the person allows notifications. It will ask
-  once, on a cloud session, when Gateway sends push to phones (`PHONE_PUSH`). Sign-out revokes the device
-  (`src/use-push.ts`, `src/push-device.ts`).
-  - A tap on a push opens the session it names. "A session needs you" opens it with its requests in a sheet. A push that
-    names only its inbox item opens that item's session (`src/push.ts`).
+- **Push**: the phone registers as the sign-in's push device after the person allows notifications. Sign-out revokes
+  the device (`src/use-push.ts`, `src/push-device.ts`).
+  - Gateway says if it can push to each platform (`GET /v1/notifications/phone-push`). It can when it holds APNs
+    credentials for iOS or FCM credentials for Android. An older Gateway answers 404 or 503, which means no.
+  - The app asks for notifications only when Gateway can push to this phone's platform (App Review 5.6). It asks
+    once, on a cloud session or a computer's session, or when the person turns on a Phone push switch.
+  - Settings › Notifications shows Phone push, with two switches: "Push when a session needs you" and "Push when a
+    session finishes" (`PUT /v1/notifications/phone-push`). The section is hidden when Gateway cannot push to this
+    platform. When the system blocks notifications, a row opens the system's Settings (`src/use-phone-push.ts`).
+  - A tap on a push opens the session it names. A computer's session (`computerId`, `sessionId`) opens on its
+    session screen, with its requests above the composer. A cloud session's "A session needs you" opens it with its
+    requests in a sheet. A push that names only its inbox item opens that item's session (`src/push.ts`).
   - Push needs a native build: `expo-notifications` is a native module. iOS needs the App ID's Push Notifications
     capability and an APNs key on Gateway. Android needs the Firebase project's `google-services.json`, named by
     `NEXUS_MOBILE_GOOGLE_SERVICES_FILE` at build time (`app.config.ts`), and its FCM credentials on Gateway. Without
-    the file, the build works and the phone registers no token.
-  - Gateway sends `sessions.needs_you` to the inbox only by default. Turn on Push for Your sessions in Settings ›
-    Notifications to get it on the phone.
-  - Not yet: Gateway's push sender is Web Push only (`notify_push.rs` refuses a device that is not `web`), so no
-    phone gets a push today. Until a phone sender exists, the app never asks for notifications (`PHONE_PUSH` in
-    `src/use-push.ts` is off), and Notification settings says Push goes to browsers. When the
-    APNs sender lands, its iOS payload uses titles with no call to pay, built in Gateway's APNs delivery.
+    the file, the build works and the phone registers no token. A release build writes the file from the
+    `NEXUS_MOBILE_GOOGLE_SERVICES_JSON` secret, when it is set (`.github/workflows/mobile-release.yml`).
 - **Agent activity**: Agents shows each run's reported person, usually an email, in both the list and detail.
   Owners and admins can see their organization's runs. Members see their own runs.
   Direct links fetch the authorized run by ID, including runs outside the recent list.
@@ -325,13 +331,10 @@ Gateway's verified person; continuing it as a native fork preserves the original
 Project memory is off in every build by default. Turn it on with a build switch, in a debug build only.
 
 1. Get a debug build: the `android-debug-apk` artifact of the mobile CI run, or a local `npx expo run:android`.
-2. Start Metro with the switch and your development Gateway. Give the Gateway's host in
-   `NEXUS_MOBILE_DEV_GATEWAY_HOST` too. Without it, the next launch moves a `*.nexus.xyz` sign-in to production.
-   The sign-in then ends. Replace the example host with your Gateway's:
+2. Start Metro with the switch and your development Gateway. Replace the example address with your Gateway's:
 
    ```sh
-   NEXUS_MOBILE_DEV_GATEWAY_HOST=gateway.dev.example.com EXPO_PUBLIC_NEXUS_PROJECT_MEMORY=on \
-     EXPO_PUBLIC_NEXUS_DEV_GATEWAY=https://gateway.dev.example.com npx expo start
+   EXPO_PUBLIC_NEXUS_PROJECT_MEMORY=on EXPO_PUBLIC_NEXUS_DEV_GATEWAY=https://gateway.dev.example.com npx expo start
    ```
 
 3. Sign in with a device grant: open `nexus://dev/connect?code=<device_code>` on the phone.
@@ -506,9 +509,9 @@ What the App Store build declares, and what it shows in each storefront:
 - What the build tells Apple is true (guideline 5.6.2). Builds up to 0.1.1 (13) set `usesNonExemptEncryption: false`
   in `app.json`, which claims an exemption the app's own encryption may not have. The key is gone, as `ENCRYPTION.md`
   says, and `src/app-config.test.ts` keeps it out.
-- iOS shows no referral reward: Referrals keeps the link, the invitations and who joined, with no amount, condition
-  or progress (`referralOffer(…, rewards: false)`). The reward pays for a purchase on the web (guidelines 3.1.1 and
-  5.6.3).
+- iOS shows no referral reward: Referrals keeps the link, the invitations, who joined and the missions, with no amount,
+  discount, condition or progress (`referralOffer(…, rewards: false)`). The reward pays for a purchase on the web
+  (guidelines 3.1.1 and 5.6.3). Android states the program as facts only: no purchase link and no button that pays.
 - The app asks for no review in a prompt of its own (5.6.1). If it ever asks, use `expo-store-review`, Apple's prompt.
 
 ## App Review notes
@@ -817,13 +820,6 @@ Security answers declare encryption in transit, password and OAuth account creat
 its SDKs, enabled server features and the live policy. Change the form when those change.
 
 ## Computer sessions
-
-The phone shows no computer sessions now. It lists, opens and steers cloud sessions and chats only.
-One switch turns the rest off: `COMPUTER_SESSIONS_ON_PHONE` in `src/phone-sessions.ts`.
-With it off, the phone does not use Gateway's session server and never asks to enable Remote control.
-Pairing, approval, device recovery and the sealed reader are not reachable.
-Cloud sessions use their own list and screen, as described above.
-The rest of this section describes the code behind the switch until a later change removes it.
 
 The sidebar, Sessions history and new-session suggestions mix Chat with encrypted computer sessions. A session row,
 header and composer retain its origin. Search queries Chat messages through Gateway and matches computer titles

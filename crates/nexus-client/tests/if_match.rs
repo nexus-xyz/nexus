@@ -79,6 +79,8 @@ async fn serve() -> String {
         .with_state(Arc::new(AtomicU64::new(1)));
     let app = Router::new()
         .route("/v1/orgs/settings", get(read).put(edit))
+        .route("/unversioned", get(|| async { axum::Json(json!({"enabled":true})) }))
+        .route("/invalid", get(|| async { "not json" }))
         .with_state(Arc::new(AtomicU64::new(1)))
         .merge(session)
         .merge(note)
@@ -133,6 +135,59 @@ fn the_blocking_client_sends_no_kept_version_on_a_bot_note() {
     assert!(
         matches!(&refused, nexus_client::Error::Core(error) if error.code.as_deref() == Some("if_match_required")),
         "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn versioned_reads_keep_errors_and_never_fill_in_a_missing_tag() {
+    let client = Client::new(ClientOptions::new(&serve().await));
+    let (_, tag) = client.get_with_etag(PATH).await.expect("read settings");
+    let answer = client
+        .call_with(
+            reqwest::Method::PUT,
+            PATH,
+            &[("if-match".into(), tag.expect("settings version"))],
+            Some(json!({})),
+        )
+        .await
+        .expect("write with the current version");
+    assert_eq!(answer["version"], 2);
+    assert_eq!(
+        client
+            .get_with_etag("/unversioned")
+            .await
+            .expect("read without a version"),
+        (json!({"enabled":true}), None)
+    );
+    assert!(client.get_with_etag("/invalid").await.is_err());
+    let error = client.get_with_etag("/absent").await.expect_err("missing route");
+    assert!(matches!(error, nexus_client::Error::Core(error) if error.status == 404));
+}
+
+#[tokio::test]
+async fn a_review_keeps_the_version_of_its_own_answer() {
+    let url = serve().await;
+    let client = Client::new(ClientOptions::new(&url));
+    let (reviewed, tag) = client.get_with_etag(PATH).await.expect("read the original settings");
+    assert_eq!(reviewed["version"], 1);
+    assert_eq!(tag.as_deref(), Some("\"1\""));
+
+    // Another view uses the same client. Its write and fresh read both advance the cached tag.
+    client.put(PATH, json!({})).await.expect("another view saves");
+    assert_eq!(client.get(PATH).await.expect("read the new settings")["version"], 2);
+    let refused = client
+        .call_with(
+            reqwest::Method::PUT,
+            PATH,
+            &[("if-match".into(), tag.expect("reviewed version"))],
+            Some(json!({})),
+        )
+        .await
+        .expect_err("the review saw version 1");
+    assert!(matches!(refused, nexus_client::Error::Core(error) if error.status == 412));
+    assert_eq!(
+        client.get(PATH).await.expect("the stale write did not apply")["version"],
+        2
     );
 }
 

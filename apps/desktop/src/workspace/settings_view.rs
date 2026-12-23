@@ -12,7 +12,7 @@ use gpui_kit::*;
 use super::settings_shell::{RowStatus, Shell};
 use super::{ThemeChoice, View, Workspace, glyph};
 use crate::i18n::tr;
-use crate::pages::{PageId, ui};
+use crate::pages::ui;
 use crate::palette::Palette;
 use crate::settings::{
     ApiToken, ChannelPreferences, ChannelSetting, GROUPS, MonthReport, MonthReportPreference, NewToken,
@@ -39,40 +39,7 @@ const CHANNELS: [(&str, &str, Lucide); 2] = [("email", "Email", Lucide::Mail), (
 /// The "This computer" column's head, after the channels'.
 const COMPUTER: (&str, Lucide) = ("This computer", Lucide::Laptop);
 
-/// A section of Settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SettingsSection {
-    Appearance,
-    Notifications,
-    ApiKeys,
-    Shortcuts,
-    Account,
-    LocalProviders,
-    GatewayLink(super::settings_registry::Dest),
-    /// A page drawn by `pages/`.
-    Page(PageId),
-    /// Account › Assistant's page: what the Assistant knows and does, and the pause (`settings_assistant.rs`).
-    Assistant,
-    /// One of the Assistant's views, inside Settings under "Nexus › <view>".
-    AssistantView(crate::pages::assistant_views::Part),
-}
-
-impl SettingsSection {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            SettingsSection::Appearance => "Appearance",
-            SettingsSection::Notifications => "Notifications",
-            SettingsSection::ApiKeys => "API keys",
-            SettingsSection::Shortcuts => "Keyboard shortcuts",
-            SettingsSection::Account => "Account",
-            SettingsSection::LocalProviders => "Local providers",
-            SettingsSection::GatewayLink(dest) => dest.title(),
-            SettingsSection::Page(id) => id.label(),
-            SettingsSection::Assistant => "Nexus",
-            SettingsSection::AssistantView(part) => part.title(),
-        }
-    }
-}
+pub(super) use nexus_desktop_settings::map::SettingsSection;
 
 /// What Settings shows.
 pub(super) struct SettingsState {
@@ -105,6 +72,8 @@ pub(super) struct SettingsState {
     pub found_tune: super::found_mark_setting::FoundTune,
     /// Language's picker: its menu, and "Back to …" after a change (`language_picker.rs`).
     pub language: super::language_picker::Picker,
+    /// The colour theme picked whose web page waits for Apply or Cancel (`theme_layout::on_pick`).
+    pub theme_page_ask: Option<nexus_desktop_ui::theme_layout::ThemePage>,
     _subscription: Subscription,
 }
 
@@ -141,6 +110,7 @@ impl SettingsState {
             tune: Default::default(),
             found_tune: Default::default(),
             language: Default::default(),
+            theme_page_ask: None,
             _subscription: subscription,
         }
     }
@@ -250,12 +220,41 @@ impl Workspace {
         }
     }
 
-    /// Wear the colour theme `id` at once, then keep it on the account (`PUT /v1/theme`), or on this computer only when
-    /// theme sync is off. A save that fails leaves it worn until Nexus quits, and the row says so.
+    /// Pick the colour theme `id`. A theme whose page the person has not agreed to on this computer asks first, under
+    /// the cards (`theme_layout::on_pick`); any other is worn at once.
     pub(super) fn set_colour_theme(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(mut account) = colour_theme_account::known() else {
+        let Some(account) = colour_theme_account::known() else {
             return;
         };
+        self.settings.theme_page_ask = match super::theme_layout::on_pick(&account, id) {
+            (nexus_desktop_ui::theme_layout::Decision::Ask, page) => page,
+            _ => None,
+        };
+        if self.settings.theme_page_ask.is_some() {
+            cx.notify();
+            return;
+        }
+        self.wear_colour_theme(account, id, cx);
+    }
+
+    /// The question's Apply (`agreed`) or Cancel.
+    pub(super) fn answer_theme_page(&mut self, agreed: bool, cx: &mut Context<Self>) {
+        let Some(page) = self.settings.theme_page_ask.take() else {
+            return;
+        };
+        cx.notify();
+        if !agreed {
+            return;
+        }
+        super::theme_layout::agree(&page);
+        if let Some(account) = colour_theme_account::known() {
+            self.wear_colour_theme(account, &page.theme, cx);
+        }
+    }
+
+    /// Wear the colour theme `id` at once, then keep it on the account (`PUT /v1/theme`), or on this computer only when
+    /// theme sync is off. A save that fails leaves it worn until Nexus quits, and the row says so.
+    fn wear_colour_theme(&mut self, mut account: Account, id: &str, cx: &mut Context<Self>) {
         let Some(theme) = account.theme_of(id) else {
             return;
         };
@@ -454,11 +453,34 @@ impl Workspace {
                 None,
                 cx,
             ))
+            .children(self.render_theme_page_ask(palette, cx))
             .children(self.row_status_tag("colour-theme", palette).map(|tag| tag.mt(px(8.))))
             .children(
                 self.row_failure("colour-theme")
                     .map(|why| error_line(why, palette).mt(px(8.))),
             )
+    }
+
+    /// The question before a theme with a web page is worn: where it goes, with Apply and Cancel.
+    fn render_theme_page_ask(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let page = self.settings.theme_page_ask.as_ref()?;
+        Some(
+            h_flex()
+                .mt(px(8.))
+                .max_w(px(720.))
+                .gap(px(8.))
+                .text_size(px(13.))
+                .text_color(palette.foreground)
+                .child(div().flex_1().min_w(px(0.)).child(super::theme_layout::question(page)))
+                .child(
+                    ui::button("colour-theme-page-cancel", tr("Cancel"), palette)
+                        .on_click(cx.listener(|this, _, _, cx| this.answer_theme_page(false, cx))),
+                )
+                .child(
+                    ui::primary_button("colour-theme-page-apply", tr("Apply"), palette)
+                        .on_click(cx.listener(|this, _, _, cx| this.answer_theme_page(true, cx))),
+                ),
+        )
     }
 
     pub(super) fn render_appearance(
@@ -715,38 +737,17 @@ impl Workspace {
     /// Reduce motion: every animation shows its end, and a repeating one holds still (`ui/zoom.rs`). The switch is the
     /// app's own; the system's setting applies too, as the Nexus app says.
     fn render_reduce_motion(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let on = crate::paths::reduce_motion();
-        let detail = if crate::zoom::system_reduces_motion() {
-            tr("Shows things in place, with no slides or breathing dots. Your system asks for it too.")
-        } else {
-            tr("Shows things in place, with no slides or breathing dots. Off, your system's setting still applies.")
-        };
-        let row = h_flex()
-            .pt(px(14.))
-            .gap(px(16.))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(2.))
-                    .child(div().text_size(px(13.)).child(tr("Reduce motion")))
-                    .child(note(detail, palette)),
-            )
-            .children(self.row_status_tag("reduce-motion", palette))
-            .child(
-                ui::switch("settings-reduce-motion", on, false, palette).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        let status = match crate::zoom::set_reduce_motion(!on, cx) {
-                            Ok(()) => RowStatus::Saved(std::time::Instant::now()),
-                            Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
-                        };
-                        this.set_row_status("reduce-motion", status, cx);
-                    },
-                )),
-            );
-        v_flex().child(row).children(
-            self.row_failure("reduce-motion")
-                .map(|why| error_line(why, palette).mt(px(6.))),
+        nexus_desktop_settings::motion::render(
+            crate::paths::reduce_motion(),
+            self.settings.shell.status.get("reduce-motion"),
+            palette,
+            cx.listener(|this, on: &bool, _, cx| {
+                let status = match crate::zoom::set_reduce_motion(*on, cx) {
+                    Ok(()) => RowStatus::Saved(std::time::Instant::now()),
+                    Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+                };
+                this.set_row_status("reduce-motion", status, cx);
+            }),
         )
     }
 

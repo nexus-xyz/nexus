@@ -57,6 +57,8 @@ mod auto_retry;
 pub use auto_retry::AUTO_RETRIES;
 mod bot_plan;
 pub mod codex_sign_in;
+mod delete_check;
+pub use delete_check::{Deleted, Unchecked};
 pub mod files;
 pub mod gateway;
 pub mod history;
@@ -501,7 +503,7 @@ pub trait CloudEnv: Send + Sync + 'static {
     /// A connect's last step: nexus-host installed, started and reached through `installer` (a server's
     /// [`SshLink`]). A test answers a host in memory.
     fn open_host(&self, installer: Installer) -> BoxFuture<'static, Result<Opened, String>> {
-        Box::pin(async move { SshLink { installer }.open().await })
+        Box::pin(async move { SshLink::new(installer).open().await })
     }
 }
 
@@ -1436,24 +1438,30 @@ impl Cloud {
         Ok(())
     }
 
-    /// Deletes it through Gateway and forgets it here (the other devices forget it on their next sync). Unless `force`, first lists the worktrees on it holding commits
-    /// that are on no remote, and deletes nothing when there are any. A machine that never ran (queued, or still being
-    /// made) holds no work, so it is not woken to be checked.
-    pub async fn delete(&self, id: &str, force: bool) -> Result<Vec<String>, String> {
+    /// Deletes it through Gateway and forgets it here (the other devices forget it on their next sync). Unless `force`,
+    /// first lists the worktrees on it holding commits that are on no remote, and deletes nothing when there are any.
+    /// The check never wakes the machine: one that does not run now, or does not answer in time, is deleted only when
+    /// forced ([`Deleted::Unchecked`]). A machine that never ran (queued, or still being made) holds no work.
+    pub async fn delete(&self, id: &str, force: bool) -> Result<Deleted, String> {
         let inner = &self.inner;
         let owner = inner.owner()?;
         let machine = inner.cloud_setting(id)?;
-        let unchecked = matches!(
-            machine.state,
-            CloudState::Gone | CloudState::Failed | CloudState::Queued | CloudState::Creating
-        );
-        if !force && !unchecked {
-            let unpushed = self
-                .unpushed(owner, id)
-                .await
-                .map_err(|error| format!("Could not check the machine for unpushed work: {error}"))?;
-            if !unpushed.is_empty() {
-                return Ok(unpushed);
+        let reached = inner
+            .live_get(id)
+            .is_some_and(|live| live.reached() && !live.asleep.load(Ordering::SeqCst));
+        match delete_check::check_by(machine.state, force, reached) {
+            delete_check::CheckBy::Skip => {}
+            delete_check::CheckBy::Confirm => return Ok(Deleted::Unchecked(Unchecked::NotRunning)),
+            delete_check::CheckBy::Ask => {
+                match tokio::time::timeout(delete_check::CHECK_WAIT, self.unpushed(owner, id)).await {
+                    Ok(Ok(unpushed)) if unpushed.is_empty() => {}
+                    Ok(Ok(unpushed)) => return Ok(Deleted::Unpushed(unpushed)),
+                    Ok(Err(error)) => {
+                        eprintln!("nexus-cloud: delete {id}: could not check for unpushed work: {error}");
+                        return Ok(Deleted::Unchecked(Unchecked::NoAnswer));
+                    }
+                    Err(_) => return Ok(Deleted::Unchecked(Unchecked::NoAnswer)),
+                }
             }
         }
         let (live, was_asleep) = inner
@@ -1491,7 +1499,7 @@ impl Cloud {
                 inner
                     .env
                     .emit("cloud:state", json!({ "machine": id, "cloud": CloudInfo::from(&gone) }));
-                Ok(Vec::new())
+                Ok(Deleted::Gone)
             })
             .ok_or_else(|| CHANGED.to_string())?
     }
@@ -2604,6 +2612,7 @@ impl Inner {
     /// A step failed: said on `cloud:progress`, kept for a call waiting on it.
     fn fail(&self, id: &str, step: CloudStep, failure: impl Into<Failure>) -> String {
         let Failure { message, code } = failure.into();
+        let lasts = code.as_deref().is_some_and(crate::lasts);
         self.say(CloudProgress {
             machine: id.to_string(),
             step,
@@ -2615,6 +2624,10 @@ impl Inner {
         });
         if let Some(live) = self.live_get(id) {
             live.set_failed(Some(message.clone()));
+            // A spent budget or a used-up limit stands until the person acts: no call wakes the machine again.
+            if lasts {
+                live.retries.spend();
+            }
         }
         message
     }

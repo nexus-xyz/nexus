@@ -15,7 +15,7 @@ license = "MIT"
 test-support = []
 
 [dependencies]
-gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 nexus-desktop-agents = { path = "../nexus-desktop-agents" }
 nexus-desktop-command-tray = { path = "../nexus-desktop-command-tray" }
@@ -23,7 +23,7 @@ nexus-desktop-composer = { path = "../nexus-desktop-composer" }
 nexus-desktop-gateway = { path = "../nexus-desktop-gateway" }
 nexus-desktop-models = { path = "../nexus-desktop-models" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
-nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions", default-features = false }
 # The parent session's file chips in the side chat's answers (`nexus_desktop_side::file_chips`).
 nexus-desktop-side = { path = "../nexus-desktop-side" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
@@ -33,12 +33,12 @@ log = { version = "=0.4.35", features = ["std"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 
 [dev-dependencies]
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-nexus-desktop-pages = { path = "../nexus-desktop-pages" }
+nexus-desktop-pages = { path = "../nexus-desktop-pages", default-features = false }
 nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
 nexus-desktop-models = { path = "../nexus-desktop-models", features = ["test-support"] }
-nexus-desktop-sessions = { path = "../nexus-desktop-sessions", features = ["test-support"] }
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions", default-features = false, features = ["test-support"] }
 nexus-desktop-voice = { path = "../nexus-desktop-voice", features = ["test-support"] }
 nexus-desktop-gateway = { path = "../nexus-desktop-gateway", features = ["test-support"] }

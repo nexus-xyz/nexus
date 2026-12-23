@@ -43,6 +43,11 @@ pub(super) struct Field {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Connector {
     pub(super) name: String,
+    pub(super) display_name: String,
+    pub(super) purpose: String,
+    pub(super) category: Option<String>,
+    /// Lowercase catalog text only. Never index account details or form fields.
+    pub(super) search: std::rc::Rc<str>,
     pub(super) description: String,
     pub(super) operations: Vec<(String, String)>,
     /// Absent reads as offered: an older Gateway offered every one.
@@ -127,19 +132,36 @@ pub(super) fn parse_fields(form: &wire::Form) -> Vec<Field> {
 }
 
 pub(super) fn parse_connectors(answer: &Value) -> Vec<Connector> {
-    wire::read::<wire::Catalog>(answer)
-        .connectors
-        .into_iter()
-        .filter_map(|item| {
+    list(answer, "connectors")
+        .iter()
+        .filter_map(|entry| {
+            let item = wire::read::<wire::CatalogEntry>(entry);
             let name = text(item.name)?;
+            let description = text(item.description).unwrap_or_default();
+            let display_name = string(entry, "displayName").unwrap_or_else(|| connector_name(&name));
+            let purpose = string(entry, "purpose").unwrap_or_else(|| short_line(&description));
+            let category = string(entry, "category");
+            let operations: Vec<_> = item
+                .operations
+                .into_iter()
+                .filter_map(|operation| Some((text(operation.name)?, text(operation.summary).unwrap_or_default())))
+                .collect();
+            let search = [&name, &display_name, &purpose, &description]
+                .into_iter()
+                .chain(&category)
+                .chain(operations.iter().flat_map(|(id, summary)| [id, summary]))
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
             Some(Connector {
                 name,
-                description: text(item.description).unwrap_or_default(),
-                operations: item
-                    .operations
-                    .into_iter()
-                    .filter_map(|operation| Some((text(operation.name)?, text(operation.summary).unwrap_or_default())))
-                    .collect(),
+                display_name,
+                description,
+                purpose,
+                category,
+                operations,
+                search: search.into(),
                 offered: item.offered != Some(false),
                 usable: match item.usable {
                     wire::MemberAccess::Usable => Access::Usable,

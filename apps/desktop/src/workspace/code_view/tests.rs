@@ -1,5 +1,7 @@
 use core::prelude::v1::test;
 
+use nexus_workbench::event::TurnStatus;
+
 use super::*;
 
 #[gpui_kit::test]

@@ -15,6 +15,8 @@ mod bot_mention;
 mod busy_model_tests;
 #[cfg(test)]
 mod chat_authority_tests;
+pub mod chat_turn;
+mod core_link;
 mod device_code;
 pub mod identity;
 mod queries;
@@ -345,6 +347,9 @@ pub struct Account {
     pub permissions: Vec<String>,
     /// Gateway serves bots to this sign-in (`features.bots`, [`nexus_client::bots::served`]).
     pub bots_served: bool,
+    /// Gateway runs custom bots as one conversation for this sign-in (`features.botConversation`,
+    /// [`nexus_client::bot_conversation::served`]).
+    pub bot_conversation: bool,
 }
 
 impl Account {
@@ -360,14 +365,7 @@ impl Account {
                 .map(String::from)
         };
         let email = field(user, "email").unwrap_or_default();
-        let name = field(user, "name")
-            .or_else(|| {
-                email
-                    .split('@')
-                    .next()
-                    .filter(|part| !part.is_empty())
-                    .map(String::from)
-            })
+        let name = nexus_client::account::person_name(field(user, "name").as_deref(), Some(&email))
             .unwrap_or_else(|| "You".into());
         let org = field(Some(tenant), "slug").or_else(|| field(Some(tenant), "id"))?;
         Some(Account {
@@ -389,55 +387,14 @@ impl Account {
                 .map(|list| list.iter().filter_map(Value::as_str).map(String::from).collect())
                 .unwrap_or_default(),
             bots_served: nexus_client::bots::served(me),
+            bot_conversation: nexus_client::bot_conversation::served(me),
             org_id: field(Some(tenant), "id"),
             org,
         })
     }
 }
 
-/// One result of `GET /v1/search`, as the palette lists it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SearchHit {
-    /// The group's label: Sessions, Artifacts, People, Teams, Models.
-    pub group: String,
-    /// `session`, `artifact`, `member`, `invitation`, `team`, `model` or `policy`.
-    pub entity: String,
-    pub id: String,
-    pub title: String,
-    pub subtitle: Option<String>,
-    /// Nexus UI's path for it (`/app/<org>/sessions/<id>#m-<message>`).
-    pub url: String,
-}
-
-impl SearchHit {
-    /// The hits of a search response, group by group.
-    pub fn from_response(response: &Value) -> Vec<SearchHit> {
-        let Some(groups) = response.get("groups").and_then(Value::as_array) else {
-            return Vec::new();
-        };
-        groups
-            .iter()
-            .flat_map(|group| {
-                let label = text(group, "label").unwrap_or_default();
-                group
-                    .get("results")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(move |hit| {
-                        Some(SearchHit {
-                            group: label.clone(),
-                            entity: text(hit, "entity").unwrap_or_default(),
-                            id: text(hit, "id")?,
-                            title: text(hit, "title").filter(|title| !title.is_empty())?,
-                            subtitle: text(hit, "subtitle").filter(|subtitle| !subtitle.is_empty()),
-                            url: text(hit, "url").unwrap_or_default(),
-                        })
-                    })
-            })
-            .collect()
-    }
-}
+pub use nexus_client::library::SearchHit;
 
 /// One window's handle on the Gateway. Every window shares the client, so one sign-in, through [`Inner`]; each has its
 /// own channel of events and its own answer through [`Side`] ([`Gateway::window`]).
@@ -486,6 +443,11 @@ struct Inner {
     credential_writes: tokio::sync::Mutex<()>,
     /// Page addresses asked for before the click (`frame_prefetch.rs`).
     frames: Mutex<crate::frame_prefetch::Prefetched>,
+    /// The core protocol's connection, for every window ([`Gateway::core`]).
+    core: Arc<core_link::CoreLink>,
+    /// A unit test's Gateway counts the calls it gets, so it opens no core connection unless the test asks.
+    #[cfg(any(test, feature = "test-support"))]
+    core_on: AtomicBool,
     /// Every window's side, for the events all of them take (signed in, signed out) and for stopping every answer at a
     /// Gateway switch. A closed window's side drops out.
     sides: Mutex<Vec<std::sync::Weak<Side>>>,
@@ -602,7 +564,7 @@ impl Gateway {
         // The usage signals go with the signed-in client of the Gateway in use, after a switch too. Not in
         // the unit tests: their windows start a Gateway each, and the loop would outlive the test binary's last test.
         #[cfg(not(any(test, feature = "test-support")))]
-        runtime.spawn(nexus_desktop_core::signals::run(
+        runtime.spawn_boxed(nexus_desktop_core::signals::run(
             nexus_desktop_core::signals::App::DesktopGpui,
             || {
                 let inner = SIGNALS_INNER.lock().ok()?.upgrade()?;
@@ -615,7 +577,7 @@ impl Gateway {
         if nexus_desktop_core::daily_active::enabled()
             && let Some(dir) = crate::paths::own_data_dir()
         {
-            runtime.spawn(nexus_desktop_core::daily_active::run(dir, || {
+            runtime.spawn_boxed(nexus_desktop_core::daily_active::run(dir, || {
                 let inner = SIGNALS_INNER.lock().ok()?.upgrade()?;
                 inner.client.lock().ok().map(|client| client.clone())
             }));
@@ -717,6 +679,9 @@ impl Gateway {
             device_attempt: Mutex::default(),
             credential_writes: tokio::sync::Mutex::new(()),
             frames: Mutex::default(),
+            core: Arc::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            core_on: AtomicBool::new(false),
             sides: Mutex::new(Vec::new()),
             peers: Mutex::default(),
             minted_peers: Mutex::default(),
@@ -1703,6 +1668,23 @@ impl Gateway {
         })
     }
 
+    /// The core protocol's connection with the sign-in in use. The first call opens it, so it may not be up yet. None:
+    /// this Gateway does not have the protocol, and the caller goes on over the REST API.
+    pub fn core(&self) -> Option<nexus_protocol_client::Client> {
+        #[cfg(any(test, feature = "test-support"))]
+        if !self.inner.core_on.load(Ordering::SeqCst) {
+            return None;
+        }
+        let rest = || self.inner.client.lock().expect("client lock").clone();
+        self.inner.core.client(rest, &self.inner.runtime)
+    }
+
+    /// Lets a test's Gateway open the core protocol's connection.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_core_on(&self) {
+        self.inner.core_on.store(true, Ordering::SeqCst);
+    }
+
     fn set_token(&self, token: Option<String>) {
         // An empty saved sign-in is no sign-in: kept, it signed the window in and every call went out as
         // `Bearer ` with no token, which Gateway answers 401 `missing_credential`.
@@ -1733,6 +1715,7 @@ impl Gateway {
             }
         }
         if changed {
+            self.inner.core.end();
             self.inner.cache_revision.fetch_add(1, Ordering::SeqCst);
             self.inner.read_versions.lock().expect("read versions").clear();
         }
@@ -2155,6 +2138,11 @@ impl Gateway {
     /// at most): this computer's notification device is revoked, and its Remote control yes is withdrawn. Then the
     /// keychain entry goes.
     pub fn sign_out(&self) {
+        drop(self.start_sign_out());
+    }
+
+    /// [`Gateway::sign_out`]'s task. It ends once Gateway answered for every token to revoke, or [`REVOKE_WAIT`] passed.
+    fn start_sign_out(&self) -> tokio::task::JoinHandle<()> {
         let gateway = self.clone();
         self.inner.runtime.spawn_boxed(async move {
             // Reserve sign-out before revocation waits on the network. An earlier organization
@@ -2184,7 +2172,7 @@ impl Gateway {
                     Err(_) => eprintln!("nexus-desktop-gpui: sign-out: Gateway did not revoke a token in time"),
                 }
             }
-        });
+        })
     }
 
     /// The end of a sign-out, under the credential lock: the saved token goes (`forget`), then the active one, then
@@ -2636,6 +2624,11 @@ impl Gateway {
         });
         self.side.register(turn, task.abort_handle(), &epoch, expected);
     }
+}
+
+/// Whether `prompt` starts with an @-mention, so [`Gateway::ask`] may send it to a bot.
+pub fn mentions_bot(prompt: &str) -> bool {
+    bot_mention::parse(prompt).is_some()
 }
 
 /// The @-mention's round trip (`bot_mention`): the bot `name` names, its session (opened on first use), the message,
@@ -3251,7 +3244,7 @@ mod tests {
         let path = nexus_client::project_memory::memory("web");
         let server = std::thread::spawn(move || {
             let mut tags = Vec::new();
-            for answer in 0..2 {
+            for answer in 0..3 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut request = Vec::new();
                 let mut buffer = [0u8; 4096];
@@ -3266,6 +3259,8 @@ mod tests {
                         .map(str::to_string),
                 );
                 let (status, etag, body) = if answer == 0 {
+                    ("200 OK", "ETag: \"5\"\r\n", r#"{"enabled":true,"version":5}"#)
+                } else if answer == 1 {
                     ("200 OK", "etag: \"6\"\r\n", r#"{"enabled":false,"version":6}"#)
                 } else {
                     (
@@ -3285,21 +3280,25 @@ mod tests {
         });
         let (gateway, _events) = super::Gateway::at(runtime.handle().clone(), &url);
         gateway.set_token(Some("tok".into()));
+        let account = crate::account::AccountGateway::fixture(std::sync::Arc::new(gateway));
+        let (reviewed, tag) = runtime.block_on(account.read_versioned(path.clone())).unwrap();
+        assert_eq!(reviewed["version"], 5);
+        assert_eq!(tag.as_deref(), Some("\"5\""));
         // A later read caches version 6.
-        runtime
-            .block_on(gateway.request_typed(super::Verb::Get, path.clone(), None))
+        let later = runtime
+            .block_on(account.request_typed(super::Verb::Get, path.clone(), None))
             .unwrap();
-        let answer = runtime.block_on(gateway.write_matched(
-            super::Verb::Delete,
-            path,
-            None,
-            "key-1".into(),
-            nexus_client::project_memory::if_match(5),
-        ));
+        assert_eq!(later["version"], 6);
+        let answer =
+            runtime.block_on(account.write_matched(super::Verb::Delete, path, None, "key-1".into(), tag.unwrap()));
         let refused = matches!(&answer, Err(nexus_client::Error::Core(core)) if core.status == 412);
         assert!(refused, "{answer:?}");
         let tags = server.join().unwrap();
-        assert_eq!(tags[1].as_deref(), Some("\"5\""), "the delete names the version shown");
+        assert_eq!(
+            tags,
+            [None, None, Some("\"5\"".into())],
+            "the delete names the version shown"
+        );
     }
 
     /// A step of New project or Import (`project_writes.rs`) keeps its own key across tries: the write carries the
@@ -4247,7 +4246,7 @@ fn sign_out_revokes_a_browser_sign_in_and_never_a_pasted_key() {
         .build()
         .expect("runtime");
     let (url, seen) = runtime.block_on(recording_gateway());
-    let (gateway, _events) = Gateway::at(runtime.handle().clone(), &url);
+    let (gateway, mut events) = Gateway::at(runtime.handle().clone(), &url);
     let logouts = |seen: &Arc<Mutex<Vec<String>>>| {
         seen.lock()
             .unwrap()
@@ -4256,16 +4255,20 @@ fn sign_out_revokes_a_browser_sign_in_and_never_a_pasted_key() {
             .cloned()
             .collect::<Vec<_>>()
     };
-    let settle = |runtime: &tokio::runtime::Runtime| {
-        // Built inside the runtime: a sleep made outside it has no timer to register with.
-        runtime.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(300)).await });
+    // Each wait is for the work itself, so a slow computer only makes the test slower: the sign-out's task ends after
+    // every revocation, and `SignedIn` goes out once the new token is in place.
+    let sign_out = |gateway: &Gateway| runtime.block_on(gateway.start_sign_out()).expect("sign-out");
+    let signed_in = |events: &mut UnboundedReceiver<Event>| {
+        use futures::StreamExt;
+        runtime
+            .block_on(async { while !matches!(events.next().await.expect("the gateway is open"), Event::SignedIn) {} });
     };
 
     // A browser sign-in: Gateway gave the token, so sign-out ends it there too.
     let attempt = gateway.begin_device_attempt().expect("attempt");
     assert!(runtime.block_on(gateway.finish_device_sign_in(&attempt, "nx_browser".into())));
-    gateway.sign_out();
-    settle(&runtime);
+    signed_in(&mut events);
+    sign_out(&gateway);
     assert_eq!(
         logouts(&seen),
         [format!("POST {} nx_browser", nexus_client::account::LOGOUT)],
@@ -4275,10 +4278,9 @@ fn sign_out_revokes_a_browser_sign_in_and_never_a_pasted_key() {
 
     // A pasted API key is the person's: sign-out forgets it here and never revokes it.
     gateway.sign_in_with_key("nx_pasted".into());
-    settle(&runtime);
+    signed_in(&mut events);
     assert_eq!(gateway.client().options().api_key.as_deref(), Some("nx_pasted"));
-    gateway.sign_out();
-    settle(&runtime);
+    sign_out(&gateway);
     assert_eq!(
         logouts(&seen).len(),
         1,
@@ -4290,13 +4292,13 @@ fn sign_out_revokes_a_browser_sign_in_and_never_a_pasted_key() {
     // Signed in again in the browser after a key: Gateway gave this token, so it is the app's again.
     let attempt = gateway.begin_device_attempt().expect("attempt");
     assert!(runtime.block_on(gateway.finish_device_sign_in(&attempt, "nx_org_a".into())));
+    signed_in(&mut events);
     // Another organization: its token is the sign-in's now, and the first one is kept to switch back.
     gateway.switch_org_keeping("b".into(), Some("org_a".into()), Some("org_b".into()));
-    settle(&runtime);
+    signed_in(&mut events);
     assert_eq!(gateway.client().options().api_key.as_deref(), Some("nx_org_b"));
     assert_eq!(gateway.peer_tokens(), [("org_a".to_string(), "nx_org_a".to_string())]);
-    gateway.sign_out();
-    settle(&runtime);
+    sign_out(&gateway);
     let mut ended = logouts(&seen)[1..].to_vec();
     ended.sort();
     assert_eq!(
