@@ -149,8 +149,13 @@ fn a_value_the_start_cannot_have_is_refused_by_name() {
     let no_commit = json!({ "project": { "git": true, "bases": [], "remotes": [], "inGateway": false } });
     let on_machine = json!({ "onCloudMachine": true });
     let nexus = json!({ "agents": [{ "agent": "nexus", "installed": true, "models": [] }] });
+    let server = json!({ "signedOut": true, "plansAllowed": false, "access": null,
+        "providers": [{ "id": "server:1", "name": "My server", "agents": ["opencode"], "models": ["llama"] }] });
     let review = "https://github.com/acme/web/pull/7";
     let cases = [
+        // Signed out, nothing pays for OpenCode until the caller names the server.
+        (&server, json!({ "agent": "opencode" }), "agent"),
+        (&server, json!({ "agent": "nexus", "provider": "server:1" }), "agent"),
         (
             &base,
             json!({ "where": { "kind": "server", "machine": "srv" } }),

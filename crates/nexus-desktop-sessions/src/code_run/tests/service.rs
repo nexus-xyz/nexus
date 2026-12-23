@@ -1984,6 +1984,27 @@ pub fn manual_signed_out_claude_subscription_turn() {
     println!("Claude Code completed a subscription turn and the Settings MCP server initialized.");
 }
 
+/// The starts that the engine did not do. The older way gives the same session, so only the log tells them apart.
+#[cfg(target_os = "linux")]
+struct FellBack(std::sync::Mutex<Vec<String>>);
+
+#[cfg(target_os = "linux")]
+static FELL_BACK: FellBack = FellBack(std::sync::Mutex::new(Vec::new()));
+
+#[cfg(target_os = "linux")]
+impl log::Log for FellBack {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+    fn log(&self, record: &log::Record) {
+        let line = record.args().to_string();
+        if line.contains("the engine did not start the session") {
+            self.0.lock().expect("log").push(line);
+        }
+    }
+    fn flush(&self) {}
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs the built background service and fake Claude binary"]
@@ -2067,6 +2088,14 @@ pub fn signed_out_saved_server_runs_in_each_launch_owner() {
         .expect("runner owns store");
         (runner, events, None)
     };
+    log::set_logger(&FELL_BACK).expect("this process has no logger yet");
+    log::set_max_level(log::LevelFilter::Warn);
+    if use_service {
+        assert!(
+            wait_for(Duration::from_secs(20), || runner.core().is_some()),
+            "the service has no core protocol"
+        );
+    }
     runner.add_project(repo, None);
     let project = next(&mut events, &local, |event| match event {
         CodeEvent::ProjectAdded { id, .. } => Some(id),
@@ -2094,6 +2123,7 @@ pub fn signed_out_saved_server_runs_in_each_launch_owner() {
         CodeEvent::StartFailed { error, .. } => panic!("saved server did not start: {error}"),
         _ => None,
     });
+    assert_eq!(FELL_BACK.0.lock().expect("log").as_slice(), [] as [String; 0]);
     assert!(
         wait_for(Duration::from_secs(20), || turn_ends(&data, &id) == 1),
         "saved server did not finish its turn"
