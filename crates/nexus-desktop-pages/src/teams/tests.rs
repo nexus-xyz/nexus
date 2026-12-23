@@ -349,7 +349,7 @@ fn only_authorized_rows_offer_default_and_destructive_actions(cx: &mut TestAppCo
     assert_eq!(request.body, Some(json!({"team":"web"})));
 }
 
-fn press(cx: &mut VisualTestContext, key: &str) {
+fn press(cx: &mut VisualTestContext, key: &'static str) {
     cx.simulate_keystrokes(key);
     cx.simulate_event(KeyUpEvent {
         keystroke: Keystroke::parse(key).unwrap(),
