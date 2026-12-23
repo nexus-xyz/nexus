@@ -4,7 +4,8 @@
 //! approves it there; the token is kept beside the CLI's config (`desktop-access.json`, 0600).
 //!
 //! `list`, `show`, `start`, `send`, `stop` and `name` call the app's MCP tools; `mcp` relays an outside agent's MCP
-//! messages. `start --cloud` is the one exception: it starts a headless cloud session through Gateway, signed in.
+//! messages. Cloud sessions are the exception: `start --cloud` starts one through Gateway, signed in, and `show`,
+//! `wait`, `send`, `stop` and `list --cloud` reach them there (`sessions_cloud.rs`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -24,11 +25,25 @@ use crate::style::{Style, pad_end};
 #[path = "sessions_desktop.rs"]
 mod desktop;
 pub use desktop::{Desktop, exchange};
+#[path = "sessions_cloud.rs"]
+mod cloud;
+pub(crate) use cloud::{Cloud, cloud_command};
+#[cfg(unix)]
+#[path = "sessions_engine.rs"]
+mod engine;
+#[cfg(unix)]
+pub use engine::serve as serve_engine;
+#[cfg(unix)]
+pub(crate) use engine::{engine_command, sign_out as sign_out_of_engine};
 
 pub const SESSIONS_COMMANDS: &[(&str, &str)] = &[
     (
         "list [--project P] [--archived] [--limit N] [--pr <url|owner/repo#N>] [--json]",
         "Code sessions in Nexus for desktop, newest first: id, status, name, branch, pull requests (* marks one the session created), title and project. --pr lists only the sessions that hold that pull request, its owner first (the session that created it). Run in a session, --json also says whether that session can reach each one",
+    ),
+    (
+        "list --cloud [--archived] [--limit N] [--json]",
+        "Your cloud sessions through Gateway, signed in, newest first: id, status and title. show, wait, send and stop take their ids (cs_…) too",
     ),
     (
         "show <id|name|title|pr> [--turns N] [--json]",
@@ -492,6 +507,77 @@ fn line_of(style: &Style, session: &Value, widths: &[usize]) -> String {
     )
 }
 
+/// `list`'s lines.
+fn print_list(ctx: &Context, style: &Style, sessions: &[Value]) {
+    let widths: Vec<usize> = COLUMNS
+        .iter()
+        .map(|column| {
+            let width = |session: &Value| column(session).chars().count();
+            sessions.iter().map(width).max().unwrap_or(0)
+        })
+        .collect();
+    for session in sessions {
+        ctx.io.out(&line_of(style, session, &widths));
+    }
+}
+
+/// `show`'s lines: the title, the facts, then each turn.
+fn print_shown(ctx: &Context, style: &Style, shown: &Value) {
+    let out = |line: &str| ctx.io.out(line);
+    out(&style.bold(shown["title"].as_str().unwrap_or_default()));
+    let facts = [
+        shown["status"].as_str(),
+        shown["agent"].as_str(),
+        shown["model"].as_str(),
+        shown["permissionMode"].as_str(),
+        shown["name"].as_str(),
+        shown["id"].as_str(),
+    ];
+    out(&style.dim(&facts.into_iter().flatten().collect::<Vec<_>>().join(" · ")));
+    if let Some(path) = shown["worktree"]["path"].as_str().or(shown["project"]["path"].as_str()) {
+        out(&style.dim(path));
+    }
+    for turn in shown["turns"].as_array().into_iter().flatten() {
+        out("");
+        out(&format!(
+            "{} {}",
+            style.cyan("›"),
+            turn["prompt"].as_str().unwrap_or_default()
+        ));
+        if let Some(answer) = turn["answer"].as_str().filter(|answer| !answer.is_empty()) {
+            out(answer);
+        }
+        let status = turn["status"].as_str().unwrap_or_default();
+        match turn["error"].as_str() {
+            Some(error) => out(&style.dim(&format!("{status}: {error}"))),
+            None => out(&style.dim(status)),
+        }
+    }
+}
+
+const START_USAGE: &str =
+    "nexus sessions start \"<prompt>\" [--project P] [--agent A] [--model M] [--mode M] [--name N]";
+
+/// The first message of a start on this computer, once its flags make sense together.
+fn start_prompt(ctx: &Context, rest: &[String], args: &Args) -> Result<String> {
+    let prompt = text_of(ctx, rest.get(1), "first message", START_USAGE)?;
+    person_only(ctx, "start")?;
+    // The cloud start's flags: without --cloud they would be dropped, and the start would not wait or would start in
+    // the wrong place.
+    for flag in ["wait", "timeout", "repo", "idempotency-key", "title"] {
+        if args.flags.contains_key(flag) || args.has(flag) {
+            return usage(
+                format!("--{flag} is for a cloud session; add --cloud, or leave it out."),
+                Some(START_USAGE),
+            );
+        }
+    }
+    if args.has("worktree") && args.has("folder") {
+        return usage("Pick --worktree or --folder, not both.", Some(START_USAGE));
+    }
+    Ok(prompt)
+}
+
 pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool, style: &Style) -> Result<i32> {
     let out = |line: &str| ctx.io.out(line);
     let print = |value: &Value| {
@@ -551,16 +637,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
                 }
                 return Ok(0);
             }
-            let widths: Vec<usize> = COLUMNS
-                .iter()
-                .map(|column| {
-                    let width = |session: &Value| column(session).chars().count();
-                    sessions.iter().map(width).max().unwrap_or(0)
-                })
-                .collect();
-            for session in &sessions {
-                out(&line_of(style, session, &widths));
-            }
+            print_list(ctx, style, &sessions);
             Ok(0)
         }
         "show" => {
@@ -575,35 +652,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             if json {
                 return print(&shown);
             }
-            out(&style.bold(shown["title"].as_str().unwrap_or_default()));
-            let facts = [
-                shown["status"].as_str(),
-                shown["agent"].as_str(),
-                shown["model"].as_str(),
-                shown["permissionMode"].as_str(),
-                shown["name"].as_str(),
-                shown["id"].as_str(),
-            ];
-            out(&style.dim(&facts.into_iter().flatten().collect::<Vec<_>>().join(" · ")));
-            if let Some(path) = shown["worktree"]["path"].as_str().or(shown["project"]["path"].as_str()) {
-                out(&style.dim(path));
-            }
-            for turn in shown["turns"].as_array().into_iter().flatten() {
-                out("");
-                out(&format!(
-                    "{} {}",
-                    style.cyan("›"),
-                    turn["prompt"].as_str().unwrap_or_default()
-                ));
-                if let Some(answer) = turn["answer"].as_str().filter(|answer| !answer.is_empty()) {
-                    out(answer);
-                }
-                let status = turn["status"].as_str().unwrap_or_default();
-                match turn["error"].as_str() {
-                    Some(error) => out(&style.dim(&format!("{status}: {error}"))),
-                    None => out(&style.dim(status)),
-                }
-            }
+            print_shown(ctx, style, &shown);
             Ok(0)
         }
         "wait" => {
@@ -611,23 +660,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             sessions_wait::command(ctx, style, word, args)
         }
         "start" => {
-            const USAGE: &str =
-                "nexus sessions start \"<prompt>\" [--project P] [--agent A] [--model M] [--mode M] [--name N]";
-            let prompt = text_of(ctx, rest.get(1), "first message", USAGE)?;
-            person_only(ctx, "start")?;
-            // The cloud start's flags: without --cloud they would be dropped, and the start would not wait or would
-            // start in the wrong place.
-            for flag in ["wait", "timeout", "repo", "idempotency-key", "title"] {
-                if args.flags.contains_key(flag) || args.has(flag) {
-                    return usage(
-                        format!("--{flag} is for a cloud session; add --cloud, or leave it out."),
-                        Some(USAGE),
-                    );
-                }
-            }
-            if args.has("worktree") && args.has("folder") {
-                return usage("Pick --worktree or --folder, not both.", Some(USAGE));
-            }
+            let prompt = start_prompt(ctx, rest, args)?;
             let project = project_of(ctx, args.flag_set("project").unwrap_or("."));
             let mut arguments = json!({"project": project, "prompt": prompt});
             for (flag, key) in [

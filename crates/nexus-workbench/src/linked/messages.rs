@@ -180,6 +180,7 @@ impl Workbench {
         let _gate = gate.lock().await;
         let caller = self.orchestrating_parent(caller_id)?;
         let target = self.other_session(&caller, target_id)?;
+        self.allow_nexus(&caller, target.summary.agent)?;
         if let Some(row) = self.inbox_repeat(caller_id, target_id, key)? {
             return Ok(SentMessage::repeat(&row));
         }
@@ -222,6 +223,7 @@ impl Workbench {
         {
             return refuse(OrchCode::BadInput, "A comparison attempt cannot message its parent.");
         }
+        self.allow_nexus(caller, target.summary.agent)?;
         let mut chain = vec![caller.clone()];
         chain.extend(self.ancestors(caller)?);
         if self.mode_ceiling(&chain) == Some(crate::PermissionMode::Plan) {
@@ -514,6 +516,9 @@ impl Workbench {
     }
 
     pub(crate) fn peer_owned(&self, id: &str) -> crate::Result<bool> {
+        if let Some(mine) = self.synced_for_me(id)? {
+            return Ok(mine);
+        }
         let Some(active_identity) = self.inner.host.session_choice_identity() else {
             return Ok(false);
         };

@@ -156,6 +156,7 @@ export function settingsNav({ desktop, managedGateway = false, serverPages, bill
         ...(developer ? [entry("developer", "Developer apps", "developer", "Register a fork of a Nexus app and get its client ID.", "you", {
           keywords: ["oauth", "client id", "client_id", "fork", "app", "developer", "register", "scopes", "revoke"],
         })] : []),
+        entry("devices", "Devices", "devices", "The devices that can read your synced sessions, and pairing a new one.", "you", { keywords: ["encryption", "end-to-end", "pairing", "trusted", "qr code", "revoke", "browser", "fingerprint"] }),
         ...(referrals ? [{ ...entry("referrals", "Referrals", "referrals", "Earn credit for your Personal account and track referral rewards.", "you", { keywords: ["invite", "friend"] }), page: "/referrals" }] : []),
       ],
     },
@@ -223,6 +224,7 @@ export function settingsNav({ desktop, managedGateway = false, serverPages, bill
             { label: "Organization name", description: "The name shown to organization members.", anchor: "org-name", keywords: ["rename", "company", "workspace"] },
             { label: "Organization address", description: "The address for your organization's pages.", anchor: "org-address", keywords: ["slug", "url"] },
             { label: "Approvals and requests for changes", description: "Let automated reviewers approve or block pull requests.", anchor: "review-events", keywords: ["code review", "nexus review", "approve", "request changes", "pull request"] },
+            { label: "Synced coding sessions", description: "Choose what leaves a person's computer when coding sessions sync.", anchor: "synced-sessions", keywords: ["sync", "encryption", "recovery key", "content policy", "privacy", "devices"] },
           ],
         }),
         entry("design-systems", "Design", "design-systems", "The tokens and notes Nexus Design makes and checks designs with.", "org", {

@@ -12,6 +12,9 @@ license = "MIT"
 [features]
 default = ["grok"]
 grok = ["nexus-desktop-sessions/grok", "nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
+copilot = ["nexus-desktop-sessions/copilot", "nexus-workbench/copilot", "nexus-desktop-agents/copilot", "nexus-desktop-setup/copilot", "nexus-desktop-models/copilot"]
+vibe = ["nexus-desktop-sessions/vibe", "nexus-workbench/vibe", "nexus-desktop-agents/vibe", "nexus-desktop-setup/vibe", "nexus-desktop-models/vibe"]
+muse = ["nexus-desktop-sessions/muse", "nexus-workbench/muse", "nexus-desktop-agents/muse", "nexus-desktop-setup/muse", "nexus-desktop-models/muse"]
 # Test-only fixtures and fakes the app's tests use (`cfg(test)` never reaches a dependent crate's tests).
 test-support = ["nexus-desktop-services/test-support", "nexus-desktop-sessions/test-support"]
 
@@ -43,7 +46,7 @@ nexus-pull-requests = { path = "../nexus-pull-requests" }
 nexus-desktop-updates = { path = "../nexus-desktop-updates", features = ["net"] }
 nexus-remote = { path = "../nexus-remote" }
 nexus-cloud = { path = "../nexus-cloud" }
-gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
@@ -70,7 +73,7 @@ nexus-desktop-agents = { path = "../nexus-desktop-agents", features = ["test-sup
 nexus-desktop-setup = { path = "../nexus-desktop-setup", features = ["test-support"] }
 nexus-desktop-voice = { path = "../nexus-desktop-voice", features = ["test-support"] }
 nexus-desktop-gateway = { path = "../nexus-desktop-gateway", features = ["test-support"] }
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 nexus-cloud = { path = "../nexus-cloud", features = ["fake"] }
 
 [target.'cfg(unix)'.dependencies]

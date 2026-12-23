@@ -86,7 +86,8 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   It releases after work finishes or you turn it off. It applies while Nexus is open, including in the tray.
   Manual locks and system policies still apply. Linux needs ScreenSaver and logind inhibition services on D-Bus.
 - Keeps agents running after it quits when "Keep agents running when Nexus quits" is on (Settings › App).
-  A shared background service keeps the sessions running; either app can reconnect.
+  A shared background service keeps the sessions running; either app can reconnect. It stops by itself 15 minutes after
+  the last app left and the last session finished, but stays up for schedules that are on.
   GPUI can start that service from its own binary.
 
 Code sessions start with the Workbench closed. Each session keeps its visibility choice while Nexus stays open.
@@ -221,7 +222,7 @@ Install the toolchain once:
 
 | | What to install |
 | --- | --- |
-| Everyone | Rust 1.97 through rustup. `rust-toolchain.toml` pins it, and rustup installs it on first use. |
+| Everyone | Rust 1.100 through rustup. `rust-toolchain.toml` pins it, and rustup installs it on first use. |
 | macOS | The Xcode command line tools (`xcode-select --install`), cmake and Ninja (`brew install cmake ninja`). GPUI compiles its Metal shaders at run time, so full Xcode is not needed. |
 | Linux (Arch) | `sudo pacman -S base-devel clang cmake fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11 libxcb vulkan-icd-loader ninja alsa-lib gtk3 libayatana-appindicator` and your GPU's Vulkan driver |
 | Linux (Debian, Ubuntu) | `sudo apt install build-essential clang cmake libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan1 ninja-build libasound2-dev libgtk-3-dev libayatana-appindicator3-dev` |
@@ -495,8 +496,8 @@ Before you add code, read the [code guide](docs/code-guide.md) for the rules and
 
 These choices describe the current implementation and its remaining tradeoffs.
 
-- **GPUI through GPUI Kit 0.9.0.** Zed does not publish a current `gpui` crate.
-  Longbridge's `gpui-kit` pins a matching set of GPUI snapshots (`gpui-pre` 0.3.11) and adds the components: text
+- **GPUI through GPUI Kit 1.0.0.** Zed publishes GPUI as the standalone `gpui` crate.
+  Longbridge's `gpui-kit` pins a matching `gpui` release (0.3.0) and adds the components: text
   input, Markdown view, buttons and the title bar. Bump the pin on purpose, because any snapshot can change GPUI's
   API.
 - **Member of the root Cargo workspace.** The app builds in the repository's root workspace with the CLI and shared crates.
@@ -542,6 +543,13 @@ These choices describe the current implementation and its remaining tradeoffs.
 - **One owner for the Code sessions.** This build, the background service and an older Nexus install share the
   store. Whichever starts first takes its lock and runs the agents. The others read the store every 2 seconds. With Keep agents running on, the
   background service holds the lock, and each app sends it the commands.
+- **The background service can sign itself in.** With no app connected, it reads the sign-in, the settings and the
+  keychain values this build saved, and asks Gateway for the organization. It writes none of them, and it opens no
+  keychain dialog. An app that connects hands over its own sign-in, which replaces it.
+- **The background service watches and browses alone.** With no app connected, it runs the pull request watch, answers
+  the agents' pull request tools, and opens a headless Chrome or Chromium with an empty profile for their browser
+  tools. It shows no notifications. When an app connects, the app does all of this, so no news is told twice.
+  A note change and `request_secret` need the app: without one, the agent hears so at once.
 
 ## Known gaps
 

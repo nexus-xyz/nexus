@@ -94,6 +94,9 @@ pub struct Boot {
     pub session: Option<String>,
     /// Where Sign out goes, with a full page load.
     pub sign_out: Option<String>,
+    /// Where Gateway speaks the core protocol: a `wss://` address, or a path on this page's origin. A page's own origin
+    /// may not carry WebSockets to Gateway, and only the page knows Gateway's own address.
+    pub core: Option<String>,
 }
 
 impl Boot {
@@ -121,6 +124,8 @@ pub const NEXUS_ORIGIN: &str = "https://nexus.inc";
 const SIGN_IN: &str = "/app/sign-in";
 /// nexus.inc's session route, when the boot data names none.
 const SESSION: &str = "/app/api/session";
+/// Gateway's core protocol, when the boot data names no address.
+pub const CORE: &str = "/v1/core";
 /// nexus.inc's sign-out before its pages named one in their boot data.
 const LEGACY_SIGN_OUT: &str = "/app/gpui/sign-out";
 /// nexus.inc's way into the person's last workspace.
@@ -163,6 +168,21 @@ impl Links {
     /// The session route on this origin.
     pub fn session(&self) -> &str {
         self.boot.session.as_deref().unwrap_or(SESSION)
+    }
+
+    /// The core protocol's socket: the boot data's, else [`CORE`] on `origin`, this page's origin.
+    pub fn core(&self, origin: &str) -> String {
+        let core = self.boot.core.as_deref().unwrap_or(CORE);
+        let url = if core.starts_with('/') {
+            format!("{origin}{core}")
+        } else {
+            core.to_string()
+        };
+        // `http` to `ws`, and `https` to `wss`.
+        match url.strip_prefix("http") {
+            Some(rest) => format!("ws{rest}"),
+            None => url,
+        }
     }
 
     /// nexus.inc's sign-in, coming back to `here` (path, query and fragment of this page). From the bundle's own host
@@ -254,6 +274,46 @@ fn decode(segment: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Where the page is in the tab's history. The browser does not tell a page whether it can go back or forward, so each
+/// entry the app adds carries its place.
+#[derive(Debug, Clone, Copy)]
+pub struct History {
+    at: u32,
+    last: u32,
+}
+
+impl History {
+    /// The page opened, or loaded again, at `place`. A reload does not know of the entries after it.
+    pub fn new(place: u32) -> Self {
+        History { at: place, last: place }
+    }
+
+    pub fn at(&self) -> u32 {
+        self.at
+    }
+
+    /// A new entry, which drops the entries after the current one. Its place.
+    pub fn push(&mut self) -> u32 {
+        self.at += 1;
+        self.last = self.at;
+        self.at
+    }
+
+    /// The browser went to the entry at `place`.
+    pub fn moved(&mut self, place: u32) {
+        self.at = place;
+        self.last = self.last.max(place);
+    }
+
+    pub fn back(&self) -> bool {
+        self.at > 0
+    }
+
+    pub fn forward(&self) -> bool {
+        self.at < self.last
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,6 +339,27 @@ mod tests {
         );
         // A workspace area GPUI does not have yet still names the org.
         assert_eq!(Route::parse("", "/acme/settings"), route(Some("acme"), None));
+    }
+
+    #[test]
+    fn the_core_socket_is_on_this_origin_or_where_the_page_says() {
+        let at = |core: Option<&str>| {
+            let boot = Boot {
+                core: core.map(String::from),
+                ..Boot::default()
+            };
+            Links::new(Some(boot), "", true).core("https://nexus.inc")
+        };
+        assert_eq!(at(None), "wss://nexus.inc/v1/core");
+        assert_eq!(at(Some("/socket")), "wss://nexus.inc/socket");
+        assert_eq!(
+            at(Some("wss://gateway.example/v1/core")),
+            "wss://gateway.example/v1/core"
+        );
+        assert_eq!(
+            Links::new(None, "", false).core("http://localhost:3000"),
+            "ws://localhost:3000/v1/core"
+        );
     }
 
     #[test]
@@ -363,5 +444,24 @@ mod tests {
         assert_eq!(title(Some("Plans")), "Plans · Nexus");
         assert_eq!(title(Some("  ")), "Nexus");
         assert_eq!(title(None), "Nexus");
+    }
+
+    #[test]
+    fn back_and_forward_follow_the_tabs_history() {
+        let mut history = History::new(0);
+        assert!(!history.back() && !history.forward());
+        history.push();
+        history.push();
+        history.moved(1);
+        assert!(history.back() && history.forward());
+        // A chat opened from the middle drops what was ahead.
+        assert_eq!(history.push(), 2);
+        assert!(!history.forward());
+        // After a reload, Forward is known again once the person has been there.
+        let mut reloaded = History::new(1);
+        assert!(reloaded.back() && !reloaded.forward());
+        reloaded.moved(2);
+        reloaded.moved(1);
+        assert!(reloaded.forward());
     }
 }

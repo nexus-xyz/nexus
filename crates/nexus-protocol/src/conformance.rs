@@ -15,9 +15,14 @@
 //! array matches an array of the same length, item by item.
 
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+use crate::rows::{Org, Project};
 
 /// One scenario file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,8 +59,18 @@ pub enum Need {
     /// A session's `terminals` in the setup, and an `emit` with `print` or `exit`. What is written to a terminal
     /// comes back as its output, and nothing else does.
     Terminals,
+    /// `setup.start`: the settings and the limits that new sessions follow.
+    Start,
+    /// A session's `tools` in the setup, and an `emit` with `ui`: a tool that waits for an app.
+    Tools,
+    /// `$var:appToken`: the token of a third-party app the owner allowed, with every scope.
+    ThirdParty,
     /// `$var:guestToken`: the token of a person each session is shared with. `$var:token` is the owner's.
     Guest,
+    /// `setup.connectsOut`: the server is an engine that opened this connection itself, and the scenario is Gateway.
+    ConnectsOut,
+    /// Gateway's side of a person's computer: a session whose `where` has `online`, and an `emit` with `computer`.
+    Computer,
 }
 
 /// The fake server's state at the start.
@@ -76,10 +91,47 @@ pub struct Setup {
     pub limits: Map<String, Value>,
     #[serde(default)]
     pub sessions: Vec<SetupSession>,
+    /// The person's organizations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orgs: Vec<Org>,
+    /// The projects the person can see.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<Project>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<SetupStart>,
+    /// The server is a computer's engine, with remote control on, and it opened the connection itself. The scenario is
+    /// Gateway. `token` stays the one that apps on the computer use.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connects_out: bool,
+}
+
+/// What new sessions follow. A start's field comes from the intent, then the project, then the person. Fields have
+/// their names from the intent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupStart {
+    /// Each project's settings, by its id.
+    #[serde(default)]
+    pub projects: BTreeMap<String, Map<String, Value>>,
+    /// The person's settings.
+    #[serde(default)]
+    pub person: Map<String, Value>,
+    /// The values there are for a field. `model` has a list for each agent, by the agent's id.
+    #[serde(default)]
+    pub choices: Map<String, Value>,
+    #[serde(default)]
+    pub more_bases: bool,
+    /// The values the organization allows, for the fields it limits.
+    #[serde(default)]
+    pub policy: BTreeMap<String, Vec<Value>>,
+    /// The values the person allows a third-party app, for the fields they limit.
+    #[serde(default)]
+    pub app: BTreeMap<String, Vec<Value>>,
 }
 
 /// A session the fake engine holds, with its stored events.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SetupSession {
     /// A session row (`rows::SessionRow`).
     pub row: Value,
@@ -91,6 +143,22 @@ pub struct SetupSession {
     pub workspace: Option<SetupWorkspace>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terminals: Vec<SetupTerminal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<SetupTool>,
+    /// Remote control does not include it, such as one from before the switch: it stays on its computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_included: bool,
+}
+
+/// A tool the session's agent has.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupTool {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// The app features it needs.
+    #[serde(default)]
+    pub requires: Vec<String>,
 }
 
 /// A session's folder. With a repository, it is on branch `main`, with one commit and no upstream.
@@ -99,20 +167,28 @@ pub struct SetupWorkspace {
     /// The folder has a git repository.
     #[serde(default = "yes")]
     pub repository: bool,
+    /// The folders right inside that have a repository of their own, each like the folder's. Only with no `repository`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<String>,
     /// By path.
     #[serde(default)]
     pub files: BTreeMap<String, SetupFile>,
     /// Symbolic links: each path and its target, as the link holds it.
     #[serde(default)]
     pub links: BTreeMap<String, String>,
+    /// Text files outside the folder, by their path from it, such as `../report.md`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outside: BTreeMap<String, String>,
 }
 
 impl Default for SetupWorkspace {
     fn default() -> Self {
         SetupWorkspace {
             repository: true,
+            repositories: Vec::new(),
             files: BTreeMap::new(),
             links: BTreeMap::new(),
+            outside: BTreeMap::new(),
         }
     }
 }
@@ -154,6 +230,9 @@ pub struct SetupTerminal {
     pub id: String,
     /// `shell` or `command`.
     pub kind: String,
+    /// The whole command, of a shared one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
     /// Its `state`, when it is not `running`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
@@ -180,7 +259,9 @@ pub enum Step {
     Advance(u64),
     /// The engine acts in a session. `{session, event, turn?}` stores an event. `{session, file: {path, text}}` writes
     /// a file as an agent does, or deletes it when `text` is null. `{session, print: {terminal, text}}` is output (or
-    /// `base64`), and `{session, exit: {terminal, exitCode}}` ends a terminal.
+    /// `base64`), and `{session, exit: {terminal, exitCode}}` ends a terminal. `{session, ui: {id, feature, command,
+    /// args, summary, waitMs}}` is a tool that asks an app, and waits that long. `{computer: {machine, online}}`
+    /// connects or drops a person's computer, and `{computer: {machine, off: true}}` turns its remote control off.
     Emit(Value),
     /// The engine streams text: `{session, delta}`.
     EmitDelta(Value),
@@ -364,35 +445,101 @@ pub trait Target {
 
 /// Plays a scenario against a target. Fails at the first step that does not match, naming it.
 pub fn run(scenario: &Scenario, target: &mut impl Target) -> Result<(), String> {
+    // A target that answers at once never waits, so one poll plays it all.
+    let mut target = AtOnce(target);
+    match pin!(play(scenario, &mut target)).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(result) => result,
+        Poll::Pending => Err(format!("{}: the target waited", scenario.name)),
+    }
+}
+
+/// A [`Target`] that has to wait: a server over a socket, or a client library in front of one.
+#[expect(
+    async_fn_in_trait,
+    reason = "one test plays one scenario on its own thread, so nothing needs these futures to be Send"
+)]
+pub trait AsyncTarget {
+    /// See [`Target::vars`].
+    fn vars(&self) -> Vars {
+        Vars::new()
+    }
+    async fn setup(&mut self, setup: &Setup);
+    async fn connect(&mut self);
+    async fn send(&mut self, frame: Value);
+    async fn receive(&mut self) -> Received;
+    async fn advance(&mut self, ms: u64);
+    async fn emit(&mut self, emit: &Value);
+    async fn emit_delta(&mut self, delta: &Value);
+    async fn pause(&mut self);
+    async fn resume(&mut self);
+}
+
+struct AtOnce<'a, T>(&'a mut T);
+
+impl<T: Target> AsyncTarget for AtOnce<'_, T> {
+    fn vars(&self) -> Vars {
+        self.0.vars()
+    }
+    async fn setup(&mut self, setup: &Setup) {
+        self.0.setup(setup);
+    }
+    async fn connect(&mut self) {
+        self.0.connect();
+    }
+    async fn send(&mut self, frame: Value) {
+        self.0.send(frame);
+    }
+    async fn receive(&mut self) -> Received {
+        self.0.receive()
+    }
+    async fn advance(&mut self, ms: u64) {
+        self.0.advance(ms);
+    }
+    async fn emit(&mut self, emit: &Value) {
+        self.0.emit(emit);
+    }
+    async fn emit_delta(&mut self, delta: &Value) {
+        self.0.emit_delta(delta);
+    }
+    async fn pause(&mut self) {
+        self.0.pause();
+    }
+    async fn resume(&mut self) {
+        self.0.resume();
+    }
+}
+
+/// Plays a scenario against a target that waits. The same steps as [`run`].
+pub async fn play(scenario: &Scenario, target: &mut impl AsyncTarget) -> Result<(), String> {
     let mut vars = target.vars();
-    target.setup(&scenario.setup);
-    target.connect();
+    target.setup(&scenario.setup).await;
+    target.connect().await;
     for (index, step) in scenario.steps.iter().enumerate() {
         let fail = |message: String| format!("{} step {}: {message}", scenario.name, index + 1);
         match step {
-            Step::Send(frame) => target.send(substitute(frame, &vars)),
-            Step::Expect(expected) => match target.receive() {
+            Step::Send(frame) => target.send(substitute(frame, &vars)).await,
+            Step::Expect(expected) => match target.receive().await {
                 Received::Frame(frame) => matches(&substitute(expected, &vars), &frame, &mut vars).map_err(fail)?,
                 other => return Err(fail(format!("expected {expected}, got {other:?}"))),
             },
             Step::ExpectClose(code) => loop {
-                match target.receive() {
+                match target.receive().await {
                     Received::Closed(got) if got == *code => break,
                     Received::Closed(got) => return Err(fail(format!("expected close {code}, got close {got}"))),
                     Received::Quiet => return Err(fail(format!("expected close {code}, got nothing"))),
                     Received::Frame(_) => {}
                 }
             },
-            Step::ExpectQuiet => match target.receive() {
+            Step::ExpectQuiet => match target.receive().await {
                 Received::Quiet => {}
                 other => return Err(fail(format!("expected nothing, got {other:?}"))),
             },
-            Step::Reconnect => target.connect(),
-            Step::Advance(ms) => target.advance(*ms),
-            Step::Emit(emit) => target.emit(&substitute(emit, &vars)),
-            Step::EmitDelta(delta) => target.emit_delta(&substitute(delta, &vars)),
-            Step::Pause => target.pause(),
-            Step::Resume => target.resume(),
+            Step::Reconnect => target.connect().await,
+            Step::Advance(ms) => target.advance(*ms).await,
+            Step::Emit(emit) => target.emit(&substitute(emit, &vars)).await,
+            Step::EmitDelta(delta) => target.emit_delta(&substitute(delta, &vars)).await,
+            Step::Pause => target.pause().await,
+            Step::Resume => target.resume().await,
         }
     }
     Ok(())
@@ -424,12 +571,46 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "15-token-expiry",
     "16-subscription-ended",
     "17-commands-order",
+    "18-acted-at",
+    "19-attention-at",
+    "20-listing",
+    "21-agent-settings",
+    "22-rest-facts",
+    "23-continue-after-limit",
+    "24-fast-mode",
+    "25-session-name",
+    "26-session-list",
+    "27-queue",
+    "28-interrupt",
+    "29-queue-words",
+    "30-stop-holds-queue",
+    "31-question-answers",
+    "32-account",
+    "33-chat-settings",
+    "computer/01-connects-out",
+    "computer/02-offline",
+    "computer/03-waiting-message",
+    "computer/04-switched-off",
+    "computer/05-owner-only",
+    "start/01-resolve",
+    "start/02-refused",
+    "start/03-narrowed",
+    "start/04-create",
     "terminals/01-shell",
     "terminals/02-resume",
     "terminals/03-kept-bytes",
     "terminals/04-lagged",
     "terminals/05-exit",
     "terminals/06-shared-command",
+    "terminals/07-share-a-result",
+    "terminals/08-one-command",
+    "terminals/09-ask-again",
+    "tools/01-list",
+    "tools/02-ui-prompt",
+    "tools/03-ui-ends",
+    "tools/04-ui-who-answers",
+    "turns/01-pages",
+    "turns/02-wait",
     "workspace/01-files",
     "workspace/02-paths",
     "workspace/03-read-ranges",
@@ -441,6 +622,14 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "workspace/09-shared-repository",
     "workspace/10-shared-no-repository",
     "workspace/11-owner-only",
+    "workspace/12-every-file",
+    "workspace/13-search-marks",
+    "workspace/14-whole-patch",
+    "workspace/15-one-commit",
+    "workspace/16-repositories",
+    "workspace/17-push",
+    "workspace/18-outputs",
+    "workspace/19-shared-extras",
 ];
 
 /// Every scenario, from the crate itself. For a server in another repository, whose tests have no checkout of this one.

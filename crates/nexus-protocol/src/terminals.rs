@@ -7,8 +7,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::envelope::SubId;
+use crate::envelope::{Push, SubId};
 use crate::open_enum;
+use crate::session::{Lagged, SubscriptionEnded};
 use crate::wire::{Bytes, Time};
 
 /// One terminal.
@@ -32,13 +33,43 @@ pub struct Terminal {
     /// Once it ended. Absent when a signal ended it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
+    /// The whole command it runs. Absent for a shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Why the agent asks for the command, in its words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The folder it started in: its full path on the session's computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// A shared command that the agent does not wait for, such as a dev server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
+    /// The person asked it to stop, and it still runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopping: bool,
+    /// It is private, and the agent got the `result` of the last `share`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
+    /// Only a record: the agent's own tools ran the command, or the engine restarted since. It has no output, and takes
+    /// only `rename`, `restore` and `closeTerminal`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub record: bool,
+    /// Why the agent ran it with its own tools and not here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bypass: Option<String>,
+    /// When its process started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<Time>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<Time>,
 }
 
 open_enum! {
     pub enum TerminalKind {
-        /// The person's own shell.
+        /// The person's own shell, or a command the person runs in one.
         Shell = "shell",
-        /// A command that the agent and the person share.
+        /// A command, or a shell, that the agent and the person share.
         Command = "command",
     }
 }
@@ -80,6 +111,13 @@ pub struct OpenTerminalArgs {
     pub session: String,
     pub cols: u16,
     pub rows: u16,
+    /// Runs this one command in the person's login shell, and ends with it. Absent: a shell. Only for a server with the
+    /// `sharedCommands` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The agent can read it: it is of kind `command`. Only for a server with the `sharedCommands` feature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
     pub idempotency_key: String,
 }
 
@@ -128,6 +166,37 @@ pub struct TerminalExit {
     pub exit_code: Option<i32>,
 }
 
+impl TerminalOutput {
+    /// The cursor after the push's last byte.
+    pub fn end(&self) -> Bytes {
+        let digits = self.data.trim_end_matches('=').len() as u64;
+        Bytes(self.at.0 + digits * 3 / 4)
+    }
+}
+
+/// A push on a `watchTerminal` subscription.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TerminalPush {
+    Output(TerminalOutput),
+    Exit(TerminalExit),
+    Lagged(Lagged),
+    Ended(SubscriptionEnded),
+}
+
+impl TerminalPush {
+    /// Reads a push. `None`: a push this version does not know, which an app ignores.
+    pub fn read(push: Push) -> Result<Option<Self>, serde_json::Error> {
+        let payload = push.payload;
+        Ok(Some(match push.event.as_str() {
+            "terminalOutput" => TerminalPush::Output(serde_json::from_value(payload)?),
+            "terminalExit" => TerminalPush::Exit(serde_json::from_value(payload)?),
+            "lagged" => TerminalPush::Lagged(serde_json::from_value(payload)?),
+            "subscriptionEnded" => TerminalPush::Ended(serde_json::from_value(payload)?),
+            _ => return Ok(None),
+        }))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WriteTerminalArgs {
@@ -173,6 +242,12 @@ pub enum TerminalChange {
     Run {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
+        /// The text the person read. With another text by now, it does not run: `terminal_wrong_state`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<String>,
+        /// Hides it from the agent from the start.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private: bool,
     },
     /// Hangs up a running command.
     Stop,
@@ -180,12 +255,27 @@ pub enum TerminalChange {
     Take,
     /// The agent gets the keys back.
     Return,
-    /// The agent can read it again.
-    Share,
+    /// Shares a private terminal with the agent again. With no `result`, the agent reads what it prints from now on,
+    /// and never what it printed while it was private.
+    Share {
+        /// The agent gets this text and nothing else, and the terminal stays private.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<String>,
+    },
     /// Hides it from the agent. The person takes the keys.
     Hide,
     /// Refuses a command that waits for the person.
     Decline,
     /// Works for a shell too.
     Rename { title: String },
+    /// Moves a running command to the background, where the agent does not wait for it, or back.
+    Background { on: bool },
+    /// Asks the person again about a command they declined. The answer gives a new terminal, which waits for them.
+    /// `command` replaces the text.
+    AskAgain {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+    },
+    /// Brings back a command that `closeTerminal` took off the list after it ended.
+    Restore,
 }

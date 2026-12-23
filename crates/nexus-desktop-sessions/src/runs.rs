@@ -400,6 +400,23 @@ impl Runs {
                             .await
                             .map_err(crate::send_once::Failed::not_sent)?;
                         let images = crate::attachments::session_images(&attachments);
+                        if files.is_empty() && images.is_empty() {
+                            let (machines, machine) = (&relay.machines, &relay.machine);
+                            match machines
+                                .send_over_core(machine, &session, &message_id, &text, queued)
+                                .await
+                            {
+                                Ok(false) => {}
+                                Ok(true) => return Ok(Value::Null),
+                                // The machine may have it by now, under another id: the person looks.
+                                Err(crate::machines::Unheard) => {
+                                    return Err(crate::send_once::Failed {
+                                        error: CallError::MaybeApplied("Nexus didn't answer.".into()),
+                                        keeps_ids: false,
+                                    });
+                                }
+                            }
+                        }
                         // An older host must refuse files rather than take the text and drop them (`relayedCall`).
                         let call = if files.is_empty() { "wb_send" } else { "wb_send_files" };
                         // Every send of this message carries its id: a lost answer goes again to a host that keeps
@@ -878,7 +895,7 @@ impl Runs {
                         .await
                         .map_err(|_| "The server's answer was lost.".to_string())??;
                     let bases: Vec<String> = serde_json::from_value(value).map_err(|error| error.to_string())?;
-                    new.base = crate::code_run::default_worktree_base(&bases).cloned();
+                    new.base = nexus_workbench::start_resolver::rules::usual_base(&bases).cloned();
                 }
                 // Larger files go up for the session this request makes.
                 let request = uuid::Uuid::new_v4().to_string();

@@ -52,6 +52,21 @@ fn settle_refresh(gateway: &BackendFixture, level: &str, usable: bool, cx: &mut 
 }
 
 #[gpui_kit::test]
+fn an_older_catalog_cannot_restore_a_removed_service(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture_on(super::Side::Mine, cx);
+    answer(gateway.take("/v1/tenants/me"), json!({"permissions":[]}), cx);
+    let old = gateway.take("/v1/connectors");
+    page.update(cx, |page, cx| page.load(cx));
+    answer(gateway.take("/v1/tenants/me"), json!({"permissions":[]}), cx);
+    answer(gateway.take("/v1/connectors"), json!({"connectors":[]}), cx);
+    answer(old, json!({"connectors":[{"name":"retired"}]}), cx);
+    page.read_with(cx, |page, _| {
+        assert!(page.gallery.shelves.is_empty());
+        assert!(matches!(&page.catalog, Load::Ready(items) if items.is_empty()));
+    });
+}
+
+#[gpui_kit::test]
 fn an_admins_own_page_reads_no_organization_rules(cx: &mut TestAppContext) {
     let (page, gateway, _window) = fixture_on(super::Side::Mine, cx);
     answer(
@@ -72,6 +87,13 @@ fn an_admins_own_page_reads_no_organization_rules(cx: &mut TestAppContext) {
         assert!(page.availability.is_none() && page.chat.is_none());
     });
 
+    cx.update_window(_window, |_, window, cx| {
+        page.update(cx, |page, cx| {
+            page.open_result(window, cx);
+            assert!(page.open.is_none(), "Enter without a search must not select a service");
+        });
+    })
+    .unwrap();
     // Opening a row reads what agents can do with it, once.
     let card = page.read_with(cx, |page, _| {
         let Load::Ready(catalog) = &page.catalog else {
@@ -134,19 +156,73 @@ fn connect_github_in_settings(cx: &mut TestAppContext) -> bool {
     cx.read(|cx| cx.has_global::<crate::CloudSetupChanged>())
 }
 
-/// Today: the page sees its own account land, and tells nothing else, so the cloud setup card still says "Still to
-/// do: GitHub". When the open bug below is fixed this test fails: delete it, and drop the `#[ignore]` of the next one.
-#[gpui_kit::test]
-fn today_github_connected_in_settings_leaves_the_cloud_setup_stale(cx: &mut TestAppContext) {
-    assert!(!connect_github_in_settings(cx));
-}
-
 /// Connect spec CN-seen-everywhere, journey `github-connected-in-settings`: GitHub connected in Settings clears the
 /// cloud setup card and the repository list's ask at once.
 #[gpui_kit::test]
-#[ignore = "open bug: connectors/state.rs watch_oauth never publishes CloudSetupChanged, so the setup card stays"]
 fn github_connected_in_settings_tells_the_cloud_setup(cx: &mut TestAppContext) {
     assert!(connect_github_in_settings(cx));
+}
+
+#[gpui_kit::test]
+fn an_access_review_cannot_replace_an_unseen_team_change(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture(cx);
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, cx| {
+        page.review_access("github".into(), "enabled_for_all", cx);
+        assert!(page.access_review.is_some());
+        page.save_access(cx);
+    });
+    let mut other = availability("available");
+    other["teams"] = json!(["restricted"]);
+    answer(
+        gateway.take("/v1/policies/connectors"),
+        json!({"connectors":[other]}),
+        cx,
+    );
+    page.read_with(cx, |page, _| {
+        assert!(page.access_review.is_none());
+        assert!(matches!(page.notice, Some((_, Err(_)))));
+    });
+    assert!(
+        gateway.pending.lock().unwrap().is_empty(),
+        "no PUT for the stale review"
+    );
+}
+
+#[gpui_kit::test]
+fn a_missing_team_scope_cannot_confirm_an_organization_wide_change(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture(cx);
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, cx| {
+        page.review_access("github".into(), "enabled_for_all", cx);
+        page.save_access(cx);
+    });
+    answer(
+        gateway.take("/v1/policies/connectors"),
+        json!({"connectors":[availability("available")]}),
+        cx,
+    );
+    answer(
+        gateway.take("/v1/policies/connectors/github"),
+        json!({"name":"github","availability":"enabled_for_all"}),
+        cx,
+    );
+    page.read_with(cx, |page, _| assert!(matches!(page.notice, Some((_, Err(_))))));
+}
+
+#[gpui_kit::test]
+fn a_refresh_cancels_an_access_review(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture(cx);
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, cx| {
+        page.review_access("github".into(), "enabled_for_all", cx);
+        assert!(page.access_review.is_some());
+        page.load(cx);
+        assert!(page.access_review.is_none());
+    });
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, cx| page.save_access(cx));
+    assert!(gateway.pending.lock().unwrap().is_empty());
 }
 
 #[gpui_kit::test]
@@ -158,7 +234,15 @@ fn successful_policy_changes_refresh_the_catalog_access_in_both_directions(cx: &
         ("available", true, Access::Usable, Group::On),
         ("disabled", false, Access::Unavailable, Group::Off),
     ] {
-        page.update(cx, |page, cx| page.set_availability("github".into(), level, cx));
+        page.update(cx, |page, cx| page.review_access("github".into(), level, cx));
+        assert!(gateway.pending.lock().unwrap().is_empty(), "review sends nothing");
+        page.update(cx, |page, cx| page.save_access(cx));
+        let original = if usable { "disabled" } else { "available" };
+        answer(
+            gateway.take("/v1/policies/connectors"),
+            json!({"connectors":[availability(original)]}),
+            cx,
+        );
         let write = gateway.take("/v1/policies/connectors/github");
         assert!(matches!(write.verb, crate::gateway::Verb::Put));
         assert_eq!(write.body, Some(json!({"availability":level})));

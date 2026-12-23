@@ -97,6 +97,8 @@ fn run(mut registered: Registered) {
             log::warn!("project memory: some caches could not be removed at sign-out; each sync start tries again");
         }
         if registered.release() {
+            #[cfg(test)]
+            test_events::send(&registered.root, test_events::Event::Finished);
             return;
         }
     }
@@ -115,6 +117,8 @@ fn rounds(root: &Path) -> bool {
             return true;
         }
         if attempt == 0 {
+            #[cfg(test)]
+            test_events::send(root, test_events::Event::FirstAttemptFailed);
             log::warn!("project memory: some caches were not removed at sign-out; no cache opens until they are");
         }
     }
@@ -151,6 +155,39 @@ fn retry_wait(attempt: u32) -> Duration {
         return Duration::from_secs(1);
     }
     backoff(attempt).unwrap_or_default()
+}
+
+#[cfg(test)]
+pub(super) mod test_events {
+    use super::{HashMap, LazyLock, Mutex, Path, PathBuf};
+    use std::sync::mpsc::{self, Receiver, Sender};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(in crate::project_memory) enum Event {
+        FirstAttemptFailed,
+        Finished,
+    }
+
+    static OBSERVERS: LazyLock<Mutex<HashMap<PathBuf, Sender<Event>>>> = LazyLock::new(Default::default);
+
+    pub(in crate::project_memory) fn observe(root: &Path) -> Receiver<Event> {
+        let (sender, receiver) = mpsc::channel();
+        OBSERVERS
+            .lock()
+            .expect("sweep observers")
+            .insert(root.to_path_buf(), sender);
+        receiver
+    }
+
+    pub(super) fn send(root: &Path, event: Event) {
+        let mut observers = OBSERVERS.lock().expect("sweep observers");
+        if let Some(observer) = observers.get(root) {
+            let _ = observer.send(event);
+        }
+        if event == Event::Finished {
+            observers.remove(root);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -17,7 +17,7 @@
 //! a cloud machine is listed as the Nexus app saved it, and its calls say so ([`NOT_HERE`]).
 
 use nexus_task::SpawnBoxed;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -38,9 +38,15 @@ use serde_json::{Value, json};
 use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 
 mod cloud_memory;
+mod core_calls;
+mod core_log;
+mod core_rows;
+mod core_shells;
+mod core_tabs;
 mod hooks;
 mod machine_browser;
 mod server_tools;
+pub(crate) use core_calls::Unheard;
 pub use hooks::{MachineHooks, Told};
 pub use machine_browser::machine_tabs;
 pub use server_tools::ServerTools;
@@ -187,6 +193,14 @@ pub struct Machines {
     known_features: features::KnownFeatures,
     /// What runs the person's hooks for the machines' sessions (`machines/hooks.rs`); unset: none runs.
     hooks: OnceLock<Arc<MachineHooks>>,
+    /// Gateway's core protocol, for the cloud sessions' new events (`machines/core_log.rs`), and the sessions that are
+    /// followed over it, the last one read at the end.
+    core: Mutex<Option<core_log::CoreSource>>,
+    core_open: Mutex<VecDeque<(String, String)>>,
+    /// Reads the sessions' rows over it (`machines/core_rows.rs`).
+    core_rows: Mutex<Option<tokio::task::AbortHandle>>,
+    /// The shells that opened over it (`machines/core_shells.rs`).
+    core_shells: core_shells::CoreShells,
     me: Weak<Machines>,
 }
 
@@ -315,6 +329,8 @@ struct Followed {
     gap: bool,
     /// The slash commands the agent last reported before the machine's latest page (its `carried`), by event number.
     carried_commands: Option<(i64, Vec<String>)>,
+    /// The log over the core protocol, for a cloud machine's session (`core_log.rs`).
+    log: core_log::Log,
 }
 
 impl Followed {
@@ -453,6 +469,10 @@ impl Machines {
             subsessions: Mutex::new(None),
             known_features: Default::default(),
             hooks: OnceLock::new(),
+            core: Mutex::new(None),
+            core_open: Mutex::default(),
+            core_rows: Mutex::new(None),
+            core_shells: Default::default(),
             me: me.clone(),
         })
     }
@@ -462,6 +482,7 @@ impl Machines {
         if let Ok(mut slot) = self.cloud.lock() {
             *slot = Some(cloud);
         }
+        self.watch_rows();
         self.changed("");
     }
 
@@ -695,9 +716,10 @@ impl Machines {
 
     /// Whether machine `machine` is connected and its host names `feature` in its hello (`host.features`).
     pub fn has_feature(&self, machine: &str, feature: &str) -> bool {
-        self.remote(machine).is_ok_and(|remote| {
+        let named = self.remote(machine).is_ok_and(|remote| {
             matches!(remote.status(), Status::Connected { host, .. } if host.features.iter().any(|named| named == feature))
-        })
+        });
+        named || self.tabs_cover(machine, feature)
     }
 
     /// The name machine `machine`'s host gives itself, while it is connected (the Connection pane's execution host).
@@ -876,6 +898,7 @@ impl Machines {
         if let Some(before) = before {
             self.read_page(machine, thread, Some(before));
         }
+        self.follow_log(machine, thread);
         // Reducing a long transcript must not hold the mutex that UI status reads use.
         answer.map(|answer| {
             answer.map(|(events, more)| {
@@ -1073,7 +1096,8 @@ impl Machines {
             }
             "wb:delta" => {
                 if let Ok(delta) = serde_json::from_value::<Delta>(push.payload.clone()) {
-                    streamed = replies.delta(&delta);
+                    let over_core = (server.followed.get(&delta.thread_id)).is_some_and(Followed::streams_over_core);
+                    streamed = !over_core && replies.delta(&delta);
                     streamed |= self.retries.delta(machine, &delta);
                 }
                 false
@@ -1217,8 +1241,22 @@ impl Machines {
                 return answered;
             }
         };
+        let over_core = self.call_over_core(machine, call, &args);
+        let tabs_over_core = self.tabs_over_core(machine, call, &args);
         let (machine, call, me) = (machine.to_string(), call.to_string(), self.me.clone());
         self.runtime.spawn_boxed(async move {
+            if let Some(done) = over_core
+                && done.await
+            {
+                let _ = answer.send(Ok(Value::Null));
+                return;
+            }
+            if let Some(done) = tabs_over_core
+                && let Some(done) = done.await
+            {
+                let _ = answer.send(done.map_err(error));
+                return;
+            }
             let thread = args.get("threadId").and_then(Value::as_str).map(str::to_string);
             let result = remote.call(&call, args).await;
             if let (Ok(value), Some(machines)) = (&result, me.upgrade()) {

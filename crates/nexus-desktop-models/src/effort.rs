@@ -1,7 +1,7 @@
 //! Reasoning and speed choices shared by the new and open Code composers.
-use nexus_workbench::agent_models::Model;
+pub use nexus_workbench::agent_models::levels::{is_auto, raw_id};
+use nexus_workbench::agent_models::{Model, levels};
 use nexus_workbench::event::{Effort, SessionAgent, Via};
-use nexus_workbench::harness::harness;
 
 /// The reasoning levels (`contract.ts`'s `EFFORTS`), without the model's default.
 pub const EFFORTS: [(Effort, &str); 9] = [
@@ -16,35 +16,6 @@ pub const EFFORTS: [(Effort, &str); 9] = [
     (Effort::Persistent, "Persistent"),
 ];
 
-/// A model id without its maker's prefix (`anthropic/claude-opus-5-5` as `claude-opus-5-5`).
-pub fn raw_id(id: &str) -> &str {
-    id.rsplit('/').next().unwrap_or(id)
-}
-
-/// The catalog's entry for `selected`, by its id or the id it resolves to. For None, the Default entry, else the first:
-/// Codex has no Default entry, and the composer names its first model.
-fn entry<'a>(models: &'a [Model], selected: Option<&str>) -> Option<&'a Model> {
-    match selected {
-        Some(id) => models
-            .iter()
-            .find(|model| model.id == id)
-            .or_else(|| models.iter().find(|model| model.resolved_id.as_deref() == Some(id)))
-            .or_else(|| models.iter().find(|model| raw_id(&model.id) == raw_id(id)))
-            .or_else(|| {
-                models.iter().find(|model| {
-                    model
-                        .resolved_id
-                        .as_deref()
-                        .is_some_and(|resolved| raw_id(resolved) == raw_id(id))
-                })
-            }),
-        None => models
-            .iter()
-            .find(|model| crate::code_picker::is_default_entry(model))
-            .or_else(|| models.first()),
-    }
-}
-
 /// Whether `selected` (None: what Default runs) has a fast speed in a session of `agent` paid `via`
 /// (`driver::fast_allowed`). Claude Code reports no speeds, so its fast models are a list (`claude::supports_fast`);
 /// Codex reports a `priority` tier per model.
@@ -52,7 +23,7 @@ pub fn has_fast(agent: SessionAgent, via: Via, models: &[Model], selected: Optio
     if !nexus_workbench::driver::fast_allowed(agent, via) {
         return false;
     }
-    let entry = entry(models, selected);
+    let entry = levels::entry(models, selected);
     match agent {
         SessionAgent::Claude => [selected, entry.and_then(|entry| entry.resolved_id.as_deref())]
             .into_iter()
@@ -62,24 +33,14 @@ pub fn has_fast(agent: SessionAgent, via: Via, models: &[Model], selected: Optio
     }
 }
 
+/// The levels `agent` takes on `selected`, with their names.
 pub fn options(agent: SessionAgent, models: &[Model], selected: Option<&str>) -> Vec<(Effort, &'static str)> {
-    let features = harness(agent).session_features();
-    if selected.is_some_and(is_auto) || !features.effort_selection {
-        return Vec::new();
-    }
-    let model = entry(models, selected);
+    let levels = levels::levels(agent, models, selected);
     EFFORTS
         .iter()
         .copied()
-        .filter(|(effort, _)| match model {
-            Some(model) => features.accepts_advertised_effort(*effort) && model.efforts.contains(effort),
-            None => harness(agent).usual_efforts().contains(effort),
-        })
+        .filter(|(effort, _)| levels.contains(effort))
         .collect()
-}
-
-pub fn is_auto(model: &str) -> bool {
-    matches!(model, crate::code_picker::AUTO | nexus_desktop_services::model::AUTO)
 }
 
 #[derive(Clone, Copy)]

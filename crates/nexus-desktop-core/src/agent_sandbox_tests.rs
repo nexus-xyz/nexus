@@ -69,7 +69,7 @@ fn linux_closes_the_default_and_configured_runtime_sockets() {
                     closed.push(dir.join("keyring"));
                 }
             }
-            closed.push(home.join(".dbus/session-bus"));
+            closed.push(home.join(".dbus"));
             assert_eq!(plan.runtime_dirs, closed, "{configured:?}, keyring={keyring}");
         }
     }
@@ -199,7 +199,8 @@ fn the_seatbelt_profile_denies_then_allows_again() {
     let allow = profile.find("(allow file-read* file-write*").expect("an allow rule");
     assert!(deny < allow, "the open folders come last, so they win");
     assert!(profile.contains("(subpath \"/Users/a/.nexus\")"));
-    assert!(profile.contains("(deny network-outbound\n  (remote unix-socket (path-literal \"/run/bus\")))"));
+    assert!(profile.contains("(deny network-outbound\n  (remote unix-socket (path-literal \"/run/bus\"))"));
+    assert!(profile.contains("(remote unix-socket (subpath \"/Users/a/.nexus/run\"))"));
     assert!(profile.contains("(subpath \"/Users/a/we\\\"ird\\\\dir\")"), "{profile}");
     assert!(profile.contains("(literal \"/run/bus\")"));
     assert!(profile.contains("(subpath \"/Users/a/.nexus/pages\")"));
@@ -225,34 +226,31 @@ fn the_seatbelt_profile_denies_then_allows_again() {
 }
 
 #[test]
-fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
+fn bwrap_hides_closed_paths_and_binds_the_open_folders_back() {
     let plan = Plan {
         closed: vec![
             PathBuf::from("/home/a/.nexus"),
             PathBuf::from("/home/a/.config/xyz.nexus.desktop"),
         ],
         open: vec![PathBuf::from("/home/a/.nexus/pages")],
-        read_only: vec![
-            PathBuf::from("/home/a/.nexus/bin"),
-            PathBuf::from("/home/a/.nexus/missing"),
-        ],
-        files: [
-            "/home/a/.nexus/pages/runtime/bus",
-            "/home/a/.nexus/pages/runtime/missing",
-        ]
-        .map(PathBuf::from)
-        .to_vec(),
-        runtime_dirs: [
-            "/home/a/.nexus/pages/runtime/systemd",
-            "/home/a/.nexus/pages/runtime/missing",
-        ]
-        .map(PathBuf::from)
-        .to_vec(),
+        read_only: vec![PathBuf::from("/home/a/.nexus/bin")],
+        files: ["/home/a/.nexus/pages/runtime/bus"].map(PathBuf::from).to_vec(),
+        runtime_dirs: ["/home/a/.nexus/pages/runtime/systemd"].map(PathBuf::from).to_vec(),
     };
-    let exists = |path: &Path| !path.ends_with("missing") && !path.ends_with("xyz.nexus.desktop");
     let folders = [
+        "--dev-bind",
+        "/home",
+        "/home",
+        "--dev-bind",
+        "/home/a",
+        "/home/a",
+        "--dev-bind",
+        "/home/a/.config",
+        "/home/a/.config",
         "--tmpfs",
         "/home/a/.nexus",
+        "--tmpfs",
+        "/home/a/.config/xyz.nexus.desktop",
         "--bind",
         "/home/a/.nexus/pages",
         "/home/a/.nexus/pages",
@@ -275,7 +273,7 @@ fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
         "/proc",
         "--die-with-parent",
     ];
-    assert_eq!(bwrap_args(&plan, &exists), [&isolation[..], &folders[..]].concat());
+    assert_eq!(bwrap_args(&plan), [&isolation[..], &folders[..]].concat());
 }
 
 #[test]
@@ -323,7 +321,7 @@ fn claude_gets_read_denies_merged_into_its_settings() {
         ..Plan::default()
     };
     let mut args = vec!["-p".to_string()];
-    with_claude_denies(&mut args, &plan, home, false, &[]);
+    with_claude_denies(&mut args, &plan, home, &[]);
     assert_eq!(args[1], "--settings");
     let settings: serde_json::Value = serde_json::from_str(&args[2]).expect("JSON");
     assert_eq!(
@@ -335,7 +333,7 @@ fn claude_gets_read_denies_merged_into_its_settings() {
         "--settings".to_string(),
         r#"{"fastMode":true,"permissions":{"deny":["Bash(rm:*)"]}}"#.to_string(),
     ];
-    with_claude_denies(&mut fast, &plan, home, false, &[]);
+    with_claude_denies(&mut fast, &plan, home, &[]);
     assert_eq!(fast.len(), 2, "one --settings, not two");
     let settings: serde_json::Value = serde_json::from_str(&fast[1]).expect("JSON");
     assert_eq!(settings["fastMode"], true);
@@ -344,13 +342,12 @@ fn claude_gets_read_denies_merged_into_its_settings() {
         serde_json::json!(["Bash(rm:*)", "Read(~/.nexus/**)", "Read(//opt/sealed/**)"])
     );
     // Again: nothing doubles.
-    with_claude_denies(&mut fast, &plan, home, false, &[]);
+    with_claude_denies(&mut fast, &plan, home, &[]);
     let again: serde_json::Value = serde_json::from_str(&fast[1]).expect("JSON");
     assert_eq!(again, settings);
 }
 
 /// Claude Code's own sandbox gets the same folders: closed ones (and files) in `denyRead`, open ones in `allowRead`.
-/// Only when it is the sandbox that holds them may no command leave it.
 #[test]
 fn claude_code_s_own_sandbox_gets_the_closed_folders() {
     let home = Path::new("/home/a");
@@ -365,7 +362,7 @@ fn claude_code_s_own_sandbox_gets_the_closed_folders() {
         "--settings".to_string(),
         r#"{"sandbox":{"filesystem":{"denyRead":["~/.aws"],"denyWrite":["~/other"]}}}"#.to_string(),
     ];
-    with_claude_denies(&mut args, &plan, home, false, &[]);
+    with_claude_denies(&mut args, &plan, home, &[]);
     let settings: serde_json::Value = serde_json::from_str(&args[1]).expect("JSON");
     assert_eq!(
         settings["sandbox"]["filesystem"]["denyRead"],
@@ -391,61 +388,39 @@ fn claude_code_s_own_sandbox_gets_the_closed_folders() {
     );
     assert!(settings["sandbox"].get("allowUnsandboxedCommands").is_none());
     assert!(settings["sandbox"].get("enabled").is_none(), "never turned on by Nexus");
-
-    let mut own = vec!["-p".to_string()];
-    with_claude_denies(&mut own, &plan, home, true, &[]);
-    let settings: serde_json::Value = serde_json::from_str(&own[2]).expect("JSON");
-    assert_eq!(settings["sandbox"]["allowUnsandboxedCommands"], false);
 }
 
 #[test]
 fn claude_closes_the_secrets_base_only_in_its_shell_sandbox() {
     let home = Path::new("/home/a");
     let session = secrets_base(home).join("launching");
-    for os in [Os::Mac, Os::Linux, Os::Windows] {
+    for os in [Os::Linux, Os::Windows] {
         let plan = plan(os, home, &env(&[]), None, false, Some(&session), Some(1000));
-        for own_sandbox in [false, true] {
-            let mut args = Vec::new();
-            with_claude_denies(&mut args, &plan, home, own_sandbox, &[]);
-            let settings: serde_json::Value = serde_json::from_str(&args[1]).expect("JSON");
-            let deny = settings["permissions"]["deny"].as_array().expect("deny rules");
-            assert!(deny.contains(&serde_json::json!("Read(~/.nexus/**)")), "{os:?}");
-            assert!(
-                deny.iter()
-                    .all(|rule| !rule.as_str().unwrap_or("").contains(".nexus-secrets")),
-                "{os:?}: a Read deny would also block the agent's own secret in Bash"
-            );
-            if os == Os::Windows {
-                continue;
-            }
-            let deny_read = settings["sandbox"]["filesystem"]["denyRead"]
-                .as_array()
-                .expect("denyRead");
-            assert!(deny_read.contains(&serde_json::json!("~/.nexus-secrets")), "{os:?}");
-            let allow_read = settings["sandbox"]["filesystem"]["allowRead"]
-                .as_array()
-                .expect("allowRead");
-            assert!(
-                allow_read.contains(&serde_json::json!("~/.nexus-secrets/launching")),
-                "{os:?}"
-            );
+        let mut args = Vec::new();
+        with_claude_denies(&mut args, &plan, home, &[]);
+        let settings: serde_json::Value = serde_json::from_str(&args[1]).expect("JSON");
+        let deny = settings["permissions"]["deny"].as_array().expect("deny rules");
+        assert!(deny.contains(&serde_json::json!("Read(~/.nexus/**)")), "{os:?}");
+        assert!(
+            deny.iter()
+                .all(|rule| !rule.as_str().unwrap_or("").contains(".nexus-secrets")),
+            "{os:?}: a Read deny would also block the agent's own secret in Bash"
+        );
+        if os == Os::Windows {
+            continue;
         }
+        let deny_read = settings["sandbox"]["filesystem"]["denyRead"]
+            .as_array()
+            .expect("denyRead");
+        assert!(deny_read.contains(&serde_json::json!("~/.nexus-secrets")), "{os:?}");
+        let allow_read = settings["sandbox"]["filesystem"]["allowRead"]
+            .as_array()
+            .expect("allowRead");
+        assert!(
+            allow_read.contains(&serde_json::json!("~/.nexus-secrets/launching")),
+            "{os:?}"
+        );
     }
-}
-
-#[test]
-fn claude_code_s_own_sandbox_is_on_as_its_highest_setting_says() {
-    let on = Some(serde_json::json!({"sandbox": {"enabled": true}}));
-    let off = Some(serde_json::json!({"sandbox": {"enabled": false}}));
-    let silent = Some(serde_json::json!({"model": "x"}));
-    assert!(!claude_sandbox_on(&[]));
-    assert!(!claude_sandbox_on(&[None, silent.clone()]));
-    assert!(claude_sandbox_on(&[on.clone(), silent.clone(), None]));
-    assert!(
-        !claude_sandbox_on(&[on.clone(), off.clone()]),
-        "a higher layer turns it off"
-    );
-    assert!(claude_sandbox_on(&[off, silent, on]), "managed, last, wins");
 }
 
 #[test]

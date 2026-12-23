@@ -479,7 +479,7 @@ fn raw_proposals_are_removed_from_tool_events() {
     assert_eq!(input, json!({"id": ADD}));
 }
 
-async fn finish_turn(wb: &Workbench, caller: &str) {
+fn complete_turn(wb: &Workbench, caller: &str) {
     let live = wb.live(caller).expect("same fake process");
     wb.handle(
         caller,
@@ -493,6 +493,10 @@ async fn finish_turn(wb: &Workbench, caller: &str) {
         },
     )
     .expect("fake agent completed one turn");
+}
+
+async fn finish_turn(wb: &Workbench, caller: &str) {
+    complete_turn(wb, caller);
     message_given(wb, caller).await;
 }
 

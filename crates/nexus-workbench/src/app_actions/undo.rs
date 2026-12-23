@@ -116,6 +116,16 @@ pub fn done_text(id: &str, result: &Value) -> String {
         "session.open" => "opened a session".to_string(),
         "settings.open" => "opened Settings".to_string(),
         "session.delete" => format!("deleted “{}”", result["title"].as_str().unwrap_or_default()),
+        "schedule.open" => "opened Settings › Schedules".to_string(),
+        "schedule.pause" => format!("turned off {}", some(count("changed"), "schedule")),
+        "schedule.delete" | "schedule.delete_person" => format!(
+            "deleted the schedule “{}”",
+            result["title"].as_str().unwrap_or_default()
+        ),
+        "schedule.restore" => format!(
+            "brought back the schedule “{}”, turned off",
+            result["title"].as_str().unwrap_or_default()
+        ),
         "setting.set" => {
             let value = match &result["value"] {
                 Value::String(value) => value.clone(),
@@ -200,19 +210,26 @@ impl Workbench {
     /// Undoes the change `token` names, once: for the session that made it (`caller`), or for the person (None). Each
     /// step runs as an action of its own, so a session the person no longer owns is refused.
     pub fn undo_app_action(&self, token: &str, caller: Option<&str>) -> Result<Value, OrchError> {
+        let targets = Owned::for_undo(self, UndoGrant(()));
         let kept = {
             let mut undos = self.app_undos();
-            let usable = undos.kept.get(token).is_some_and(|kept| {
-                kept.at.elapsed() < KEEP
-                    && self.in_scope(&kept.scope)
-                    && caller.is_none_or(|caller| caller == kept.caller)
-            });
-            if !usable {
-                return Err(gone());
+            let kept = undos
+                .kept
+                .get(token)
+                .filter(|kept| {
+                    kept.at.elapsed() < KEEP
+                        && self.in_scope(&kept.scope)
+                        && caller.is_none_or(|caller| caller == kept.caller)
+                })
+                .ok_or_else(gone)?;
+            if let Some(caller) = caller {
+                let record = self.record(caller)?;
+                for step in &kept.steps {
+                    targets.check_sandbox(&record, step.id, &step.args)?;
+                }
             }
             undos.kept.remove(token).ok_or_else(gone)?
         };
-        let targets = Owned::for_undo(self, UndoGrant(()));
         let mut undone = Vec::with_capacity(kept.steps.len());
         for step in &kept.steps {
             let action = action(step.id).ok_or_else(gone)?;

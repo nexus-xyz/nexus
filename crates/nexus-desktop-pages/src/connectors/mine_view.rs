@@ -5,19 +5,28 @@ use super::*;
 
 impl ConnectorsPage {
     pub(super) fn render_mine_page(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let mut page = v_flex().w_full().child(ui::lead(
-            "Your own accounts on other services. Agents act as you through them.",
-            palette,
-        ));
+        let mut page = v_flex().relative().w_full().child(self.measure_column(cx));
         let rights = match &self.me {
             Load::Loading => return page.child(ui::skeleton(5, palette).mt(px(16.))),
-            Load::Failed(error) => return page.child(ui::failed(error.clone(), palette)),
+            Load::Failed(error) => {
+                return page
+                    .child(self.render_toolbar(palette, cx))
+                    .child(ui::failed(error.clone(), palette));
+            }
             Load::Ready(rights) => *rights,
         };
         let link = rights.manage.then_some((ORG_RULES_LINK, ORG_ADDRESS));
-        page = page
-            .child(self.render_scope(Lucide::User, "Only you see and change these".into(), link, palette))
-            .child(self.render_toolbar(palette, cx));
+        page = page.child(
+            div()
+                .mb(px(20.))
+                .text_size(px(14.))
+                .text_color(palette.muted)
+                .child("Agents use your accounts on these services."),
+        );
+        if link.is_some() {
+            page = page.child(self.render_scope(Lucide::User, "Only you see and change these".into(), link, palette));
+        }
+        page = page.child(self.render_toolbar(palette, cx));
         if !self.refresh_errors.is_empty() {
             page = page.child(self.refresh_banner(palette));
         }
@@ -25,7 +34,7 @@ impl ConnectorsPage {
             page = page
                 .child(ui::error_line(format!("Your connections could not be loaded: {error}"), palette).mt(px(12.)));
         }
-        let connectors = match &self.catalog {
+        match &self.catalog {
             Load::Loading => return page.child(ui::skeleton(5, palette).mt(px(24.))),
             Load::Failed(error) => {
                 return page.child(ui::failed(
@@ -36,13 +45,9 @@ impl ConnectorsPage {
             Load::Ready(_) if matches!(self.connections, Load::Loading) => {
                 return page.child(ui::skeleton(5, palette).mt(px(24.)));
             }
-            Load::Ready(connectors) => connectors,
+            Load::Ready(_) => {}
         };
-        let connections: &[Connection] = match &self.connections {
-            Load::Ready(list) => list,
-            _ => &[],
-        };
-        let shelves = mine_shelves(connectors, connections, rights);
+        let shelves = self.gallery.shelves.clone();
         if shelves.is_empty() {
             return page.child(ui::empty(
                 "No connectors are offered on this Gateway",
@@ -52,8 +57,11 @@ impl ConnectorsPage {
         }
         let query = self.filter.read(cx).value().to_string();
         let mut shown = 0;
-        for (shelf, cards) in &shelves {
-            let cards: Vec<&Card> = cards.iter().filter(|card| matches_filter(card, &query)).collect();
+        for (shelf, cards) in shelves.iter() {
+            let cards: Vec<&Card> = cards
+                .iter()
+                .filter(|card| self.gallery.matches(*shelf, card, &query))
+                .collect();
             if cards.is_empty() {
                 continue;
             }
@@ -70,7 +78,10 @@ impl ConnectorsPage {
                 palette,
                 cx,
             );
-            let folded = shelf.folds() && query.trim().is_empty() && !self.unfolded.contains(&shelf.title());
+            let folded = shelf.folds()
+                && !self.gallery.filtered()
+                && query.trim().is_empty()
+                && !self.unfolded.contains(&shelf.title());
             if unavailable && !folded {
                 let line = self.turned_off(
                     "connectors:unavailable".to_string(),
@@ -81,11 +92,7 @@ impl ConnectorsPage {
             }
         }
         if shown == 0 {
-            page = page.child(ui::empty(
-                "No connector matches",
-                format!("Nothing here is called \"{}\". Try another name.", query.trim()),
-                palette,
-            ));
+            page = page.child(self.no_matches(palette, cx));
         }
         page
     }

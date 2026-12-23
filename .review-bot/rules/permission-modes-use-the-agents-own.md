@@ -42,6 +42,8 @@ Report once when the agent cannot confirm the mode.
 - OpenCode sets [permission rules](../../crates/nexus-workbench/src/harness/opencode.rs) for the MCP servers it receives.
   Its plan agent applies its own tool rules when selected.
   When the person enables read-only tools in Settings, the built-in read-only exceptions follow the server wildcards.
+- Muse Code uses [its permission profile](../../crates/nexus-workbench/src/harness/muse.rs).
+  Muse Code's reviewer decides in Auto. Muse Code confirms the active profile.
 
 Read the per-agent settings through `Harness::mode_settings`.
 Check the results against `every_agents_mode_settings` in [the mode tests](../../crates/nexus-workbench/src/harness/mode_tests.rs).

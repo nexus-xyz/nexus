@@ -344,6 +344,13 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         if words.first().map(String::as_str) == Some("start") && args.has("cloud") {
             return crate::sessions::start_cloud(words, ctx, config, args, json, style);
         }
+        if let Some(code) = crate::sessions::cloud_command(words, ctx, config, args, json, style)? {
+            return Ok(code);
+        }
+        #[cfg(unix)]
+        if let Some(code) = crate::sessions::engine_command(words, ctx, config, args, json, style)? {
+            return Ok(code);
+        }
         return crate::sessions::sessions_command(words, ctx, args, json, style);
     }
 
@@ -458,6 +465,8 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
                 _ => false,
             };
             save(ctx, &Config::with_url(&config.url))?;
+            #[cfg(unix)]
+            crate::sessions::sign_out_of_engine(ctx);
             if json {
                 return Ok(print(&json!({ "loggedOut": true, "url": config.url })));
             }
@@ -645,13 +654,13 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         }
         return Ok(0);
     }
-    // Devices: the person's devices, and revoking one.
+    // Devices for encrypted session sync: this computer, pairing, revoking.
     if (command == "devices" || command == "device")
         && (rest0 == Some("help") || (args.has("help") && rest.get(1).is_none()))
     {
         if json {
             return Ok(print(
-                &json!({ "usage": "nexus devices <command>", "commands": ["list", "revoke"] }),
+                &json!({ "usage": "nexus devices <command>", "commands": ["list", "pair", "revoke", "control"] }),
             ));
         }
         for line in crate::devices::devices_help(style) {
@@ -750,9 +759,8 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         return notices::notices_command(&rest, ctx, config, style, json, args);
     }
 
-    // The removed device commands ask Gateway nothing, so they answer signed out too: a login item that still starts one
-    // must not fail, and `serve --uninstall` removes it.
-    if (command == "devices" || command == "device") && rest0.is_some_and(crate::devices::removed) {
+    // Removing the login item of `devices serve` asks Gateway nothing, so it works signed out too.
+    if (command == "devices" || command == "device") && rest0 == Some("serve") {
         let cmd = Cmd {
             core: cli_client(&config.url, config.api_key.as_deref()),
             style,
@@ -761,7 +769,9 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
             ctx,
             config,
         };
-        return crate::devices::devices_command(&rest, &cmd);
+        if crate::devices_serve::only_uninstalls(&cmd) {
+            return crate::devices::devices_command(&rest, &cmd);
+        }
     }
 
     let Some(api_key) = &config.api_key else {
@@ -1518,10 +1528,7 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         ctx.io.out(&line);
                     }
                     ctx.io.out("");
-                    // Session sync and Remote control are off in this build: the sign-in says nothing about them.
-                    if nexus_workbench::session_sync::AVAILABLE
-                        && let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key)
-                    {
+                    if let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key) {
                         ctx.io.out(&line);
                         // Under Gateway's trust the phone can reach this computer now: the person is asked to enable
                         // Remote control, and a yes makes this computer start sessions for the phone.
@@ -3138,10 +3145,13 @@ mod tests {
     fn home_lists_linux_launchers_in_order() {
         let rows: Vec<_> = home_launcher_rows(Some(Platform::Linux)).collect();
         let commands: Vec<_> = rows.iter().map(|(command, _)| *command).collect();
-        #[cfg(feature = "grok")]
-        let expected = ["claude", "codex", "agy", "opencode", "grok"];
-        #[cfg(not(feature = "grok"))]
-        let expected = ["claude", "codex", "agy", "opencode"];
+        let mut expected = vec!["claude", "codex", "agy", "opencode"];
+        if cfg!(feature = "grok") {
+            expected.push("grok");
+        }
+        if cfg!(feature = "copilot") && Agent::Copilot.entry().session.has_cli_launcher() {
+            expected.push("copilot");
+        }
         assert_eq!(commands, expected);
         assert_eq!(
             rows[3],

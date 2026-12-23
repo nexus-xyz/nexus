@@ -1,5 +1,6 @@
 //! The first frame each way. The app sends [`ClientHello`] within 10 seconds; the server answers [`ServerHello`], or
 //! an error with code `protocol_unsupported` that carries its own hello under `nexus.hello`, then closes.
+//! On a connection that a computer's engine opened to Gateway, Gateway is the app: it sends the first hello.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,8 @@ pub const PROTOCOL_VERSION: u32 = 2;
 pub struct ClientHello {
     /// The message format the app speaks: 2.
     pub protocol: u32,
-    /// A Gateway token, or the engine's token from its token file. Never in the URL.
+    /// A Gateway token, or the engine's token from its token file. Never in the URL. Gateway sends none to an engine that
+    /// connected to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<Token>,
     /// Who the app is, for the server's logs and for consent on an engine.
@@ -85,6 +87,9 @@ open_enum! {
         Consent = "consent",
         Workspace = "workspace",
         Terminals = "terminals",
+        ChatSettings = "chatSettings",
+        FullWorkspace = "fullWorkspace",
+        SharedCommands = "sharedCommands",
     }
 }
 
@@ -114,6 +119,9 @@ pub struct Limits {
     /// The most UTF-16 units of `result.text` in one `getTurn` answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_text_units: Option<u32>,
+    /// The most tools in one `listSessionTools` page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<u32>,
     /// The most bytes of a file in one `readSessionFile` or `writeSessionFile`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_bytes: Option<u32>,
@@ -156,6 +164,7 @@ impl Default for Limits {
             subscriptions: Some(200),
             turn_wait_ms: Some(60_000),
             turn_text_units: Some(100_000),
+            tools: Some(200),
             file_bytes: Some(512 * 1024),
             diff_bytes: Some(512 * 1024),
             folder_entries: Some(1_000),

@@ -5,17 +5,19 @@ use base64::engine::general_purpose::STANDARD;
 use nexus_protocol::args::SessionArgs;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::terminals::{
-    ChangeTerminalArgs, CloseTerminalArgs, OpenTerminalArgs, ResizeTerminalArgs, WatchTerminalArgs, WriteTerminalArgs,
+    ChangeTerminalArgs, CloseTerminalArgs, OpenTerminalArgs, ResizeTerminalArgs, TerminalChange, WatchTerminalArgs,
+    WriteTerminalArgs,
 };
 use nexus_protocol::workspace::{
-    Against, Encoding, GetSessionChangesArgs, GetSessionDiffArgs, ListSessionFilesArgs, ReadSessionFileArgs,
-    RunSessionGitArgs, SearchSessionFilesArgs, WatchSessionChangesArgs, WriteSessionFileArgs,
+    Against, ChangedFile, Encoding, GetSessionChangesArgs, GetSessionDiffArgs, GetSessionGitArgs, ListSessionDiffsArgs,
+    ListSessionFilesArgs, OpenSessionPullRequestArgs, ReadSessionFileArgs, ReadSessionOutputArgs, RunSessionGitArgs,
+    SearchSessionFilesArgs, WatchSessionChangesArgs, WriteSessionFileArgs,
 };
 use serde_json::{Value, json};
 
 use crate::calls::{Effect, parse, unknown};
 use crate::terminals::Terminal;
-use crate::workspace::{page, total};
+use crate::workspace::{Ask, Reader, page, total};
 use crate::{FakeServer, Follows, Watch, text};
 
 type Answer = Result<Value, ErrorObject>;
@@ -23,6 +25,10 @@ type Answer = Result<Value, ErrorObject>;
 /// A limit's value. The example limits name every one.
 pub fn most(limit: Option<u32>) -> u32 {
     limit.unwrap_or(u32::MAX)
+}
+
+fn ask<'a>(against: &'a Against, repo: Option<&'a str>, reader: Reader) -> Ask<'a> {
+    Ask { against, repo, reader }
 }
 
 fn with_next(mut answer: Value, next: Option<String>) -> Value {
@@ -43,14 +49,18 @@ impl FakeServer {
         match name {
             "listSessionFiles" => {
                 let args: ListSessionFilesArgs = parse(args)?;
-                let entries = self.session(&args.session)?.workspace.list(&args.path, reader)?;
+                let workspace = &self.session(&args.session)?.workspace;
+                let entries = match args.recursive {
+                    true => workspace.list_all(&args.path, reader)?,
+                    false => workspace.list(&args.path, reader)?,
+                };
                 let (entries, next) = page(entries, args.cursor.as_deref(), args.limit, limits.folder_entries)?;
                 Ok(with_next(json!({"entries": entries}), next))
             }
             "searchSessionFiles" => {
                 let args: SearchSessionFilesArgs = parse(args)?;
                 let workspace = &self.session(&args.session)?.workspace;
-                let matches = workspace.search(&args.query, &args.by, &args.path, reader)?;
+                let matches = workspace.search(&args.query, &args.by, &args.path, args.case_sensitive, reader)?;
                 let (matches, next) = page(matches, args.cursor.as_deref(), args.limit, limits.search_matches)?;
                 Ok(with_next(json!({"matches": matches}), next))
             }
@@ -61,10 +71,27 @@ impl FakeServer {
                 let read = workspace.read(&args.path, args.offset.unwrap_or_default().0, length, reader)?;
                 Ok(json!(read))
             }
+            "readSessionOutput" => {
+                let args: ReadSessionOutputArgs = parse(args)?;
+                let length = args.length.unwrap_or(u32::MAX).clamp(1, most(limits.file_bytes));
+                let workspace = &self.session(&args.session)?.workspace;
+                let read = workspace.read_output(&args.path, args.offset.unwrap_or_default().0, length)?;
+                Ok(json!(read))
+            }
+            "listSessionDiffs" => {
+                let args: ListSessionDiffsArgs = parse(args)?;
+                self.known_turn(&args.session, &args.against)?;
+                let ask = ask(&args.against, args.repo.as_deref(), reader);
+                let workspace = &self.session(&args.session)?.workspace;
+                let limit = (args.limit, limits.changed_files);
+                let (diffs, next) = workspace.diffs(ask, args.cursor.as_deref(), limit, most(limits.diff_bytes))?;
+                Ok(with_next(json!({"diffs": diffs}), next))
+            }
             "getSessionChanges" => {
                 let args: GetSessionChangesArgs = parse(args)?;
                 self.known_turn(&args.session, &args.against)?;
-                let files = self.session(&args.session)?.workspace.changes(reader);
+                let ask = ask(&args.against, args.repo.as_deref(), reader);
+                let files = self.session(&args.session)?.workspace.changes(ask)?;
                 let total = total(&files);
                 let (files, next) = page(files, args.cursor.as_deref(), args.limit, limits.changed_files)?;
                 Ok(with_next(json!({"files": files, "total": total}), next))
@@ -73,26 +100,30 @@ impl FakeServer {
                 let args: GetSessionDiffArgs = parse(args)?;
                 self.known_turn(&args.session, &args.against)?;
                 let workspace = &self.session(&args.session)?.workspace;
-                workspace.diff(&args.path, reader, most(limits.diff_bytes))
+                workspace.diff(
+                    &args.path,
+                    ask(&args.against, args.repo.as_deref(), reader),
+                    most(limits.diff_bytes),
+                )
             }
             "watchSessionChanges" => {
                 let args: WatchSessionChangesArgs = parse(args)?;
                 self.known_turn(&args.session, &args.against)?;
+                let workspace = &self.session(&args.session)?.workspace;
+                workspace.changes(ask(&args.against, args.repo.as_deref(), reader))?;
                 let sub = self.new_sub()?;
-                after.push(Effect::Changes {
-                    sub,
-                    session: args.session,
-                });
+                after.push(Effect::Changes { sub, args });
                 Ok(json!({"sub": sub}))
             }
             "getSessionGit" => {
-                let args: SessionArgs = parse(args)?;
-                Ok(self.session(&args.session)?.workspace.git())
+                let args: GetSessionGitArgs = parse(args)?;
+                self.session(&args.session)?.workspace.git(args.repo.as_deref(), reader)
             }
             "listTerminals" => {
                 let args: SessionArgs = parse(args)?;
                 let terminals = &self.session(&args.session)?.terminals;
-                let terminals: Vec<Value> = terminals.iter().map(Terminal::view).collect();
+                let listed = terminals.iter().filter(|terminal| !terminal.off_the_list);
+                let terminals: Vec<Value> = listed.map(Terminal::view).collect();
                 Ok(json!({"terminals": terminals}))
             }
             "watchTerminal" => {
@@ -138,10 +169,17 @@ impl FakeServer {
             "runSessionGit" => {
                 let args: RunSessionGitArgs = parse(args)?;
                 let workspace = &mut self.session_mut(&args.session)?.workspace;
-                workspace.run_git(&args.action, &at)?;
-                let git = workspace.git();
+                workspace.run_git(&args.action, args.repo.as_deref(), &at)?;
+                let git = workspace.git(args.repo.as_deref(), Reader::Owner)?;
                 after.push(Effect::Changed { session: args.session });
                 Ok(git)
+            }
+            // The fake's git has no remote.
+            "openSessionPullRequest" => {
+                let args: OpenSessionPullRequestArgs = parse(args)?;
+                self.session(&args.session)?;
+                let output = "Only a session with its own branch opens a pull request.";
+                Err(ErrorObject::new("git_failed", "Git refused the action.").with_detail("output", output.into()))
             }
             "openTerminal" => {
                 let args: OpenTerminalArgs = parse(args)?;
@@ -154,7 +192,9 @@ impl FakeServer {
                         "The session has too many open terminals.",
                     ));
                 }
-                let terminal = Terminal::new(&id, "shell", "running", (args.cols, args.rows), &at);
+                let kind = if args.shared { "command" } else { "shell" };
+                let mut terminal = Terminal::new(&id, kind, "running", (args.cols, args.rows), &at);
+                terminal.opened(args.command.as_deref());
                 let view = terminal.view();
                 session.terminals.push(terminal);
                 self.terminal_counter += 1;
@@ -185,7 +225,11 @@ impl FakeServer {
             "closeTerminal" => {
                 let args: CloseTerminalArgs = parse(args)?;
                 let terminal = self.terminal(&args.session, &args.terminal)?;
-                terminal.end("interrupted", None);
+                if terminal.is_ended_command() {
+                    terminal.off_the_list = true;
+                    return Ok(json!({}));
+                }
+                terminal.end("interrupted", None, &at);
                 let exit = terminal.exit();
                 let session = self.session_mut(&args.session)?;
                 session.terminals.retain(|terminal| terminal.id != args.terminal);
@@ -197,8 +241,16 @@ impl FakeServer {
             }
             "changeTerminal" => {
                 let args: ChangeTerminalArgs = parse(args)?;
+                let id = format!("tm_{}", self.terminal_counter);
                 let terminal = self.terminal(&args.session, &args.terminal)?;
-                terminal.change(&args.change)?;
+                if let TerminalChange::AskAgain { command } = &args.change {
+                    let again = terminal.ask_again(&id, command.as_deref(), &at)?;
+                    let view = again.view();
+                    self.session_mut(&args.session)?.terminals.push(again);
+                    self.terminal_counter += 1;
+                    return Ok(json!({"terminal": view}));
+                }
+                terminal.change(&args.change, &at)?;
                 let (view, ended, exit) = (terminal.view(), !terminal.is_open(), terminal.exit());
                 if ended {
                     after.push(Effect::Exit {
@@ -221,7 +273,7 @@ impl FakeServer {
         })
     }
 
-    /// The fake compares with the last commit whatever `against` names, but the turn must exist.
+    /// The fake compares with the last commit when `against` names a turn, but the turn must exist.
     fn known_turn(&self, session: &str, against: &Against) -> Result<(), ErrorObject> {
         match against {
             Against::Turn { turn } => self.turn_page(session, turn, 0).map(|_| ()),
@@ -231,7 +283,7 @@ impl FakeServer {
 
     /// What a scenario makes the engine do in a session, other than store an event.
     pub(crate) fn act(&mut self, emit: &Value) {
-        let session = text(emit, "session");
+        let (session, at) = (text(emit, "session"), self.now());
         if let Some(file) = emit.get("file") {
             if let Ok(state) = self.session_mut(&session) {
                 let content = file.get("text").and_then(Value::as_str);
@@ -250,44 +302,56 @@ impl FakeServer {
             let Ok(terminal) = self.terminal(&session, &text(exit, "terminal")) else {
                 return;
             };
-            terminal.end(if code == Some(0) { "completed" } else { "failed" }, code);
+            terminal.end(if code == Some(0) { "completed" } else { "failed" }, code, &at);
             let exit = terminal.exit();
             self.exited(&session, &exit);
+        } else if let Some(ui) = emit.get("ui") {
+            self.ask_app(&session, ui);
         }
     }
 
-    pub(crate) fn start_changes(&mut self, sub: u32, session: String) {
+    pub(crate) fn start_changes(&mut self, sub: u32, args: WatchSessionChangesArgs) {
+        let session = args.session.clone();
         let watch = Watch {
             session: session.clone(),
-            follows: Follows::Changes(Vec::new()),
+            follows: Follows::Changes { args, sent: Vec::new() },
             read: 0,
         };
         self.watches.insert(sub, watch);
         self.send_changes(sub, &session);
     }
 
+    /// What a watch of changes shows now, and the list it sent last. `None`: another watch, or a session that is gone.
+    fn watched_changes(&self, sub: u32) -> Option<(Vec<ChangedFile>, &[ChangedFile])> {
+        let Follows::Changes { args, sent } = &self.watches.get(&sub)?.follows else {
+            return None;
+        };
+        let workspace = &self.session(&args.session).ok()?.workspace;
+        let now = workspace.changes(ask(&args.against, args.repo.as_deref(), self.reader()));
+        Some((now.ok()?, sent))
+    }
+
     /// Sends the list again to each watch whose list differs now.
     pub(crate) fn changed(&mut self, session: &str) {
-        let reader = self.reader();
-        let Ok(state) = self.session(session) else {
-            return;
-        };
-        let now = state.workspace.changes(reader);
-        let stale = |follows: &Follows| matches!(follows, Follows::Changes(sent) if *sent != now);
-        for sub in self.subs(session, stale) {
-            self.send_changes(sub, session);
+        let watches = self.subs(session, |follows| matches!(follows, Follows::Changes { .. }));
+        for sub in watches {
+            if self.watched_changes(sub).is_some_and(|(now, sent)| now != sent) {
+                self.send_changes(sub, session);
+            }
         }
     }
 
     fn send_changes(&mut self, sub: u32, session: &str) {
-        let reader = self.reader();
-        let Ok(state) = self.session(session) else {
+        let Some((files, _)) = self.watched_changes(sub) else {
             return;
         };
-        let files = state.workspace.changes(reader);
         let total = total(&files);
-        if let Some(watch) = self.watches.get_mut(&sub) {
-            watch.follows = Follows::Changes(files.clone());
+        if let Some(Watch {
+            follows: Follows::Changes { sent, .. },
+            ..
+        }) = self.watches.get_mut(&sub)
+        {
+            sent.clone_from(&files);
         }
         let size = most(self.limits.changed_files).max(1) as usize;
         let pages = files.len().div_ceil(size).max(1);

@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::args::*;
+use crate::start::*;
 use crate::terminals::*;
 use crate::workspace::*;
 
@@ -128,6 +129,7 @@ const SESSIONS: Option<&str> = Some("sessions");
 const ACCOUNT: Option<&str> = Some("account");
 const ACTIONS: Option<&str> = Some("actions");
 const WORKSPACE: Option<&str> = Some("workspace");
+const FULL_WORKSPACE: Option<&str> = Some("fullWorkspace");
 const TERMINALS: Option<&str> = Some("terminals");
 
 operations! {
@@ -180,11 +182,15 @@ operations! {
     /// Events after a `seq`, then live events and deltas.
     WatchSession = "watchSession" (WatchSessionArgs => WatchSessionAnswer) {
         scope: Some("sessions.read"), level: Stable, servers: Both, feature: SESSIONS, changes_state: false,
-        pushes: ["sessionEvents", "sessionLive", "sessionDelta", "lagged", "subscriptionEnded"]
+        pushes: ["sessionEvents", "sessionLive", "sessionDelta", "sessionQueue", "lagged", "subscriptionEnded"]
     }
     /// A turn's state and result. It can wait for the turn's end.
     GetTurn = "getTurn" (GetTurnArgs => crate::turns::Turn) {
         scope: Some("sessions.read"), level: Stable, servers: Both, feature: SESSIONS, changes_state: false, pushes: []
+    }
+    /// The agent's tools, and what each needs from an app.
+    ListSessionTools = "listSessionTools" (ListSessionToolsArgs => ListSessionToolsAnswer) {
+        scope: Some("sessions.read"), level: Beta, servers: Engine, feature: SESSIONS, changes_state: false, pushes: []
     }
     /// The agents and models the person can pick.
     ListModels = "listModels" (Empty => ListModelsAnswer) {
@@ -206,7 +212,7 @@ operations! {
     InterruptSession = "interruptSession" (SessionCommandArgs => Empty) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
-    /// Changes the agent, the model, the effort or the mode.
+    /// Changes the agent, the model, the effort, the mode or fast mode.
     ConfigureSession = "configureSession" (ConfigureSessionArgs => RowAnswer) {
         scope: Some("sessions.steer"), level: Beta, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
@@ -218,17 +224,19 @@ operations! {
     UploadAttachment = "uploadAttachment" (UploadAttachmentArgs => UploadAttachmentAnswer) {
         scope: Some("sessions.steer"), level: Beta, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
+    /// The start for an intent, and the values this caller may pick. Changes nothing.
+    ResolveSessionStart = "resolveSessionStart" (StartIntent => ResolveSessionStartAnswer) {
+        scope: Some("sessions.start"), level: Stable, servers: Both, feature: SESSIONS, changes_state: false, pushes: []
+    }
     /// Starts a session from an intent.
-    // Beta until the start flow's types land. The spec makes it stable, with an intent that these arguments do not
-    // cover yet and an answer of `{row, start}`. Stable freezes a shape, so it waits for that one.
     CreateSession = "createSession" (CreateSessionArgs => CreateSessionAnswer) {
-        scope: Some("sessions.start"), level: Beta, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
+        scope: Some("sessions.start"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
     /// Ends a session. It stays readable.
     StopSession = "stopSession" (SessionCommandArgs => Empty) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
-    /// Renames, archives or unarchives a session.
+    /// Renames, names, archives, pins, settles or snoozes a session, or sets if it continues at a limit's reset.
     UpdateSession = "updateSession" (UpdateSessionArgs => RowAnswer) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
@@ -272,7 +280,12 @@ operations! {
         scope: None, level: Internal, servers: Both, feature: WORKSPACE, changes_state: true,
         pushes: []
     }
-    /// The changed files against a turn, the base or `HEAD`.
+    /// Reads a file that an answer names, also one outside the session's folder.
+    ReadSessionOutput = "readSessionOutput" (ReadSessionOutputArgs => ReadSessionFileAnswer) {
+        scope: None, level: Internal, servers: Both, feature: FULL_WORKSPACE, changes_state: false,
+        pushes: []
+    }
+    /// The changed files against a turn, a commit, the session's start, the base or `HEAD`.
     GetSessionChanges = "getSessionChanges" (GetSessionChangesArgs => GetSessionChangesAnswer) {
         scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
         pushes: []
@@ -282,19 +295,29 @@ operations! {
         scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
         pushes: []
     }
+    /// A page of the changed files with their hunks: the whole patch in few calls.
+    ListSessionDiffs = "listSessionDiffs" (ListSessionDiffsArgs => ListSessionDiffsAnswer) {
+        scope: Some("workspace.read"), level: Beta, servers: Both, feature: FULL_WORKSPACE, changes_state: false,
+        pushes: []
+    }
     /// The changed files, then the list again on each change.
     WatchSessionChanges = "watchSessionChanges" (WatchSessionChangesArgs => WatchAnswer) {
         scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
         pushes: ["sessionChanges", "lagged", "subscriptionEnded"]
     }
     /// Branch, upstream, ahead and behind, uncommitted changes, commits and pull requests.
-    GetSessionGit = "getSessionGit" (SessionArgs => SessionGit) {
+    GetSessionGit = "getSessionGit" (GetSessionGitArgs => SessionGit) {
         scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
         pushes: []
     }
-    /// Commits, fetches, pulls, creates a branch or switches branch.
+    /// Commits, fetches, pulls, pushes, creates a branch or switches branch.
     RunSessionGit = "runSessionGit" (RunSessionGitArgs => SessionGit) {
         scope: None, level: Internal, servers: Both, feature: WORKSPACE, changes_state: true,
+        pushes: []
+    }
+    /// Commits, pushes and opens the pull request of the session's own branch, or updates the open one.
+    OpenSessionPullRequest = "openSessionPullRequest" (OpenSessionPullRequestArgs => OpenSessionPullRequestAnswer) {
+        scope: None, level: Internal, servers: Both, feature: FULL_WORKSPACE, changes_state: true,
         pushes: []
     }
     /// The session's terminals: the person's shells and the shared commands.
@@ -302,7 +325,7 @@ operations! {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: false,
         pushes: []
     }
-    /// Opens a shell in the session's folder, at a size.
+    /// Opens a shell in the session's folder, at a size, or runs one command there.
     OpenTerminal = "openTerminal" (OpenTerminalArgs => TerminalAnswer) {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
         pushes: []
@@ -322,12 +345,12 @@ operations! {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
         pushes: []
     }
-    /// Hangs up a shell and ends its processes.
+    /// Hangs up a terminal, ends its processes and takes it off the list.
     CloseTerminal = "closeTerminal" (CloseTerminalArgs => Empty) {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
         pushes: []
     }
-    /// Runs, stops, takes, returns, shares, hides, declines or renames a shared command.
+    /// Runs, stops, takes, returns, shares, hides, declines, renames, moves, asks again or restores a shared command.
     ChangeTerminal = "changeTerminal" (ChangeTerminalArgs => TerminalAnswer) {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
         pushes: []
@@ -335,8 +358,8 @@ operations! {
 }
 
 /// Operations whose level is lower for now than the spec's, with the spec's level. Each has a shape that is not the
-/// spec's yet, and a stable shape cannot change. `protocol.json` calls the spec's level `becomes`.
-pub const BECOMES: &[(&str, Level)] = &[("createSession", Level::Stable)];
+/// spec's yet, and a stable shape cannot change. None now. `protocol.json` calls the spec's level `becomes`.
+pub const BECOMES: &[(&str, Level)] = &[];
 
 /// An operation the spec names that has no types yet. Servers answer `unknown_call` to it. The slice that builds it
 /// moves its row to [`TABLE`].
@@ -353,41 +376,22 @@ pub struct PlannedOp {
 }
 
 /// The operations the spec names that have no types yet.
-pub const PLANNED: &[PlannedOp] = &[
-    PlannedOp {
-        name: "listSessionTools",
-        after: "getTurn",
-        summary: "The agent's tools, and what each needs from an app.",
-        scope: Some("sessions.read"),
-        level: Level::Beta,
-        servers: Servers::Engine,
-        feature: SESSIONS,
-    },
-    PlannedOp {
-        name: "resolveSessionStart",
-        after: "uploadAttachment",
-        summary: "The start for an intent, and the values this caller may pick. Changes nothing.",
-        scope: Some("sessions.start"),
-        level: Level::Stable,
-        servers: Servers::Both,
-        feature: SESSIONS,
-    },
-    PlannedOp {
-        name: "signInEngine",
-        after: "answerUiRequest",
-        summary: "Signs the local engine in to an account.",
-        scope: None,
-        level: Level::Internal,
-        servers: Servers::Engine,
-        feature: None,
-    },
-];
+pub const PLANNED: &[PlannedOp] = &[PlannedOp {
+    name: "signInEngine",
+    after: "answerUiRequest",
+    summary: "Signs the local engine in to an account.",
+    scope: None,
+    level: Level::Internal,
+    servers: Servers::Engine,
+    feature: None,
+}];
 
 /// The pushes, with their payload schemas.
 pub const PUSHES: &[(&str, SchemaFn)] = &[
     ("sessionEvents", |g| g.subschema_for::<crate::session::SessionEvents>()),
     ("sessionLive", |g| g.subschema_for::<crate::session::SessionLive>()),
     ("sessionDelta", |g| g.subschema_for::<crate::session::SessionDelta>()),
+    ("sessionQueue", |g| g.subschema_for::<crate::session::SessionQueue>()),
     ("lagged", |g| g.subschema_for::<crate::session::Lagged>()),
     ("subscriptionEnded", |g| {
         g.subschema_for::<crate::session::SubscriptionEnded>()

@@ -86,6 +86,12 @@ fn lists_each_agents_mcp_delivery() {
         (Opencode, Session(values[BUILTIN].clone()), false, AppDelivery::AcpHttp),
         #[cfg(feature = "grok")]
         (Grok, Session(values[BUILTIN].clone()), false, AppDelivery::AcpHttp),
+        #[cfg(feature = "copilot")]
+        (Copilot, NotOffered, false, AppDelivery::NotOffered),
+        #[cfg(feature = "vibe")]
+        (Vibe, Session(values[BUILTIN].clone()), false, AppDelivery::AcpHttp),
+        #[cfg(feature = "muse")]
+        (Muse, NotOffered, false, AppDelivery::NotOffered),
     ];
 
     let actual = SessionAgent::ALL.map(|agent| {

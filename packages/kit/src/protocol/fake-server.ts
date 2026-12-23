@@ -1,10 +1,12 @@
 // An in-memory core protocol server with a fake clock and a fake engine, for tests. It is the twin of the Rust fake
 // (crates/nexus-protocol-fake): both play every scenario in crates/nexus-protocol/conformance. It keeps no byte
 // limit and does not merge waiting deltas: a queue fills by message count only.
-import type { Json, JsonObject, Received, Setup, Target } from "./conformance";
+import type { Json, JsonObject, Received, Setup, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { type Answer, Refusal } from "./fake-refusal";
+import { refused, resolveStart } from "./fake-start";
+import { changeQueue, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
 import { FakeTerminal } from "./fake-terminals";
-import { decode, FakeWorkspace, page, total } from "./fake-workspace";
+import { type Ask, askOf, decode, FakeWorkspace, page, repoOf, total } from "./fake-workspace";
 
 const START_MS = Date.UTC(2026, 11, 21, 7, 0, 0);
 const HELLO_WITHIN_MS = 10_000;
@@ -21,6 +23,7 @@ const LIMITS = {
   subscriptions: 200,
   turnWaitMs: 60_000,
   turnTextUnits: 100_000,
+  tools: 200,
   fileBytes: 512 * 1024,
   diffBytes: 512 * 1024,
   folderEntries: 1_000,
@@ -34,12 +37,20 @@ const LIMITS = {
 
 /** The token of a person each session is shared with. A scenario names it, and the fake needs no value for it. */
 const GUEST_TOKEN = "$var:guestToken";
+/** The token of a third-party app that the owner allowed, with every scope. */
+const APP_TOKEN = "$var:appToken";
 
-/** The internal operations the fake offers: only the session's owner may call them. */
-const OWNER_ONLY = new Set([
+/** The calls on a session that Gateway answers while the session's computer is offline. A new message waits there. */
+const WITHOUT_COMPUTER = new Set(["getSession", "listSessionEvents", "watchSession", "getTurn", "sendSessionMessage"]);
+
+/** The internal operations the fake offers: only the session's owner may call them, from a Nexus app. */
+const INTERNAL = new Set([
+  "answerUiRequest",
   "deleteSession",
+  "readSessionOutput",
   "writeSessionFile",
   "runSessionGit",
+  "openSessionPullRequest",
   "listTerminals",
   "openTerminal",
   "watchTerminal",
@@ -66,6 +77,7 @@ const CHANGES_STATE = new Set([
   "undoAppAction",
   "writeSessionFile",
   "runSessionGit",
+  "openSessionPullRequest",
   "openTerminal",
   "writeTerminal",
   "resizeTerminal",
@@ -77,23 +89,37 @@ const CHANGES_STATE = new Set([
 const REQUIRED: Record<string, string[]> = {
   ping: [],
   unwatch: ["sub"],
+  watchAccount: [],
   listSessions: [],
+  watchSessions: [],
   getSession: ["session"],
   listSessionEvents: ["session"],
   watchSession: ["session", "after"],
   getTurn: ["session", "turn"],
   sendSessionMessage: ["session", "text"],
+  changeQueuedMessage: ["session", "message", "change"],
+  interruptSession: ["session"],
   answerSessionPrompt: ["session", "requestId", "decision"],
+  configureSession: ["session"],
+  updateSession: ["session"],
   deleteSession: ["session"],
+  listSessionTools: ["session"],
+  uploadAttachment: ["upload", "name", "mediaType", "data", "done"],
+  resolveSessionStart: ["project", "text"],
+  createSession: ["project", "text"],
+  answerUiRequest: ["request"],
   listSessionFiles: ["session"],
   searchSessionFiles: ["session", "query", "by"],
   readSessionFile: ["session", "path"],
   writeSessionFile: ["session", "path", "content", "encoding", "baseSha256"],
+  readSessionOutput: ["session", "path"],
   getSessionChanges: ["session", "against"],
   getSessionDiff: ["session", "path", "against"],
+  listSessionDiffs: ["session", "against"],
   watchSessionChanges: ["session", "against"],
   getSessionGit: ["session"],
   runSessionGit: ["session", "action"],
+  openSessionPullRequest: ["session", "title"],
   listTerminals: ["session"],
   openTerminal: ["session", "cols", "rows"],
   watchTerminal: ["session", "terminal"],
@@ -103,6 +129,15 @@ const REQUIRED: Record<string, string[]> = {
   changeTerminal: ["session", "terminal", "change"],
 };
 
+/** A time as the wire writes one: RFC 3339 in UTC. */
+const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d*)?Z$/;
+
+/** A session's name: the rule of `crates/nexus-session-types/src/session_name.rs`. */
+const NAME = /^(?!t_)[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+
+/** What a session set to continue gets when its plan's usage limit resets. */
+const CONTINUE = "Continue where you left off.";
+
 interface Turn {
   id: string;
   state: "queued" | "running" | "done" | "failed" | "interrupted";
@@ -111,11 +146,32 @@ interface Turn {
   result?: JsonObject;
 }
 
+/** Why `answers` do not answer a prompt's questions, as `unfit_answers` in the nexus-protocol crate says it. */
+function unfitAnswers(input: JsonObject | undefined, answers: Record<string, string[]>): string | undefined {
+  const questions = (input?.questions ?? []) as JsonObject[];
+  const names = questions.map((question) => question.id ?? question.question).filter((name) => typeof name === "string");
+  const unknown = Object.keys(answers).find((name) => !names.includes(name));
+  if (unknown !== undefined) return `The prompt has no question "${unknown}".`;
+  if (names.length === 0) return "The prompt asks no question.";
+  const left = names.find((name) => !answers[name]?.some((entry) => entry.trim() !== ""));
+  return left === undefined ? undefined : `The question "${left}" has no answer.`;
+}
+
 interface Prompt {
   requestId: string;
-  kind: "approval";
+  kind: "approval" | "ui";
   summary: string;
   options: JsonObject[];
+  /** The app feature a `ui` prompt waits for. */
+  feature?: string;
+}
+
+/** A tool that waits for an app. Its prompt has the same id. */
+interface UiWait {
+  session: string;
+  /** The `uiRequest` payload. */
+  request: JsonObject;
+  deadline: number;
 }
 
 interface Session {
@@ -125,11 +181,17 @@ interface Session {
   prompts: Map<string, Prompt>;
   turns: Map<string, Turn>;
   running?: string;
-  queue: string[];
+  /** The messages that wait, in order. */
+  queue: QueuedMessage[];
+  /** A person sent a waiting message now: the queue goes on, however the turn ends. */
+  now?: boolean;
   /** The last text of each turn, for its result. */
   lastText: Map<string, string>;
   workspace: FakeWorkspace;
   terminals: FakeTerminal[];
+  tools: SetupTool[];
+  /** Remote control does not include it: it stays on its computer. */
+  notIncluded: boolean;
 }
 
 interface Queued {
@@ -149,15 +211,74 @@ interface Waiting {
 }
 
 interface Watch {
+  /** The session. Empty for a watch on the list. */
   session: string;
-  /** What it follows: the session's events, its changed files (with the list sent last), or a terminal. */
-  follows: { kind: "events" } | { kind: "changes"; sent: string } | { kind: "terminal"; terminal: string };
+  /** What it follows: a session's events (with the waiting messages said last), its changed files (with the list sent last), a terminal, or the list. */
+  follows:
+    | { kind: "events"; queue: string }
+    | { kind: "account" }
+    | { kind: "changes"; ask: Ask; sent: string }
+    | { kind: "terminal"; terminal: string }
+    | ({ kind: "sessions" } & ListWatch);
   /** The last seq the app has read on this subscription. */
   read: number;
 }
 
-/** The fake server. One connection at a time. */
+/**
+ * Changes where people put a session. A session whose first row has no `listing` stands for an older server's, which
+ * ignores this. Undefined takes a field out.
+ */
+function relist(session: Session, change: { pinned?: boolean; settled?: boolean; snoozedUntil?: string | undefined }): void {
+  if (!session.row.listing) return;
+  const listing = { ...(session.row.listing as JsonObject), ...change };
+  session.row.listing = Object.fromEntries(Object.entries(listing).filter(([, value]) => value !== undefined)) as JsonObject;
+}
+
+/** A message that waits, as `sessionLive` and `sessionQueue` say it. */
+const said = ({ id, text, held }: QueuedMessage) => ({ turn: id, text, held });
+
+/** One app's connection. */
+export interface Connection {
+  helloed: boolean;
+  /** The connection is a guest's, not the owner's. */
+  guest: boolean;
+  /** The connection is a third-party app's. */
+  thirdParty: boolean;
+  /** The features the app listed in its hello. */
+  offered: string[];
+  openedAt: number;
+  closing?: number;
+  outbox: Queued[];
+  paused: boolean;
+  watches: Map<number, Watch>;
+  nextSub: number;
+  waits: Waiting[];
+}
+
+const connection = (openedAt: number): Connection => ({
+  helloed: false,
+  guest: false,
+  thirdParty: false,
+  offered: [],
+  openedAt,
+  outbox: [],
+  paused: false,
+  watches: new Map(),
+  nextSub: 1,
+  waits: [],
+});
+
+const noSession = (id: Json | undefined) => new Refusal("session_not_found", `No session ${String(id)}.`, "session");
+const offline = () => new Refusal("computer_offline", "The computer is offline.", "session");
+const isOffline = ({ row }: Session) => (row.where as JsonObject | undefined)?.online === false;
+
+/**
+ * The fake server. A scenario plays on one connection: `connect` opens it again. `open` adds more, for a server that
+ * several apps use, and `as` says which one the next calls are about.
+ */
 export class FakeServer implements Target {
+  /** Hears of each turn that starts, for a test that answers it with `emit` and `emitDelta`. */
+  onTurn?: (session: string, turn: string) => void;
   private clock = 0;
   private token?: string;
   private tokenExpiresMs?: number;
@@ -167,60 +288,109 @@ export class FakeServer implements Target {
   private remembered = new Map<string, { call: string; args: string; answer: Answer }>();
   private turnCounter = 100;
   private terminalCounter = 100;
+  private sessionCounter = 100;
+  private attachmentCounter = 100;
+  private attachments = new Set<string>();
+  private start: SetupStart = {};
+  private account: Pick<Setup, "orgs" | "projects"> = {};
+  private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
+  /** The engine opened the connection itself, to Gateway. */
+  private connectsOut = false;
 
-  private helloed = false;
-  /** The connection is a guest's, not the owner's. */
-  private guest = false;
-  private openedAt = 0;
-  private closing?: number;
-  private outbox: Queued[] = [];
-  private paused = false;
-  private watches = new Map<number, Watch>();
-  private nextSub = 1;
-  private waits: Waiting[] = [];
+  /** The connection that sends, receives and is checked now. */
+  private app: Connection = connection(0);
+  private apps = [this.app];
 
   setup(setup: Setup): void {
     this.token = setup.token;
     this.tokenExpiresMs = setup.tokenExpiresMs;
     this.queueLimit = setup.queue ?? QUEUE;
     this.limits = { ...LIMITS, ...setup.limits };
-    for (const { row, events = [], workspace, terminals = [] } of setup.sessions ?? []) {
-      const session: Session = {
-        row: { ...row },
-        events: [],
-        partials: new Map(),
-        prompts: new Map(),
-        turns: new Map(),
-        queue: [],
-        lastText: new Map(),
-        workspace: new FakeWorkspace(workspace ?? {}, this.now()),
-        terminals: terminals.map(({ id, kind, state = "running", output = "" }) => {
-          const terminal = new FakeTerminal(id, kind, state, 80, 24, this.now());
-          terminal.print(new TextEncoder().encode(output), this.limits.terminalKeptBytes);
-          return terminal;
-        }),
-      };
-      this.sessions.set(String(row.id), session);
-      for (const event of events) this.store(session, event);
-    }
+    this.start = setup.start ?? {};
+    this.account = { orgs: setup.orgs ?? [], projects: setup.projects ?? [] };
+    this.connectsOut = setup.connectsOut ?? false;
+    for (const session of setup.sessions ?? []) this.add(session);
+  }
+
+  /** One more session. Each watch on the list hears of it. */
+  add({ row, events = [], workspace, terminals = [], tools = [], notIncluded = false }: SetupSession): void {
+    const session: Session = {
+      ...this.emptySession({ ...row }),
+      workspace: new FakeWorkspace(workspace ?? {}, this.now()),
+      tools,
+      notIncluded,
+      terminals: terminals.map(({ id, kind, command, state = "running", output = "" }) => {
+        const terminal = new FakeTerminal(id, kind, state, 80, 24, this.now()).runs(command);
+        terminal.print(new TextEncoder().encode(output), this.limits.terminalKeptBytes);
+        return terminal;
+      }),
+    };
+    this.sessions.set(String(row.id), session);
+    for (const event of events) this.store(session, event);
+    this.sendChanges();
+  }
+
+  private emptySession(row: JsonObject): Session {
+    return {
+      row,
+      events: [],
+      partials: new Map(),
+      prompts: new Map(),
+      turns: new Map(),
+      queue: [],
+      lastText: new Map(),
+      workspace: new FakeWorkspace({}, this.now()),
+      terminals: [],
+      tools: [],
+      notIncluded: false,
+    };
   }
 
   connect(): void {
     this.connections += 1;
-    this.helloed = false;
-    this.openedAt = this.clock;
-    this.closing = undefined;
-    this.outbox = [];
-    this.paused = false;
-    this.watches.clear();
-    this.waits = [];
+    const old = this.app;
+    this.app = { ...connection(this.clock), nextSub: old.nextSub };
+    this.apps = [...this.apps.filter((app) => app !== old), this.app];
+  }
+
+  /** One more connection, next to the others. */
+  open(): Connection {
+    this.connections += 1;
+    const app = connection(this.clock);
+    this.apps.push(app);
+    return app;
+  }
+
+  close(app: Connection): void {
+    this.apps = this.apps.filter((other) => other !== app);
+  }
+
+  /** Runs `work` with `app` as the connection it is about. */
+  as<T>(app: Connection, work: () => T): T {
+    const before = this.app;
+    this.app = app;
+    try {
+      return work();
+    } finally {
+      this.app = before;
+    }
+  }
+
+  /** Runs `work` for each connection. */
+  private each(work: () => void): void {
+    for (const app of [...this.apps]) this.as(app, work);
+  }
+
+  /** The turn that runs in a session. */
+  running(session: string): string | undefined {
+    return this.sessions.get(session)?.running;
   }
 
   send(frame: JsonObject): void {
-    if (this.closing !== undefined) return;
-    if (!this.helloed) {
+    if (this.app.closing !== undefined) return;
+    if (!this.app.helloed) {
       this.hello(frame);
       return;
     }
@@ -236,43 +406,62 @@ export class FakeServer implements Target {
     const answer = this.call(frame.call, args, after);
     this.push({ frame: { id, ...answer } });
     for (const effect of after) effect();
+    this.sendChanges();
   }
 
   receive(): Received {
-    if (this.paused) return { quiet: true };
-    const next = this.outbox.shift();
+    if (this.app.paused) return { quiet: true };
+    const next = this.app.outbox.shift();
     if (next) {
       if (next.sub !== undefined && next.seq !== undefined) {
-        const watch = this.watches.get(next.sub);
+        const watch = this.app.watches.get(next.sub);
         if (watch) watch.read = next.seq;
       }
       return { frame: next.frame };
     }
-    if (this.closing !== undefined) return { closed: this.closing };
+    if (this.app.closing !== undefined) return { closed: this.app.closing };
     return { quiet: true };
   }
 
   advance(ms: number): void {
     this.clock += ms;
-    if (this.closing !== undefined) return;
+    this.endUiWaits();
+    this.continueAtResets();
     this.answerWaits((wait) => wait.deadline <= this.clock);
-    if (!this.helloed && this.clock - this.openedAt >= HELLO_WITHIN_MS) this.closing = 1008;
-    else if (this.helloed && this.tokenExpiresMs !== undefined && this.clock >= this.tokenExpiresMs) this.closing = 4001;
+    this.sendChanges();
+    this.each(() => {
+      const { app } = this;
+      if (app.closing !== undefined) return;
+      if (!app.helloed && this.clock - app.openedAt >= HELLO_WITHIN_MS) app.closing = 1008;
+      else if (app.helloed && this.tokenExpiresMs !== undefined && this.clock >= this.tokenExpiresMs) app.closing = 4001;
+    });
   }
 
   emit(emit: JsonObject): void {
-    if (emit.event === undefined) {
-      this.act(emit);
-      return;
-    }
+    if (emit.computer !== undefined) this.computer(emit.computer as JsonObject);
+    else if (emit.event === undefined) this.act(emit);
+    else this.happen(emit);
+    this.sendChanges();
+  }
+
+  /** The engine stores an event, and does what follows from it. */
+  private happen(emit: JsonObject): void {
     const session = this.session(emit.session);
     const stored = this.store(session, emit.event as JsonObject, emit.turn as string | undefined);
+    session.row.updatedAt = this.now();
     const sessionId = String(emit.session);
     this.fanOut(sessionId, "sessionEvents", { session: sessionId, events: [stored] }, Number(stored.seq));
     const event = emit.event as JsonObject;
     if (event.kind === "turnEnd") {
       this.answerWaits((wait) => wait.session === sessionId && wait.turn === String(event.turnId));
+      // In a chat, a stopped or failed answer holds what waits: the person reads it first.
+      if (!session.now && event.status !== "completed" && session.row.kind === "chat") {
+        session.queue = session.queue.map((queued) => (queued.held ? queued : { ...queued, held: true, byEnd: true }));
+      }
+      session.now = false;
+      this.runQueue(sessionId);
     }
+    if (event.kind === "turnStart") this.onTurn?.(sessionId, String(event.turnId));
   }
 
   emitDelta(emit: JsonObject): void {
@@ -288,11 +477,11 @@ export class FakeServer implements Target {
   }
 
   pause(): void {
-    this.paused = true;
+    this.app.paused = true;
   }
 
   resume(): void {
-    this.paused = false;
+    this.app.paused = false;
   }
 
   // The connection.
@@ -304,8 +493,13 @@ export class FakeServer implements Target {
   private serverHello(): JsonObject {
     const hello: JsonObject = {
       protocol: 2,
-      server: { kind: "engine", version: "fake", connection: `co_${this.connections}` },
-      features: ["sessions", "workspace", "terminals"],
+      server: {
+        kind: "engine",
+        version: "fake",
+        connection: `co_${this.connections}`,
+        ...(this.connectsOut ? { machine: "fake-computer" } : {}),
+      },
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands"],
       limits: this.limits,
       now: this.now(),
     };
@@ -324,42 +518,47 @@ export class FakeServer implements Target {
         hello: this.serverHello(),
       });
       this.closeWith(1008, { error: refusal.object() });
-    } else if (this.token !== undefined && hello.token !== this.token) {
+    } else if (this.token !== undefined && !this.connectsOut && hello.token !== this.token) {
       this.closeWith(1008, { error: new Refusal("invalid_token", "The token is not valid.").object() });
     } else {
-      this.helloed = true;
-      this.guest = hello.token === GUEST_TOKEN;
+      this.app.helloed = true;
+      this.app.guest = hello.token === GUEST_TOKEN;
+      this.app.thirdParty = hello.token === APP_TOKEN;
+      this.app.offered = Array.isArray(hello.features) ? hello.features.map(String) : [];
       this.push({ frame: { hello: this.serverHello() } });
+      for (const { request } of this.uiWaits) this.sendRequest(request);
     }
   }
 
   private closeWith(code: number, frame: JsonObject): void {
     this.push({ frame });
-    this.closing = code;
+    this.app.closing = code;
   }
 
   private push(item: Queued): void {
-    this.outbox.push(item);
+    this.app.outbox.push(item);
   }
 
   /** Sends a push to each watch of a session's events. */
   private fanOut(sessionId: string, event: string, payload: JsonObject, seq?: number): void {
-    for (const [sub, watch] of [...this.watches]) {
-      if (watch.session === sessionId && watch.follows.kind === "events") this.sendTo(sub, event, payload, seq);
-    }
+    this.each(() => {
+      for (const [sub, watch] of [...this.app.watches]) {
+        if (watch.session === sessionId && watch.follows.kind === "events") this.sendTo(sub, event, payload, seq);
+      }
+    });
   }
 
   /** Sends a push to one subscription. A full queue ends it with `lagged`. False: it ended. */
   private sendTo(sub: number, event: string, payload: JsonObject, seq?: number): boolean {
-    if (this.outbox.length < this.queueLimit) {
+    if (this.app.outbox.length < this.queueLimit) {
       this.push({ frame: { event, sub, payload }, sub, seq });
       return true;
     }
-    this.outbox = this.outbox.filter((item) => item.sub !== sub);
-    const watch = this.watches.get(sub);
+    this.app.outbox = this.app.outbox.filter((item) => item.sub !== sub);
+    const watch = this.app.watches.get(sub);
     if (watch) {
-      this.watches.delete(sub);
-      const lagged: JsonObject = { session: watch.session };
+      this.app.watches.delete(sub);
+      const lagged: JsonObject = watch.session === "" ? {} : { session: watch.session };
       if (watch.follows.kind === "events") lagged.after = watch.read;
       if (watch.follows.kind === "terminal") lagged.terminal = watch.follows.terminal;
       this.push({ frame: { event: "lagged", sub, payload: lagged } });
@@ -375,7 +574,8 @@ export class FakeServer implements Target {
     const checked = Refusal.answer(() => {
       if (!required) throw new Refusal("unknown_call", `The fake server does not offer ${name}.`);
       // Before any other check: a guest learns nothing from which check fails, and never gets the owner's answer.
-      if (this.guest && OWNER_ONLY.has(name)) throw new Refusal("owner_only", "Only the session's owner may do this.");
+      if (this.app.guest && INTERNAL.has(name)) throw new Refusal("owner_only", "Only the session's owner may do this.");
+      if (this.app.thirdParty && INTERNAL.has(name)) throw new Refusal("client_scope", `${name} is for Nexus apps only.`);
       if (changes && typeof args.idempotencyKey !== "string") {
         throw new Refusal("idempotency_key_required", `${name} changes state: send idempotencyKey.`, "idempotencyKey");
       }
@@ -385,8 +585,17 @@ export class FakeServer implements Target {
       return {};
     });
     if ("error" in checked) return checked;
-    if (!changes) return Refusal.answer(() => this.read(name, args, after));
-    const key = `${this.guest ? "guest" : "owner"} ${String(args.idempotencyKey)}`;
+    const shown = Refusal.answer(() => {
+      if (args.session !== undefined && !this.shows(this.session(args.session))) throw noSession(args.session);
+      return {};
+    });
+    if ("error" in shown) return shown;
+    const reached = Refusal.answer(() => {
+      if (args.session !== undefined && isOffline(this.session(args.session)) && !WITHOUT_COMPUTER.has(name)) throw offline();
+      return {};
+    });
+    if (!changes) return "error" in reached ? reached : Refusal.answer(() => this.read(name, args, after));
+    const key = `${this.app.guest ? "guest" : "owner"} ${String(args.idempotencyKey)}`;
     const { idempotencyKey: _, ...rest } = args;
     const fingerprint = JSON.stringify(rest);
     const seen = this.remembered.get(key);
@@ -394,8 +603,13 @@ export class FakeServer implements Target {
       if (seen.call === name && seen.args === fingerprint) return seen.answer;
       return { error: new Refusal("idempotency_key_reused", "This key went with other arguments.", "idempotencyKey").object() };
     }
+    // Not a first answer: the person can do it again once the computer is back.
+    if ("error" in reached) return reached;
     const answer = Refusal.answer(() => this.change(name, args, after));
-    this.remembered.set(key, { call: name, args: fingerprint, answer });
+    // An answer that names a wrong argument is not a first answer: the app fixes the call and sends it again.
+    if (!("error" in answer && answer.error.code === "invalid_request")) {
+      this.remembered.set(key, { call: name, args: fingerprint, answer });
+    }
     return answer;
   }
 
@@ -404,10 +618,29 @@ export class FakeServer implements Target {
       case "ping":
         return { now: this.now() };
       case "unwatch":
-        this.watches.delete(Number(args.sub));
+        this.app.watches.delete(Number(args.sub));
         return {};
       case "listSessions":
-        return { rows: [...this.sessions.values()].map((session) => this.row(session)), next: null };
+        return { rows: this.rows(args), next: null };
+      case "watchAccount": {
+        const sub = this.newSub();
+        after.push(() => {
+          this.app.watches.set(sub, { session: "", follows: { kind: "account" }, read: 0 });
+          const all = { reset: true, more: false, ...this.account, removedOrgs: [], removedProjects: [] };
+          this.sendTo(sub, "accountChanged", all);
+        });
+        return { sub };
+      }
+      case "watchSessions": {
+        const sub = this.newSub();
+        after.push(() => {
+          const rows = this.rows(args);
+          const sent = new Map(rows.map((row) => [String(row.id), JSON.stringify(row)]));
+          this.app.watches.set(sub, { session: "", follows: { kind: "sessions", filter: args, sent }, read: 0 });
+          for (const payload of listPages(rows)) if (!this.sendTo(sub, "sessionsChanged", payload)) return;
+        });
+        return { sub };
+      }
       case "getSession": {
         const session = this.session(args.session);
         return { row: this.row(session), prompts: [...session.prompts.values()] as unknown as Json[], turn: this.current(session) };
@@ -422,53 +655,359 @@ export class FakeServer implements Target {
         return this.watch(args, after);
       case "getTurn":
         return this.turnPage(args.session, args.turn, args.offset);
+      case "listSessionTools": {
+        const tools = this.session(args.session).tools.map(({ name: tool, server, requires = [] }): JsonObject => ({
+          name: tool,
+          ...(server === undefined ? {} : { server }),
+          requires,
+          available: requires.every((feature) => this.offers(feature)),
+        }));
+        const { items, next } = page(tools, args, this.limits.tools);
+        return { tools: items, ...next };
+      }
+      case "resolveSessionStart":
+        return resolveStart(this.start, args, this.app.thirdParty);
+      case "answerUiRequest":
+        return this.answerRequest(args, after);
       default:
         return this.readWorkspace(name, args, after);
     }
   }
 
   private change(name: string, args: JsonObject, after: (() => void)[]): JsonObject {
+    if (name === "createSession") return this.createSession(args, after);
+    if (name === "uploadAttachment") return this.upload(args);
     const session = this.session(args.session);
     const sessionId = String(args.session);
     switch (name) {
       case "sendSessionMessage": {
-        const id = `tu_${this.turnCounter++}`;
-        if (session.running) {
+        const setting = ["team", "webSearch"].find((name) => args[name] !== undefined);
+        if (setting && session.row.kind !== "chat") {
+          throw new Refusal("invalid_request", `Only a chat takes ${setting}.`, setting);
+        }
+        if (args.turn !== undefined && !this.connectsOut) {
+          throw new Refusal("invalid_request", "Only Gateway names a message's turn.", "turn");
+        }
+        const id = args.turn === undefined ? `tu_${this.turnCounter++}` : String(args.turn);
+        session.row.actedAt = this.now();
+        delete session.row.limited;
+        relist(session, { settled: false });
+        if (session.running || isOffline(session)) {
           session.turns.set(id, { id, state: "queued" });
-          session.queue.push(id);
+          session.queue.push({ id, text: String(args.text), held: false });
           return { turn: id, queued: true, position: session.queue.length };
         }
         session.turns.set(id, { id, state: "queued" });
         after.push(() => {
-          this.emit({ session: sessionId, event: { kind: "user", text: String(args.text) } });
-          this.emit({ session: sessionId, turn: id, event: { kind: "turnStart", turnId: id } });
+          this.happen({ session: sessionId, event: { kind: "user", text: String(args.text) } });
+          this.happen({ session: sessionId, turn: id, event: { kind: "turnStart", turnId: id } });
         });
         return { turn: id, queued: false };
       }
+      case "changeQueuedMessage": {
+        const { queue, turn } = changeQueue(session.queue, String(args.message), args.change as JsonObject);
+        session.queue = queue;
+        if (turn) session.turns.set(String(args.message), { id: String(args.message), state: turn });
+        const now = (args.change as JsonObject).kind === "sendNow" && session.running !== undefined;
+        if (now) session.now = true;
+        after.push(() => (now ? this.interrupt(sessionId) : this.runQueue(sessionId)));
+        return {};
+      }
+      case "interruptSession":
+        after.push(() => this.interrupt(sessionId));
+        return {};
       case "answerSessionPrompt": {
         const requestId = String(args.requestId);
-        if (!session.prompts.has(requestId)) {
-          throw new Refusal("prompt_not_open", `Prompt ${requestId} is not open.`, "requestId");
+        const prompt = session.prompts.get(requestId);
+        if (!prompt) throw new Refusal("prompt_not_open", `Prompt ${requestId} is not open.`, "requestId");
+        if (args.answers !== undefined && args.decision !== "allow") {
+          throw new Refusal("invalid_request", "Only an allowed prompt has answers.", "answers");
+        }
+        if (args.answers) {
+          const asked = session.events.map((stored) => stored.event as JsonObject).findLast((event) => event.kind === "approval" && event.requestId === requestId);
+          const unfit = unfitAnswers(asked?.input as JsonObject | undefined, args.answers as Record<string, string[]>);
+          if (unfit) throw new Refusal("invalid_request", unfit, "answers");
+        }
+        if (prompt.feature !== undefined) {
+          this.mustOffer(prompt.feature);
+          if (args.decision !== "deny") {
+            throw new Refusal("invalid_request", "Answer this prompt with answerUiRequest, or deny.", "decision");
+          }
+          this.uiWaits = this.uiWaits.filter((wait) => wait.request.id !== requestId);
         }
         session.prompts.delete(requestId);
         const event = { kind: "approvalResolved", requestId, decision: String(args.decision), message: args.message ?? null };
-        after.push(() => this.emit({ session: sessionId, event }));
+        after.push(() => this.happen({ session: sessionId, event }));
         return {};
+      }
+      case "configureSession":
+        if (typeof args.fast === "boolean") {
+          if (session.row.fast !== undefined) session.row.fast = args.fast;
+          else if (args.fast) throw new Refusal("invalid_request", "This session cannot have fast mode.", "fast");
+        }
+        for (const field of ["agent", "model", "effort", "mode"]) {
+          if (typeof args[field] === "string") session.row[field] = args[field];
+        }
+        if (session.row.model === "") session.row.model = null;
+        if (session.row.effort === "") delete session.row.effort;
+        return { row: this.row(session) };
+      case "updateSession": {
+        const until = args.snoozedUntil;
+        const limited = session.row.limited as JsonObject | undefined;
+        if (typeof args.name === "string" && args.name !== "") this.checkName(args.name, sessionId);
+        if (args.continueAtReset === true && limited?.resetsAt === undefined) {
+          const message = "This session is not waiting for a plan's usage limit to reset.";
+          throw new Refusal("invalid_request", message, "continueAtReset");
+        }
+        if (typeof until === "string" && !TIME.test(until)) {
+          throw new Refusal("invalid_request", "snoozedUntil is a time, as RFC 3339 writes it.", "snoozedUntil");
+        }
+        if (typeof args.title === "string" && args.title.trim() !== "") session.row.title = args.title.trim();
+        if (typeof args.archived === "boolean") session.row.archived = args.archived;
+        // Any other change here leaves the time alone.
+        if (args.title !== undefined || args.archived !== undefined) session.row.updatedAt = this.now();
+        // A row with no name in it stands for an older server's, which ignores this.
+        if (typeof args.name === "string" && session.row.name !== undefined) session.row.name = args.name;
+        if (typeof args.continueAtReset === "boolean" && limited) {
+          session.row.limited = { ...limited, scheduled: args.continueAtReset };
+        }
+        // It rests now, so it does not go on by itself when the limit resets.
+        if (args.archived === true || args.settled === true) delete session.row.limited;
+        if (typeof args.pinned === "boolean") relist(session, { pinned: args.pinned });
+        if (typeof args.settled === "boolean") relist(session, { settled: args.settled });
+        if (typeof until === "string") {
+          relist(session, { snoozedUntil: Date.parse(until) > START_MS + this.clock ? until : undefined });
+        }
+        return { row: this.row(session) };
       }
       case "deleteSession":
         after.push(() => {
           this.sessions.delete(sessionId);
-          for (const [sub, watch] of this.watches) {
-            if (watch.session !== sessionId) continue;
-            this.watches.delete(sub);
-            const error = new Refusal("session_deleted", `Session ${sessionId} was deleted.`).object();
-            this.push({ frame: { event: "subscriptionEnded", sub, payload: { error } } });
-          }
+          this.uiWaits = this.uiWaits.filter((wait) => wait.session !== sessionId);
+          this.endWatches(sessionId, () => true, new Refusal("session_deleted", `Session ${sessionId} was deleted.`));
         });
         return {};
       default:
         return this.changeWorkspace(name, session, args, after);
     }
+  }
+
+  // Sessions on a person's computer.
+
+  /** Gateway sees only what remote control includes. Gateway shows a computer's sessions to nobody but their owner. */
+  private shows(session: Session): boolean {
+    const onComputer = (session.row.where as JsonObject | undefined)?.online !== undefined;
+    return !(this.connectsOut && session.notIncluded) && !(this.app.guest && onComputer);
+  }
+
+  /** `{machine, online}`: a computer connects or goes away. `{machine, off: true}`: its remote control goes off. */
+  private computer({ machine, online, off }: JsonObject): void {
+    for (const [id, session] of [...this.sessions]) {
+      const where = session.row.where as JsonObject;
+      if (where.machine !== machine) continue;
+      if (off === true) {
+        this.sessions.delete(id);
+        this.endWatches(id, () => true, new Refusal("access_revoked", "Remote control is off on that computer."));
+        continue;
+      }
+      session.row.where = { ...where, online: online === true };
+      if (online !== true) this.endWatches(id, (watch) => watch.follows.kind !== "events", offline());
+      // The first message that waited starts. The others wait for its turn, as on any engine.
+      else this.runQueue(id);
+    }
+  }
+
+  private endWatches(sessionId: string, which: (watch: Watch) => boolean, refusal: Refusal): void {
+    this.each(() => {
+      for (const [sub, watch] of [...this.app.watches]) {
+        if (watch.session !== sessionId || !which(watch)) continue;
+        this.app.watches.delete(sub);
+        this.push({ frame: { event: "subscriptionEnded", sub, payload: { error: refusal.object() } } });
+      }
+    });
+  }
+
+  // Starting a session.
+
+  private createSession(args: JsonObject, after: (() => void)[]): JsonObject {
+    const attachments = Array.isArray(args.attachments) ? args.attachments.map(String) : [];
+    const text = String(args.text);
+    if (text === "" && attachments.length === 0) {
+      throw new Refusal("invalid_request", "A session starts with a message or an attachment.", "text");
+    }
+    const { start } = resolveStart(this.start, args, this.app.thirdParty);
+    if (!attachments.every((id) => this.attachments.has(id))) throw refused("attachments");
+    const id = `cs_${this.sessionCounter++}`;
+    const turn = `tu_${this.turnCounter++}`;
+    const value = (field: string): Json => start[field]?.value ?? null;
+    const session = this.emptySession({
+      id,
+      kind: "code",
+      title: text,
+      state: "running",
+      where: value("where"),
+      org: null,
+      project: String(args.project),
+      agent: value("agent"),
+      model: value("model"),
+      parent: null,
+      archived: false,
+      createdAt: this.now(),
+      updatedAt: this.now(),
+    });
+    session.turns.set(turn, { id: turn, state: "queued" });
+    const row = this.row(session);
+    this.sessions.set(id, session);
+    after.push(() => {
+      this.happen({ session: id, event: { kind: "user", text } });
+      this.happen({ session: id, turn, event: { kind: "turnStart", turnId: turn } });
+    });
+    return { row, start, turn };
+  }
+
+  /** The fake keeps no bytes: the last chunk gives the attachment its id. */
+  private upload(args: JsonObject): JsonObject {
+    if (args.session !== undefined) this.session(args.session);
+    if (args.done !== true) return { attachment: null };
+    const id = `at_${this.attachmentCounter++}`;
+    this.attachments.add(id);
+    return { attachment: id };
+  }
+
+  // The requests that wait for one of the owner's apps.
+
+  /** Whether this connection is the owner's Nexus app and offers the feature. */
+  private offers(feature: string): boolean {
+    return this.app.helloed && !this.app.guest && !this.app.thirdParty && this.app.offered.includes(feature);
+  }
+
+  private mustOffer(feature: string): void {
+    if (this.offers(feature)) return;
+    throw new Refusal("feature_required", `Only the owner's Nexus app that offers ${feature} may answer this.`);
+  }
+
+  /** A tool asks an app: an open prompt, and a `uiRequest` to an app that offers the feature. */
+  private askApp(sessionId: string, ui: JsonObject): void {
+    const { id = null, feature = null, command = null, args = null, summary = null, waitMs } = ui;
+    const event = {
+      kind: "approval",
+      requestId: id,
+      toolUseId: null,
+      tool: command,
+      input: args,
+      description: summary,
+      suggestions: [],
+      feature,
+    };
+    this.happen({ session: sessionId, event });
+    const request = { id, session: sessionId, feature, command, args };
+    this.uiWaits.push({ session: sessionId, request, deadline: this.clock + Number(waitMs ?? 600_000) });
+    this.each(() => this.sendRequest(request));
+  }
+
+  private sendRequest(request: JsonObject): void {
+    if (this.offers(String(request.feature))) this.push({ frame: { event: "uiRequest", payload: request } });
+  }
+
+  /** The app did the work. The answer goes to the engine only: the event that closes the prompt does not hold it. */
+  private answerRequest(args: JsonObject, after: (() => void)[]): JsonObject {
+    const wait = this.uiWaits.find(({ request }) => request.id === args.request);
+    if (!wait) throw new Refusal("prompt_not_open", `Request ${String(args.request)} is not open.`, "request");
+    this.mustOffer(String(wait.request.feature));
+    this.uiWaits = this.uiWaits.filter((other) => other !== wait);
+    after.push(() => this.closeRequest(wait, "allow", null));
+    return {};
+  }
+
+  private closeRequest({ session, request }: UiWait, decision: string, message: string | null): void {
+    const event = { kind: "approvalResolved", requestId: request.id ?? null, decision, message };
+    this.happen({ session, event });
+  }
+
+  /** Closes the prompts whose tool waited long enough. The tool gets `ui_unavailable`. */
+  private endUiWaits(): void {
+    const ended = this.uiWaits.filter((wait) => wait.deadline <= this.clock);
+    this.uiWaits = this.uiWaits.filter((wait) => wait.deadline > this.clock);
+    for (const wait of ended) this.closeRequest(wait, "deny", "ui_unavailable");
+  }
+
+  /** Refuses a name that is none, or that a session other than `own` has. */
+  private checkName(name: string, own: string): void {
+    if (!NAME.test(name)) throw new Refusal("invalid_request", `${name} is not a session name.`, "name");
+    for (const [id, { row }] of this.sessions) {
+      if (id === own || String(row.name ?? "").toLowerCase() !== name.toLowerCase()) continue;
+      throw new Refusal("name_taken", `${name} is another session's name.`, "name");
+    }
+  }
+
+  /**
+   * Continues each session whose plan's usage limit has reset, when it is set to: with the message a person would send.
+   * No person did, so `actedAt` stays.
+   */
+  private continueAtResets(): void {
+    for (const [id, session] of this.sessions) {
+      const limited = session.row.limited as JsonObject | undefined;
+      if (limited?.scheduled !== true || Date.parse(String(limited.resetsAt)) > START_MS + this.clock) continue;
+      delete session.row.limited;
+      const turn = `tu_${this.turnCounter++}`;
+      this.happen({ session: id, event: { kind: "user", text: CONTINUE } });
+      this.happen({ session: id, turn, event: { kind: "turnStart", turnId: turn } });
+    }
+  }
+
+  /** Stops the turn that runs. What its answer said so far stays. */
+  private interrupt(sessionId: string): void {
+    const session = this.sessions.get(sessionId);
+    if (!session?.running) return;
+    const turn = session.running;
+    for (const [id, text] of [...session.partials]) {
+      this.happen({ session: sessionId, turn, event: { kind: "text", id, text, parent: null } });
+    }
+    const event = { kind: "turnEnd", turnId: turn, status: "interrupted", costUsd: null, durationMs: 0, error: null };
+    this.happen({ session: sessionId, turn, event });
+  }
+
+  /** Starts the first message that waits and is not held, when no turn runs. */
+  private runQueue(sessionId: string): void {
+    const session = this.sessions.get(sessionId);
+    const next = session?.queue.find(({ held }) => !held);
+    if (!session || session.running || isOffline(session) || !next) return;
+    session.queue = session.queue.filter((queued) => queued !== next);
+    this.happen({ session: sessionId, event: { kind: "user", text: next.text } });
+    this.happen({ session: sessionId, turn: next.id, event: { kind: "turnStart", turnId: next.id } });
+  }
+
+  /** The rows a list's filter takes, as the server sends them. */
+  private rows(filter: JsonObject): JsonObject[] {
+    const shown = [...this.sessions.values()].filter((session) => this.shows(session));
+    return shown.map((session) => this.row(session)).filter((row) => listed(row, filter));
+  }
+
+  /** Sends each watch what changed since its last push: the messages that wait, and the list. */
+  private sendChanges(): void {
+    this.sendQueues();
+    this.sendLists();
+  }
+
+  private sendQueues(): void {
+    this.each(() => {
+      for (const [sub, { session, follows }] of [...this.app.watches]) {
+        const queue = follows.kind === "events" && this.sessions.get(session)?.queue.map(said);
+        if (!queue || follows.queue === JSON.stringify(queue)) continue;
+        follows.queue = JSON.stringify(queue);
+        this.sendTo(sub, "sessionQueue", { session, queue });
+      }
+    });
+  }
+
+  private sendLists(): void {
+    this.each(() => {
+      for (const [sub, { follows }] of [...this.app.watches]) {
+        if (follows.kind !== "sessions") continue;
+        const change = listChange(follows, this.rows(follows.filter));
+        if (change) this.sendTo(sub, "sessionsChanged", change);
+      }
+    });
   }
 
   private watch(args: JsonObject, after: (() => void)[]): JsonObject {
@@ -478,7 +1017,8 @@ export class FakeServer implements Target {
     const sub = this.newSub();
     const head = session.events.length;
     after.push(() => {
-      this.watches.set(sub, { session: sessionId, follows: { kind: "events" }, read: from });
+      const queue = session.queue.map(said);
+      this.app.watches.set(sub, { session: sessionId, follows: { kind: "events", queue: JSON.stringify(queue) }, read: from });
       const events = session.events.slice(from);
       for (let start = 0; start < events.length; start += 100) {
         const page = events.slice(start, start + 100);
@@ -491,6 +1031,7 @@ export class FakeServer implements Target {
         partials: [...session.partials].map(([id, text]) => ({ id, text })),
         prompts: [...session.prompts.values()] as unknown as Json[],
         turn: this.current(session),
+        queue,
       };
       this.push({ frame: { event: "sessionLive", sub, payload: live }, sub });
     });
@@ -499,8 +1040,8 @@ export class FakeServer implements Target {
 
   /** The next subscription's number, when the connection may have one more. */
   private newSub(): number {
-    if (this.watches.size >= this.limits.subscriptions) throw new Refusal("subscription_limit", "Too many subscriptions.");
-    return this.nextSub++;
+    if (this.app.watches.size >= this.limits.subscriptions) throw new Refusal("subscription_limit", "Too many subscriptions.");
+    return this.app.nextSub++;
   }
 
   // The workspace and the terminals.
@@ -509,43 +1050,55 @@ export class FakeServer implements Target {
     const session = this.session(args.session);
     const sessionId = String(args.session);
     const { workspace } = session;
-    const { limits, guest } = this;
+    const { limits } = this;
+    const { guest } = this.app;
     switch (name) {
       case "listSessionFiles": {
-        const { items, next } = page(workspace.list(String(args.path ?? ""), guest), args, limits.folderEntries);
+        const path = String(args.path ?? "");
+        const entries = args.recursive === true ? workspace.listAll(path, guest) : workspace.list(path, guest);
+        const { items, next } = page(entries, args, limits.folderEntries);
         return { entries: items, ...next };
       }
       case "searchSessionFiles": {
-        const found = workspace.search(String(args.query), String(args.by), String(args.path ?? ""), guest);
+        const { query, by, path = "", caseSensitive = false } = args;
+        const found = workspace.search(String(query), String(by), String(path), caseSensitive === true, guest);
         const { items, next } = page(found, args, limits.searchMatches);
         return { matches: items, ...next };
       }
-      case "readSessionFile": {
+      case "readSessionFile":
+      case "readSessionOutput": {
         const length = Math.min(Math.max(Number(args.length ?? limits.fileBytes), 1), limits.fileBytes);
-        return workspace.read(String(args.path), Number(args.offset ?? 0), length, guest);
+        const [path, offset] = [String(args.path), Number(args.offset ?? 0)];
+        if (name === "readSessionOutput") return workspace.readOutput(path, offset, length);
+        return workspace.read(path, offset, length, guest);
       }
       case "getSessionChanges": {
         this.knownTurn(sessionId, args.against);
-        const files = workspace.changes(guest);
+        const files = workspace.changes(askOf(args), guest);
         const { items, next } = page(files, args, limits.changedFiles);
         return { files: items, total: total(files), ...next };
       }
       case "getSessionDiff":
         this.knownTurn(sessionId, args.against);
-        return workspace.diff(String(args.path), guest, limits.diffBytes);
+        return workspace.diff(String(args.path), askOf(args), guest, limits.diffBytes);
+      case "listSessionDiffs":
+        this.knownTurn(sessionId, args.against);
+        return workspace.diffs(args, guest, { files: limits.changedFiles, bytes: limits.diffBytes });
       case "watchSessionChanges": {
         this.knownTurn(sessionId, args.against);
+        const ask = askOf(args);
+        workspace.changes(ask, guest);
         const sub = this.newSub();
         after.push(() => {
-          this.watches.set(sub, { session: sessionId, follows: { kind: "changes", sent: "" }, read: 0 });
+          this.app.watches.set(sub, { session: sessionId, follows: { kind: "changes", ask, sent: "" }, read: 0 });
           this.changed(sessionId);
         });
         return { sub };
       }
       case "getSessionGit":
-        return workspace.git();
+        return workspace.git(repoOf(args), guest);
       case "listTerminals":
-        return { terminals: session.terminals.map((terminal) => terminal.view()) };
+        return { terminals: session.terminals.filter(({ offTheList }) => !offTheList).map((terminal) => terminal.view()) };
       case "watchTerminal": {
         const terminal = this.terminal(session, args.terminal);
         const from = Number(args.after ?? 0);
@@ -555,7 +1108,7 @@ export class FakeServer implements Target {
         const sub = this.newSub();
         const { head } = terminal;
         after.push(() => {
-          this.watches.set(sub, { session: sessionId, follows: { kind: "terminal", terminal: terminal.id }, read: 0 });
+          this.app.watches.set(sub, { session: sessionId, follows: { kind: "terminal", terminal: terminal.id }, read: 0 });
           for (const payload of terminal.output(from, limits.terminalOutputBytes)) {
             if (!this.sendTo(sub, "terminalOutput", payload)) return;
           }
@@ -583,17 +1136,23 @@ export class FakeServer implements Target {
         return { sha256, size: bytes.length };
       }
       case "runSessionGit": {
-        session.workspace.runGit(args.action as JsonObject, this.now());
+        session.workspace.runGit(args.action as JsonObject, repoOf(args), this.now());
         after.push(() => this.changed(sessionId));
-        return session.workspace.git();
+        return session.workspace.git(repoOf(args), false);
+      }
+      // The fake's git has no remote.
+      case "openSessionPullRequest": {
+        const output = "Only a session with its own branch opens a pull request.";
+        throw new Refusal("git_failed", "Git refused the action.", undefined, { output });
       }
       case "openTerminal": {
         if (session.terminals.filter((terminal) => terminal.isOpen).length >= limits.terminals) {
           throw new Refusal("terminal_limit", "The session has too many open terminals.");
         }
         const id = `tm_${this.terminalCounter++}`;
-        const terminal = new FakeTerminal(id, "shell", "running", Number(args.cols), Number(args.rows), this.now());
-        session.terminals.push(terminal);
+        const kind = args.shared === true ? "command" : "shell";
+        const terminal = new FakeTerminal(id, kind, "running", Number(args.cols), Number(args.rows), this.now());
+        session.terminals.push(terminal.opened(args.command));
         return { terminal: terminal.view() };
       }
       case "writeTerminal": {
@@ -610,14 +1169,24 @@ export class FakeServer implements Target {
         return {};
       case "closeTerminal": {
         const terminal = this.terminal(session, args.terminal);
-        terminal.end("interrupted");
+        if (terminal.isEndedCommand) {
+          terminal.offTheList = true;
+          return {};
+        }
+        terminal.end("interrupted", this.now());
         session.terminals = session.terminals.filter((other) => other !== terminal);
         after.push(() => this.exited(sessionId, terminal));
         return {};
       }
       case "changeTerminal": {
         const terminal = this.terminal(session, args.terminal);
-        terminal.change(args.change as JsonObject);
+        const change = args.change as JsonObject;
+        if (change.kind === "askAgain") {
+          const again = terminal.askAgain(`tm_${this.terminalCounter++}`, change.command, this.now());
+          session.terminals.push(again);
+          return { terminal: again.view() };
+        }
+        terminal.change(change, this.now());
         if (!terminal.isOpen) after.push(() => this.exited(sessionId, terminal));
         return { terminal: terminal.view() };
       }
@@ -632,7 +1201,7 @@ export class FakeServer implements Target {
     return terminal;
   }
 
-  /** The fake compares with the last commit whatever `against` names, but the turn must exist. */
+  /** The fake compares with the last commit when `against` names a turn, but the turn must exist. */
   private knownTurn(sessionId: string, against: Json | undefined): void {
     const { kind, turn } = against as JsonObject;
     if (kind === "turn") this.turnPage(sessionId, turn, 0);
@@ -642,7 +1211,7 @@ export class FakeServer implements Target {
   private act(emit: JsonObject): void {
     const session = this.session(emit.session);
     const sessionId = String(emit.session);
-    const { file, print, exit } = emit as { [key: string]: JsonObject | undefined };
+    const { file, print, exit, ui } = emit as { [key: string]: JsonObject | undefined };
     if (file) {
       session.workspace.agentWrites(String(file.path), typeof file.text === "string" ? file.text : undefined);
       this.changed(sessionId);
@@ -653,19 +1222,25 @@ export class FakeServer implements Target {
     } else if (exit) {
       const terminal = this.terminal(session, exit.terminal);
       const code = typeof exit.exitCode === "number" ? exit.exitCode : undefined;
-      terminal.end(code === 0 ? "completed" : "failed", code);
+      terminal.end(code === 0 ? "completed" : "failed", this.now(), code);
       this.exited(sessionId, terminal);
-    }
+    } else if (ui) this.askApp(sessionId, ui);
   }
 
   /** Sends the list of changes to each watch whose list differs now. */
   private changed(sessionId: string): void {
-    const files = this.session(sessionId).workspace.changes(this.guest);
-    const now = JSON.stringify(files);
+    this.each(() => this.changedHere(sessionId));
+  }
+
+  private changedHere(sessionId: string): void {
+    const { workspace } = this.session(sessionId);
     const size = Math.max(this.limits.changedFiles, 1);
-    const pages = Math.max(Math.ceil(files.length / size), 1);
-    for (const [sub, watch] of [...this.watches]) {
-      if (watch.session !== sessionId || watch.follows.kind !== "changes" || watch.follows.sent === now) continue;
+    for (const [sub, watch] of [...this.app.watches]) {
+      if (watch.session !== sessionId || watch.follows.kind !== "changes") continue;
+      const files = workspace.changes(watch.follows.ask, this.app.guest);
+      const pages = Math.max(Math.ceil(files.length / size), 1);
+      const now = JSON.stringify(files);
+      if (watch.follows.sent === now) continue;
       watch.follows.sent = now;
       for (let index = 0; index < pages; index += 1) {
         const items = files.slice(index * size, (index + 1) * size);
@@ -680,17 +1255,21 @@ export class FakeServer implements Target {
     const before = terminal.head;
     terminal.print(bytes, this.limits.terminalKeptBytes);
     const output = terminal.output(before, this.limits.terminalOutputBytes);
-    for (const sub of this.terminalWatches(sessionId, terminal)) {
-      output.every((payload) => this.sendTo(sub, "terminalOutput", payload));
-    }
+    this.each(() => {
+      for (const sub of this.terminalWatches(sessionId, terminal)) {
+        output.every((payload) => this.sendTo(sub, "terminalOutput", payload));
+      }
+    });
   }
 
   private exited(sessionId: string, terminal: FakeTerminal): void {
-    for (const sub of this.terminalWatches(sessionId, terminal)) this.endTerminalWatch(sub, terminal.exit());
+    this.each(() => {
+      for (const sub of this.terminalWatches(sessionId, terminal)) this.endTerminalWatch(sub, terminal.exit());
+    });
   }
 
   private terminalWatches(sessionId: string, terminal: FakeTerminal): number[] {
-    const watches = [...this.watches].filter(
+    const watches = [...this.app.watches].filter(
       ([, { session, follows }]) =>
         session === sessionId && follows.kind === "terminal" && follows.terminal === terminal.id,
     );
@@ -698,7 +1277,7 @@ export class FakeServer implements Target {
   }
 
   private endTerminalWatch(sub: number, exit: JsonObject): void {
-    if (this.sendTo(sub, "terminalExit", exit)) this.watches.delete(sub);
+    if (this.sendTo(sub, "terminalExit", exit)) this.app.watches.delete(sub);
   }
 
   /** A turn as `getTurn` answers it, with one page of its result's text from `offset`, in UTF-16 units. */
@@ -708,8 +1287,15 @@ export class FakeServer implements Target {
     const answer = { ...turn } as unknown as JsonObject;
     const text = turn.result?.text;
     if (typeof text === "string") {
-      const start = Math.min(typeof offset === "number" ? offset : 0, text.length);
-      const end = Math.min(start + this.limits.turnTextUnits, text.length);
+      // The second half of a surrogate pair: a page neither starts nor ends before it.
+      const inside = (at: number) => /[\uDC00-\uDFFF]/.test(text.charAt(at));
+      const start = typeof offset === "number" ? offset : 0;
+      if (start > text.length || inside(start)) {
+        throw new Refusal("invalid_request", "offset is not a nextOffset of this text.", "offset");
+      }
+      let end = Math.min(start + this.limits.turnTextUnits, text.length);
+      // Never an empty page: a limit of one unit still gives the whole character.
+      if (inside(end)) end += end - start > 1 ? -1 : 1;
       const nextOffset = end < text.length ? end : null;
       answer.result = { ...turn.result, text: text.slice(start, end), textLength: text.length, nextOffset };
     }
@@ -722,18 +1308,20 @@ export class FakeServer implements Target {
     const state = this.sessions.get(String(args.session))?.turns.get(String(args.turn))?.state;
     if (wait === 0 || (state !== "queued" && state !== "running")) return false;
     const offset = typeof args.offset === "number" ? args.offset : 0;
-    this.waits.push({ id, session: String(args.session), turn: String(args.turn), offset, deadline: this.clock + wait });
+    this.app.waits.push({ id, session: String(args.session), turn: String(args.turn), offset, deadline: this.clock + wait });
     return true;
   }
 
   /** Answers the waiting `getTurn` calls that `done` picks, with the turn as it is now. */
   private answerWaits(done: (wait: Waiting) => boolean): void {
-    const ready = this.waits.filter(done);
-    this.waits = this.waits.filter((wait) => !done(wait));
-    for (const wait of ready) {
-      const answer = Refusal.answer(() => this.turnPage(wait.session, wait.turn, wait.offset));
-      this.push({ frame: { id: wait.id, ...answer } });
-    }
+    this.each(() => {
+      const ready = this.app.waits.filter(done);
+      this.app.waits = this.app.waits.filter((wait) => !done(wait));
+      for (const wait of ready) {
+        const answer = Refusal.answer(() => this.turnPage(wait.session, wait.turn, wait.offset));
+        this.push({ frame: { id: wait.id, ...answer } });
+      }
+    });
   }
 
   private after(session: Session, after: Json | undefined): number {
@@ -746,7 +1334,7 @@ export class FakeServer implements Target {
 
   private session(id: Json | undefined): Session {
     const session = this.sessions.get(String(id));
-    if (!session) throw new Refusal("session_not_found", `No session ${String(id)}.`, "session");
+    if (!session) throw noSession(id);
     return session;
   }
 
@@ -768,13 +1356,22 @@ export class FakeServer implements Target {
     const turnId = turn ?? (event.kind === "turnStart" ? String(event.turnId) : session.running);
     const stored: JsonObject = { seq, at, event };
     if (turnId) stored.turn = turnId;
+    // A chat is kept as messages: the question is one, and the whole answer is the next. A tool that only started is in
+    // none yet.
+    const started = event.kind === "tool" && Object.keys(event.input ?? {}).length === 0;
+    if (session.row.kind === "chat" && event.turnId === undefined && !started) {
+      stored.messageId = `msg_${event.kind !== "user" && turnId ? turnId : seq}`;
+    }
     session.events.push(stored);
+    if (event.kind === "turnEnd" || event.kind === "approval") session.row.attentionAt = at;
     switch (event.kind) {
       case "turnStart": {
         const id = String(event.turnId);
         session.turns.set(id, { id, state: "running", startedAt: at });
         session.running = id;
-        session.queue = session.queue.filter((queued) => queued !== id);
+        session.queue = session.queue.filter((queued) => queued.id !== id);
+        delete session.row.background;
+        relist(session, { settled: false });
         break;
       }
       case "turnEnd": {
@@ -803,7 +1400,14 @@ export class FakeServer implements Target {
             { decision: "allowSession", label: "Allow for this session" },
             { decision: "deny", label: "Deny" },
           ],
+          ...(typeof event.feature === "string"
+            ? { kind: "ui", feature: event.feature, options: [{ decision: "deny", label: "Deny" }] }
+            : {}),
         });
+        relist(session, { snoozedUntil: undefined });
+        break;
+      case "modeChanged":
+        session.row.mode = String(event.mode);
         break;
       case "approvalResolved":
         session.prompts.delete(String(event.requestId));

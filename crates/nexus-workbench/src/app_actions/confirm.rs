@@ -3,6 +3,9 @@
 //! with the code `declined`. Either way the answer reaches the agent as a message, which wakes it if its turn ended.
 //!
 //! Requests live in memory only: a restart forgets them, so nothing the person never saw runs.
+//!
+//! The same card asks the person to turn on an agent's schedule (`request_schedule_enable`,
+//! [`crate::schedules::approval`]): Turn on turns it on, Not now leaves it off.
 
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -11,6 +14,7 @@ use super::{Action, Owned, acp_setup, run_store, store};
 use crate::Workbench;
 use crate::event::WbEvent;
 use crate::linked::{OrchCode, OrchError};
+use crate::schedules::approval::{self, Approved, ScheduleCard};
 
 /// The most requests one session may have waiting.
 pub const MAX_WAITING: usize = 3;
@@ -19,11 +23,20 @@ pub use nexus_session_types::app_actions::ActionRequest;
 
 pub mod mcp;
 
+/// What Approve does.
+enum Ask {
+    Action {
+        action: &'static Action,
+        operation: Operation,
+    },
+    /// Turns schedule `id` on, if it is still the one the card showed.
+    ScheduleOn { id: String, approved: Approved },
+}
+
 struct Waiting {
     caller: String,
     scope: String,
-    action: &'static Action,
-    operation: Operation,
+    ask: Ask,
     request: ActionRequest,
     order: u64,
 }
@@ -40,6 +53,16 @@ pub(crate) struct Requests {
     additions: Vec<mcp::Pending>,
     mcp_results: Vec<mcp::desktop::Receipt>,
     next_order: u64,
+    /// Schedules the person answered Not now for, and when ([`approval::NOT_NOW_MS`]).
+    not_now: Vec<NotNow>,
+}
+
+/// The person chose Not now on schedule `id`'s card, at `at` (epoch milliseconds), for the schedule as it showed.
+struct NotNow {
+    scope: String,
+    id: String,
+    at: i64,
+    approved: Approved,
 }
 
 /// What the card asks for `action` with `args`, found before anything waits: a target the caller may not touch, or
@@ -54,6 +77,7 @@ fn card(workbench: &Workbench, caller: &str, action: &Action, args: &Value) -> R
     };
     match action.id {
         "session.delete" => store::session_delete_card(&targets, caller, args),
+        "schedule.delete_person" => super::schedules::delete_card(workbench, &targets, args),
         id => Ok((format!("Run {id}?"), action.summary.to_string())),
     }
 }
@@ -75,14 +99,14 @@ impl Requests {
         store + additions >= MAX_WAITING
     }
 
+    /// Adds `request` (its id is made here) for `caller`, unless [`MAX_WAITING`] wait already.
     fn enqueue(
         &mut self,
         caller: &str,
         scope: String,
-        action: &'static Action,
-        (question, detail): (String, String),
+        ask: Ask,
+        mut request: ActionRequest,
         now: Instant,
-        operation: Operation,
     ) -> Result<String, OrchError> {
         if self.full_for(caller, now) {
             return Err(OrchError::new(
@@ -91,19 +115,14 @@ impl Requests {
             ));
         }
         let id = format!("r_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        request.id = id.clone();
         let order = self.next_order();
         self.waiting.push(Waiting {
             caller: caller.into(),
             scope,
-            action,
-            operation,
+            ask,
             order,
-            request: ActionRequest {
-                id: id.clone(),
-                action: action.id.into(),
-                question,
-                detail,
-            },
+            request,
         });
         Ok(id)
     }
@@ -138,22 +157,87 @@ impl Workbench {
         &self,
         caller: &str,
         action: &'static Action,
-        card: (String, String),
+        (question, detail): (String, String),
         operation: Operation,
     ) -> Result<Value, OrchError> {
         let scope = match &operation {
             Operation::Store(_) => self.config().scope,
             Operation::Revoke(revocation) => revocation.scope().to_owned(),
         };
+        let request = ActionRequest {
+            id: String::new(),
+            action: action.id.into(),
+            question,
+            detail,
+            schedule: None,
+        };
+        let ask = Ask::Action { action, operation };
         let id = self
             .app_requests()
-            .enqueue(caller, scope, action, card, Instant::now(), operation)?;
+            .enqueue(caller, scope, ask, request, Instant::now())?;
         self.emit_summary(caller);
         Ok(json!({
             "status": "pending",
             "request": id,
             "next": "The person answers on a card in this session. End your turn: the answer arrives as a message.",
         }))
+    }
+
+    /// Session `caller` asks the person to turn a schedule on: a card shows it whole ([`approval`]), and the answer
+    /// is the card's request id. A second ask for the same schedule, unchanged, gets the card already waiting.
+    pub(crate) fn ask_schedule_enable(
+        &self,
+        caller: &str,
+        approved: Approved,
+        card: ScheduleCard,
+    ) -> Result<String, OrchError> {
+        let scope = self.config().scope;
+        let id = {
+            let mut requests = self.app_requests();
+            let same_schedule = |w: &Waiting| {
+                w.caller == caller
+                    && w.scope == scope
+                    && matches!(&w.ask, Ask::ScheduleOn { id, .. } if *id == card.schedule_id)
+            };
+            let waiting = requests.waiting.iter().find(|w| same_schedule(w)).map(|w| {
+                let unchanged = matches!(&w.ask, Ask::ScheduleOn { approved: shown, .. } if *shown == approved);
+                (w.request.id.clone(), unchanged)
+            });
+            if let Some((id, true)) = waiting {
+                return Ok(id);
+            }
+            // The schedule changed since its card appeared: the new card replaces it.
+            requests.waiting.retain(|w| !same_schedule(w));
+            let request = ActionRequest {
+                id: String::new(),
+                action: approval::ACTION.into(),
+                question: format!("Turn on the schedule “{}”?", card.title),
+                detail: "This session's agent asks to start this on its own at these times. It stays off unless you \
+                         turn it on. You can pause or delete it at any time in Settings."
+                    .into(),
+                schedule: Some(Box::new(card.to_value()?)),
+            };
+            let ask = Ask::ScheduleOn {
+                id: card.schedule_id,
+                approved,
+            };
+            requests.enqueue(caller, scope, ask, request, Instant::now())?
+        };
+        self.emit_summary(caller);
+        Ok(id)
+    }
+
+    /// Whether the person chose Not now on schedule `id`, as `approved` shows it, less than
+    /// [`approval::NOT_NOW_MS`] ago. A change to the schedule ends it.
+    pub(crate) fn chose_not_now(&self, id: &str, approved: &Approved) -> bool {
+        let now = self.config().schedule_clock.now();
+        let scope = self.config().scope;
+        let mut requests = self.app_requests();
+        requests.not_now.retain(|n| now - n.at < approval::NOT_NOW_MS);
+        requests
+            .not_now
+            .iter()
+            .any(|n| n.scope == scope && n.id == id && n.approved == *approved)
     }
 
     /// The requests session `thread_id` has waiting, oldest first: its summary's `actionRequests`.
@@ -175,7 +259,23 @@ impl Workbench {
             requests.waiting.remove(at)
         };
         self.emit_summary(thread_id);
-        let Waiting { action, operation, .. } = waiting;
+        let (action, operation) = match waiting.ask {
+            Ask::Action { action, operation } => (action, operation),
+            Ask::ScheduleOn { id, approved } => {
+                if !approve {
+                    let at = self.config().schedule_clock.now();
+                    let mut requests = self.app_requests();
+                    requests.not_now.retain(|n| !(n.scope == waiting.scope && n.id == id));
+                    requests.not_now.push(NotNow {
+                        scope: waiting.scope,
+                        id: id.clone(),
+                        at,
+                        approved: approved.clone(),
+                    });
+                }
+                return self.answer_schedule_enable(thread_id, request, &id, &approved, approve);
+            }
+        };
         if !approve {
             let refusal = OrchError::new(
                 OrchCode::Declined,
@@ -199,6 +299,36 @@ impl Workbench {
             Err(error) => {
                 self.tell_agent(thread_id, request, &json!({"status": "refused", "error": error}));
                 Err(error.message)
+            }
+        }
+    }
+
+    /// The person's answer on a schedule's card: Turn on turns it on ([`Workbench::turn_on_from_card`]), Not now
+    /// leaves it off and listed. The agent hears which as a message.
+    fn answer_schedule_enable(
+        &self,
+        thread_id: &str,
+        request: &str,
+        id: &str,
+        approved: &Approved,
+        approve: bool,
+    ) -> crate::Result<Value> {
+        if !approve {
+            let declined = json!({"schedule_id": id, "status": "declined",
+                "message": approval::NOT_NOW});
+            self.tell_agent(thread_id, request, &declined);
+            return Ok(json!({"status": "declined"}));
+        }
+        match self.turn_on_from_card(thread_id, id, approved) {
+            Ok(view) => {
+                let enabled = json!({"schedule_id": id, "status": "enabled", "next_run_at": view.schedule.next_run_at});
+                self.tell_agent(thread_id, request, &enabled);
+                Ok(enabled)
+            }
+            Err(error) => {
+                let refused = json!({"schedule_id": id, "status": "refused", "message": error});
+                self.tell_agent(thread_id, request, &refused);
+                Err(error)
             }
         }
     }

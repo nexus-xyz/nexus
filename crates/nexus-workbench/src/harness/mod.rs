@@ -19,13 +19,19 @@ pub(crate) mod acp_http;
 pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
+#[cfg(feature = "copilot")]
+mod copilot;
 pub(crate) mod grok;
 pub(crate) mod local_acp;
+#[cfg(feature = "muse")]
+pub(crate) mod muse;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
 #[cfg(feature = "opencode")]
 mod opencode_launch;
 mod opencode_mcp;
+#[cfg(feature = "vibe")]
+pub(crate) mod vibe;
 
 #[cfg(feature = "opencode")]
 pub use opencode_mcp::opencode_read_actions;
@@ -280,17 +286,6 @@ impl NativeCommands {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct TaskControlHints {
-    pub update_to_stop: &'static str,
-    pub cannot_background: &'static str,
-}
-
-// Existing UI copy for agents that used the shared fallback.
-const LEGACY_TASK_CONTROL_HINTS: TaskControlHints = TaskControlHints {
-    update_to_stop: "Update Claude Code to 2.1.292 or later to stop one sub-agent.",
-    cannot_background: "Only a command can move to the background.",
-};
 const LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL: &str = "Codex compaction accepts no instructions.";
 
 #[derive(Clone, Copy)]
@@ -315,8 +310,6 @@ pub trait Harness: Sync {
     fn live_capabilities(&self, version: Option<&str>, reported_commands: Option<&[String]>) -> AgentCapabilities;
     /// Which typed operations and observations this protocol supports.
     fn session_features(&self) -> SessionFeatures;
-    /// What the controls say when a task operation is unavailable.
-    fn task_control_hints(&self) -> TaskControlHints;
     /// How native tasks affect linked-session progress and spend control.
     fn linked_policy(&self) -> LinkedPolicy;
     /// Clamp the requested effort using this agent's supported levels.
@@ -427,6 +420,12 @@ pub fn harness(agent: SessionAgent) -> &'static dyn Harness {
         SessionAgent::Opencode => &nexus_agents::Opencode,
         #[cfg(feature = "grok")]
         SessionAgent::Grok => &nexus_agents::Grok,
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => &nexus_agents::Copilot,
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => &nexus_agents::Vibe,
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => &nexus_agents::Muse,
         SessionAgent::Nexus => &Nexus,
         SessionAgent::Acp => &crate::local_acp::Acp,
     }
@@ -511,6 +510,21 @@ mod tests {
             SessionAgent::Antigravity => ("Antigravity", "Antigravity", "gemini-3.8-flash", "gemini-3.8-flash"),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => ("Grok", "Grok", "default", "default"),
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => {
+                let name = nexus_agents::Agent::Copilot.entry().identity.name;
+                (name, name, "fixture/model", "fixture/model")
+            }
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => {
+                let name = nexus_agents::Agent::Vibe.entry().identity.name;
+                (name, name, "fixture/model", "fixture/model")
+            }
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => {
+                let name = nexus_agents::Agent::Muse.entry().identity.name;
+                (name, name, "fixture/model", "fixture/model")
+            }
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => ("OpenCode", "OpenCode", "fake/model", "fake/model"),
         };
@@ -554,6 +568,12 @@ mod tests {
                 SessionAgent::Nexus | SessionAgent::Acp => &[],
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => &[Low, Medium, High],
+                #[cfg(feature = "copilot")]
+                SessionAgent::Copilot => &[],
+                #[cfg(feature = "vibe")]
+                SessionAgent::Vibe => &[],
+                #[cfg(feature = "muse")]
+                SessionAgent::Muse => &[],
                 #[cfg(feature = "opencode")]
                 SessionAgent::Opencode => &[],
             };
@@ -570,6 +590,12 @@ mod tests {
                 SessionAgent::Nexus | SessionAgent::Acp => (false, false, false),
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => (true, false, false),
+                #[cfg(feature = "copilot")]
+                SessionAgent::Copilot => (false, false, false),
+                #[cfg(feature = "vibe")]
+                SessionAgent::Vibe => (false, false, false),
+                #[cfg(feature = "muse")]
+                SessionAgent::Muse => (false, false, false),
                 #[cfg(feature = "opencode")]
                 SessionAgent::Opencode => (false, false, false),
             };
@@ -628,6 +654,12 @@ mod tests {
                 SessionAgent::Opencode => true,
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => false,
+                #[cfg(feature = "copilot")]
+                SessionAgent::Copilot => false,
+                #[cfg(feature = "vibe")]
+                SessionAgent::Vibe => false,
+                #[cfg(feature = "muse")]
+                SessionAgent::Muse => true,
                 SessionAgent::Antigravity | SessionAgent::Nexus | SessionAgent::Acp => false,
             };
             assert_eq!(harness(agent).session_features().steers_mid_turn, expected, "{agent:?}");

@@ -816,6 +816,9 @@ impl Workbench {
                 "That session is not in the organization Nexus is signed in to.",
             );
         };
+        if matches!(starter, Starter::Agent(_)) {
+            self.allow_nexus(&parent, child.agent)?;
+        }
         // Its background sub-agents call between its turns too, and a halt holds them as well (U7).
         if let Some(refusal) = self.start_refusal(parent_id)? {
             return refuse(OrchCode::Halted, refusal);
@@ -993,6 +996,9 @@ impl Workbench {
                 OrchCode::Off,
                 "This session can't start other sessions: its orchestration is off.",
             );
+        }
+        if link.spawned_by == SPAWNED_BY_AGENT {
+            self.allow_nexus(parent, child.agent)?;
         }
         let trust = self.caller_trusted(parent)?;
         trust.check_target(self, child.project.as_deref())?;

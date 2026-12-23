@@ -113,7 +113,7 @@ impl Workbench {
                         error,
                     });
                 }
-                self.on_archived(summary);
+                self.on_archived(summary, None);
                 self.put_to_rest(summary);
             }
             let fresh = self.record(&summary.id)?.summary;

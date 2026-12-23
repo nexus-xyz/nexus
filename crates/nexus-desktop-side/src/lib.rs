@@ -48,22 +48,21 @@ pub mod files;
 mod git_identity;
 mod language_server;
 pub mod pdf;
+pub mod pdf_engine;
+pub mod pdf_layout;
+pub mod reader;
 pub use crate::code_media::server;
 pub mod shared_terminals;
 pub mod terminal;
 pub mod terminals;
 pub(crate) mod well;
 
-use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::code::Block;
 use crate::palette::Palette;
-
-/// How far a tool's content sits from the pane's edges: its first tab's icon, a terminal's text, the address field.
-pub const INSET: f32 = 12.;
+pub use crate::ui::pane_parts::{INSET, empty_state, error_note, icon_button, icon_button_when};
 
 /// Where Changes and Files read: a folder on this computer, or a server's session or project (`server.rs`).
 #[derive(Clone)]
@@ -78,95 +77,10 @@ pub fn note(text: impl Into<SharedString>, palette: Palette) -> Div {
     empty_state(None, None, text, palette)
 }
 
-/// A tool's error where its content would be, placed as `note` places a message. A person can select the text and
-/// copy it (Ctrl+C, Cmd+C on macOS, or the window's right-click Copy) into a bug report or a message to the agent.
-/// The copy keys reach the selection because a press here gives the focus to the workspace, which tracks it, and
-/// takes it from a text field (the composer, the commit message) that would take Ctrl+C itself.
-pub fn error_note(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: Palette) -> Div {
-    centred().child(
-        detail(palette)
-            .debug_selector(|| "error-note".into())
-            // Not centred: GPUI hit-tests a text's lines as if they start at its left edge, so a drag over a centred
-            // line would select other characters than the ones under the pointer.
-            .child(crate::ui::message_text::MessageText::new(id, text.into())),
-    )
-}
-
-/// A centred empty state: an optional 28px icon, an optional 14px title, and a muted line under them.
-pub fn empty_state(
-    icon: Option<Lucide>,
-    title: Option<&'static str>,
-    detail_text: impl Into<SharedString>,
-    palette: Palette,
-) -> Div {
-    centred()
-        .when_some(icon, |state, icon| {
-            state.child(Icon::new(icon).size(px(28.)).text_color(palette.faint).mb(px(6.)))
-        })
-        .when_some(title, |state, title| {
-            state.child(
-                div()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(palette.foreground)
-                    .child(title),
-            )
-        })
-        .child(detail(palette).text_center().child(detail_text.into()))
-}
-
-/// The column an empty state or an error sits in, centred in the tool.
-fn centred() -> Div {
-    v_flex()
-        .flex_1()
-        .min_h(px(0.))
-        .size_full()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .px(px(32.))
-        .pb(px(40.))
-}
-
-/// The muted 13px line under an empty state's title, or an error.
-fn detail(palette: Palette) -> Div {
-    div()
-        .max_w(px(320.))
-        .text_size(px(13.))
-        .line_height(px(19.))
-        .text_color(palette.muted)
-}
-
 /// A text field's fill on the pane: white on light grey, a step up from the pane in dark. No ring: the fill is the
 /// edge.
 pub fn field_fill(palette: Palette) -> Hsla {
     if palette.dark { palette.selected } else { palette.raised }
-}
-
-/// A 26px icon button in a tool's own bar.
-pub fn icon_button(id: impl Into<ElementId>, icon: Lucide, palette: Palette) -> Stateful<Div> {
-    icon_button_when(id, icon, true, palette)
-}
-
-/// A 26px icon button that may be off: then `faint`, with no hover, and the caller leaves out its click.
-pub fn icon_button_when(id: impl Into<ElementId>, icon: Lucide, enabled: bool, palette: Palette) -> Stateful<Div> {
-    let button = div()
-        .id(id)
-        .size(px(26.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.));
-    if enabled {
-        button
-            .cursor_pointer()
-            .hover(|style| style.bg(palette.hover))
-            .active(|style| style.opacity(0.8))
-            .child(Icon::new(icon).size(px(14.)).text_color(palette.icon))
-    } else {
-        button.child(Icon::new(icon).size(px(14.)).text_color(palette.faint.opacity(0.55)))
-    }
 }
 
 /// A choice among a few, as a text chip: filled while chosen.
@@ -240,6 +154,8 @@ fn local_urls(text: &str) -> Vec<String> {
 mod tests {
     use core::prelude::v1::test;
 
+    use gpui_kit::component::v_flex;
+
     use super::*;
 
     #[test]
@@ -310,8 +226,11 @@ mod tests {
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         let field_focused =
             |window: &Window, cx: &App| probe.read(cx).field.read(cx).focus_handle(cx).is_focused(window);
+        // Settle the activation first: GPUI Kit 1.0 ends a selection when the window's active state changes, and the
+        // test platform reports it on the next tick, which would land mid-drag.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
         cx.update(|window, cx| {
-            window.activate_window();
             window.draw(cx).clear(cx);
             assert!(field_focused(window, cx), "the field starts with the focus");
         });

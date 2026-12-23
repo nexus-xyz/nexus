@@ -1,0 +1,403 @@
+//! The core protocol's commands on a session (docs/protocol, "Turns and prompts"), over the handlers every app uses.
+//! They take the protocol's arguments: a turn's id where [`Api`] takes a `seq`, and an attachment's id for a file.
+//! The caller checks that its client may see the session.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use nexus_protocol::args::{
+    AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, QueueChange, SendSessionMessageAnswer,
+    SendSessionMessageArgs, UpdateSessionArgs, UploadAttachmentArgs,
+};
+use nexus_protocol::prompt_events::{always_suggestion, question_name, session_suggestion, unfit_answers};
+use nexus_protocol::turns::{Decision as Asked, PromptKind};
+use nexus_protocol::wire::Time;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::api::{Api, UpdateArgs};
+use crate::attachments::{self, About, FileInput};
+use crate::event::{Decision, Image, SessionAgent, WbEvent};
+use crate::turn_results::message_turn_id;
+use crate::{
+    IMAGE_TYPES, MAX_IMAGE_BYTES, REQUEST_GONE, Result, Workbench, driver, git, now_ms, open_prompts, session_name,
+};
+
+/// Why a command was not done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The prompt has its answer, or its agent is gone.
+    PromptNotOpen,
+    /// No message of the session has this turn.
+    NoTurn,
+    /// Another session has the name.
+    NameTaken,
+    /// The argument with this name is at fault.
+    Argument(&'static str, String),
+    /// The person has to agree first: work would be lost.
+    Confirm(String),
+    /// Any other reason, in words for the person.
+    Refused(String),
+}
+
+impl From<String> for Refusal {
+    fn from(reason: String) -> Self {
+        Refusal::Refused(reason)
+    }
+}
+
+/// How long a change waits for the running agent to take it: this pause, this many times. An agent that starts or that
+/// is slow takes it later, and its row changes then.
+const AGENT_ANSWERS: (Duration, u32) = (Duration::from_millis(20), 100);
+
+/// The end of a snooze in epoch milliseconds. 0 wakes the session, and so does each time in the past.
+fn snooze_end(until: &Time) -> std::result::Result<i64, Refusal> {
+    let until = chrono::DateTime::parse_from_rfc3339(&until.0)
+        .map_err(|_| Refusal::Argument("snoozedUntil", "This is not an RFC 3339 time.".into()))?
+        .timestamp_millis();
+    Ok(if until > now_ms() { until } else { 0 })
+}
+
+type Done<T = ()> = std::result::Result<T, Refusal>;
+
+/// A name of the app's as this host keeps it: plain, and of one length.
+fn plain_name(of: &str) -> String {
+    let digest = Sha256::digest(of);
+    digest.iter().take(16).map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The answers of a question's prompt, in the form its agent reads: by the question's `id` as a list, or by its text
+/// with the entries joined. `given` has each question's own entries. With none, `text` answers every question.
+pub(crate) fn answers(input: &Value, given: Option<&BTreeMap<String, Vec<String>>>, text: &str) -> Map<String, Value> {
+    let questions = input.get("questions").and_then(Value::as_array).into_iter().flatten();
+    let answer = |question: &Value| {
+        let key = question_name(question)?;
+        let entries = match given {
+            Some(given) => given.get(key)?.clone(),
+            None => vec![text.to_owned()],
+        };
+        let value: Value = if question.get("id").is_some_and(Value::is_string) {
+            entries.into()
+        } else {
+            entries.join(", ").into()
+        };
+        Some((key.to_owned(), value))
+    };
+    questions.filter_map(answer).collect()
+}
+
+/// The queued message to place `message` before, so that it is number `position` (from 1). None: it goes last.
+fn before(waiting: &[i64], message: i64, position: u32) -> Option<i64> {
+    let mut others = waiting.iter().copied().filter(|seq| *seq != message);
+    others.nth((position.max(1) - 1) as usize)
+}
+
+impl Workbench {
+    /// The seqs of the messages that wait for the running turn, first the next one.
+    fn waiting_messages(&self, thread_id: &str) -> Vec<i64> {
+        let line = self.waiting_line(thread_id);
+        line.into_iter().map(|(seq, _)| seq).collect()
+    }
+
+    /// The approval that opened prompt `request_id`, while it waits for its answer.
+    fn open_approval(&self, thread_id: &str, request_id: &str) -> Result<Option<WbEvent>> {
+        if self.live(thread_id).is_none() {
+            return Ok(None);
+        }
+        let events = self
+            .reader()
+            .events_of_kinds(thread_id, &["approval", "approvalResolved"], 0, i64::MAX)?;
+        let last = events.into_iter().rev().find(|stored| match &stored.event {
+            WbEvent::Approval { request_id: id, .. } | WbEvent::ApprovalResolved { request_id: id, .. } => {
+                id == request_id
+            }
+            _ => false,
+        });
+        Ok(last
+            .map(|stored| stored.event)
+            .filter(|event| matches!(event, WbEvent::Approval { .. })))
+    }
+}
+
+impl Api {
+    /// `sendSessionMessage`: the message starts a turn, or waits for the running one to end. It is logged once for its
+    /// key.
+    pub async fn send_session_message(&self, args: &SendSessionMessageArgs) -> Done<SendSessionMessageAnswer> {
+        let session = &args.session;
+        if args.turn.is_some() {
+            return Err(Refusal::Argument(
+                "turn",
+                "Only Gateway gives a message its turn.".into(),
+            ));
+        }
+        if args.text.trim().is_empty() && args.attachments.is_empty() {
+            return Err(Refusal::Argument("text", "The message is empty.".into()));
+        }
+        let (images, files) = self.attached(session, &args.attachments)?;
+        let key = plain_name(&args.idempotency_key);
+        self.send_files_once(session, &args.text, images, files, true, Some(&key))
+            .await?;
+        let logged = self.wb.store().sent_seq(session, &key)?;
+        let seq = match logged {
+            Some(seq) => seq,
+            // A command the agent runs itself is logged with no key of its own. This session's commands go one by one.
+            None => {
+                let messages = self.wb.reader().person_messages(session)?;
+                *messages
+                    .first()
+                    .ok_or_else(|| "The message was not logged.".to_owned())?
+            }
+        };
+        let place = self.wb.waiting_messages(session).iter().position(|waits| *waits == seq);
+        Ok(SendSessionMessageAnswer {
+            turn: message_turn_id(session, seq),
+            queued: place.is_some(),
+            position: place.map(|place| u32::try_from(place + 1).unwrap_or(u32::MAX)),
+        })
+    }
+
+    /// The uploads `ids` as a message takes them: an image the agent can see, else a file on the session's computer.
+    pub(crate) fn attached(&self, session: &str, ids: &[String]) -> Done<(Vec<Image>, Vec<FileInput>)> {
+        let (mut images, mut files) = (Vec::new(), Vec::new());
+        if ids.is_empty() {
+            return Ok((images, files));
+        }
+        let root = self.attachments_root()?;
+        for id in ids {
+            let missing = |_| Refusal::Argument("attachments", format!("The session has no upload {id}."));
+            let (About { name, media_type }, path) = attachments::about(&root, session, id).map_err(missing)?;
+            let size = std::fs::metadata(&path)
+                .map_err(|error| missing(error.to_string()))?
+                .len();
+            if IMAGE_TYPES.contains(&media_type.as_str()) && size <= MAX_IMAGE_BYTES as u64 {
+                let bytes = std::fs::read(&path).map_err(|error| missing(error.to_string()))?;
+                images.push(Image {
+                    media_type,
+                    data: STANDARD.encode(bytes),
+                    name: Some(name),
+                });
+            } else {
+                files.push(FileInput {
+                    name,
+                    data: None,
+                    upload: Some(id.clone()),
+                });
+            }
+        }
+        Ok((images, files))
+    }
+
+    /// Gives new session `session` the uploads `ids`, which were sent before it had an id.
+    pub(crate) fn take_uploads(&self, session: &str, ids: &[String]) -> Done {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let root = self.attachments_root()?;
+        for id in ids {
+            attachments::take_unowned(&root, session, id)
+                .map_err(|_| Refusal::Argument("attachments", format!("There is no upload {id}.")))?;
+        }
+        Ok(())
+    }
+
+    /// `uploadAttachment`: adds a chunk. After the last one, the id a message names the file by.
+    pub async fn upload_attachment(&self, args: UploadAttachmentArgs) -> Done<Option<String>> {
+        let session = args.session.unwrap_or_else(|| attachments::NO_SESSION.to_owned());
+        let root = self.attachments_root()?;
+        let id = plain_name(&args.upload);
+        let about = About {
+            name: args.name,
+            media_type: args.media_type,
+        };
+        let upload = id.clone();
+        let added = nexus_task::spawn_blocking(move || {
+            attachments::append(&root, &session, &upload, &args.data, args.done, &about)
+        });
+        added
+            .await
+            .map_err(|error| Refusal::Refused(error.to_string()))?
+            .map_err(|reason| Refusal::Argument("data", reason))?;
+        Ok(args.done.then_some(id))
+    }
+
+    /// `changeQueuedMessage`. `message` is the turn the message will have.
+    pub async fn change_queued_message(&self, args: ChangeQueuedMessageArgs) -> Done {
+        let session = args.session;
+        let messages = self.wb.reader().person_messages(&session)?;
+        let seq = messages
+            .into_iter()
+            .find(|seq| message_turn_id(&session, *seq) == args.message)
+            .ok_or(Refusal::NoTurn)?;
+        match args.change {
+            QueueChange::Edit { text } => self.queue_edit(session, seq, text).await?,
+            QueueChange::Move { position } => {
+                let before = before(&self.wb.waiting_messages(&session), seq, position);
+                self.queue_move(session, seq, before).await?;
+            }
+            QueueChange::Hold { held } => self.queue_hold(session, seq, held).await?,
+            QueueChange::SendNow => self.queue_steer(session, seq).await?,
+            QueueChange::Cancel => self.queue_cancel(session, seq).await?,
+        }
+        Ok(())
+    }
+
+    /// `answerSessionPrompt`: with one of the decisions the prompt offers.
+    pub async fn answer_session_prompt(&self, args: AnswerSessionPromptArgs) -> Done {
+        let (session, request) = (args.session, args.request_id);
+        if args.answers.is_some() && args.decision != Asked::Allow {
+            let reason = "Only an allowed prompt has answers.".to_owned();
+            return Err(Refusal::Argument("answers", reason));
+        }
+        let opened = self
+            .wb
+            .open_approval(&session, &request)?
+            .ok_or(Refusal::PromptNotOpen)?;
+        let has_parent = self.wb.record(&session)?.summary.parent_thread_id.is_some();
+        let prompt = open_prompts::opened(&opened, has_parent).ok_or(Refusal::PromptNotOpen)?;
+        let offered = prompt.options.iter().any(|option| option.decision == args.decision);
+        let decision = match args.decision {
+            Asked::Allow if offered => Decision::Allow,
+            // Both hand the agent one of its own rules. That rule says how long it holds.
+            Asked::AllowSession | Asked::AllowAlways if offered => Decision::AllowSession,
+            Asked::Deny => Decision::Deny,
+            _ => {
+                let reason = "The prompt does not offer this decision.".to_owned();
+                return Err(Refusal::Argument("decision", reason));
+            }
+        };
+        let WbEvent::Approval { input, suggestions, .. } = &opened else {
+            return Err(Refusal::PromptNotOpen);
+        };
+        let message = args.message.filter(|message| !message.trim().is_empty());
+        let given = args.answers.as_ref();
+        if let Some(reason) = given.and_then(|given| unfit_answers(input, given)) {
+            return Err(Refusal::Argument("answers", reason));
+        }
+        let answers = match (prompt.kind, decision, &message) {
+            (PromptKind::Question, Decision::Allow, None) if given.is_none() => {
+                let reason = "An answer to a question needs its text.".to_owned();
+                return Err(Refusal::Argument("message", reason));
+            }
+            (PromptKind::Question, Decision::Allow, text) => {
+                Some(answers(input, given, text.as_deref().unwrap_or_default()))
+            }
+            _ => None,
+        };
+        let rule = match args.decision {
+            Asked::AllowSession => session_suggestion(suggestions),
+            Asked::AllowAlways => always_suggestion(suggestions),
+            _ => None,
+        };
+        let answered = self.approve(session, request, decision, message, rule, answers).await;
+        answered.map_err(|reason| match reason.as_str() {
+            REQUEST_GONE => Refusal::PromptNotOpen,
+            _ => Refusal::Refused(reason),
+        })
+    }
+
+    /// `configureSession`: another agent first, then what changes with the session's own.
+    pub async fn configure_session(&self, args: ConfigureSessionArgs) -> Done {
+        let now = self.wb.record(&args.session)?.summary;
+        let agent = match &args.agent {
+            Some(agent) => SessionAgent::parse(agent)
+                .ok_or_else(|| Refusal::Argument("agent", "This host does not know this agent.".into()))?,
+            None => now.agent,
+        };
+        let can_be_fast = driver::fast_allowed(agent, now.via);
+        if args.fast == Some(true) && !can_be_fast {
+            return Err(Refusal::Argument("fast", "This session cannot have fast mode.".into()));
+        }
+        let mut fast = args.fast.filter(|_| can_be_fast);
+        let (mut model, mut effort) = (args.model, args.effort);
+        if agent != now.agent {
+            let switch = json!({
+                "threadId": args.session,
+                "expectedAgent": now.agent,
+                "agent": agent,
+                "model": model.take().filter(|model| !model.is_empty()),
+                "effort": effort.take().filter(|effort| !effort.is_empty()),
+                "via": now.via,
+                "account": null,
+                "fast": fast.take().unwrap_or(now.fast) && can_be_fast,
+            });
+            self.call("wb_thread_switch_agent", switch).await?;
+        }
+        if model.is_none() && effort.is_none() && args.mode.is_none() && fast.is_none() {
+            return Ok(());
+        }
+        let changes = UpdateArgs {
+            thread_id: args.session.clone(),
+            model,
+            effort,
+            fast,
+            permission_mode: args.mode,
+            ..UpdateArgs::default()
+        };
+        self.thread_update(changes).await?;
+        // A running agent takes a change a moment later, and the row says only what is in force.
+        for _ in 0..AGENT_ANSWERS.1 {
+            if self.wb.pending(&args.session).is_none() {
+                break;
+            }
+            tokio::time::sleep(AGENT_ANSWERS.0).await;
+        }
+        Ok(())
+    }
+
+    /// `updateSession`.
+    pub async fn update_session(&self, args: UpdateSessionArgs) -> Done {
+        let now = self.wb.record(&args.session)?.summary;
+        if args.continue_at_reset == Some(true) && now.limited.is_none_or(|stop| stop.resets_at.is_none()) {
+            let reason = "The session does not wait for a usage limit's reset.";
+            return Err(Refusal::Argument("continueAtReset", reason.into()));
+        }
+        if let Some(name) = args.name.as_deref().filter(|name| !name.is_empty()) {
+            session_name::check(name).map_err(|reason| Refusal::Argument("name", reason))?;
+            let holder = self.wb.store().thread_named(name)?;
+            if holder.is_some_and(|holder| holder != args.session) {
+                return Err(Refusal::NameTaken);
+            }
+        }
+        let snoozed_until = args.snoozed_until.as_ref().map(snooze_end).transpose()?;
+        let changes = UpdateArgs {
+            thread_id: args.session,
+            title: args.title,
+            archived: args.archived,
+            pinned: args.pinned,
+            settled: args.settled,
+            // Brought back by the person: the merge of a pull request does not settle it again.
+            keep_listed: args.settled.filter(|settled| !settled).map(|_| true),
+            snoozed_until,
+            continue_at_reset: args.continue_at_reset,
+            name: args.name,
+            ..UpdateArgs::default()
+        };
+        self.thread_update(changes).await?;
+        Ok(())
+    }
+
+    /// `deleteSession`. Work that is only in the session's worktree keeps it.
+    pub async fn delete_session(&self, session: &str) -> Done {
+        let deleted = self.thread_delete(session).await;
+        deleted.map(drop).map_err(|reason| match reason.as_str() {
+            git::WORKTREE_UNCOMMITTED | git::WORKTREE_UNPUSHED => Refusal::Confirm(reason),
+            _ => Refusal::Refused(reason),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_position_counts_the_other_messages() {
+        let waiting = [10, 11, 12];
+        assert_eq!(before(&waiting, 12, 1), Some(10));
+        assert_eq!(before(&waiting, 10, 2), Some(12));
+        assert_eq!(before(&waiting, 10, 3), None, "last");
+        assert_eq!(before(&waiting, 10, 9), None, "past the end is last too");
+    }
+}

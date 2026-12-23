@@ -4,6 +4,7 @@ import { Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "
 import { useCore, useStored } from "./auth";
 import type { CloudAttachment } from "./cloud-attachments";
 import type { ComputerPresence } from "@nexus/kit/computer-types";
+import { shownPresence } from "./computer-off";
 import { computerState, issueText, linkStateWords, shortComputerName, STATE_WORDS, trustContext } from "./computer-status";
 import { RemoteChoice, RemoteSection, SettingsNote } from "./remote-settings-ui";
 import { useComputerLinkState } from "./use-computer-links";
@@ -14,7 +15,6 @@ import { Icon } from "./icon";
 import { Sheet, SheetRow, SheetTitle } from "./sheet";
 import { font, text, useTheme } from "./theme";
 import { useCloud } from "./cloud-store";
-import { COMPUTER_SESSIONS_ON_PHONE } from "./phone-sessions";
 
 /** Run on is available only before a session starts. Existing sessions keep their origin. */
 export function RunOn({ computerId, draft = "", attachments, onLeaveChat, canRunOnComputer = true, disabled = false, compact = false }: {
@@ -64,8 +64,6 @@ export function RunOn({ computerId, draft = "", attachments, onLeaveChat, canRun
         }} /> : null}
         {cloud.availability === "error" ? <RemoteChoice icon="refresh" label="Cloud" detail="Couldn't check Cloud. Tap to try again." onPress={cloud.refresh} /> : null}
         {cloud.availability === "unknown" ? <RemoteChoice icon="globe" label="Cloud" detail="Checking availability…" disabled onPress={() => undefined} /> : null}
-        {/* A computer is a choice only while the phone shows computer sessions (`phone-sessions.ts`). */}
-        {COMPUTER_SESSIONS_ON_PHONE ? <>
         {computers.computers.length || computers.issues.length ? <RemoteSection>Your computers</RemoteSection> : null}
         {computers.computers.map((computer) => <ComputerChoice key={computer.computerId} computer={computer} awake={computers.awake(computer)} selected={computerId === computer.computerId} onPress={() => choose(computer.computerId)} />)}
         {/* Listed but not usable here: shown with why, and not a choice. Computers says what fixes it. */}
@@ -82,7 +80,6 @@ export function RunOn({ computerId, draft = "", attachments, onLeaveChat, canRun
           });
           router.push({ pathname: "/connect", params: { from: "run-on", ...(canRunOnComputer ? {} : { returnOnly: "1" }) } });
         }} />}
-        </> : null}
       </ScrollView>
     </Sheet>
   </>;
@@ -94,7 +91,7 @@ export function RunOn({ computerId, draft = "", attachments, onLeaveChat, canRun
 function ComputerChoice({ computer, awake, selected, onPress }: { computer: ComputerPresence; awake: boolean; selected: boolean; onPress: () => void }) {
   const theme = useTheme();
   const link = useComputerLinkState(computer.computerId);
-  const state = computerState(computer, awake);
+  const state = computerState(shownPresence(computer), awake);
   const usable = state !== "off" && (link ? link.kind === "direct" || link.kind === "relay" : state === "online");
   const words = state !== "off" && link ? linkStateWords(link) : STATE_WORDS[state];
   return <RemoteChoice icon="computer" dot={usable ? theme.success : undefined} label={computer.name}

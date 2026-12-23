@@ -6,12 +6,15 @@ const ERROR_TYPES: Record<string, string> = {
   seq_ahead: "invalid_request_error",
   subscription_limit: "rate_limit_error",
   prompt_not_open: "invalid_request_error",
+  name_taken: "invalid_request_error",
   turn_not_found: "not_found",
   invalid_token: "authentication_error",
   unknown_call: "invalid_request_error",
   invalid_request: "invalid_request_error",
   session_not_found: "not_found",
   session_deleted: "not_found",
+  access_revoked: "permission_error",
+  computer_offline: "invalid_request_error",
   idempotency_key_required: "invalid_request_error",
   idempotency_key_reused: "invalid_request_error",
   path_outside_session: "invalid_request_error",
@@ -26,6 +29,9 @@ const ERROR_TYPES: Record<string, string> = {
   terminal_limit: "rate_limit_error",
   terminal_wrong_state: "invalid_request_error",
   owner_only: "permission_error",
+  feature_required: "permission_error",
+  start_refused: "invalid_request_error",
+  client_scope: "permission_error",
 };
 
 export type Answer = { ok: JsonObject } | { error: JsonObject };

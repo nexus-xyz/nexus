@@ -9,24 +9,32 @@
 //! - [`hello`]: the first frame each way, versions, features and limits.
 //! - [`error`]: the error object and its codes.
 //! - [`ops`]: the operation table, and [`args`] for each operation's arguments and answer.
+//! - [`prompt_events`]: what a prompt shows and which answers it takes, by its event.
 //! - [`rows`], [`turns`] and [`session`]: rows, turns and prompts, and what subscriptions push.
+//! - [`start`]: a new session's intent, the start it resolves to, and the values the caller may pick.
 //! - [`workspace`] and [`terminals`]: a session's files, changes and git state, and its terminals.
+//! - [`turn_events`]: how a turn ended and what it gave, by the session's events.
 //! - [`wire`]: the wire rules every type follows.
 //! - [`lint`] and [`compat`]: the checks on `protocol.json`: the wire rules, and no breaking change to a stable operation.
 //! - [`conformance`]: the scenario format and runner every server and client library must pass.
+//! - [`fuzz`]: broken frames, to test a server's reader with.
 
 pub mod args;
 pub mod compat;
 pub mod conformance;
 pub mod envelope;
 pub mod error;
+pub mod fuzz;
 pub mod hello;
 pub mod lint;
 pub mod ops;
+pub mod prompt_events;
 pub mod rows;
 pub mod schema;
 pub mod session;
+pub mod start;
 pub mod terminals;
+pub mod turn_events;
 pub mod turns;
 pub mod wire;
 pub mod workspace;

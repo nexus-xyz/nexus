@@ -64,11 +64,20 @@ pub fn prose_without_actions(view: TextView, palette: Palette) -> TextView {
 mod prose_tests {
     use gpui_kit::component::text::{TextView, TextViewState};
     use gpui_kit::{
-        AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext,
-        Window, WindowAppearance, div, px,
+        AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+        TestAppContext, TextStyle, Window, WindowAppearance, div, px,
     };
 
     use crate::palette::{Palette, ThemeChoice};
+
+    /// Every bold range of an answer gets its weight here (`vendor/README.md`, `gpui/src/style.rs`).
+    #[test]
+    fn bold_in_an_answer_is_semibold() {
+        let bold = TextStyle::default().highlight(FontWeight::BOLD);
+        assert_eq!(bold.font_weight, FontWeight::SEMIBOLD);
+        let medium = TextStyle::default().highlight(FontWeight::MEDIUM);
+        assert_eq!(medium.font_weight, FontWeight::MEDIUM);
+    }
 
     struct Response {
         text: Entity<TextViewState>,

@@ -6,7 +6,19 @@
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type JsonObject = { [key: string]: Json };
 
-export type Need = "clock" | "engine" | "backpressure" | "limits" | "workspace" | "terminals" | "guest";
+export type Need =
+  | "clock"
+  | "engine"
+  | "backpressure"
+  | "limits"
+  | "workspace"
+  | "terminals"
+  | "start"
+  | "tools"
+  | "thirdParty"
+  | "guest"
+  | "connectsOut"
+  | "computer";
 
 export interface SetupSession {
   row: JsonObject;
@@ -14,15 +26,29 @@ export interface SetupSession {
   /** The session's folder. Absent: an empty folder with a git repository. */
   workspace?: SetupWorkspace;
   terminals?: SetupTerminal[];
+  tools?: SetupTool[];
+  /** Remote control does not include it: it stays on its computer. */
+  notIncluded?: boolean;
+}
+
+/** A tool the session's agent has, and the app features it needs. */
+export interface SetupTool {
+  name: string;
+  server?: string;
+  requires?: string[];
 }
 
 /** A session's folder. With a repository, it is on branch `main`, with one commit and no upstream. */
 export interface SetupWorkspace {
   /** The folder has a git repository. Absent: true. */
   repository?: boolean;
+  /** The folders right inside that have a repository of their own. Only with no `repository`. */
+  repositories?: string[];
   files?: Record<string, SetupFile>;
   /** Symbolic links: each path and its target, as the link holds it. */
   links?: Record<string, string>;
+  /** Text files outside the folder, by their path from it, such as `../report.md`. */
+  outside?: Record<string, string>;
 }
 
 /** What a file holds now (`text` or `base64`; neither: it was deleted) and what the last commit holds (`was`). */
@@ -37,6 +63,8 @@ export interface SetupFile {
 export interface SetupTerminal {
   id: string;
   kind: string;
+  /** The whole command, of a shared one. */
+  command?: string;
   state?: string;
   output?: string;
 }
@@ -48,6 +76,29 @@ export interface Setup {
   /** Limits in place of the server's own, by their name in the hello. */
   limits?: Record<string, number>;
   sessions?: SetupSession[];
+  /** The person's organizations. */
+  orgs?: JsonObject[];
+  /** The projects the person can see. */
+  projects?: JsonObject[];
+  start?: SetupStart;
+  /** The server is a computer's engine that opened the connection itself. The scenario is Gateway. */
+  connectsOut?: boolean;
+}
+
+/**
+ * What new sessions follow. A start's field comes from the intent, then the project, then the person. Fields have
+ * their names from the intent.
+ */
+export interface SetupStart {
+  projects?: Record<string, JsonObject>;
+  person?: JsonObject;
+  /** The values there are for a field. `model` has a list for each agent, by the agent's id. */
+  choices?: JsonObject;
+  moreBases?: boolean;
+  /** The values the organization allows, for the fields it limits. */
+  policy?: Record<string, Json[]>;
+  /** The values the person allows a third-party app, for the fields they limit. */
+  app?: Record<string, Json[]>;
 }
 
 export type Step =
@@ -74,20 +125,20 @@ export interface Scenario {
 /** What the app reads next: a frame, the server's close, or nothing. */
 export type Received = { frame: JsonObject } | { closed: number } | { quiet: true };
 
-/** A server a scenario runs against, one step at a time. */
+/** A server a scenario runs against, one step at a time. A target that waits answers with promises. */
 export interface Target {
   /** Values a scenario can name with "$var:", such as a real server's `token`. The fake needs none. */
   vars?(): Vars;
-  setup(setup: Setup): void;
+  setup(setup: Setup): void | Promise<void>;
   /** Opens a new connection, closing the current one first. */
-  connect(): void;
-  send(frame: JsonObject): void;
-  receive(): Received;
-  advance(ms: number): void;
-  emit(emit: JsonObject): void;
-  emitDelta(delta: JsonObject): void;
-  pause(): void;
-  resume(): void;
+  connect(): void | Promise<void>;
+  send(frame: JsonObject): void | Promise<void>;
+  receive(): Received | Promise<Received>;
+  advance(ms: number): void | Promise<void>;
+  emit(emit: JsonObject): void | Promise<void>;
+  emitDelta(delta: JsonObject): void | Promise<void>;
+  pause(): void | Promise<void>;
+  resume(): void | Promise<void>;
 }
 
 export type Vars = Map<string, Json>;
@@ -147,16 +198,16 @@ export function matches(expected: Json, actual: Json | undefined, vars: Vars, at
   if (expected !== actual) throw new Error(`${at}: expected ${JSON.stringify(expected)}, got ${show(actual)}`);
 }
 
-/** Plays a scenario against a target. Throws at the first step that does not match, naming it. */
-export function run(scenario: Scenario, target: Target): void {
+/** Plays a scenario against a target. Rejects at the first step that does not match, naming it. */
+export async function run(scenario: Scenario, target: Target): Promise<void> {
   const vars: Vars = target.vars?.() ?? new Map();
-  target.setup(scenario.setup ?? {});
-  target.connect();
-  scenario.steps.forEach((step, index) => {
+  await target.setup(scenario.setup ?? {});
+  await target.connect();
+  for (const [index, step] of scenario.steps.entries()) {
     const fail = (message: string) => new Error(`${scenario.name} step ${index + 1}: ${message}`);
-    if ("send" in step) target.send(substitute(step.send, vars) as JsonObject);
+    if ("send" in step) await target.send(substitute(step.send, vars) as JsonObject);
     else if ("expect" in step) {
-      const got = target.receive();
+      const got = await target.receive();
       if (!("frame" in got)) throw fail(`expected ${JSON.stringify(step.expect)}, got ${JSON.stringify(got)}`);
       try {
         matches(substitute(step.expect, vars), got.frame, vars);
@@ -165,20 +216,20 @@ export function run(scenario: Scenario, target: Target): void {
       }
     } else if ("expectClose" in step) {
       for (;;) {
-        const got = target.receive();
+        const got = await target.receive();
         if ("frame" in got) continue;
         if ("closed" in got && got.closed === step.expectClose) break;
         throw fail(`expected close ${step.expectClose}, got ${JSON.stringify(got)}`);
       }
     } else if ("expectQuiet" in step) {
-      const got = target.receive();
+      const got = await target.receive();
       if (!("quiet" in got)) throw fail(`expected nothing, got ${JSON.stringify(got)}`);
-    } else if ("reconnect" in step) target.connect();
-    else if ("advance" in step) target.advance(step.advance);
-    else if ("emit" in step) target.emit(substitute(step.emit, vars) as JsonObject);
-    else if ("emitDelta" in step) target.emitDelta(substitute(step.emitDelta, vars) as JsonObject);
-    else if ("pause" in step) target.pause();
-    else if ("resume" in step) target.resume();
+    } else if ("reconnect" in step) await target.connect();
+    else if ("advance" in step) await target.advance(step.advance);
+    else if ("emit" in step) await target.emit(substitute(step.emit, vars) as JsonObject);
+    else if ("emitDelta" in step) await target.emitDelta(substitute(step.emitDelta, vars) as JsonObject);
+    else if ("pause" in step) await target.pause();
+    else if ("resume" in step) await target.resume();
     else throw fail(`unknown step ${JSON.stringify(step)}`);
-  });
+  }
 }

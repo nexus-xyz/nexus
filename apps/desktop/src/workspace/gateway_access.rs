@@ -164,6 +164,8 @@ impl AccountApp for AccountGateway {
 
     fn sync_machines(&self, machines: &crate::machines::Machines, settings: &nexus_desktop_core::settings::Settings) {
         if self.live_client().is_some() {
+            let account = self.clone();
+            machines.set_core(std::sync::Arc::new(move || account.core()));
             machines.sync(settings);
         }
     }

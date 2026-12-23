@@ -4,13 +4,13 @@
 //! - `~/.nexus`, where `nexus auth login` saves its key and a Nexus host keeps its machine key. `~/.nexus/pages`
 //!   stays writable for page edits. `~/.nexus/bin` and `~/.nexus/lib` stay readable so agents can run the CLI.
 //! - A separate CLI installation directly in the home folder gets the same protection for `bin` and `lib`.
-//! - Linux: the app's config folder (`~/.config/xyz.nexus.desktop`), where `vault.json` keeps the sign-in. The
-//!   sandbox closes the bus socket and systemd folder in `$XDG_RUNTIME_DIR` and `/run/user/<uid>` if present at launch.
-//!   It also masks known session bus paths and `~/.dbus/session-bus`. `NEXUS_DESKTOP_LINUX_KEYRING` also closes the
-//!   keyring folders.
-//!   Sockets created after launch stay open. Abstract and temporary bus addresses without a known path remain reachable
-//!   over the shared network namespace and trigger a warning. Closing the bus stops bus notifications and keyring
-//!   credential helpers. Use `GH_TOKEN` for `gh` or a file credential store for your tool.
+//! - Linux: Desktop prepares and closes its config folder, where `vault.json` keeps the sign-in.
+//!   The sandbox covers the bus socket and systemd folder in `$XDG_RUNTIME_DIR` and `/run/user/<uid>` at launch.
+//!   It also covers known session bus sockets and `~/.dbus` if present.
+//!   It covers existing runtime keyring folders when Desktop uses the Secret Service or `NEXUS_DESKTOP_LINUX_KEYRING` is on.
+//!   Desktop refuses to launch with an uncovered session bus address when it is set to use the Secret Service.
+//!   Closing the bus stops bus notifications and keyring credential helpers.
+//!   Use `GH_TOKEN` for `gh` or a file credential store for your tool.
 //! - Windows: the folder of the sealed vault, where the app keeps the sign-in in place of Credential Manager while the
 //!   switch is on. Any process of the person's can read Credential Manager, a restricted one too.
 //!
@@ -33,9 +33,9 @@
 //! - Windows: a restricted token (`nexus_process_tree::restricted`) and access rules for `NT AUTHORITY\RESTRICTED`
 //!   ([`icacls_args`]). The person's own processes never carry that SID.
 //!
-//! On Linux and macOS, the requested-secrets folder ([`secrets_base`], `~/.nexus-secrets`) is closed too, and only
-//! the launching session's folder in it is open. It is a folder of its own in the home folder: a closed folder is a
-//! mount point that the agent cannot rename, and its parent is the home folder, which the agent cannot rename either.
+//! Linux and macOS close the requested-secrets folder ([`secrets_base`], `~/.nexus-secrets`).
+//! Only the launching session's folder stays open.
+//! On Linux, a mount point covers this folder directly under the home folder.
 //! On Windows, requested-secret folders stay open because all sandboxed agents share the RESTRICTED SID.
 //!
 //! The custom ACP profile registry lives in the closed path `~/.nexus/local-acp`.
@@ -44,14 +44,11 @@
 //! On macOS, the Seatbelt deny rule covers the entry itself.
 //! Moving a data folder gives it a new installation ID, so its approvals need review again.
 //!
-//! Claude Code gets file-tool permission rules and shell sandbox settings ([`with_claude_denies`]).
+//! On Linux and Windows, Claude Code gets file-tool permission rules and shell sandbox settings ([`with_claude_denies`]).
 //! `sandbox.filesystem.denyRead` closes the protected paths, and `allowRead` reopens the readable and writable folders.
 //! `denyWrite` and file-tool rules protect read-only folders and closed folders with no reopened children.
 //! The secrets folder gets only the sandbox rule: a `Read` deny rule also covers the file commands
 //! Claude Code recognises in Bash, and no allow rule beats a deny, so it would block the agent's own secret.
-//! Claude Code's own sandbox holds only its shell commands. On macOS that sandbox is Seatbelt too, so a Claude Code
-//! with its own sandbox on is left out of this one ([`claude_sandbox_on`]) and keeps its own, with these folders
-//! denied and no command allowed to leave it (`allowUnsandboxedCommands: false`).
 //!
 //! ## What the sandbox does not cover
 //!
@@ -59,7 +56,16 @@
 //! On Linux and macOS, it also limits access to selected background service files and sockets.
 //! On those systems, it limits reads of secrets requested by other sessions.
 //! Files outside protected paths remain writable under the user's normal permissions.
+//! These include files that other programs run later, such as shell startup files, Git hooks and autostart entries.
 //! Desktop session history, transcripts, and the memory store outside protected paths remain readable and writable.
+//! With `NEXUS_DESKTOP_AGENT_EMPTY_CLI_CONFIG` on, Desktop keeps its Nexus agent config and model
+//! context under `~/.nexus/desktop-agent-state`. The sandbox closes this folder and its parent.
+//! The first launch keeps legacy model context only when the sandbox is off.
+//! The legacy files stay in place.
+//! With that setting off, a custom `NEXUS_CONFIG` outside the closed folders remains accessible.
+//! The agent's saved sessions beside that config also remain accessible.
+//! On Windows, the sandbox does not protect the parent folder of the agent state.
+//! Protection of the parents of the other closed Windows folders is not verified.
 //!
 //! Desktop leaves the sandbox off by default.
 //! With the sandbox on, Nexus's agent uses the protected installation directory and skips CLI candidates on `PATH`.
@@ -67,18 +73,43 @@
 //! With the switch on, Desktop stops a launch that needs this sandbox if the system's sandbox tool cannot run.
 //! Agent checks, sign-in, sign-out and updates follow the same platform and agent exceptions as sessions.
 //! On Linux and macOS, every session's secrets folder stays closed during probes.
+//! Desktop blocks cloud account approval on Windows while the agent sandbox is on.
 //!
-//! The app's shared terminal tools and Nexus's own agent run outside this sandbox.
+//! On Linux and macOS, agent-written commands and agent-opened shells use the session's Desktop sandbox.
+//! On Windows, sandboxed agents run commands with their own tools inside the sandbox.
+//! Commands the person writes or edits and shells they open run outside it.
+//! Agents in the Desktop sandbox cannot send input to those processes.
+//! Nexus's own agent runs outside the sandbox and is unavailable through orchestration from sandboxed sessions.
+//! On Linux and macOS, the sandbox closes the Desktop service token, socket, and outside access grants.
+//! The window and the service must use the same sandbox setting.
+//! The first sandboxed launch asks clients to approve outside access again. Existing grants stay in place.
+//! Stop a running protected Desktop service before opening an older app.
+//! On Linux and macOS, Desktop outside access uses a separate socket from the background service.
+//! `nexus sessions send` needs a separate client grant and the session's own send token.
+//! Use `inbox_send` to send messages from inside the session.
 //! On Linux, the display server remains accessible.
-//! On Linux, some local sockets remain reachable.
-//! Bubblewrap masks paths that exist at launch.
+//! On Linux, runtime bus, systemd, keyring, and `~/.dbus` paths can stay reachable if they appear after launch.
+//! The same applies to legacy service paths and outside access grants in the Desktop data folder.
+//! On Linux, replacing a covered host file can remove its cover in a running sandbox.
+//! Use real paths for closed folders when Desktop refuses a folder with a user-controlled link.
+//! Set `XDG_CONFIG_HOME` to the real configuration parent if its path contains such a link.
+//! The pinned parents are separate Linux mounts, so cross-mount renames and hard links into `~/.config` fail.
+//! Other local sockets remain reachable, including uncovered bus addresses when Desktop uses another sign-in store.
+//! Desktop does not check for sign-ins left in the keyring by an earlier setup.
 //! The CLI cannot save its usual config, logs, or sign-in under `~/.nexus` from inside the sandbox.
 //! On Linux, writes to its masked state land in a temporary filesystem and are lost.
 //! Requested-secret folders remain readable on Windows.
 //! Sandboxed Windows agents can still read the user's Credential Manager.
 //! On macOS, Codex keeps its own sandbox ([`left_out`]).
-//! On macOS, Claude Code keeps its own sandbox when enabled ([`claude_sandbox_on`]).
-//! In that case, Claude Code's settings enforce the path restrictions for its file tools and shell commands.
+//! On macOS, Desktop launch settings turn off Claude Code's Bash sandbox unless managed policy requires it.
+//! When Claude Code's sandbox is off, its own network and file rules do not apply.
+//! Desktop refuses Claude Code sessions when local managed settings require its Bash sandbox.
+//! Shell commands may fail when Claude Code requires its sandbox through remote settings Desktop cannot read.
+//! Desktop checks recognized cached policy and does not evaluate Claude Code's managed policy helper.
+//! Shared terminals and orchestration for the macOS Codex exception run without the Desktop sandbox.
+//! On macOS, sandboxed sessions can reach exempt agents, which can reach Nexus.
+//! A computer can apply this policy to queued sessions only when it knows the local session that started the tree.
+//! On macOS, agent processes that left their group can outlive a Desktop crash while the background service is off.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -186,7 +217,7 @@ pub fn plan(
                     plan.runtime_dirs.push(dir.join("keyring"));
                 }
             }
-            plan.runtime_dirs.push(home.join(".dbus/session-bus"));
+            plan.runtime_dirs.push(home.join(".dbus"));
         }
         Os::Windows => plan.closed.extend(sealed.map(Path::to_path_buf)),
         Os::Mac => {}
@@ -268,14 +299,19 @@ pub fn seatbelt_profile(plan: &Plan) -> String {
         profile.push_str(&format!("(deny file-read* file-write*\n  {})\n", filters.join("\n  ")));
     }
     // Seatbelt checks connections to Unix sockets separately from file access.
-    if !plan.files.is_empty() {
-        let sockets = plan
-            .files
-            .iter()
-            .map(|path| format!("(remote unix-socket (path-literal {}))", seatbelt_string(path)))
-            .collect::<Vec<_>>()
-            .join("\n  ");
-        profile.push_str(&format!("(deny network-outbound\n  {sockets})\n"));
+    let sockets = plan
+        .files
+        .iter()
+        .map(|path| format!("(remote unix-socket (path-literal {}))", seatbelt_string(path)))
+        .chain(
+            plan.closed
+                .iter()
+                .filter(|dir| dir.ends_with(".nexus"))
+                .map(|dir| format!("(remote unix-socket (subpath {}))", seatbelt_string(&dir.join("run")))),
+        )
+        .collect::<Vec<_>>();
+    if !sockets.is_empty() {
+        profile.push_str(&format!("(deny network-outbound\n  {})\n", sockets.join("\n  ")));
     }
     for (dirs, operations) in [(&plan.open, "file-read* file-write*"), (&plan.read_only, "file-read*")] {
         if dirs.is_empty() {
@@ -293,7 +329,7 @@ pub fn seatbelt_profile(plan: &Plan) -> String {
 /// Bubblewrap's sandbox gets its own IPC and process namespaces. It binds the file system as it is, covers each
 /// closed folder with an empty tmpfs and binds readable and writable folders back before masking runtime paths.
 /// List only paths that exist so bubblewrap does not create them on the host.
-pub fn bwrap_args(plan: &Plan, exists: &dyn Fn(&Path) -> bool) -> Vec<String> {
+pub fn bwrap_args(plan: &Plan) -> Vec<String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
     // Mount the sandbox's procfs after the root bind so it covers the host's /proc.
     let mut args = [
@@ -308,19 +344,29 @@ pub fn bwrap_args(plan: &Plan, exists: &dyn Fn(&Path) -> bool) -> Vec<String> {
     ]
     .map(String::from)
     .to_vec();
-    for dir in plan.closed.iter().filter(|dir| exists(dir)) {
+    let closed = &plan.closed;
+    // Mount the parents in this namespace so the sandbox cannot move a closed folder's parent.
+    let parents: std::collections::BTreeSet<_> = closed
+        .iter()
+        .flat_map(|dir| dir.ancestors().skip(1))
+        .filter(|parent| parent.parent().is_some() && !closed.iter().any(|dir| parent.starts_with(dir)))
+        .collect();
+    for parent in parents {
+        args.extend(["--dev-bind".into(), text(parent), text(parent)]);
+    }
+    for dir in closed {
         args.extend(["--tmpfs".into(), text(dir)]);
     }
-    for dir in plan.open.iter().filter(|dir| exists(dir)) {
+    for dir in &plan.open {
         args.extend(["--bind".into(), text(dir), text(dir)]);
     }
-    for dir in plan.read_only.iter().filter(|dir| exists(dir)) {
+    for dir in &plan.read_only {
         args.extend(["--ro-bind".into(), text(dir), text(dir)]);
     }
-    for dir in plan.runtime_dirs.iter().filter(|dir| exists(dir)) {
+    for dir in &plan.runtime_dirs {
         args.extend(["--tmpfs".into(), text(dir)]);
     }
-    for file in plan.files.iter().filter(|file| exists(file)) {
+    for file in &plan.files {
         args.extend(["--ro-bind".into(), "/dev/null".into(), text(file)]);
     }
     args
@@ -427,18 +473,6 @@ pub fn icacls_has_entry(dacl: &str, access: WindowsAccess) -> bool {
     icacls_entry_count(dacl, access) != 0
 }
 
-/// Whether Claude Code's own sandbox is on, from its settings `layers` from lowest to highest precedence (user,
-/// project, local, the launch's `--settings`, managed): the highest layer that sets `sandbox.enabled` wins. Off when
-/// none does, as in Claude Code.
-pub fn claude_sandbox_on(layers: &[Option<serde_json::Value>]) -> bool {
-    layers
-        .iter()
-        .rev()
-        .flatten()
-        .find_map(|layer| layer["sandbox"]["enabled"].as_bool())
-        .unwrap_or(false)
-}
-
 /// Claude Code's sandbox path for `path`: `~/`-relative under `home`, absolute elsewhere, with `/` separators.
 fn claude_sandbox_path(path: &Path, home: &Path) -> String {
     let slashes = |path: &Path| {
@@ -488,10 +522,9 @@ fn claude_rule(tool: &str, dir: &Path, home: &Path) -> String {
 }
 
 /// Adds path restrictions to Claude Code's inline `--settings` for its file tools and shell sandbox.
-/// With `own_sandbox`, set `allowUnsandboxedCommands: false` to keep shell commands under these restrictions.
-/// [`secrets_base`], and each other spelling of it in `shell_only`, gets only the sandbox deny: a permission rule would
-/// also refuse the agent's own secret, in its open session folder, to its shell.
-pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_sandbox: bool, shell_only: &[PathBuf]) {
+/// The secrets base and its aliases in `shell_only` get only the sandbox deny.
+/// Claude Code can then read the session's own secret in its shell.
+pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, shell_only: &[PathBuf]) {
     if plan.closed.is_empty() && plan.runtime_dirs.is_empty() && plan.files.is_empty() && plan.read_only.is_empty() {
         return;
     }
@@ -548,9 +581,6 @@ pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_
     let deny_write: Vec<_> = write_denied().map(sandbox_path).collect();
     if !deny_write.is_empty() {
         add_to(&mut settings, &["sandbox", "filesystem", "denyWrite"], deny_write);
-    }
-    if own_sandbox && let Some(sandbox) = settings["sandbox"].as_object_mut() {
-        sandbox.insert("allowUnsandboxedCommands".into(), serde_json::Value::Bool(false));
     }
     let text = settings.to_string();
     match existing {

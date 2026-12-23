@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
-    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
+    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, effort_under,
 };
 use crate::acp::{Driver, ModeMapping, Profile, ProfileKind, ThinkingLevels};
 use crate::driver::{Protocol, Start};
@@ -75,13 +75,18 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         },
         requested: |mode, _| agent_of(mode),
         confirm_opening: false,
+        listed_only: false,
         accepts_unreported_opening: false,
         at_start: mode_requires_restart,
         opening_notice: |_| None,
     }),
     auto: None,
+    mode_option: None,
+    usage: crate::acp::UsageCounts::PER_TURN,
+    context_from_usage_update: false,
     reports_auto_offered: false,
     levels: Some(ThinkingLevels {
+        listed_only: false,
         option: "effort",
         value: |effort| match effort {
             Effort::Ultra | Effort::Persistent => None,
@@ -250,13 +255,6 @@ impl Harness for Opencode {
             local_only: false,
             deny_reason_as_message: false,
             steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
-        }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        TaskControlHints {
-            update_to_stop: "OpenCode does not offer task stop in Nexus.",
-            cannot_background: "OpenCode does not offer background controls in Nexus.",
         }
     }
 

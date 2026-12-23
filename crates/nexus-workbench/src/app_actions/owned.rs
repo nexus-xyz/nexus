@@ -1,10 +1,11 @@
 //! Which sessions and projects an agent may act on: any the person owns in the organization Nexus is signed in to,
 //! in any project. Not only the caller's own subsessions.
 //!
-//! A session lives in this computer's store, under the signed-in organization's scope, so it is the person's. An
-//! account that an earlier build bound the session to for sync does not count: nothing answers for it now. Side chats
-//! belong to the session they sit beside, and are left out. Projects are this computer's list, so every one is the
-//! person's.
+//! A session synced to an account is the person's when that account is the one session sync is signed in to. Any other
+//! session lives only in this computer's store, under the signed-in organization's scope, so it is the person's too.
+//! That holds for a synced one as well while sync is off and answers for no account, unless Gateway named the signed-in
+//! person and the session was synced for another. Side chats belong to the session they sit beside, and are left out.
+//! Projects are this computer's list, so every one is the person's.
 
 use super::Targets;
 use crate::Workbench;
@@ -33,8 +34,62 @@ impl<'a> Owned<'a> {
         }
     }
 
-    fn owns(&self, record: &ThreadRecord) -> bool {
-        self.workbench.in_scope(&record.scope) && !record.summary.side_chat
+    /// Check all targets before a changing action or undo can apply any of its steps.
+    pub(crate) fn check_sandbox(
+        &self,
+        caller: &ThreadRecord,
+        action: &str,
+        args: &serde_json::Value,
+    ) -> Result<(), OrchError> {
+        use super::store::{ids, text};
+        use crate::agent_sandbox::Policy;
+        if self.workbench.sandbox_policy(&caller.summary.id, caller.summary.agent) != Policy::Desktop {
+            return Ok(());
+        }
+        let args = || super::args_object(args);
+        let check = |target: ThreadRecord| self.workbench.allow_nexus(caller, target.summary.agent);
+        match action {
+            "session.archive" | "session.restore" | "session.pin" | "session.snooze" => {
+                for id in ids(&args()?, "session_ids")? {
+                    check(self.session(&id)?)?;
+                }
+            }
+            "session.rename" | "session.open" | "session.delete" => {
+                let args = args()?;
+                let id = text(&args, "session_id")?
+                    .ok_or_else(|| OrchError::new(OrchCode::BadInput, "session_id is required."))?;
+                check(self.session(id)?)?;
+            }
+            "project.archive" | "project.restore" => {
+                let projects = ids(&args()?, "project_ids")?;
+                let records = self.workbench.store().threads(&caller.scope)?;
+                for target in records {
+                    if projects.contains(&target.summary.project_id) {
+                        check(target)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn owns(&self, record: &ThreadRecord) -> Result<bool, OrchError> {
+        if !self.workbench.in_scope(&record.scope) || record.summary.side_chat {
+            return Ok(false);
+        }
+        let id = &record.summary.id;
+        if let Some(mine) = self.workbench.synced_for_me(id)? {
+            return Ok(mine);
+        }
+        let Some(owner) = self.workbench.reader().synced_owner(id, &record.scope)? else {
+            return Ok(true);
+        };
+        let active = match self.workbench.inner.host.session_choice_identity() {
+            Some(identity) => self.workbench.reader().sign_in_person(&identity)?.flatten(),
+            None => None,
+        };
+        Ok(active.is_none_or(|person| person == owner))
     }
 }
 
@@ -46,7 +101,7 @@ impl Targets for Owned<'_> {
                 format!("No session has the id {id}."),
             ));
         };
-        if !self.owns(&record) {
+        if !self.owns(&record)? {
             return Err(OrchError::new(OrchCode::NotOwned, NOT_OWNED));
         }
         Ok(record)
@@ -54,8 +109,15 @@ impl Targets for Owned<'_> {
 
     fn sessions(&self) -> Result<Vec<ThreadRecord>, OrchError> {
         let scope = self.workbench.config().scope;
+        // Read first, then let the store go: `owns` takes it again for each session.
         let records = self.workbench.store().threads(&scope)?;
-        Ok(records.into_iter().filter(|record| self.owns(record)).collect())
+        let mut owned = Vec::new();
+        for record in records {
+            if self.owns(&record)? {
+                owned.push(record);
+            }
+        }
+        Ok(owned)
     }
 
     fn project(&self, id: &str) -> Result<Project, OrchError> {

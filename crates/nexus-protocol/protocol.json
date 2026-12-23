@@ -240,6 +240,7 @@
         "sessionEvents",
         "sessionLive",
         "sessionDelta",
+        "sessionQueue",
         "lagged",
         "subscriptionEnded"
       ],
@@ -267,6 +268,24 @@
       },
       "answer": {
         "$ref": "#/$defs/Turn"
+      }
+    },
+    {
+      "name": "listSessionTools",
+      "summary": "The agent's tools, and what each needs from an app.",
+      "level": "beta",
+      "scope": "sessions.read",
+      "servers": [
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ListSessionToolsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListSessionToolsAnswer"
       }
     },
     {
@@ -366,7 +385,7 @@
     },
     {
       "name": "configureSession",
-      "summary": "Changes the agent, the model, the effort or the mode.",
+      "summary": "Changes the agent, the model, the effort, the mode or fast mode.",
       "level": "beta",
       "scope": "sessions.steer",
       "servers": [
@@ -422,9 +441,28 @@
       }
     },
     {
+      "name": "resolveSessionStart",
+      "summary": "The start for an intent, and the values this caller may pick. Changes nothing.",
+      "level": "stable",
+      "scope": "sessions.start",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessions",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/StartIntent"
+      },
+      "answer": {
+        "$ref": "#/$defs/ResolveSessionStartAnswer"
+      }
+    },
+    {
       "name": "createSession",
       "summary": "Starts a session from an intent.",
-      "level": "beta",
+      "level": "stable",
       "scope": "sessions.start",
       "servers": [
         "gateway",
@@ -438,8 +476,7 @@
       },
       "answer": {
         "$ref": "#/$defs/CreateSessionAnswer"
-      },
-      "becomes": "stable"
+      }
     },
     {
       "name": "stopSession",
@@ -462,7 +499,7 @@
     },
     {
       "name": "updateSession",
-      "summary": "Renames, archives or unarchives a session.",
+      "summary": "Renames, names, archives, pins, settles or snoozes a session, or sets if it continues at a limit's reset.",
       "level": "stable",
       "scope": "sessions.steer",
       "servers": [
@@ -651,8 +688,27 @@
       }
     },
     {
+      "name": "readSessionOutput",
+      "summary": "Reads a file that an answer names, also one outside the session's folder.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "fullWorkspace",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ReadSessionOutputArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ReadSessionFileAnswer"
+      }
+    },
+    {
       "name": "getSessionChanges",
-      "summary": "The changed files against a turn, the base or `HEAD`.",
+      "summary": "The changed files against a turn, a commit, the session's start, the base or `HEAD`.",
       "level": "beta",
       "scope": "workspace.read",
       "servers": [
@@ -686,6 +742,25 @@
       },
       "answer": {
         "$ref": "#/$defs/GetSessionDiffAnswer"
+      }
+    },
+    {
+      "name": "listSessionDiffs",
+      "summary": "A page of the changed files with their hunks: the whole patch in few calls.",
+      "level": "beta",
+      "scope": "workspace.read",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "fullWorkspace",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ListSessionDiffsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListSessionDiffsAnswer"
       }
     },
     {
@@ -724,7 +799,7 @@
       "idempotencyKey": false,
       "pushes": [],
       "args": {
-        "$ref": "#/$defs/SessionArgs"
+        "$ref": "#/$defs/GetSessionGitArgs"
       },
       "answer": {
         "$ref": "#/$defs/SessionGit"
@@ -732,7 +807,7 @@
     },
     {
       "name": "runSessionGit",
-      "summary": "Commits, fetches, pulls, creates a branch or switches branch.",
+      "summary": "Commits, fetches, pulls, pushes, creates a branch or switches branch.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -747,6 +822,25 @@
       },
       "answer": {
         "$ref": "#/$defs/SessionGit"
+      }
+    },
+    {
+      "name": "openSessionPullRequest",
+      "summary": "Commits, pushes and opens the pull request of the session's own branch, or updates the open one.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "fullWorkspace",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/OpenSessionPullRequestArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/OpenSessionPullRequestAnswer"
       }
     },
     {
@@ -770,7 +864,7 @@
     },
     {
       "name": "openTerminal",
-      "summary": "Opens a shell in the session's folder, at a size.",
+      "summary": "Opens a shell in the session's folder, at a size, or runs one command there.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -851,7 +945,7 @@
     },
     {
       "name": "closeTerminal",
-      "summary": "Hangs up a shell and ends its processes.",
+      "summary": "Hangs up a terminal, ends its processes and takes it off the list.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -870,7 +964,7 @@
     },
     {
       "name": "changeTerminal",
-      "summary": "Runs, stops, takes, returns, shares, hides, declines or renames a shared command.",
+      "summary": "Runs, stops, takes, returns, shares, hides, declines, renames, moves, asks again or restores a shared command.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -889,29 +983,6 @@
     }
   ],
   "planned": [
-    {
-      "name": "listSessionTools",
-      "after": "getTurn",
-      "summary": "The agent's tools, and what each needs from an app.",
-      "level": "beta",
-      "scope": "sessions.read",
-      "servers": [
-        "engine"
-      ],
-      "feature": "sessions"
-    },
-    {
-      "name": "resolveSessionStart",
-      "after": "uploadAttachment",
-      "summary": "The start for an intent, and the values this caller may pick. Changes nothing.",
-      "level": "stable",
-      "scope": "sessions.start",
-      "servers": [
-        "gateway",
-        "engine"
-      ],
-      "feature": "sessions"
-    },
     {
       "name": "signInEngine",
       "after": "answerUiRequest",
@@ -941,6 +1012,12 @@
       "name": "sessionDelta",
       "payload": {
         "$ref": "#/$defs/SessionDelta"
+      }
+    },
+    {
+      "name": "sessionQueue",
+      "payload": {
+        "$ref": "#/$defs/SessionQueue"
       }
     },
     {
@@ -1024,9 +1101,19 @@
       "meaning": "No app can take the request, and the engine has no fallback."
     },
     {
+      "code": "feature_required",
+      "type": "permission_error",
+      "meaning": "Only the owner's Nexus app that offers the prompt's feature may answer it."
+    },
+    {
       "code": "start_refused",
       "type": "invalid_request_error",
       "meaning": "The caller may not use this value for a new session. `param` names the field."
+    },
+    {
+      "code": "name_taken",
+      "type": "invalid_request_error",
+      "meaning": "Another session has this name."
     },
     {
       "code": "engine_signed_out",
@@ -1036,7 +1123,7 @@
     {
       "code": "access_revoked",
       "type": "permission_error",
-      "meaning": "The person lost access to the session. It ends a subscription."
+      "meaning": "The person lost access to the session, or remote control went off. It ends a subscription."
     },
     {
       "code": "session_deleted",
@@ -1126,7 +1213,7 @@
     {
       "code": "session_local",
       "type": "invalid_request_error",
-      "meaning": "The session lives on a person's computer. Gateway does not serve it."
+      "meaning": "The session lives on a person's computer, and Gateway does not serve it: remote control does not include it."
     },
     {
       "code": "session_ended",
@@ -1137,6 +1224,11 @@
       "code": "host_offline",
       "type": "server_error",
       "meaning": "Gateway cannot reach the session's machine now."
+    },
+    {
+      "code": "computer_offline",
+      "type": "invalid_request_error",
+      "meaning": "The session's computer is offline, and this call does not wait for it."
     },
     {
       "code": "idempotency_key_required",
@@ -1260,6 +1352,36 @@
             "kind"
           ],
           "description": "The files now, against the last commit."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "session"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "All that the session changed: from where it started, to its last turn. While a turn runs, to the files now.\nOnly for a server with the `fullWorkspace` feature."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "commit"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "description": "What one commit changed, against its first parent. `id` is from `getSessionGit`. Only for a server with the\n`fullWorkspace` feature."
         }
       ],
       "description": "What the files are compared against."
@@ -1307,6 +1429,19 @@
           ],
           "description": "Words for the agent, such as why the person said no."
         },
+        "answers": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "description": "What the person answered, when the agent asked questions. Each key is the question's `id`, or its text when it\nhas none. Each value lists the choices, or the person's own words. Every question needs an answer."
+        },
         "idempotencyKey": {
           "type": "string"
         }
@@ -1323,7 +1458,7 @@
       "properties": {
         "request": {
           "type": "string",
-          "description": "The `uiRequest`'s `id`."
+          "description": "The `uiRequest`'s `id`. Closed since: `prompt_not_open`."
         },
         "answer": {
           "default": null
@@ -1390,6 +1525,89 @@
         "person"
       ],
       "description": "Who the connection acts for, and when its token ends."
+    },
+    "Background": {
+      "type": "object",
+      "properties": {
+        "waits": {
+          "type": "boolean",
+          "description": "The agent waits on some of it, so the session goes on by itself. False: only commands such as a dev server run."
+        },
+        "waiting": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many things the agent waits on, `sessions` included. 0 while `waits`: the agent did not say what."
+        },
+        "running": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many commands only run."
+        },
+        "work": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BackgroundWork"
+          },
+          "description": "The first 20: what the agent waits on, then the rest, each oldest first."
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The sessions the agent waits on."
+        }
+      },
+      "required": [
+        "waits",
+        "waiting",
+        "running",
+        "work",
+        "sessions"
+      ],
+      "description": "What a session's agent left running past its turn."
+    },
+    "BackgroundKind": {
+      "type": "string",
+      "enum": [
+        "agent",
+        "shell"
+      ],
+      "x-nexus-open": true
+    },
+    "BackgroundWork": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/BackgroundKind"
+        },
+        "title": {
+          "type": "string",
+          "description": "The sub-agent's task, or the command. Empty: the agent did not say."
+        },
+        "startedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "waits": {
+          "type": "boolean",
+          "description": "Its end wakes the agent."
+        }
+      },
+      "required": [
+        "kind",
+        "title",
+        "waits"
+      ],
+      "description": "One sub-agent or command that runs past its turn."
     },
     "BaseHash": {
       "type": [
@@ -1526,6 +1744,22 @@
       ],
       "description": "One changed file. A binary file counts no lines."
     },
+    "Choice": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "name"
+      ],
+      "description": "A value to pick, and its name for people."
+    },
     "ClientFrame": {
       "anyOf": [
         {
@@ -1559,7 +1793,7 @@
             "string",
             "null"
           ],
-          "description": "A Gateway token, or the engine's token from its token file. Never in the URL."
+          "description": "A Gateway token, or the engine's token from its token file. Never in the URL. Gateway sends none to an engine that\nconnected to it."
         },
         "client": {
           "anyOf": [
@@ -1660,19 +1894,28 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "Empty: back to the agent's default."
         },
         "effort": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "Empty: back to the model's default."
         },
         "mode": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "fast": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Send this only when the row has `fast`: elsewhere `true` is refused."
         },
         "idempotencyKey": {
           "type": "string"
@@ -1689,21 +1932,31 @@
         "row": {
           "$ref": "#/$defs/SessionRow"
         },
+        "start": {
+          "$ref": "#/$defs/SessionStart",
+          "description": "The start the server used."
+        },
         "turn": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "The first message's turn, when there was one."
+          "type": "string",
+          "description": "The first message's turn, for `getTurn`."
         }
       },
       "required": [
-        "row"
+        "row",
+        "start",
+        "turn"
       ]
     },
     "CreateSessionArgs": {
       "type": "object",
       "properties": {
+        "project": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "description": "The first message. It may be empty in `resolveSessionStart`, while the person still types."
+        },
         "where": {
           "anyOf": [
             {
@@ -1713,45 +1966,94 @@
               "type": "null"
             }
           ],
-          "description": "Where to run it. Absent: the server's default (Gateway: a cloud machine; an engine: itself)."
+          "description": "Where to run it."
         },
-        "project": {
+        "agent": {
           "type": [
             "string",
             "null"
           ]
-        },
-        "repository": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "A repository to work in, such as `github.com/acme/app`."
-        },
-        "agent": {
-          "type": "string"
         },
         "model": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The engine also takes `default`: the agent's own model, over the one that the project or the person saved."
         },
-        "text": {
+        "effort": {
           "type": [
             "string",
             "null"
           ],
-          "description": "The first message."
+          "description": "The engine also takes `default`: the model's own effort."
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the agent may do on its own, such as `plan`."
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The account or service that runs the model."
+        },
+        "worktree": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Work in a new git worktree, not in the project's folder."
+        },
+        "base": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The branch the worktree starts from. Only with a worktree."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The name of the worktree's new branch. Only with a worktree."
+        },
+        "review": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The pull request to review: its URL."
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Attachments from `uploadAttachment`."
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `account` of the start that the person saw. When another account is signed in now, the server starts\nnothing and answers `start_refused`, with `account` as its `param`. Absent: any account."
         },
         "idempotencyKey": {
           "type": "string"
         }
       },
       "required": [
-        "agent",
+        "project",
+        "text",
         "idempotencyKey"
-      ]
+      ],
+      "description": "What the caller asks for. Leave a field out to get the default. A value that `choices` does not allow gets\n`start_refused`, with `param` naming the field."
     },
     "Decision": {
       "type": "string",
@@ -1917,9 +2219,36 @@
         "window",
         "consent",
         "workspace",
-        "terminals"
+        "terminals",
+        "chatSettings",
+        "fullWorkspace",
+        "sharedCommands"
       ],
       "x-nexus-open": true
+    },
+    "FileDiff": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/ChangedFile"
+        },
+        "hunks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Hunk"
+          },
+          "description": "Empty for a binary file, and with `tooLarge`."
+        },
+        "tooLarge": {
+          "type": "boolean",
+          "description": "Its changes alone are over `limits.diffBytes`."
+        }
+      },
+      "required": [
+        "file",
+        "hunks"
+      ],
+      "description": "One changed file with its hunks."
     },
     "FileEntry": {
       "type": "object",
@@ -1943,7 +2272,7 @@
               "type": "null"
             }
           ],
-          "description": "A file's size."
+          "description": "A file's size. A `recursive` list gives none."
         },
         "ignored": {
           "type": "boolean",
@@ -1978,6 +2307,26 @@
             "null"
           ],
           "description": "The line, in a search by text. A server may shorten a long one."
+        },
+        "column": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Where the line's first match starts in the whole line, from 1, in UTF-16 units: an editor's column."
+        },
+        "mark": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where that match is in `text`."
         },
         "ignored": {
           "type": "boolean",
@@ -2068,6 +2417,13 @@
           "format": "uint32",
           "minimum": 0,
           "description": "At most `limits.changedFiles`."
+        },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A repository inside the session's folder, by its path in `repositories` of `getSessionGit`. Every path in the\nanswer stays relative to the session's folder."
         }
       },
       "required": [
@@ -2113,12 +2469,37 @@
         },
         "against": {
           "$ref": "#/$defs/Against"
+        },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in `getSessionChanges`. `path` stays relative to the session's folder."
         }
       },
       "required": [
         "session",
         "path",
         "against"
+      ]
+    },
+    "GetSessionGitArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A repository inside the session's folder, by its path in `repositories`."
+        }
+      },
+      "required": [
+        "session"
       ]
     },
     "GetTurnArgs": {
@@ -2137,7 +2518,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "Where the page of `result.text` starts, in UTF-16 units: the last answer's `nextOffset`. Absent: 0."
+          "description": "Where the page of `result.text` starts, in UTF-16 units: the last answer's `nextOffset`. Absent: 0.\nPast the text's end, or inside a character: `invalid_request`."
         },
         "waitMs": {
           "type": [
@@ -2191,11 +2572,29 @@
             "kind": {
               "type": "string",
               "const": "pull"
+            },
+            "rebase": {
+              "type": "boolean",
+              "description": "Puts the branch's own commits on top of the upstream's. On a conflict nothing changes: `git_failed`, with\nthe files in `nexus.conflicts`. Only for a server with the `fullWorkspace` feature."
             }
           },
           "required": [
             "kind"
-          ]
+          ],
+          "description": "Takes the upstream's new commits. With both sides changed, only a pull with `rebase` works."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "push"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Pushes the branch, and sets its upstream. To commit and push, send `commit` and then `push`. Only for a server\nwith the `fullWorkspace` feature."
         },
         {
           "type": "object",
@@ -2233,6 +2632,26 @@
       ],
       "description": "What git should do."
     },
+    "HandoffFrom": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "title",
+        "agent"
+      ],
+      "description": "The session that handed its work to another one, as it was then."
+    },
     "Hunk": {
       "type": "object",
       "properties": {
@@ -2255,6 +2674,13 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "heading": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The line above that git names for it, such as its function's. A server may leave it out."
         },
         "lines": {
           "type": "array",
@@ -2303,6 +2729,30 @@
         }
       },
       "description": "`lagged`: the server ended this subscription because the app fell behind. Watch again from `after`."
+    },
+    "Limited": {
+      "type": "object",
+      "properties": {
+        "resetsAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the limit resets. Absent: the agent did not say."
+        },
+        "scheduled": {
+          "type": "boolean",
+          "description": "The session goes on by itself at `resetsAt`. `updateSession` changes it with `continueAtReset`."
+        }
+      },
+      "required": [
+        "scheduled"
+      ],
+      "description": "A turn that the person's plan stopped at its usage limit."
     },
     "Limits": {
       "type": "object",
@@ -2372,6 +2822,15 @@
           "format": "uint32",
           "minimum": 0,
           "description": "The most UTF-16 units of `result.text` in one `getTurn` answer."
+        },
+        "tools": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The most tools in one `listSessionTools` page."
         },
         "fileBytes": {
           "type": [
@@ -2532,6 +2991,67 @@
         }
       }
     },
+    "ListSessionDiffsAnswer": {
+      "type": "object",
+      "properties": {
+        "diffs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileDiff"
+          },
+          "description": "By path."
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The cursor of the next page. Absent on the last page."
+        }
+      },
+      "required": [
+        "diffs"
+      ],
+      "description": "The changed files with their hunks. `getSessionChanges` gives the totals."
+    },
+    "ListSessionDiffsArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "against": {
+          "$ref": "#/$defs/Against"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `next` of the page before."
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The most files, at most `limits.changedFiles`. A page ends earlier when its lines reach `limits.diffBytes`."
+        },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in `getSessionChanges`."
+        }
+      },
+      "required": [
+        "session",
+        "against"
+      ]
+    },
     "ListSessionEventsAnswer": {
       "type": "object",
       "properties": {
@@ -2584,7 +3104,7 @@
           "items": {
             "$ref": "#/$defs/FileEntry"
           },
-          "description": "By name. The entries inside a folder need their own call."
+          "description": "By name, or by path in a `recursive` list. The entries inside a folder need their own call."
         },
         "next": {
           "type": [
@@ -2623,6 +3143,58 @@
           "format": "uint32",
           "minimum": 0,
           "description": "At most `limits.folderEntries`."
+        },
+        "recursive": {
+          "type": "boolean",
+          "description": "Every file below the folder in one list, and no folder. Only a folder the list does not go into is an entry of\nits own: one that git ignores, or another repository. Only for a server with the `fullWorkspace` feature."
+        }
+      },
+      "required": [
+        "session"
+      ]
+    },
+    "ListSessionToolsAnswer": {
+      "type": "object",
+      "properties": {
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionTool"
+          }
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The cursor of the next page. Absent on the last page."
+        }
+      },
+      "required": [
+        "tools"
+      ]
+    },
+    "ListSessionToolsArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `next` of the page before."
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "At most `limits.tools`."
         }
       },
       "required": [
@@ -2706,6 +3278,35 @@
         "terminals"
       ]
     },
+    "Listing": {
+      "type": "object",
+      "properties": {
+        "pinned": {
+          "type": "boolean",
+          "description": "Held at the top of its project."
+        },
+        "settled": {
+          "type": "boolean",
+          "description": "Done with: out of the active list, and at rest. A person's message or a new turn brings it back."
+        },
+        "snoozedUntil": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Out of the active list until this time. A time in the past is awake."
+        }
+      },
+      "required": [
+        "pinned",
+        "settled"
+      ],
+      "description": "Where people put a session in their lists. It belongs to the session, so every person and device sees the same."
+    },
     "Model": {
       "type": "object",
       "properties": {
@@ -2765,7 +3366,62 @@
         "summary",
         "options"
       ],
-      "description": "A prompt that waits on a person. It opened with an `approval` event that carries the same `requestId`.\nA `ui` prompt waits for an app that offers its `feature`."
+      "description": "A prompt that waits on a person. It opened with an `approval` event that carries the same `requestId`.\nA `ui` prompt waits for an app that offers its `feature`. That app answers with `answerUiRequest`, or says no here\nwith `deny`, the one option."
+    },
+    "OpenSessionPullRequestAnswer": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "number": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Absent when the URL holds none."
+        }
+      },
+      "required": [
+        "url"
+      ]
+    },
+    "OpenSessionPullRequestArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string",
+          "description": "Markdown."
+        },
+        "footer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestFooter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A line the person chose to put below every description."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "title",
+        "idempotencyKey"
+      ],
+      "description": "Commits every change with `title`, pushes the branch, and opens its pull request. One that is open already gets the\nnew commits, and keeps its title and text."
     },
     "OpenTerminalArgs": {
       "type": "object",
@@ -2784,6 +3440,17 @@
           "format": "uint16",
           "minimum": 0,
           "maximum": 65535
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Runs this one command in the person's login shell, and ends with it. Absent: a shell. Only for a server with the\n`sharedCommands` feature."
+        },
+        "shared": {
+          "type": "boolean",
+          "description": "The agent can read it: it is of kind `command`. Only for a server with the `sharedCommands` feature."
         },
         "idempotencyKey": {
           "type": "string"
@@ -2865,13 +3532,43 @@
             "string",
             "null"
           ],
-          "description": "The machine, for a cloud or server session."
+          "description": "The machine, for a cloud or server session, or the computer, for a local session that Gateway serves."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The computer's name, for people. Only on a local session that Gateway serves."
+        },
+        "online": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the computer is connected to Gateway now. False: the rest of the row is what Gateway last stored.\nOnly on a local session that Gateway serves."
         }
       },
       "required": [
         "kind"
       ],
       "description": "Where a session runs."
+    },
+    "PlaceChoice": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/Place"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "name"
+      ],
+      "description": "A place to pick, and its name for people."
     },
     "PlaceKind": {
       "type": "string",
@@ -2962,6 +3659,21 @@
         "state"
       ],
       "description": "A pull request, or a merge request, of the session's branch."
+    },
+    "PullRequestFooter": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "ownReposOnly": {
+          "type": "boolean",
+          "description": "Leave it out on a repository that is not the person's own."
+        }
+      },
+      "required": [
+        "text"
+      ]
     },
     "PullRequestState": {
       "type": "string",
@@ -3075,6 +3787,39 @@
       ],
       "description": "What to do to a queued message."
     },
+    "QueuedMessage": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "type": "string",
+          "description": "The id its turn will have. `changeQueuedMessage` takes it as `message`."
+        },
+        "text": {
+          "type": "string"
+        },
+        "held": {
+          "type": "boolean",
+          "description": "It waits until a person lets it go: a person held it, or in a chat the answer before it was\nstopped or failed."
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorObject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the server could not start it, such as a limit that was reached. It is `held` then."
+        }
+      },
+      "required": [
+        "turn",
+        "text",
+        "held"
+      ],
+      "description": "A message that waits for its turn. Whoever may read the session may read it."
+    },
     "ReadSessionFileAnswer": {
       "type": "object",
       "properties": {
@@ -3103,6 +3848,13 @@
           ],
           "description": "Read again with this `offset` for the next range. `null` at the end of the file. A `utf8` range ends between two\ncharacters, so it can be shorter than `length`.",
           "default": null
+        },
+        "mediaType": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the file is by its name, such as `image/png`, `video/mp4` or `application/pdf`. Absent for a name that says\nnothing. An app checks `size` before it reads all of a picture or a video."
         }
       },
       "required": [
@@ -3147,6 +3899,43 @@
         "path"
       ]
     },
+    "ReadSessionOutputArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string",
+          "description": "Relative to the session's folder, absolute, or from the home folder with `~/`."
+        },
+        "offset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bytes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the range starts, in bytes. Absent: 0."
+        },
+        "length": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The range's length in bytes, at most `limits.fileBytes`. Absent: that limit."
+        }
+      },
+      "required": [
+        "session",
+        "path"
+      ],
+      "description": "A read of a file that an answer of the session names, wherever it is on the session's computer."
+    },
     "RefreshAuthAnswer": {
       "type": "object",
       "properties": {
@@ -3172,6 +3961,37 @@
       "required": [
         "token"
       ]
+    },
+    "Repository": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Relative to the session's folder: the `repo` of other calls."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Absent on a detached `HEAD`."
+        },
+        "uncommitted": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiffTotal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What a commit would take."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "description": "A repository inside a session's folder."
     },
     "ResizeTerminalArgs": {
       "type": "object",
@@ -3204,6 +4024,28 @@
         "cols",
         "rows",
         "idempotencyKey"
+      ]
+    },
+    "ResolveSessionStartAnswer": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/SessionStart"
+        },
+        "choices": {
+          "$ref": "#/$defs/StartChoices"
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The signed-in account this start is for, as the server names it. Send it back in `createSession`. A server whose\nconnections each have one account leaves it out."
+        }
+      },
+      "required": [
+        "start",
+        "choices"
       ]
     },
     "RewindSessionArgs": {
@@ -3289,6 +4131,13 @@
         "action": {
           "$ref": "#/$defs/GitAction"
         },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A repository inside the session's folder, by its path in `repositories` of `getSessionGit`."
+        },
         "idempotencyKey": {
           "type": "string"
         }
@@ -3336,7 +4185,7 @@
         },
         "query": {
           "type": "string",
-          "description": "Plain text, in any letter case."
+          "description": "Plain text. It matches in any letter case, or only as written with `caseSensitive`."
         },
         "by": {
           "$ref": "#/$defs/SearchBy"
@@ -3360,6 +4209,10 @@
           "format": "uint32",
           "minimum": 0,
           "description": "At most `limits.searchMatches`."
+        },
+        "caseSensitive": {
+          "type": "boolean",
+          "description": "Only for a server with the `fullWorkspace` feature."
         }
       },
       "required": [
@@ -3409,6 +4262,27 @@
             "type": "string"
           },
           "description": "Attachments from `uploadAttachment`."
+        },
+        "turn": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The turn's id, when Gateway gave the message one while the person's computer was offline. Only Gateway sends it."
+        },
+        "team": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A chat: the slug of the team that pays for the answer. Absent: the person's default.\nOnly for a server with the `chatSettings` feature."
+        },
+        "webSearch": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "A chat: whether the model may search the web, from this message's turn on. Absent: as it is.\nOnly for a server with the `chatSettings` feature."
         },
         "idempotencyKey": {
           "type": "string"
@@ -3706,6 +4580,20 @@
           ],
           "description": "The branch the session started from."
         },
+        "baseBranch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The branch that `against` `base` compares with, such as `origin/main`. Absent when the branch has no other to\ncompare with: then `base` is the last commit."
+        },
+        "recordedTurns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Seq"
+          },
+          "description": "The turns whose changes `against` can give, oldest first: the number of each one's `turnEnd` event."
+        },
         "uncommitted": {
           "anyOf": [
             {
@@ -3731,12 +4619,26 @@
             "$ref": "#/$defs/PullRequest"
           },
           "default": []
+        },
+        "repositories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Repository"
+          },
+          "description": "The repositories right inside the folder, when the folder itself has none. The ones with changes come first."
+        },
+        "folder": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The folder's full path on the session's computer. Only the owner gets it."
         }
       },
       "required": [
         "repository"
       ],
-      "description": "A session's folder as git sees it."
+      "description": "A session's folder as git sees it, or the repository that `repo` names."
     },
     "SessionKind": {
       "type": "string",
@@ -3778,6 +4680,16 @@
               "type": "null"
             }
           ]
+        },
+        "queue": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/QueuedMessage"
+          },
+          "description": "The messages that wait for their turn, the next one first. A server that sends it also sends `sessionQueue` when\nit changes. Absent: the server does not say, and the row's `queued` only counts them."
         }
       },
       "required": [
@@ -3787,6 +4699,25 @@
         "prompts"
       ],
       "description": "`sessionLive`: the catch-up has ended. Live events and deltas follow."
+    },
+    "SessionQueue": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "queue": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QueuedMessage"
+          }
+        }
+      },
+      "required": [
+        "session",
+        "queue"
+      ],
+      "description": "`sessionQueue`: the messages that wait changed. It carries all of them, as in `sessionLive`."
     },
     "SessionRow": {
       "type": "object",
@@ -3863,6 +4794,111 @@
         },
         "updatedAt": {
           "$ref": "#/$defs/Time"
+        },
+        "actedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When a person last acted on it: made it, or sent it a message or a command. What an agent does never changes it.\nAbsent: use `createdAt`."
+        },
+        "attentionAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When a person last had a reason to look: a turn ended, or the agent asked something. Absent: use `updatedAt`."
+        },
+        "listing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Listing"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where people put it in their lists. A server that keeps this sends it on every row, also when all is off.\nAbsent: `updateSession` does not take `pinned`, `settled` or `snoozedUntil` here."
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "How hard the agent thinks, such as `high`. Absent: the model's default when `mode` is there, else not known."
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the agent may do on its own, such as `plan` or `acceptEdits`. A server that knows it always sends it."
+        },
+        "fast": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Fast mode: faster answers at a higher price. `configureSession` changes it.\nAbsent: this session cannot have it, because of its agent, its model or who pays, or the server does not say."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A short name that no other session has, for people and agents to call it by. Empty: it has none.\nA server that keeps names sends it on every row. Absent: `updateSession` does not take `name` here."
+        },
+        "limited": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Limited"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The person's plan refused the last turn at its usage limit. Absent once they send a message."
+        },
+        "background": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Background"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What still runs after the turn ended. Absent while a turn runs, and when nothing does."
+        },
+        "wake": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wake"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A wake-up the agent set for itself."
+        },
+        "handoffFrom": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HandoffFrom"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session that handed its work to this one, as it was then."
         }
       },
       "required": [
@@ -3880,6 +4916,60 @@
       ],
       "description": "One session, as lists and `getSession` give it."
     },
+    "SessionStart": {
+      "type": "object",
+      "properties": {
+        "where": {
+          "$ref": "#/$defs/StartPlace"
+        },
+        "agent": {
+          "$ref": "#/$defs/StartText"
+        },
+        "model": {
+          "$ref": "#/$defs/StartText",
+          "description": "`null`: the agent's default model."
+        },
+        "effort": {
+          "$ref": "#/$defs/StartText",
+          "description": "`null`: the model's default."
+        },
+        "mode": {
+          "$ref": "#/$defs/StartText"
+        },
+        "provider": {
+          "$ref": "#/$defs/StartText",
+          "description": "`null`: the agent's own sign-in."
+        },
+        "worktree": {
+          "$ref": "#/$defs/StartFlag"
+        },
+        "base": {
+          "$ref": "#/$defs/StartText",
+          "description": "`null`: no worktree."
+        },
+        "branch": {
+          "$ref": "#/$defs/StartText",
+          "description": "`null`: no worktree, or a name made from the first message."
+        },
+        "review": {
+          "$ref": "#/$defs/StartText",
+          "description": "`null`: not a review."
+        }
+      },
+      "required": [
+        "where",
+        "agent",
+        "model",
+        "effort",
+        "mode",
+        "provider",
+        "worktree",
+        "base",
+        "branch",
+        "review"
+      ],
+      "description": "The start the server would use, or used. It leaves out `project`, `text` and `attachments`: they are always the\ncaller's own. To start exactly what a preview showed, send its values as the intent."
+    },
     "SessionState": {
       "type": "string",
       "enum": [
@@ -3889,6 +4979,45 @@
         "failed"
       ],
       "x-nexus-open": true
+    },
+    "SessionTool": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What it does, in the tool's own words."
+        },
+        "server": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The MCP server it comes from. Absent: Nexus's own tool, or the agent's."
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Feature"
+          },
+          "description": "The app features it needs. Empty: it runs with no app."
+        },
+        "available": {
+          "type": "boolean",
+          "description": "Every feature it needs is there now: a connected app offers it."
+        }
+      },
+      "required": [
+        "name",
+        "requires",
+        "available"
+      ],
+      "description": "One tool the session's agent can call."
     },
     "SessionsChanged": {
       "type": "object",
@@ -3918,6 +5047,234 @@
       },
       "description": "`sessionsChanged`: the first pushes carry `reset` and the whole list, in pages, with `more` until the last page.\nLater pushes carry `rows` to add or replace and `removed` ids."
     },
+    "StartChoices": {
+      "type": "object",
+      "properties": {
+        "where": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlaceChoice"
+          }
+        },
+        "agent": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Choice"
+          }
+        },
+        "model": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Choice"
+          }
+        },
+        "effort": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Choice"
+          }
+        },
+        "mode": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Choice"
+          }
+        },
+        "provider": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Choice"
+          }
+        },
+        "worktree": {
+          "type": "array",
+          "items": {
+            "type": "boolean"
+          }
+        },
+        "base": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Choice"
+          },
+          "description": "The branches a worktree can start from, the usual one first."
+        },
+        "moreBases": {
+          "type": "boolean",
+          "description": "The repository has more branches than `base` lists. The caller may name those too.",
+          "default": false
+        }
+      },
+      "required": [
+        "where",
+        "agent",
+        "model",
+        "effort",
+        "mode",
+        "provider",
+        "worktree",
+        "base"
+      ],
+      "description": "The values this caller may pick for each field, for the start beside it: `model` lists the models of its agent.\nAn empty list: leave the field out. `branch` and `review` take any text, so they have no list."
+    },
+    "StartFlag": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "boolean"
+        },
+        "from": {
+          "$ref": "#/$defs/StartSource"
+        }
+      },
+      "required": [
+        "value",
+        "from"
+      ],
+      "description": "A field of the start that is on or off, and where its value came from."
+    },
+    "StartIntent": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "description": "The first message. It may be empty in `resolveSessionStart`, while the person still types."
+        },
+        "where": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Place"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where to run it."
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The engine also takes `default`: the agent's own model, over the one that the project or the person saved."
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The engine also takes `default`: the model's own effort."
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the agent may do on its own, such as `plan`."
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The account or service that runs the model."
+        },
+        "worktree": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Work in a new git worktree, not in the project's folder."
+        },
+        "base": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The branch the worktree starts from. Only with a worktree."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The name of the worktree's new branch. Only with a worktree."
+        },
+        "review": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The pull request to review: its URL."
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Attachments from `uploadAttachment`."
+        }
+      },
+      "required": [
+        "project",
+        "text"
+      ],
+      "description": "What the caller asks for. Leave a field out to get the default. A value that `choices` does not allow gets\n`start_refused`, with `param` naming the field."
+    },
+    "StartPlace": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/Place"
+        },
+        "from": {
+          "$ref": "#/$defs/StartSource"
+        }
+      },
+      "required": [
+        "value",
+        "from"
+      ],
+      "description": "Where the session runs, and where that value came from."
+    },
+    "StartSource": {
+      "type": "string",
+      "enum": [
+        "asked",
+        "project",
+        "person",
+        "policy",
+        "default"
+      ],
+      "x-nexus-open": true
+    },
+    "StartText": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "$ref": "#/$defs/StartSource"
+        }
+      },
+      "required": [
+        "from"
+      ],
+      "description": "A field of the start that holds text, and where its value came from."
+    },
     "StoredEvent": {
       "type": "object",
       "properties": {
@@ -3935,6 +5292,13 @@
           ],
           "description": "The turn it belongs to, when it is inside one."
         },
+        "messageId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The stored message that the event is part of, on a server that keeps a chat as messages. None: the message is not\nstored yet, such as for a tool that only started."
+        },
         "event": {
           "$ref": "#/$defs/EventBody"
         }
@@ -3944,7 +5308,7 @@
         "at",
         "event"
       ],
-      "description": "One stored event and its place in the session."
+      "description": "One stored event and its place in the session.\n\nIt never changes. A `tool` can come again as a new event, with the same `id` and its whole input: the later one counts."
     },
     "SubscriptionEnded": {
       "type": "object",
@@ -4008,6 +5372,71 @@
           ],
           "format": "int32",
           "description": "Once it ended. Absent when a signal ended it."
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The whole command it runs. Absent for a shell."
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why the agent asks for the command, in its words."
+        },
+        "folder": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The folder it started in: its full path on the session's computer."
+        },
+        "background": {
+          "type": "boolean",
+          "description": "A shared command that the agent does not wait for, such as a dev server."
+        },
+        "stopping": {
+          "type": "boolean",
+          "description": "The person asked it to stop, and it still runs."
+        },
+        "shared": {
+          "type": "boolean",
+          "description": "It is private, and the agent got the `result` of the last `share`."
+        },
+        "record": {
+          "type": "boolean",
+          "description": "Only a record: the agent's own tools ran the command, or the engine restarted since. It has no output, and takes\nonly `rename`, `restore` and `closeTerminal`."
+        },
+        "bypass": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why the agent ran it with its own tools and not here."
+        },
+        "startedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When its process started."
+        },
+        "endedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -4049,6 +5478,17 @@
                 "string",
                 "null"
               ]
+            },
+            "expected": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The text the person read. With another text by now, it does not run: `terminal_wrong_state`."
+            },
+            "private": {
+              "type": "boolean",
+              "description": "Hides it from the agent from the start."
             }
           },
           "required": [
@@ -4101,12 +5541,19 @@
             "kind": {
               "type": "string",
               "const": "share"
+            },
+            "result": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The agent gets this text and nothing else, and the terminal stays private."
             }
           },
           "required": [
             "kind"
           ],
-          "description": "The agent can read it again."
+          "description": "Shares a private terminal with the agent again. With no `result`, the agent reads what it prints from now on,\nand never what it printed while it was private."
         },
         {
           "type": "object",
@@ -4150,6 +5597,55 @@
             "title"
           ],
           "description": "Works for a shell too."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "background"
+            },
+            "on": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "on"
+          ],
+          "description": "Moves a running command to the background, where the agent does not wait for it, or back."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "askAgain"
+            },
+            "command": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Asks the person again about a command they declined. The answer gives a new terminal, which waits for them.\n`command` replaces the text."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "restore"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Brings back a command that `closeTerminal` took off the list after it ended."
         }
       ],
       "description": "What to do to a shared command. A change its state does not allow gets `terminal_wrong_state`."
@@ -4233,6 +5729,27 @@
         "lost"
       ],
       "x-nexus-open": true
+    },
+    "TextRange": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "From 0."
+        },
+        "length": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "start",
+        "length"
+      ],
+      "description": "A part of a text, in UTF-16 units."
     },
     "Time": {
       "type": "string",
@@ -4331,7 +5848,7 @@
           ],
           "format": "uint32",
           "minimum": 0,
-          "description": "The whole answer's length, in UTF-16 units."
+          "description": "The whole answer's length, in UTF-16 units. A page never cuts a character in two."
         },
         "nextOffset": {
           "type": [
@@ -4378,7 +5895,15 @@
       "type": "object",
       "properties": {
         "id": {
-          "type": "string"
+          "type": "string",
+          "description": "The open prompt's `requestId`. An app that connects while the request waits gets it with the same `id`."
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The session whose agent asks. Absent: the request belongs to no session, such as a new app that wants to connect."
         },
         "feature": {
           "$ref": "#/$defs/Feature"
@@ -4395,7 +5920,7 @@
         "feature",
         "command"
       ],
-      "description": "`uiRequest`: work that needs a screen and a person. One app that listed the feature gets it, and answers with\n`answerUiRequest`."
+      "description": "`uiRequest`: work that needs a screen and a person. One of the owner's Nexus apps that listed the feature gets it,\nand answers with `answerUiRequest`."
     },
     "UndoAppActionArgs": {
       "type": "object",
@@ -4443,6 +5968,45 @@
             "null"
           ]
         },
+        "pinned": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Send this, `settled` and `snoozedUntil` only when the row has `listing`: an older server ignores them."
+        },
+        "settled": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "`false` brings the session back, and the merge of a pull request does not settle it again."
+        },
+        "snoozedUntil": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A time in the past, such as `1970-01-01T00:00:00Z`, wakes the session."
+        },
+        "continueAtReset": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Go on by itself when the plan's usage limit resets, or not. `true` needs a row whose `limited` has `resetsAt`."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Empty: no name. Send this only when the row has `name`: an older server ignores it."
+        },
         "idempotencyKey": {
           "type": "string"
         }
@@ -4460,7 +6024,7 @@
             "string",
             "null"
           ],
-          "description": "The attachment's id for `sendSessionMessage`, after the last chunk."
+          "description": "The attachment's id for `sendSessionMessage` or `createSession`, after the last chunk."
         }
       }
     },
@@ -4468,7 +6032,11 @@
       "type": "object",
       "properties": {
         "session": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The session the message goes to. Absent: for a session that does not exist yet (`createSession`)."
         },
         "upload": {
           "type": "string",
@@ -4493,7 +6061,6 @@
         }
       },
       "required": [
-        "session",
         "upload",
         "name",
         "mediaType",
@@ -4537,6 +6104,27 @@
         "cacheWriteTokens"
       ],
       "description": "The tokens a turn used."
+    },
+    "Wake": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "setAt": {
+          "$ref": "#/$defs/Time"
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why, in the agent's words. Empty: it gave no reason."
+        }
+      },
+      "required": [
+        "at",
+        "setAt",
+        "reason"
+      ],
+      "description": "A wake-up that a session's agent set for itself."
     },
     "WatchAnswer": {
       "type": "object",
@@ -4594,6 +6182,13 @@
         },
         "against": {
           "$ref": "#/$defs/Against"
+        },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in `getSessionChanges`."
         }
       },
       "required": [
