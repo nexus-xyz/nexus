@@ -27,4 +27,7 @@ pub mod agent_thread;
 pub mod agent_trust;
 pub mod agent_vault;
 pub mod agent_watches;
+pub mod decisions;
 pub mod pane;
+pub mod reactions;
+pub mod thread_layout;
