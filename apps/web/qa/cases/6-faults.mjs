@@ -11,7 +11,8 @@ for (const status of [403, 404, 429, 500, 503]) {
     t.gateway.core.fail("watchSessions", status, { times: Infinity, retryAfterMs: status === 429 ? 2000 : undefined });
     const app = await t.open("/acme", { ready: false });
     await app.drawn();
-    const text = await app.until((x) => x.alert !== "", 15_000);
+    // After 8 seconds, and not with the next try, which can be twice as late.
+    const text = await app.until((x) => x.alert !== "", 12_000);
     await app.quiet(); await t.shot("list");
     t.note({ alert: text?.alert });
     t.check(text?.alert && !RAW.test(text.alert), `says what went wrong, got "${text?.alert}"`);
