@@ -46,6 +46,8 @@ env:
   CARGO_TERM_COLOR: always
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
+  MALLOC_CONF: "dirty_decay_ms:0,muzzy_decay_ms:0"
+  _RJEM_MALLOC_CONF: "dirty_decay_ms:0,muzzy_decay_ms:0"
 
 jobs:
   # The required check `cli`. The required checks must report on every pull request and merge group, so those events
@@ -56,12 +58,18 @@ jobs:
     # Boat (RUNNER_OPEN_M, or RUNNER_OPEN_L while it is unset) for a push to main or a merge group (reviewed code, as on
     # main), or a pull request whose author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else,
     # and no such variable: ubuntu-latest. This picks a machine; it is not a security boundary.
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && 'boat-small' || 'ubuntu-latest' }}
     timeout-minutes: 60
     permissions:
       contents: read
       actions: read # the merge queue's run on this commit, read by the decision on a push
     steps:
+      - name: "measure: start the memory sampler (temporary)"
+        working-directory: /tmp
+        run: |
+          echo "MEASURE-START runner=${{ runner.name }} attempt=${{ github.run_attempt }} nproc=$(nproc)"; free -m; df -h / /dev/shm | cat
+          awk '/^oom_kill /{print $2}' /proc/vmstat > /tmp/measure-oom0
+          nohup bash -c 'while :; do echo "$(date +%s) $(awk "/^(MemTotal|MemAvailable|SwapTotal|SwapFree|Shmem):/{printf \"%s \", \$2}" /proc/meminfo) $(cut -d" " -f1 /proc/loadavg) $(df -k --output=used /dev/shm | tail -1)"; sleep 2; done' > /tmp/measure-mem.log 2>&1 &
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           # A pull request's merge commit and its first parent, the base branch. A merge group fetches its base.
@@ -95,13 +103,24 @@ jobs:
         run: cargo clippy --locked -p nexus-cli --no-default-features --all-targets -- -D warnings
       - name: cargo nextest
         if: ${{ steps.paths.outputs.run != 'false' && github.event_name != 'pull_request' }}
+        env:
+          CARGO_BUILD_JOBS: 1
         run: cargo nextest run --locked -p nexus-cli --no-default-features
       - name: cargo clippy with default features
         if: ${{ steps.paths.outputs.run != 'false' }}
         run: cargo clippy --locked -p nexus-cli --all-targets -- -D warnings
       - name: cargo nextest with default features
         if: ${{ steps.paths.outputs.run != 'false' }}
+        env:
+          CARGO_BUILD_JOBS: 1
         run: cargo nextest run --locked -p nexus-cli
+      - name: "measure: memory and swap (temporary)"
+        if: always()
+        working-directory: /tmp
+        run: |
+          awk '{ if (min=="" || $3<min) {min=$3; at=$1}; tot=$2; sw=$4-$5; if (sw>maxsw) maxsw=sw; if ($8>maxshm) maxshm=$8; if ($7>maxload) maxload=$7 } END { printf "MEASURE mem_total_kb=%s min_available_kb=%s min_at_epoch=%s peak_swap_kb=%d peak_devshm_kb=%d peak_load1=%s samples=%d\n", tot, min, at, maxsw, maxshm, maxload, NR }' /tmp/measure-mem.log | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "MEASURE oom_kill_delta=$(( $(awk '/^oom_kill /{print $2}' /proc/vmstat) - $(cat /tmp/measure-oom0) )) $(grep -E '^(pswpin|pswpout) ' /proc/vmstat | tr '\n' ' ')" | tee -a "$GITHUB_STEP_SUMMARY"
+          sed 's/^/SAMPLE /' /tmp/measure-mem.log
 
   # The code that phone control runs only on Windows: the ConPTY relay, the console's keys and the loopback links of
   # Claude Code's hooks and Codex's app-server. Unit tests only: the agents need sign-ins, and tests/runner.rs is
