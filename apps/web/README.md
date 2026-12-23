@@ -93,7 +93,7 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - A long chat lays out only the messages on screen (`src/transcript.rs`). It follows a growing answer only while the
   end shows.
 - The browser keeps its shortcuts and its zoom (Ctrl + wheel, pinch, Ctrl + plus). The app takes Ctrl+A and Ctrl+Z only
-  in the composer.
+  in the composer, and Ctrl or Cmd + K everywhere.
 - Under 640 px wide the window shows one column: the chat list, or the open chat with a way back. A home address
   opens on the list's column from the first frame; a chat's address on the chat.
 - An address that names someone else's organization says "You don't have access to <org>", with links to the
@@ -110,6 +110,9 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
   the rest. A lost connection comes back by itself, and the app says so only when it takes a while (`src/health.rs`).
 - A new chat may search the web when its organization allows it, as on Desktop. The organization's connectors work in
   every chat by themselves. Neither has a button in the composer.
+- Ctrl + K (Cmd + K on a Mac), or the button in the head, opens the search (`src/search.rs`). It finds sessions,
+  actions, and what `GET /v1/search` finds: words in chats, people, teams, artifacts and models. A session opens in the
+  app, and the rest opens on nexus.inc in a new tab. Settings and commands of Desktop's palette are not in it yet.
 - `/` in a chat lists the person's skills and their organization's. Arrows and Enter, Tab or a press pick one, and its
   name goes into the message (`src/skills.rs`). There is no `@`: a Desktop chat has none either.
 - A message that did not go out returns to the composer. A failed answer offers "Try again".

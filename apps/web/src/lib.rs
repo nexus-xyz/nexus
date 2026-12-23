@@ -37,6 +37,7 @@ mod reading_order_tests;
 pub mod route;
 mod samples;
 pub mod saved;
+mod search;
 mod session_rows;
 mod shell;
 mod skills;
@@ -65,6 +66,7 @@ pub fn run(cx: &mut gpui_kit::App) {
     fonts::watch(cx);
     composer::bind_keys(cx);
     code::bind_keys(cx);
+    search::bind_keys(cx);
     app::open(cx);
 }
 

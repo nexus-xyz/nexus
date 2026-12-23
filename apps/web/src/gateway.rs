@@ -272,6 +272,14 @@ mod browser {
         Ok(nexus_client_core::org::web_search_offered(&settings))
     }
 
+    /// What the person signed in with `token` can see that matches `query`.
+    pub async fn search(
+        token: &str,
+        query: &str,
+    ) -> std::result::Result<Vec<nexus_client_core::search::SearchHit>, Failure> {
+        Ok(nexus_client_core::search::find(&Fetch::signed_in(token), query).await?)
+    }
+
     /// The skills that a chat of the person signed in with `token` can use.
     pub async fn skills(token: &str) -> std::result::Result<Vec<nexus_client_core::skills::Skill>, Failure> {
         Ok(nexus_client_core::skills::read(&Fetch::signed_in(token)).await?)

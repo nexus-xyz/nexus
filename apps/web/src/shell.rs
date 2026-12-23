@@ -275,6 +275,13 @@ impl NexusWeb {
                     .aria_label(name)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
             )
+            .child(
+                focusable(bar_button("search-button", Lucide::Search, palette), palette)
+                    .debug_selector(|| "search-button".into())
+                    .aria_label("Search")
+                    .tip_icon("Search")
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))),
+            )
             .when(!open, |head| {
                 head.child(
                     focusable(bar_button("title-new-chat", Lucide::SquarePen, palette), palette)
