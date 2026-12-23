@@ -663,3 +663,35 @@ fn queued_browser_stop_rechecks_source_and_owner_before_workbench_mutation() {
     drop(runner);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The engine keeps the answer of each change it did, so a call that went around it leaves none.
+fn kept_answers(dir: &Path) -> i64 {
+    let store = rusqlite::Connection::open(dir.join("workbench.sqlite3")).expect("the store opens");
+    let count = "select count(*) from command_answers";
+    store.query_row(count, [], |row| row.get(0)).expect("a count")
+}
+
+#[test]
+fn the_calls_that_views_name_go_over_the_core_protocol() {
+    let (runner, dir, _) = runner("named", Settings::default());
+    assert!(wait_for(|| runner.core().is_some()), "the engine");
+    let ask = |name, args| {
+        let answer = futures::executor::block_on(runner.call(name, args));
+        answer.expect("an answer")
+    };
+
+    // The session menu's switch.
+    ask("wb_thread_update", json!({"threadId": SESSION, "orchestration": true})).expect("switched");
+    assert_eq!(kept_answers(&dir), 1);
+    // Fork's page: this folder has no repository, so no turn has recorded changes.
+    assert_eq!(ask("wb_changed_turns", json!({"threadId": SESSION})), Ok(json!([])));
+    // The session of a page's comments, in a project that is gone: the older way's own words, and no session.
+    let start = json!({
+        "projectId": "p_gone", "agent": "claude", "model": null, "permissionMode": "default", "effort": null,
+        "via": "nexus", "text": "Answer the comments", "images": [], "worktree": null,
+    });
+    assert!(ask("wb_thread_create", start).is_err());
+
+    drop(runner);
+    let _ = std::fs::remove_dir_all(dir);
+}
