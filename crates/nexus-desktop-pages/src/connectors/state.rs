@@ -33,6 +33,7 @@ pub(super) struct ConnectorsPage {
     pub(super) side: Side,
     pub(super) gallery: gallery::Gallery,
     pub(super) columns: u16,
+    pub(super) drawer: drawer::Drawer,
     /// What each opened connector lets agents do, read when its row first opens.
     pub(super) abilities: HashMap<String, Load<Vec<Ability>>>,
     /// The connector whose abilities list is unfolded.
@@ -182,6 +183,9 @@ impl ConnectorsPage {
             return;
         }
         self.open = Some(card.connector.name.clone());
+        if self.side == Side::Mine {
+            self.drawer.open(window, cx);
+        }
         self.confirm = None;
         let name = &card.connector.name;
         if !card.connector.operations.is_empty() && !self.abilities.contains_key(name) {

@@ -142,43 +142,8 @@ impl ConnectorsPage {
         let name = card.connector.name.clone();
         let open = self.open.as_deref() == Some(name.as_str());
         let toggle_card = card.clone();
-        let dim = !card.connector.offered
-            || match self.side {
-                Side::Mine => card.connector.usable != Access::Usable,
-                Side::Org => matches!(card.group(), Group::Unavailable | Group::Off),
-            };
-        let end: AnyElement = if self.side == Side::Mine && quick_connect(card, rights) {
-            let busy = self.busy.is_some() || !self.refresh_errors.is_empty();
-            let in_flight = self.busy.as_deref() == Some(format!("{name}|user|connect").as_str());
-            let id = SharedString::from(format!("connector-quick-{name}"));
-            let label = if in_flight { "Connecting…" } else { "Connect" };
-            if busy {
-                ui::disabled_button(id, label, palette).into_any_element()
-            } else {
-                let target = name.clone();
-                let connect_card = card.clone();
-                ui::button(id, label, palette)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        // The row's own press would toggle it: this one connects, and opens the row so its line
-                        // ("Approve it at … in your browser") shows.
-                        cx.stop_propagation();
-                        if this.open.as_deref() != Some(target.as_str()) {
-                            this.toggle(&connect_card, window, cx);
-                        }
-                        this.start_oauth(target.clone(), "user", cx);
-                    }))
-                    .into_any_element()
-            }
-        } else {
-            let state = match self.side {
-                Side::Mine => row_status(card, rights),
-                Side::Org => org_status(card),
-            };
-            match state {
-                Some(state) => ui::status(state.label, tone_color(state.tone, palette), palette).into_any_element(),
-                None => div().into_any_element(),
-            }
-        };
+        let dim = !card.connector.offered || matches!(card.group(), Group::Unavailable | Group::Off);
+        let end = org_status(card).map(|state| ui::status(state.label, tone_color(state.tone, palette), palette));
         let head = ui::focusable(
             ui::card_edge(ui::card_row(), edge.above(open)).id(SharedString::from(format!("connector-{name}"))),
             palette,
@@ -194,7 +159,7 @@ impl ConnectorsPage {
                 .min_w_0()
                 .when(dim, |lines| lines.opacity(0.6)),
         )
-        .child(end)
+        .children(end)
         .child(ui::icon(
             if open {
                 Lucide::ChevronDown
@@ -207,11 +172,7 @@ impl ConnectorsPage {
             .when(open, |block| block.bg(ui::inset(palette)))
             .child(head);
         if open {
-            let details = match self.side {
-                Side::Mine => self.render_mine_details(card, rights, palette, cx),
-                Side::Org => self.render_org_details(card, rights, palette, cx),
-            };
-            block = block.child(details);
+            block = block.child(self.render_org_details(card, rights, palette, cx));
         }
         // A setup line opens Settings on this row (`Fix::open_at`).
         match super::row_anchor(&name) {
@@ -223,7 +184,9 @@ impl ConnectorsPage {
     /// An open row's well, lined up with the row's text: the card's 16px inset, the 28px tile and the row's 16px gap.
     /// Its fill is the open row's (`render_card`).
     pub(super) fn well(&self, card: &Card, palette: Palette) -> Div {
-        let mut details = v_flex().pl(px(60.)).pr(px(16.)).pt(px(2.)).pb(px(16.)).gap(px(16.));
+        let mut details = v_flex().gap(px(20.)).when(self.side == Side::Org, |details| {
+            details.pl(px(60.)).pr(px(16.)).pt(px(2.)).pb(px(16.)).gap(px(16.))
+        });
         if let Some((key, result)) = &self.notice
             && *key == card.connector.name
         {
@@ -404,12 +367,13 @@ impl ConnectorsPage {
                 }
                 if asking {
                     actions = actions.child(
-                        ui::ghost_button(SharedString::from(format!("keep-{scope}-{ix}")), "Cancel", palette).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        ui::ghost_button(SharedString::from(format!("keep-{scope}-{ix}")), "Cancel", palette)
+                            .debug_selector(|| "keep-account".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.drawer.restore_modal_focus(window, cx);
                                 this.confirm = None;
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     );
                 }
                 let id = SharedString::from(format!("disconnect-{scope}-{ix}"));
@@ -430,10 +394,14 @@ impl ConnectorsPage {
                 } else {
                     crate::row::icon_button(id, Lucide::X, "Disconnect account", palette)
                         .size(px(32.))
+                        .debug_selector(|| "disconnect-account".into())
                         .aria_label(format!("Disconnect {}", item.name))
                 };
                 actions = actions.child(disconnect.when(!busy, |button| {
-                    button.on_click(cx.listener(move |this, _, _, cx| this.disconnect(&target, cx)))
+                    button.on_click(cx.listener(move |this, _, window, cx| {
+                        this.drawer.restore_modal_focus(window, cx);
+                        this.disconnect(&target, cx)
+                    }))
                 }));
                 row = row.child(actions);
             }
@@ -501,10 +469,17 @@ impl ConnectorsPage {
                 button(id, text)
                     .on_click(cx.listener(move |this, _, _, cx| this.start_oauth(target.clone(), scope, cx)))
             };
-            form = form.child(h_flex().flex_wrap().gap(px(10.)).child(button).child(ui::note(
-                format!("You approve it at {} in your browser.", card.name),
-                palette,
-            )));
+            let footer = matches!(self.me, Load::Ready(rights) if self.footer_connect(card, rights));
+            form = form.child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(10.))
+                    .when(!footer, |row| row.child(button))
+                    .child(ui::note(
+                        format!("You approve it at {} in your browser.", card.name),
+                        palette,
+                    )),
+            );
             if connector.keyed {
                 let target = connector.name.clone();
                 form = form.child(
@@ -536,7 +511,7 @@ impl ConnectorsPage {
                 v_flex()
                     .gap(px(4.))
                     .child(ui::label(title, palette))
-                    .child(field_box(input, Some(360.), busy, palette))
+                    .child(field_box(input, Some(360.), busy, palette).max_w_full())
                     .children(field.description.clone().map(|text| ui::note(text, palette))),
             );
         }
@@ -714,7 +689,9 @@ impl Render for ConnectorsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
         match self.side {
-            Side::Mine => self.render_mine_page(palette, cx),
+            Side::Mine => self
+                .render_mine_page(palette, cx)
+                .children(self.render_drawer(palette, window, cx)),
             Side::Org => {
                 if let (Some(name), Some(Load::Ready(rules))) = (&self.open, &self.availability)
                     && let Some(rule) = rules.iter().find(|rule| &rule.name == name)
