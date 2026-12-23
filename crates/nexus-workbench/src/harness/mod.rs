@@ -45,19 +45,8 @@ pub use antigravity::args as legacy_acp_args;
 pub(crate) use launch::end_launch_leftovers;
 pub use launch::{LaunchSteps, Launching, PayerCheck, SpawnFacts, StderrFilter};
 pub use nexus::Nexus;
-
-pub(crate) fn mode_restart_notice(agent: &str) -> String {
-    format!("{agent} takes this permission mode only as it starts. Stop the session, then pick it.")
-}
-
-/// Every Nexus mode, in the default picker order.
-pub const EVERY_MODE: [PermissionMode; 5] = [
-    PermissionMode::Default,
-    PermissionMode::AcceptEdits,
-    PermissionMode::Plan,
-    PermissionMode::Auto,
-    PermissionMode::BypassPermissions,
-];
+pub(crate) use nexus_session_types::agent_facts::mode_restart_notice;
+pub use nexus_session_types::agent_facts::{EVERY_MODE, SkillProbe};
 
 /// A Nexus mode as the agent's own settings, by the agent's own names: `("--permission-mode", "auto")`,
 /// `("approvalPolicy", "on-request")`. A setting the mode has no value for is not listed. The driver sends the typed
@@ -266,13 +255,6 @@ impl SessionFeatures {
     pub fn accepts_advertised_effort(self, effort: Effort) -> bool {
         effort != Effort::Persistent || self.persistent_effort
     }
-}
-
-/// Metadata-only probes that work before the harness opens a conversation.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum SkillProbe {
-    Claude,
-    Codex,
 }
 
 /// How a process reports its native command inventory.

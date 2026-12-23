@@ -5,76 +5,53 @@
 //! The read is quiet: while the agent API has the brief off, with none today, or on any failure, the thread shows what
 //! it showed before. The page reads it when it opens, and again when the person comes back after an hour away.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{AgentPage, bubble, from_nexus, quiet_ink};
-use crate::assistant_views;
-use crate::palette::Palette;
-use crate::ui;
-use nexus_desktop_core::agent_brief::{self as words, Brief};
-use nexus_desktop_models::agent::Call;
+use nexus_assistant::agent_brief::{self as words, Brief};
+use nexus_assistant::pane::Call;
+use nexus_desktop_settings::kit as ui;
+use nexus_desktop_ui::palette::Palette;
+use web_time::Instant;
+
+use crate::thread::{bubble, from_nexus, quiet_ink};
+use crate::thread_composer::Composes;
 
 /// The brief is read again when the person comes back to the page after this long.
 const READ_AGAIN: Duration = Duration::from_secs(60 * 60);
 /// The brief's avatar keeps its own turn, apart from the thread's entries.
 const AVATAR_ID: usize = 1_000_000;
 
-/// The brief on show.
-pub struct Shown {
-    pub brief: Brief,
-}
-
 /// The brief's read: what shows, the call in flight, and when it was last asked.
 #[derive(Default)]
 pub struct BriefState {
-    pub shown: Option<Shown>,
+    pub shown: Option<Brief>,
     read_at: Option<Instant>,
     _read: Option<Task<()>>,
 }
 
-impl AgentPage {
+/// A page that opens its thread with the brief.
+pub trait Briefed: Composes {
+    fn brief_state(&mut self) -> &mut BriefState;
+
     /// Ask for today's brief. Its answer replaces the one shown: off, none today or a failure shows none, as the web.
-    pub(super) fn read_brief(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.brief.read_at = Some(Instant::now());
-        self.brief._read = Some(assistant_views::call(
-            &self.ctx,
-            Call::Brief,
-            window,
-            cx,
-            |page, reply, _, _| {
-                let Some(brief) = words::brief_to_show(reply.status, reply.body.as_ref()) else {
-                    page.brief.shown = None;
-                    return;
-                };
-                if page.brief.shown.as_ref().is_some_and(|shown| shown.brief == brief) {
-                    return;
-                }
-                page.brief.shown = Some(Shown { brief });
-            },
-        ));
+    fn read_brief(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let read = self.answer_of(Call::Brief, window, cx, |page, reply, _, _| {
+            page.brief_state().shown = words::brief_to_show(reply.status, reply.body.as_ref());
+        });
+        let state = self.brief_state();
+        state.read_at = Some(Instant::now());
+        state._read = Some(read);
     }
 
     /// The person came back: read the brief again once it is an hour old, so a new morning shows its own.
-    pub fn brief_on_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.brief.read_at.is_some_and(|at| at.elapsed() >= READ_AGAIN) {
+    fn brief_on_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.brief_state().read_at.is_some_and(|at| at.elapsed() >= READ_AGAIN) {
             self.read_brief(window, cx);
         }
-    }
-
-    /// Read the brief now, as an hour away would.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn read_brief_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.read_brief(window, cx);
-    }
-
-    /// Today's brief, as the test reads it.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn brief(&self) -> Option<&Brief> {
-        self.brief.shown.as_ref().map(|shown| &shown.brief)
     }
 }
 
@@ -85,8 +62,7 @@ fn clock(at: &str) -> Option<String> {
 }
 
 /// The brief's row (A1·A): Nexus's avatar beside the greeting's bubble and the body's, and the clock.
-pub(super) fn row(shown: &Shown, palette: Palette) -> Div {
-    let brief = &shown.brief;
+pub fn row(brief: &Brief, palette: Palette) -> Div {
     let has_body = !brief.lines.is_empty();
     let head = bubble(palette, !has_body).child(brief.head.clone());
     let body =

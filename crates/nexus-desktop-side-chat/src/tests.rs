@@ -480,6 +480,7 @@ fn command_permission_uses_a_card_and_keeps_the_draft(cx: &mut TestAppContext) {
                 input: serde_json::json!({"command":"cargo test\n--workspace"}),
                 suggestions: vec![],
                 answer: None,
+                review: Default::default(),
                 moved: false,
                 message: None,
             }];
@@ -728,6 +729,7 @@ fn remember_shows_its_rules_inside_the_side_tray(cx: &mut TestAppContext) {
                     "rules": [{"toolName": "Bash", "ruleContent": "git checkout:*"}]}),
             }],
             answer: None,
+            review: Default::default(),
             moved: false,
             message: None,
         }];

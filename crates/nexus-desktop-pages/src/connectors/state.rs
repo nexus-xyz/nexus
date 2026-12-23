@@ -33,6 +33,7 @@ pub(super) struct ConnectorsPage {
     pub(super) side: Side,
     pub(super) gallery: gallery::Gallery,
     pub(super) columns: u16,
+    pub(super) drawer: drawer::Drawer,
     /// What each opened connector lets agents do, read when its row first opens.
     pub(super) abilities: HashMap<String, Load<Vec<Ability>>>,
     /// The connector whose abilities list is unfolded.
@@ -86,6 +87,7 @@ impl ConnectorsPage {
 
     pub(super) fn load(&mut self, cx: &mut Context<Self>) {
         self.revision += 1;
+        self.accounts_revision += 1;
         self.chat = None;
         self.chat_editor = Default::default();
         self.access_review = None;
@@ -179,11 +181,18 @@ impl ConnectorsPage {
             self.chat_editor.review = None;
         }
         if self.open.as_deref() == Some(card.connector.name.as_str()) {
-            self.open = None;
-            cx.notify();
+            if self.side == Side::Mine {
+                self.dismiss(window, cx);
+            } else {
+                self.open = None;
+                cx.notify();
+            }
             return;
         }
         self.open = Some(card.connector.name.clone());
+        if self.side == Side::Mine {
+            self.drawer.open(window, cx);
+        }
         self.confirm = None;
         let name = &card.connector.name;
         let needs_detail = match self.side {
@@ -321,6 +330,17 @@ impl ConnectorsPage {
             || self.chat_editor.review.is_some()
     }
 
+    fn may_manage_account(&self, scope: &str) -> bool {
+        let Load::Ready(rights) = &self.me else { return false };
+        !self.account_action_busy()
+            && self.ctx.gateway.current()
+            && match (self.side, scope) {
+                (Side::Mine, "user") => rights.own,
+                (Side::Org, "org") => rights.manage,
+                _ => false,
+            }
+    }
+
     /// Connect an account with a key form.
     pub(super) fn connect(
         &mut self,
@@ -329,7 +349,7 @@ impl ConnectorsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.account_action_busy() {
+        if !self.may_manage_account(scope) {
             return;
         }
         let mut body = Map::new();
@@ -354,11 +374,14 @@ impl ConnectorsPage {
                 input.update(cx, |input, cx| input.set_value("", window, cx));
             }
         }
+        self._oauth_poll = Task::ready(());
+        let revision = self.revision;
         let name = connector.name.clone();
         self.busy = Some(format!("{name}|{scope}|connect"));
         let path = wire::connect(&name);
         let request = self.ctx.gateway.request(Verb::Post, path, Some(Value::Object(body)));
         fetch(cx, request, move |this, answer, cx| match answer {
+            _ if this.revision != revision || !this.ctx.gateway.current() => this.busy = None,
             Ok(answer) => {
                 let accounts: Vec<String> = parse_connections(&answer)
                     .iter()
@@ -380,67 +403,39 @@ impl ConnectorsPage {
 
     /// Connect with OAuth: the vendor's consent page opens in the browser, and Nexus UI finishes it.
     pub(super) fn start_oauth(&mut self, connector: String, scope: &'static str, cx: &mut Context<Self>) {
-        if self.account_action_busy() {
+        self.begin_oauth(connector, scope, None, cx);
+    }
+
+    pub(super) fn begin_oauth(
+        &mut self,
+        connector: String,
+        scope: &'static str,
+        reconnect: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.may_manage_account(scope) {
             return;
         }
+        self._oauth_poll = Task::ready(());
+        let revision = self.revision;
         self.busy = Some(format!("{connector}|{scope}|connect"));
         let request = super::oauth_request(&self.ctx.gateway, &connector, scope);
         fetch(cx, request, move |this, answer, cx| {
+            if this.revision != revision || !this.ctx.gateway.current() {
+                this.busy = None;
+                return;
+            }
             match super::authorize_url(answer) {
-                Ok(url) => {
-                    crate::external_link::open(&url, cx);
-                    let name = connector_name(&connector);
-                    this.done(
-                        &connector,
-                        Ok(format!(
-                            "Approve it at {name} in your browser. The account shows here when you're done."
-                        )),
-                    );
-                    this.watch_oauth(connector.clone(), cx);
-                }
+                Ok(url) => this.open_consent(url, connector, scope, reconnect, cx),
                 Err(error) => this.done(&connector, Err(error)),
             }
         });
         cx.notify();
     }
 
-    /// How many accounts the last read of the connections lists for a connector.
-    fn accounts_of(&self, connector: &str) -> usize {
-        match &self.connections {
-            Load::Ready(items) => items.iter().filter(|item| item.connector == connector).count(),
-            _ => 0,
-        }
-    }
-
-    /// Re-read the connections every few seconds, for a few minutes, until the connector has one more account than it
-    /// had when the browser opened. Nexus UI finishes the OAuth handshake, so the app only sees its result.
-    fn watch_oauth(&mut self, connector: String, cx: &mut Context<Self>) {
-        const EVERY: std::time::Duration = std::time::Duration::from_secs(3);
-        const TRIES: usize = 100;
-        let before = self.accounts_of(&connector);
-        self._oauth_poll = cx.spawn(async move |this, cx| {
-            for _ in 0..TRIES {
-                cx.background_executor().timer(EVERY).await;
-                let landed = this.update(cx, |this, cx| {
-                    let landed = this.accounts_of(&connector) > before;
-                    if !landed {
-                        this.load_connections(cx);
-                    } else if connector == "github" {
-                        // The cloud setup card and each project's setup status read GitHub: they read again.
-                        cx.set_global(crate::CloudSetupChanged);
-                    }
-                    landed
-                });
-                if !matches!(landed, Ok(false)) {
-                    break;
-                }
-            }
-        });
-    }
-
     /// Disconnect an account: the first click asks, the second does it.
     pub(super) fn disconnect(&mut self, item: &Connection, cx: &mut Context<Self>) {
-        if self.account_action_busy() {
+        if !self.may_manage_account(&item.scope) {
             return;
         }
         let picked = (item.connector.clone(), item.account.clone(), item.scope.clone());
@@ -450,12 +445,15 @@ impl ConnectorsPage {
             return;
         }
         self.confirm = None;
+        self._oauth_poll = Task::ready(());
+        let revision = self.revision;
         let connector = item.connector.clone();
         let account_name = item.name.clone();
         self.busy = Some(format!("{connector}|{}|disconnect", item.account));
         let path = wire::disconnect(&connector, &item.account, item.scope == "org");
         let request = self.ctx.gateway.request(Verb::Delete, path, None);
         fetch(cx, request, move |this, answer, cx| match answer {
+            _ if this.revision != revision || !this.ctx.gateway.current() => this.busy = None,
             Ok(answer) => {
                 let gone = parse_disconnected(&answer).unwrap_or(account_name);
                 this.done(

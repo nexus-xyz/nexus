@@ -64,6 +64,120 @@ fn narrow_connector_settings_keeps_navigation_without_changing_the_sidebar(cx: &
     assert!(workspace.read_with(cx, |workspace, _| workspace.sidebar.open));
 }
 
+#[gpui_kit::test]
+fn escape_stays_in_settings_after_a_drawer_control_disappears(cx: &mut TestAppContext) {
+    use crate::gateway::Verb;
+    use serde_json::json;
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    backend.answers.lock().unwrap().extend([
+        (
+            Verb::Get,
+            nexus_client::account::TENANT.into(),
+            json!({"permissions":["connections.manage_own"]}),
+        ),
+        (
+            Verb::Get,
+            nexus_client::connectors::CATALOG.into(),
+            json!({"connectors":[{"name":"github","connects":["user"],"usable":true}]}),
+        ),
+        (
+            Verb::Get,
+            nexus_client::connectors::CONNECTIONS.into(),
+            json!({"connections":[{"connector":"github","scope":"user","status":"active","account":"one"}]}),
+        ),
+    ]);
+    let (workspace, cx) = fixture(cx, &backend);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_settings(SettingsSection::Page(PageId::Connectors), window, cx);
+    });
+    // The slide uses wall time, not the test executor's clock. Click only fully visible controls.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.simulate_resize(gpui_kit::size(px(390.), px(820.)));
+    draw(cx);
+    for selector in ["connector-github", "disconnect-account", "keep-account"] {
+        let target = cx.debug_bounds(selector).expect(selector);
+        assert!(target.right() <= px(390.), "{selector}: {target:?}");
+        cx.simulate_click(target.center(), Modifiers::none());
+        draw(cx);
+    }
+    assert!(cx.debug_bounds("keep-account").is_none());
+    cx.update(|window, cx| {
+        assert!(
+            gpui_kit::base::active_focus_trap(window, cx).is_some(),
+            "Cancel left the modal"
+        );
+        // A disappearing control must not let the parent consume Escape, even before focus recovers.
+        window.blur(cx);
+    });
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("settings").is_some());
+    assert!(cx.debug_bounds("connector-details").is_none());
+}
+
+#[gpui_kit::test]
+fn connector_details_keep_settings_focus_and_scroll(cx: &mut TestAppContext) {
+    use crate::gateway::Verb;
+    use serde_json::json;
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let services: Vec<_> = (0..30)
+        .map(|i| json!({"name":format!("service{i:02}"),"connects":["user"],"offered":true,"usable":true}))
+        .collect();
+    backend.answers.lock().unwrap().extend([
+        (
+            Verb::Get,
+            nexus_client::account::TENANT.into(),
+            json!({"permissions":["connections.manage_own"]}),
+        ),
+        (
+            Verb::Get,
+            nexus_client::connectors::CATALOG.into(),
+            json!({"connectors": services}),
+        ),
+        (
+            Verb::Get,
+            nexus_client::connectors::CONNECTIONS.into(),
+            json!({"connections":[]}),
+        ),
+    ]);
+    let (workspace, cx) = fixture(cx, &backend);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.sidebar.open = true;
+        workspace.open_settings(SettingsSection::Page(PageId::Connectors), window, cx);
+    });
+    cx.simulate_resize(gpui_kit::size(px(1280.), px(820.)));
+    draw(cx);
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.settings.scroll.set_offset(point(px(0.), px(-250.)));
+        cx.notify();
+    });
+    draw(cx);
+    let tile = cx.debug_bounds("connector-service06").expect("connector tile");
+    cx.simulate_click(tile.center(), Modifiers::none());
+    draw(cx);
+    assert!(cx.debug_bounds("connector-details").is_some());
+    for key in ["ctrl-f", "ctrl-k", "ctrl-j", "ctrl-,", "tab", "shift-tab"] {
+        cx.simulate_keystrokes(key);
+        draw(cx);
+        cx.update(|window, cx| {
+            let trap = gpui_kit::base::active_focus_trap(window, cx).expect("drawer focus trap");
+            assert!(trap.contains_focused(window, cx), "{key}");
+        });
+    }
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("connector-details").is_none());
+    assert!(cx.debug_bounds("settings").is_some());
+    assert_eq!(cx.debug_bounds("connector-service06"), Some(tile));
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.settings.scroll.offset().y, px(-250.))
+    });
+}
+
 fn pending(
     workspace: &mut Workspace,
     window: &mut gpui_kit::Window,

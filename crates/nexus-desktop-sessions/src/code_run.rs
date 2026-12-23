@@ -4439,6 +4439,8 @@ pub mod tests {
             enabled: true,
             max_runs_per_day: None,
             catch_up: false,
+            overlap: Default::default(),
+            timeout_minutes: None,
         };
         // Saved two hours ago: its next run was an hour ago.
         let schedule = Schedule::build(input, "s_missed".into(), None, None, now - 2 * 3_600_000, &chrono::Utc)
