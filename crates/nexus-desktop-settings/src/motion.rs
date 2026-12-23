@@ -17,7 +17,7 @@ pub fn render(
     status: Option<&RowStatus>,
     palette: Palette,
     change: impl Fn(&bool, &mut Window, &mut App) + 'static,
-) -> impl IntoElement + use<> {
+) -> Div {
     let detail = if zoom::system_reduces_motion() {
         tr("Shows things in place, with no slides or breathing dots. Your system asks for it too.")
     } else {
