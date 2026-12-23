@@ -2,6 +2,7 @@
 // (crates/nexus-protocol-fake): both play every scenario in crates/nexus-protocol/conformance. It keeps no byte
 // limit and does not merge waiting deltas: a queue fills by message count only.
 import type { Json, JsonObject, Received, Setup, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
+import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { type Answer, Refusal } from "./fake-refusal";
 import { refused, resolveStart } from "./fake-start";
 import { changeQueue, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
@@ -57,6 +58,11 @@ const INTERNAL = new Set([
   "writeSessionFile",
   "runSessionGit",
   "openSessionPullRequest",
+  "writeSessionUpload",
+  "getSessionPullRequests",
+  "changeSessionPullRequests",
+  "getProjectCommands",
+  "setProjectCommands",
   "listTerminals",
   "openTerminal",
   "watchTerminal",
@@ -86,6 +92,9 @@ const CHANGES_STATE = new Set([
   "writeSessionFile",
   "runSessionGit",
   "openSessionPullRequest",
+  "writeSessionUpload",
+  "changeSessionPullRequests",
+  "setProjectCommands",
   "openTerminal",
   "writeTerminal",
   "resizeTerminal",
@@ -134,6 +143,11 @@ const REQUIRED: Record<string, string[]> = {
   getSessionGit: ["session"],
   runSessionGit: ["session", "action"],
   openSessionPullRequest: ["session", "title"],
+  writeSessionUpload: ["session", "path", "attachment", "baseSha256"],
+  getSessionPullRequests: ["session"],
+  changeSessionPullRequests: ["session", "change"],
+  getProjectCommands: [],
+  setProjectCommands: ["commands"],
   listTerminals: ["session"],
   openTerminal: ["session", "cols", "rows"],
   watchTerminal: ["session", "terminal"],
@@ -207,6 +221,8 @@ interface Session {
   tools: SetupTool[];
   /** Remote control does not include it: it stays on its computer. */
   notIncluded: boolean;
+  /** The URLs of its linked pull requests, the latest last. */
+  pullRequests: string[];
 }
 
 interface Queued {
@@ -306,6 +322,8 @@ export class FakeServer implements Target {
   private sessionCounter = 100;
   private attachmentCounter = 100;
   private attachments = new Set<string>();
+  private uploads = new FakeUploads();
+  private commands = new FakeCommands();
   private start: SetupStart = {};
   private account: Pick<Setup, "orgs" | "projects"> = {};
   private uiWaits: UiWait[] = [];
@@ -361,6 +379,7 @@ export class FakeServer implements Target {
       terminals: [],
       tools: [],
       notIncluded: false,
+      pullRequests: [],
     };
   }
 
@@ -515,7 +534,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "workspaceExtras"],
       limits: this.limits,
       now: this.now(),
     };
@@ -692,6 +711,10 @@ export class FakeServer implements Target {
         return resolveStart(this.start, args, this.app.thirdParty);
       case "answerUiRequest":
         return this.answerRequest(args, after);
+      case "getSessionPullRequests":
+        return pullsOf(this.session(args.session));
+      case "getProjectCommands":
+        return this.commands.of(this.namedProject(args));
       default:
         return this.readWorkspace(name, args, after);
     }
@@ -706,9 +729,23 @@ export class FakeServer implements Target {
       if (!projects.some((project) => project.id === PROJECT.id)) this.account.projects = [...projects, PROJECT];
       return { project: PROJECT };
     }
+    if (name === "setProjectCommands") return this.commands.set(this.namedProject(args), args.commands);
     const session = this.session(args.session);
     const sessionId = String(args.session);
     switch (name) {
+      case "changeSessionPullRequests":
+        if (changePulls(session, args.change as JsonObject) && !session.running && session.prompts.size === 0) {
+          relist(session, { settled: true });
+          if ((args.change as JsonObject).archive === true) session.row.archived = true;
+        }
+        return pullsOf(session);
+      case "writeSessionUpload": {
+        const bytes = this.uploads.of(args);
+        const sha256 = session.workspace.write(String(args.path), bytes, args.baseSha256, Infinity);
+        this.uploads.used(args);
+        after.push(() => this.changed(sessionId));
+        return { sha256, size: bytes.length };
+      }
       case "sendSessionMessage": {
         const setting = ["team", "webSearch"].find((name) => args[name] !== undefined);
         if (setting && session.row.kind !== "chat") {
@@ -821,6 +858,21 @@ export class FakeServer implements Target {
     }
   }
 
+  /** The project that a call names, or the one of the session it names. */
+  private namedProject({ project, session }: JsonObject): string {
+    if ((project === undefined) === (session === undefined)) {
+      throw new Refusal("invalid_request", "Name a project or a session.", "project");
+    }
+    if (project !== undefined) {
+      const known = (this.account.projects ?? []).some(({ id }) => id === project);
+      if (!known) throw new Refusal("invalid_request", "There is no such project.", "project");
+      return String(project);
+    }
+    const own = this.session(session).row.project;
+    if (typeof own !== "string") throw new Refusal("invalid_request", "The session has no project.", "session");
+    return own;
+  }
+
   // Sessions on a person's computer.
 
   /** Gateway sees only what remote control includes. Gateway shows a computer's sessions to nobody but their owner. */
@@ -894,12 +946,14 @@ export class FakeServer implements Target {
     return { row, start, turn };
   }
 
-  /** The fake keeps no bytes: the last chunk gives the attachment its id. */
+  /** The last chunk gives the attachment its id. */
   private upload(args: JsonObject): JsonObject {
     if (args.session !== undefined) this.session(args.session);
+    this.uploads.keep(args);
     if (args.done !== true) return { attachment: null };
     const id = `at_${this.attachmentCounter++}`;
     this.attachments.add(id);
+    this.uploads.end(args, id);
     return { attachment: id };
   }
 

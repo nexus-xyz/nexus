@@ -600,6 +600,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "computer/05-owner-only",
     "engine/01-sign-in",
     "engine/02-add-project",
+    "engine/03-project-commands",
     "start/01-resolve",
     "start/02-refused",
     "start/03-narrowed",
@@ -640,6 +641,9 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "workspace/17-push",
     "workspace/18-outputs",
     "workspace/19-shared-extras",
+    "workspace/20-write-upload",
+    "workspace/21-pull-requests",
+    "workspace/22-extras-owner-only",
 ];
 
 /// Every scenario, from the crate itself. For a server in another repository, whose tests have no checkout of this one.

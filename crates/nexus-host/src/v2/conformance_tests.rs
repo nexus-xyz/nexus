@@ -97,7 +97,7 @@ const OLDER: &str = "cs_old";
 /// (`start_resolver`'s shared cases cover its rules).
 const NOT_PLAYED: &[&str] = &["computer", "start"];
 
-const SCOPE: &str = "gw|org_1";
+pub(super) const SCOPE: &str = "gw|org_1";
 
 fn ms(row: &Value, field: &str) -> i64 {
     let text = row[field].as_str().unwrap_or_default();

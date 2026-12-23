@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::args::*;
+use crate::extras::*;
 use crate::start::*;
 use crate::terminals::*;
 use crate::workspace::*;
@@ -130,6 +131,7 @@ const ACCOUNT: Option<&str> = Some("account");
 const ACTIONS: Option<&str> = Some("actions");
 const WORKSPACE: Option<&str> = Some("workspace");
 const FULL_WORKSPACE: Option<&str> = Some("fullWorkspace");
+const WORKSPACE_EXTRAS: Option<&str> = Some("workspaceExtras");
 const TERMINALS: Option<&str> = Some("terminals");
 const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
 
@@ -328,6 +330,31 @@ operations! {
     /// Commits, pushes and opens the pull request of the session's own branch, or updates the open one.
     OpenSessionPullRequest = "openSessionPullRequest" (OpenSessionPullRequestArgs => OpenSessionPullRequestAnswer) {
         scope: None, level: Internal, servers: Both, feature: FULL_WORKSPACE, changes_state: true,
+        pushes: []
+    }
+    /// Writes a file from an upload, if it still has the `sha256` the app read: for one over `limits.fileBytes`.
+    WriteSessionUpload = "writeSessionUpload" (WriteSessionUploadArgs => WriteSessionFileAnswer) {
+        scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: true,
+        pushes: []
+    }
+    /// The pull requests that are linked to a session, and the branches its agent pushed.
+    GetSessionPullRequests = "getSessionPullRequests" (SessionArgs => SessionPullRequests) {
+        scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: false,
+        pushes: []
+    }
+    /// Links pull requests to a session, takes them off, or says that one merged.
+    ChangeSessionPullRequests = "changeSessionPullRequests" (ChangeSessionPullRequestsArgs => SessionPullRequests) {
+        scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: true,
+        pushes: []
+    }
+    /// The shell commands that the person keeps for a project.
+    GetProjectCommands = "getProjectCommands" (GetProjectCommandsArgs => ProjectCommands) {
+        scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: false,
+        pushes: []
+    }
+    /// Replaces them. It starts none.
+    SetProjectCommands = "setProjectCommands" (SetProjectCommandsArgs => ProjectCommands) {
+        scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: true,
         pushes: []
     }
     /// The session's terminals: the person's shells and the shared commands.

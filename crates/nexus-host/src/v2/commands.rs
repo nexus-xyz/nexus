@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, project, read};
+use super::extras;
 use crate::server::Peer;
 
 /// The operations this host offers that change something.
@@ -62,12 +63,18 @@ const ON_TERMINAL: &[&str] = &[
     ops::CloseTerminal::INFO.name,
 ];
 
-/// The app makes these by itself while a terminal is on screen, so they are not the person at work.
-const QUIET: &[&str] = &[ops::ResizeTerminal::INFO.name, ops::CloseTerminal::INFO.name];
+/// The app makes these by itself, for a terminal on screen or for its watch of pull requests, so they are not the
+/// person at work.
+const QUIET: &[&str] = &[
+    ops::ResizeTerminal::INFO.name,
+    ops::CloseTerminal::INFO.name,
+    ops::ChangeSessionPullRequests::INFO.name,
+];
 
 /// These change a session's folder and nothing in its log, so they hold back only the pushes of its changes.
 const ON_FOLDER: &[&str] = &[
     ops::WriteSessionFile::INFO.name,
+    ops::WriteSessionUpload::INFO.name,
     ops::RunSessionGit::INFO.name,
     ops::OpenSessionPullRequest::INFO.name,
 ];
@@ -80,7 +87,7 @@ const SLOW: &[&str] = &[
 ];
 
 pub(super) fn is_command(name: &str) -> bool {
-    OFFERED.contains(&name)
+    OFFERED.contains(&name) || extras::COMMANDS.contains(&name)
 }
 
 /// What the calls of one order share.
@@ -93,6 +100,9 @@ fn lane(call: &Call) -> String {
         format!("new\n{}", field("idempotencyKey"))
     } else if call.call == ops::AddProject::INFO.name {
         "projects".to_owned()
+    } else if call.call == ops::SetProjectCommands::INFO.name {
+        // It can name a project alone, and the last list the app sent is the one that stays.
+        "project commands".to_owned()
     } else if ACTIONS.contains(&call.call.as_str()) {
         "actions".to_owned()
     } else if ON_FOLDER.contains(&call.call.as_str()) {
@@ -473,6 +483,7 @@ impl Client {
             name if name == ops::WriteSessionFile::INFO.name => self.write_file(call).await,
             name if name == ops::RunSessionGit::INFO.name => self.run_git(call).await,
             name if name == ops::OpenSessionPullRequest::INFO.name => self.open_pull_request(call).await,
+            name if extras::COMMANDS.contains(&name) => self.change_extras(call).await,
             name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
             name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,
             name if name == ops::UndoAppAction::INFO.name => self.undo_action(call).await,

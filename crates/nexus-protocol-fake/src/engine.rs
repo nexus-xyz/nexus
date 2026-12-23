@@ -32,6 +32,8 @@ pub struct Session {
     pub workspace: Workspace,
     pub terminals: Vec<Terminal>,
     pub tools: Vec<SetupTool>,
+    /// The URLs of its linked pull requests, the latest last.
+    pub pull_requests: Vec<String>,
     /// Remote control does not include it: it stays on its computer.
     pub not_included: bool,
 }
@@ -51,6 +53,7 @@ impl Session {
             workspace,
             terminals: Vec::new(),
             tools: Vec::new(),
+            pull_requests: Vec::new(),
             not_included: false,
         }
     }

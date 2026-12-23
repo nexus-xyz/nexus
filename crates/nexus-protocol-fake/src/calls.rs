@@ -58,6 +58,11 @@ const OFFERED: &[&str] = &[
     "getSessionGit",
     "runSessionGit",
     "openSessionPullRequest",
+    "writeSessionUpload",
+    "getSessionPullRequests",
+    "changeSessionPullRequests",
+    "getProjectCommands",
+    "setProjectCommands",
     "listTerminals",
     "openTerminal",
     "watchTerminal",
@@ -224,6 +229,8 @@ impl FakeServer {
             "listSessionTools" => self.list_tools(args),
             "resolveSessionStart" => self.resolve_start(args),
             "answerUiRequest" => self.answer_request(args, after),
+            "getSessionPullRequests" => self.pull_requests(args),
+            "getProjectCommands" => self.commands(args),
             _ => self.read_workspace(name, args, after),
         }
     }
@@ -410,6 +417,9 @@ impl FakeServer {
             "addProject" => self.add_project(args),
             "uploadAttachment" => self.upload(args),
             "createSession" => self.create_session(args, after),
+            "writeSessionUpload" => self.write_upload(args, after),
+            "changeSessionPullRequests" => self.change_pull_requests(args),
+            "setProjectCommands" => self.set_commands(args),
             _ => self.change_workspace(name, args, after),
         }
     }

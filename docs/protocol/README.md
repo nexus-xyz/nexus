@@ -116,6 +116,7 @@ The server answers:
 - A server lists `workspace` and `terminals` when it offers those operations.
 - `fullWorkspace`, `sharedCommands` and `commandHistory` name later additions to the two. A server without one ignores
   its arguments, so an app sends them only to a server that lists it.
+- A server lists `workspaceExtras` when it offers those operations. An app that finds it missing uses what it used before.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -239,6 +240,12 @@ More workspace operations, under the `fullWorkspace` feature:
 | `readSessionOutput` | Reads a file that an answer names, also one outside the session's folder. | none | internal |
 | `listSessionDiffs` | A page of the changed files with their hunks: the whole patch in few calls. | `workspace.read` | beta |
 | `openSessionPullRequest` | Commits, pushes and opens the pull request of the session's own branch, or updates the open one. | none | internal |
+
+<!-- /protocol.json -->
+
+Large saves, pull requests and a project's commands, under the `workspaceExtras` feature:
+
+<!-- protocol.json: workspaceExtras -->
 
 <!-- /protocol.json -->
 
@@ -595,6 +602,14 @@ For a session on a person's computer, Gateway forwards in the same way and answe
     `nexus.conflicts` names the files.
 - `openSessionPullRequest` commits every change, pushes the session's own branch and opens its pull request.
   It answers the `url`. An open pull request gets the new commits, and keeps its title and text.
+- `writeSessionUpload` writes a file over `limits.fileBytes`. Send its bytes with `uploadAttachment` and the same
+  `session`, then name the `attachment` here. The checks are those of `writeSessionFile`, with no size limit but the
+  upload's. A refused write keeps the upload, so the app can try again. A write that worked uses it up.
+- `getSessionPullRequests` gives a session's linked pull requests, on any repository, and the branches its agent pushed.
+  An app that can ask the code host looks for the pull request of each branch, and tells the server with
+  `changeSessionPullRequests`: `found`, `attach`, `detach` or `merged`. The server asks no code host for these.
+- `getProjectCommands` and `setProjectCommands` name a `project` or a `session`, never both. The commands stay on the
+  computer that has the project. To run one, open a terminal with its text.
 - A terminal's `kind` is `shell` or `command`. A `shell` is the person's own. The agent and the person share a
   `command`, under the `sharedCommands` feature.
 - `watchTerminal` takes `after`, a byte cursor, and sends `terminalOutput` pushes: `{terminal, at, data, truncated}`.
@@ -632,8 +647,8 @@ Access:
   A write can change a build script, an `.envrc`, a hooks file or `.gitmodules`, which the next command runs.
 - `readSessionOutput` reads any file that the engine's own user can read. An agent can name such a file in an answer.
   Read one only when the person asks to see it.
-- So `writeSessionFile`, `runSessionGit`, `openSessionPullRequest`, `readSessionOutput` and every terminal operation are
-  internal, and owner-only, in this version.
+- So `writeSessionFile`, `runSessionGit`, `openSessionPullRequest`, `readSessionOutput`, every terminal operation and
+  every operation under `workspaceExtras` are internal, and owner-only, in this version.
   Anyone else gets `owner_only`, before any other check.
   Nothing under `.git` is readable for anyone else either: a read gets `path_private`.
 - A person the owner shares the session with may read files, changes and git state.

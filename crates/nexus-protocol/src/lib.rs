@@ -13,6 +13,7 @@
 //! - [`rows`], [`turns`] and [`session`]: rows, turns and prompts, and what subscriptions push.
 //! - [`start`]: a new session's intent, the start it resolves to, and the values the caller may pick.
 //! - [`workspace`] and [`terminals`]: a session's files, changes and git state, and its terminals.
+//! - [`extras`]: large saves, a session's pull requests and its project's commands.
 //! - [`turn_events`]: how a turn ended and what it gave, by the session's events.
 //! - [`wire`]: the wire rules every type follows.
 //! - [`lint`] and [`compat`]: the checks on `protocol.json`: the wire rules, and no breaking change to a stable operation.
@@ -24,6 +25,7 @@ pub mod compat;
 pub mod conformance;
 pub mod envelope;
 pub mod error;
+pub mod extras;
 pub mod fuzz;
 pub mod hello;
 pub mod lint;

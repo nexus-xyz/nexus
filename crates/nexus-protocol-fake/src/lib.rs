@@ -24,6 +24,7 @@ mod calls;
 mod clock;
 mod computer;
 mod engine;
+mod extras;
 mod lists;
 mod own_computer;
 mod queue;
@@ -40,6 +41,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::conformance::{Received, Setup, SetupStart, SetupWorkspace, Target};
 use nexus_protocol::error::ErrorObject;
+use nexus_protocol::extras::ProjectCommand;
 use nexus_protocol::hello::{Auth, Feature, Limits, PROTOCOL_VERSION, ServerHello, ServerInfo, ServerKind};
 use nexus_protocol::rows::{Org, Project};
 use nexus_protocol::wire::Time;
@@ -133,6 +135,11 @@ pub struct FakeServer {
     session_counter: u64,
     attachment_counter: u64,
     attachments: BTreeSet<String>,
+    /// The bytes of the uploads that are not done, by session and the app's name for each.
+    chunks: BTreeMap<(Option<String>, String), Vec<u8>>,
+    /// The session of each finished upload, and its bytes.
+    uploads: BTreeMap<String, (String, Vec<u8>)>,
+    project_commands: BTreeMap<String, Vec<ProjectCommand>>,
     start: SetupStart,
     orgs: Vec<Org>,
     projects: Vec<Project>,
@@ -193,6 +200,7 @@ impl FakeServer {
                 Feature::FullWorkspace,
                 Feature::SharedCommands,
                 Feature::CommandHistory,
+                Feature::WorkspaceExtras,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
