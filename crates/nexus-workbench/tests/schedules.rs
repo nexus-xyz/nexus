@@ -243,6 +243,33 @@ async fn run_now_counts_against_the_daily_cap() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// In a project folder of several repositories, a schedule names none: its run starts in the folder, with no
+/// worktree, instead of failing.
+#[tokio::test]
+async fn a_run_in_a_folder_of_repositories_starts_in_the_folder() {
+    let s = setup_with("schedule-multi", bounded(), false, |config| config);
+    for repo in ["api", "web"] {
+        let path = s.root.join("repo").join(repo);
+        std::fs::create_dir_all(&path).unwrap_or_else(|e| panic!("{e}"));
+        git(&path, &["init", "--quiet", "--initial-branch", "main"]);
+        git(&path, &["commit", "--quiet", "--allow-empty", "-m", "one"]);
+    }
+    let id = s
+        .workbench
+        .save_schedule(None, input(&s.project, When::Manual), None)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .schedule
+        .id;
+    let started = s
+        .workbench
+        .run_schedule_now(&id)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(thread(&s.workbench, &started.id).worktree.is_none());
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// The cap counts a local calendar day by the schedules' clock: a run at 23:59:59.9 and Run now a moment later fall on
 /// one day, and the first run after midnight is the next day's.
 #[tokio::test]

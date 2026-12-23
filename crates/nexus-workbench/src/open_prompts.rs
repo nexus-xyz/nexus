@@ -13,8 +13,15 @@ use crate::{Result, Workbench};
 /// (`rule_for_session`), so it does not offer "Always allow".
 pub(crate) fn opened(event: &WbEvent, has_parent: bool) -> Option<OpenPrompt> {
     let mut prompt = OpenPrompt::from_event(event)?;
-    if let WbEvent::Approval { suggestions, .. } = event
+    if let WbEvent::Approval {
+        tool,
+        input,
+        feature,
+        suggestions,
+        ..
+    } = event
         && !has_parent
+        && crate::tool_rows::can_allow_request(tool, input, feature.as_deref())
     {
         prompt.offer_always(suggestions);
     }

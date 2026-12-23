@@ -302,7 +302,10 @@ impl ConnectorsPage {
         cx: &mut Context<Self>,
     ) -> Div {
         let connector = &card.connector;
-        let busy = self.busy.is_some() || !self.refresh_errors.is_empty();
+        let busy = self.busy.is_some()
+            || !self.refresh_errors.is_empty()
+            || self.access_review.is_some()
+            || self.chat_editor.review.is_some();
         let mut holder = v_flex().gap(px(12.));
         let mut rows = ui::card_frame(palette);
         for (ix, item) in accounts.iter().enumerate() {
@@ -397,8 +400,10 @@ impl ConnectorsPage {
                     let reconnect = if busy {
                         ui::disabled_button(("reconnect", ix), "Reconnect", palette)
                     } else {
-                        ui::button(("reconnect", ix), "Reconnect", palette)
-                            .on_click(cx.listener(move |this, _, _, cx| this.start_oauth(target.clone(), scope, cx)))
+                        let account = item.account.clone();
+                        ui::button(("reconnect", ix), "Reconnect", palette).on_click(cx.listener(
+                            move |this, _, _, cx| this.begin_oauth(target.clone(), scope, Some(account.clone()), cx),
+                        ))
                     };
                     actions = actions.child(reconnect.h(px(40.)).px(px(8.)).border_1().border_color(palette.border));
                 }
@@ -480,7 +485,10 @@ impl ConnectorsPage {
                 palette,
             ));
         }
-        let busy = self.busy.is_some() || !self.refresh_errors.is_empty();
+        let busy = self.busy.is_some()
+            || !self.refresh_errors.is_empty()
+            || self.access_review.is_some()
+            || self.chat_editor.review.is_some();
         let id = SharedString::from(format!("connect-{scope}"));
         let in_flight = self.busy.as_deref() == Some(format!("{}|{scope}|connect", connector.name).as_str());
         let text = if in_flight { "Connecting…".to_string() } else { label };
