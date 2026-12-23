@@ -109,6 +109,9 @@ pub struct WatchSessionsArgs {
     /// `true`: only archived rows. `false`: only rows not archived. Absent: both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// Each row has its `details`. Only for a server with the `sessionDetails` feature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub details: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -5,8 +5,11 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::agent_work::*;
 use crate::args::*;
 use crate::extras::*;
+use crate::folders::*;
+use crate::project_settings::*;
 use crate::related::*;
 use crate::requests::*;
 use crate::start::*;
@@ -136,6 +139,9 @@ const ACTIONS: Option<&str> = Some("actions");
 const WORKSPACE: Option<&str> = Some("workspace");
 const FULL_WORKSPACE: Option<&str> = Some("fullWorkspace");
 const WORKSPACE_EXTRAS: Option<&str> = Some("workspaceExtras");
+const AGENT_WORK: Option<&str> = Some("agentWork");
+const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
+const FOLDERS: Option<&str> = Some("folders");
 const TERMINALS: Option<&str> = Some("terminals");
 const SESSION_CARDS: Option<&str> = Some("sessionCards");
 const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
@@ -168,6 +174,22 @@ operations! {
     /// Adds a folder on the engine's computer as a project. A folder that is one already gives that project.
     AddProject = "addProject" (AddProjectArgs => ProjectAnswer) {
         scope: None, level: Internal, servers: Engine, feature: None, changes_state: true, pushes: []
+    }
+    /// The folders in a folder of the engine's computer, for the person who looks for one to add as a project.
+    ListFolders = "listFolders" (ListFoldersArgs => ListFoldersAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: FOLDERS, changes_state: false, pushes: []
+    }
+    /// A project's name, whether it is pinned or archived, and its setup script.
+    GetProjectSettings = "getProjectSettings" (GetProjectSettingsArgs => ProjectSettings) {
+        scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: false, pushes: []
+    }
+    /// Renames a project, pins it, archives it, or changes its setup script.
+    UpdateProject = "updateProject" (UpdateProjectArgs => ProjectSettings) {
+        scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: true, pushes: []
+    }
+    /// Takes a project off the list and archives its sessions. Its folder stays.
+    RemoveProject = "removeProject" (RemoveProjectArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: true, pushes: []
     }
     /// Organizations and projects, then each change.
     WatchAccount = "watchAccount" (Empty => WatchAnswer) {
@@ -275,6 +297,41 @@ operations! {
     /// Undoes an app action that a session's agent ran.
     UndoSessionAction = "undoSessionAction" (UndoSessionActionArgs => Empty) {
         scope: None, level: Internal, servers: Both, feature: SESSION_REQUESTS, changes_state: true, pushes: []
+    }
+    /// Stops a sub-agent or a command of the agent, or moves its command to the background.
+    ChangeTask = "changeTask" (ChangeTaskArgs => ChangeTaskAnswer) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: true,
+        pushes: []
+    }
+    /// The latest output of a command that the agent runs in the background.
+    ReadTaskOutput = "readTaskOutput" (ReadTaskOutputArgs => ReadTaskOutputAnswer) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: false,
+        pushes: []
+    }
+    /// Makes the agent sum up the conversation, so its context has room.
+    CompactSession = "compactSession" (CompactSessionArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: true,
+        pushes: []
+    }
+    /// What the agent's process says of itself now: model, payer, account, MCP servers and skills.
+    GetSessionConnection = "getSessionConnection" (SessionArgs => GetSessionConnectionAnswer) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: false,
+        pushes: []
+    }
+    /// Stops the project's setup script. The messages that wait then go to the agent.
+    StopSessionSetup = "stopSessionSetup" (SessionCommandArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: true,
+        pushes: []
+    }
+    /// Puts the files back as they were at the end of a turn, or counts them.
+    RestoreSessionFiles = "restoreSessionFiles" (RestoreSessionFilesArgs => RestoreSessionFilesAnswer) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: true,
+        pushes: []
+    }
+    /// Moves the session to a worktree of its own, or removes its worktree.
+    ChangeSessionWorktree = "changeSessionWorktree" (ChangeSessionWorktreeArgs => RowAnswer) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: true,
+        pushes: []
     }
     /// The action catalog this server offers.
     ListAppActions = "listAppActions" (Empty => ListAppActionsAnswer) {
