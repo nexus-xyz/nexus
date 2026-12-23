@@ -138,7 +138,7 @@ impl Channels {
 
     pub(super) fn load_thread_target(&mut self, cx: &mut Context<Self>) {
         let Some(board) = self.board() else { return };
-        let job = runtime().spawn_boxed(async move { board.thread_target().await });
+        let job = start(async move { board.thread_target().await });
         self.sessions.capabilities = Some(cx.spawn(async move |this, cx| {
             let target = job.await.ok().and_then(Result::ok).unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
@@ -175,7 +175,7 @@ impl Channels {
         }
         let Some(board) = self.board() else { return };
         let key = root.clone();
-        let job = runtime().spawn_boxed(async move { board.thread_session(&key).await });
+        let job = start(async move { board.thread_session(&key).await });
         self.sessions.lookup = Some(cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(session))) = job.await else { return };
             let _ = this.update(cx, |this, cx| {
@@ -219,7 +219,7 @@ impl Channels {
         let Some(board) = self.board() else { return };
         self.sessions.feedback.remove(&root);
         let source = message.clone();
-        let job = runtime().spawn_boxed(async move { board.request_turn(&source).await });
+        let job = start(async move { board.request_turn(&source).await });
         let key = root.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = job.await;

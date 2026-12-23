@@ -1,6 +1,5 @@
-use super::{Channels, Context, Task, runtime};
+use super::{Channels, Context, Task, start};
 use nexus_board_client::Attachment;
-use nexus_task::SpawnBoxed;
 
 /// A remote filename can suggest a name in the save dialog, never a directory.
 pub(super) fn save_name(name: &str) -> &str {
@@ -25,7 +24,7 @@ impl Channels {
         let Some(board) = self.board() else { return };
         let id = attachment.id.clone();
         let limit = attachment.size;
-        let job = runtime().spawn_boxed(async move { board.download_limited(&id, limit).await });
+        let job = start(async move { board.download_limited(&id, limit).await });
         let name = save_name(&attachment.name).to_owned();
         let pane = self.active_pane();
         self.pane_mut(pane).editor.problem = None;
@@ -39,7 +38,9 @@ impl Channels {
                     }
                     match result {
                         Ok(Ok(file)) if file.bytes.len() as u64 == attachment.size => {
-                            crate::attachments::download(name, Some(file.bytes.into()), None, cx);
+                            if let Err(error) = crate::platform::files::save(name, file.bytes, cx) {
+                                this.pane_mut(pane).editor.problem = Some(error);
+                            }
                         }
                         Ok(Ok(_)) => {
                             this.pane_mut(pane).editor.problem = Some("The attachment size changed. Try again.".into())

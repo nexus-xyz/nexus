@@ -152,9 +152,7 @@ async fn installs_reaches_and_updates_a_host_over_a_local_sshd() {
         .unwrap_or_else(|| std::env::temp_dir().join(format!("nexus-gpui-sshd-{}", std::process::id())));
     let sshd = start_sshd(&dir);
     let installer = sshd.installer(&host);
-    let link: Arc<dyn Link> = Arc::new(SshLink {
-        installer: installer.clone(),
-    });
+    let link: Arc<dyn Link> = Arc::new(SshLink::new(installer.clone()));
     let links: Links = Arc::new(move |_: &MachineSetting| link.clone());
     let backoff = Backoff {
         first: Duration::from_millis(200),
@@ -309,6 +307,17 @@ async fn installs_reaches_and_updates_a_host_over_a_local_sshd() {
         crate::code_media::server::files_of(&files).map(|(files, _)| files),
         Ok(vec!["README.md".to_string()])
     );
+    // The server's own engine answers the core protocol over a second stream, and starts sessions by its rules.
+    let engine = machines.server_engine("m1").await.expect("the server's engine");
+    let intent = json!({ "project": project["id"], "text": "hi", "agent": "claude", "branchPrefix": "my team/" });
+    let start = nexus_protocol::start::CreateSessionArgs {
+        intent: serde_json::from_value(intent).expect("an intent"),
+        account: None,
+        idempotency_key: "sshd-1".into(),
+    };
+    let refused = engine.call::<nexus_protocol::ops::CreateSession>(&start).await;
+    println!("createSession over ssh: {refused:?}");
+    assert!(refused.is_err_and(|error| error.code() == Some("start_refused")));
     let created = machines
         .call(
             "m1",

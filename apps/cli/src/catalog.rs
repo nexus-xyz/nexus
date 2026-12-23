@@ -1103,7 +1103,7 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "Screen recordings from Nexus for Mac (⌥⇧S): nexus claude --recording latest starts on one",
             ),
             (
-                "sessions [list|show|wait|start|send|stop]",
+                "sessions [list|show|wait|start|send|answer|stop]",
                 "Code sessions in Nexus for desktop, from scripts and other agents (turn on Outside access in the app)",
             ),
             (
@@ -1964,6 +1964,10 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "The session's unique name, which Claude Code's ListAgents and SendMessage reach it by",
     ),
     ("sessions name --clear", "Remove the session's name"),
+    (
+        "sessions answer --request",
+        "Which question to answer, when several wait; nexus sessions show <id> --json lists them",
+    ),
     (
         "sessions send --key",
         "In a session: the same key again within 24 hours sends nothing again; default: a key from the sender, target and text",
@@ -3276,7 +3280,7 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "sessions",
-            "nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp] [--json]",
+            "nexus sessions [list|show|wait|start|send|answer|stop|name|connect|disconnect|mcp] [--json]",
             "List, start, read, name, message, wait for or stop local Code sessions from a script or another agent. Turn on Outside access in the app first. Each client asks once. start --cloud starts a headless cloud session through Gateway instead, signed in.",
             &[
                 "nexus sessions list",
