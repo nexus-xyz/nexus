@@ -2,6 +2,8 @@
   "id": "brun_7",
   "botId": "bot_shepherd",
   "triggerId": "trg_github",
+  "chainId": "chn_shepherd",
+  "hop": 0,
   "status": "running",
   "attempt": 1,
   "readOnly": false,
@@ -27,13 +29,13 @@
   ],
   "turn": {
     "kind": "event",
-    "sessionId": "cs_conv_4",
     "generation": 4,
+    "sessionId": "cs_conv_4",
+    "state": "accepted",
     "startEvent": 41,
     "members": [
       {
         "runId": "brun_7",
-        "eventId": "evt_gh_1",
         "event": {
           "source": "github",
           "kind": "pull_request.opened",
@@ -45,10 +47,10 @@
       },
       {
         "runId": "brun_8",
-        "eventId": "evt_gh_2",
         "event": {
           "source": "github",
-          "title": "PR #2241 synchronized"
+          "title": "PR #2241 synchronized",
+          "payload": null
         }
       }
     ],
@@ -58,7 +60,6 @@
         "target": "#nexus-bots",
         "deliveredAt": "2026-12-21T10:43:10Z"
       }
-    ],
-    "state": "accepted"
+    ]
   }
 }

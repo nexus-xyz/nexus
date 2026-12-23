@@ -2,6 +2,8 @@
   "id": "brun_9",
   "botId": "bot_shepherd",
   "triggerId": "trg_github",
+  "chainId": "chn_shepherd",
+  "hop": 0,
   "status": "done",
   "attempt": 1,
   "readOnly": false,
@@ -23,8 +25,9 @@
   ],
   "turn": {
     "kind": "event",
-    "sessionId": "cs_conv_4",
     "generation": 4,
+    "sessionId": "cs_conv_4",
+    "state": "done",
     "startEvent": 52,
     "endEvent": 58,
     "quiet": true,
@@ -32,14 +35,13 @@
     "members": [
       {
         "runId": "brun_9",
-        "eventId": "evt_gh_3",
         "event": {
           "source": "github",
           "kind": "check_suite.requested",
-          "title": "CI started on #2241"
+          "title": "CI started on #2241",
+          "payload": null
         }
       }
-    ],
-    "state": "done"
+    ]
   }
 }
