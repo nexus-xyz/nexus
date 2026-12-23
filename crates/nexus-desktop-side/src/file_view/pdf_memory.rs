@@ -48,10 +48,18 @@ pub(super) enum Holder {
     OnePage,
     /// Let go (another theme's drawings, a page drawn again), freed from the GPU at the next frame.
     LetGo,
+    /// Ink drawn on a page: one bitmap per page and zoom bucket (`pdf_marks.rs`, `PdfNotes::held_ink`).
+    NoteInk,
 }
 
 impl Holder {
-    const ALL: [Holder; 4] = [Holder::Drawings, Holder::Preview, Holder::OnePage, Holder::LetGo];
+    const ALL: [Holder; 5] = [
+        Holder::Drawings,
+        Holder::Preview,
+        Holder::OnePage,
+        Holder::LetGo,
+        Holder::NoteInk,
+    ];
 
     fn name(self) -> &'static str {
         match self {
@@ -59,6 +67,7 @@ impl Holder {
             Holder::Preview => "link preview",
             Holder::OnePage => "one page",
             Holder::LetGo => "let go",
+            Holder::NoteInk => "note ink",
         }
     }
 }
@@ -79,6 +88,9 @@ pub(super) enum Rank {
 pub(super) enum Slot {
     /// A canvas drawing.
     Drawing(Key),
+    /// A page's ink bitmap at a zoom bucket and theme (`PdfNotes::let_go_ink`).
+    #[allow(dead_code, reason = "the ink feature holds these")]
+    NoteInk(Key),
     /// Counted, but not let go by the cap: one page at a time keeps only what it shows, and what is let go already
     /// leaves at the next frame.
     Fixed,
@@ -466,6 +478,7 @@ impl PdfPages {
             rank: Rank::Visible,
             order: 0,
         }));
+        held.extend(self.notes.held_ink());
         held
     }
 
@@ -473,6 +486,7 @@ impl PdfPages {
     pub(super) fn let_go(&mut self, slot: Slot) -> Option<Arc<RenderImage>> {
         match slot {
             Slot::Drawing(key) => self.canvas.as_mut()?.let_go(key),
+            Slot::NoteInk(key) => self.notes.let_go_ink(key),
             Slot::Fixed => None,
         }
     }
@@ -583,7 +597,7 @@ mod tests {
         ];
         assert_eq!(
             summary(&images),
-            "drawings 2 (5 MB), link preview 0 (0 MB), one page 1 (1 MB), let go 0 (0 MB)"
+            "drawings 2 (5 MB), link preview 0 (0 MB), one page 1 (1 MB), let go 0 (0 MB), note ink 0 (0 MB)"
         );
     }
 }
