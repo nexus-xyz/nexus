@@ -136,6 +136,23 @@ fn project_hooks_added_after_spawn_refuse_both_open_routes() {
 }
 
 #[test]
+fn start_reports_the_server_reason_and_does_not_send_the_prompt() {
+    let mut d = configured(PermissionMode::Plan, false, false);
+    let open = opening(&mut d);
+    let out = read(
+        &mut d,
+        json!({"jsonrpc":"2.0","id":open["id"],"error":{
+            "code":-32602,"message":"Workspace refused by the server"
+        }}),
+    );
+    assert_refused(
+        &out,
+        "Muse Code could not start the session. Workspace refused by the server",
+    );
+    assert!(user(&mut d).is_empty());
+}
+
+#[test]
 fn resume_reasserts_a_moved_folder_and_propagates_refusal() {
     for trusted in [false, true] {
         let mut d = configured(PermissionMode::Plan, true, trusted);

@@ -74,8 +74,8 @@ describe("a session's row", () => {
   });
 
   it("names every agent for people, and keeps an id it does not know", () => {
-    expect(["claude", "nexus", "antigravity", "opencode", "grok", "future-agent"].map(agentName))
-      .toEqual(["Claude Code", "Nexus", "Antigravity", "OpenCode", "Grok", "future-agent"]);
+    expect(["claude", "nexus", "antigravity", "opencode", "grok", "muse", "future-agent"].map(agentName))
+      .toEqual(["Claude Code", "Nexus", "Antigravity", "OpenCode", "Grok", "Muse Code", "future-agent"]);
     expect(agentName(null)).toBeNull();
   });
 
