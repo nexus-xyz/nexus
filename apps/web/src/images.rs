@@ -237,8 +237,11 @@ impl NexusWeb {
 
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     pub(crate) fn on_files(&mut self, files: Files, window: &mut Window, cx: &mut Context<Self>) {
-        let shown =
-            *self.phase() == Phase::Ready && !self.open().missing && !(narrow(window) && self.sidebar_open(window));
+        // A channel over the chat takes files with its own button only, as in Desktop.
+        let shown = *self.phase() == Phase::Ready
+            && !self.open().missing
+            && !self.covered()
+            && !(narrow(window) && self.sidebar_open(window));
         let dragged = shown && self.takes_files(cx) && matches!(files, Files::Dragged(true));
         if self.files_over != dragged {
             self.files_over = dragged;

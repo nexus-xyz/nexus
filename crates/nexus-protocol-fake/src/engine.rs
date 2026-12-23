@@ -74,6 +74,8 @@ impl Session {
     /// The row with the counts this state gives.
     pub fn row(&self) -> Value {
         let mut row = self.row.clone();
+        // Only a list that asks for them has them.
+        row.remove("details");
         row.insert("busy".into(), self.running.is_some().into());
         row.insert("openPrompts".into(), self.prompts.len().into());
         row.insert("queued".into(), self.queue.len().into());

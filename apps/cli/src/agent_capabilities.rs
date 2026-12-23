@@ -165,6 +165,14 @@ mod tests {
         serde_json::to_string_pretty(&fixture).expect("JSON") + "\n"
     }
 
+    #[cfg(not(feature = "muse"))]
+    #[test]
+    fn build_without_muse_cannot_offer_it() {
+        assert!(Agent::Muse.entry().session.platforms.is_empty());
+        assert!(Agent::parse("muse").is_none());
+        assert!(nexus_workbench::event::SessionAgent::parse("muse").is_none());
+    }
+
     /// `kit/fixtures/agent-capabilities.json` is what Rust computes. With `AGENT_CAPABILITIES_BLESS=1` the test
     /// writes it; without, a difference fails and names that command. The fixture is the shared contract and lists
     /// Grok; a build without nexus-agents' `grok` feature compares it without Grok's row, and does not bless it.

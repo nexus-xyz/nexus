@@ -3,7 +3,14 @@
 //! left (project, workspace, machine), how on the right (account, model and effort, permissions, usage, stash).
 //! In a Code session the left holds the activity pill instead, since the session's title names where it runs.
 //!
-//! This file decides which strip shows; `Workspace::render_composer_strip` (`composer.rs`) draws it.
+//! This file decides which strip shows, and `strip_row` lays its halves out. `Workspace::render_composer_strip`
+//! (`composer.rs`) draws Desktop's, and `apps/web/src/chat.rs` the browser app's.
+
+use gpui_kit::component::h_flex;
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, Div, px};
+
+use crate::where_fit::SPACER_MIN;
 
 /// Which strip the composer draws, by the view it serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +104,37 @@ pub fn strip_tier(width: f32) -> StripTier {
     }
 }
 
+/// The strip: where on the left, how on the right. `spacer` is the room between them, for a caller that measures it.
+pub fn strip_row(left: Option<AnyElement>, spacer: Div, right: Vec<AnyElement>, two_rows: bool) -> Div {
+    h_flex()
+        .debug_selector(|| "composer-strip".into())
+        .w_full()
+        .min_h(px(28.))
+        .pt(px(6.))
+        .px(px(4.))
+        .gap(px(2.))
+        .when(two_rows, |strip| strip.flex_wrap())
+        // The left half stays in the tree when it is empty, so the chips keep their place as a new chat becomes an
+        // open one.
+        .child(
+            h_flex()
+                .debug_selector(|| "composer-strip-where".into())
+                .min_w_0()
+                .flex_shrink(1.)
+                .when(two_rows, |half| half.w_full())
+                .children(left),
+        )
+        .child(spacer.relative().flex_1().min_w(px(SPACER_MIN)))
+        .child(
+            h_flex()
+                .debug_selector(|| "composer-strip-who".into())
+                .flex_none()
+                .max_w_full()
+                .gap(px(2.))
+                .children(right),
+        )
+}
+
 #[cfg(test)]
-#[path = "strip_tests.rs"]
+#[path = "composer_strip_tests.rs"]
 mod tests;

@@ -22,11 +22,19 @@ use crate::route::Route;
 #[path = "skill_tests.rs"]
 mod skill;
 
+#[path = "search_tests.rs"]
+mod search;
+
 #[path = "image_tests.rs"]
 mod image;
 
+#[path = "channels_tests.rs"]
+mod channels;
 #[path = "model_tests.rs"]
 mod model;
+
+#[path = "preferences_tests.rs"]
+mod preferences;
 
 #[path = "code_tests.rs"]
 mod code;
@@ -180,6 +188,7 @@ fn signed_in_with<'a>(
         gpui_kit::init(cx);
         crate::composer::bind_keys(cx);
         crate::code::bind_keys(cx);
+        crate::search::bind_keys(cx);
     });
     let mut app = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
@@ -208,6 +217,7 @@ fn signed_in_with<'a>(
     let route = Route {
         org: Some("acme".into()),
         chat: chat.map(str::to_owned),
+        ..Route::default()
     };
     app.update(cx, |app, cx| {
         let cloud = app.cloud.clone();

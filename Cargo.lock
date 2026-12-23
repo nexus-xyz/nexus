@@ -6347,6 +6347,7 @@ dependencies = [
  "nexus-desktop-rich-text",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
+ "nexus-desktop-settings",
  "nexus-desktop-setup",
  "nexus-desktop-side",
  "nexus-desktop-side-chat",
@@ -6366,6 +6367,7 @@ dependencies = [
  "nexus-session-store",
  "nexus-task",
  "nexus-theme-rules",
+ "nexus-view-models",
  "nexus-workbench",
  "notify 8.2.1",
  "objc2 0.6.5",
@@ -6441,6 +6443,7 @@ dependencies = [
  "nexus-desktop-services",
  "nexus-desktop-transcript",
  "nexus-desktop-ui",
+ "nexus-desktop-values",
  "nexus-session-types",
  "nexus-workbench",
  "serde",
@@ -6497,6 +6500,7 @@ dependencies = [
  "nexus-desktop-record",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
+ "nexus-desktop-settings",
  "nexus-desktop-setup",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
@@ -6697,6 +6701,19 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "nexus-desktop-settings"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui-kit",
+ "nexus-desktop-ui",
+ "nexus-desktop-values",
+ "nexus-session-types",
+ "serde_json",
+ "web-time",
 ]
 
 [[package]]
@@ -7237,10 +7254,13 @@ dependencies = [
  "hex",
  "js-sys",
  "log",
+ "nexus-board-client",
  "nexus-client-core",
+ "nexus-desktop-channels",
  "nexus-desktop-command-tray",
  "nexus-desktop-new-session",
  "nexus-desktop-protocol",
+ "nexus-desktop-settings",
  "nexus-desktop-sidebar",
  "nexus-desktop-transcript",
  "nexus-desktop-ui",

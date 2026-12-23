@@ -9,6 +9,7 @@ use nexus_protocol::args::{
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Level};
 use nexus_protocol::prompt_events::unfit_answers;
+use nexus_protocol::requests::{AnswerSessionRequestArgs, UndoSessionActionArgs};
 use nexus_protocol::turns::Decision;
 use nexus_protocol::workspace::WatchSessionChangesArgs;
 use nexus_session_types::limit_stop::CONTINUE;
@@ -27,6 +28,10 @@ const OFFERED: &[&str] = &[
     "watchAccount",
     "listProjects",
     "addProject",
+    "listFolders",
+    "getProjectSettings",
+    "updateProject",
+    "removeProject",
     "signInEngine",
     "listSessions",
     "watchSessions",
@@ -44,6 +49,8 @@ const OFFERED: &[&str] = &[
     "startFromSession",
     "finishSession",
     "addSessionCard",
+    "answerSessionRequest",
+    "undoSessionAction",
     "listSessionTools",
     "uploadAttachment",
     "resolveSessionStart",
@@ -66,6 +73,13 @@ const OFFERED: &[&str] = &[
     "changeSessionPullRequests",
     "getProjectCommands",
     "setProjectCommands",
+    "changeTask",
+    "readTaskOutput",
+    "compactSession",
+    "getSessionConnection",
+    "stopSessionSetup",
+    "restoreSessionFiles",
+    "changeSessionWorktree",
     "listTerminals",
     "openTerminal",
     "watchTerminal",
@@ -234,6 +248,10 @@ impl FakeServer {
             "answerUiRequest" => self.answer_request(args, after),
             "getSessionPullRequests" => self.pull_requests(args),
             "getProjectCommands" => self.commands(args),
+            "readTaskOutput" => self.task_output(args),
+            "getSessionConnection" => self.session_connection(args),
+            "listFolders" => self.list_folders(args),
+            "getProjectSettings" => self.project_settings(args),
             _ => self.read_workspace(name, args, after),
         }
     }
@@ -281,6 +299,11 @@ impl FakeServer {
                 });
                 Ok(json!({"turn": id, "queued": false}))
             }
+            "changeTask" => self.change_task(args),
+            "compactSession" => self.compact(args),
+            "stopSessionSetup" => self.stop_setup(args),
+            "restoreSessionFiles" => self.restore_files(args, after),
+            "changeSessionWorktree" => self.change_worktree(args),
             "changeQueuedMessage" => self.change_queued(args, after),
             "interruptSession" => self.stop_turn(args, after),
             "addSessionCard" => {
@@ -297,6 +320,21 @@ impl FakeServer {
                     turn: None,
                 });
                 Ok(json!({}))
+            }
+            // No agent here asks for a session or an action.
+            "answerSessionRequest" => {
+                let args: AnswerSessionRequestArgs = parse(args)?;
+                self.session(&args.session)?;
+                let message = format!("Request {} is not open.", args.request);
+                Err(ErrorObject::new("prompt_not_open", message).with_param("request"))
+            }
+            "undoSessionAction" => {
+                let args: UndoSessionActionArgs = parse(args)?;
+                self.session(&args.session)?;
+                Err(ErrorObject::new(
+                    "invalid_request",
+                    "This change can't be undone any more.",
+                ))
             }
             "answerSessionPrompt" => {
                 let args: AnswerSessionPromptArgs = parse(args)?;
@@ -445,6 +483,8 @@ impl FakeServer {
             "startFromSession" => self.start_from(args, after),
             "finishSession" => self.finish(args, after),
             "addProject" => self.add_project(args),
+            "updateProject" => self.update_project(args),
+            "removeProject" => self.remove_project(args),
             "uploadAttachment" => self.upload(args),
             "createSession" => self.create_session(args, after),
             "writeSessionUpload" => self.write_upload(args, after),

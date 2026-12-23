@@ -39,7 +39,12 @@ nexus-desktop-transcript = { path = "../../crates/nexus-desktop-transcript" }
 nexus-desktop-command-tray = { path = "../../crates/nexus-desktop-command-tray" }
 # Desktop's sidebar: its view, rows and panel, which the browser draws as Desktop does (`shell.rs`). Without `native`:
 # there is no computer to read here, and the tests on Linux run the code the browser runs.
+# What Settings is drawn with (`settings.rs`).
+nexus-desktop-settings = { path = "../../crates/nexus-desktop-settings" }
 nexus-desktop-sidebar = { path = "../../crates/nexus-desktop-sidebar", default-features = false }
+# Desktop's Channels and its client for the Board they are on (`channels.rs`). Without `native`, as the sidebar.
+nexus-desktop-channels = { path = "../../crates/nexus-desktop-channels", default-features = false }
+nexus-board-client = { path = "../../crates/nexus-board-client" }
 # New session's where line, its chips and the project menu's rows (`start.rs`). Without `native`, as the sidebar.
 nexus-desktop-new-session = { path = "../../crates/nexus-desktop-new-session", default-features = false }
 # A shell's screen (`code/terminal.rs`), as Desktop's Terminal tab reads it. The protocol carries its bytes in base64.

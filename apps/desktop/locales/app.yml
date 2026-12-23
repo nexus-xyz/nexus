@@ -437,6 +437,12 @@ _version: 2
 "This Mac":
   es: "Esta Mac"
   pt-BR: "Este Mac"
+"Preferences":
+  es: "Preferencias"
+  pt-BR: "Preferências"
+"Kept in this browser.":
+  es: "Se guarda en este navegador."
+  pt-BR: "Fica salvo neste navegador."
 "Settings":
   es: "Configuración"
   pt-BR: "Configurações"

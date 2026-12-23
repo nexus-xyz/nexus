@@ -80,6 +80,14 @@ export type AnswerSessionPromptArgs = {
   idempotencyKey: string;
 };
 
+export type AnswerSessionRequestArgs = {
+  session: string;
+  /** The request's `id`. Answered or closed since: `prompt_not_open`. */
+  request: string;
+  answer: SessionRequestAnswer;
+  idempotencyKey: string;
+};
+
 export type AnswerUiRequestArgs = {
   /** The `uiRequest`'s `id`. Closed since: `prompt_not_open`. */
   request: string;
@@ -163,7 +171,24 @@ export type ChangeSessionPullRequestsArgs = {
   idempotencyKey: string;
 };
 
+export type ChangeSessionWorktreeArgs = {
+  session: string;
+  change: WorktreeChange;
+  idempotencyKey: string;
+};
+
 export type ChangeStatus = "added" | "modified" | "deleted" | "renamed" | (string & {});
+
+export type ChangeTaskAnswer = {
+  /** After `background`: false when the agent did not move the command. */
+  backgrounded?: boolean | null;
+};
+
+export type ChangeTaskArgs = {
+  session: string;
+  change: TaskChange;
+  idempotencyKey: string;
+};
 
 export type ChangeTerminalArgs = {
   session: string;
@@ -228,6 +253,13 @@ export type Commit = {
   subject: string;
   author: string;
   at: Time;
+};
+
+export type CompactSessionArgs = {
+  session: string;
+  /** What the summary must keep. Absent: the agent decides. */
+  instructions?: string | null;
+  idempotencyKey: string;
 };
 
 export type ConfigureSessionArgs = {
@@ -374,7 +406,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -427,6 +459,13 @@ export type FinishSessionArgs = {
   idempotencyKey: string;
 };
 
+export type Folder = {
+  name: string;
+  /** As in [`ListFoldersAnswer::branch`]. A short commit when it is on no branch. */
+  branch?: string | null;
+  project?: string | null;
+};
+
 /**
  * The project whose commands an app reads: `project`, or the one of `session`. A call names one of the two. Gateway
  * takes a session only, because each computer keeps its own commands.
@@ -434,6 +473,10 @@ export type FinishSessionArgs = {
 export type GetProjectCommandsArgs = {
   project?: string | null;
   session?: string | null;
+};
+
+export type GetProjectSettingsArgs = {
+  project: string;
 };
 
 export type GetSessionAnswer = {
@@ -463,6 +506,13 @@ export type GetSessionChangesArgs = {
    * answer stays relative to the session's folder.
    */
   repo?: string | null;
+};
+
+export type GetSessionConnectionAnswer = {
+  /** What the agent's process reports now, as in the `connection` event: its model, who pays, its account, MCP servers, skills and plugins. */
+  connection: {
+    [key: string]: unknown;
+  };
 };
 
 /** One file's changes. Over `limits.diffBytes`, the call gets `diff_too_large`, with `added` and `removed` in `nexus`. */
@@ -624,6 +674,24 @@ export type ListAppActionsAnswer = {
   actions: AppAction[];
 };
 
+export type ListFoldersAnswer = {
+  /** The folder's full path. */
+  path: string;
+  /** Its git branch, when it is a repository. */
+  branch?: string | null;
+  /** The id of the project it is already. */
+  project?: string | null;
+  /** The folders in it by name, hidden ones last. */
+  folders: Folder[];
+  /** There are more folders than the engine lists. */
+  truncated?: boolean;
+};
+
+export type ListFoldersArgs = {
+  /** A full path. `~` stands for the person's home folder, and so does an empty path. */
+  path: string;
+};
+
 export type ListModelsAnswer = {
   agents: AgentModels[];
 };
@@ -723,6 +791,8 @@ export type ListSessionsArgs = {
   state?: SessionState[];
   /** `true`: only archived rows. `false`: only rows not archived. Absent: both. */
   archived?: boolean | null;
+  /** Each row has its `details`. Only for a server with the `sessionDetails` feature. */
+  details?: boolean;
   /** The `next` of the page before. */
   cursor?: string | null;
   /** At most 200. */
@@ -882,6 +952,16 @@ export type ProjectCommands = {
   commands: ProjectCommand[];
 };
 
+/** A project as the engine keeps it, with no space around the name and the script. */
+export type ProjectSettings = {
+  project: Project;
+  pinned: boolean;
+  /** `listProjects` leaves out an archived project. Its sessions and files stay. */
+  archived: boolean;
+  /** The shell script that runs in each new worktree of the project before the agent's first turn. */
+  setup?: string | null;
+};
+
 export type PromptKind = "approval" | "question" | "ui" | (string & {});
 
 /** One decision a prompt accepts. */
@@ -1017,6 +1097,21 @@ export type ReadSessionOutputArgs = {
   length?: number | null;
 };
 
+export type ReadTaskOutputAnswer = {
+  /** The end of what the command wrote, at most 8 KiB. */
+  output: string;
+  /** All that it wrote so far. */
+  totalBytes: Bytes;
+  /** `output` does not have all of it. */
+  truncated: boolean;
+};
+
+export type ReadTaskOutputArgs = {
+  session: string;
+  /** The id of a command in the background. */
+  task: string;
+};
+
 export type RefreshAuthAnswer = {
   expiresAt?: Time | null;
 };
@@ -1039,6 +1134,11 @@ export type RelatedStart = {
 } | {
   kind: "child";
   text: string;
+};
+
+export type RemoveProjectArgs = {
+  project: string;
+  idempotencyKey: string;
 };
 
 /** A repository inside a session's folder. */
@@ -1067,6 +1167,26 @@ export type ResolveSessionStartAnswer = {
    * connections each have one account leaves it out.
    */
   account?: string | null;
+};
+
+export type RestoreSessionFilesAnswer = {
+  /** How many files changed, or would change. */
+  files: number;
+};
+
+export type RestoreSessionFilesArgs = {
+  session: string;
+  /** The `turnEnd` event whose files come back: its `seq`. */
+  after: Seq;
+  /** Only counts the files. */
+  dryRun?: boolean;
+  idempotencyKey: string;
+};
+
+/** A pull request that a session reviews. */
+export type ReviewedPull = {
+  number: number;
+  url: string;
 };
 
 export type RewindSessionArgs = {
@@ -1228,6 +1348,58 @@ export type SessionDelta = {
   delta: Delta;
 };
 
+/** More facts about a session. A field that is absent, false or 0 does not apply. */
+export type SessionDetails = {
+  status: SessionStatus;
+  /** Who pays, by the id that a start takes as `provider`: `nexus`, `subscription:claude:own` or a saved provider. */
+  provider: string;
+  /** The person's other sign-in of the agent, when the session runs on one. Absent: the agent's own. */
+  account?: string | null;
+  /** What it cost so far, as the agent reports it. On the person's plan, an estimate at API prices. */
+  costUsd: number;
+  /** How full the agent's context is, and its size. */
+  contextTokens?: number | null;
+  contextWindow?: number | null;
+  /** Its own git worktree. Absent: it works in its project's folder. */
+  worktree?: SessionWorktree | null;
+  /** The addresses of the pull requests it opened, oldest first. */
+  pullRequests?: string[];
+  /** The one of `pullRequests` to show: the latest that it opened or that the person linked. */
+  pullRequest?: string | null;
+  /** The pull request that it reviews. */
+  review?: ReviewedPull | null;
+  /** Who started it, when it has a `parent`: `agent`, `person` or `crew`. */
+  startedBy?: string | null;
+  /** The session that it is a fork of. It may be deleted since. */
+  source?: string | null;
+  /** The same for the sessions that were started together. */
+  group?: string | null;
+  /** It is in another project than its `parent`. */
+  crossProject?: boolean;
+  /** Its agent may start sessions of its own. */
+  orchestration?: boolean;
+  /** It is too deep below other sessions for `orchestration`. */
+  atDepthLimit?: boolean;
+  /** Its agent's process runs, also between turns. False: the next message starts it. */
+  loaded?: boolean;
+  /** The mode that its running agent started in. `mode` is the one in force. */
+  startedMode?: string | null;
+  /** Its agent's requests that wait on the person: to start a session, or to change the app. */
+  openRequests?: number;
+  /** The sessions that its agent waits on, also while its turn runs. */
+  waitsOn?: string[];
+  /** The results of the sessions it started that its agent has not read. */
+  unreadResults?: number;
+  /** Why it runs no turn by itself: `person`, `parent` or `fault`. Absent: it may. */
+  halted?: string | null;
+  /** The sessions of its tree reached a limit, and run no turn by themselves until a person writes to the first one. */
+  paused?: boolean;
+  /** The limit was what the tree may spend. */
+  spendLimit?: SpendLimit | null;
+  /** The chats beside it. They have no row of their own. */
+  sideChats?: SideChat[];
+};
+
 /** `sessionEvents`: a page of stored events, in `seq` order with no gaps. */
 export type SessionEvents = {
   session: string;
@@ -1312,6 +1484,27 @@ export type SessionQueue = {
   queue: QueuedMessage[];
 };
 
+/** The person's answer. The first three answer a request to start a session, the last two a request to run an action. */
+export type SessionRequestAnswer = {
+  kind: "new";
+  /** Where: `computer` or `cloud`. Absent: the place that the request names. */
+  place?: StartPlace2 | null;
+  /** Do the same for each later request in this project. */
+  remember?: boolean;
+  /** With `remember`: where those start. */
+  later?: StartPlace2 | null;
+} | {
+  kind: "here";
+  /** Do the same for each later request in this project. */
+  remember?: boolean;
+} | {
+  kind: "dismiss";
+} | {
+  kind: "approve";
+} | {
+  kind: "decline";
+};
+
 /** One session, as lists and `getSession` give it. */
 export type SessionRow = {
   /** Opaque. Do not parse it. */
@@ -1370,6 +1563,8 @@ export type SessionRow = {
   wake?: Wake | null;
   /** The session that handed its work to this one, as it was then. */
   handoffFrom?: HandoffFrom | null;
+  /** More facts, in a list that asked for `details`. A server without the `sessionDetails` feature never sends it. */
+  details?: SessionDetails | null;
 };
 
 /**
@@ -1397,6 +1592,8 @@ export type SessionStart = {
 
 export type SessionState = "starting" | "running" | "stopped" | "failed" | (string & {});
 
+export type SessionStatus = "idle" | "starting" | "running" | "waiting" | "interrupted" | "failed" | (string & {});
+
 /** One tool the session's agent can call. */
 export type SessionTool = {
   name: string;
@@ -1408,6 +1605,17 @@ export type SessionTool = {
   requires: Feature[];
   /** Every feature it needs is there now: a connected app offers it. */
   available: boolean;
+};
+
+/** A session's own git worktree. */
+export type SessionWorktree = {
+  branch: string;
+  /** What the branch started from, such as `origin/main`. */
+  base: string;
+  /** It is off the disk. The session can be read, and runs no more. */
+  removed?: boolean;
+  /** What the branch changed against `base`, as the last turn left it. Only of a session with a `parent`. */
+  changes?: DiffTotal | null;
 };
 
 /**
@@ -1430,6 +1638,16 @@ export type SetProjectCommandsArgs = {
   idempotencyKey: string;
 };
 
+/** A chat beside a session. */
+export type SideChat = {
+  id: string;
+  status: SessionStatus;
+  updatedAt: Time;
+  /** As on a row. */
+  attentionAt?: Time | null;
+  limited?: Limited | null;
+};
+
 /** Whose account the engine works for from now on. */
 export type SignInEngineArgs = {
   /** Gateway's address, such as `https://gateway.example.com`. */
@@ -1438,6 +1656,12 @@ export type SignInEngineArgs = {
   token: string;
   /** The organization's slug, or its id when it has no slug. New sessions belong to it. */
   org: string;
+};
+
+/** What a tree of sessions may spend, and what it spent when that stopped it. */
+export type SpendLimit = {
+  capUsd: number;
+  spentUsd: number;
 };
 
 /**
@@ -1513,6 +1737,8 @@ export type StartPlace = {
   from: StartSource;
 };
 
+export type StartPlace2 = "computer" | "cloud" | "agent" | (string & {});
+
 export type StartSource = "asked" | "project" | "person" | "policy" | "default" | (string & {});
 
 /** A field of the start that holds text, and where its value came from. */
@@ -1557,6 +1783,17 @@ export type StoredEvent = {
  */
 export type SubscriptionEnded = {
   error: ErrorObject;
+};
+
+/** What happens to a task of the agent: a sub-agent, or a command it runs. */
+export type TaskChange = {
+  kind: "stop";
+  /** The task's id in the session's events. */
+  task: string;
+} | {
+  kind: "background";
+  /** The command's tool call: its id in the session's events. */
+  toolCall: string;
 };
 
 /** One terminal. */
@@ -1735,8 +1972,28 @@ export type UndoAppActionArgs = {
   idempotencyKey: string;
 };
 
+export type UndoSessionActionArgs = {
+  /** The session whose agent ran the action. */
+  session: string;
+  /** The run's id. */
+  run: string;
+  idempotencyKey: string;
+};
+
 export type UnwatchArgs = {
   sub: number;
+};
+
+/** Each absent field keeps what it has. The engine refuses the whole change or makes all of it. */
+export type UpdateProjectArgs = {
+  project: string;
+  /** Its name in the list. Its folder keeps its own. */
+  name?: string | null;
+  pinned?: boolean | null;
+  archived?: boolean | null;
+  /** As in [`ProjectSettings::setup`]. A blank one takes the script away. */
+  setup?: string | null;
+  idempotencyKey: string;
 };
 
 export type UpdateSessionArgs = {
@@ -1822,6 +2079,8 @@ export type WatchSessionsArgs = {
   state?: SessionState[];
   /** `true`: only archived rows. `false`: only rows not archived. Absent: both. */
   archived?: boolean | null;
+  /** Each row has its `details`. Only for a server with the `sessionDetails` feature. */
+  details?: boolean;
 };
 
 export type WatchTerminalAnswer = {
@@ -1841,6 +2100,8 @@ export type WhoamiAnswer = {
   person: Person;
   org?: Org | null;
 };
+
+export type WorktreeChange = "move" | "remove" | (string & {});
 
 export type WriteSessionFileAnswer = {
   /** The new content's hash: the next write's `baseSha256`. */
@@ -1896,6 +2157,14 @@ export interface Operations {
 
   addProject: { args: AddProjectArgs; answer: ProjectAnswer };
 
+  listFolders: { args: ListFoldersArgs; answer: ListFoldersAnswer };
+
+  getProjectSettings: { args: GetProjectSettingsArgs; answer: ProjectSettings };
+
+  updateProject: { args: UpdateProjectArgs; answer: ProjectSettings };
+
+  removeProject: { args: RemoveProjectArgs; answer: Empty };
+
   watchAccount: { args: Empty; answer: WatchAnswer };
 
   listSessions: { args: ListSessionsArgs; answer: ListSessionsAnswer };
@@ -1943,6 +2212,24 @@ export interface Operations {
   startFromSession: { args: StartFromSessionArgs; answer: RowAnswer };
 
   finishSession: { args: FinishSessionArgs; answer: FinishSessionAnswer };
+
+  answerSessionRequest: { args: AnswerSessionRequestArgs; answer: Empty };
+
+  undoSessionAction: { args: UndoSessionActionArgs; answer: Empty };
+
+  changeTask: { args: ChangeTaskArgs; answer: ChangeTaskAnswer };
+
+  readTaskOutput: { args: ReadTaskOutputArgs; answer: ReadTaskOutputAnswer };
+
+  compactSession: { args: CompactSessionArgs; answer: Empty };
+
+  getSessionConnection: { args: SessionArgs; answer: GetSessionConnectionAnswer };
+
+  stopSessionSetup: { args: SessionCommandArgs; answer: Empty };
+
+  restoreSessionFiles: { args: RestoreSessionFilesArgs; answer: RestoreSessionFilesAnswer };
+
+  changeSessionWorktree: { args: ChangeSessionWorktreeArgs; answer: RowAnswer };
 
   listAppActions: { args: Empty; answer: ListAppActionsAnswer };
 
@@ -2087,6 +2374,50 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": null,
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "listFolders",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "folders",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "getProjectSettings",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "projectSettings",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "updateProject",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "projectSettings",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "removeProject",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "projectSettings",
     "idempotencyKey": true,
     "pushes": []
   },
@@ -2388,6 +2719,114 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "relatedSessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "answerSessionRequest",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessionRequests",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "undoSessionAction",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessionRequests",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "changeTask",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "readTaskOutput",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "compactSession",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "getSessionConnection",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "stopSessionSetup",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "restoreSessionFiles",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "changeSessionWorktree",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
     "idempotencyKey": true,
     "pushes": []
   },

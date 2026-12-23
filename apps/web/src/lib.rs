@@ -4,9 +4,13 @@
 //! the page's one canvas with WebGPU, else WebGL2.
 
 pub mod a11y;
+mod accounts;
+#[cfg(test)]
+mod accounts_tests;
 pub mod app;
 #[cfg(target_family = "wasm")]
 mod browser;
+mod channels;
 mod chat;
 mod chat_list;
 #[cfg(test)]
@@ -37,7 +41,9 @@ mod reading_order_tests;
 pub mod route;
 mod samples;
 pub mod saved;
+mod search;
 mod session_rows;
+mod settings;
 mod shell;
 mod skills;
 mod start;
@@ -65,6 +71,7 @@ pub fn run(cx: &mut gpui_kit::App) {
     fonts::watch(cx);
     composer::bind_keys(cx);
     code::bind_keys(cx);
+    search::bind_keys(cx);
     app::open(cx);
 }
 

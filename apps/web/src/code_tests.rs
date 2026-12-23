@@ -277,6 +277,38 @@ fn a_question_takes_the_composers_place_and_its_answers_go_by_question(cx: &mut 
     draw(cx);
 }
 
+/// The dock scrolled the whole card, so what sends the answer was out of sight in a short window.
+#[gpui_kit::test]
+fn a_long_question_and_a_plan_keep_their_answers_in_view(cx: &mut TestAppContext) {
+    let (_, mut server, cx) = open(cx);
+    let options: Vec<Value> = (1..=6)
+        .map(|n| json!({"label": format!("Library {n}"), "description": "What it is good for"}))
+        .collect();
+    let questions = json!({"questions": [{"question": "Which library?", "header": "Library", "options": options}]});
+    asks(&mut server, "rq_1", "AskUserQuestion", questions, cx);
+    let in_view = |selector: &'static str, height: f32, cx: &mut VisualTestContext| {
+        cx.simulate_resize(size(px(1000.), px(height)));
+        // The card takes the room of the frame before.
+        draw(cx);
+        draw(cx);
+        let button = cx.debug_bounds(selector).expect("the card has its answers");
+        assert!(button.bottom() < px(height - 28.), "{selector} at {height}: {button:?}");
+    };
+    in_view("question-submit", 800., cx);
+    in_view("question-submit", 420., cx);
+    press("question-skip", &mut server, cx);
+    let steps: String = (1..=30).map(|n| format!("{n}. Do step {n}.\n")).collect();
+    asks(
+        &mut server,
+        "rq_2",
+        "ExitPlanMode",
+        json!({"plan": format!("# Test it\n\n{steps}")}),
+        cx,
+    );
+    in_view("plan-implement", 800., cx);
+    in_view("plan-implement", 420., cx);
+}
+
 #[gpui_kit::test]
 fn a_plans_yes_starts_it_with_edits_allowed(cx: &mut TestAppContext) {
     let (_, mut server, cx) = open(cx);
@@ -711,4 +743,43 @@ fn a_paste_is_marked_for_a_program_that_asks_and_sent_in_parts(cx: &mut TestAppC
         server.calls("writeTerminal").len() > 3,
         "no write is over the server's limit"
     );
+}
+
+#[gpui_kit::test]
+fn learning_the_agent_refolds_the_answered_approval(cx: &mut TestAppContext) {
+    use nexus_desktop_transcript::code_blocks::Block;
+    use nexus_desktop_transcript::transcript::TranscriptHost;
+
+    let (app, mut server, cx) = open(cx);
+    let input = json!({"command":"make check","cwd":"/fixtures","environmentId":"local"});
+    asks(&mut server, "rq_agent", "Bash", input.clone(), cx);
+    server.emit_in(
+        "cs_c",
+        json!({"kind":"approvalResolved","requestId":"rq_agent","decision":"allow"}),
+        cx,
+    );
+
+    let approval_summary = |code: &crate::code::CodeSession| {
+        code.blocks()
+            .iter()
+            .find_map(|block| match block.inner() {
+                Block::Approval {
+                    request_id,
+                    summary,
+                    answer: Some(_),
+                    ..
+                } if request_id == "rq_agent" => Some(summary.clone()),
+                _ => None,
+            })
+            .expect("answered approval")
+    };
+    let code = app.read_with(cx, |app, _| app.code.clone().expect("Code session"));
+    assert_eq!(code.read_with(cx, |code, _| approval_summary(code)), input.to_string());
+    let mut listed = row("cs_c", "Fix the login", "code", "cloud", 6);
+    listed["agent"] = json!("codex");
+    let codex = serde_json::from_value(listed).expect("listed Codex session");
+    code.update(cx, |code, cx| {
+        code.listed_as(Some(&codex), std::iter::empty(), cx);
+        assert_eq!(approval_summary(code), "make check");
+    });
 }

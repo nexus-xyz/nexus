@@ -925,7 +925,7 @@ impl Machines {
                 );
                 let mut transcript = Transcript {
                     more,
-                    ..Transcript::of(events)
+                    ..Transcript::for_agent(events, self.thread(machine, thread).map(|summary| summary.agent))
                 };
                 core_queue::show(&mut transcript, waiting);
                 transcript

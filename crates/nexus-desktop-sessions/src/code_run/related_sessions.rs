@@ -19,7 +19,7 @@ use super::local_commands::{Not, UNHEARD, change};
 use super::session_logs::SessionLogs;
 
 /// The engine's own refusal, in words for the person. None: it does not know the call or the session.
-fn refused<T>(not: Not) -> Option<Result<T, String>> {
+pub(super) fn refused<T>(not: Not) -> Option<Result<T, String>> {
     match not {
         Not::Done(Some(error)) if !matches!(error.code.as_str(), "unknown_call" | "session_not_found") => {
             Some(Err(error.message))
@@ -30,7 +30,7 @@ fn refused<T>(not: Not) -> Option<Result<T, String>> {
 }
 
 /// The session that just started, from the store in `data`.
-fn started(data: &Path, id: &str) -> Result<ThreadSummary, String> {
+pub(super) fn started(data: &Path, id: &str) -> Result<ThreadSummary, String> {
     crate::local_store::open_in(data)?
         .and_then(|store| store.thread(id).transpose())
         .map(|found| found.map(|record| record.summary))
