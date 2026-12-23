@@ -336,9 +336,11 @@ impl FileView {
         let Some(pdf_notes) = self.notes_mut() else {
             return false;
         };
-        if pdf_notes.cards.editing.take().is_none() {
+        let Some(editing) = pdf_notes.cards.editing.take() else {
             return false;
-        }
+        };
+        // A passage's card left empty is a highlight again (`pdf_passages.rs`).
+        self.passage_card_left(&editing.id, cx);
         if refocus {
             self.focus_pdf(window, cx);
         }

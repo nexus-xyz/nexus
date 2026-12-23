@@ -52,6 +52,8 @@ pub(super) struct PdfNotes {
     pub(super) cards: super::pdf_cards::Cards,
     /// Ink: the stroke being drawn, what ⌘Z takes back, and each page's ink bitmaps (`pdf_ink.rs`).
     pub(super) ink: super::pdf_ink::PdfInk,
+    /// Highlights and passage notes: where each is found, and their popover (`pdf_passages.rs`).
+    pub(super) passages: super::pdf_passages::Passages,
     /// The revision last saved, or being saved: a change past it saves again.
     saved: Option<u64>,
     _load: Option<Task<()>>,
@@ -196,9 +198,6 @@ pub(super) fn paint_page(pdf: &PdfPages, place: PagePlace, cx: &mut Context<File
     let Some(notes) = pdf.notes.notes.as_ref() else {
         return marks;
     };
-
-    // Highlights, and passage notes' underlines and line flags (`marks.under`).
-
     // Ink on the page: its bitmap, and the stroke being drawn (`marks.ink`).
     let ink = super::pdf_ink::paint_page(pdf, notes, place, cx);
     marks.ink.extend(ink.ink);
@@ -209,6 +208,10 @@ pub(super) fn paint_page(pdf: &PdfPages, place: PagePlace, cx: &mut Context<File
 
     // Cards stuck on the page, and a lifted card's outline (`marks.over`).
     marks.over.extend(super::pdf_cards::spot_cards(pdf, notes, place, cx));
+
+    // Highlights, and passage notes' underlines (`marks.under`); their line flags and cards, a passage's popover, and
+    // the selection's strip (`marks.over`).
+    super::pdf_passages::paint(pdf, place, &mut marks, cx);
 
     marks
 }

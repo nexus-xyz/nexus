@@ -224,6 +224,38 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
             side::file_view::UndoPdfInk,
             Some(side::file_view::NOTE_KEYS_CONTEXT),
         ),
+        // Highlight the selection in one of the five note colours (1 to 5) or the last one used (H), from the page but
+        // never while typing a note's words on it (`NOTE_KEYS_CONTEXT`).
+        KeyBinding::new(
+            side::file_view::HUE_KEYS[0],
+            side::file_view::HighlightPdfApricot,
+            Some(side::file_view::NOTE_KEYS_CONTEXT),
+        ),
+        KeyBinding::new(
+            side::file_view::HUE_KEYS[1],
+            side::file_view::HighlightPdfIce,
+            Some(side::file_view::NOTE_KEYS_CONTEXT),
+        ),
+        KeyBinding::new(
+            side::file_view::HUE_KEYS[2],
+            side::file_view::HighlightPdfMint,
+            Some(side::file_view::NOTE_KEYS_CONTEXT),
+        ),
+        KeyBinding::new(
+            side::file_view::HUE_KEYS[3],
+            side::file_view::HighlightPdfIris,
+            Some(side::file_view::NOTE_KEYS_CONTEXT),
+        ),
+        KeyBinding::new(
+            side::file_view::HUE_KEYS[4],
+            side::file_view::HighlightPdfOrchid,
+            Some(side::file_view::NOTE_KEYS_CONTEXT),
+        ),
+        KeyBinding::new(
+            side::file_view::LAST_HUE_KEYS,
+            side::file_view::HighlightPdf,
+            Some(side::file_view::NOTE_KEYS_CONTEXT),
+        ),
         KeyBinding::new("f12", gpui_kit::component::input::GoToDefinition, Some("FileView")),
         KeyBinding::new(
             "ctrl-space",
@@ -933,6 +965,40 @@ mod tests {
                 "{keys} in a card's text box"
             );
             assert!(!runs(&["Workspace", "FileView"]), "{keys} outside a PDF");
+        }
+    }
+
+    /// 1 to 5 and H highlight a PDF page's selection, from its page; typing a note's words on the page and
+    /// outside a PDF they are plain keys.
+    #[test]
+    fn the_colour_keys_highlight_from_a_pdfs_page_but_type_in_a_field_on_it() {
+        let session_keys = workspace::key_bindings::bindings(&nexus_desktop_core::key_bindings::Bindings::new());
+        let keymap = Keymap::new(key_bindings().into_iter().chain(session_keys).collect());
+        let context = |stack: &[&str]| -> Vec<KeyContext> {
+            stack
+                .iter()
+                .map(|context| KeyContext::parse(context).unwrap())
+                .collect()
+        };
+        let page = context(&["Workspace", "FileView", "PdfPage"]);
+        let field = context(&["Workspace", "FileView", "PdfPage", "PdfNoteEditor", "Input"]);
+        let keys: [(&str, &dyn Action); 6] = [
+            (side::file_view::HUE_KEYS[0], &side::file_view::HighlightPdfApricot),
+            (side::file_view::HUE_KEYS[1], &side::file_view::HighlightPdfIce),
+            (side::file_view::HUE_KEYS[2], &side::file_view::HighlightPdfMint),
+            (side::file_view::HUE_KEYS[3], &side::file_view::HighlightPdfIris),
+            (side::file_view::HUE_KEYS[4], &side::file_view::HighlightPdfOrchid),
+            (side::file_view::LAST_HUE_KEYS, &side::file_view::HighlightPdf),
+        ];
+        for (keys, action) in keys {
+            let runs = |stack: &[KeyContext]| {
+                let (bindings, pending) = keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], stack);
+                assert!(!pending, "{keys} waits for more keys");
+                bindings.iter().any(|binding| binding.action().partial_eq(action))
+            };
+            assert!(runs(&page), "{keys} on the page");
+            assert!(!runs(&field), "{keys} in a field on the page");
+            assert!(!runs(&page[..2]), "{keys} outside a PDF");
         }
     }
 
