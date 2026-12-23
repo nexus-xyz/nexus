@@ -124,6 +124,11 @@ impl Client {
                     agents: agents_to_pick(agents),
                 })
             }
+            name if name == ops::ResolveSessionStart::INFO.name => {
+                let intent = args::<ops::ResolveSessionStart>(call.args)?;
+                let resolved = self.server.api.resolve_session_start(&intent).await;
+                ok::<ops::ResolveSessionStart>(&resolved.map_err(super::commands::not_started)?)
+            }
             name if name == ops::ListSessionTools::INFO.name => self.tools(call).await,
             name if name == ops::AnswerUiRequest::INFO.name => self.answer_ui(call).await,
             name if name == ops::ListTerminals::INFO.name => self.terminals(call).await,

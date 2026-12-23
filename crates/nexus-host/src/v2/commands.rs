@@ -11,8 +11,10 @@ use nexus_protocol::args::{
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
+use nexus_protocol::start::CreateSessionAnswer;
 use nexus_workbench::command_answers::Kept;
 use nexus_workbench::session_commands::Refusal;
+use nexus_workbench::start_resolver::{NotStarted, Started};
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
@@ -20,6 +22,7 @@ use super::calls::{Answer, Client, args, failed, no_session, ok, read};
 
 /// The operations this host offers that change something.
 const OFFERED: &[&str] = &[
+    ops::CreateSession::INFO.name,
     ops::SendSessionMessage::INFO.name,
     ops::ChangeQueuedMessage::INFO.name,
     ops::AnswerSessionPrompt::INFO.name,
@@ -70,6 +73,9 @@ fn lane(call: &Call) -> String {
     let field = |name: &str| call.args.get(name).and_then(Value::as_str).unwrap_or_default();
     if call.call == ops::UploadAttachment::INFO.name {
         format!("upload\n{}\n{}", field("session"), field("upload"))
+    } else if call.call == ops::CreateSession::INFO.name {
+        // It has no session yet, and waits for no other.
+        format!("new\n{}", field("idempotencyKey"))
     } else if ON_FOLDER.contains(&call.call.as_str()) {
         // So an interrupt never waits behind a slow `pull`.
         format!("folder\n{}", field("session"))
@@ -220,10 +226,18 @@ fn refused(refusal: Refusal) -> ErrorObject {
         Refusal::NoTurn => {
             ErrorObject::new("turn_not_found", "The session has no message with this turn.").with_param("message")
         }
+        Refusal::NameTaken => ErrorObject::new("name_taken", "Another session has this name.").with_param("name"),
         Refusal::Argument(name, reason) => ErrorObject::new("invalid_request", reason).with_param(name),
         Refusal::Confirm(reason) => ErrorObject::new("confirmation_required", reason),
         // The same call gets the same answer, so it is no fault of the host's that an app would try again.
         Refusal::Refused(reason) => ErrorObject::new("invalid_request", reason),
+    }
+}
+
+pub(super) fn not_started(why: NotStarted) -> ErrorObject {
+    match why {
+        NotStarted::Refused(error) => error,
+        NotStarted::Failed(refusal) => refused(refusal),
     }
 }
 
@@ -310,6 +324,12 @@ impl Client {
         let api = &self.server.api;
         let done = Empty {};
         match call.call.as_str() {
+            name if name == ops::CreateSession::INFO.name => {
+                let args = args::<ops::CreateSession>(call.args)?;
+                let Started { session, start, turn } = api.create_session(args).await.map_err(not_started)?;
+                let RowAnswer { row } = self.row(session).await?;
+                ok::<ops::CreateSession>(&CreateSessionAnswer { row, start, turn })
+            }
             name if name == ops::SendSessionMessage::INFO.name => {
                 let args: SendSessionMessageArgs = args::<ops::SendSessionMessage>(call.args)?;
                 self.held(&args.session).await?;
