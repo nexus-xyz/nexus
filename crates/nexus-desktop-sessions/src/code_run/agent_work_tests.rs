@@ -141,6 +141,15 @@ async fn each_call_has_its_older_answer() {
     assert_eq!(answers[6], Some(Err("No.".into())), "the engine's own words");
     assert_eq!(answers[7], None, "an older engine");
 
+    // While a message is on its way, what needs the session's order does not wait for it.
+    app.logs().sends(id);
+    let compact = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        app.logs().work_call("wb_compact", &only),
+    );
+    assert_eq!(compact.await.expect("at once"), None);
+    app.logs().sent(id);
+
     let logs = app.logs().clone();
     let restored = tokio::spawn(async move { logs.restore_files(id, 7, true).await });
     let call: Value = serde_json::from_str(&side.receive().await.expect("a call")).expect("JSON");
@@ -154,8 +163,4 @@ async fn each_call_has_its_older_answer() {
     app.logs().close();
     let restored = tokio::time::timeout(std::time::Duration::from_secs(20), restored).await;
     assert_eq!(restored.expect("in time").expect("an end"), Some(Err(UNHEARD.into())));
-
-    // While a message is on its way, what needs the session's order does not wait for it.
-    app.logs().sends(id);
-    assert_eq!(app.logs().work_call("wb_compact", &only).await, None);
 }
