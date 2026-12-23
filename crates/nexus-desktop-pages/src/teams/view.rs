@@ -260,8 +260,13 @@ impl TeamsPage {
                     .child(row.name.clone()),
             )
             .when(!row.level.is_empty(), |cell| {
+                let level = capitalize(&row.level);
                 cell.child(
-                    ui::badge(capitalize(&row.level), palette).debug_selector(|| format!("teams-level-{}", line.row)),
+                    ui::badge(level.clone(), palette)
+                        .id(SharedString::from(format!("teams-level-{}", line.row)))
+                        .debug_selector(|| format!("teams-level-{}", line.row))
+                        .role(Role::Label)
+                        .aria_label(level),
                 )
             })
             // The slug only when the name doesn't already say it (a child's slug is its parents' plus its name):
