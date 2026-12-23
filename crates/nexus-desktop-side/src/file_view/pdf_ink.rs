@@ -4,12 +4,16 @@
 //! through a transform from the view to its points (`Target`, `target_point`), so it stays put through zoom, layout and
 //! page theme: notes keep points, never pixels.
 //!
-//! Only the stroke being drawn is a path each frame. Ink finished on a page is drawn once into one transparent bitmap
-//! per page, zoom bucket and theme, off the UI thread, and the page paints that one image whatever its strokes: a
-//! thousand strokes as paths cost half a second a frame, as one bitmap the same as none. While a page's bitmap is drawn
-//! again (a stroke added, rubbed out, a zoom or theme changed) it shows the one it has, the strokes it lacks as paths
-//! over it. Each bitmap is counted by the reader's memory cap (`Holder::NoteInk`) and freed with `free_image` once its
-//! page is no longer shown, or once a fresher one shows. A card's ink is a few strokes: always paths.
+//! Only the stroke being drawn is a path each frame. Ink finished on a page is drawn once into transparent bitmaps,
+//! off the UI thread, and the page paints those images whatever its strokes: a thousand strokes as paths cost half a
+//! second a frame, as bitmaps the same as none. A page's strokes are split into chunks, the tiles of `TILE` points a
+//! stroke's centre falls in, with one bitmap per chunk, zoom bucket and theme, so a stroke added or rubbed out redraws
+//! only its own chunk, and the rest keep their bitmaps. While a chunk's bitmap is drawn again, a stroke added shows the
+//! bitmap it has with the new one as a path over it; any other change (a stroke rubbed out) hides the old bitmap at
+//! once, the chunk's strokes as they are now drawn as paths (a chunk is small), so a rubbed out stroke is gone the next
+//! frame whatever the page holds. A zoom or theme change keeps the bitmap it has meanwhile. Each bitmap is counted by
+//! the reader's memory cap (`Holder::NoteInk`) and freed with `free_image` once its page is no longer shown, or once
+//! a fresher one shows. A card's ink is a few strokes: always paths.
 //!
 //! ⌘Z takes back the last stroke drawn or the strokes last rubbed out; Escape first cancels a stroke being drawn (or
 //! puts back what a drag of the eraser rubbed out), then puts the tool down.
@@ -49,9 +53,12 @@ const ERASER_REACH: f32 = 6.;
 /// A point closer to the last than this, in logical pixels, adds nothing to a stroke.
 const MIN_STEP: f32 = 0.5;
 
-/// While a page's bitmap is drawn again after strokes left it, a page with this many strokes or fewer draws them all
-/// as paths meanwhile; more keep the bitmap they had until the new one comes.
-const PATHS_WHILE_REDRAWN: usize = 64;
+/// PROVISIONAL: the side, in page points, of the tiles a page's strokes are split into, one bitmap each. Smaller tiles
+/// redraw less for a change and draw fewer paths meanwhile, and take more bitmaps; a Letter page has about 35 of 128.
+const TILE: f32 = 128.;
+
+/// A tile of a page, by its column and row.
+type Tile = (i32, i32);
 
 /// How many changes ⌘Z can take back.
 const MOST_UNDO: usize = 200;
@@ -170,10 +177,33 @@ enum Undo {
     Erased(Target, Vec<(NoteId, Vec<[f32; 2]>)>),
 }
 
-/// A page's finished ink drawn once: the page, bucket and theme it is for, the box of the page it covers (points), the
-/// strokes it was drawn from, and the frame that last showed it.
-struct Bitmap {
+/// One chunk of a page's ink at a zoom bucket and theme: what the memory cap lets go by.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) struct InkKey {
     key: Key,
+    tile: Tile,
+}
+
+/// A chunk of a page's finished ink: the tile its strokes' centres are in, the strokes (the same `Arc` while they are
+/// the same, so a bitmap knows it is fresh by pointer) and the box of the page they cover (points).
+#[derive(Clone)]
+struct Chunk {
+    tile: Tile,
+    strokes: Arc<Strokes>,
+    rect: [f32; 4],
+}
+
+/// A page's chunks as of a notes revision, and the strokes' width.
+struct PageChunks {
+    revision: u64,
+    chunks: Arc<Vec<Chunk>>,
+    width: f32,
+}
+
+/// A chunk's finished ink drawn once: the chunk, bucket and theme it is for, the box of the page it covers (points),
+/// the strokes it was drawn from, and the frame that last showed it.
+struct Bitmap {
+    key: InkKey,
     rect: [f32; 4],
     image: Arc<RenderImage>,
     strokes: Arc<Strokes>,
@@ -187,17 +217,16 @@ pub(super) struct PdfInk {
     pub(super) live: Option<Live>,
     erasing: Option<Erasing>,
     undo: Vec<Undo>,
-    /// The strokes of each page (from 1) as of a notes revision, and their width: the same `Arc` while they are the
-    /// same, so a bitmap knows it is fresh by pointer.
-    strokes: HashMap<usize, (u64, Arc<Strokes>, f32)>,
+    /// The chunks of each page (from 1) as of a notes revision, and the strokes' width.
+    strokes: HashMap<usize, PageChunks>,
     bitmaps: Vec<Bitmap>,
-    /// The bitmaps being drawn, by page (from 0), each by its turn.
-    building: HashMap<usize, u64>,
+    /// The bitmaps being drawn, by page (from 0) and tile, each by its turn.
+    building: HashMap<(usize, Tile), u64>,
     turn: u64,
     /// Let go outside a frame: freed with the window at the next.
     retired: Vec<Arc<RenderImage>>,
-    /// The bitmap each page shown (from 0) shows this frame.
-    chosen: HashMap<usize, Key>,
+    /// The bitmap each chunk of a page shown (from 0) shows this frame.
+    chosen: HashMap<(usize, Tile), InkKey>,
     frame: u64,
 }
 
@@ -215,21 +244,28 @@ impl PdfInk {
             .or(self.erasing.as_ref().map(|erasing| &erasing.target))
     }
 
-    /// The strokes on page `page` (from 1) and their width, the same `Arc` while they have not changed.
-    fn strokes_of(&mut self, notes: &Notes, page: usize) -> (Arc<Strokes>, f32) {
+    /// The chunks of the strokes on page `page` (from 1) and their width; a chunk keeps its `Arc` while its strokes
+    /// have not changed.
+    fn chunks_of(&mut self, notes: &Notes, page: usize) -> (Arc<Vec<Chunk>>, f32) {
         let revision = notes.revision();
-        if let Some((seen, strokes, width)) = self.strokes.get(&page)
-            && *seen == revision
+        if let Some(seen) = self.strokes.get(&page)
+            && seen.revision == revision
         {
-            return (strokes.clone(), *width);
+            return (seen.chunks.clone(), seen.width);
         }
-        let (now, width) = page_strokes(notes, page);
-        let strokes = match self.strokes.get(&page) {
-            Some((_, old, _)) if **old == now => old.clone(),
-            _ => Arc::new(now),
-        };
-        self.strokes.insert(page, (revision, strokes.clone(), width));
-        (strokes, width)
+        let (strokes, width) = page_strokes(notes, page);
+        let old = self.strokes.get(&page).map(|seen| seen.chunks.clone());
+        let chunks = split(strokes, width, old.as_deref().map_or(&[], Vec::as_slice));
+        let chunks = Arc::new(chunks);
+        self.strokes.insert(
+            page,
+            PageChunks {
+                revision,
+                chunks: chunks.clone(),
+                width,
+            },
+        );
+        (chunks, width)
     }
 
     /// The bitmaps held, for the cap: those shown this frame are visible, those let go wait for the next.
@@ -256,7 +292,7 @@ impl PdfInk {
     }
 
     /// Let go of the bitmap at `key`, to be freed.
-    pub(super) fn let_go(&mut self, key: Key) -> Option<Arc<RenderImage>> {
+    pub(super) fn let_go(&mut self, key: InkKey) -> Option<Arc<RenderImage>> {
         let at = self.bitmaps.iter().position(|bitmap| bitmap.key == key)?;
         self.chosen.retain(|_, chosen| *chosen != key);
         Some(self.bitmaps.remove(at).image)
@@ -273,7 +309,22 @@ impl PdfInk {
 
     #[cfg(test)]
     pub(super) fn bitmap_keys(&self) -> Vec<Key> {
-        self.bitmaps.iter().map(|bitmap| bitmap.key).collect()
+        self.bitmaps.iter().map(|bitmap| bitmap.key.key).collect()
+    }
+
+    /// The bitmap images held, by chunk.
+    #[cfg(test)]
+    pub(super) fn chunk_images(&self) -> HashMap<InkKey, Arc<RenderImage>> {
+        self.bitmaps
+            .iter()
+            .map(|bitmap| (bitmap.key, bitmap.image.clone()))
+            .collect()
+    }
+
+    /// Whether any bitmap is being drawn.
+    #[cfg(test)]
+    pub(super) fn is_building(&self) -> bool {
+        !self.building.is_empty()
     }
 
     #[cfg(test)]
@@ -565,6 +616,50 @@ fn ink_rect(strokes: &Strokes, width: f32) -> [f32; 4] {
     ]
 }
 
+/// The tile a stroke belongs to: the one its box's centre is in.
+fn tile_of(stroke: &[[f32; 2]]) -> Tile {
+    let Some(first) = stroke.first() else {
+        return (0, 0);
+    };
+    let mut bounds = [first[0], first[1], first[0], first[1]];
+    for [x, y] in stroke {
+        bounds = [
+            bounds[0].min(*x),
+            bounds[1].min(*y),
+            bounds[2].max(*x),
+            bounds[3].max(*y),
+        ];
+    }
+    let tile = |low: f32, high: f32| ((low + high) / 2. / TILE).floor() as i32;
+    (tile(bounds[0], bounds[2]), tile(bounds[1], bounds[3]))
+}
+
+/// A page's `strokes` split into chunks by tile, in tile order; a chunk whose strokes are those of one in `old` keeps
+/// its `Arc`.
+fn split(strokes: Strokes, width: f32, old: &[Chunk]) -> Vec<Chunk> {
+    let mut tiles: std::collections::BTreeMap<Tile, Strokes> = std::collections::BTreeMap::new();
+    for stroke in strokes {
+        tiles.entry(tile_of(&stroke)).or_default().push(stroke);
+    }
+    tiles
+        .into_iter()
+        .map(|(tile, strokes)| {
+            let same = old.iter().find(|chunk| chunk.tile == tile && *chunk.strokes == strokes);
+            match same {
+                Some(chunk) => Chunk {
+                    rect: ink_rect(&chunk.strokes, width),
+                    ..chunk.clone()
+                },
+                None => Chunk {
+                    tile,
+                    rect: ink_rect(&strokes, width),
+                    strokes: Arc::new(strokes),
+                },
+            }
+        })
+        .collect()
+}
+
 /// The strokes drawn once into a transparent BGRA bitmap of the box `rect` (points) at `scale` pixels a point, in
 /// `colour`: slow for many strokes, run it off the UI thread. Coverage is the alpha and the colour is one, so the
 /// pixels need no premultiplying.
@@ -608,16 +703,19 @@ pub(super) fn draw_bitmap(
     Some(Arc::new(RenderImage::new(vec![::image::Frame::new(buffer)])))
 }
 
-/// What a page paints of its ink: the bitmap to show, if any, and the strokes it lacks, drawn as paths over it. A
-/// fresh bitmap needs none; one missing the strokes drawn since needs those; one holding strokes rubbed out since is
-/// left for paths while the page has few strokes, else kept until its new one comes.
+/// What a page paints of a chunk of its ink: the bitmap to show, if any, and the strokes it lacks, drawn as paths over
+/// it. A fresh bitmap needs none; one missing the strokes drawn since needs those; one holding a stroke rubbed out
+/// since is hidden, and the chunk's strokes are all paths until its new one comes.
 fn choose<'a>(bitmap: Option<&'a Bitmap>, strokes: &'a Strokes) -> (Option<&'a Bitmap>, &'a [Vec<[f32; 2]>]) {
     match bitmap {
-        Some(bitmap) if std::ptr::eq(&*bitmap.strokes, strokes) => (Some(bitmap), &[]),
-        Some(bitmap) if strokes.starts_with(&bitmap.strokes) => (Some(bitmap), &strokes[bitmap.strokes.len()..]),
-        _ if strokes.len() <= PATHS_WHILE_REDRAWN => (None, strokes),
-        bitmap => (bitmap, &[]),
+        Some(bitmap) if fits(bitmap, strokes) => (Some(bitmap), &strokes[bitmap.strokes.len()..]),
+        _ => (None, strokes),
     }
+}
+
+/// Whether `bitmap` holds nothing but some first strokes of `strokes`.
+fn fits(bitmap: &Bitmap, strokes: &Strokes) -> bool {
+    std::ptr::eq(&*bitmap.strokes, strokes) || strokes.starts_with(&bitmap.strokes)
 }
 
 /// Where page `page` (from 0) is painted, and its size in points: on the canvas, in the laid-out document; one page at
@@ -716,6 +814,26 @@ pub(super) struct InkMarks {
     pub(super) over: Vec<AnyElement>,
 }
 
+/// What page `page` (from 0) paints of each of its `chunks` this frame: the bitmap chosen for it, if it fits the
+/// chunk's strokes as they are now, and the strokes it lacks as paths. Judged against the strokes at paint, so a stroke
+/// rubbed out is never painted from a bitmap that still holds it.
+fn shown_chunks<'a>(
+    ink: &'a PdfInk,
+    page: usize,
+    chunks: &'a [Chunk],
+) -> Vec<(Option<&'a Bitmap>, &'a [Vec<[f32; 2]>])> {
+    chunks
+        .iter()
+        .map(|chunk| {
+            let bitmap = ink
+                .chosen
+                .get(&(page, chunk.tile))
+                .and_then(|key| ink.bitmaps.iter().find(|bitmap| bitmap.key == *key));
+            choose(bitmap, &chunk.strokes)
+        })
+        .collect()
+}
+
 /// The hook for each page shown (`pdf_marks::paint_page`).
 pub(super) fn paint_page(pdf: &PdfPages, notes: &Notes, place: PagePlace, cx: &mut Context<FileView>) -> InkMarks {
     let ink = &pdf.notes.ink;
@@ -727,31 +845,29 @@ pub(super) fn paint_page(pdf: &PdfPages, notes: &Notes, place: PagePlace, cx: &m
     let cached = ink
         .strokes
         .get(&file_page)
-        .filter(|(seen, ..)| *seen == notes.revision())
-        .map(|(_, strokes, width)| (strokes.clone(), *width));
-    let (strokes, width) = cached.unwrap_or_else(|| {
+        .filter(|seen| seen.revision == notes.revision())
+        .map(|seen| (seen.chunks.clone(), seen.width));
+    let (chunks, width) = cached.unwrap_or_else(|| {
         let (strokes, width) = page_strokes(notes, file_page);
-        (Arc::new(strokes), width)
+        (Arc::new(split(strokes, width, &[])), width)
     });
-    let bitmap = ink
-        .chosen
-        .get(&place.page)
-        .and_then(|key| ink.bitmaps.iter().find(|bitmap| bitmap.key == *key));
-    let (bitmap, paths) = choose(bitmap, &strokes);
-    if let Some(bitmap) = bitmap {
-        let [left, top, right, bottom] = place.rect(bitmap.rect);
-        marks.ink.push(
-            img(ImageSource::Render(bitmap.image.clone()))
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .w(px(right - left))
-                .h(px(bottom - top))
-                .object_fit(ObjectFit::Fill)
-                .into_any_element(),
-        );
+    let mut paths: Strokes = Vec::new();
+    for (bitmap, lacking) in shown_chunks(ink, place.page, &chunks) {
+        paths.extend_from_slice(lacking);
+        if let Some(bitmap) = bitmap {
+            let [left, top, right, bottom] = place.rect(bitmap.rect);
+            marks.ink.push(
+                img(ImageSource::Render(bitmap.image.clone()))
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(right - left))
+                    .h(px(bottom - top))
+                    .object_fit(ObjectFit::Fill)
+                    .into_any_element(),
+            );
+        }
     }
-    let mut paths: Strokes = paths.to_vec();
     let live = ink.live.as_ref().filter(|live| live.target == Target::Page(file_page));
     paths.extend(live.map(|live| live.points.clone()));
     let drags_here = ink
@@ -1113,37 +1229,47 @@ impl FileView {
         let mut asks = Vec::new();
         if let Some(notes) = pdf.notes.notes.as_ref() {
             for (page, scale) in shown {
-                let (strokes, width) = ink.strokes_of(notes, page + 1);
-                if strokes.is_empty() {
-                    continue;
-                }
-                let rect = ink_rect(&strokes, width);
-                let bucket = capped_bucket((rect[2] - rect[0], rect[3] - rect[1]), scale * ratio);
-                let key = Key { page, bucket, theme };
-                let fresh = ink
-                    .bitmaps
-                    .iter()
-                    .position(|bitmap| bitmap.key == key && Arc::ptr_eq(&bitmap.strokes, &strokes));
-                // Meanwhile: the same page in the same theme, the strokes as they are first, then the nearest bucket.
-                let stand_in = || {
-                    ink.bitmaps
+                let (chunks, width) = ink.chunks_of(notes, page + 1);
+                for chunk in chunks.iter() {
+                    let strokes = &chunk.strokes;
+                    let rect = chunk.rect;
+                    let bucket = capped_bucket((rect[2] - rect[0], rect[3] - rect[1]), scale * ratio);
+                    let key = InkKey {
+                        key: Key { page, bucket, theme },
+                        tile: chunk.tile,
+                    };
+                    let fresh = ink
+                        .bitmaps
                         .iter()
-                        .enumerate()
-                        .filter(|(_, bitmap)| bitmap.key.page == page && bitmap.key.theme == theme)
-                        .min_by_key(|(_, bitmap)| {
-                            (
-                                !Arc::ptr_eq(&bitmap.strokes, &strokes),
-                                (bitmap.key.bucket - bucket).abs(),
-                            )
-                        })
-                        .map(|(n, _)| n)
-                };
-                if let Some(n) = fresh.or_else(stand_in) {
-                    ink.bitmaps[n].used = ink.frame;
-                    ink.chosen.insert(page, ink.bitmaps[n].key);
-                }
-                if fresh.is_none() && !ink.building.contains_key(&page) {
-                    asks.push((key, rect, strokes, width));
+                        .position(|bitmap| bitmap.key == key && Arc::ptr_eq(&bitmap.strokes, strokes));
+                    // Meanwhile: the same chunk in the same theme whose strokes are still the chunk's (or its first
+                    // ones, the rest drawn as paths), the same strokes first, then the nearest bucket. A bitmap
+                    // holding a stroke since rubbed out stands in for nothing: it is let go.
+                    let stand_in = || {
+                        ink.bitmaps
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, bitmap)| {
+                                bitmap.key.key.page == page
+                                    && bitmap.key.key.theme == theme
+                                    && bitmap.key.tile == chunk.tile
+                                    && fits(bitmap, strokes)
+                            })
+                            .min_by_key(|(_, bitmap)| {
+                                (
+                                    !Arc::ptr_eq(&bitmap.strokes, strokes),
+                                    (bitmap.key.key.bucket - bucket).abs(),
+                                )
+                            })
+                            .map(|(n, _)| n)
+                    };
+                    if let Some(n) = fresh.or_else(stand_in) {
+                        ink.bitmaps[n].used = ink.frame;
+                        ink.chosen.insert((page, chunk.tile), ink.bitmaps[n].key);
+                    }
+                    if fresh.is_none() && !ink.building.contains_key(&(page, chunk.tile)) {
+                        asks.push((key, rect, strokes.clone(), width));
+                    }
                 }
             }
         }
@@ -1157,24 +1283,25 @@ impl FileView {
         for (key, rect, strokes, width) in asks {
             ink.turn += 1;
             let turn = ink.turn;
-            ink.building.insert(key.page, turn);
+            let id = (key.key.page, key.tile);
+            ink.building.insert(id, turn);
             let colour = ink_colour(theme);
             let drawn = strokes.clone();
             let drawing = cx
                 .background_executor()
-                .spawn(async move { draw_bitmap(&drawn, width, rect, bucket_scale(key.bucket), colour) });
+                .spawn(async move { draw_bitmap(&drawn, width, rect, bucket_scale(key.key.bucket), colour) });
             cx.spawn(async move |this, cx| {
                 let image = drawing.await;
                 let _ = this.update(cx, |this, cx| {
-                    // Only the PDF it was asked for, and the latest asked for its page.
+                    // Only the PDF it was asked for, and the latest asked for its chunk.
                     let Some(pdf) = this.pdf_mut().filter(|pdf| Arc::as_ptr(&pdf.bytes) as usize == read) else {
                         return;
                     };
                     let ink = &mut pdf.notes.ink;
-                    if ink.building.get(&key.page) != Some(&turn) {
+                    if ink.building.get(&id) != Some(&turn) {
                         return;
                     }
-                    ink.building.remove(&key.page);
+                    ink.building.remove(&id);
                     if let Some(image) = image {
                         if let Some(old) = ink.bitmaps.iter().position(|bitmap| bitmap.key == key) {
                             let old = ink.bitmaps.remove(old);
