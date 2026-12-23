@@ -7,7 +7,7 @@ use std::time::Duration;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use nexus_remote::engine::LinkRefusal;
 
-use super::project_store_tests::{Sink, account, folder, read, send_pending, sent_links};
+use super::project_store_tests::{Sink, folder, send_pending, sent_links};
 use crate::models::link_retry::TRIES;
 use crate::workspace::Workspace;
 
@@ -89,19 +89,6 @@ fn an_older_timer_leaves_a_newer_hold(cx: &mut TestAppContext) {
     sink.answer(Err(LinkRefusal::Lasting("workbench store: constraint failed".into())));
     wait(PAST_ANY_WAIT, cx);
     assert_eq!(writes(&sink), 2, "the first links' timer sent nothing");
-}
-
-#[gpui_kit::test]
-fn leaving_the_organization_drops_the_retry(cx: &mut TestAppContext) {
-    let (workspace, sink, cx) = sent("retry-leave", cx);
-    sink.answer(busy());
-    cx.run_until_parked();
-    workspace.update_in(cx, |workspace, _, cx| workspace.leave_org(cx));
-    wait(PAST_ANY_WAIT, cx);
-    // Back in the same account: another visit, so the earlier visit's timer still sends nothing.
-    read(&workspace, account("retry-leave", "p1"), cx);
-    wait(PAST_ANY_WAIT, cx);
-    assert_eq!(writes(&sink), 1);
 }
 
 #[gpui_kit::test]

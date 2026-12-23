@@ -849,8 +849,10 @@ impl Workspace {
                         mode.forget_if_sent(&scope, &links);
                         return None;
                     }
-                    mode.mark_unwritten_if_sent(&scope, &links);
-                    passes
+                    // Armed only for the links this answer held: a passing answer for older links never arms a retry
+                    // for newer links that a lasting refusal held.
+                    let held = mode.mark_unwritten_if_sent(&scope, &links);
+                    (held && passes)
                         .then(|| mode.arm_retry(crate::models::link_retry::jitter()))
                         .flatten()
                 })

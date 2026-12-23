@@ -20,7 +20,7 @@ use crate::models::gateway_projects::{REFRESH, RETRY, refresh_after};
 use crate::projects_mode::Mode;
 use nexus_remote::engine::LinkRefusal;
 
-pub(super) fn account(org: &str, person: &str) -> Account {
+fn account(org: &str, person: &str) -> Account {
     let mut account = Account::from_json(&json!({
         "tenant": {"id": org, "slug": org, "name": "Acme", "kind": "organization"},
         "user": {"id": person, "email": "reader@example.test"}
@@ -93,7 +93,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<BackendFixture>, 
     (workspace, backend, cx)
 }
 
-pub(super) fn read(workspace: &Entity<Workspace>, account: Account, cx: &mut VisualTestContext) {
+fn read(workspace: &Entity<Workspace>, account: Account, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.projects_account_read(&account, cx);
         workspace.org_scope.put_account(Some(account), cx);
@@ -930,7 +930,7 @@ fn a_saved_drop_and_a_new_revision_alone_are_written(cx: &mut TestAppContext) {
             workspace.link_project_folders(cx);
         });
         send_pending(&workspace, &sink, cx);
-        if sink.answers.borrow().len() > 0 {
+        if !sink.answers.borrow().is_empty() {
             sink.answer(Ok(()));
         }
         cx.run_until_parked();

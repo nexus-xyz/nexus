@@ -406,8 +406,9 @@ impl ProjectsMode {
 
     /// The store didn't take `links` for `scope`, or the write was dropped because the window left that account. When
     /// they are still the last links returned they stay pending, held: they go again only once they change, or whole
-    /// when the window comes back to Gateway mode or that account ([`Self::take_unwritten`]).
-    pub fn mark_unwritten_if_sent(&mut self, scope: &str, links: &[AutoLink]) {
+    /// when the window comes back to Gateway mode or that account ([`Self::take_unwritten`]). Answers whether it held
+    /// them: only then may a retry be armed for them.
+    pub fn mark_unwritten_if_sent(&mut self, scope: &str, links: &[AutoLink]) -> bool {
         let last = self
             .store
             .sent
@@ -418,6 +419,7 @@ impl ProjectsMode {
             self.store.held = true;
             self.store.retry.hold();
         }
+        last
     }
 
     /// Take a retry of the links held now, after a refusal that can clear by itself: the timer's generation and wait.
