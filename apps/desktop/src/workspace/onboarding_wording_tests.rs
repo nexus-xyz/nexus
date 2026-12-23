@@ -53,7 +53,7 @@ fn the_desktop_checklist_title_fits_the_sidebar_row(cx: &mut TestAppContext) {
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let width = cx.update(|window, _| {
-        super::super::title_fit::text_width(window, SETUP_TITLE, 13., None, gpui_kit::FontWeight::NORMAL)
+        super::super::code_title::title_fit::text_width(window, SETUP_TITLE, 13., None, gpui_kit::FontWeight::NORMAL)
     });
     let title = cx
         .debug_bounds("finish-setup-title")
