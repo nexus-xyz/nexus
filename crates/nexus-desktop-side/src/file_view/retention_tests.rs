@@ -2432,3 +2432,175 @@ fn one_page_footprint_stays_flat_over_a_hundred_turns_of_a_real_book(cx: &mut Te
     println!("a hundred turns: {grown:+.0} MB");
     assert!(grown < 150., "grew {grown:.0} MB over a hundred turns");
 }
+
+/// Every page image the PDFs in `views` hold together, each once, in bytes: counted from their own state, apart from
+/// the cap's account.
+fn held_bytes(views: &[&gpui_kit::Entity<FileView>], cx: &mut gpui_kit::VisualTestContext) -> usize {
+    let mut images: Vec<Arc<gpui_kit::RenderImage>> = Vec::new();
+    for view in views {
+        let held = view.update(cx, |view, _| {
+            let pdf = pdf_of(view);
+            let mut held = pdf.sheet_images();
+            held.extend(pdf.painted.iter().cloned());
+            if let Some(canvas) = pdf.canvas.as_ref() {
+                held.extend(canvas.drawn_images());
+                held.extend(canvas.retired.iter().cloned());
+            }
+            held
+        });
+        for image in held {
+            if !images.iter().any(|kept| Arc::ptr_eq(kept, &image)) {
+                images.push(image);
+            }
+        }
+    }
+    images.iter().map(|image| super::pdf_memory::bytes(image)).sum()
+}
+
+/// Draw `view` until every page in view has the drawing it asked for, checking after each frame that the PDFs in
+/// `views` hold no more than `cap` together; the buckets the pages in view are drawn at.
+fn drawn_under(
+    view: &gpui_kit::Entity<FileView>,
+    views: &[&gpui_kit::Entity<FileView>],
+    cap: usize,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> Vec<i32> {
+    for _ in 0..400 {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        let held = held_bytes(views, cx);
+        assert!(held <= cap, "{held} bytes held, over a cap of {cap}");
+        cx.run_until_parked();
+        if let Some(buckets) = view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().view_drawn()) {
+            return buckets;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the pages in view never drew");
+}
+
+/// The bytes of one page's drawing at the zoom shown.
+fn page_bytes(view: &gpui_kit::Entity<FileView>, cx: &mut gpui_kit::VisualTestContext) -> usize {
+    view.update(cx, |view, _| {
+        super::pdf_memory::bytes(&pdf_of(view).canvas.as_ref().unwrap().drawn_images()[0])
+    })
+}
+
+fn scroll(view: &gpui_kit::Entity<FileView>, y: f32, cx: &mut gpui_kit::VisualTestContext) {
+    view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().scroll_to((0., y)));
+}
+
+#[gpui_kit::test]
+fn the_reader_never_holds_more_than_the_cap_while_scrolling_a_long_book(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), super::super::pdf::tests::pdf(60)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "book.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    drawn_under(&view, &[&view], usize::MAX, cx);
+    // The cap: five pages, which the book passes many times over.
+    let page = page_bytes(&view, cx);
+    let cap = 5 * page;
+    cx.update(|_, cx| super::pdf_memory::set_cap(cap, cx));
+    let (freed_before, mut seen) = (freed(), Vec::<std::sync::Weak<gpui_kit::RenderImage>>::new());
+    let height = view.update(cx, |view, _| {
+        pdf_of(view).canvas.as_ref().unwrap().layout.as_ref().unwrap().height
+    });
+    let mut y = 0.;
+    while y < height {
+        scroll(&view, y, cx);
+        drawn_under(&view, &[&view], cap, cx);
+        for image in view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().drawn_images()) {
+            if !seen.iter().any(|old| std::ptr::eq(old.as_ptr(), Arc::as_ptr(&image))) {
+                seen.push(Arc::downgrade(&image));
+            }
+        }
+        y += 400.;
+    }
+    let drawn = seen.len();
+    assert!(drawn >= 60, "every page drew: {drawn}");
+    assert!(live(&seen) * page <= cap, "{} drawings still held", live(&seen));
+    assert!(
+        freed() - freed_before >= drawn - cap / page,
+        "each drawing let go left the GPU: {} of {drawn}",
+        freed() - freed_before
+    );
+}
+
+#[gpui_kit::test]
+fn pages_in_view_that_alone_pass_the_cap_draw_smaller_and_sharp_again_once_they_fit(cx: &mut TestAppContext) {
+    use super::super::pdf_layout::Zoom;
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("pages.pdf"), super::super::pdf::tests::pdf(6)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "pages.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    let fitted = drawn_under(&view, &[&view], usize::MAX, cx);
+    // The cap: just short of one page at 300%, room for two fitted.
+    let asked = view.update_in(cx, |_, window, _| {
+        super::super::pdf_engine::capped_bucket((612., 792.), 3. * window.scale_factor())
+    });
+    let cap = super::pdf_memory::page_bytes((612., 792.), asked) - 1;
+    assert!(cap >= 2 * page_bytes(&view, cx));
+    cx.update(|_, cx| super::pdf_memory::set_cap(cap, cx));
+    view.update(cx, |view, cx| view.zoom_canvas(Zoom::Scale(3.), None, cx));
+    let zoomed = drawn_under(&view, &[&view], cap, cx);
+    assert!(
+        zoomed.iter().all(|bucket| *bucket < asked),
+        "drawn at {zoomed:?}, smaller than {asked}"
+    );
+    view.update(cx, |view, cx| view.zoom_canvas(Zoom::FitWidth, None, cx));
+    let again = drawn_under(&view, &[&view], cap, cx);
+    assert!(
+        again.iter().all(|bucket| *bucket == fitted[0]),
+        "{again:?} against {fitted:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_pdf_in_a_tab_behind_gives_up_its_pages_when_the_one_read_needs_the_room(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    for name in ["first.pdf", "second.pdf"] {
+        std::fs::write(dir.path().join(name), super::super::pdf::tests::pdf(30)).unwrap();
+    }
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = |path: &str| FileViewState {
+        path: path.into(),
+        ..Default::default()
+    };
+    let first = open_laid_out(&host, dir.path(), saved("first.pdf"), cx);
+    drawn_under(&first, &[&first], usize::MAX, cx);
+    let page = page_bytes(&first, cx);
+    let cap = 6 * page;
+    cx.update(|_, cx| super::pdf_memory::set_cap(cap, cx));
+    // The first is read some way: it keeps the pages it scrolled past, as far as the cap lets it.
+    for y in [800., 1600., 2400., 3200.] {
+        scroll(&first, y, cx);
+        drawn_under(&first, &[&first], cap, cx);
+    }
+    let first_held = held_bytes(&[&first], cx);
+    assert!(first_held >= cap / 2, "{first_held} of {cap}");
+    // Its tab goes behind the second's, and it paints no more.
+    cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    let second = open_laid_out(&host, dir.path(), saved("second.pdf"), cx);
+    for y in [0., 800., 1600.] {
+        scroll(&second, y, cx);
+        drawn_under(&second, &[&first, &second], cap, cx);
+    }
+    // The one read draws the pages around its view as well, in the room the other gave up.
+    all_shown_drawn(&second, cx);
+    assert!(held_bytes(&[&first, &second], cx) <= cap);
+    let first_after = held_bytes(&[&first], cx);
+    assert!(
+        first_after < first_held,
+        "the PDF behind gave up its pages: {first_after} of {first_held}"
+    );
+}
