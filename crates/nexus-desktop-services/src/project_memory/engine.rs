@@ -254,6 +254,11 @@ async fn once(gateway: Fenced<Client>, target: Target) -> (Status, Option<String
         Some(Ok(cache)) => cache,
         // A sign-out or another sign-in since the sync started: its cache is not this pass's to make.
         None => return (Status::Retry, None),
+        // A sweep in another process holds the folder: it ends on its own.
+        Some(Err(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            log::debug!("project memory: a sweep holds the cache folder; trying again later");
+            return (Status::Retry, None);
+        }
         Some(Err(error)) => {
             log::warn!("project memory: the cache did not open: {}", error.kind());
             return (Status::Retry, None);
