@@ -2360,6 +2360,9 @@ fn branch_for(prefix: &str, text: &str, id: &str) -> String {
 
 pub use limit_stop::CONTINUE;
 
+/// How the notice starts when a turn the plan refused could not move to another account ([`Workbench::continue_elsewhere`]).
+pub(crate) const COULD_NOT_MOVE: &str = "Nexus could not continue this session on another account: ";
+
 /// A plan's limit counts as reset this long after the time its agent gave: the plan's clock and this computer's may
 /// differ.
 const RESET_GRACE_MS: i64 = 30_000;
@@ -3744,7 +3747,7 @@ impl Workbench {
                 return;
             }
             if let Err(error) = this.resume(&id).await {
-                let text = format!("Nexus could not continue this session on another account: {error}");
+                let text = format!("{COULD_NOT_MOVE}{error}");
                 if let Err(error) = this.append(&id, WbEvent::notice(text)) {
                     eprintln!("nexus-workbench: {id}: {error}");
                 }

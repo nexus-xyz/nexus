@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::run_failure;
 use super::to_bots::agent_id;
-use crate::event::{Effort, PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
+use crate::event::{Effort, LimitStop, PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
 use crate::project_links::ProjectLink;
 use crate::{NewThread, NewWorktree, Workbench};
 
@@ -245,24 +245,47 @@ pub struct TurnEnded {
     pub failure: Option<&'static str>,
 }
 
-/// The first turn's end in `events`. A turn that a passing provider fault ended, with a retry on its way
-/// ([`crate::provider_retry`]), has not ended yet: the retry goes on with it. `limited`: the session stopped at its
-/// plan's usage limit.
-pub fn first_turn(events: &[WbEvent], limited: bool) -> Option<TurnEnded> {
+/// What the app knows of a run's session's plan limit, for [`first_turn`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlanLimit {
+    /// The session runs on the person's plan: Nexus moves a turn the plan refused to another account with room, else
+    /// records a stop.
+    pub plan: bool,
+    /// The stop the app recorded (`ThreadSummary::limited`).
+    pub stop: Option<LimitStop>,
+}
+
+/// The first turn's end in `events`, skipping each turn Nexus continues by itself ([`continues`]).
+pub fn first_turn(events: &[WbEvent], limit: PlanLimit) -> Option<TurnEnded> {
     let mut last = None;
     for (at, event) in events.iter().enumerate() {
         match event {
             WbEvent::Text { text, parent: None, .. } if !text.trim().is_empty() => last = Some(text.clone()),
-            WbEvent::TurnEnd { error: Some(error), .. } if crate::provider_retry::retrying(error) => {}
+            WbEvent::TurnEnd { error: Some(error), .. } if continues(error, &events[at + 1..], limit) => {}
             WbEvent::TurnEnd { status, .. } => {
                 let done = *status == TurnStatus::Completed;
-                let failure = (!done).then(|| run_failure::failure_line(&events[..=at], limited));
+                let failure = (!done).then(|| run_failure::failure_line(&events[..=at], limit.stop));
                 return Some(TurnEnded { done, last, failure });
             }
             _ => {}
         }
     }
     None
+}
+
+/// A turn that ended with `error` and that Nexus continues by itself has not ended; `after` are the events since.
+/// Nexus retries a passing provider fault ([`crate::provider_retry`]). On the plan, a turn refused at its limit with no
+/// stop recorded moves to another account (`Workbench::continue_elsewhere`), unless the move failed; or the
+/// stop is still being recorded, and the next tick reads it. Every wait ends: the retry or the move writes a later
+/// turn's end, a cancelled retry ends the agent ([`AGENT_GONE`]), and a failed move says so.
+fn continues(error: &str, after: &[WbEvent], limit: PlanLimit) -> bool {
+    let moved_failed = || {
+        after
+            .iter()
+            .any(|event| matches!(event, WbEvent::Notice { text, .. } if text.starts_with(crate::COULD_NOT_MOVE)))
+    };
+    crate::provider_retry::retrying(error)
+        || (limit.plan && limit.stop.is_none() && run_failure::plan_refused(error) && !moved_failed())
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -354,17 +377,24 @@ impl Workbench {
                         .events_after(thread_id, 0)
                         .map(|events| events.into_iter().map(|stored| stored.event).collect())
                         .unwrap_or_default();
-                    {
-                        let limited = self
-                            .record(thread_id)
-                            .is_ok_and(|record| record.summary.limited.is_some());
-                        (first_turn(&events, limited), self.live(thread_id).is_some())
-                    }
+                    let limit = self.record(thread_id).map_or_else(
+                        |_| PlanLimit::default(),
+                        |record| PlanLimit {
+                            plan: record.summary.via == Via::Subscription && record.summary.provider.is_none(),
+                            stop: record.summary.limited,
+                        },
+                    );
+                    (first_turn(&events, limit), self.live(thread_id).is_some())
                 }
                 None => (None, false),
             };
             match next_step(&run, turn, live, now) {
                 Step::Finish { done, outcome, reply } => {
+                    // The line is a fixed one, or the agent's own outcome line: never its raw error.
+                    if !done {
+                        let why = outcome.as_deref().unwrap_or_default();
+                        eprintln!("nexus-workbench: local bot run {}: ended failed: {why}", run.run_id);
+                    }
                     let mut body = json!({ "token": run.token, "done": done });
                     if let Some(outcome) = outcome {
                         body["outcome"] = json!(outcome);

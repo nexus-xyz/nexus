@@ -3,10 +3,10 @@
 //! never repeats the agent's own words: an error can carry paths, ids or a token.
 //!
 //! The cause comes from what the app recorded first: the turn's status, the plan's usage limit, and Nexus's own retries
-//! of a passing provider fault ([`crate::provider_retry`]). Only a refused sign-in or key has no such record, so it is
-//! read from the agent's error, in the exact forms the agents print.
+//! of a passing provider fault ([`crate::provider_retry`]). A refused sign-in or key, and a limit the app has not
+//! recorded, have no such record, so they are read from the agent's error, in the exact forms the agents print.
 
-use crate::event::{TurnStatus, WbEvent};
+use crate::event::{LimitStop, TurnStatus, WbEvent};
 use crate::provider_retry;
 
 /// The session was stopped before its turn finished: by the person, or as the app quit.
@@ -17,6 +17,9 @@ pub const SIGNED_OUT: &str = "The agent's sign-in or key was refused, so the run
 /// The plan or the account the bot pays with refused the call at its limit.
 pub const AT_LIMIT: &str = "The agent reached a usage or spending limit, so the run stopped. Run the bot again once \
      the limit resets, or check what the bot pays with.";
+/// The plan refused the call at its limit, and the session continues by itself at the reset ("Continue at reset").
+pub const AT_LIMIT_LATER: &str = "The plan's usage limit stopped the run. Its session continues by itself when the \
+     limit resets, but that work is not posted here: run the bot again to post a result.";
 /// The model's servers stayed busy through Nexus's retries.
 pub const BUSY: &str = "The model's servers stayed busy after Nexus tried the turn again, so the run stopped. Run the \
      bot again later.";
@@ -35,12 +38,24 @@ const SIGNED_OUT_SAYS: [&str; 6] = [
     "invalid api key",
 ];
 
-/// The exact error forms of a refused payment (`API Error: 402 …`, the `billing_error` body), lower case.
-const AT_LIMIT_SAYS: [&str; 3] = ["api error: 402", "billing_error", "credit balance is too low"];
+/// The exact error forms of a plan's usage limit (Claude Code's result at a 429), lower case.
+const PLAN_LIMIT_SAYS: [&str; 2] = ["claude ai usage limit reached", "you've hit your limit"];
 
-/// The line for a turn that ended without completing. `events` run up to its `TurnEnd`; `limited`: the session stopped
-/// at its plan's usage limit (`ThreadSummary::limited`).
-pub fn failure_line(events: &[WbEvent], limited: bool) -> &'static str {
+/// The exact error forms of a refused payment (`API Error: 402 …`, the `billing_error` body), lower case.
+const PAYMENT_SAYS: [&str; 3] = ["api error: 402", "billing_error", "credit balance is too low"];
+
+/// How an agent's message starts when the message is its API error, not its work, lower case.
+const ERROR_MESSAGE_STARTS: [&str; 2] = ["api error:", "failed to authenticate"];
+
+/// Whether a turn's error is the plan refusing it at its usage limit, in Claude Code's words.
+pub fn plan_refused(error: &str) -> bool {
+    let error = error.to_lowercase();
+    PLAN_LIMIT_SAYS.iter().any(|sign| error.contains(sign))
+}
+
+/// The line for a turn that ended without completing. `events` run up to its `TurnEnd`; `limited`: the stop the app
+/// recorded when the plan's usage limit stopped the session (`ThreadSummary::limited`).
+pub fn failure_line(events: &[WbEvent], limited: Option<LimitStop>) -> &'static str {
     let (status, error) = match events.last() {
         Some(WbEvent::TurnEnd { status, error, .. }) => (*status, error.as_deref()),
         _ => (TurnStatus::Error, None),
@@ -48,29 +63,42 @@ pub fn failure_line(events: &[WbEvent], limited: bool) -> &'static str {
     if status == TurnStatus::Interrupted {
         return STOPPED;
     }
-    if limited {
-        return AT_LIMIT;
+    match limited {
+        Some(LimitStop { scheduled: true, .. }) => return AT_LIMIT_LATER,
+        Some(_) => return AT_LIMIT,
+        None => {}
     }
     if error.is_some_and(provider_retry::gave_up) {
         return BUSY;
     }
-    let said = errors(events, error).to_lowercase();
-    if SIGNED_OUT_SAYS.iter().any(|sign| said.contains(sign)) {
+    let said = errors(events, error);
+    let says = |signs: &[&str]| signs.iter().any(|sign| said.contains(sign));
+    if says(&SIGNED_OUT_SAYS) {
         SIGNED_OUT
-    } else if AT_LIMIT_SAYS.iter().any(|sign| said.contains(sign)) {
+    } else if says(&PLAN_LIMIT_SAYS) || says(&PAYMENT_SAYS) {
         AT_LIMIT
     } else {
         FAILED
     }
 }
 
-/// What the turn said about its failure: its error, its error events, and the agent's last message, where Claude Code
-/// prints an API error. Earlier messages are the agent's work, not its failure.
+/// What the turn said about its failure, lower case: its error, its error events, and the agent's last message when
+/// that message is an API error, as Claude Code prints one. The agent's other words are its work, not its failure.
 fn errors(events: &[WbEvent], error: Option<&str>) -> String {
-    let last = events.iter().rev().find_map(|event| match event {
-        WbEvent::Text { text, parent: None, .. } if !text.trim().is_empty() => Some(text.clone()),
-        _ => None,
-    });
+    let last = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            WbEvent::Text { text, parent: None, .. } if !text.trim().is_empty() => Some(text.trim().to_lowercase()),
+            _ => None,
+        })
+        .filter(|last| {
+            let starts = ERROR_MESSAGE_STARTS
+                .iter()
+                .chain(&SIGNED_OUT_SAYS)
+                .chain(&PLAN_LIMIT_SAYS);
+            starts.chain(&PAYMENT_SAYS).any(|start| last.starts_with(start))
+        });
     let reported = events.iter().filter_map(|event| match event {
         WbEvent::Error { text, detail } => Some(format!("{text} {}", detail.as_deref().unwrap_or_default())),
         _ => None,
@@ -82,4 +110,5 @@ fn errors(events: &[WbEvent], error: Option<&str>) -> String {
         .chain(last)
         .collect::<Vec<_>>()
         .join("\n")
+        .to_lowercase()
 }
