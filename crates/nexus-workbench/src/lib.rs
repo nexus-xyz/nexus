@@ -439,6 +439,10 @@ pub trait Host: Send + Sync + 'static {
     fn saved_server_models(&self, _provider: &nexus_providers::InstanceId) -> Result<Vec<String>> {
         Err("This computer cannot look up saved server models.".into())
     }
+    /// The providers saved on this computer, read now. It reads a file.
+    fn saved_providers(&self) -> Result<nexus_providers::ProviderSettings> {
+        Ok(Default::default())
+    }
     /// After it exited: end the Nexus agent session. True when Gateway took the end, or answered that it never will;
     /// false when asking again later could still end it.
     fn ended(&self, nexus_session: String, end: ProcessEnd) -> BoxFuture<'static, bool>;

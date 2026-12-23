@@ -5,14 +5,14 @@ use crate::ui::tooltip::Tip as _;
 use nexus_desktop_core::pane_resize;
 use std::time::Duration;
 
-pub(in crate::workspace::channels) struct Split {
+pub(crate) struct Split {
     pub(super) width: Option<f32>,
     focus: FocusHandle,
     save: Option<Task<()>>,
 }
 
 impl Split {
-    pub(in crate::workspace::channels) fn new(cx: &mut Context<Channels>) -> Self {
+    pub(crate) fn new(cx: &mut Context<Channels>) -> Self {
         Self {
             width: crate::paths::board_pane_width(),
             focus: cx.focus_handle(),
