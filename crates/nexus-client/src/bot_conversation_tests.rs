@@ -196,6 +196,9 @@ fn gateways_per_run_card_is_no_turn_and_keeps_its_reason() {
     assert_eq!(card.turn, None);
     assert_eq!(card.legacy_reason, Some(LegacyReason::Image));
     assert_eq!(card.message.as_deref(), Some("What is in this screenshot?"));
+    // Gateway writes a person's message in a bot session as `manual`.
+    assert_eq!(card.source, Some(crate::bot_sessions::RunSource::Manual));
+    assert!(card.sessions.is_empty());
 }
 
 #[test]
