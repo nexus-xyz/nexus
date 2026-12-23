@@ -37,7 +37,15 @@ pub fn refused(error: &CallError) -> String {
 
 /// The server's own words for `error`, when a person can read them.
 pub fn said(error: &ErrorObject) -> String {
+    if is_unreachable(error) {
+        return "This session’s machine doesn’t answer now. Try again in a moment.".to_string();
+    }
     readable(&error.message).unwrap_or_else(|| BROKE.to_string())
+}
+
+/// Whether the session's machine does not answer. The server says the same of one that sleeps.
+pub fn is_unreachable(error: &ErrorObject) -> bool {
+    error.code == "host_offline"
 }
 
 /// Why an answer failed, from the reason its turn ended with.

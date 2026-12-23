@@ -35,12 +35,18 @@ const OFFERED: &[&str] = &[
     ops::DeleteSession::INFO.name,
     ops::WriteSessionFile::INFO.name,
     ops::RunSessionGit::INFO.name,
+    ops::OpenSessionPullRequest::INFO.name,
     ops::OpenTerminal::INFO.name,
     ops::WriteTerminal::INFO.name,
     ops::ResizeTerminal::INFO.name,
     ops::ChangeTerminal::INFO.name,
     ops::CloseTerminal::INFO.name,
+    ops::RunAppAction::INFO.name,
+    ops::UndoAppAction::INFO.name,
 ];
+
+/// The app actions. They name no session.
+const ACTIONS: &[&str] = &[ops::RunAppAction::INFO.name, ops::UndoAppAction::INFO.name];
 
 /// These hold back only the output of their terminal, and wait only for each other.
 const ON_TERMINAL: &[&str] = &[
@@ -55,7 +61,11 @@ const ON_TERMINAL: &[&str] = &[
 const QUIET: &[&str] = &[ops::ResizeTerminal::INFO.name, ops::CloseTerminal::INFO.name];
 
 /// These change a session's folder and nothing in its log, so they hold back only the pushes of its changes.
-const ON_FOLDER: &[&str] = &[ops::WriteSessionFile::INFO.name, ops::RunSessionGit::INFO.name];
+const ON_FOLDER: &[&str] = &[
+    ops::WriteSessionFile::INFO.name,
+    ops::RunSessionGit::INFO.name,
+    ops::OpenSessionPullRequest::INFO.name,
+];
 
 /// These can wait for an agent to start or to stop, so the session's pushes do not wait for them.
 const SLOW: &[&str] = &[
@@ -76,6 +86,8 @@ fn lane(call: &Call) -> String {
     } else if call.call == ops::CreateSession::INFO.name {
         // It has no session yet, and waits for no other.
         format!("new\n{}", field("idempotencyKey"))
+    } else if ACTIONS.contains(&call.call.as_str()) {
+        "actions".to_owned()
     } else if ON_FOLDER.contains(&call.call.as_str()) {
         // So an interrupt never waits behind a slow `pull`.
         format!("folder\n{}", field("session"))
@@ -276,6 +288,10 @@ fn first(mut kept: Value) -> Answer {
 impl Client {
     pub(super) async fn command(&self, call: Call) -> Answer {
         self.reachable()?;
+        if ACTIONS.contains(&call.call.as_str()) {
+            // Before the key: this refusal is no answer to keep.
+            self.offers_actions(&call.call)?;
+        }
         let key = key(&call)?;
         if !QUIET.contains(&call.call.as_str()) {
             // The person is at work here: an idle machine stays up.
@@ -399,7 +415,10 @@ impl Client {
             }
             name if name == ops::WriteSessionFile::INFO.name => self.write_file(call).await,
             name if name == ops::RunSessionGit::INFO.name => self.run_git(call).await,
+            name if name == ops::OpenSessionPullRequest::INFO.name => self.open_pull_request(call).await,
             name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
+            name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,
+            name if name == ops::UndoAppAction::INFO.name => self.undo_action(call).await,
             name => Err(ErrorObject::new(
                 "unknown_call",
                 format!("This Nexus host does not offer {name}."),

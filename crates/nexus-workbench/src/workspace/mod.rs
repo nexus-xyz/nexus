@@ -8,6 +8,7 @@
 mod changes;
 mod files;
 mod git_panel;
+mod listing;
 mod path;
 
 pub use changes::{ChangesFeed, total};
@@ -16,8 +17,8 @@ use std::path::{Path, PathBuf};
 
 use nexus_protocol::workspace::{
     GetSessionDiffAnswer, GetSessionDiffArgs, ListSessionFilesAnswer, ListSessionFilesArgs, ReadSessionFileAnswer,
-    ReadSessionFileArgs, SearchSessionFilesAnswer, SearchSessionFilesArgs, WriteSessionFileAnswer,
-    WriteSessionFileArgs,
+    ReadSessionFileArgs, ReadSessionOutputArgs, SearchSessionFilesAnswer, SearchSessionFilesArgs,
+    WriteSessionFileAnswer, WriteSessionFileArgs,
 };
 use serde_json::Value;
 
@@ -116,11 +117,12 @@ impl Workbench {
             .map_err(|error| Problem::failed(error.to_string()))?
     }
 
-    /// The entries of a folder. `most`: the most in a page.
+    /// The entries of a folder, or every file below it. `most`: the most in a page.
     pub async fn list_session_files(&self, args: ListSessionFilesArgs, most: u32) -> Found<ListSessionFilesAnswer> {
         let size = page_size(args.limit, most);
         self.in_folder(&args.session, move |root| {
-            files::list(root, &args.path, args.cursor.as_deref(), size)
+            let list = if args.recursive { files::list_below } else { files::list };
+            list(root, &args.path, args.cursor.as_deref(), size)
         })
         .await
     }
@@ -146,6 +148,15 @@ impl Workbench {
         .await
     }
 
+    /// As [`Self::read_session_file`], of a file that an answer names, wherever it is on this computer.
+    pub async fn read_session_output(&self, args: ReadSessionOutputArgs, most: u32) -> Found<ReadSessionFileAnswer> {
+        self.in_folder(&args.session, move |root| {
+            let offset = args.offset.unwrap_or_default().0;
+            files::read_output(root, &args.path, offset, page_size(args.length, most))
+        })
+        .await
+    }
+
     /// Writes a whole file of at most `most` bytes, while it is still the one the app read.
     pub async fn write_session_file(&self, args: WriteSessionFileArgs, most: u32) -> Found<WriteSessionFileAnswer> {
         let session = args.session.clone();
@@ -157,7 +168,7 @@ impl Workbench {
     pub async fn session_diff_of(&self, args: GetSessionDiffArgs, most: u32) -> Found<GetSessionDiffAnswer> {
         let (workbench, session) = (self.clone(), args.session.clone());
         self.in_folder(&session, move |root| {
-            let compared = workbench.compared(&args.session, root, &args.against)?;
+            let compared = workbench.compared(&args.session, root, &args.against, args.repo.as_deref())?;
             changes::diff(root, compared.as_ref(), &args.path, most)
         })
         .await

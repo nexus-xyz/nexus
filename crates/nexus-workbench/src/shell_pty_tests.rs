@@ -348,7 +348,7 @@ async fn a_sessions_shell_tells_how_it_ended() {
     use nexus_protocol::terminals::TerminalState;
     let shells = shells(Limits::default());
     let end = async |keys: &str| {
-        let opened = shells.open_terminal("s", std::env::temp_dir(), (80, 24), 1);
+        let opened = shells.open_terminal("s", std::env::temp_dir(), (80, 24), None, 1);
         let id = opened.expect("a shell").id;
         shells.write_terminal("s", &id, keys.as_bytes()).expect("typed");
         let (text, code) = to_the_end(&shells, &id).await;

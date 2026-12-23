@@ -81,6 +81,10 @@ impl Shells {
         open.insert(id.to_owned(), pty);
     }
 
+    pub fn has(&self, id: &str) -> bool {
+        self.get(id).is_ok()
+    }
+
     pub fn prints(&self, id: &str, bytes: &[u8]) {
         print(&self.get(id).expect("a shell"), bytes);
     }
@@ -90,6 +94,7 @@ impl Shells {
         {
             let mut state = pty.state();
             state.exited = true;
+            state.ended_at = Some(crate::now_ms());
             state.exit_code = Some(code);
         }
         pty.changed.send_modify(|n| *n += 1);

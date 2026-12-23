@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, ffi};
+
+use crate::store::layout;
 
 /// How long a move waits for another writer (a running session) before it gives up until the next sign-in.
 const BUSY: Duration = Duration::from_secs(10);
@@ -23,13 +25,16 @@ pub struct Moved {
 /// Move built-in rows of scope `from` to scope `to` in the store at `path`, in one transaction.
 ///
 /// A row whose key already exists under `to` stays under `from` (`kept`): the new key's row wins. A second run moves
-/// nothing more. A store that does not exist yet has nothing to move.
+/// nothing more. A store that does not exist yet has nothing to move. One that only a newer app may write is an error.
 pub fn rename(path: &Path, from: &str, to: &str) -> rusqlite::Result<Moved> {
     if from == to || !path.exists() {
         return Ok(Moved::default());
     }
     let mut db = Connection::open(path)?;
     db.busy_timeout(BUSY)?;
+    layout::admit(&db, layout::STEPS).map_err(|error| {
+        rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_READONLY), Some(error.to_string()))
+    })?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut moved = Moved::default();
     for table in scoped_tables(&tx)? {

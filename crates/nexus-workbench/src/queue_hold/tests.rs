@@ -616,6 +616,60 @@ async fn an_idle_context_reading_does_not_resurface_the_session() {
     assert!(live.state().turns.is_empty());
 }
 
+#[cfg(feature = "vibe")]
+#[tokio::test]
+async fn a_vibe_mode_refusal_keeps_the_sessions_mode_and_reports_it() {
+    use crate::event::{PermissionMode, SessionAgent, Via};
+
+    let (workbench, _) = fixture();
+    workbench
+        .change("t", |record| {
+            record.summary.agent = SessionAgent::Vibe;
+            record.summary.via = Via::Subscription;
+            record.summary.permission_mode = PermissionMode::BypassPermissions;
+        })
+        .expect("set up Vibe session");
+    let (mut live, mut input) = test_live(crate::acp::test_vibe_driver());
+    let run = Arc::get_mut(&mut live).expect("new live run");
+    run.agent = SessionAgent::Vibe;
+    run.started_mode = PermissionMode::BypassPermissions;
+    workbench
+        .inner
+        .live
+        .lock()
+        .expect("live registry")
+        .insert("t".into(), live.clone());
+
+    let pending = workbench
+        .update(
+            "t",
+            crate::ThreadPatch {
+                permission_mode: Some(PermissionMode::Default),
+                ..Default::default()
+            },
+        )
+        .expect("request Default mode");
+    assert_eq!(pending.permission_mode, PermissionMode::BypassPermissions);
+    assert!(input.try_recv().is_err(), "an unavailable mode must not be sent");
+
+    let summary = workbench
+        .threads()
+        .expect("session summaries")
+        .pop()
+        .expect("Vibe session");
+    assert_eq!(summary.permission_mode, PermissionMode::BypassPermissions);
+    assert!(summary.pending.is_none());
+    assert!(
+        workbench
+            .events("t", 0)
+            .expect("session events")
+            .iter()
+            .any(|row| matches!(&row.event,
+        WbEvent::Notice { text, .. }
+            if text == "Mistral Vibe did not take the new permission mode and keeps its current one."))
+    );
+}
+
 #[tokio::test]
 async fn a_reaped_run_leaves_model_changes_for_the_next_launch() {
     let (workbench, live) = fixture();
@@ -656,4 +710,39 @@ async fn quitting_after_the_carrier_was_sent_keeps_the_inbox_message_delivered()
     assert_eq!(message.delivered_seq, Some(seq));
 }
 
+/// The agent refused a message for its turn and runs it as the next one, and a notice may still open a turn. Send now on
+/// a queued message then puts it behind that reserved turn. In front of it, the reserved turn would come up after the
+/// message's own, with nothing left for the agent to do: a turn that never ends.
+#[tokio::test]
+async fn send_now_during_a_notice_goes_behind_a_turn_the_agent_already_has() {
+    use crate::steered_notices::{NoticeKind, TurnCause};
+    let (workbench, live) = fixture();
+    {
+        let mut state = live.state();
+        state.initialized = true;
+        state.spawned = true;
+    }
+    for cause in [TurnCause::Ordinary, TurnCause::DriverInput(None)] {
+        workbench
+            .begin_turn("t", &live, false, None, true, cause)
+            .expect("open or reserve a turn");
+    }
+    let reserved = live.state().turns.back().map(|turn| turn.id.clone());
+    let mut seqs = vec![];
+    for text in ["first", "second"] {
+        workbench.queue("t", text).await.expect("queue a message");
+        seqs.extend(live.state().turns.back().and_then(|turn| turn.seq));
+    }
+    live.state()
+        .steered_notices
+        .push("notice".into(), NoticeKind::Other, None, None, Instant::now());
+    workbench.queue_steer("t", seqs[1]).expect("send the second now");
+
+    let state = live.state();
+    assert_eq!(state.turns.get(1).map(|turn| turn.id.clone()), reserved);
+    let waiting: Vec<_> = state.turns.iter().filter_map(|turn| turn.seq).collect();
+    assert_eq!(waiting, [seqs[1], seqs[0]]);
+}
+
 mod shutdown;
+mod turn_rules;

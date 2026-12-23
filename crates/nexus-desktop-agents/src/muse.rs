@@ -6,10 +6,6 @@ use super::{AgentUi, Mode, PlanUsageDetails, ServerSetup};
 pub(super) struct Muse;
 
 impl AgentUi for Muse {
-    fn brand_slug(&self) -> &'static str {
-        "meta"
-    }
-
     fn settings_anchor(&self) -> &'static str {
         "agent-muse"
     }

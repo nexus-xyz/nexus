@@ -12,6 +12,7 @@ pub mod code;
 pub use nexus_desktop_transcript::code_folds;
 pub mod code_media;
 pub mod code_run;
+mod core_workspace;
 pub mod editor_choice;
 pub mod held_back;
 pub mod machine_source;

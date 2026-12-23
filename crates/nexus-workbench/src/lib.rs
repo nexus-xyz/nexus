@@ -224,11 +224,13 @@ mod tool_images;
 pub use nexus_session_types::tool_rows;
 pub mod turn_files;
 pub mod turn_results;
+mod turn_state;
 mod turn_stop;
 pub mod ui_prompts;
 pub mod update_restart;
 pub mod usage;
 mod voice_call;
+mod waiting_words;
 pub mod wake;
 pub use nexus_session_types::work_folds;
 pub mod workspace;
@@ -311,14 +313,7 @@ pub(crate) enum ByNexus {
 /// features: the app hides those actions on an older host.
 pub const PROJECT_PIN_ARCHIVE: &str = "project-pin-archive";
 
-/// The refusal of an answer to an approval or question the agent no longer waits on. A client that still shows the
-/// request drops it on this refusal ([`request_gone`]): no answer can reach it.
-pub const REQUEST_GONE: &str = "That request was already answered, or the agent withdrew it.";
-
-/// Whether `error`, as a client got it (a relay may add words around it), is [`REQUEST_GONE`].
-pub fn request_gone(error: &str) -> bool {
-    error.contains(REQUEST_GONE)
-}
+pub use nexus_session_types::event::{REQUEST_GONE, request_gone};
 
 /// How long a request about one task (`Workbench::task_stop` and the others) waits for the agent's answer.
 const TASK_ASK_WAIT: Duration = Duration::from_secs(5);
@@ -1225,6 +1220,7 @@ impl Change {
 /// open, Running while a turn is under way, Idle between turns. None once its clean-up began (`finish` decides).
 /// Formal model: a private formal model (`derived`).
 fn live_status(state: &LiveState) -> Option<ThreadStatus> {
+    turn_state::watch(state);
     if state.done {
         None
     } else if !state.initialized {
@@ -1679,6 +1675,8 @@ struct Inner {
     update_activities: std::sync::atomic::AtomicUsize,
     /// Nexus sessions whose agent was running when the app last stopped without ending them, and when each started.
     lost: Mutex<Vec<(String, i64)>>,
+    /// The scopes whose cut turns this run already looked at (`restart_resume`).
+    resumed_scopes: Mutex<HashSet<String>>,
     /// The limits and active account of each agent that supports extra subscription accounts.
     accounts: HashMap<SessionAgent, Mutex<Accounts>>,
     usage: usage::Usage,
@@ -2071,7 +2069,7 @@ earlier turn of this conversation. The changes made in the turns after it are go
 them.)";
 
 /// The most of a diff shown at once.
-const MAX_DIFF: usize = 2 << 20;
+pub const MAX_DIFF: usize = 2 << 20;
 
 /// A session's folder as git sees it (the session's git panel).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -2584,6 +2582,7 @@ impl Workbench {
                 reply_streaming: std::sync::atomic::AtomicU8::new(0),
                 update_activities: std::sync::atomic::AtomicUsize::new(0),
                 lost: Mutex::new(Vec::new()),
+                resumed_scopes: Mutex::new(HashSet::new()),
                 accounts: SessionAgent::ALL
                     .into_iter()
                     .filter(|agent| harness::harness(*agent).accounts().is_some())
@@ -5010,6 +5009,19 @@ impl Workbench {
         path: &str,
         footer: Option<&attribution::PrFooter>,
     ) -> Result<ThreadSummary> {
+        self.pull_request_url(thread_id, title, body, path, footer).await?;
+        Ok(self.record(thread_id)?.summary)
+    }
+
+    /// As [`Self::open_pull_request`]: the pull request's address.
+    pub(crate) async fn pull_request_url(
+        &self,
+        thread_id: &str,
+        title: &str,
+        body: &str,
+        path: &str,
+        footer: Option<&attribution::PrFooter>,
+    ) -> Result<String> {
         let record = self.record(thread_id)?;
         let worktree = record
             .summary
@@ -5053,7 +5065,8 @@ impl Workbench {
             if let Some(worktree) = record.summary.worktree.as_mut() {
                 worktree.add_pull(&url);
             }
-        })
+        })?;
+        Ok(url)
     }
 
     /// The folder the session's agent works in: its worktree, else its project's folder.
@@ -6447,6 +6460,10 @@ impl Workbench {
             let at = Self::waiting(&mut state, seq)?;
             state.turns[at].editing = on;
         }
+        // No event says it, and an app that watches the queue shows it.
+        self.inner
+            .host
+            .moved(session_feed::Moved::Session(thread_id.to_owned()));
         self.resume_queue(thread_id, &live, false)
     }
 
@@ -6480,7 +6497,7 @@ impl Workbench {
             // A paused queue has no turn to join: the message goes first and starts one (`queue_hold.rs`).
             if state.steered_notices.holds() && !state.paused {
                 let before = state.turns.iter().skip(1).find_map(|turn| turn.seq);
-                queue_hold::to_position(&mut state, at, 1);
+                queue_hold::to_next(&mut state, at);
                 drop(state);
                 if before != Some(seq) {
                     self.append(thread_id, WbEvent::QueueMove { seq, before })?;
@@ -6742,7 +6759,11 @@ impl Workbench {
             }
             _ => None,
         };
-        let after: Vec<&str> = [place.as_deref(), trust.instructions.as_deref(), footer.as_deref()]
+        let inline_project = trust
+            .instructions
+            .as_deref()
+            .filter(|_| !matches!(instruction_channel, harness::Instructions::SessionFile(_)));
+        let after: Vec<&str> = [place.as_deref(), inline_project, footer.as_deref()]
             .into_iter()
             .flatten()
             .collect();
@@ -7193,6 +7214,13 @@ impl Workbench {
         }
         start_timing::mark("account");
         live.state().account_dir = request.account_dir.clone();
+        // The Desktop host requests an MCP key before it checks the launch route.
+        #[cfg(feature = "vibe")]
+        if agent == SessionAgent::Vibe
+            && let Err(error) = harness::harness(agent).launch_refusal(request.via, None)
+        {
+            return fail(self, error, None);
+        }
         // The person's instructions and skills from their Nexus account, on the disk before the agent reads it.
         if let Some(text) = self.inner.host.agent_context(agent).await
             && let Err(error) = self.append(&thread_id, WbEvent::notice(text))
@@ -7222,6 +7250,17 @@ impl Workbench {
             return self
                 .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
                 .await;
+        }
+        #[cfg(feature = "vibe")]
+        if agent == SessionAgent::Vibe {
+            match harness::vibe::launch::program(&launch.spawn.program, &launch.spawn.env, &launch.spawn.cwd) {
+                Ok(program) => launch.spawn.program = program,
+                Err(error) => {
+                    drop(local_run.take());
+                    self.end_unspawned(launch.nexus_session.clone()).await;
+                    return fail(self, error, None);
+                }
+            }
         }
         let context_reset = if agent == SessionAgent::Nexus {
             let prepared = self.inner.host.prepare_nexus_agent(&mut launch.spawn).await;
@@ -7303,6 +7342,37 @@ impl Workbench {
                 session_memory.as_ref(),
             );
         }
+        #[cfg(feature = "vibe")]
+        let vibe_instructions = if agent == SessionAgent::Vibe {
+            let configured = harness::vibe::launch::instructions_base(
+                config.instructions.as_deref(),
+                Path::new(&project.path),
+                &launch.spawn.cwd,
+            )
+            .and_then(|directory| {
+                harness::vibe::launch::configure(
+                    &mut launch.spawn.env,
+                    &launch.session_mcp,
+                    &directory,
+                    trust.instructions.as_deref(),
+                    session_memory.as_ref().and_then(startup_memory::SessionPrompt::file),
+                )
+            });
+            match configured {
+                Ok(instructions) => {
+                    live.protocol()
+                        .additional_directories(vec![instructions.path().to_path_buf()]);
+                    Some(instructions)
+                }
+                Err(error) => {
+                    drop(local_run.take());
+                    self.end_unspawned(launch.nexus_session.clone()).await;
+                    return fail(self, error, None);
+                }
+            }
+        } else {
+            None
+        };
         self.attach_startup_memory(&live, &record, resumed || fork.is_some(), session_memory);
         // The conversation opens only once the agent answers `initialize`, which it cannot do before it spawns below.
         live.protocol().session_mcp(std::mem::take(&mut launch.session_mcp));
@@ -7685,6 +7755,8 @@ impl Workbench {
                     status
                 }
             };
+            #[cfg(feature = "vibe")]
+            drop(vibe_instructions);
             this.finish(&thread_id, &live, exit_of(status), started).await;
             let _ = exited_tx.send(true);
         });
@@ -8127,10 +8199,10 @@ impl Workbench {
                 }
                 let held = live.state().book.due(Some(Instant::now()));
                 self.append_held(thread_id, live, held);
-                let cost = if live.saved_provider && live.agent.coding() == Some(nexus_agents::Agent::Opencode) {
-                    0.0
-                } else {
-                    self.inner.host.price(&model, &usage).unwrap_or(0.0)
+                let cost = match live.agent.coding() {
+                    Some(nexus_agents::Agent::Vibe) => 0.0,
+                    Some(nexus_agents::Agent::Opencode) if live.saved_provider => 0.0,
+                    _ => self.inner.host.price(&model, &usage).unwrap_or(0.0),
                 };
                 let context = (parent.is_none() && !live.context_from_usage_update).then_some(
                     usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens + usage.output_tokens,

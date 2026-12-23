@@ -5,8 +5,9 @@ WebAssembly and GPUI paints the whole page into one `<canvas>` with WebGPU, or W
 This crate is the first step toward one codebase for Desktop and the web: the same framework, components (gpui-kit),
 fonts and colors as Desktop, running as nexus.inc's signed-in workspace (`nexus.inc/<org>`, `nexus.inc/<org>/sessions/<id>`).
 
-It is early. Today it does chats: the sidebar lists your chats, a chat opens with its messages, and a message streams
-its answer from Gateway. Everything else in Desktop is not here yet ("What is left" below).
+It is early. Today it does chats and the Code sessions that run on cloud machines: the sidebar lists them, one opens
+with its messages, and a message streams its answer from Gateway. Everything else in Desktop is not here yet ("Code
+sessions" and "What is left" below).
 
 Opened on its own, with no nexus.inc session, the bundle shows a sign-in screen. "Look around with sample chats"
 shows the interface with made-up chats and a written answer, no account needed. "Build and run" below opens it this
@@ -110,6 +111,37 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - Screen readers and the browser's find read a hidden text copy of the window (`src/a11y.rs`): the chat list as links,
   the open chat as a log that announces each finished answer. GPUI's web platform has no accessibility output yet.
 
+## Code sessions
+
+A session on a cloud machine shows under its project and opens with Desktop's own views
+(`nexus-desktop-transcript`): the transcript, the permission, question and plan cards, and the to-do bar. A session on
+someone's computer never shows (`Cloud::listed`).
+
+- A card offers what the server lists for the request, and no more. The protocol has no "Always allow" yet, so there
+  is none here.
+- The dock says "Starting a machine" while the machine comes up. A machine that sleeps and one that is offline look the
+  same to the protocol, so one sentence covers both.
+- A project with no session in the browser does not show. A server that lists no projects gets every session under
+  General.
+
+Left out, because what each one needs is not in the browser. A control that could not work is not drawn:
+
+- **The side pane:** it has Changes, against the base branch or the last commit, Files, to read, and Terminal, one shell
+  on the session's machine. Not in Changes: one turn's or one commit's changes, the commit box, the path filter, find
+  and comments on lines. It reads the diffs of 100 files, then says that it is cut short. Not in Files: editing, more
+  than one open file, pictures and documents, each file type's own icon, and files that were deleted. Not in Terminal:
+  more than one shell, a way to close one other than `exit`, the agent's shared commands, and Add to Chat. The browser
+  keeps some keys for itself, such as Ctrl+W. Not here: dragging the pane's edge, Git, "Open in Changes", opening a file
+  from its name, a sub-agent's own page, a click on a watched command, and Run on a shell block.
+- **Starting work:** a new Code session, a project's "+" and menu, "Implement in a new session", fork, compare and
+  handoff.
+- **Changing a session:** the model, effort and mode pickers, Restore, Rewind and Edit, End, and Wake.
+- **In the transcript:** find, the overview at the edge, the prompt pinned at the top, code highlighting, batches of
+  subsession results, file and artifact cards in a sent message, and what a turn cost.
+- **In the dock:** edit and reorder for messages that wait, the usage limit row, "Move to background", secret requests,
+  and "Allow always".
+- **In the sidebar:** pull request marks, the card on hover, and dragging a session.
+
 ## Loading
 
 The page loads one script, `boot.js`. It names the content-hashed glue and WebAssembly under `assets/`.
@@ -150,10 +182,12 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
 | `src/paste.rs` | Paste from the composer's menu, and what the app says when the browser refuses it. |
 | `src/composer.rs` | The message field, and each chat's unsent text. |
+| `src/code/` | An open Code session: its log as Desktop's rows (`log.rs`, `rows.rs`), its cards and what they send (`cards.rs`, `asks.rs`). |
 | `src/queue.rs` | Stop, Queue and the messages that wait, while an answer comes. |
 | `src/transcript.rs` | The open chat's messages as a list, and the reader's place in it. |
 | `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |
 | `src/chat_list.rs` | The chats in the sidebar, the archive, and each row's menu. |
+| `src/session_rows.rs` | A project in the sidebar with its Code sessions. |
 | `src/a11y.rs` | The hidden text copy for screen readers and find. |
 | `src/fonts.rs` | Fetches a fallback font the first time GPUI reports a character no loaded font has. |
 | `src/direction.rs` | Which way a message reads: right-to-left messages align right. |

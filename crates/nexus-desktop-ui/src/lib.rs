@@ -26,11 +26,14 @@ pub mod crew_route;
 pub mod dock_pieces;
 pub mod external_link;
 pub mod facet;
+// About 900 KB of drawings: the browser app draws one plain icon for every file.
+#[cfg(not(target_family = "wasm"))]
 pub mod file_icons;
 pub mod find_bar;
 pub mod floating_dock;
 pub mod fold_rows;
 pub mod folder_motion;
+pub mod foot_fade;
 pub mod format;
 pub mod found_mark;
 pub mod frost;
@@ -44,6 +47,7 @@ pub mod logo;
 #[cfg(not(target_family = "wasm"))]
 pub mod machine_view;
 pub mod menu;
+pub mod message_image;
 pub mod message_text;
 pub mod minimap;
 pub mod minimap_span;
@@ -53,6 +57,7 @@ pub mod note_link;
 pub mod open_window;
 pub mod os_motion;
 pub mod palette;
+pub mod pane_parts;
 pub mod panel_motion;
 pub mod panel_state;
 pub mod permission_cards;
@@ -74,6 +79,7 @@ pub mod status_marks;
 // It runs `open`/`xdg-open` through the workbench's process helper; the browser opens links with `open_url`.
 #[cfg(not(target_family = "wasm"))]
 pub mod system_opener;
+pub mod terminal_grid;
 pub mod theme_layout;
 pub mod title_bar;
 pub mod title_fade;
