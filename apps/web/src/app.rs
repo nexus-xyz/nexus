@@ -36,6 +36,7 @@ use crate::inbox::Inbox;
 use crate::lines::{Kind, Line};
 use crate::model_menu::{self, ModelMenu};
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
+use crate::search;
 use crate::skills::Skills;
 use crate::transcript::Transcript;
 use nexus_desktop_ui::floating_dock::DockHeight;
@@ -156,6 +157,8 @@ pub struct NexusWeb {
     pub(crate) model_menu: Entity<ModelMenu>,
     /// The composer's `/` menu (`skills.rs`).
     pub(crate) skills: Skills,
+    /// The search over the page, while it is open (`search.rs`).
+    pub(crate) search: Option<search::Open>,
     /// The person drags files over the page.
     pub(crate) files_over: bool,
     /// How many pastes, drops and picks are being read, and whether the message goes out after them.
@@ -272,6 +275,7 @@ impl NexusWeb {
             composer,
             model_menu,
             skills: Skills::default(),
+            search: None,
             files_over: false,
             attaching: 0,
             send_when_ready: false,
@@ -295,6 +299,7 @@ impl NexusWeb {
             _subscriptions: vec![subscription, picks, caret, sidebar_events, cloud_changes, unsent],
         };
         this.follow_history(cx);
+        Self::follow_search_key(window, cx);
         #[cfg(target_family = "wasm")]
         {
             Self::follow_file_pastes(window, cx);
@@ -859,7 +864,7 @@ impl NexusWeb {
         }
         let side = self.shell.side.then(|| self.shell.offered_tab()).flatten();
         code.update(cx, |code, cx| {
-            code.listed_as(row.as_ref(), listed.into_iter());
+            code.listed_as(row.as_ref(), listed.into_iter(), cx);
             code.show_side(side, cx);
         });
     }
@@ -1269,6 +1274,7 @@ impl Render for NexusWeb {
         kit_theme::apply(crate::shell::is_dark(window), window, cx);
         self.sync_placeholder(window, cx);
         let root = div()
+            .relative()
             .size_full()
             .flex()
             .bg(palette.background)
@@ -1305,6 +1311,7 @@ impl Render for NexusWeb {
                     }
                 });
                 root.child(self.render_frame(palette, main, window, cx))
+                    .children(self.search.as_ref().map(|open| open.search.clone()))
             }
         }
     }

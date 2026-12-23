@@ -394,49 +394,7 @@ impl Account {
     }
 }
 
-/// One result of `GET /v1/search`, as the palette lists it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SearchHit {
-    /// The group's label: Sessions, Artifacts, People, Teams, Models.
-    pub group: String,
-    /// `session`, `artifact`, `member`, `invitation`, `team`, `model` or `policy`.
-    pub entity: String,
-    pub id: String,
-    pub title: String,
-    pub subtitle: Option<String>,
-    /// Nexus UI's path for it (`/app/<org>/sessions/<id>#m-<message>`).
-    pub url: String,
-}
-
-impl SearchHit {
-    /// The hits of a search response, group by group.
-    pub fn from_response(response: &Value) -> Vec<SearchHit> {
-        let Some(groups) = response.get("groups").and_then(Value::as_array) else {
-            return Vec::new();
-        };
-        groups
-            .iter()
-            .flat_map(|group| {
-                let label = text(group, "label").unwrap_or_default();
-                group
-                    .get("results")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(move |hit| {
-                        Some(SearchHit {
-                            group: label.clone(),
-                            entity: text(hit, "entity").unwrap_or_default(),
-                            id: text(hit, "id")?,
-                            title: text(hit, "title").filter(|title| !title.is_empty())?,
-                            subtitle: text(hit, "subtitle").filter(|subtitle| !subtitle.is_empty()),
-                            url: text(hit, "url").unwrap_or_default(),
-                        })
-                    })
-            })
-            .collect()
-    }
-}
+pub use nexus_client::library::SearchHit;
 
 /// One window's handle on the Gateway. Every window shares the client, so one sign-in, through [`Inner`]; each has its
 /// own channel of events and its own answer through [`Side`] ([`Gateway::window`]).

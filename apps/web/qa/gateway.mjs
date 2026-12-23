@@ -152,6 +152,10 @@ export class Gateway {
     if (route === "/v1/presence") return json(200, { members: PEOPLE, showOnline: true });
     // The server searches the web with an engine of its own, and the organization allows it.
     if (route === "/v1/orgs/settings") return json(200, { "webSearch.engine": "borrowed" });
+    if (route === "/v1/search") return json(200, { groups: [
+      { label: "Chats", results: [{ entity: "session", id: "cs_2", title: "Wasm size", subtitle: "…the tiles museum is closed on Mondays…", url: "/app/acme/sessions/cs_2" }] },
+      { label: "People", results: [{ entity: "member", id: "u_2", title: "Tilde Berg", subtitle: "tilde@example.com", url: "/app/acme/people/u_2" }] },
+    ] });
     if (route === "/v1/skills") return json(200, { skills: [{ name: "review", description: "Reads a change and says what could go wrong." }, { name: "tone", description: "Writes the way you do." }] });
     if (route === "/v1/skill-library") return json(200, { skills: [{ name: "release-notes", description: "Turns merged changes into release notes.", scope: "org" }] });
     if (route === "/v1/chat/sessions" && req.method === "POST") {

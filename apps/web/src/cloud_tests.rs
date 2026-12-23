@@ -22,6 +22,9 @@ use crate::route::Route;
 #[path = "skill_tests.rs"]
 mod skill;
 
+#[path = "search_tests.rs"]
+mod search;
+
 #[path = "image_tests.rs"]
 mod image;
 
@@ -186,6 +189,7 @@ fn signed_in_with<'a>(
         gpui_kit::init(cx);
         crate::composer::bind_keys(cx);
         crate::code::bind_keys(cx);
+        crate::search::bind_keys(cx);
     });
     let mut app = None;
     let (_, cx) = cx.add_window_view(|window, cx| {

@@ -68,12 +68,9 @@ impl LocalAgentT for Muse {
     }
 
     fn launch(&self, mut options: LaunchOptions) -> (Vec<String>, HashMap<String, String>) {
-        let overrides = Agent::Muse.entry().billing.plan_overrides;
-        options.env.retain(|name, _| {
-            !overrides
-                .iter()
-                .any(|&key| name == key || cfg!(windows) && name.eq_ignore_ascii_case(key))
-        });
+        for name in Agent::Muse.entry().billing.plan_overrides {
+            crate::remove_env_var(&mut options.env, name);
+        }
         (options.args, options.env)
     }
 
