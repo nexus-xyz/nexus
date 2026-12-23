@@ -14,8 +14,9 @@ use nexus_desktop_new_session::menus::LaunchMenu;
 use nexus_desktop_sidebar::edge_cue::{Cue, EdgeCue, Snapshot, Target};
 use nexus_desktop_sidebar::filter::SidebarFilter;
 use nexus_desktop_sidebar::host::SidebarHost;
+use nexus_desktop_sidebar::org_menu::OrgMenu;
 use nexus_desktop_sidebar::panel::{self, Panel};
-use nexus_desktop_sidebar::rows::{ROW_TEXT, place_row};
+use nexus_desktop_sidebar::rows::place_row;
 use nexus_desktop_sidebar::session_drop::Place;
 use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
 use nexus_desktop_ui::buttons::{focusable, glyph};
@@ -118,6 +119,8 @@ pub struct Shell {
     pub sidebar: Entity<Sidebar>,
     pub open: bool,
     pub person_menu: bool,
+    /// The open account switcher (`accounts.rs`).
+    pub(crate) org_menu: Option<OrgMenu>,
     /// The person opened the side pane. It stays open from one Code session to the next.
     pub(crate) side: bool,
     pub(crate) side_tab: Tab,
@@ -146,6 +149,7 @@ impl Shell {
             sidebar,
             open: true,
             person_menu: false,
+            org_menu: None,
             side: false,
             side_tab: Tab::Changes,
             side_tabs: Vec::new(),
@@ -167,12 +171,15 @@ impl Shell {
 
     /// A menu or a name field is open: Escape is for it.
     pub(crate) fn has_menu(&self) -> bool {
-        self.person_menu || self.row.is_some() || self.launch.is_some()
+        self.person_menu || self.org_menu.is_some() || self.row.is_some() || self.launch.is_some()
     }
 
     /// Closes the open menu or name field. False: none was open.
     pub(crate) fn close_menus(&mut self) -> bool {
-        std::mem::take(&mut self.person_menu) | self.row.take().is_some() | self.launch.take().is_some()
+        std::mem::take(&mut self.person_menu)
+            | self.org_menu.take().is_some()
+            | self.row.take().is_some()
+            | self.launch.take().is_some()
     }
 }
 
@@ -222,6 +229,8 @@ impl NexusWeb {
             .size_full()
             .text_color(palette.foreground)
             .font_family(tokens::UI_FONT)
+            // Before the composer types it: a number picks an account in the open switcher.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.account_key(event, cx)))
             // Escape closes the person's menu, as on Desktop.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && this.shell.close_menus() {
@@ -258,8 +267,8 @@ impl NexusWeb {
                         .children(columns),
                 ),
             )
-            // Under the person's menu: a click anywhere else closes it, as on Desktop.
-            .when(self.shell.person_menu, |root| {
+            // Under the person's menu and the account switcher: a click anywhere else closes them, as on Desktop.
+            .when(self.shell.person_menu || self.shell.org_menu.is_some(), |root| {
                 root.child(
                     div()
                         .id("menu-veil")
@@ -268,6 +277,7 @@ impl NexusWeb {
                         .occlude()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.shell.person_menu = false;
+                            this.shell.org_menu = None;
                             cx.notify();
                         })),
                 )
@@ -284,6 +294,13 @@ impl NexusWeb {
                 focusable(bar_button("toggle-sidebar", Lucide::PanelLeft, palette), palette)
                     .aria_label(name)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
+            )
+            .child(
+                focusable(bar_button("search-button", Lucide::Search, palette), palette)
+                    .debug_selector(|| "search-button".into())
+                    .aria_label("Search")
+                    .tip_icon("Search")
+                    .on_click(cx.listener(|this, event, window, cx| this.press_search(event, window, cx))),
             )
             .when(!open, |head| {
                 head.child(
@@ -480,12 +497,7 @@ impl NexusWeb {
         };
         Panel {
             width: sidebar_width(window),
-            // The switcher's text: the browser has one organization per address, so nothing to switch here.
-            org: div()
-                .text_size(px(ROW_TEXT))
-                .font_weight(FontWeight::MEDIUM)
-                .child(panel::org_plain(mark, label))
-                .into_any_element(),
+            org: self.render_org(mark, label, palette, cx),
             places,
             selecting: false,
             above_list: Vec::new(),

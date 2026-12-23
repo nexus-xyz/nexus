@@ -28,6 +28,7 @@ mod engine;
 mod extras;
 mod lists;
 mod own_computer;
+mod project_settings;
 mod queue;
 mod related;
 #[cfg(not(target_family = "wasm"))]
@@ -145,6 +146,8 @@ pub struct FakeServer {
     start: SetupStart,
     orgs: Vec<Org>,
     projects: Vec<Project>,
+    /// By the project's id.
+    kept_projects: BTreeMap<String, project_settings::Kept>,
     /// The tools that wait for an app.
     ui_waits: Vec<UiWait>,
     limits: Limits,
@@ -208,6 +211,9 @@ impl FakeServer {
                 Feature::SessionRequests,
                 Feature::WorkspaceExtras,
                 Feature::AgentWork,
+                Feature::SessionDetails,
+                Feature::ProjectSettings,
+                Feature::Folders,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {

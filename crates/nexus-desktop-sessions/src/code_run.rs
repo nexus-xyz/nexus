@@ -407,6 +407,7 @@ pub mod app_hooks;
 pub(crate) mod engine_start;
 mod local_commands;
 mod local_log;
+mod local_projects;
 mod local_rows;
 pub(crate) mod local_shells;
 mod mcp_setup;
@@ -1716,6 +1717,9 @@ impl CodeRunner {
             if let Some(answer) = logs.delete_call(name, &args).await {
                 return answer;
             }
+            if let Some(answer) = logs.project_call(name, &args).await {
+                return answer;
+            }
             if let Some(read) = logs.read_call(name, &args).await {
                 return Ok(read);
             }
@@ -2104,14 +2108,14 @@ impl CodeRunner {
     pub fn add_project(&self, path: PathBuf, origin: Option<gpui_kit::EntityId>) {
         let scope = self.host.scope();
         let generation = self.host.source_generation.load(std::sync::atomic::Ordering::SeqCst);
+        let logs = self.session_logs();
         let authority = self.source_guard();
         self.run(move |api| async move {
-            let result = api
-                .project_add_guarded(path.to_string_lossy().into_owned(), true, Some(&*authority))
-                .await;
+            let path = path.to_string_lossy().into_owned();
+            let result = local_projects::add(&logs, &api, path, &*authority).await;
             let event = match result {
-                Ok(project) => CodeEvent::ProjectAdded {
-                    id: project.id,
+                Ok(id) => CodeEvent::ProjectAdded {
+                    id,
                     scope,
                     generation,
                     origin,
@@ -2133,12 +2137,9 @@ impl CodeRunner {
     /// Add the folder at `path` (`~` is the home folder) as a project, and answer with its id or why it was refused:
     /// Add a project shows the refusal under its field.
     pub fn add_project_at(&self, path: String) -> futures::channel::oneshot::Receiver<Result<String, String>> {
+        let logs = self.session_logs();
         let authority = self.source_guard();
-        self.ask(move |api| async move {
-            api.project_add_guarded(path, true, Some(&*authority))
-                .await
-                .map(|project| project.id)
-        })
+        self.ask(move |api| async move { local_projects::add(&logs, &api, path, &*authority).await })
     }
 
     /// The empty workspace (`~/nexus`) as a project, made when missing: where a session with no project runs on this
@@ -2152,7 +2153,13 @@ impl CodeRunner {
         &self,
         path: String,
     ) -> futures::channel::oneshot::Receiver<Result<nexus_workbench::dirs::Dirs, String>> {
-        self.ask(move |api| async move { api.dirs(path).await })
+        let logs = self.session_logs();
+        self.ask(move |api| async move {
+            match logs.folders(&path).await {
+                Some(listed) => listed,
+                None => api.dirs(path).await,
+            }
+        })
     }
 
     /// Clone `source` (a URL, or GitHub's `owner/repo`) into `parent` and open it as a project. Where it stands is
@@ -2171,7 +2178,14 @@ impl CodeRunner {
 
     /// Pin or unpin a project, and archive it or bring it back; None leaves that one as it is.
     pub fn update_project(&self, project_id: String, pinned: Option<bool>, archived: Option<bool>) {
+        let logs = self.session_logs();
         self.run(move |api| async move {
+            let args = local_projects::update(project_id.clone(), |args| {
+                (args.pinned, args.archived) = (pinned, archived);
+            });
+            if let Some(done) = logs.update_project(args).await {
+                return done.map(|_| None);
+            }
             api.project_update(project_id, pinned, archived).await?;
             Ok(None)
         });
@@ -2179,7 +2193,12 @@ impl CodeRunner {
 
     /// Rename a project in the list; its folder keeps its name.
     pub fn rename_project(&self, project_id: String, name: String) {
+        let logs = self.session_logs();
         self.run(move |api| async move {
+            let args = local_projects::update(project_id.clone(), |args| args.name = Some(name.clone()));
+            if let Some(done) = logs.update_project(args).await {
+                return done.map(|_| None);
+            }
             api.project_rename(project_id, name).await?;
             Ok(None)
         });

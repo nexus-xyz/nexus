@@ -28,6 +28,10 @@ const OFFERED: &[&str] = &[
     "watchAccount",
     "listProjects",
     "addProject",
+    "listFolders",
+    "getProjectSettings",
+    "updateProject",
+    "removeProject",
     "signInEngine",
     "listSessions",
     "watchSessions",
@@ -246,6 +250,8 @@ impl FakeServer {
             "getProjectCommands" => self.commands(args),
             "readTaskOutput" => self.task_output(args),
             "getSessionConnection" => self.session_connection(args),
+            "listFolders" => self.list_folders(args),
+            "getProjectSettings" => self.project_settings(args),
             _ => self.read_workspace(name, args, after),
         }
     }
@@ -477,6 +483,8 @@ impl FakeServer {
             "startFromSession" => self.start_from(args, after),
             "finishSession" => self.finish(args, after),
             "addProject" => self.add_project(args),
+            "updateProject" => self.update_project(args),
+            "removeProject" => self.remove_project(args),
             "uploadAttachment" => self.upload(args),
             "createSession" => self.create_session(args, after),
             "writeSessionUpload" => self.write_upload(args, after),

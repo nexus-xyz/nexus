@@ -126,8 +126,11 @@ The server answers:
 - A server lists `relatedSessions` when it offers `startFromSession` and `finishSession`.
 - A server lists `sessionCards` when it offers `addSessionCard`.
 - A server lists `sessionRequests` when it offers `answerSessionRequest` and `undoSessionAction`.
+- A server lists `sessionDetails` when its lists of sessions take `details`. A server without it ignores the argument.
 - A server lists `workspaceExtras` when it offers those operations. An app that finds it missing uses what it used before.
 - A server lists `agentWork` when it offers the operations on the work of a session's agent.
+- An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
+- An engine lists `folders` when it offers `listFolders`.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -164,6 +167,11 @@ Local engine:
 - A Nexus app adds a folder as a project with the internal operation `addProject`.
   It sets `picked` only when the person chose the folder themselves. The engine then trusts the folder,
   but only when the app is on the same computer. A folder from another device is added and waits for the person's yes.
+- With `projectSettings`, that app also reads a project with `getProjectSettings`, changes it with `updateProject` and
+  takes it off the list with `removeProject`. An update keeps every field it leaves out, and a refused one changes
+  nothing. The `setup` script runs in each new worktree of the project, as the person. The folder itself stays as it is.
+- With `folders`, that app also shows the folders of the engine's computer with `listFolders`, for the person who looks
+  for one to add. It reads names, branches and projects, and no file's content.
 - An engine that starts with no app connected reads the sign-in and settings the Nexus app saved on that computer.
   It only reads them. A sign-in from a connected app replaces it.
 - A change of organization applies to new sessions only.
@@ -194,6 +202,10 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `listOrgs` | The person's organizations. | Gateway | `org.read` | stable |
 | `listProjects` | The projects the person can see. | both | `projects.use` | stable |
 | `addProject` | Adds a folder on the engine's computer as a project. A folder that is one already gives that project. | engine | none | internal |
+| `listFolders` | The folders in a folder of the engine's computer, for the person who looks for one to add as a project. | engine | none | internal |
+| `getProjectSettings` | A project's name, whether it is pinned or archived, and its setup script. | engine | none | internal |
+| `updateProject` | Renames a project, pins it, archives it, or changes its setup script. | engine | none | internal |
+| `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
 | `watchAccount` | Organizations and projects, then each change. | Gateway | `org.read` | beta |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
 | `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |
@@ -367,6 +379,32 @@ A row also says why a session at rest is not done. Each field is absent when it 
   - `work` lists the first 20, with what the agent waits on first. `sessions` names the sessions it waits on.
 - `wake`: the agent set a wake-up for itself, at `at`, with its `reason`.
 - `handoffFrom`: the session that handed its work to this one, with its title and agent at that time.
+
+### Session details
+
+A list on the person's own computer shows more than a row holds. `listSessions` and `watchSessions` take
+`details: true`, and each row then has `details`. An app asks only a server that lists `sessionDetails`.
+No other answer has them. They change often while an agent works, so ask only when the list shows them.
+
+```json
+{"status": "idle", "provider": "subscription:claude:own", "costUsd": 1.25,
+ "contextTokens": 40000, "contextWindow": 200000,
+ "worktree": {"branch": "ada/login", "base": "origin/main", "changes": {"files": 2, "added": 14, "removed": 3}},
+ "pullRequests": ["https://github.com/acme/web/pull/9"], "pullRequest": "https://github.com/acme/web/pull/9"}
+```
+
+- `status` says what the session does now, or how its last turn ended: `idle`, `starting`, `running`, `waiting`,
+  `interrupted` or `failed`. Read an unknown one as `idle`.
+- `provider` is who pays, by the id that a start takes. On a plan, `costUsd` is an estimate at API prices.
+- `pullRequests` holds every pull request of the session, and `pullRequest` is the one to show.
+  A session that reviews a pull request has it in `review`.
+- `loaded` says that the agent's process runs, also between turns.
+- `source`, `startedBy`, `group` and `crossProject` say where the session comes from.
+- `openRequests`, `waitsOn` and `unreadResults` count or name what waits: requests to the person, the sessions that the
+  agent waits on, and results that it has not read.
+- `halted`, `paused` and `spendLimit` say why a tree of sessions runs no turn by itself.
+- `sideChats` holds the state of the chats beside the session. They have no row. A change of one is a change of the row.
+- A field that is absent, false or 0 does not apply. No path of the computer is in them.
 
 ### Continue after a usage limit
 

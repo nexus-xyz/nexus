@@ -164,3 +164,29 @@ fn a_file_dropped_on_a_channel_does_not_go_to_the_chat_behind(cx: &mut TestAppCo
     draw(cx);
     assert_eq!(drop_one(cx), 1, "with the chat on screen it takes the file");
 }
+
+#[gpui_kit::test]
+fn the_search_opens_over_channels_and_closes_back_to_them(cx: &mut TestAppContext) {
+    let (app, mut server, _, cx) = signed_in(Some("cs_1"), cx);
+    serve(&app, BOARD, cx);
+    known(&app, "ten_acme", "company", cx);
+    click("channels", cx);
+    click("search-button", cx);
+    assert!(drawn("search", cx));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(
+        !drawn("search", cx) && on_board(&app, cx),
+        "Escape closes the search alone"
+    );
+    cx.simulate_input("lost");
+    let words = app.read_with(cx, |app, cx| app.composer.read(cx).value().to_string());
+    assert_eq!(words, "", "no typing goes to the chat behind");
+    // A session from the search leaves Channels.
+    click("search-button", cx);
+    cx.simulate_input("lisbon");
+    cx.simulate_keystrokes("enter");
+    server.settle(cx);
+    assert!(!on_board(&app, cx));
+    assert_eq!(address(&app, cx), "/acme/sessions/cs_2");
+}

@@ -34,6 +34,7 @@ mod fuzz_tests;
 mod independence_tests;
 #[cfg(test)]
 mod played_folder;
+mod project_settings;
 #[cfg(test)]
 mod row_facts_tests;
 #[cfg(test)]
@@ -167,6 +168,9 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::SessionRequests,
         Feature::WorkspaceExtras,
         Feature::AgentWork,
+        Feature::SessionDetails,
+        Feature::ProjectSettings,
+        Feature::Folders,
     ];
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {

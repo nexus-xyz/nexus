@@ -36,9 +36,12 @@ use nexus_protocol_client::{CallError, Client, WatchItem};
 use crate::{notice, paste};
 
 /// Tab, Shift+Tab and the copy keys belong to the shell. The page's root would take them first: Tab moves to the next
-/// control, and Ctrl+C copies text that is selected in the conversation instead of stopping the program.
+/// control, Ctrl+C copies text that is selected in the conversation instead of stopping the program, and Ctrl+K opens
+/// the search instead of cutting the line.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys(["tab", "shift-tab", "ctrl-c", "cmd-c"].map(|key| KeyBinding::new(key, NoAction, Some("Terminal"))));
+    cx.bind_keys(
+        ["tab", "shift-tab", "ctrl-c", "cmd-c", "ctrl-k"].map(|key| KeyBinding::new(key, NoAction, Some("Terminal"))),
+    );
 }
 
 /// Desktop's scrollback.
