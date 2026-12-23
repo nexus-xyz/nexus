@@ -429,10 +429,13 @@ impl Workspace {
         let _span = crate::watchdog::span("Workspace::on_code_events");
         // Streamed text alone: the open view draws it, and nothing is read again (`stream.rs`).
         // The same for the open session's new events (`session_logs.rs`): only its transcript is read.
-        if events
-            .iter()
-            .all(|event| matches!(event, CodeEvent::Streamed | CodeEvent::SessionLog(_)))
-        {
+        // And for a change of the list (`session_list.rs`): only the list is read.
+        if events.iter().all(|event| {
+            matches!(
+                event,
+                CodeEvent::Streamed | CodeEvent::SessionLog(_) | CodeEvent::SessionList
+            )
+        }) {
             let open = |id: &String| matches!(&self.view, View::Code(view) if view.id == *id);
             if events
                 .iter()
@@ -442,6 +445,9 @@ impl Workspace {
             }
             if events.iter().any(|event| matches!(event, CodeEvent::Streamed)) {
                 self.sync_stream(cx);
+            }
+            if events.iter().any(|event| matches!(event, CodeEvent::SessionList)) {
+                self.refresh_code_overview(cx);
             }
             return;
         }
@@ -465,6 +471,7 @@ impl Workspace {
                 CodeEvent::Changed => self.queue_actions_answered(),
                 CodeEvent::Streamed
                 | CodeEvent::SessionLog(_)
+                | CodeEvent::SessionList
                 | CodeEvent::LocalAcpAdmissionChanged
                 | CodeEvent::LocalAcpHistoryChanged => {}
                 // The machine took a message: the session's own state follows, and its queue row goes

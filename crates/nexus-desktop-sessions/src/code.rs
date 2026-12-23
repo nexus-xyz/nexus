@@ -17,6 +17,7 @@ use nexus_workbench::store::Store;
 
 pub mod cloud_children;
 pub mod cloud_rows;
+mod engine_rows;
 #[cfg(test)]
 mod overview_tests;
 mod source_memo;
@@ -374,15 +375,17 @@ impl CodeReader {
         self.overview_from(self.sidebar_threads(), HashMap::new())
     }
 
+    /// [`CodeReader::overview`] from what `engine` says of the sessions while it says it, with the custom agents' own.
     pub async fn sidebar_overview(
         &self,
+        engine: Option<&std::sync::Arc<crate::code_run::session_logs::SessionLogs>>,
         local: Option<&crate::code_run::LocalSessions>,
     ) -> (Result<Vec<CodeProject>, String>, Result<Vec<CodeSession>, String>) {
         let epoch = local.and_then(|local| local.sidebar_epoch(self.scope.as_str()));
         let Some((local, epoch)) = local.zip(epoch) else {
-            return self.overview();
+            return self.overview_from(self.told_threads(engine), HashMap::new());
         };
-        let threads = match self.sidebar_threads() {
+        let threads = match self.told_threads(engine) {
             Ok(threads) => threads,
             Err(error) => return (Err(error.clone()), Err(error)),
         };
@@ -402,6 +405,19 @@ impl CodeReader {
             })
             .collect();
         self.overview_from(Ok(threads), profiles)
+    }
+
+    /// Every session, from the engine while it tells the list and from the store else.
+    fn told_threads(
+        &self,
+        engine: Option<&std::sync::Arc<crate::code_run::session_logs::SessionLogs>>,
+    ) -> Result<Vec<nexus_workbench::event::ThreadSummary>, String> {
+        let told = engine
+            .and_then(|engine| engine.sessions(|rows| engine_rows::summaries(rows, &self.scope, self.include_local)));
+        match told {
+            Some(threads) => Ok(threads.into_iter().map(live).collect()),
+            None => self.sidebar_threads(),
+        }
     }
 
     fn sidebar_threads(&self) -> Result<Vec<nexus_workbench::event::ThreadSummary>, String> {

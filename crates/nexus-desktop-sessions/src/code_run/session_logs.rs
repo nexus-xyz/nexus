@@ -33,6 +33,7 @@ use nexus_workbench::session_feed::Moved;
 
 use super::CodeEvent;
 use super::session_drafts::Drafts;
+use super::session_list::SessionList;
 use crate::code::{CodeReader, Transcript};
 use crate::stream::{self, DraftSource, DraftStore};
 
@@ -57,6 +58,8 @@ pub struct SessionLogs {
     /// Zero of the clock of [`Drafts`].
     since: Instant,
     state: Mutex<State>,
+    /// The list of all sessions (`session_list.rs`).
+    pub(super) list: SessionList,
 }
 
 struct Engine {
@@ -134,6 +137,7 @@ impl Default for SessionLogs {
             replies: AtomicU8::new(ReplyStreaming::default().to_u8()),
             since: Instant::now(),
             state: Mutex::default(),
+            list: SessionList::default(),
         }
     }
 }
@@ -186,6 +190,12 @@ impl SessionLogs {
         self.state().client().filter(|client| client.status() == Status::Up)
     }
 
+    /// The connection, up or not, and where its tasks run. None: there is no engine, or the runner is going.
+    pub(super) fn connection(&self) -> Option<(Client, tokio::runtime::Handle)> {
+        let runtime = self.engine.get()?.runtime.clone();
+        Some((self.state().client()?, runtime))
+    }
+
     fn reach(&self, engine: Engine, connect: Box<dyn FnOnce() -> Client + Send>) {
         assert!(self.engine.set(engine).is_ok(), "one engine for one runner");
         self.state().connect = Some(connect);
@@ -207,7 +217,7 @@ impl SessionLogs {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn tell(&self, event: CodeEvent) {
+    pub(super) fn tell(&self, event: CodeEvent) {
         if let Some(engine) = self.engine.get() {
             (engine.tell)(event);
         }
@@ -451,6 +461,7 @@ impl SessionLogs {
 
     /// Who may see what changed, such as after a sign-in: nothing of the sessions stays. True when text went.
     pub(super) fn leave(&self) -> bool {
+        self.list.leave();
         let mut state = self.state();
         state.logs.clear();
         state.read.clear();
@@ -460,6 +471,7 @@ impl SessionLogs {
     /// The service is there and has this app's sign-in. It may be a new one with a new token, and it can show what it
     /// refused before.
     pub(super) fn engine_ready(&self) {
+        self.list.engine_ready();
         let mut state = self.state();
         state.logs.retain(|_, log| !log.refused);
         match &state.client {

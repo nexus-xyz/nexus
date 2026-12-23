@@ -285,7 +285,7 @@ async fn sidebar_projects_keep_the_builtin_rows_in_order() {
 
     let reader = pair.sidebar_reader();
     let (without, archived_without) = reader.overview();
-    let (with, archived_with) = reader.sidebar_overview(Some(&pair.layer)).await;
+    let (with, archived_with) = reader.sidebar_overview(None, Some(&pair.layer)).await;
     let mut with = with.unwrap();
     let rows = &mut with.iter_mut().find(|p| p.id == pair.fixture.project).unwrap().sessions;
     let custom = rows.remove(rows.iter().position(|row| row.id == pair.custom.summary.id).unwrap());
@@ -300,7 +300,7 @@ async fn sidebar_projects_keep_the_builtin_rows_in_order() {
     pair.fixture
         .change_profiles(move |owner, profiles| profiles.revoke(profile, owner).map_err(str::to_owned))
         .await;
-    let (revoked, _) = reader.sidebar_overview(Some(&pair.layer)).await;
+    let (revoked, _) = reader.sidebar_overview(None, Some(&pair.layer)).await;
     let row = revoked
         .unwrap()
         .into_iter()
@@ -316,11 +316,11 @@ async fn sidebar_reads_a_custom_session_created_after_the_first_read() {
     let pair = Pair::new().await;
     let reader = pair.sidebar_reader();
     let profile = pair.fixture.approve("load", false).await;
-    let (before, _) = reader.sidebar_overview(Some(&pair.layer)).await;
+    let (before, _) = reader.sidebar_overview(None, Some(&pair.layer)).await;
     let history = pair.fixture.bound.wb.local_acp_history_changes();
     let id = pair.fixture.start(profile, "New custom session").await;
     assert!(history.has_changed().unwrap());
-    let (after, _) = reader.sidebar_overview(Some(&pair.layer)).await;
+    let (after, _) = reader.sidebar_overview(None, Some(&pair.layer)).await;
     let count = |projects: Vec<crate::code::CodeProject>| {
         projects
             .iter()
@@ -359,7 +359,7 @@ async fn sidebar_commands_pin_rename_archive_and_delete_custom_history() {
             ..args.clone()
         });
         wait_until(|| async {
-            let (projects, _) = reader.sidebar_overview(Some(&pair.layer)).await;
+            let (projects, _) = reader.sidebar_overview(None, Some(&pair.layer)).await;
             projects.unwrap().into_iter().flat_map(|p| p.sessions).find(|row| {
                 &row.id == id
                     && if args.pinned.is_some() {
@@ -383,7 +383,7 @@ async fn sidebar_commands_pin_rename_archive_and_delete_custom_history() {
     .await
     .unwrap()
     .unwrap();
-    let (projects, _) = reader.sidebar_overview(Some(&pair.layer)).await;
+    let (projects, _) = reader.sidebar_overview(None, Some(&pair.layer)).await;
     let row = projects
         .unwrap()
         .into_iter()
@@ -399,10 +399,10 @@ async fn sidebar_commands_pin_rename_archive_and_delete_custom_history() {
     .await
     .unwrap()
     .unwrap();
-    let (_, archive) = reader.sidebar_overview(Some(&pair.layer)).await;
+    let (_, archive) = reader.sidebar_overview(None, Some(&pair.layer)).await;
     assert!(archive.unwrap().iter().any(|row| &row.id == id));
     runs.delete_session_answer(id, false).await.unwrap().unwrap();
-    let (_, archive) = reader.sidebar_overview(Some(&pair.layer)).await;
+    let (_, archive) = reader.sidebar_overview(None, Some(&pair.layer)).await;
     assert!(archive.unwrap().iter().all(|row| &row.id != id));
     pair.finish().await;
     drop(runs);
@@ -639,7 +639,7 @@ async fn switching_accounts_withdraws_the_custom_row() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].summary.id, pair.builtin.summary.id);
     assert!(pair.layer.sidebar_epoch("different scope").is_none());
-    let (projects, archived) = reader.sidebar_overview(Some(&pair.layer)).await;
+    let (projects, archived) = reader.sidebar_overview(None, Some(&pair.layer)).await;
     assert!(
         projects
             .unwrap()
@@ -683,7 +683,10 @@ async fn switching_to_service_mode_withdraws_custom_sessions_from_the_retained_l
     let rows = pair.layer.list().await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].summary.id, pair.builtin.summary.id);
-    assert_eq!(reader.sidebar_overview(Some(&pair.layer)).await, reader.overview());
+    assert_eq!(
+        reader.sidebar_overview(None, Some(&pair.layer)).await,
+        reader.overview()
+    );
     assert!(pair.layer.resolve(&pair.custom.summary.id).await.is_err());
     pair.finish().await;
 }

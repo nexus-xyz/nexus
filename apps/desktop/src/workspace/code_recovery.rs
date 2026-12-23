@@ -208,6 +208,7 @@ impl Workspace {
                 }
             });
         let local_sessions = local_sessions.filter(|_| epoch.is_some());
+        let engine = self.runner.as_ref().map(|runner| runner.session_logs());
         let read = cx.background_executor().spawn(async move {
             let mut opening_error = opening_error;
             let mut reopened = None;
@@ -226,7 +227,7 @@ impl Workspace {
             let local = local.or_else(|| reopened.as_ref().map(CodeStore::reader));
             let (projects, archived, archived_projects, children) = match local {
                 Some(reader) => {
-                    let (projects, archived) = reader.sidebar_overview(local_sessions.as_ref()).await;
+                    let (projects, archived) = reader.sidebar_overview(engine.as_ref(), local_sessions.as_ref()).await;
                     (projects, archived, reader.archived_projects(), reader.cloud_children())
                 }
                 None => match opening_error {
