@@ -5,9 +5,9 @@ use nexus_local_agents::{ClaudeAuth, ClaudeLogin, LocalAgentT, Login, claude_log
 use serde_json::{Map, Value, json};
 
 use super::{
-    AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LEGACY_TASK_CONTROL_HINTS, LauncherDelivery,
-    LinkedPolicy, McpDelivery, McpStatus, ModeSettings, NativeCommands, PlanDepth, PlanFuture, PlanProbe, PlanSeen,
-    RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
+    AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LauncherDelivery, LinkedPolicy, McpDelivery,
+    McpStatus, ModeSettings, NativeCommands, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts,
+    SessionFeatures, effort_under,
 };
 use crate::driver::{Protocol, Start, semver};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
@@ -221,10 +221,6 @@ impl Harness for Claude {
             deny_reason_as_message: false,
             steers_mid_turn: true,
         }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        LEGACY_TASK_CONTROL_HINTS
     }
 
     fn linked_policy(&self) -> LinkedPolicy {

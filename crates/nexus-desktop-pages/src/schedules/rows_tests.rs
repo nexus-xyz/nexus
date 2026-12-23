@@ -40,7 +40,8 @@ fn a_row_says_when_who_its_state_with_the_zone_and_the_last_run() {
     assert_eq!(
         detail(&on, next),
         format!(
-            "Every hour · {} · {} · On · next Thu, Oct 29, 01:00 (Europe/Lisbon) · Added by you · Never ran",
+            "Every hour · {} · {} · On · next Thu, Oct 29, 01:00 (Europe/Lisbon) · Added by you · You turned it on in \
+             Settings, Thu, Oct 29, 00:00 (Europe/Lisbon) · Never ran",
             agent_label(SessionAgent::Claude),
             mode_label(PermissionMode::Plan)
         )
@@ -58,6 +59,26 @@ fn a_row_says_when_who_its_state_with_the_zone_and_the_last_run() {
     assert_eq!(state(&agents, next), "Off · waiting for you");
     assert!(detail(&agents, next).contains("Added by an agent"));
     assert_eq!(state(&schedule("s_off", "p", false, None), next), "Off");
+}
+
+/// An agent's schedule the person turned on from its card says so; once off, the row says nothing of it.
+#[test]
+fn a_row_says_who_turned_an_agents_schedule_on() {
+    let next = |ms| at_in(ms, &Utc, "UTC");
+    let mut on = schedule("s_card", "p", false, Some("t_1"));
+    on.enabled = true;
+    on.turned_on = Some(nexus_workbench::schedules::TurnedOn {
+        at: THURSDAY,
+        from: TurnedOnFrom::Card,
+        session: Some("t_1".into()),
+    });
+    assert_eq!(
+        turned_on(&on, next).as_deref(),
+        Some("You turned it on from its card, Thu, Oct 29, 00:00 (UTC)")
+    );
+    assert!(detail(&on, next).contains("Added by an agent · You turned it on from its card"));
+    on.pause();
+    assert_eq!(turned_on(&on, next), None);
 }
 
 #[test]

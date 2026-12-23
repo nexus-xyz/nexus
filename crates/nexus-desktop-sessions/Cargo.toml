@@ -31,6 +31,7 @@ nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 # Widgets, tokens, appearance and view helpers, with no app state (`crate::ui`).
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-transcript = { path = "../nexus-desktop-transcript" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 # State without a view (`src/models` before step 4 item 3).
 nexus-desktop-models = { path = "../nexus-desktop-models" }
@@ -44,6 +45,7 @@ nexus-desktop-setup = { path = "../nexus-desktop-setup" }
 nexus-desktop-web = { path = "../nexus-desktop-web" }
 nexus-desktop-gateway = { path = "../nexus-desktop-gateway" }
 nexus-protocol.workspace = true
+nexus-session-types.workspace = true
 nexus-protocol-client.workspace = true
 # The MCP list's checks and the values a save keeps (`mcp::check`, `mcp::merge`).
 nexus-desktop-mcp = { path = "../nexus-desktop-mcp" }

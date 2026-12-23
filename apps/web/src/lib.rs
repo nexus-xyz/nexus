@@ -22,12 +22,15 @@ pub mod fonts;
 pub mod gateway;
 pub mod health;
 pub mod lines;
+mod mac_keys;
 pub mod notice;
 pub mod outbox;
 mod paste;
 #[cfg(target_family = "wasm")]
 mod platform;
 mod queue;
+#[cfg(test)]
+mod reading_order_tests;
 pub mod route;
 mod samples;
 pub mod saved;
@@ -47,6 +50,7 @@ pub const FONTS: [&[u8]; 5] = [
 /// Sets up the app's globals and opens its window.
 pub fn run(cx: &mut gpui_kit::App) {
     gpui_kit::init(cx);
+    mac_keys::bind_for_host(cx);
     let fonts = FONTS.iter().map(|font| std::borrow::Cow::Borrowed(*font)).collect();
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         log::error!("fonts: {error}");

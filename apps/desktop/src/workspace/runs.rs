@@ -428,8 +428,21 @@ impl Workspace {
     pub(crate) fn on_code_events(&mut self, events: Vec<CodeEvent>, window: &mut Window, cx: &mut Context<Self>) {
         let _span = crate::watchdog::span("Workspace::on_code_events");
         // Streamed text alone: the open view draws it, and nothing is read again (`stream.rs`).
-        if events.iter().all(|event| matches!(event, CodeEvent::Streamed)) {
-            self.sync_stream(cx);
+        // The same for the open session's new events (`session_logs.rs`): only its transcript is read.
+        if events
+            .iter()
+            .all(|event| matches!(event, CodeEvent::Streamed | CodeEvent::SessionLog(_)))
+        {
+            let open = |id: &String| matches!(&self.view, View::Code(view) if view.id == *id);
+            if events
+                .iter()
+                .any(|event| matches!(event, CodeEvent::SessionLog(id) if open(id)))
+            {
+                self.read_code_transcript(cx);
+            }
+            if events.iter().any(|event| matches!(event, CodeEvent::Streamed)) {
+                self.sync_stream(cx);
+            }
             return;
         }
         if events.iter().all(|event| {
@@ -450,7 +463,10 @@ impl Workspace {
             match event {
                 // A command answered: a queued row's Send now or take back is over (`queue_actions_answered`).
                 CodeEvent::Changed => self.queue_actions_answered(),
-                CodeEvent::Streamed | CodeEvent::LocalAcpAdmissionChanged | CodeEvent::LocalAcpHistoryChanged => {}
+                CodeEvent::Streamed
+                | CodeEvent::SessionLog(_)
+                | CodeEvent::LocalAcpAdmissionChanged
+                | CodeEvent::LocalAcpHistoryChanged => {}
                 // The machine took a message: the session's own state follows, and its queue row goes
                 // (`outgoing.rs`). The next message held here behind it goes.
                 CodeEvent::Sent { thread_id, message_id } => {

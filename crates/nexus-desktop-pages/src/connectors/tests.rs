@@ -295,6 +295,55 @@ fn a_row_says_one_status_or_offers_connect() {
 }
 
 #[test]
+fn a_refresh_replaces_catalog_labels_and_searchable_tasks() {
+    let entry = |item: Value| {
+        let catalog = parse_connectors(&json!({"connectors": [item]}));
+        card(&catalog[0], &[], None, Rights::default())
+    };
+    let displayed = entry(json!({
+        "name": "archive", "displayName": " Paper Trail ", "category": "Documents",
+        "description": "A long introduction.", "purpose": "Look up notes.",
+        "operations": [{"name": "pages_find", "summary": "Locate receipts from last year"}]
+    }));
+    assert_eq!(displayed.name, "Paper Trail");
+    assert_eq!(displayed.line, "Look up notes.");
+    assert!(matches_filter(&displayed, "  receipts   DOCUMENTS trail "));
+    assert!(matches_filter(&displayed, "archive pages_find"));
+    assert!(!matches_filter(&displayed, "receipts invoices"));
+
+    let updated = entry(json!({"name": "archive", "displayName": " ", "purpose": 3, "description": "Index files."}));
+    assert_eq!(updated.name, "Archive");
+    assert!(matches_filter(&updated, "index files"));
+    assert!(!matches_filter(&updated, "receipts"));
+    assert!(!matches_filter(&updated, "documents"));
+}
+
+#[test]
+fn suspended_accounts_do_not_show_a_connected_check() {
+    let connector = &parse_connectors(&json!({"connectors":[{"name":"archive","connects":["user"]}]}))[0];
+    let held = parse_connections(&json!({"connections":[{
+        "connector":"archive", "scope":"user", "account":"one", "suspended":true
+    }]}));
+    let rights = Rights {
+        own: true,
+        manage: false,
+    };
+    let item = card(connector, &held, None, rights);
+    assert_ne!(row_status(&item, rights).unwrap().tone, Tone::On);
+    assert!(!quick_connect(&item, rights));
+    assert_ne!(item.statuses[0].tone, Tone::On);
+    let mut working = held[0].clone();
+    working.account = "two".into();
+    working.suspended = false;
+    let mixed = card(connector, &[working, held[0].clone()], None, rights);
+    assert_eq!(row_status(&mixed, rights), Some(status("1 of 2 suspended", Tone::Warn)));
+    let mut org = held[0].clone();
+    org.scope = "org".into();
+    let shared = card(connector, &[org], None, rights);
+    assert_eq!(org_status(&shared).unwrap().tone, Tone::Off);
+}
+
+#[test]
 fn the_filter_matches_a_name_an_id_or_a_line() {
     let member = Rights {
         manage: false,
@@ -311,6 +360,7 @@ fn the_filter_matches_a_name_an_id_or_a_line() {
 
 #[test]
 fn every_gateway_connector_has_a_logo_but_three() {
+    assert!(view::service_mark("google-drive").is_some());
     // The Gateway's connectors, by their catalogue ids.
     let ids = [
         "airtable",
