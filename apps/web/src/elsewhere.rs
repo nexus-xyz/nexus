@@ -1,7 +1,7 @@
 //! An address of a page this app does not have. It keeps the address and says so, with the chats still in the list.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, FontWeight, div, px};
+use gpui_kit::{AnyElement, Context, FontWeight, div};
 use nexus_desktop_ui::palette::Palette;
 
 use crate::app::{NexusWeb, button};
