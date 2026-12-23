@@ -932,6 +932,7 @@ impl Workspace {
         Some(
             h_flex()
                 .id("finish-setup")
+                .debug_selector(|| "finish-setup".into())
                 .mx(px(8.))
                 .mb(px(4.))
                 .h(px(44.))
