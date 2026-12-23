@@ -1,6 +1,8 @@
 {
   "id": "brun_12",
   "botId": "bot_shepherd",
+  "chainId": "chn_shepherd",
+  "hop": 0,
   "status": "queued",
   "attempt": 0,
   "readOnly": false,
