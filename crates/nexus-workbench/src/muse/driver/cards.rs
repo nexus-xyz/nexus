@@ -184,6 +184,7 @@ impl Driver {
                 description: string(&params, "reviewerReason").map(str::to_owned),
                 suggestions,
                 parent,
+                feature: None,
             }));
             *open = Some(Card {
                 request_id,
