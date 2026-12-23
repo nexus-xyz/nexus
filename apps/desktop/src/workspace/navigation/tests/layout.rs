@@ -92,12 +92,14 @@ fn escape_stays_in_settings_after_a_drawer_control_disappears(cx: &mut TestAppCo
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_settings(SettingsSection::Page(PageId::Connectors), window, cx);
     });
+    // The slide uses wall time, not the test executor's clock. Click only fully visible controls.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.simulate_resize(gpui_kit::size(px(390.), px(820.)));
     draw(cx);
     for selector in ["connector-github", "disconnect-account", "keep-account"] {
         let target = cx.debug_bounds(selector).expect(selector);
+        assert!(target.right() <= px(390.), "{selector}: {target:?}");
         cx.simulate_click(target.center(), Modifiers::none());
-        cx.executor().advance_clock(Duration::from_millis(300));
         draw(cx);
     }
     assert!(cx.debug_bounds("keep-account").is_none());
