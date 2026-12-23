@@ -5,6 +5,7 @@
 //! - [`url`]: paths and query strings encoded as the browser encodes them.
 //! - [`account`]: who is signed in, and in which organization.
 //! - [`chat`]: Gateway's chat routes, each path named once, and the typed calls every client makes on them.
+//! - [`skills`]: the skills a chat can use, and the `/` that names one.
 //! - [`sse`]: the server-sent events decoder and the chat stream's outcome.
 //! - [`error`]: how a call fails ([`Error`]): Gateway's error ([`CoreError`]) or no answer ([`Transport`]).
 //! - [`http`]: the transport, as a trait ([`Http`]), and the JSON call every typed call is built on ([`http::call`]).
@@ -13,6 +14,7 @@ pub mod account;
 pub mod chat;
 pub mod error;
 pub mod http;
+pub mod skills;
 pub mod sse;
 pub mod url;
 

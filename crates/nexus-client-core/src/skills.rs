@@ -1,7 +1,20 @@
-//! Chat skill names are resolved by Gateway. Never infer byte equality from matching names.
-use serde::Deserialize;
-use serde_json::Value;
+//! The skills a chat can use: who has them, and the `/` that names one in a message.
+//!
+//! Gateway resolves a name in a message to a skill. Never infer from two skills with one name that they are the same:
+//! only Gateway's `duplicateName` says so.
+
 use std::collections::HashMap;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::http::{Http, Method, call};
+use crate::{Error, Result, Transport};
+
+/// `GET`: this person's skills. `POST`: save one (`content`).
+pub const SKILLS: &str = "/v1/skills";
+/// `GET`: the organization's skill library.
+pub const LIBRARY: &str = "/v1/skill-library";
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -9,6 +22,7 @@ pub struct Skill {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// `org` or `team` for a skill of the library. None: the person's own.
     #[serde(default)]
     pub scope: Option<String>,
     #[serde(default)]
@@ -16,6 +30,21 @@ pub struct Skill {
     #[serde(default)]
     pub duplicate_name: bool,
 }
+
+/// The person's skills and the library's, for a chat's `/` list. Both must answer: with one of them missing, a name
+/// could mean another skill. A server with no library has only the person's own.
+pub async fn read<H: Http>(http: &H) -> Result<Vec<Skill>> {
+    let own = call(http, Method::GET, SKILLS, None);
+    let library = call(http, Method::GET, LIBRARY, None);
+    let (own, library) = futures::join!(own, library);
+    let library = match library {
+        Err(Error::Core(error)) if error.status == 404 => Value::Null,
+        library => library?,
+    };
+    catalog(&json!({ "own": own?, "library": library })).map_err(|error| Transport::Other(error).into())
+}
+
+/// The `/name` at the caret, by its bytes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
     pub start: usize,
@@ -23,6 +52,7 @@ pub struct Token {
     pub query: String,
 }
 
+/// The `/name` that the caret is in. None in a path, an address, or a word with other characters.
 pub fn token(text: &str, caret: usize) -> Option<Token> {
     if !text.is_char_boundary(caret) {
         return None;
@@ -49,8 +79,10 @@ pub fn token(text: &str, caret: usize) -> Option<Token> {
     })
 }
 
-pub fn catalog(value: &Value) -> Result<Vec<Skill>, String> {
-    fn list(value: &Value) -> Result<Vec<Skill>, String> {
+/// The skills of `{"own": ..., "library": ...}`, the two lists as Gateway sends them. The library is null on a server that
+/// has none.
+pub fn catalog(value: &Value) -> std::result::Result<Vec<Skill>, String> {
+    fn list(value: &Value) -> std::result::Result<Vec<Skill>, String> {
         let value = value
             .get("skills")
             .filter(|v| v.is_array())
@@ -67,6 +99,7 @@ pub fn catalog(value: &Value) -> Result<Vec<Skill>, String> {
     Ok(merge(own, library))
 }
 
+/// The library, then the person's own skills that are not in it.
 pub fn merge(own: Vec<Skill>, mut library: Vec<Skill>) -> Vec<Skill> {
     let mut flagged = HashMap::new();
     for skill in &library {
@@ -83,6 +116,7 @@ pub fn merge(own: Vec<Skill>, mut library: Vec<Skill>) -> Vec<Skill> {
     library
 }
 
+/// The skills that match `query`: names that start with it, names that hold it, then descriptions.
 pub fn matches<'a>(skills: &'a [Skill], query: &str) -> Vec<&'a Skill> {
     let query = query.to_lowercase();
     let mut rows: Vec<_> = skills
@@ -101,6 +135,7 @@ pub fn matches<'a>(skills: &'a [Skill], query: &str) -> Vec<&'a Skill> {
     rows
 }
 
+/// `text` with `/name` in the place of `token`, and the caret after it.
 pub fn choose(text: &str, token: &Token, name: &str) -> (String, usize) {
     let suffix = &text[token.end..];
     let space = if suffix.starts_with(' ') { "" } else { " " };
@@ -112,7 +147,7 @@ pub fn choose(text: &str, token: &Token, name: &str) -> (String, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
     #[test]
     fn tokens_use_the_caret_and_leave_paths_urls_and_unicode_intact() {
         assert_eq!(token("é /rev later", 7).unwrap().query, "rev");
@@ -124,6 +159,7 @@ mod tests {
         let t = token(text, 6).unwrap();
         assert_eq!(choose(text, &t, "review"), ("é /review old".into(), 11));
     }
+
     #[test]
     fn server_collision_flags_block_own_and_library_copies() {
         let value = json!({"own":{"skills":[{"name":"review","description":"mine"},{"name":"other"}]},"library":{"skills":[{"name":"review","scope":"org","duplicateName":true}]}});
@@ -138,6 +174,7 @@ mod tests {
             ["other"]
         );
     }
+
     #[test]
     fn identical_library_copy_serves_and_missing_library_falls_back() {
         let own = json!({"skills":[{"name":"review"}]});
@@ -146,6 +183,7 @@ mod tests {
         assert_eq!(catalog(&json!({"own":own,"library":null})).unwrap().len(), 1);
         assert!(catalog(&json!({"own":own,"library":{}})).is_err());
     }
+
     #[test]
     fn filtering_keeps_name_prefixes_before_description_matches() {
         let skills=catalog(&json!({"own":{"skills":[{"name":"other","description":"review"},{"name":"review"},{"name":"code-review"}]},"library":null})).unwrap();

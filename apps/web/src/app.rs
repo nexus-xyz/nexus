@@ -32,6 +32,7 @@ use crate::gateway::{Account, Failure, Session};
 use crate::images::Message;
 use crate::lines::{Kind, Line};
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
+use crate::skills::Skills;
 use crate::transcript::Transcript;
 use nexus_desktop_ui::floating_dock::DockHeight;
 use nexus_desktop_ui::palette::Palette;
@@ -140,6 +141,8 @@ pub struct NexusWeb {
     /// Why a paste gave nothing (`paste.rs`, `images.rs`).
     pub(crate) paste_note: Option<SharedString>,
     pub(crate) composer: Entity<TextareaState>,
+    /// The composer's `/` menu (`skills.rs`).
+    pub(crate) skills: Skills,
     /// How many pastes with images are being read, and whether the message goes out after them.
     pub(crate) attaching: usize,
     pub(crate) send_when_ready: bool,
@@ -196,6 +199,8 @@ impl NexusWeb {
                 InputEvent::PressEnter { .. } => {}
             },
         );
+        // The caret moves with no change to the text.
+        let caret = cx.observe(&composer, |this, _, cx| this.follow_skills(cx));
         let (shell, sidebar_events) = crate::shell::Shell::new(window, cx);
         let transcript = Transcript::new();
         let transcript_focus = cx.focus_handle();
@@ -235,6 +240,7 @@ impl NexusWeb {
             error: None,
             paste_note: None,
             composer,
+            skills: Skills::default(),
             attaching: 0,
             send_when_ready: false,
             words_follow: false,
@@ -250,7 +256,7 @@ impl NexusWeb {
             transcript_focus,
             #[cfg(target_family = "wasm")]
             _sign_in: None,
-            _subscriptions: vec![subscription, sidebar_events, cloud_changes, unsent],
+            _subscriptions: vec![subscription, caret, sidebar_events, cloud_changes, unsent],
         };
         this.follow_history(cx);
         #[cfg(target_family = "wasm")]
