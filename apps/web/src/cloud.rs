@@ -14,9 +14,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 use nexus_desktop_protocol::{AccountFeed, SessionsFeed};
 use nexus_protocol::args::{SessionCommandArgs, UpdateSessionArgs, WatchSessionsArgs};
-use nexus_protocol::ops::{DeleteSession, Operation, UpdateSession};
+use nexus_protocol::ops::{DeleteSession, Operation, StopSession, UpdateSession};
 use nexus_protocol::rows::{PlaceKind, Project, SessionKind, SessionRow};
+use nexus_protocol::wire::Time;
 use nexus_protocol_client::{CallError, Client, Status};
+use nexus_session_types::code_sessions::Aside;
 
 use crate::conversation::{self, Conversation, Told};
 use crate::gateway::Failure;
@@ -29,6 +31,8 @@ const KEPT: usize = 8;
 /// The first wait before the list is asked for again after the server refused it. It doubles up to [`LONGEST`].
 const AGAIN: Duration = Duration::from_secs(2);
 const LONGEST: Duration = Duration::from_secs(60);
+/// The end of a snooze that is over: how the protocol wakes a session.
+const AWAKE: &str = "1970-01-01T00:00:00Z";
 
 /// Makes a chat and gives its id. The core protocol starts sessions in a project only, so this is Gateway's REST API.
 pub type MakeChat = Rc<dyn Fn() -> LocalBoxFuture<'static, Result<String, Failure>>>;
@@ -45,7 +49,7 @@ pub enum Listed {
     Elsewhere,
 }
 
-/// This message did not go out: it belongs in the composer of the chat, or of the new chat.
+/// This message did not go out, or was taken back: it belongs in the composer of the chat, or of the new chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unsent {
     pub chat: Option<String>,
@@ -365,6 +369,24 @@ impl Cloud {
     /// Puts a chat in the archive, or takes it out.
     pub fn archive(&mut self, id: &str, archived: bool, cx: &mut Context<Self>) {
         self.update_chat(id, |args| args.archived = Some(archived), cx);
+    }
+
+    /// Brings back a session that was snoozed or settled: it shows in its place in the list again.
+    pub fn bring_back(&mut self, id: &str, aside: Aside, cx: &mut Context<Self>) {
+        let back = |args: &mut UpdateSessionArgs| match aside {
+            Aside::Snoozed => args.snoozed_until = Some(Time(AWAKE.to_owned())),
+            Aside::Settled => args.settled = Some(false),
+        };
+        self.update_chat(id, back, cx);
+    }
+
+    /// Ends a session: its agent stops, and it stays here to read.
+    pub fn end(&mut self, id: &str, cx: &mut Context<Self>) {
+        let args = SessionCommandArgs {
+            session: id.to_owned(),
+            idempotency_key: Client::new_key(),
+        };
+        self.change::<StopSession>(args, cx);
     }
 
     fn update_chat(&mut self, id: &str, what: impl FnOnce(&mut UpdateSessionArgs), cx: &mut Context<Self>) {

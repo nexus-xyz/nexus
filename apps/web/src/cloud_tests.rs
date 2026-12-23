@@ -25,6 +25,9 @@ mod image;
 #[path = "code_tests.rs"]
 mod code;
 
+#[path = "steer_tests.rs"]
+mod steer;
+
 /// The fake server at the other end of the app's connection.
 struct Server {
     fake: FakeServer,
@@ -56,6 +59,10 @@ impl Server {
                     Some((call, code)) if frame["call"] == call => {
                         let error = json!({"type": "api_error", "code": code, "message": "Refused."});
                         side.send(Incoming::Text(json!({"id": frame["id"], "error": error}).to_string()));
+                    }
+                    // The fake server does not offer these: it only says yes.
+                    _ if frame["call"] == "rewindSession" || frame["call"] == "stopSession" => {
+                        side.send(Incoming::Text(json!({"id": frame["id"], "ok": {}}).to_string()));
                     }
                     _ => self.fake.send(frame),
                 }
