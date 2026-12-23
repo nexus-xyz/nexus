@@ -221,14 +221,16 @@ async fn prove_engine_start(wb: &Workbench, project: &str, enabled: bool) {
     };
     let gone = start("key:gone").await.expect_err("a provider that is not saved");
     assert_eq!(param(gone).as_deref(), Some("provider"));
-    match start("key:test").await {
-        Ok(started) if enabled => {
-            let made = wb.record(&started.session).expect("the session").summary;
-            assert_eq!(made.provider.as_ref().map(|id| id.as_str()), Some("key:test"));
-            assert_eq!(made.worktree, None);
-        }
-        Err(why) if !enabled => assert_eq!(param(why).as_deref(), Some("provider")),
-        other => panic!("{other:?}"),
+    let why = start("key:test").await.expect_err("the fixture starts no agent");
+    if enabled {
+        // It got as far as the launch, whose fixture checks the provider. The draft comes back, as from the form.
+        let failed = "The local provider could not start. Check it in Settings.";
+        assert!(
+            matches!(&why, start_resolver::NotStarted::Failed(session_commands::Refusal::Refused(said)) if said == failed),
+            "{why:?}"
+        );
+    } else {
+        assert_eq!(param(why).as_deref(), Some("provider"));
     }
 }
 
@@ -389,7 +391,9 @@ async fn saved_provider_session_admission_and_launches() {
             2,
         );
         assert_eq!(host.sync_lookups.load(Ordering::Relaxed), before);
+        let launches = host.launches.load(Ordering::Relaxed);
         prove_engine_start(&wb, &project.id, true).await;
+        assert_eq!(host.launches.load(Ordering::Relaxed), launches + 1);
         #[cfg(feature = "opencode")]
         prove_saved_server_model_updates(&wb, &saved.id);
         prove_credential_preparation(&project_dir).await;
