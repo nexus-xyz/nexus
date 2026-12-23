@@ -28,11 +28,7 @@ use crate::services::auto_preview::{self, Signal};
 pub const EVENTS: usize = 600;
 
 /// The local machine name used by Workbench surfaces.
-pub const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
-    "This Mac"
-} else {
-    "This computer"
-};
+pub use nexus_desktop_values::THIS_COMPUTER;
 
 /// The Desktop label when a custom session has no approved profile name.
 pub const CUSTOM_AGENT_LABEL: &str = "Custom agent";

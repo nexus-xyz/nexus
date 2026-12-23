@@ -53,6 +53,8 @@ export class Gateway {
     /** What `listModels` tells, as `{ id, name }`. Empty: a server without that call. */
     this.models = [];
     this.projects = [];
+    /** What a new Code session may start with, as the fake server's `setup` takes it. */
+    this.start = undefined;
     this.sockets = new Set();
     this.core = new Core(this);
   }

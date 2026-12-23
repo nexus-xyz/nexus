@@ -336,6 +336,7 @@ impl NexusWeb {
                 column(gutter)
                     .gap(px(8.))
                     .child(self.render_composer(palette, window, cx))
+                    .children(self.render_where(palette, window, cx))
                     .children(self.error.clone().map(|error| error_row(error, palette))),
             )
     }

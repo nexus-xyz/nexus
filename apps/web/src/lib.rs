@@ -39,6 +39,7 @@ mod samples;
 pub mod saved;
 mod session_rows;
 mod shell;
+mod start;
 mod transcript;
 
 /// The fonts the app draws with, Desktop's weights of them. The browser exposes no system fonts to GPUI; [`fonts`]

@@ -65,6 +65,7 @@ const OFFERED: &[&str] = &[
     "resizeTerminal",
     "closeTerminal",
     "changeTerminal",
+    "listAgentInputs",
 ];
 
 /// The most events in one `sessionEvents` page, and the default page of `listSessionEvents`.

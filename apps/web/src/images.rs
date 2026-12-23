@@ -27,7 +27,7 @@ use crate::conversation::{Conversation, change};
 const CHUNK: usize = 512 * 1024;
 
 /// Gateway refuses them there (`sendSessionMessage`).
-const NOT_IN_CODE: &str = "Code sessions can't take images in the browser yet.";
+pub(crate) const NOT_IN_CODE: &str = "Code sessions can't take images in the browser yet.";
 const NOT_IN_SAMPLES: &str = "Sample chats can't take images.";
 
 /// An image ready to send.
@@ -180,7 +180,7 @@ impl NexusWeb {
         }
         self.words_follow = words;
         cx.notify();
-        self.paste_note = match (self.open().code, self.is_preview()) {
+        self.paste_note = match (self.open().code || self.start_project(cx).is_some(), self.is_preview()) {
             (true, _) => Some(NOT_IN_CODE.into()),
             (_, true) => Some(NOT_IN_SAMPLES.into()),
             _ => None,

@@ -116,6 +116,58 @@ async fn comes(host: &mut Host) -> Value {
     panic!("no frame came");
 }
 
+/// The app that answers a request gets the answer to its call first, and then the event that its answer made. Here the
+/// call is still under way when that event is in the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_answer_to_a_call_comes_before_its_event() {
+    let mut host = made(&["a"], json!({})).await;
+    host.connect().await;
+    host.send(json!({"hello": {"protocol": 2, "token": "t", "features": ["secret"]}}))
+        .await;
+    assert!(comes(&mut host).await["hello"].is_object());
+    let _asked = asks(&host, "a", &secret("rq_1"));
+    assert_eq!(comes(&mut host).await["event"], "uiRequest");
+    host.send(json!({"id": 1, "call": "watchSession", "args": {"session": "a", "after": 3}}))
+        .await;
+    assert_eq!(comes(&mut host).await["ok"]["head"], 3);
+    assert_eq!(comes(&mut host).await["event"], "sessionLive");
+
+    let agent = host.sessions.remove("a").expect("the session");
+    let held = agent.holds_status();
+    let answer = json!({"request": "rq_1", "answer": {"value": "x"}});
+    host.send(json!({"id": 2, "call": "answerUiRequest", "args": answer}))
+        .await;
+    let workbench = host.server.api.workbench().clone();
+    let head = || {
+        workbench
+            .feed_session("a", 0)
+            .expect("the log")
+            .expect("the session")
+            .1
+            .0
+    };
+    let stored = async {
+        while head() < 4 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), stored)
+        .await
+        .expect("the event in the log");
+    // The watch has long read the event by then. It says nothing while the call is under way.
+    for _ in 0..20 {
+        let early = host.receive().await;
+        assert!(matches!(early, Received::Quiet), "{early:?}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    drop(held);
+
+    assert_eq!(comes(&mut host).await["id"], 2);
+    let resolved = comes(&mut host).await;
+    let event = &resolved["payload"]["events"][0]["event"];
+    assert_eq!(event["kind"], "approvalResolved", "{resolved}");
+}
+
 /// An agent's `request_secret`, from its socket to the app and back. The value is in a file, and nowhere else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_secret_from_an_app_goes_to_a_file() {

@@ -64,6 +64,7 @@ const INTERNAL = new Set([
   "resizeTerminal",
   "closeTerminal",
   "changeTerminal",
+  "listAgentInputs",
 ]);
 
 /** The operations that change state: each needs idempotencyKey. */
@@ -91,6 +92,9 @@ const CHANGES_STATE = new Set([
   "closeTerminal",
   "changeTerminal",
 ]);
+
+/** The most ended commands in one page of `listTerminals`. */
+const COMMANDS = 200;
 
 /** The fields each operation the fake offers needs. */
 const REQUIRED: Record<string, string[]> = {
@@ -137,6 +141,7 @@ const REQUIRED: Record<string, string[]> = {
   resizeTerminal: ["session", "terminal", "cols", "rows"],
   closeTerminal: ["session", "terminal"],
   changeTerminal: ["session", "terminal", "change"],
+  listAgentInputs: ["session", "terminal"],
 };
 
 /** A time as the wire writes one: RFC 3339 in UTC. */
@@ -331,8 +336,9 @@ export class FakeServer implements Target {
       workspace: new FakeWorkspace(workspace ?? {}, this.now()),
       tools,
       notIncluded,
-      terminals: terminals.map(({ id, kind, command, state = "running", output = "" }) => {
+      terminals: terminals.map(({ id, kind, command, state = "running", output = "", agentInputs = [] }) => {
         const terminal = new FakeTerminal(id, kind, state, 80, 24, this.now()).runs(command);
+        terminal.agentInputs = agentInputs;
         terminal.print(new TextEncoder().encode(output), this.limits.terminalKeptBytes);
         return terminal;
       }),
@@ -509,7 +515,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory"],
       limits: this.limits,
       now: this.now(),
     };
@@ -1121,7 +1127,11 @@ export class FakeServer implements Target {
       case "getSessionGit":
         return workspace.git(repoOf(args), guest);
       case "listTerminals":
-        return { terminals: session.terminals.filter(({ offTheList }) => !offTheList).map((terminal) => terminal.view()) };
+        return this.terminalPage(session, args);
+      case "listAgentInputs": {
+        const { agentInputs } = this.terminal(session, args.terminal);
+        return { inputs: agentInputs.map((text) => ({ text })), truncated: false };
+      }
       case "watchTerminal": {
         const terminal = this.terminal(session, args.terminal);
         const from = Number(args.after ?? 0);
@@ -1216,6 +1226,20 @@ export class FakeServer implements Target {
       default:
         throw new Refusal("unknown_call", `The fake server does not offer ${name}.`);
     }
+  }
+
+  /** The first page has every open terminal. Each page has the newest commands that ended before its cursor. */
+  private terminalPage({ terminals }: Session, { cursor, limit }: JsonObject): JsonObject {
+    const older = cursor === undefined ? terminals.length : terminals.findIndex(({ id }) => id === cursor);
+    if (older < 0) throw new Refusal("invalid_request", "cursor is not from an earlier page.", "cursor");
+    const listed = terminals.slice(0, older).filter(({ offTheList }) => !offTheList);
+    const ended = listed.filter(({ isEndedCommand }) => isEndedCommand);
+    const most = Math.min(Math.max(Number(limit ?? COMMANDS), 1), COMMANDS);
+    const page = ended.slice(-most);
+    const shown = listed.filter((one) => (one.isEndedCommand ? page.includes(one) : cursor === undefined));
+    const answer: JsonObject = { terminals: shown.map((terminal) => terminal.view()) };
+    if (page.length < ended.length) answer.next = page[0]!.id;
+    return answer;
   }
 
   private terminal(session: Session, id: Json | undefined): FakeTerminal {
