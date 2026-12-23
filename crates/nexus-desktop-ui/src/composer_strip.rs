@@ -8,7 +8,7 @@
 
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Div, div, px};
+use gpui_kit::{AnyElement, Div, px};
 
 use crate::where_fit::SPACER_MIN;
 
