@@ -90,7 +90,7 @@ pub struct Profile {
     /// Identifies the agent's MCP calls and unwraps their arguments.
     pub mcp_tool_name: Option<McpToolName>,
     /// Presents a permission request using the raw input and the identity reported by tool updates.
-    pub permission_presentation: Option<fn(ApprovalCall<'_>) -> ApprovalPresentation>,
+    pub permission_presentation: Option<PermissionPresentation>,
     /// Reads tool results the agent wraps in a vendor-specific envelope.
     pub mcp_tool_output: Option<McpToolOutput>,
     /// Reports a tool failure that requires stopping the turn.
@@ -227,12 +227,18 @@ pub struct McpTool<'a> {
     pub input: Option<Cow<'a, Value>>,
 }
 
+/// A profile can recover a mounted tool's identity and present its full permission input.
+#[derive(Clone, Copy)]
+pub struct PermissionPresentation {
+    pub identify: Option<fn(&Value, &SessionMcp) -> Option<String>>,
+    pub present: fn(ApprovalCall<'_>) -> ApprovalPresentation,
+}
+
 /// The raw arguments and identity available when the agent requests permission.
 pub struct ApprovalCall<'a> {
     pub frame: &'a Value,
+    pub identified_tool: Option<&'a str>,
     pub retained_tool: Option<&'a str>,
-    pub name: &'a str,
-    pub title: &'a str,
     pub kind: &'a str,
     pub input: &'a Value,
     pub working_directory: Option<&'a Path>,
@@ -1732,6 +1738,8 @@ impl Driver {
         let retains_identity = self.profile.permission_presentation.is_some();
         let mcp_tool = if retains_identity && (asked || call.mcp_name.is_some()) {
             None
+        } else if let Some(identify) = self.profile.permission_presentation.and_then(|view| view.identify) {
+            identify(update, &self.mcp).map(|name| McpTool { name, input: None })
         } else {
             self.profile
                 .mcp_tool_name
@@ -1969,6 +1977,10 @@ impl Driver {
             }
             id
         };
+        let previous_title = self.profile.permission_presentation.and_then(|_| {
+            let title = &self.calls.get(tool_use_id?)?.title;
+            (!title.trim().is_empty()).then(|| title.clone())
+        });
         let repeated_rpc = self.profile.lists_every_change
             && self
                 .asking
@@ -1983,14 +1995,14 @@ impl Driver {
         let tool_use_id = tool_use_id.map(String::from);
         let retained = tool_use_id.as_ref().and_then(|id| self.calls.get(id));
         let mut description = frame.get("title").and_then(Value::as_str).map(String::from);
-        let (tool, input, feature) = if let Some(present) = self.profile.permission_presentation {
+        let (tool, input, feature) = if let Some(view) = self.profile.permission_presentation {
             use crate::event::{DENY_ONLY_APPROVAL_FEATURE, REVIEW_FULL_APPROVAL_FEATURE};
 
-            let ApprovalPresentation { name, input, deny_only } = present(ApprovalCall {
+            let identified_tool = view.identify.and_then(|identify| identify(frame, &self.mcp));
+            let ApprovalPresentation { name, input, deny_only } = (view.present)(ApprovalCall {
                 frame,
+                identified_tool: identified_tool.as_deref(),
                 retained_tool: retained.and_then(|call| call.mcp_name.as_deref()),
-                name: retained.map_or("", |call| call.name.as_str()),
-                title: retained.map_or("", |call| call.title.as_str()),
                 kind: retained.map_or("", |call| call.kind.as_str()),
                 input: frame.get("rawInput").unwrap_or(&Value::Null),
                 working_directory: self.approval_directory.as_deref(),
@@ -2006,11 +2018,7 @@ impl Driver {
             let WbEvent::Tool { id, name, input, .. } = event else {
                 unreachable!("the redactor preserves the event type");
             };
-            description = retained
-                .map(|call| call.title.trim())
-                .filter(|title| !title.is_empty())
-                .map(str::to_owned)
-                .or(description);
+            description = previous_title.or(description);
             if input != unmasked || deny_only {
                 for item in &mut out {
                     if let Out::Event(WbEvent::Tool {

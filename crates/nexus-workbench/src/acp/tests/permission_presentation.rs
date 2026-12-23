@@ -21,7 +21,10 @@ fn present(call: ApprovalCall<'_>) -> ApprovalPresentation {
 fn fixture(opt_in: bool) -> Driver {
     let mut profile = ACP_PROFILE;
     profile.mcp_tool_name = Some(declared_name);
-    profile.permission_presentation = opt_in.then_some(present);
+    profile.permission_presentation = opt_in.then_some(PermissionPresentation {
+        identify: None,
+        present,
+    });
     let mut driver = Driver::new(&start(), profile);
     driver.session = Some(SESSION.into());
     driver
@@ -123,10 +126,13 @@ fn opted_in_approval_and_tool_events_use_main_app_action_masking() {
         assert_eq!(approval(&main), (tool, &expected, None));
 
         let mut driver = fixture(true);
-        driver.profile.permission_presentation = Some(|call| ApprovalPresentation {
-            name: "mcp__nexus_app__do_app_action".into(),
-            input: call.input.clone(),
-            deny_only: false,
+        driver.profile.permission_presentation = Some(PermissionPresentation {
+            identify: None,
+            present: |call| ApprovalPresentation {
+                name: "mcp__nexus_app__do_app_action".into(),
+                input: call.input.clone(),
+                deny_only: false,
+            },
         });
         let shown = read_permission(&mut driver, &frame);
         assert_eq!(approval(&shown), approval(&main));
@@ -138,13 +144,16 @@ fn opted_in_approval_and_tool_events_use_main_app_action_masking() {
 #[test]
 fn the_live_protocol_wrapper_forwards_the_working_directory_to_the_approval_hook() {
     let mut driver = fixture(true);
-    driver.profile.permission_presentation = Some(|call| {
-        assert_eq!(call.working_directory, Some(Path::new("/work/actual")));
-        ApprovalPresentation {
-            name: "Tool request".into(),
-            input: call.input.clone(),
-            deny_only: false,
-        }
+    driver.profile.permission_presentation = Some(PermissionPresentation {
+        identify: None,
+        present: |call| {
+            assert_eq!(call.working_directory, Some(Path::new("/work/actual")));
+            ApprovalPresentation {
+                name: "Tool request".into(),
+                input: call.input.clone(),
+                deny_only: false,
+            }
+        },
     });
     let mut protocol = crate::title::wrap(Box::new(driver), "fixture");
     protocol.agent_working_directory(Path::new("/work/actual"));
@@ -156,4 +165,41 @@ fn the_live_protocol_wrapper_forwards_the_working_directory_to_the_approval_hook
     assert_eq!(approval(&out), ("Tool request", &raw, None));
     assert!(out.iter().any(|event| matches!(event, WbEvent::Tool {name,input,..}
         if name == "Bash" && input == &json!({"command":"make"}))));
+}
+
+#[test]
+fn an_opted_in_profile_can_resolve_an_approval_against_the_mounted_servers() {
+    let mut driver = fixture(true);
+    driver.profile.permission_presentation = Some(PermissionPresentation {
+        identify: Some(|frame, mcp| {
+            (frame["title"] == "fixture-inspect" && mcp.names().iter().any(|name| name == "fixture"))
+                .then(|| "mcp__fixture__inspect".into())
+        }),
+        present: |call| ApprovalPresentation {
+            name: call.identified_tool.unwrap_or("Tool request").into(),
+            input: call.input.clone(),
+            deny_only: false,
+        },
+    });
+    for (id, mounted) in [("unmounted", false), ("mounted", true)] {
+        driver.session_mcp(SessionMcp {
+            servers: if mounted {
+                vec![json!({"name":"fixture"})]
+            } else {
+                Vec::new()
+            },
+            ..SessionMcp::default()
+        });
+        let input = json!({"file":"README.md","options":{"limit":2}});
+        let result = read_permission(
+            &mut driver,
+            &json!({"toolCallId":id,"title":"fixture-inspect","kind":"other","rawInput":input}),
+        );
+        let expected = if mounted {
+            "mcp__fixture__inspect"
+        } else {
+            "Tool request"
+        };
+        assert_eq!(approval(&result), (expected, &input, Some("fixture-inspect")));
+    }
 }
