@@ -19,6 +19,7 @@ use crate::cli::cli_client;
 use crate::config::Config;
 use crate::error::{CliError, Error, Result, usage};
 use crate::json::pretty;
+use crate::safe_text::safe_text;
 use crate::sessions_wait;
 use crate::style::{Style, pad_end};
 
