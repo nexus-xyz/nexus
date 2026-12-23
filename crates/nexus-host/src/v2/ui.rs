@@ -199,7 +199,7 @@ pub(super) fn push(request: &UiRequest) -> ServerFrame {
     })
 }
 
-fn not_open() -> ErrorObject {
+pub(super) fn not_open() -> ErrorObject {
     ErrorObject::new("prompt_not_open", "The request is not open any more.").with_param("request")
 }
 
