@@ -15,16 +15,20 @@ use nexus_protocol::prompt_events::{always_suggestion, question_name, session_su
 use nexus_protocol::related::{
     FinishSessionAnswer, RelatedStart, SessionFinish, SessionMerge, SessionMergeKind, StartFromSessionArgs,
 };
+use nexus_protocol::requests::{SessionRequestAnswer, StartPlace};
 use nexus_protocol::session::EventBody;
 use nexus_protocol::turns::{Decision as Asked, PromptKind};
 use nexus_protocol::wire::{Seq, Time};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::api::{Api, UpdateArgs};
+use crate::api::{Api, UpdateArgs, blocking};
+use crate::app_actions;
 use crate::attachments::{self, About, FileInput};
 use crate::event::{Decision, Image, SessionAgent, Via, WbEvent};
+use crate::linked::cloud::Location;
 use crate::linked::merge::MergeOutcome;
+use crate::session_choice::{self, Preference};
 use crate::turn_results::message_turn_id;
 use crate::{
     ForkSubscription, IMAGE_TYPES, MAX_IMAGE_BYTES, REQUEST_GONE, Result, Workbench, driver, git, now_ms, open_prompts,
@@ -64,6 +68,36 @@ fn snooze_end(until: &Time) -> std::result::Result<i64, Refusal> {
         .map_err(|_| Refusal::Argument("snoozedUntil", "This is not an RFC 3339 time.".into()))?
         .timestamp_millis();
     Ok(if until > now_ms() { until } else { 0 })
+}
+
+/// Whether an agent's request is refused an answer because it has one, or because it closed.
+fn is_closed(reason: &str) -> bool {
+    [
+        session_choice::NOT_WAITING,
+        session_choice::ANSWERED,
+        app_actions::NOT_WAITING,
+    ]
+    .contains(&reason)
+}
+
+/// Why a place is refused: a session starts at one of these, or a newer app named another.
+const PLACE: &str = "A session starts on this computer or in the cloud.";
+
+fn location(place: StartPlace) -> std::result::Result<Location, ()> {
+    match place {
+        StartPlace::Computer => Ok(Location::Local),
+        StartPlace::Cloud => Ok(Location::Cloud),
+        StartPlace::Agent | StartPlace::Other(_) => Err(()),
+    }
+}
+
+fn saved_place(place: StartPlace) -> std::result::Result<session_choice::StartPlace, ()> {
+    match place {
+        StartPlace::Computer => Ok(session_choice::StartPlace::Local),
+        StartPlace::Cloud => Ok(session_choice::StartPlace::Cloud),
+        StartPlace::Agent => Ok(session_choice::StartPlace::Agent),
+        StartPlace::Other(_) => Err(()),
+    }
 }
 
 /// Why another kind of event is refused: only Nexus writes those.
@@ -510,6 +544,47 @@ impl Api {
             WbEvent::Receipt(receipt) => self.receipt(session, receipt).await?,
             _ => return Err(Refusal::Argument("card", CARDS.into())),
         };
+        Ok(())
+    }
+
+    /// `answerSessionRequest`.
+    pub async fn answer_session_request(&self, session: String, request: String, answer: SessionRequestAnswer) -> Done {
+        let wb = self.workbench().clone();
+        // An approved action can wait on the store or on git.
+        let answered = blocking(move || {
+            let start = |choice, remember, location, place| {
+                wb.answer_session_start_at(&session, &request, choice, remember, location, place)
+            };
+            match answer {
+                SessionRequestAnswer::New { place, remember, later } => {
+                    let Ok(location) = place.map(location).transpose() else {
+                        return Ok(Err(PLACE));
+                    };
+                    let Ok(later) = later.map(saved_place).transpose() else {
+                        return Ok(Err(PLACE));
+                    };
+                    start(Preference::New, remember, location, later)?;
+                }
+                SessionRequestAnswer::Here { remember } => start(Preference::Here, remember, None, None)?,
+                SessionRequestAnswer::Dismiss => wb.dismiss_session_start(&session, &request)?,
+                SessionRequestAnswer::Approve => drop(wb.answer_app_action(&session, &request, true)?),
+                SessionRequestAnswer::Decline => drop(wb.answer_app_action(&session, &request, false)?),
+            }
+            Ok(Ok(()))
+        })
+        .await;
+        match answered {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(reason)) => Err(Refusal::Argument("answer", reason.into())),
+            Err(reason) if is_closed(&reason) => Err(Refusal::PromptNotOpen),
+            Err(reason) => Err(Refusal::Refused(reason)),
+        }
+    }
+
+    /// `undoSessionAction`.
+    pub async fn undo_session_action(&self, session: String, run: String) -> Done {
+        let wb = self.workbench().clone();
+        blocking(move || wb.undo_session_action(&session, &run).map_err(|error| error.message)).await?;
         Ok(())
     }
 

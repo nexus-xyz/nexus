@@ -73,6 +73,7 @@ Calls about different resources do not wait for each other.
 | Resource | Calls that share one order |
 | --- | --- |
 | A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `finishSession`, `addSessionCard` and `deleteSession` |
+| What a session's agent asks of the app | `answerSessionRequest` and `undoSessionAction` |
 | A session's workspace changes | `writeSessionFile` and `runSessionGit` |
 | One terminal | `writeTerminal`, `resizeTerminal`, `changeTerminal` and `closeTerminal` |
 | One upload | The chunks of one `uploadAttachment` |
@@ -122,6 +123,7 @@ The server answers:
   - `changeQueuedMessage` takes `attachments` with an `edit`.
 - A server lists `relatedSessions` when it offers `startFromSession` and `finishSession`.
 - A server lists `sessionCards` when it offers `addSessionCard`.
+- A server lists `sessionRequests` when it offers `answerSessionRequest` and `undoSessionAction`.
 - A server lists `workspaceExtras` when it offers those operations. An app that finds it missing uses what it used before.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
@@ -570,6 +572,26 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 An app can add what it did itself in a session: a voice call that ended, or a purchase that the person approved.
 `addSessionCard`, under the `sessionCards` feature, takes the event as `card`. Its `kind` is `voiceCall` or `receipt`.
 The server refuses every other kind with `invalid_request`. The agent does not get the card.
+
+### What an agent asks of the app
+
+An agent can ask to start another session, or to run an app action that needs the person's yes.
+Both are requests beside the prompts of a turn. This protocol does not list them yet, so the two operations are internal:
+the app must know the request from the engine that runs beside it.
+
+`answerSessionRequest`, under the `sessionRequests` feature, takes the `session`, the `request` and an `answer`:
+
+- `new` starts the session. `place` is `computer` or `cloud`. Without it, the session starts where the request says.
+- `here` starts none. The agent does the task in its own session.
+- `dismiss` closes a request to start a session, with neither.
+- `approve` runs the action. `decline` does not.
+- `remember`, with `new` or `here`, saves the answer for the project's later requests.
+  `later` then says where those start: `computer`, `cloud`, or `agent` for the place that each request names.
+- The first answer wins. A later one gets `prompt_not_open`.
+
+`undoSessionAction`, under the same feature, takes back an action that the session's agent ran. `run` names it.
+An undo works once, for 30 minutes. The person's own undo shows no notice.
+The pushes that these two cause can come before their answer.
 
 ## Remote control
 
