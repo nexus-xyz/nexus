@@ -134,6 +134,7 @@ async fn what_a_killed_service_left_is_not_taken_for_the_next_one() {
         std::fs::write(local.data.join("run").join("host.port"), format!("{port}\n")).expect("port file");
     }
     // The token of the killed service stays valid for the next one.
+    std::fs::create_dir_all(&local.data).expect("data folder");
     std::fs::write(local.data.join("token"), "t".repeat(64)).expect("token");
 
     let access = local.start_and_locate().await.expect("the next service");
