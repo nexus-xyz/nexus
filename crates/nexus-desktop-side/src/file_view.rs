@@ -2153,12 +2153,16 @@ impl FileView {
             if !dragged {
                 pdf.selection = None;
             }
+            let page = pdf.page.saturating_sub(1);
             let follow = pdf
                 .pressed_link
                 .take()
                 .filter(|pressed| !dragged && link.as_ref() == Some(pressed));
             if let Some(target) = follow {
                 self.follow(target, cx);
+            } else if !dragged && let Some(point) = point {
+                // A click on a highlight opens its popover (`pdf_passages.rs`).
+                self.click_passage(page, point, position, cx);
             }
         }
         cx.notify();
@@ -2315,10 +2319,8 @@ fn pdf_menu(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> Opt
                         row("pdf-menu-cite", "Copy with citation", cite_keys)
                             .on_click(cx.listener(|this, _, _, cx| this.copy_pdf(true, cx))),
                     )
-                    // Highlight it in a colour, or add a note to it (`pdf_passages.rs`): on the canvas.
-                    .when(pdf.mode != ReadMode::OnePage, |menu| {
-                        menu.child(pdf_passages::menu_rows(palette, cx))
-                    }),
+                    // Highlight it in a colour, or add a note to it (`pdf_passages.rs`).
+                    .child(pdf_passages::menu_rows(palette, cx)),
             ),
         )
         .with_priority(2)
@@ -2533,7 +2535,8 @@ fn selectable_page(
         .key_context("PdfPage");
     let palette = cx.global::<crate::pages::Theme>().0;
     let menu = pdf_menu(pdf, palette, cx);
-    pdf_find::with_find_keys(with_travel_keys(page, cx), cx)
+    let page = pdf_find::with_find_keys(with_travel_keys(page, cx), cx);
+    pdf_passages::with_passage_keys(page, cx)
         .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
         .on_action(cx.listener(FileView::copy_selection))
         .on_action(cx.listener(FileView::copy_with_citation))
@@ -2544,12 +2547,13 @@ fn selectable_page(
         .children(menu)
         .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
         .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
-        // Escape closes a menu, else the find bar; with neither open it goes on.
+        // Escape ends typing a passage note's words, else closes a passage's popover or a menu, else the find bar;
+        // with none open it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key != "escape" {
                 return;
             }
-            if this.close_pdf_menus(cx) {
+            if this.close_passage_popovers(window, cx) || this.close_pdf_menus(cx) {
                 cx.stop_propagation();
             } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
                 this.close_find(window, cx);

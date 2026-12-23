@@ -195,8 +195,8 @@ pub(super) fn paint_page(pdf: &PdfPages, place: PagePlace, cx: &mut Context<File
     };
     let _ = notes;
 
-    // Highlights, and passage notes' underlines and line flags (`marks.under`), their flags and cards, and the
-    // selection's strip (`marks.over`).
+    // Highlights, and passage notes' underlines (`marks.under`); their line flags and cards, a passage's popover, and
+    // the selection's strip (`marks.over`).
     super::pdf_passages::paint(pdf, place, &mut marks, cx);
 
     // Ink on the page: its bitmap, and the stroke being drawn (`marks.ink`).
@@ -227,14 +227,11 @@ pub(super) fn paint_sheets(pdf: &PdfPages, cx: &mut Context<FileView>) -> PageMa
 /// The view's own marks, over the pages, in a view `view` big (logical pixels, the toolbar included): flags at its
 /// edges for the notes behind and ahead, and the notes on the desk.
 pub(super) fn paint_view(pdf: &PdfPages, view: (f32, f32), cx: &mut Context<FileView>) -> Vec<AnyElement> {
-    let mut marks = Vec::new();
+    let marks = Vec::new();
     let Some(notes) = pdf.notes.notes.as_ref() else {
         return marks;
     };
-    let _ = (notes, view);
-
-    // A highlight's popover: recolour, delete.
-    marks.extend(super::pdf_passages::popover(pdf, cx));
+    let _ = (notes, view, cx);
 
     // Flags: notes behind on the left edge, ahead on the right, at their height on their page.
 

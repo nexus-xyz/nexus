@@ -474,7 +474,7 @@ fn clicking_a_highlight_opens_its_popover_whose_colours_recolour_it_and_whose_de
         assert!(view.close_passage_popovers(window, cx));
         assert!(!view.close_passage_popovers(window, cx));
         let id = passages(view)[0].id.clone();
-        view.open_passage_popover(id.clone(), at, cx);
+        view.open_passage_popover(id.clone(), 0, at, cx);
         view.delete_passage(&id, cx);
         assert!(passages(view).is_empty());
         assert!(drawn(view, 0).is_empty());
@@ -563,4 +563,74 @@ fn copy_with_citation_still_copies_a_highlighted_passage_and_its_citation(cx: &m
              — Simon J. D. Prince, Understanding Deep Learning, pp. 62–63"
         )
     );
+}
+
+#[gpui_kit::test]
+fn one_page_at_a_time_a_highlight_is_kept_in_points_and_follows_its_words_on_the_drawn_page(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("passage.pdf"), passage_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open(&host, &dir, "passage.pdf", 0..1, cx);
+    // On the canvas first, for the place in points.
+    view.update_in(cx, |view, window, cx| {
+        select_word(view, 0, "networks");
+        view.highlight_selection(Some(Hue::Ice), false, window, cx);
+    });
+    cx.run_until_parked();
+    let on_canvas = view.update(cx, |view, _| match &passages(view)[0].kind {
+        Kind::Passage(passage) => passage.at,
+        _ => panic!("a passage"),
+    });
+    view.update(cx, |view, _| pdf_of(view).mode = super::super::ReadMode::OnePage);
+    for _ in 0..400 {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+        if view.update(cx, |view, _| {
+            let pdf = pdf_of(view);
+            pdf.drawn.is_some() && !pdf.glyphs.is_empty()
+        }) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    view.update_in(cx, |view, window, cx| {
+        let pdf = pdf_of(view);
+        let scale = pdf.drawn.as_ref().unwrap().0[0].scale;
+        let glyphs = pdf.glyphs.clone();
+        // The canvas's highlight draws on the drawn page's glyphs, in its pixels.
+        let shown = drawn_on(pdf.notes.notes.as_ref().unwrap(), &pdf.notes.passages, 0, &glyphs);
+        assert_eq!(shown.len(), 1);
+        let text: String = glyphs.iter().map(|glyph| glyph.text.as_str()).collect();
+        let first = text[..text.find("approximate").unwrap()].chars().count();
+        let last = first + "approximate".len() - 1;
+        pdf.selection = Some((first, last));
+        assert!(view.highlight_selection(Some(Hue::Orchid), false, window, cx));
+        assert!(pdf_of(view).selection.is_none());
+        // The drawn page's pixels over its scale are the points the canvas kept.
+        assert!(
+            (on_canvas.y - shown[0].lines[0][1] / scale).abs() < 0.5,
+            "{on_canvas:?}"
+        );
+        assert!(
+            (on_canvas.x - shown[0].lines[0][0] / scale).abs() < 0.5,
+            "{on_canvas:?}"
+        );
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        let notes = passages(view);
+        assert_eq!(notes.len(), 2);
+        let (Kind::Passage(networks), Kind::Passage(approximate)) = (&notes[0].kind, &notes[1].kind) else {
+            panic!("two passages");
+        };
+        assert_eq!(approximate.text, "approximate");
+        assert_eq!(approximate.anchor.quote.exact, "approximate");
+        // The same line, so the same height in points whichever layout marked it.
+        assert!(
+            (approximate.at.y - networks.at.y).abs() < 0.5,
+            "{approximate:?} {networks:?}"
+        );
+    });
 }

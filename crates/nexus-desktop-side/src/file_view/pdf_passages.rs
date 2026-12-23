@@ -68,6 +68,22 @@ pub(super) struct Span {
     pub(super) last: usize,
 }
 
+/// A page's glyphs, held to anchor a passage off the UI thread: a page's text read for the canvas, or the page drawn
+/// one at a time.
+enum Glyphs {
+    Read(Arc<PageText>),
+    Drawn(Arc<Vec<PageGlyph>>),
+}
+
+impl Glyphs {
+    fn all(&self) -> &[PageGlyph] {
+        match self {
+            Glyphs::Read(text) => &text.glyphs,
+            Glyphs::Drawn(glyphs) => glyphs,
+        }
+    }
+}
+
 /// What looking for a passage's words again answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Lookup {
@@ -94,8 +110,9 @@ pub(super) struct Passages {
     _looking: Option<Task<()>>,
     /// The colour H highlights in: the last one used.
     last: Hue,
-    /// The passage whose popover shows (recolour, delete), at this window position.
-    popover: Option<(NoteId, Point<Pixels>)>,
+    /// The passage whose popover shows (recolour, delete), the page (from 0) it was opened on, and where (window
+    /// position).
+    popover: Option<(NoteId, usize, Point<Pixels>)>,
     /// The passage note whose marker the pointer rests on: its words show beside it.
     hovered: Option<NoteId>,
     /// The passage note whose words are being typed.
@@ -271,16 +288,58 @@ fn note_id(prefix: &str, id: &NoteId) -> ElementId {
     ElementId::Name(format!("{prefix}-{}", id.0).into())
 }
 
-/// The canvas's page `place`: each passage's tint or underline (`marks.under`); its flag or marker in the outer margin,
-/// and a passage note's card (`marks.over`); and the strip under the selection, if it ends on this page.
+/// The glyphs of page `page` (from 0) as the view has them: on the canvas in points, one page at a time in the drawn
+/// page's pixels (the page shown only). None while its text has not come.
+fn glyphs_of(pdf: &PdfPages, page: usize) -> Option<&[PageGlyph]> {
+    if pdf.mode == ReadMode::OnePage {
+        (page + 1 == pdf.page && !pdf.glyphs.is_empty()).then_some(pdf.glyphs.as_slice())
+    } else {
+        Some(pdf.canvas.as_ref()?.texts.get(&page)?.glyphs.as_slice())
+    }
+}
+
+/// How many of `glyphs_of`'s units make a point on page `page` (from 0): 1 on the canvas, one page at a time the scale
+/// the page is drawn at.
+fn units_per_point(pdf: &PdfPages, page: usize) -> Option<f32> {
+    if pdf.mode != ReadMode::OnePage {
+        return Some(1.);
+    }
+    let (sheets, _) = pdf.drawn.as_ref()?;
+    let sheet = sheets.iter().find(|sheet| sheet.page == page + 1)?;
+    Some(sheet.scale)
+}
+
+/// The selection on the page shown and the button up, in reading order: on the canvas from page to page, one page at a
+/// time on its page.
+fn selection_of(pdf: &PdfPages) -> Option<(Mark, Mark)> {
+    let (a, b) = if pdf.mode == ReadMode::OnePage {
+        let (a, b) = pdf.selection.filter(|(a, b)| !pdf.selecting && a != b)?;
+        let page = pdf.page.checked_sub(1)?;
+        (Mark { page, glyph: a }, Mark { page, glyph: b })
+    } else {
+        let canvas = pdf.canvas.as_ref()?;
+        canvas.selection.filter(|_| canvas.has_selection())?
+    };
+    Some((a.min(b), a.max(b)))
+}
+
+/// Page `place`, in any layout: each passage's tint or underline (`marks.under`); its flag or marker in the outer
+/// margin, a passage note's card, the popover of a passage clicked here, and the strip under the selection if it ends
+/// on this page (`marks.over`).
 pub(super) fn paint(pdf: &PdfPages, place: PagePlace, marks: &mut PageMarks, cx: &mut Context<FileView>) {
-    let (Some(notes), Some(canvas)) = (pdf.notes.notes.as_ref(), pdf.canvas.as_ref()) else {
+    let (Some(notes), Some(glyphs)) = (pdf.notes.notes.as_ref(), glyphs_of(pdf, place.page)) else {
         return;
     };
-    let Some(text) = canvas.texts.get(&place.page) else {
-        return;
+    // Glyph units to the view: points placed on the canvas, or a drawn page's pixels where it sits.
+    let one_page = pdf.mode == ReadMode::OnePage;
+    let to_view = |[left, top, right, bottom]: [f32; 4]| {
+        if one_page {
+            let [x, y] = place.origin;
+            [left + x, top + y, right + x, bottom + y]
+        } else {
+            place.rect([left, top, right, bottom])
+        }
     };
-    let glyphs = &text.glyphs;
     let palette = cx.global::<crate::pages::Theme>().0;
     let passages = &pdf.notes.passages;
     let drawn = drawn_on(notes, passages, place.page, glyphs);
@@ -291,15 +350,14 @@ pub(super) fn paint(pdf: &PdfPages, place: PagePlace, marks: &mut PageMarks, cx:
             (left.min(glyph.rect[0]), right.max(glyph.rect[2]))
         });
         let outer_right = pdf.mode == ReadMode::Book && place.page.is_multiple_of(2);
-        let [left, _] = place.at([left, 0.]);
-        let [right, _] = place.at([right, 0.]);
+        let [left, _, right, _] = to_view([left, 0., right, 0.]);
         for passage in drawn {
             let Some(note) = notes.get(&passage.id) else {
                 continue;
             };
             let colour = hue_colour(passage.hue);
             for line in &passage.lines {
-                let [l, t, r, b] = place.rect(*line);
+                let [l, t, r, b] = to_view(*line);
                 marks.under.push(if passage.highlight {
                     let tint = Hsla {
                         a: HIGHLIGHT_ALPHA,
@@ -327,23 +385,29 @@ pub(super) fn paint(pdf: &PdfPages, place: PagePlace, marks: &mut PageMarks, cx:
             let Some(first) = passage.lines.first().filter(|_| passage.starts_here) else {
                 continue;
             };
-            let [_, top, _, bottom] = place.rect(*first);
-            let middle = (top + bottom) / 2.;
+            let [card_x, card_y, _, bottom] = to_view(*first);
+            let middle = (card_y + bottom) / 2.;
             let wide = if passage.highlight { FLAG.0 } else { MARKER };
             let x = if outer_right {
                 right + FLAG_GAP
             } else {
                 left - FLAG_GAP - wide
             };
-            marks.over.push(flag(pdf, note, [x, middle], passages, palette, cx));
+            marks
+                .over
+                .push(flag(pdf, note, place.page, [x, middle], passages, palette, cx));
             if let Some(card) = note.card.as_ref().filter(|_| note.lifted.is_none()) {
-                let origin = [first[0] + card.offset[0], first[1] + card.offset[1]];
+                // Its offset is in points, from the passage's first line.
+                let at = [
+                    card_x + card.offset[0] * place.scale,
+                    card_y + card.offset[1] * place.scale,
+                ];
                 let editing = passages.editing.as_ref().filter(|editing| editing.id == note.id);
                 marks.over.push(passage_card(
                     pdf,
                     note,
                     card,
-                    place.at(origin),
+                    at,
                     place.scale,
                     editing.map(|editing| &editing.input),
                     cx,
@@ -351,16 +415,20 @@ pub(super) fn paint(pdf: &PdfPages, place: PagePlace, marks: &mut PageMarks, cx:
             }
         }
     }
-    if let Some(strip) = selection_strip(canvas, place, glyphs, palette, cx) {
+    if let Some(strip) = selection_strip(pdf, place.page, glyphs, to_view, palette, cx) {
         marks.over.push(strip);
+    }
+    if passages.popover.as_ref().is_some_and(|popover| popover.1 == place.page) {
+        marks.over.extend(popover(pdf, cx));
     }
 }
 
-/// A passage's flag in the margin, its middle at `at`: a highlight's line flag, or a passage note's marker, which shows
-/// its words while the pointer rests on it. A click opens its popover.
+/// A passage's flag in the margin of page `on` (from 0), its middle at `at`: a highlight's line flag, or a passage
+/// note's marker, which shows its words while the pointer rests on it. A click opens its popover.
 fn flag(
     pdf: &PdfPages,
     note: &Note,
+    on: usize,
     [x, middle]: [f32; 2],
     passages: &Passages,
     palette: Palette,
@@ -371,7 +439,7 @@ fn flag(
     let open = {
         let id = id.clone();
         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-            this.open_passage_popover(id.clone(), event.position, cx);
+            this.open_passage_popover(id.clone(), on, event.position, cx);
             cx.stop_propagation();
         })
     };
@@ -547,23 +615,23 @@ fn divider(palette: Palette) -> Div {
     div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(palette.border)
 }
 
-/// The strip under the selection's last line, when the selection ends on `place`'s page and the button is up: the
-/// five colours and Add note.
+/// The strip under the selection's last line, when the selection ends on page `page` (from 0, its glyphs `glyphs`,
+/// placed in the view by `to_view`) and the button is up: the five colours and Add note.
 fn selection_strip(
-    canvas: &super::pdf_canvas::Canvas,
-    place: PagePlace,
+    pdf: &PdfPages,
+    page: usize,
     glyphs: &[PageGlyph],
+    to_view: impl Fn([f32; 4]) -> [f32; 4],
     palette: Palette,
     cx: &mut Context<FileView>,
 ) -> Option<AnyElement> {
-    let (a, b) = canvas.selection.filter(|_| canvas.has_selection())?;
-    let (from, to) = (a.min(b), a.max(b));
-    if to.page != place.page {
+    let (from, to) = selection_of(pdf)?;
+    if to.page != page {
         return None;
     }
-    let (first, last) = reader::span_on(from, to, place.page, glyphs.len())?;
+    let (first, last) = reader::span_on(from, to, page, glyphs.len())?;
     let line = *reader::line_boxes(glyphs, first, last).last()?;
-    let [left, _, _, bottom] = place.rect(line);
+    let [left, _, _, bottom] = to_view(line);
     let highlight = |this: &mut FileView, hue: Hue, window: &mut Window, cx: &mut Context<FileView>| {
         this.highlight_selection(Some(hue), false, window, cx);
     };
@@ -628,8 +696,8 @@ pub(super) fn menu_rows(palette: Palette, cx: &mut Context<FileView>) -> Div {
 
 /// The popover of the passage clicked, where it was clicked: its colour among the five, Add note for a highlight, and
 /// Delete.
-pub(super) fn popover(pdf: &PdfPages, cx: &mut Context<FileView>) -> Option<AnyElement> {
-    let (id, at) = pdf.notes.passages.popover.clone()?;
+fn popover(pdf: &PdfPages, cx: &mut Context<FileView>) -> Option<AnyElement> {
+    let (id, _, at) = pdf.notes.passages.popover.clone()?;
     let note = pdf.notes.notes.as_ref()?.get(&id)?;
     let palette = cx.global::<crate::pages::Theme>().0;
     let recolour = {
@@ -783,10 +851,9 @@ impl FileView {
         }));
     }
 
-    /// Highlight the selection on the canvas in `hue` (the last one used when None), with a card to type on when
-    /// `note`: its anchor is made off the UI thread, and the note added once it is. The selection clears. The same
-    /// passage marked again takes the colour (and the card) rather than a second mark. Answers whether there was a
-    /// selection to mark.
+    /// Highlight the selection in `hue` (the last one used when None), with a card to type on when `note`: its anchor
+    /// is made off the UI thread, and the note added once it is. The selection clears. The same passage marked again
+    /// takes the colour (and the card) rather than a second mark. Answers whether there was a selection to mark.
     pub(super) fn highlight_selection(
         &mut self,
         hue: Option<Hue>,
@@ -794,58 +861,69 @@ impl FileView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(pdf) = self
-            .pdf_mut()
-            .filter(|pdf| pdf.mode != ReadMode::OnePage && pdf.notes.notes.is_some())
-        else {
+        let Some(pdf) = self.pdf_mut().filter(|pdf| pdf.notes.notes.is_some()) else {
             return false;
         };
         let read = Arc::as_ptr(&pdf.bytes) as usize;
-        let Some(canvas) = pdf.canvas.as_mut() else {
+        let Some((a, b)) = selection_of(pdf) else {
             return false;
         };
-        let Some((a, b)) = canvas.selection.filter(|_| canvas.has_selection()) else {
-            return false;
-        };
-        let text = match canvas.selected_text() {
-            Some(Ok((text, _))) => text,
-            // A page it needs has no text yet: asked for, to mark once it has.
-            Some(Err(missing)) => {
-                for page in missing {
-                    canvas.engine.text(page);
+        let one_page = pdf.mode == ReadMode::OnePage;
+        let text = if one_page {
+            pdf.selected_text()
+        } else {
+            let Some(canvas) = pdf.canvas.as_mut() else {
+                return false;
+            };
+            match canvas.selected_text() {
+                Some(Ok((text, _))) => Some(text),
+                // A page it needs has no text yet: asked for, to mark once it has.
+                Some(Err(missing)) => {
+                    for page in missing {
+                        canvas.engine.text(page);
+                    }
+                    return true;
                 }
-                return true;
+                None => None,
             }
-            None => return false,
         };
-        let spans = spans_of(a, b, |page| canvas.texts.get(&page).map_or(0, |text| text.glyphs.len()));
+        let Some(text) = text else {
+            return false;
+        };
+        let spans = spans_of(a, b, |page| glyphs_of(pdf, page).map_or(0, <[PageGlyph]>::len));
         let (Some(first), Some(last)) = (spans.first().copied(), spans.last().copied()) else {
             return false;
         };
         let lines = |span: Span| {
-            canvas
-                .texts
-                .get(&span.page)
-                .map(|text| reader::line_boxes(&text.glyphs, span.first, span.last))
+            glyphs_of(pdf, span.page)
+                .map(|glyphs| reader::line_boxes(glyphs, span.first, span.last))
                 .unwrap_or_default()
         };
-        let Some(top) = lines(first).first().copied() else {
+        let (Some(top), Some(unit)) = (lines(first).first().copied(), units_per_point(pdf, first.page)) else {
             return false;
         };
         let bottom = match lines(last).last() {
             Some(line) if last.page == first.page => line[3],
             _ => top[3],
         };
-        let at = PagePoint::new(first.page + 1, top[0], top[1]);
+        let at = PagePoint::new(first.page + 1, top[0] / unit, top[1] / unit);
         let card = note.then(|| Card {
-            offset: [0., bottom - top[1] + CARD_BELOW],
+            offset: [0., (bottom - top[1]) / unit + CARD_BELOW],
             ..Card::default()
         });
-        // Its pages and the ones either side, whose words give it its context.
-        let pages: Vec<(usize, Arc<PageText>)> = (first.page.saturating_sub(1)..=last.page + 1)
-            .filter_map(|page| Some((page, canvas.texts.get(&page)?.clone())))
-            .collect();
-        canvas.selection = None;
+        // Its pages and the ones either side, whose words give it its context: one page at a time, its page alone.
+        let pages: Vec<(usize, Glyphs)> = if one_page {
+            pdf.selection = None;
+            vec![(first.page, Glyphs::Drawn(pdf.glyphs.clone()))]
+        } else {
+            let Some(canvas) = pdf.canvas.as_mut() else {
+                return false;
+            };
+            canvas.selection = None;
+            (first.page.saturating_sub(1)..=last.page + 1)
+                .filter_map(|page| Some((page, Glyphs::Read(canvas.texts.get(&page)?.clone()))))
+                .collect()
+        };
         pdf.menu = None;
         let passages = &mut pdf.notes.passages;
         let hue = hue.unwrap_or(passages.last);
@@ -875,7 +953,7 @@ impl FileView {
         let make = cx.background_executor().spawn(async move {
             let indexes: HashMap<usize, PageIndex> = pages
                 .iter()
-                .map(|(page, text)| (*page, PageIndex::of(&text.glyphs)))
+                .map(|(page, glyphs)| (*page, PageIndex::of(glyphs.all())))
                 .collect();
             anchor_of(&marked, &indexes)
         });
@@ -915,13 +993,13 @@ impl FileView {
         }
         let shown = self.pdf_mut().and_then(|pdf| pdf.notes.passages.popover.clone());
         match (hue, shown) {
-            (Some(hue), Some((id, _))) => self.recolour_passage(&id, hue, cx),
+            (Some(hue), Some((id, ..))) => self.recolour_passage(&id, hue, cx),
             _ => cx.propagate(),
         }
     }
 
-    /// A click (no drag) at point `(x, y)` of page `page` (from 0) on the canvas, at window position `position`: on a
-    /// passage's line, its popover opens there. Answers whether it did.
+    /// A click (no drag) at point `(x, y)` of page `page` (from 0), in its glyphs' units (`glyphs_of`), at window
+    /// position `position`: on a passage's line, its popover opens there. Answers whether it did.
     pub(super) fn click_passage(
         &mut self,
         page: usize,
@@ -932,14 +1010,11 @@ impl FileView {
         let Some(pdf) = self.pdf_mut() else {
             return false;
         };
-        let (Some(notes), Some(canvas)) = (pdf.notes.notes.as_ref(), pdf.canvas.as_ref()) else {
-            return false;
-        };
-        let Some(text) = canvas.texts.get(&page) else {
+        let (Some(notes), Some(glyphs)) = (pdf.notes.notes.as_ref(), glyphs_of(pdf, page)) else {
             return false;
         };
         // The newest on top.
-        let hit = drawn_on(notes, &pdf.notes.passages, page, &text.glyphs)
+        let hit = drawn_on(notes, &pdf.notes.passages, page, glyphs)
             .into_iter()
             .rev()
             .find(|drawn| {
@@ -950,16 +1025,17 @@ impl FileView {
             });
         match hit {
             Some(drawn) => {
-                self.open_passage_popover(drawn.id, position, cx);
+                self.open_passage_popover(drawn.id, page, position, cx);
                 true
             }
             None => false,
         }
     }
 
-    fn open_passage_popover(&mut self, id: NoteId, position: Point<Pixels>, cx: &mut Context<Self>) {
+    /// Open the popover of the passage `id`, clicked on page `page` (from 0) at window position `position`.
+    fn open_passage_popover(&mut self, id: NoteId, page: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some(pdf) = self.pdf_mut() {
-            pdf.notes.passages.popover = Some((id, position));
+            pdf.notes.passages.popover = Some((id, page, position));
             pdf.notes.passages.hovered = None;
             cx.notify();
         }
@@ -1041,17 +1117,11 @@ impl FileView {
         let below = passages
             .spans(&id)
             .and_then(|spans| {
-                let canvas = pdf.canvas.as_ref()?;
-                let lines: Vec<[f32; 4]> = spans
-                    .iter()
-                    .filter(|span| span.page == spans[0].page)
-                    .filter_map(|span| {
-                        let glyphs = &canvas.texts.get(&span.page)?.glyphs;
-                        Some(reader::line_boxes(glyphs, span.first, span.last))
-                    })
-                    .flatten()
-                    .collect();
-                Some(lines.last()?[3] - lines.first()?[1] + CARD_BELOW)
+                let first = spans.first()?;
+                let glyphs = glyphs_of(pdf, first.page)?;
+                let lines = reader::line_boxes(glyphs, first.first, first.last);
+                let unit = units_per_point(pdf, first.page)?;
+                Some((lines.last()?[3] - lines.first()?[1]) / unit + CARD_BELOW)
             })
             .unwrap_or(CARD_BELOW);
         let Some(notes) = pdf.notes.notes.as_mut() else {
