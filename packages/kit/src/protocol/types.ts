@@ -374,7 +374,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "projectSettings" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "projectSettings" | "folders" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -425,6 +425,13 @@ export type FinishSessionArgs = {
   session: string;
   how: SessionFinish;
   idempotencyKey: string;
+};
+
+export type Folder = {
+  name: string;
+  /** As in [`ListFoldersAnswer::branch`]. A short commit when it is on no branch. */
+  branch?: string | null;
+  project?: string | null;
 };
 
 /**
@@ -626,6 +633,24 @@ export type ListAgentInputsArgs = {
 
 export type ListAppActionsAnswer = {
   actions: AppAction[];
+};
+
+export type ListFoldersAnswer = {
+  /** The folder's full path. */
+  path: string;
+  /** Its git branch, when it is a repository. */
+  branch?: string | null;
+  /** The id of the project it is already. */
+  project?: string | null;
+  /** The folders in it by name, hidden ones last. */
+  folders: Folder[];
+  /** There are more folders than the engine lists. */
+  truncated?: boolean;
+};
+
+export type ListFoldersArgs = {
+  /** A full path. `~` stands for the person's home folder, and so does an empty path. */
+  path: string;
 };
 
 export type ListModelsAnswer = {
@@ -1927,6 +1952,8 @@ export interface Operations {
 
   addProject: { args: AddProjectArgs; answer: ProjectAnswer };
 
+  listFolders: { args: ListFoldersArgs; answer: ListFoldersAnswer };
+
   getProjectSettings: { args: GetProjectSettingsArgs; answer: ProjectSettings };
 
   updateProject: { args: UpdateProjectArgs; answer: ProjectSettings };
@@ -2125,6 +2152,17 @@ export const OPERATIONS = [
     ],
     "feature": null,
     "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "listFolders",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "folders",
+    "idempotencyKey": false,
     "pushes": []
   },
   {

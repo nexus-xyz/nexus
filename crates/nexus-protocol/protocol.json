@@ -142,6 +142,24 @@
       }
     },
     {
+      "name": "listFolders",
+      "summary": "The folders in a folder of the engine's computer, for the person who looks for one to add as a project.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "folders",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ListFoldersArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListFoldersAnswer"
+      }
+    },
+    {
       "name": "getProjectSettings",
       "summary": "A project's name, whether it is pinned or archived, and its setup script.",
       "level": "internal",
@@ -2627,7 +2645,8 @@
         "relatedSessions",
         "sessionCards",
         "workspaceExtras",
-        "projectSettings"
+        "projectSettings",
+        "folders"
       ],
       "x-nexus-open": true
     },
@@ -2787,6 +2806,30 @@
         "session",
         "how",
         "idempotencyKey"
+      ]
+    },
+    "Folder": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in [`ListFoldersAnswer::branch`]. A short commit when it is on no branch."
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
       ]
     },
     "GetProjectCommandsArgs": {
@@ -3461,6 +3504,56 @@
       },
       "required": [
         "actions"
+      ]
+    },
+    "ListFoldersAnswer": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The folder's full path."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its git branch, when it is a repository."
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The id of the project it is already."
+        },
+        "folders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Folder"
+          },
+          "description": "The folders in it by name, hidden ones last."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "There are more folders than the engine lists."
+        }
+      },
+      "required": [
+        "path",
+        "folders"
+      ]
+    },
+    "ListFoldersArgs": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "A full path. `~` stands for the person's home folder, and so does an empty path."
+        }
+      },
+      "required": [
+        "path"
       ]
     },
     "ListModelsAnswer": {
