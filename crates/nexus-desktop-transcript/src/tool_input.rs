@@ -134,23 +134,6 @@ fn pre_box(palette: Palette) -> Div {
         .text_color(palette.muted)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    use serde_json::json;
-
-    #[test]
-    fn an_array_command_shows_its_full_transcript_input() {
-        let input = json!({"command":["make","check"],"cwd":"/work/fixture"});
-        assert_eq!(
-            shell_input_text(&input),
-            serde_json::to_string_pretty(&input).expect("formatted command input")
-        );
-        assert_eq!(shell_input_text(&json!({"command":"make check"})), "$ make check");
-    }
-}
-
 pub fn quiet(text: &'static str, palette: Palette) -> AnyElement {
     div()
         .text_size(px(12.))
@@ -187,4 +170,21 @@ pub fn diff_lines(rows: Vec<(Sign, String)>, palette: Palette) -> AnyElement {
                 )
         }))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use serde_json::json;
+
+    #[test]
+    fn an_array_command_shows_its_full_transcript_input() {
+        let input = json!({"command":["make","check"],"cwd":"/work/fixture"});
+        assert_eq!(
+            shell_input_text(&input),
+            serde_json::to_string_pretty(&input).expect("formatted command input")
+        );
+        assert_eq!(shell_input_text(&json!({"command":"make check"})), "$ make check");
+    }
 }
