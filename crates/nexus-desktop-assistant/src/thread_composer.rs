@@ -248,7 +248,8 @@ pub trait Composes: Sized + 'static {
                 }
             }
             "backspace" => {
-                if self.boxed_mut().picks.pop().is_none() {
+                let last = self.boxed_mut().picks.pop();
+                if last.is_none() {
                     self.boxed_mut().skill = None;
                 }
             }
