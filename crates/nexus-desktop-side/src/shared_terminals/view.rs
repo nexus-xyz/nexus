@@ -245,7 +245,7 @@ impl SharedTerminals {
         }
         let attention = self.entries.iter().filter(|entry| entry.needs_attention()).count();
         if !self.read_only && tab == Tab::Active && attention > 0 {
-            header.push(self.render_attention(attention, palette, cx));
+            header.push(self.render_attention(attention, &words, palette, cx));
         }
         if self.history_allowed
             && !self.read_only
@@ -459,7 +459,7 @@ impl SharedTerminals {
     }
 
     /// One line above the list while commands wait: how many, and the batch decisions.
-    fn render_attention(&self, count: usize, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_attention(&self, count: usize, words: &[String], palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .debug_selector(|| "commands-attention".into())
             .w_full()
@@ -483,7 +483,11 @@ impl SharedTerminals {
                         if count == 1 { "s" } else { "" }
                     )),
             )
-            .child(self.render_bulk_actions(palette, cx))
+            .child(self.render_bulk_actions(
+                |entry| !self.collapsed.contains(&entry.id) && list::matches(entry, words),
+                palette,
+                cx,
+            ))
             .into_any_element()
     }
 

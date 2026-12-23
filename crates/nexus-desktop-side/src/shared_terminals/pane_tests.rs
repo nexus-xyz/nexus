@@ -15,10 +15,10 @@ const COUNT: usize = 3_000;
 
 type Answer = oneshot::Sender<Result<Value, String>>;
 
-struct Host(Entity<SharedTerminals>);
+struct Host(Entity<SharedTerminals>, Pixels);
 impl Render for Host {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().w(px(680.)).h(px(400.)).child(self.0.clone())
+        div().w(self.1).h(px(400.)).child(self.0.clone())
     }
 }
 
@@ -51,6 +51,52 @@ fn answer_list(lists: &Arc<Mutex<Vec<Answer>>>, value: Value) {
 }
 
 #[gpui_kit::test]
+fn a_short_pending_command_wraps_in_a_narrow_pane(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let data = tempfile::tempdir().expect("commands test folder");
+    let (runner, _events) = crate::code_run::test_runner(data.path().into(), "scope");
+    let lists: Arc<Mutex<Vec<Answer>>> = Arc::default();
+    let waiting = lists.clone();
+    runner.fixture_terminal(move |_, op, _, _| {
+        let (answer, receive) = oneshot::channel();
+        if op == "list" {
+            waiting.lock().unwrap().push(answer);
+        }
+        receive
+    });
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        cx.set_global(crate::pages::Theme(Palette::for_choice(
+            ThemeChoice::Light,
+            WindowAppearance::Light,
+        )));
+        let view = cx.new(|cx| SharedTerminals::new(Rc::new(runner), "session".into(), window, cx));
+        Host(view, px(280.))
+    });
+    cx.run_until_parked();
+    answer_list(
+        &lists,
+        json!([{"id":"short", "name":"", "command":"printf '%s\\n' one two three four five six seven eight nine ten",
+            "cwd":"/fixture", "status":"awaitingUser", "owner":"agent", "private":false}]),
+    );
+    cx.run_until_parked();
+    let view = host.read_with(cx, |host, _| host.0.clone());
+    view.update(cx, |view, cx| {
+        view.collapsed.insert("short".into());
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let row = cx
+        .debug_bounds("command-row-short")
+        .expect("the command row is visible");
+    assert!(
+        row.size.height > px(super::rows::ROW),
+        "the whole command wraps in the row"
+    );
+    assert!(cx.debug_bounds("row-run-short").is_some(), "Run stays on the row");
+}
+
+#[gpui_kit::test]
 fn a_long_history_draws_only_the_rows_near_the_screen_and_quiet_reads_do_not_redraw(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let data = std::env::temp_dir().join(format!("nexus-commands-pane-{}", uuid::Uuid::new_v4()));
@@ -70,12 +116,13 @@ fn a_long_history_draws_only_the_rows_near_the_screen_and_quiet_reads_do_not_red
             ThemeChoice::Light,
             WindowAppearance::Light,
         )));
-        Host(cx.new(|cx| {
+        let view = cx.new(|cx| {
             let mut view = SharedTerminals::new(Rc::new(runner), "session".into(), window, cx);
             view.history_allowed = true;
             view.tab = super::Tab::History;
             view
-        }))
+        });
+        Host(view, px(680.))
     });
     let view = host.read_with(cx, |host, _| host.0.clone());
     cx.run_until_parked();

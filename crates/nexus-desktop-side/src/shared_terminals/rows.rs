@@ -1,4 +1,8 @@
-//! A command in the Commands pane: one 34px row that reads at a glance, and its details under it when open.
+//! A command in the Commands pane: its row and the details under it when open.
+use std::borrow::Cow;
+
+use nexus_workbench::tool_rows::shows_whole_line;
+
 use super::list::{self, Tone};
 use super::*;
 use crate::well;
@@ -10,6 +14,31 @@ pub(crate) const ROW: f32 = 34.;
 pub(crate) const ROW_RADIUS: f32 = 6.;
 /// The space between a row's parts.
 const ROW_GAP: f32 = 8.;
+const COMMAND_PREVIEW_CHARS: usize = 90;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PendingAction {
+    RunOnRow,
+    Review,
+    RunInDetails,
+}
+
+pub(super) fn pending_preview(line: &str) -> Cow<'_, str> {
+    match line.char_indices().nth(COMMAND_PREVIEW_CHARS) {
+        Some((end, _)) => Cow::Owned(format!("{}…", &line[..end])),
+        None => Cow::Borrowed(line),
+    }
+}
+
+pub(super) fn pending_action(entry: &Entry, shown: &str, open: bool, editing: bool) -> PendingAction {
+    if entry.interactive || (!editing && shows_whole_line(&entry.command, shown)) {
+        PendingAction::RunOnRow
+    } else if open {
+        PendingAction::RunInDetails
+    } else {
+        PendingAction::Review
+    }
+}
 
 /// What a row needs from the pane besides its command.
 pub(super) struct RowState<'a> {
@@ -36,6 +65,17 @@ impl SharedTerminals {
         } else {
             list::first_line(&entry.command)
         };
+        let pending = entry.needs_attention();
+        let preview = if pending {
+            pending_preview(line)
+        } else {
+            Cow::Borrowed(line)
+        };
+        let decision = pending.then(|| {
+            let editing = self.editing.as_ref().is_some_and(|(editing, _)| editing == &id);
+            pending_action(entry, &preview, state.open, editing)
+        });
+        let shows_whole = decision == Some(PendingAction::RunOnRow);
         let label = if shell {
             Some(list::shell_name(&entry.name))
         } else {
@@ -52,7 +92,8 @@ impl SharedTerminals {
             })
             .group("command-row")
             .w_full()
-            .h(px(ROW))
+            .min_h(px(ROW))
+            .when(!shows_whole, |row| row.h(px(ROW)))
             .flex_none()
             .px(px(8.))
             .gap(px(ROW_GAP))
@@ -88,14 +129,14 @@ impl SharedTerminals {
             .when(!shell, |row| {
                 // An open one-line command learns whether the row cuts it, so its details can leave out the box that
                 // would only repeat it.
-                let probe = (state.open && more == 0 && !entry.needs_attention())
+                let probe = (state.open && more == 0 && !pending)
                     .then(|| cut_probe(id.clone(), line.to_string(), self.cut.clone(), cx.entity_id()));
                 row.child(
                     div()
                         .relative()
                         .flex_1()
                         .min_w(px(0.))
-                        .truncate()
+                        .when(!shows_whole, |label| label.truncate())
                         .children(probe)
                         .font_family(ui::MONO)
                         .text_size(px(12.))
@@ -105,7 +146,7 @@ impl SharedTerminals {
                         } else {
                             palette.foreground
                         })
-                        .child(marked(line.to_string(), state.words, palette)),
+                        .child(marked(preview.into_owned(), state.words, palette)),
                 )
             })
             .when(more > 0, |row| {
@@ -127,7 +168,7 @@ impl SharedTerminals {
                     .text_color(palette.faint)
                     .child(age)
             }))
-            .children(self.render_row_actions(entry, state.cursor, palette, cx))
+            .children(self.render_row_actions(entry, state.cursor, decision, palette, cx))
             .on_click(cx.listener({
                 let id = id.clone();
                 move |this, _, window, cx| {
@@ -147,9 +188,9 @@ impl SharedTerminals {
         }
     }
 
-    /// A command's actions at the row's right end, so none needs the row opened. A request shows Decline and Run;
-    /// a running command Move (to Background, or back to Active), Use shell (the agent's command only) and Stop; an
-    /// ended one, in History, a Delete icon that shows on hover or under the keyboard. The last action always ends the
+    /// A command's actions at the row's right end. A request shows Decline, then Run or Review as its preview allows.
+    /// A request open for review puts Run in its details. A running command can move, hand over its shell or stop.
+    /// An ended command in History shows Delete on hover or under the keyboard. The last action always ends the
     /// row, so it sits in one place down the list. While another action applies, they stay in place, dimmed, and take
     /// no click. Once the person asks a running command to stop, its Move, Use shell and Stop narrow out of the row and
     /// take no click.
@@ -157,6 +198,7 @@ impl SharedTerminals {
         &self,
         entry: &Entry,
         cursor: bool,
+        decision: Option<PendingAction>,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -166,7 +208,7 @@ impl SharedTerminals {
         let ready = !self.busy;
         let id = entry.id.clone();
         let actions = h_flex().flex_none().gap(px(8.));
-        if entry.needs_attention() {
+        if let Some(decision) = decision {
             let decline = {
                 let id = id.clone();
                 row_button(&id, "decline", "Decline", false, ready, palette).when(ready, |button| {
@@ -177,31 +219,24 @@ impl SharedTerminals {
                     }))
                 })
             };
-            let run = {
-                let id = id.clone();
-                let expected = entry.command.clone();
-                // An edit open in the details is what runs.
-                let input = self
-                    .editing
-                    .as_ref()
-                    .filter(|(editing, _)| editing == &id)
-                    .map(|(_, input)| input.clone());
-                row_button(&id, "run", "Run", true, ready, palette).when(ready, |button| {
-                    button.on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        let command = input
-                            .as_ref()
-                            .map(|input| input.read(cx).value().to_string())
-                            .unwrap_or_else(|| expected.clone());
-                        this.perform(
-                            "execute",
-                            json!({"id": id, "command": command, "expected_command": expected}),
-                            cx,
-                        );
-                    }))
-                })
+            let actions = actions.child(decline);
+            let actions = match decision {
+                PendingAction::RunOnRow => actions.child(self.run_button(entry, palette, cx)),
+                PendingAction::Review => actions.child(row_button(&id, "review", "Review", true, ready, palette).when(
+                    ready,
+                    |button| {
+                        button.on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.selected = Some(id.clone());
+                            this.collapsed.remove(&id);
+                            this.list_focus.focus(window, cx);
+                            cx.notify();
+                        }))
+                    },
+                )),
+                PendingAction::RunInDetails => actions,
             };
-            return Some(actions.child(decline).child(run).into_any_element());
+            return Some(actions.into_any_element());
         }
         if entry.attached() && entry.status == "running" {
             // A stop asked keeps the buttons drawn while they narrow out, so the row's words slide instead of jumping.
@@ -459,14 +494,39 @@ impl SharedTerminals {
         }
     }
 
-    /// The open row's buttons, for what needs the whole command in view: edit a request before it runs, review a
-    /// declined one again. Decide, Move, Use shell, Stop and Delete live on the row itself (`render_row_actions`).
+    /// Run the reviewed command, using the edit when the details show one.
+    fn run_button(&self, entry: &Entry, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = entry.id.clone();
+        let expected = entry.command.clone();
+        let input = self
+            .editing
+            .as_ref()
+            .filter(|(editing, _)| editing == &id)
+            .map(|(_, input)| input.clone());
+        row_button(&id, "run", "Run", true, !self.busy, palette).when(!self.busy, |button| {
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let command = input
+                    .as_ref()
+                    .map(|input| input.read(cx).value().to_string())
+                    .unwrap_or_else(|| expected.clone());
+                this.perform(
+                    "execute",
+                    json!({"id": id, "command": command, "expected_command": expected}),
+                    cx,
+                );
+            }))
+        })
+    }
+
+    /// Edit or run a request with its full command in view, or review a declined request again.
     fn render_controls(&self, entry: &Entry, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let id = entry.id.clone();
         let mut controls = h_flex().gap(px(8.)).flex_wrap();
         let editing = self.editing.as_ref().is_some_and(|(editing, _)| editing == &id);
+        let pending = entry.needs_attention() && !self.read_only;
         // A shell request has no command to edit: Decline and Run on its row are the whole decision.
-        if entry.needs_attention() && !entry.interactive && !editing && !self.busy && !self.read_only {
+        if pending && !entry.interactive && !editing && !self.busy {
             let command = entry.command.clone();
             let edit = id.clone();
             controls = controls.child(
@@ -482,6 +542,12 @@ impl SharedTerminals {
                     }),
                 ),
             );
+        }
+        if pending {
+            let preview = pending_preview(list::first_line(&entry.command).0);
+            if pending_action(entry, &preview, true, editing) == PendingAction::RunInDetails {
+                controls = controls.child(self.run_button(entry, palette, cx));
+            }
         }
         if entry.status == "declined" && !self.busy && !self.read_only {
             let command = entry.command.clone();
@@ -725,7 +791,7 @@ fn slot(id: String, shown: bool, content: Option<AnyElement>) -> AnyElement {
 /// The word after a row's command, only where the mark alone does not say it: "Needs you", "Exit 2", "Stopped".
 fn status_word(entry: &Entry, tone: Tone, palette: Palette) -> Option<Div> {
     let (text, color, strong) = match tone {
-        // A request's mark and its Decline and Run already say it needs the person; a stopping row has its own slot.
+        // The mark and decision buttons show a pending request. A stopping row has its own slot.
         Tone::Done | Tone::Running | Tone::Kept | Tone::Stopping | Tone::Attention => return None,
         Tone::Failed => (entry.status(), palette.destructive, false),
         Tone::Pending if entry.status == "providerPending" => ("Pending".into(), palette.muted, false),
@@ -800,6 +866,28 @@ mod tests {
             base[key] = value.clone();
         }
         serde_json::from_value(base).unwrap()
+    }
+
+    #[test]
+    fn pending_rows_show_run_only_where_the_whole_command_is_visible() {
+        use PendingAction::{Review, RunInDetails, RunOnRow};
+
+        let long = format!("printf {}", "a".repeat(COMMAND_PREVIEW_CHARS));
+        for (command, closed, open) in [
+            ("cargo check", RunOnRow, RunOnRow),
+            ("cargo check\ncargo fmt", Review, RunInDetails),
+            (&long, Review, RunInDetails),
+        ] {
+            let entry = entry(json!({"command": command, "status": "awaitingUser"}));
+            let preview = pending_preview(list::first_line(command).0);
+            assert_eq!(pending_action(&entry, &preview, false, false), closed);
+            assert_eq!(pending_action(&entry, &preview, true, false), open);
+        }
+        assert!(pending_preview(&long).ends_with('…'));
+
+        let edited = entry(json!({"command": "cargo check", "status": "awaitingUser"}));
+        assert_eq!(pending_action(&edited, &edited.command, false, true), Review);
+        assert_eq!(pending_action(&edited, &edited.command, true, true), RunInDetails);
     }
 
     #[test]
