@@ -17,6 +17,8 @@ test-support = []
 [dependencies]
 # Builds for the browser too, so nothing here may need a computer: no `nexus-workbench`, no `nexus-desktop-sessions`.
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+# The skills a chat can use, and the `/` that names one (`skills_menu.rs`).
+nexus-client-core.workspace = true
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 nexus-desktop-values = { path = "../nexus-desktop-values" }
 nexus-desktop-transcript = { path = "../nexus-desktop-transcript" }

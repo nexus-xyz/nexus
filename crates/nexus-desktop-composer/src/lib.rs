@@ -18,6 +18,7 @@ pub mod parked_draft;
 mod passing_note;
 pub mod picker;
 pub mod sent_files;
+pub mod skills_menu;
 pub mod slash_menu;
 /// The strip's rules, at their old path: they moved to `nexus-desktop-ui`, which builds for the browser too.
 pub use nexus_desktop_ui::composer_strip as strip;
