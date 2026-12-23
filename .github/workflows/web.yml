@@ -87,9 +87,7 @@ jobs:
         run: cargo clippy --locked -p nexus-web-gpui --all-targets -- -D warnings
       - name: cargo test
         if: ${{ steps.paths.outputs.run != 'false' }}
-        env:
-          CARGO_BUILD_JOBS: 1
-        run: cargo test --locked -p nexus-web-gpui
+        run: cargo test --locked -p nexus-web-gpui --config 'profile.dev.package.gpui-component.codegen-units=256' --config 'profile.dev.package.nexus-workbench.codegen-units=256'
       - name: Browser tests
         if: ${{ steps.paths.outputs.run != 'false' }}
         # The protocol client over the browser's WebSocket and on GPUI's executor, against its fake server. Chrome for
