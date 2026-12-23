@@ -18,10 +18,14 @@ fn diff(path: &str, old: &str, new: &str) -> Value {
 }
 
 fn ask(driver: &mut Driver, tool_call: Value) -> Vec<Out> {
+    ask_with_id(driver, "permission", tool_call)
+}
+
+fn ask_with_id(driver: &mut Driver, id: &str, tool_call: Value) -> Vec<Out> {
     driver.read(
         &json!({
             "jsonrpc": "2.0",
-            "id": "permission",
+            "id": id,
             "method": "session/request_permission",
             "params": {
                 "sessionId": SESSION,
@@ -55,27 +59,28 @@ fn approval(out: &[Out]) -> Option<(&str, &Value)> {
 }
 
 #[test]
-fn all_edits_to_one_file_are_in_the_card() {
+fn the_card_shows_the_full_input_and_both_diffs_for_one_file() {
+    let input = json!({
+        "filePath": "notes.txt",
+        "changes": [
+            {"oldString": "first", "newString": "one"},
+            {"oldString": "second", "newString": "two"}
+        ]
+    });
+    let content = json!([diff("notes.txt", "first", "one"), diff("notes.txt", "second", "two")]);
     let out = ask(
         &mut driver(true),
         json!({
             "toolCallId": "edit",
             "kind": "edit",
-            "content": [diff("notes.txt", "first", "one"), diff("notes.txt", "second", "two")]
+            "title": "Editing notes.txt",
+            "rawInput": input,
+            "content": content
         }),
     );
     assert_eq!(
         approval(&out),
-        Some((
-            "MultiEdit",
-            &json!({
-                "file_path": "notes.txt",
-                "edits": [
-                    { "old_string": "first", "new_string": "one" },
-                    { "old_string": "second", "new_string": "two" }
-                ]
-            })
-        ))
+        Some(("Editing notes.txt", &json!({ "input": input, "content": content })))
     );
 }
 
@@ -141,13 +146,15 @@ fn the_card_uses_the_latest_edit_when_the_ask_omits_content() {
             );
         }
         let out = ask(&mut driver, json!({ "toolCallId": "edit" }));
-        assert_eq!(
-            approval(&out),
-            Some((
+        let (tool, input) = if lists_every_change {
+            ("edit", json!([diff("notes.txt", "old", expected)]))
+        } else {
+            (
                 "Edit",
-                &json!({ "file_path": "notes.txt", "old_string": "old", "new_string": expected })
-            ))
-        );
+                json!({ "file_path": "notes.txt", "old_string": "old", "new_string": expected }),
+            )
+        };
+        assert_eq!(approval(&out), Some((tool, &input)));
     }
 }
 
@@ -366,21 +373,23 @@ fn a_late_result_keeps_its_original_tool_but_its_preview_expires() {
 #[test]
 fn new_input_without_content_does_not_reuse_the_earlier_diff() {
     let mut driver = driver(true);
+    let first_input = json!({"filePath": "notes.txt", "oldString": "old", "newString": "first"});
+    let first_diff = json!([diff("notes.txt", "old", "first")]);
     let first = ask(
         &mut driver,
         json!({
             "toolCallId": "edit",
             "kind": "edit",
             "title": "Editing notes.txt",
-            "rawInput": {"filePath": "notes.txt", "oldString": "old", "newString": "first"},
-            "content": [diff("notes.txt", "old", "first")]
+            "rawInput": first_input,
+            "content": first_diff
         }),
     );
     assert_eq!(
         approval(&first),
         Some((
-            "Edit",
-            &json!({ "file_path": "notes.txt", "old_string": "old", "new_string": "first" })
+            "Editing notes.txt",
+            &json!({ "input": first_input, "content": first_diff })
         ))
     );
     let input = json!({ "filePath": "notes.txt", "oldString": "old", "newString": "second" });
@@ -394,7 +403,7 @@ fn new_input_without_content_does_not_reuse_the_earlier_diff() {
 }
 
 #[test]
-fn mcp_preview_changes_expire_the_request_but_repeated_input_does_not() {
+fn a_second_mcp_ask_replaces_the_first_and_a_later_update_expires_it() {
     let mut driver = driver(true);
     driver.profile.mcp_tool_name = Some(|update, _| {
         update["name"].as_str().map(|name| super::McpTool {
@@ -408,18 +417,19 @@ fn mcp_preview_changes_expire_the_request_but_repeated_input_does_not() {
         &mut driver,
         json!({ "toolCallId": "mcp", "kind": "other", "name": name, "rawInput": input }),
     );
-    assert_eq!(approval(&out), Some(("mcp__docs__get_page", &input)));
+    assert_eq!(approval(&out), Some((name, &input)));
+    let second = ask_with_id(&mut driver, "second", json!({"toolCallId": "mcp"}));
+    let cancelled = &sent(&second)[0];
+    assert_eq!(cancelled["id"], "permission");
+    assert_eq!(cancelled["result"]["outcome"]["outcome"], "cancelled");
+    assert_eq!(approval(&second), Some((name, &input)));
+    assert_eq!(driver.asking.len(), 1);
     let repeat = update(
         &mut driver,
-        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "mcp", "name": name, "rawInput": input }),
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "mcp", "rawInput": input }),
     );
-    assert!(sent(&repeat).is_empty());
-    let changed = update(
-        &mut driver,
-        json!({
-            "sessionUpdate": "tool_call_update", "toolCallId": "mcp", "rawInput": {"id": "second"}
-        }),
-    );
-    assert_eq!(sent(&changed)[0]["result"]["outcome"]["outcome"], "cancelled");
+    let cancelled = &sent(&repeat)[0];
+    assert_eq!(cancelled["id"], "second");
+    assert_eq!(cancelled["result"]["outcome"]["outcome"], "cancelled");
     assert!(driver.asking.is_empty());
 }

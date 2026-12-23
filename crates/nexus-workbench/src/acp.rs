@@ -1689,11 +1689,13 @@ impl Driver {
         {
             *call = Call::default();
         }
-        let pending_preview = (complete_preview
-            && self.asking.values().any(|ask| ask.call.as_deref() == Some(id.as_str())))
-        .then(|| Self::approval_preview(call, &self.profile));
         let raw_input = update.get("rawInput");
-        if complete_preview && raw_input.is_some_and(|input| input != &call.raw_input) {
+        let has_tool_details = raw_input.is_some()
+            || ["content", "kind", "name", "title", "locations"]
+                .iter()
+                .any(|key| update.get(key).is_some())
+            || update.pointer("/_meta/tool_name").is_some();
+        if complete_preview && raw_input.is_some() {
             call.mcp_input = None;
             if !update["content"].is_array() {
                 call.content.clear();
@@ -1721,6 +1723,13 @@ impl Driver {
             && (call.name == wrapper || call.title == wrapper)
         {
             call.result_wrapper = Some(wrapper);
+        }
+        if complete_preview
+            && mcp_tool.is_none()
+            && (update.get("name").is_some() || update.pointer("/_meta/tool_name").is_some())
+        {
+            call.mcp_name = None;
+            call.mcp_input = None;
         }
         if self.profile.mcp_result_wrapper.is_some() {
             if update.get("rawOutput").is_some() && !asked {
@@ -1766,17 +1775,13 @@ impl Driver {
         {
             call.content = content.clone();
         }
+        if complete_preview && (asked || has_tool_details || ended) {
+            out.extend(self.cancel_tool_approvals(&id));
+        }
         if ended {
             self.open_calls.remove(&id);
         } else {
             self.open_calls.insert(id.clone());
-        }
-        // An answer must apply to the preview the person saw.
-        if pending_preview.is_some_and(|preview| ended || preview != Self::approval_preview(call, &self.profile)) {
-            out.extend(self.cancel_tool_approvals(&id));
-            if asked && !ended {
-                self.open_calls.insert(id.clone());
-            }
         }
         let call = self.calls.entry(id.clone()).or_default();
         let waits_for_kind = self.profile.wait_for_tool_kind
@@ -1925,9 +1930,17 @@ impl Driver {
             }
             id
         };
+        let repeated_rpc = self.profile.lists_every_change
+            && self
+                .asking
+                .values()
+                .any(|ask| ask.rpc == rpc && ask.call.as_deref() == tool_use_id);
         self.own_output();
         let mut out = self.taken(true);
         out.extend(self.tool(call, true));
+        if repeated_rpc {
+            return out;
+        }
         let tool_use_id = tool_use_id.map(String::from);
         let preview = match tool_use_id.as_deref().and_then(|id| self.calls.get(id)) {
             Some(call) if generic => Some(("ACP tool".into(), call.permission_snapshot.approval_input())),
