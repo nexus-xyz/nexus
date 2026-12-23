@@ -2406,6 +2406,13 @@ impl Workspace {
         self.side.server.as_deref()
     }
 
+    /// A cloud session not made yet has no shell: its Commands tab says why ([`super::cloud_unmade`]).
+    fn show_cloud_unmade_note(&mut self, cx: &mut Context<Self>) {
+        self.side.open = true;
+        self.side.tool = Tool::Terminal;
+        cx.notify();
+    }
+
     /// Run `command` in a new terminal of the folder's set, named `name` or after the command, shown and focused: Run on
     /// a shell block (`code_block.rs`) and a project command, as the Nexus app's `runInTerminal`. The first terminal of
     /// a folder runs it itself.
@@ -2434,6 +2441,10 @@ impl Workspace {
         if self.route_commands_action(window, cx, move |commands, cx| {
             commands.run(detached_command, detached_name, cx)
         }) {
+            return;
+        }
+        if super::cloud_unmade::open(self) {
+            self.show_cloud_unmade_note(cx);
             return;
         }
         if self.side.bottom_beta && !self.side.shows_commands() {
