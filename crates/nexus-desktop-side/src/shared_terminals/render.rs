@@ -1,13 +1,13 @@
 //! Inline command approval, activity and history, using the existing Settings and apps-pane components.
+use super::rows::PendingAction;
 use super::*;
 
 impl SharedTerminals {
-    /// Decline, Edit and Run for a request. A closed request in the tray leaves Edit out (`with_edit`): opening it shows
-    /// the whole command, which is where an edit belongs.
+    /// Decline and the appropriate decision for a closed request. An open request also offers Edit.
     pub(super) fn render_approval_actions(
         &self,
         entry: &Entry,
-        with_edit: bool,
+        closed: Option<PendingAction>,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -25,7 +25,7 @@ impl SharedTerminals {
         {
             match entry.status.as_str() {
                 "awaitingUser" => {
-                    let (execute, decline, edit) = (id.clone(), id.clone(), id.clone());
+                    let (execute, decline, edit, review) = (id.clone(), id.clone(), id.clone(), id.clone());
                     let expected = command.clone();
                     let input = self
                         .editing
@@ -39,7 +39,7 @@ impl SharedTerminals {
                                     this.perform("decline", json!({"id":decline}), cx)
                                 })),
                         )
-                        .when(with_edit, |actions| {
+                        .when(closed.is_none(), |actions| {
                             actions.child(
                                 ui::ghost_button(SharedString::from(format!("native-edit-{id}")), "Edit", palette)
                                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -54,20 +54,35 @@ impl SharedTerminals {
                                     })),
                             )
                         })
-                        .child(
-                            ui::primary_button(SharedString::from(format!("native-run-{id}")), "Run", palette)
+                        .when(closed == Some(PendingAction::Review), |actions| {
+                            actions.child(
+                                ui::primary_button(
+                                    SharedString::from(format!("native-review-{id}")),
+                                    "Review",
+                                    palette,
+                                )
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let command = input
-                                        .as_ref()
-                                        .map(|input| input.read(cx).value().to_string())
-                                        .unwrap_or_else(|| expected.clone());
-                                    this.perform(
-                                        "execute",
-                                        json!({"id":execute,"command":command,"expected_command":expected}),
-                                        cx,
-                                    );
+                                    this.pending_rows.expand(&review);
+                                    cx.notify();
                                 })),
-                        );
+                            )
+                        })
+                        .when(matches!(closed, None | Some(PendingAction::RunOnRow)), |actions| {
+                            actions.child(
+                                ui::primary_button(SharedString::from(format!("native-run-{id}")), "Run", palette)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let command = input
+                                            .as_ref()
+                                            .map(|input| input.read(cx).value().to_string())
+                                            .unwrap_or_else(|| expected.clone());
+                                        this.perform(
+                                            "execute",
+                                            json!({"id":execute,"command":command,"expected_command":expected}),
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        });
                 }
                 _ => {}
             }

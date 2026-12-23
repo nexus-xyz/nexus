@@ -67,7 +67,11 @@ impl SharedTerminals {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SharedTerminalsEvent::OpenCommands)));
         let header = crate::command_tray::decision_header(
             summary.into_any_element(),
-            self.render_bulk_actions(|entry| shown && self.pending_rows.is_open(&entry.id), palette, cx),
+            self.render_bulk_actions(
+                |entry| batch::PendingRowVisibility::new(shown, self.pending_rows.is_open(&entry.id)),
+                palette,
+                cx,
+            ),
             commands.into_any_element(),
         );
         let header_height = crate::command_tray::HEADER;

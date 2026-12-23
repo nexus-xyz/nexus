@@ -50,8 +50,7 @@ fn answer_list(lists: &Arc<Mutex<Vec<Answer>>>, value: Value) {
     answer.send(Ok(value)).unwrap();
 }
 
-#[gpui_kit::test]
-fn a_short_pending_command_wraps_in_a_narrow_pane(cx: &mut TestAppContext) {
+fn draw_short_pending_command(cx: &mut TestAppContext, in_pane: bool) -> (&mut VisualTestContext, tempfile::TempDir) {
     cx.update(gpui_kit::init);
     let data = tempfile::tempdir().expect("commands test folder");
     let (runner, _events) = crate::code_run::test_runner(data.path().into(), "scope");
@@ -69,7 +68,11 @@ fn a_short_pending_command_wraps_in_a_narrow_pane(cx: &mut TestAppContext) {
             ThemeChoice::Light,
             WindowAppearance::Light,
         )));
-        let view = cx.new(|cx| SharedTerminals::new(Rc::new(runner), "session".into(), window, cx));
+        let view = cx.new(|cx| {
+            let mut view = SharedTerminals::new(Rc::new(runner), "session".into(), window, cx);
+            view.history_allowed = in_pane;
+            view
+        });
         Host(view, px(280.))
     });
     cx.run_until_parked();
@@ -85,7 +88,12 @@ fn a_short_pending_command_wraps_in_a_narrow_pane(cx: &mut TestAppContext) {
         cx.notify();
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
+    (cx, data)
+}
 
+#[gpui_kit::test]
+fn a_short_pending_command_wraps_in_a_narrow_pane(cx: &mut TestAppContext) {
+    let (cx, _data) = draw_short_pending_command(cx, true);
     let row = cx
         .debug_bounds("command-row-short")
         .expect("the command row is visible");
@@ -94,6 +102,15 @@ fn a_short_pending_command_wraps_in_a_narrow_pane(cx: &mut TestAppContext) {
         "the whole command wraps in the row"
     );
     assert!(cx.debug_bounds("row-run-short").is_some(), "Run stays on the row");
+}
+
+#[gpui_kit::test]
+fn a_short_pending_command_wraps_in_a_narrow_tray(cx: &mut TestAppContext) {
+    let (cx, _data) = draw_short_pending_command(cx, false);
+    let row = cx
+        .debug_bounds("pending-command-short")
+        .expect("the closed request is visible");
+    assert!(row.size.height > px(28.), "the whole command wraps in the tray");
 }
 
 #[gpui_kit::test]

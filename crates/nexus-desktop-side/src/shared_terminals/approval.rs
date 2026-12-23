@@ -1,4 +1,5 @@
 //! Each command toggles independently inside one scrolling approval list.
+use super::rows::{PendingAction, pending_action, pending_preview};
 use super::*;
 
 #[derive(Clone, Default)]
@@ -36,12 +37,12 @@ impl SharedTerminals {
             .w_full()
             .gap(px(8.))
             .flex_wrap()
-            .child(self.render_pending_toggle(entry, true, palette, cx))
+            .child(self.render_pending_toggle(entry, None, palette, cx))
             .child(
                 div()
                     .flex_none()
                     .min_h(px(28.))
-                    .child(self.render_approval_actions(entry, true, palette, cx)),
+                    .child(self.render_approval_actions(entry, None, palette, cx)),
             );
         // The tray shows its error once, above the requests (`inline.rs`), not again in each open card.
         let mut body = v_flex()
@@ -81,25 +82,32 @@ impl SharedTerminals {
         crate::command_tray::review_card(limit, header.into_any_element(), body, palette)
     }
 
-    /// A request's own line: the mark the Commands tab gives a request, its name, and while closed the command's
-    /// first line, so a person sees what would run before they decide.
+    /// A request's mark and name, with a one-line preview or the complete command when closed.
     fn render_pending_toggle(
         &self,
         entry: &Entry,
-        open: bool,
+        closed: Option<(&str, PendingAction)>,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = entry.id.clone();
         let (line, more) = super::list::first_line(&entry.command);
         let label = super::list::label(&entry.name, &entry.command);
+        let open = closed.is_none();
+        let shown = closed.map_or(line, |(preview, _)| preview);
+        let whole = closed.is_some_and(|(_, action)| action == PendingAction::RunOnRow);
         ui::focusable(
             h_flex().id(SharedString::from(format!("pending-command-{id}"))),
             palette,
         )
+        .when(!open, |row| {
+            let id = id.clone();
+            row.debug_selector(move || format!("pending-command-{id}"))
+        })
         .flex_1()
         .min_w(px(120.))
-        .h(px(28.))
+        .min_h(px(28.))
+        .when(!whole, |row| row.h(px(28.)))
         .gap(px(8.))
         .px(px(6.))
         .rounded(px(6.))
@@ -135,7 +143,7 @@ impl SharedTerminals {
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .truncate()
+                .when(!whole, |text| text.truncate())
                 .font_family(ui::MONO)
                 .text_size(px(12.))
                 .text_color(if label.is_some() {
@@ -143,7 +151,7 @@ impl SharedTerminals {
                 } else {
                     palette.foreground
                 })
-                .when(!open || label.is_none(), |text| text.child(line.to_string())),
+                .when(!open || label.is_none(), |text| text.child(shown.to_string())),
         )
         .when(!open && more > 0, |row| {
             row.child(
@@ -160,8 +168,11 @@ impl SharedTerminals {
         }))
     }
 
-    /// A closed request: one line on the page's fill, with Decline and Run at its end. Edit opens the request.
+    /// A closed request offers Decline and either Run or Review.
     pub(super) fn render_pending_row(&self, entry: &Entry, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let preview = pending_preview(super::list::first_line(&entry.command).0);
+        let editing = self.editing.as_ref().is_some_and(|(editing, _)| editing == &entry.id);
+        let action = pending_action(entry, &preview, false, editing);
         let row = h_flex()
             .w_full()
             .min_w(px(0.))
@@ -172,13 +183,13 @@ impl SharedTerminals {
             .py(px(4.))
             .rounded(px(10.))
             .bg(palette.background)
-            .child(self.render_pending_toggle(entry, false, palette, cx))
-            .child(
-                div()
-                    .flex_none()
-                    .min_h(px(28.))
-                    .child(self.render_approval_actions(entry, false, palette, cx)),
-            );
+            .child(self.render_pending_toggle(entry, Some((&preview, action)), palette, cx))
+            .child(div().flex_none().min_h(px(28.)).child(self.render_approval_actions(
+                entry,
+                Some(action),
+                palette,
+                cx,
+            )));
         let fresh = self
             .arrived
             .get(&entry.id)
