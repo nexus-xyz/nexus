@@ -7,11 +7,13 @@
 //! keystroke, and the menu says it failed until the next read.
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use gpui_kit::Task;
-use nexus_workbench::code_skills::{Inventory, Source, Target};
-use nexus_workbench::event::{SessionAgent, Via};
+use nexus_session_types::code_skills::{Inventory, Source, Target};
+use nexus_session_types::event::{SessionAgent, Via};
 
 /// How long an answer, or a failed read, stands before the next "/" reads again.
 pub const FRESH: Duration = Duration::from_secs(60);
@@ -30,7 +32,7 @@ pub struct Context {
     pub machine: Option<String>,
     pub generation: Option<String>,
     pub account: Option<String>,
-    pub provider: Option<nexus_workbench::provider::InstanceId>,
+    pub provider: Option<nexus_providers::InstanceId>,
     /// Distinguishes a new composer from a draft being admitted as a session.
     pub draft: Option<String>,
     pub live: bool,

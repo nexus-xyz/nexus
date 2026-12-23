@@ -15,21 +15,21 @@ license = "MIT"
 test-support = []
 
 [dependencies]
-gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
+# Builds for the browser too, so nothing here may need a computer: no `nexus-workbench`, no `nexus-desktop-sessions`.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-values = { path = "../nexus-desktop-values" }
 nexus-desktop-transcript = { path = "../nexus-desktop-transcript" }
-# The answer footer shows the agent's mark (`answer_footer.rs`).
-nexus-desktop-agents = { path = "../nexus-desktop-agents" }
-nexus-desktop-models = { path = "../nexus-desktop-models" }
-nexus-desktop-services = { path = "../nexus-desktop-services" }
-# The "@" menu reads the agent's PATH and session ages (`mention.rs`).
-nexus-desktop-sessions = { path = "../nexus-desktop-sessions", default-features = false }
-# A rewind restores the message under the typed text (`message_editor.rs`).
-nexus-desktop-core = { path = "../nexus-desktop-core" }
-serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+nexus-session-types = { workspace = true }
+# The provider a "/" list was read for (`slash_menu/discovery.rs`).
+nexus-providers = { workspace = true }
 log = { version = "=0.4.35", features = ["std"] }
-nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+web-time = "=1.1.0"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 
 [dev-dependencies]
 # GPUI's test platform for the cached composer's tests.
 gpui = { version = "=0.3.0", features = ["test-support"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }

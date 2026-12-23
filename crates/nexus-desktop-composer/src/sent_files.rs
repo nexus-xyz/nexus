@@ -18,7 +18,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ClipboardItem, Div, ElementId, Entity, SharedString, Window, div, px};
 
 use crate::file_card::{FileCard, file_card};
-use nexus_desktop_models::attached_files::SentFile;
+use nexus_desktop_transcript::attached_files::SentFile;
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;

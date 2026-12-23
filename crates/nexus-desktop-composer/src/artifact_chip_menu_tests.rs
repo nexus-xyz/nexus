@@ -6,9 +6,9 @@ use gpui_kit::{Context, Modifiers, MouseButton, TestAppContext, Window, WindowAp
 use serde_json::json;
 
 use super::{ArtifactActions, ChipMenu, chip_actions};
-use nexus_desktop_services::artifact_refs::{ArtifactRef, Target};
-use nexus_desktop_services::attachments::{Attachment, Draft};
-use nexus_desktop_services::library::{Action, Lists};
+use nexus_desktop_ui::artifact_refs::{ArtifactRef, Target};
+use nexus_desktop_ui::attachments::{Attachment, Draft};
+use nexus_desktop_ui::library::{Action, Lists};
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 
 /// The chip has no Open or Share buttons of its own, so its menu keeps Share; like a page card's, it never ends access.

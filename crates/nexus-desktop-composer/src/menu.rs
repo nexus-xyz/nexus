@@ -14,11 +14,11 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use nexus_desktop_models::code_sessions::Status;
 use nexus_desktop_ui::file_icons::FileIcon;
 use nexus_desktop_ui::glass::FloatingGround;
 use nexus_desktop_ui::menu::menu_item_hover;
 use nexus_desktop_ui::palette::Palette;
+use nexus_session_types::code_sessions::Status;
 
 /// What a row is: a pick, a line of text, or a still placeholder while the list loads.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

@@ -1905,7 +1905,15 @@ impl Workspace {
             let rewind = rewind.await.unwrap_or_else(|_| Err("The rewind was cancelled.".into()));
             let rewound = rewind.is_ok();
             let answer = match rewind {
-                Ok(_) => message_editor::send_edited(runs, thread.clone(), text.clone(), draft.clone()).await,
+                Ok(_) => {
+                    nexus_desktop_sessions::edited_message::send_edited(
+                        runs,
+                        thread.clone(),
+                        text.clone(),
+                        draft.clone(),
+                    )
+                    .await
+                }
                 Err(error) => Err(error),
             };
             let _ = this.update_in(cx, |this, window, cx| {

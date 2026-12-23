@@ -6239,15 +6239,13 @@ dependencies = [
  "gpui",
  "gpui-kit",
  "log",
- "nexus-desktop-agents",
- "nexus-desktop-core",
- "nexus-desktop-models",
- "nexus-desktop-services",
- "nexus-desktop-sessions",
  "nexus-desktop-transcript",
  "nexus-desktop-ui",
- "nexus-workbench",
+ "nexus-desktop-values",
+ "nexus-providers",
+ "nexus-session-types",
  "serde_json",
+ "web-time",
 ]
 
 [[package]]

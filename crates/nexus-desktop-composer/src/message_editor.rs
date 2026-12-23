@@ -17,14 +17,12 @@ use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, PathPromptOptions, SharedString, Stateful, Window, div, px,
     relative,
 };
-use nexus_desktop_models::code_blocks::Block;
-use nexus_desktop_services::attachments::{self, Draft, Incoming, Target};
-use nexus_desktop_sessions::runs::Runs;
+use nexus_desktop_transcript::code_blocks::Block;
+use nexus_desktop_ui::attachments::{self, Draft, Incoming, Target};
 use nexus_desktop_ui::composer_parts as composer;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tokens;
 use nexus_desktop_ui::tooltip::Tip as _;
-use serde_json::{Value, json};
 
 /// How far the turns after an edited message fade while the editor is open: still readable, plainly set aside.
 pub const REPLACED_OPACITY: f32 = 0.4;
@@ -126,7 +124,7 @@ pub struct AttachmentParts {
 /// Whether the editor may send: some text or an attachment (`chat_rewind::can_send_edit`), no attach still being read,
 /// and no send under way.
 pub fn can_send(text: &str, attachments: usize, attaching: usize, busy: bool) -> bool {
-    attaching == 0 && nexus_desktop_core::chat_rewind::can_send_edit(text, attachments, busy)
+    attaching == 0 && nexus_desktop_values::chat_rewind::can_send_edit(text, attachments, busy)
 }
 
 /// Read and prepare `files` off the UI thread, as the composer's attach does, then add what fits to the edit `slot`
@@ -179,70 +177,6 @@ fn pick<V: 'static>(view: gpui_kit::WeakEntity<V>, slot: Slot<V>, cx: &mut App) 
         }
     })
     .detach();
-}
-
-/// Send an edited message to a Code session or a side chat once its rewind is done, as their composers send: images
-/// whole, files through `nexus_workbench` (a large one in pieces first, `attachments::sendable_files`). Without files it
-/// is the plain `wb_send`, so an older host takes it. Words alone go to the server that has a cloud session, as a message
-/// from the composer does.
-pub async fn send_edited(runs: Runs, thread: String, text: String, draft: Draft) -> Result<Value, String> {
-    let images = attachments::session_images(&draft);
-    if draft.files.is_empty() {
-        if images.is_empty() && runs.send_again(&thread, &text).await? {
-            return Ok(Value::Null);
-        }
-        return runs
-            .call("wb_send", json!({"threadId": thread, "text": text, "images": images}))
-            .await
-            .unwrap_or_else(|_| Err("The edited message's answer was lost.".into()));
-    }
-    let files = upload_files(&runs, &thread, &draft).await?;
-    runs.call(
-        "wb_send_files",
-        json!({"threadId": thread, "text": text, "images": images, "files": files}),
-    )
-    .await
-    .unwrap_or_else(|_| Err("The edited message's answer was lost.".into()))
-}
-
-/// A draft's files as session `thread` takes them (`attachments::sendable_files`): a large one is uploaded in pieces
-/// first. Shared by an edited message's send and a queued message's rewrite (`queued_edit.rs`).
-pub async fn upload_files(
-    runs: &Runs,
-    thread: &str,
-    draft: &Draft,
-) -> Result<Vec<nexus_workbench::attachments::FileInput>, String> {
-    attachments::sendable_files(
-        thread,
-        draft,
-        |chunk| {
-            let read = runs.call(
-                "wb_attachment_chunk",
-                serde_json::to_value(chunk).unwrap_or(Value::Null),
-            );
-            async move {
-                read.await
-                    .map_err(|_| "The upload answer was lost.".to_string())?
-                    .and_then(|value| serde_json::from_value(value).map_err(|error| error.to_string()))
-            }
-        },
-        |id| {
-            let read = runs.call("wb_attachment_cancel", json!({"uploadId": id, "threadId": thread}));
-            async move {
-                read.await
-                    .map_err(|_| "The upload cancellation was lost.".to_string())?
-                    .map(drop)
-            }
-        },
-    )
-    .await
-}
-
-/// Rewrite a queued message and let the queue go after uploading its new attachments.
-pub async fn save_with(runs: Runs, thread: String, seq: i64, text: String, draft: Draft) -> Result<(), String> {
-    let images = attachments::session_images(&draft);
-    let files = upload_files(&runs, &thread, &draft).await?;
-    runs.queue_edit_attached(thread, seq, text, images, files).await
 }
 
 /// How far the composer fades while a message is edited.
@@ -534,7 +468,7 @@ pub fn replaced_line(replies: usize, palette: Palette) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexus_workbench::event::TurnStatus;
+    use nexus_session_types::event::TurnStatus;
 
     fn user(seq: i64) -> Block {
         Block::User {

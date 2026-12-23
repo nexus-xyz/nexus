@@ -18,9 +18,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, SharedString, Window, div, px};
 
 use crate::sent_files::{Shown, set_shown};
-use nexus_desktop_services::artifact_refs::ArtifactRef;
-use nexus_desktop_services::library::{Action, Row};
+use nexus_desktop_ui::artifact_refs::ArtifactRef;
 use nexus_desktop_ui::i18n::tr;
+use nexus_desktop_ui::library::{Action, Row};
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip::ButtonTip as _;

@@ -3,7 +3,7 @@
 
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::{App, Entity, Window};
-use nexus_desktop_models::prompt_history::{self, Caret, Walk};
+use nexus_desktop_transcript::prompt_history::{self, Caret, Walk};
 
 /// Up (`down` false) or Down in `input`: the next of `entries` (oldest first), when the walk applies. False when the
 /// key is not a step, so the text moves the caret as usual.
@@ -43,7 +43,7 @@ pub fn markdown_newline(input: &Entity<TextareaState>, window: &mut Window, cx: 
     } else {
         range
     };
-    let Some(edit) = nexus_workbench::markdown_newline::markdown_newline(&state.value(), at.start, at.end) else {
+    let Some(edit) = nexus_session_types::markdown_newline::markdown_newline(&state.value(), at.start, at.end) else {
         return false;
     };
     input.update(cx, |input, cx| {

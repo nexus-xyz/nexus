@@ -39,4 +39,4 @@ pub use passing_note::PASSING_NOTE_FOR;
 pub const PLACEHOLDER: &str = "Build anything, / for skills, @ for context";
 
 /// A row of the model panel: an agent and its model.
-pub type LaunchRow = nexus_desktop_models::code_picker::Row<nexus_workbench::event::SessionAgent>;
+pub type LaunchRow = nexus_session_types::code_picker::Row<nexus_session_types::event::SessionAgent>;

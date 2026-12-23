@@ -21,19 +21,21 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::git::PullRequestInfo;
-use nexus_workbench::source_host::Host;
+use nexus_session_types::source_host::Host;
+use nexus_session_types::source_host::PullRequestInfo;
 
 use gpui_kit::component::input::TextareaState;
 
 use crate::menu::{Glyph, MenuRow, RowKind};
-use nexus_desktop_models::code_sessions::{CodeSession, Status};
 use nexus_desktop_ui::file_icons::FileIcon;
+use nexus_session_types::code_sessions::{CodeSession, Status};
 
 mod files;
 use files::{Entry, MentionFiles, last_part, parent};
@@ -52,7 +54,7 @@ const FILES_FRESH: Duration = Duration::from_secs(10);
 /// And its pull requests (the core keeps them 30s).
 const PRS_FRESH: Duration = Duration::from_secs(30);
 
-pub use nexus_desktop_models::mention_text::{MentionQuery, clamp, word_start};
+pub use nexus_session_types::mention_text::{MentionQuery, clamp, word_start};
 
 /// The "@" mention being typed at `caret` (`mentionQuery`), or None. The "@" must start the text or follow a space or
 /// a line break, so an email address opens nothing; `@"` (a quoted path typed by hand) is left alone.
@@ -352,7 +354,7 @@ pub fn session_rows(sessions: &[(&CodeSession, &str)], query: &str, self_id: Opt
                 .map_or("", |(_, project)| project);
             Choice {
                 hint: project.into(),
-                end: nexus_desktop_sessions::code::age(session.updated_at, now_ms),
+                end: nexus_desktop_transcript::read::age(session.updated_at, now_ms),
                 token: session_link(&session.id, &session.title),
                 status: Some(session.status),
                 ..Choice::row(Kind::Session, session.title.clone())
@@ -633,7 +635,7 @@ impl MentionState {
                 &sessions,
                 &at.query,
                 self_id,
-                nexus_desktop_sessions::code::now_ms(),
+                nexus_desktop_values::clock::now_ms(),
             ));
             let files = state.files.borrow();
             let place = folder
@@ -673,21 +675,22 @@ impl MentionState {
         at
     }
 
-    /// Read what the last frames asked for, off the UI thread, into the state `state` finds on `T`.
-    pub fn load_wanted<T: 'static>(&self, cx: &mut Context<T>, state: fn(&T) -> &MentionState) {
+    /// Read what the last frames asked for, off the UI thread, into the state `state` finds on `T`. The place reads a
+    /// folder's `files` and its repository's `pull_requests`: this computer from its disk, a browser from its server.
+    pub fn load_wanted<T: 'static>(
+        &self,
+        cx: &mut Context<T>,
+        state: fn(&T) -> &MentionState,
+        files: impl Fn(PathBuf, &App) -> Task<Arc<Vec<String>>>,
+        pull_requests: impl Fn(PathBuf, &App) -> Task<Vec<PullRequestInfo>>,
+    ) {
         let wanted = std::mem::take(&mut *self.wanted.borrow_mut());
         for (folder, prs) in wanted {
             if !self.loading.borrow_mut().insert((folder.clone(), prs)) {
                 continue;
             }
-            let dir = folder.clone();
             if prs {
-                let read = cx.background_executor().spawn(async move {
-                    let path = nexus_desktop_sessions::code_run::agent_env()
-                        .remove("PATH")
-                        .unwrap_or_default();
-                    nexus_workbench::mentions::pull_requests(&dir, &path).unwrap_or_default()
-                });
+                let read = pull_requests(folder.clone(), cx);
                 cx.spawn(async move |this, cx| {
                     let list = read.await;
                     let _ = this.update(cx, |this, cx| {
@@ -705,12 +708,10 @@ impl MentionState {
                 })
                 .detach();
             } else {
-                let read = cx.background_executor().spawn(async move {
-                    let files = nexus_workbench::files::list(&dir)
-                        .map(|list| list.files)
-                        .unwrap_or_default();
-                    MentionFiles::new(files)
-                });
+                let read = files(folder.clone(), cx);
+                let read = cx
+                    .background_executor()
+                    .spawn(async move { MentionFiles::new(read.await) });
                 cx.spawn(async move |this, cx| {
                     let index = read.await;
                     let _ = this.update(cx, |this, cx| {
