@@ -105,7 +105,7 @@ pub fn base(meta: Option<&str>, path: &str) -> String {
 /// What nexus.inc's page tells the app, as JSON in `<script id="nexus-boot" type="application/json">` (version 1, which
 /// only ever adds fields). The app reads the fields it uses; a page without the block (the preview host) has none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 pub struct Boot {
     /// Where `POST` trades the nexus.inc sign-in for a Gateway token.
     pub session: Option<String>,
@@ -118,6 +118,7 @@ pub struct Boot {
     /// organization's id. None: the organization has no Channels.
     pub board: Option<String>,
     /// The workspace pages this app draws at nexus.inc's root, below the organization. The others are nexus.inc's own.
+    #[serde(default)]
     pub owns: Vec<Owned>,
 }
 
@@ -381,7 +382,7 @@ mod tests {
             route(Some("acme"), Some("cs_1"))
         );
         // A workspace area GPUI does not have yet still names the org.
-        assert_eq!(Route::parse("", "/acme/settings"), route(Some("acme"), None));
+        assert_eq!(Route::parse("", "/acme/artifacts"), route(Some("acme"), None));
     }
 
     #[test]
