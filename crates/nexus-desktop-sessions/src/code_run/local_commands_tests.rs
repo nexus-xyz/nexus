@@ -1,6 +1,9 @@
 //! What the person does, on this app's own workbench with an agent the test plays, and on an engine that the test
 //! plays, for what goes wrong.
 
+use std::time::Duration;
+
+use futures::StreamExt as _;
 use nexus_protocol_client::transport::Incoming;
 use nexus_workbench::reply_stream::ReplyStreaming;
 use serde_json::{Value, json};
@@ -102,10 +105,14 @@ async fn a_message_sent_now_joins_the_turn_and_takes_its_files() {
     let text = events[0]["text"].as_str().expect("text");
     assert!(text.starts_with("Look") && text.contains("notes.txt"), "{text}");
     assert_eq!(app.logs().waiting(id).map(|waiting| waiting.len()), Some(0));
-    until("the agent", || {
-        app.session.told().iter().any(|line| line.contains("Look"))
-    })
-    .await;
+    let agent = async {
+        while !app.session.told().iter().any(|line| line.contains("Look")) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), agent)
+        .await
+        .expect("the agent has the message");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
