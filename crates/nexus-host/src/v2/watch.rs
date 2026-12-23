@@ -25,6 +25,8 @@ use super::calls::{Answer, Client, args, failed, no_session, ok, page_error, rea
 const TEXT_EVERY: Duration = Duration::from_millis(50);
 /// Changed rows of a list go at most this often.
 const ROWS_EVERY: Duration = Duration::from_secs(1);
+/// The same for a list with details: it is for an app on this computer, whose person waits for what they changed.
+const DETAILS_EVERY: Duration = Duration::from_millis(100);
 /// The most rows in one push of a list.
 const ROWS: usize = 200;
 
@@ -322,13 +324,14 @@ async fn sessions(
         };
         pushes.send("sessionsChanged", &page).await?;
     }
+    let every = if filter.details { DETAILS_EVERY } else { ROWS_EVERY };
     let mut sent_at: Option<Instant> = None;
     loop {
         let mut dirty = Dirty::default();
         while !dirty.any() {
             dirty.add(moves.recv().await)?;
         }
-        let due = sent_at.map_or_else(Instant::now, |at| at + ROWS_EVERY);
+        let due = sent_at.map_or_else(Instant::now, |at| at + every);
         let wait = tokio::time::sleep_until(due);
         tokio::pin!(wait);
         loop {

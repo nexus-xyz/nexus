@@ -111,7 +111,12 @@ pub fn frame_content(width: f32) -> Div {
 /// The sidebar's card, under the rows: from under the window's head to its foot, `INSET` in from its top, left and
 /// bottom. The host sets its width and paints it (`frost::panel`).
 pub fn card() -> Div {
-    div().absolute().top(px(INSET)).bottom(px(INSET)).left(px(INSET))
+    div()
+        .debug_selector(|| "sidebar-card".into())
+        .absolute()
+        .top(px(INSET))
+        .bottom(px(INSET))
+        .left(px(INSET))
 }
 
 /// The organization's name under its logo: the name, and "by NEXUS" under it. A build without the wordmark
