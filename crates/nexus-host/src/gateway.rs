@@ -1405,6 +1405,10 @@ pub struct HeadlessMachine {
 
 impl Machine for HeadlessMachine {
     fn tool_path(&self) -> String {
+        if cfg!(test) {
+            // The `gh` here is signed in as whoever runs the tests, and `fuzz_tests.rs` comments and merges.
+            return "/no/tools/in/tests".into();
+        }
         agent_env(&self.host.shell).remove("PATH").unwrap_or_default()
     }
 

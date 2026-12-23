@@ -17,6 +17,7 @@
 //! - [`agent_work`]: the agent's tasks, its context, its connection, and the files and the folder it works on.
 //! - [`extras`]: large saves, a session's pull requests and its project's commands.
 //! - [`facts`]: small facts of rows, prompts and streamed text.
+//! - [`git_setup`]: a repository, a name to commit with, remotes, and drafted words.
 //! - [`pull_requests`]: a pull request as its code host has it now, and what the person does on it.
 //! - [`folders`]: the folders of the engine's computer.
 //! - [`machines`]: the cloud machines that sessions run on.
@@ -39,6 +40,7 @@ pub mod extras;
 pub mod facts;
 pub mod folders;
 pub mod fuzz;
+pub mod git_setup;
 pub mod hello;
 pub mod lint;
 pub mod machines;

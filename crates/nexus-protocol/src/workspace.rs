@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::git_setup::GitRemote;
 use crate::open_enum;
 use crate::wire::{Bytes, Seq, Time};
 
@@ -454,6 +455,10 @@ pub struct SessionGit {
     /// The repositories right inside the folder, when the folder itself has none. The ones with changes come first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<Repository>,
+    /// The repository's remotes, `origin` first. Empty: there is nowhere to push. Absent: there is no repository,
+    /// the server has no `gitSetup` feature, or the caller is not the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remotes: Option<Vec<GitRemote>>,
     /// The folder's full path on the session's computer. Only the owner gets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
@@ -539,6 +544,9 @@ pub enum GitAction {
     /// Pushes the branch, and sets its upstream. To commit and push, send `commit` and then `push`. Only for a server
     /// with the `fullWorkspace` feature.
     Push,
+    /// Makes a repository of a folder that is in none, with no commit yet. Only for a server with the `gitSetup`
+    /// feature.
+    Init,
     /// Creates a branch here and switches to it.
     CreateBranch {
         name: String,

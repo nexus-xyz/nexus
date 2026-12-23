@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, project, read};
-use super::{agent_work, extras, project_settings, pull_requests};
+use super::{agent_work, extras, git_setup, project_settings, pull_requests};
 use crate::server::Peer;
 
 /// The operations this host offers that change something.
@@ -106,6 +106,7 @@ pub(super) fn is_command(name: &str) -> bool {
         extras::COMMANDS,
         agent_work::COMMANDS,
         pull_requests::COMMANDS,
+        git_setup::COMMANDS,
         project_settings::COMMANDS,
     ]
     .iter()
@@ -564,6 +565,7 @@ impl Client {
             name if extras::COMMANDS.contains(&name) => self.change_extras(call).await,
             name if agent_work::COMMANDS.contains(&name) => self.change_agent_work(call).await,
             name if pull_requests::COMMANDS.contains(&name) => self.change_pull_request(call).await,
+            name if git_setup::COMMANDS.contains(&name) => self.set_git_identity(call).await,
             name if project_settings::COMMANDS.contains(&name) => self.change_project(call).await,
             name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
             name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,

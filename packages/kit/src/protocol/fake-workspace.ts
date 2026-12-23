@@ -339,12 +339,20 @@ export class FakeWorkspace {
       uncommitted: total(this.changes({ against: HEAD, repo }, false)),
       commits: commits.map(({ view }) => view),
       pullRequests: [],
+      // The fake's git has no remote.
+      ...(!guest && { remotes: [] }),
     };
   }
 
   runGit(action: JsonObject, name: string | undefined, at: string): void {
     const failed = (output: string) => new Refusal("git_failed", "Git refused the action.", undefined, { output });
     const found = this.repo(name, false);
+    if (action.kind === "init") {
+      if (found) throw failed("The folder is in a git repository already.");
+      // As `git init` makes one.
+      this.repos.set("", { branch: "main", branches: [], commits: [] });
+      return;
+    }
     if (!found) throw failed("fatal: not a git repository (or any of the parent directories): .git");
     const [folder, repo] = found;
     const branch = String(action.name);

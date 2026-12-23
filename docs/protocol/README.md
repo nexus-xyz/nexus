@@ -340,6 +340,19 @@ The pull requests of every session as they change, under the `pullRequestWatch` 
 
 <!-- /protocol.json -->
 
+The start of work with git, under the `gitSetup` feature. It also adds `remotes` to `getSessionGit` and the `init`
+action to `runSessionGit`:
+
+<!-- protocol.json: gitSetup -->
+
+| Operation | What it does | Scope | Level |
+| --- | --- | --- | --- |
+| `getGitIdentity` | The name and email that a commit in the session's folder has. | none | internal |
+| `setGitIdentity` | Saves the person's name and email for git on that computer. | none | internal |
+| `draftSessionText` | A model writes the message of a commit, or the title and text of a pull request, from the changes. | none | internal |
+
+<!-- /protocol.json -->
+
 <!-- protocol.json: terminals -->
 
 Terminal operations, under the `terminals` feature, are all internal:
@@ -919,6 +932,14 @@ For a session on a person's computer, Gateway forwards in the same way and answe
     `changePullRequestWatch` answers `watch_elsewhere`. The next read comes after it left.
 - `changePullRequestWatch` takes a `change` with a `kind`: `person` and `tellAgent` with `on`, `stopAgent` or `seen`.
   It answers the session as `pullRequestsChanged` tells it.
+- `remotes` of `getSessionGit` names each remote with its `host` and `repository`, never with its URL. A remote that is a
+  folder has only a `name`. With no remote there is nowhere to push.
+- The `init` action makes a repository of a folder that is in none. It commits nothing.
+- A commit when git knows no name answers `git_failed`, with `nexus.reason` `noIdentity`. Ask the person, send
+  `setGitIdentity`, then commit again. The name is for every repository on that computer that has none of its own.
+- `draftSessionText` gives words to show in a form. It commits and opens nothing. The model runs through Nexus Gateway
+  with the sign-in of the server, on the account that pays for the session's organization. A server with no sign-in
+  answers `engine_signed_out`. With no change to describe, the answer is `git_failed`.
 - `getProjectCommands` and `setProjectCommands` name a `project` or a `session`, never both. The commands stay on the
   computer that has the project. To run one, open a terminal with its text.
 - A terminal's `kind` is `shell` or `command`. A `shell` is the person's own. The agent and the person share a
@@ -959,7 +980,7 @@ Access:
 - `readSessionOutput` reads any file that the engine's own user can read. An agent can name such a file in an answer.
   Read one only when the person asks to see it.
 - So `writeSessionFile`, `runSessionGit`, `openSessionPullRequest`, `readSessionOutput`, every terminal operation and
-  every operation under `workspaceExtras`, `agentWork`, `pullRequests` and `pullRequestWatch` are internal, and owner-only, in this version.
+  every operation under `workspaceExtras`, `agentWork`, `pullRequests`, `pullRequestWatch` and `gitSetup` are internal, and owner-only, in this version.
   Anyone else gets `owner_only`, before any other check.
   Nothing under `.git` is readable for anyone else either: a read gets `path_private`.
 - Only the person's own app merges a pull request or writes on it. No tool of an agent offers these operations, and
@@ -1069,6 +1090,7 @@ An error is the object that Gateway's REST API returns under `error`:
 | `pull_request_not_found` | No such pull request is linked to the session. |
 | `pull_request_changed` | The pull request changed after the app read it. Show it again before a merge. |
 | `merge_blocked` | The pull request cannot merge now. The message says why. |
+| `draft_failed` | The model wrote no text. The message says why, for the person. |
 | `watch_elsewhere` | An older app on that computer runs the watch of the pull requests. Change it there. |
 | `code_host_failed` | The code host did not do this. `nexus.reason` says why. |
 | `terminal_not_found` | No such terminal in the session. |

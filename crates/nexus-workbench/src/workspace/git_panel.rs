@@ -1,5 +1,6 @@
 //! The git state of a session's folder, and the actions on it. The workbench's own git panel does the work.
 
+use nexus_protocol::git_setup::{DraftKind, DraftSessionTextAnswer, DraftSessionTextArgs, GitIdentity, GitRemote};
 use nexus_protocol::wire::Seq;
 use nexus_protocol::workspace::{
     Commit, DiffTotal, GitAction, OpenSessionPullRequestAnswer, OpenSessionPullRequestArgs, Repository, SessionGit,
@@ -11,8 +12,9 @@ use super::{Found, Problem};
 use crate::attribution::PrFooter;
 use crate::changes_source::changed_turns;
 use crate::diff_source::{base_branch, commits};
+use crate::pushed_branches::repository_of;
 use crate::turn_results::wire_time;
-use crate::{Workbench, git};
+use crate::{Workbench, draft, draft_write, git};
 
 /// The newest commits of a branch in its state.
 const COMMITS: usize = 100;
@@ -20,8 +22,19 @@ const COMMITS: usize = 100;
 /// What git, or the workbench before it, would not do. The person reads why.
 fn git_failed(output: impl Into<String>) -> Problem {
     let mut problem = Problem::new("git_failed", "Git did not do this.");
-    problem.details = vec![("output", output.into().into())];
+    let output = output.into();
+    let nobody = output == git::NO_IDENTITY;
+    problem.details = vec![("output", output.into())];
+    if nobody {
+        problem.details.push(("reason", "noIdentity".into()));
+    }
     problem
+}
+
+/// A remote as the protocol names it. A URL is never told: it can hold a password.
+fn remote((name, url): (String, String)) -> GitRemote {
+    let (host, repository) = repository_of(&url).unzip();
+    GitRemote { name, host, repository }
 }
 
 fn tracking(other: git::Tracking) -> Tracking {
@@ -56,6 +69,7 @@ impl Workbench {
         let state = self.git_state(session, repo).await.map_err(Problem::failed)?;
         // `repos` is there only in a folder that is in no repository.
         let repository = state.repos.is_none();
+        let remotes = repository.then(|| git::named_remotes(&folder).into_iter().map(remote).collect());
         let (commits, base_branch, recorded_turns) = match repository {
             true => {
                 let record = self.record(session).map_err(Problem::failed)?;
@@ -99,6 +113,7 @@ impl Workbench {
             // The workbench keeps the links of a session's pull requests, and not their titles or states.
             pull_requests: Vec::new(),
             repositories: repositories.collect(),
+            remotes,
             folder: Some(state.path),
         })
     }
@@ -106,6 +121,11 @@ impl Workbench {
     /// Runs one action, in the repository `repo` when there is one, then answers the state after it.
     pub async fn run_session_git(&self, session: &str, repo: Option<&str>, action: GitAction) -> Found<SessionGit> {
         let folder = repo_folder(&self.session_folder(session)?, repo)?;
+        if action == GitAction::Init {
+            let made = self.in_folder(session, move |_| git::init(&folder).map_err(git_failed));
+            made.await?;
+            return self.session_git(session, repo).await;
+        }
         if !git::in_repo(&folder) {
             return Err(git_failed("The session's folder has no git repository."));
         }
@@ -133,11 +153,61 @@ impl Workbench {
                 },
                 Err(error) => Err(error),
             },
+            // Done above.
+            GitAction::Init => Ok(()),
             GitAction::CreateBranch { name } => self.create_branch(session, repo, &name).await.map(drop),
             GitAction::SwitchBranch { name } => self.switch_branch(session, repo, &name).await.map(drop),
         };
         done.map_err(git_failed)?;
         self.session_git(session, repo).await
+    }
+
+    /// The name and email that a commit in the session's folder has, or in the repository `repo` right inside it.
+    pub async fn git_identity(&self, session: &str, repo: Option<&str>) -> Found<GitIdentity> {
+        let folder = repo_folder(&self.session_folder(session)?, repo)?;
+        let settings = self.git_settings();
+        self.in_folder(session, move |_| {
+            let (name, email) = git::identity_with(&folder, &settings_env(settings.as_deref())).unzip();
+            Ok(GitIdentity { name, email })
+        })
+        .await
+    }
+
+    /// Saves the person's name and email for every repository on this computer. It waits for git: call it off the
+    /// async threads.
+    pub fn set_git_identity(&self, name: &str, email: &str) -> Result<(), String> {
+        git::set_identity_with(name, email, &settings_env(self.git_settings().as_deref()))
+    }
+
+    /// See [`crate::Config::git_settings`].
+    pub fn git_settings(&self) -> Option<String> {
+        let settings = self.config().git_settings;
+        settings.map(|path| path.to_string_lossy().into_owned())
+    }
+
+    /// A model's words for a commit or a pull request, through Gateway with the sign-in of `client`.
+    pub async fn draft_session_text(
+        &self,
+        client: &nexus_client::Client,
+        args: DraftSessionTextArgs,
+    ) -> Found<DraftSessionTextAnswer> {
+        let DraftSessionTextArgs { session, kind, repo } = args;
+        repo_folder(&self.session_folder(&session)?, repo.as_deref())?;
+        let kind = match kind {
+            DraftKind::Commit => draft::Kind::Commit,
+            DraftKind::PullRequest => draft::Kind::PullRequest,
+            DraftKind::Other(kind) => return Err(Problem::argument("kind", format!("There is no draft of {kind}."))),
+        };
+        let context = self.draft_context(&session, repo.as_deref(), kind).await;
+        let context = context.map_err(git_failed)?;
+        let of = self.record(&session).map_err(Problem::failed)?.summary;
+        let asked = draft_write::asked(of.via, of.model.as_deref());
+        let draft = draft_write::write(client, &context, asked).await;
+        let draft = draft.map_err(|reason| Problem::new("draft_failed", reason))?;
+        Ok(DraftSessionTextAnswer {
+            title: draft.title,
+            body: draft.body,
+        })
     }
 
     /// Commits every change, pushes the session's own branch and opens its pull request. `path` finds the CLI of the
@@ -161,9 +231,31 @@ impl Workbench {
     }
 }
 
+/// With `GIT_CONFIG_GLOBAL`, git reads and writes that file only, and neither `HOME` nor `XDG_CONFIG_HOME` counts.
+fn settings_env(settings: Option<&str>) -> Vec<(&'static str, &str)> {
+    settings.map(|path| ("GIT_CONFIG_GLOBAL", path)).into_iter().collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::number;
+    use super::{git_failed, number, remote};
+    use crate::git;
+
+    #[test]
+    fn a_commit_with_nobody_to_make_it_says_so_in_a_word() {
+        let details = git_failed(git::NO_IDENTITY).details;
+        assert!(details.contains(&("reason", "noIdentity".into())));
+        assert_eq!(git_failed("fatal: something else").details.len(), 1);
+    }
+
+    #[test]
+    fn a_remote_that_is_a_folder_has_only_its_name() {
+        let named = remote(("backup".into(), "/srv/a.git".into()));
+        assert_eq!((named.host, named.repository), (None, None));
+        let named = remote(("origin".into(), "git@github.com:owner/name.git".into()));
+        assert_eq!(named.host.as_deref(), Some("github.com"));
+        assert_eq!(named.repository.as_deref(), Some("owner/name"));
+    }
 
     #[test]
     fn a_pull_request_has_the_number_of_its_address() {

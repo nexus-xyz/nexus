@@ -79,6 +79,9 @@ const OFFERED: &[&str] = &[
     "mergePullRequest",
     "watchPullRequests",
     "changePullRequestWatch",
+    "getGitIdentity",
+    "setGitIdentity",
+    "draftSessionText",
     "getProjectCommands",
     "setProjectCommands",
     "changeTask",
@@ -281,6 +284,8 @@ impl FakeServer {
             "answerUiRequest" => self.answer_request(args, after),
             "getSessionPullRequests" => self.pull_requests(args),
             "getPullRequest" => self.pull_request(args),
+            "getGitIdentity" => self.git_identity(args),
+            "draftSessionText" => self.draft_text(args),
             "watchPullRequests" => {
                 let sub = self.new_sub()?;
                 after.push(Effect::PullRequests { sub });
@@ -520,6 +525,7 @@ impl FakeServer {
             "changeSessionPullRequests" => self.change_pull_requests(args),
             "changePullRequest" => self.change_pull_request(args),
             "mergePullRequest" => self.merge_pull_request(args),
+            "setGitIdentity" => self.set_git_identity(args),
             "changePullRequestWatch" => self.change_pull_request_watch(args),
             "setProjectCommands" => self.set_commands(args),
             _ => self.change_workspace(name, args, after),

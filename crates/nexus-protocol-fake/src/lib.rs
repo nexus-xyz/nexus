@@ -27,6 +27,7 @@ mod clock;
 mod computer;
 mod engine;
 mod extras;
+mod git_setup;
 mod lists;
 mod machines;
 mod own_computer;
@@ -162,6 +163,8 @@ pub struct FakeServer {
     uploads: BTreeMap<String, (String, Vec<u8>)>,
     /// What people did on each pull request, by its URL.
     on_host: BTreeMap<String, pull_requests::OnHost>,
+    /// The person's name and email for git.
+    git_identity: nexus_protocol::git_setup::GitIdentity,
     /// Who asked for the watch of a session's pull requests.
     pull_watch: BTreeMap<String, nexus_protocol::pull_requests::WatchAsked>,
     project_commands: BTreeMap<String, Vec<ProjectCommand>>,
@@ -241,6 +244,7 @@ impl FakeServer {
                 Feature::NestedSessions,
                 Feature::PullRequests,
                 Feature::PullRequestWatch,
+                Feature::GitSetup,
                 Feature::Folders,
                 Feature::Projects,
                 Feature::NoProject,
