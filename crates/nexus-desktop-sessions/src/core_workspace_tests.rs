@@ -296,7 +296,8 @@ async fn the_file_list_and_the_search_are_the_workbenchs() {
         .into_iter()
         .filter(|file| rig.folder.join(file).exists())
         .collect();
-    (there.sort(), files.sort());
+    there.sort();
+    files.sort();
     assert_eq!((there, &ours["truncated"]), (files, &json!(truncated)));
 
     for (query, case) in [("needle", false), ("needle", true), ("line_", true), ("nowhere", false)] {
