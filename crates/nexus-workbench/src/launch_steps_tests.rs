@@ -144,12 +144,10 @@ impl Host for FixtureHost {
     }
 
     fn ended(&self, _: String, _: ProcessEnd) -> BoxFuture<'static, bool> {
-        if self.0.outcome != Outcome::WithoutPayerCheck {
-            assert!(
-                self.0.live().state().grant.is_none(),
-                "arm's grant is revoked before ending the run"
-            );
-        }
+        assert!(
+            self.0.live().state().grant.is_none(),
+            "arm's grant is revoked before ending the run"
+        );
         self.0.record("ended");
         Box::pin(async { true })
     }

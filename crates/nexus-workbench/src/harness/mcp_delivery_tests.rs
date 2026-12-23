@@ -53,7 +53,7 @@ fn lists_each_agents_mcp_delivery() {
         args: Vec::new(),
         url: None,
         secrets: Vec::new(),
-        tool_timeout_sec: None,
+        tool_timeout_sec: Some(90),
         plugin: None,
     };
     let (builtin_server, values) = builtin(&[], "nexus", "https://api.example.test", "fixture-token")

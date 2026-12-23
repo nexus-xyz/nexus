@@ -7647,6 +7647,7 @@ impl Workbench {
                     .await;
             }
             Some(Err(error)) => {
+                live.state().grant = None;
                 drop(local_run.take());
                 self.end_unspawned(launch.nexus_session.clone()).await;
                 return fail(self, steps.take(), error, None);

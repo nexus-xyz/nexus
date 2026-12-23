@@ -642,10 +642,24 @@ async fn stop_cancels_the_first_project_check_before_the_payer_probe() {
     use std::io::{ErrorKind, Write};
     use std::os::unix::fs::OpenOptionsExt;
 
+    struct ReleaseReader(PathBuf);
+    impl Drop for ReleaseReader {
+        fn drop(&mut self) {
+            // Open a writer even if the test timed out before its normal writer connected.
+            let _writer = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(nix::libc::O_NONBLOCK)
+                .open(&self.0);
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
     let f = Fixture::new();
     let trust = f.add_project_hooks();
     nix::unistd::mkfifo(&trust, nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR)
         .expect("blocking project check fixture");
+    let _reader = ReleaseReader(trust.clone());
     let wb = f.wb.clone();
     let new = f.new_thread();
     let start = nexus_task::spawn(async move { wb.create_thread(new).await });
