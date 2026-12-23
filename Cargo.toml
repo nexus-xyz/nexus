@@ -23,7 +23,7 @@ futures = "=0.3.34"
 getrandom = { version = "=0.4.3", features = ["sys_rng"] }
 hex = "=0.4.3"
 http = "=1.5.0"
-hpke = { version = "=0.14.1", default-features = false, features = ["alloc", "x25519", "aes"] }
+hpke = { version = "=0.15.3", default-features = false, features = ["alloc", "x25519", "aes"] }
 nexus-agent-memory = { path = "crates/nexus-agent-memory", version = "0.1.0" }
 nexus-agents = { path = "crates/nexus-agents", version = "0.1.0" }
 nexus-assistant = { path = "crates/nexus-assistant" }
