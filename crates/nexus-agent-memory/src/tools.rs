@@ -403,6 +403,12 @@ impl Session {
     }
 
     pub fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
+        // A copy is read as one version for the whole call.
+        if self.copy
+            && let Some(store) = self.store.pinned()
+        {
+            return Self { store, ..self.clone() }.call(name, args);
+        }
         // One cache for the whole call. Memory going off commits the off mark and the lost access together, so a
         // call that found its notes hidden or its write refused finds the mark after it, on the same connection.
         let mut cache = self.project.as_ref().and_then(|project| project.open(&self.store));

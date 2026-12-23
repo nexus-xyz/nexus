@@ -5955,6 +5955,7 @@ name = "nexus-agent-memory"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "nix 0.31.3",
  "rusqlite",
  "serde",
  "serde_json",
