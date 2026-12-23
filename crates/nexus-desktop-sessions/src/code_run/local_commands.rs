@@ -269,6 +269,7 @@ impl SessionLogs {
             request_id: request.into(),
             decision,
             message,
+            answers: None,
             idempotency_key: Client::new_key(),
         };
         did(change::<AnswerSessionPrompt>(&client, &args, || true).await)

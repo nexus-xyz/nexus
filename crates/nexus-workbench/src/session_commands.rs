@@ -2,6 +2,7 @@
 //! They take the protocol's arguments: a turn's id where [`Api`] takes a `seq`, and an attachment's id for a file.
 //! The caller checks that its client may see the session.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use base64::Engine;
@@ -10,7 +11,7 @@ use nexus_protocol::args::{
     AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, QueueChange, SendSessionMessageAnswer,
     SendSessionMessageArgs, UpdateSessionArgs, UploadAttachmentArgs,
 };
-use nexus_protocol::prompt_events::{always_suggestion, session_suggestion};
+use nexus_protocol::prompt_events::{always_suggestion, question_name, session_suggestion, unfit_answers};
 use nexus_protocol::turns::{Decision as Asked, PromptKind};
 use nexus_protocol::wire::Time;
 use serde_json::{Map, Value, json};
@@ -67,14 +68,24 @@ fn plain_name(of: &str) -> String {
     digest.iter().take(16).map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The answers of a question's prompt. The protocol has one text for the whole prompt, so it answers each question.
-fn answers(input: &Value, text: &str) -> Map<String, Value> {
-    let questions = input.get("questions").and_then(Value::as_array);
-    let names = questions
-        .into_iter()
-        .flatten()
-        .filter_map(|question| question.get("question").and_then(Value::as_str));
-    names.map(|name| (name.to_owned(), text.into())).collect()
+/// The answers of a question's prompt, in the form its agent reads: by the question's `id` as a list, or by its text
+/// with the entries joined. `given` has each question's own entries. With none, `text` answers every question.
+pub(crate) fn answers(input: &Value, given: Option<&BTreeMap<String, Vec<String>>>, text: &str) -> Map<String, Value> {
+    let questions = input.get("questions").and_then(Value::as_array).into_iter().flatten();
+    let answer = |question: &Value| {
+        let key = question_name(question)?;
+        let entries = match given {
+            Some(given) => given.get(key)?.clone(),
+            None => vec![text.to_owned()],
+        };
+        let value: Value = if question.get("id").is_some_and(Value::is_string) {
+            entries.into()
+        } else {
+            entries.join(", ").into()
+        };
+        Some((key.to_owned(), value))
+    };
+    questions.filter_map(answer).collect()
 }
 
 /// The queued message to place `message` before, so that it is number `position` (from 1). None: it goes last.
@@ -235,6 +246,10 @@ impl Api {
     /// `answerSessionPrompt`: with one of the decisions the prompt offers.
     pub async fn answer_session_prompt(&self, args: AnswerSessionPromptArgs) -> Done {
         let (session, request) = (args.session, args.request_id);
+        if args.answers.is_some() && args.decision != Asked::Allow {
+            let reason = "Only an allowed prompt has answers.".to_owned();
+            return Err(Refusal::Argument("answers", reason));
+        }
         let opened = self
             .wb
             .open_approval(&session, &request)?
@@ -256,12 +271,18 @@ impl Api {
             return Err(Refusal::PromptNotOpen);
         };
         let message = args.message.filter(|message| !message.trim().is_empty());
+        let given = args.answers.as_ref();
         let answers = match (prompt.kind, decision, &message) {
-            (PromptKind::Question, Decision::Allow, None) => {
+            (PromptKind::Question, Decision::Allow, None) if given.is_none() => {
                 let reason = "An answer to a question needs its text.".to_owned();
                 return Err(Refusal::Argument("message", reason));
             }
-            (PromptKind::Question, Decision::Allow, Some(text)) => Some(answers(input, text)),
+            (PromptKind::Question, Decision::Allow, text) => {
+                if let Some(reason) = given.and_then(|given| unfit_answers(input, given)) {
+                    return Err(Refusal::Argument("answers", reason));
+                }
+                Some(answers(input, given, text.as_deref().unwrap_or_default()))
+            }
             _ => None,
         };
         let rule = match args.decision {

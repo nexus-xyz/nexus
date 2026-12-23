@@ -88,6 +88,8 @@ open_enum! {
         Workspace = "workspace",
         Terminals = "terminals",
         ChatSettings = "chatSettings",
+        FullWorkspace = "fullWorkspace",
+        SharedCommands = "sharedCommands",
     }
 }
 
