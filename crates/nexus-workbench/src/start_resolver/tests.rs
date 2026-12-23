@@ -305,6 +305,23 @@ fn muse_offers_its_subscription_on_this_computer() {
     }
 }
 
+#[cfg(all(feature = "copilot", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn an_installed_copilot_starts_locally_on_its_own_subscription() {
+    let facts = facts(&json!({
+        "agents":[{"agent":"copilot","installed":true,"models":[]}],
+        "signedIn":["copilot"],
+        "signedOut":true,
+        "plansAllowed":false,
+        "access":null,
+        "cloud":false,
+    }));
+    let start = answer(json!({"agent":"copilot","where":{"kind":"local"}}), &facts).start;
+    assert_eq!(start.agent.value.as_deref(), Some("copilot"));
+    assert_eq!(start.place.value.kind.as_str(), "local");
+    assert_eq!(start.provider.value.as_deref(), Some("subscription:copilot:own"));
+}
+
 #[test]
 fn a_review_may_name_its_pull_request_by_number() {
     let review = answer(json!({ "review": "7" }), &facts(&Value::Null)).start.review;

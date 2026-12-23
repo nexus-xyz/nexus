@@ -1,4 +1,5 @@
 //! Bulk decisions target a rendered snapshot, then recheck each request before sending it.
+use super::rows::{PendingAction, pending_action, pending_preview};
 use super::*;
 
 #[derive(Clone)]
@@ -31,8 +32,41 @@ pub(super) fn snapshot(entries: &[Entry]) -> Vec<PendingDecision> {
         .collect()
 }
 
+pub(super) enum PendingRowVisibility {
+    Hidden,
+    Closed,
+    Open,
+}
+
+impl PendingRowVisibility {
+    pub(super) fn new(shown: bool, open: bool) -> Self {
+        match (shown, open) {
+            (false, _) => Self::Hidden,
+            (true, false) => Self::Closed,
+            (true, true) => Self::Open,
+        }
+    }
+}
+
+fn can_run_all(entries: &[Entry], visibility: impl Fn(&Entry) -> PendingRowVisibility, editing: Option<&str>) -> bool {
+    entries.iter().filter(|entry| entry.needs_attention()).all(|entry| {
+        let open = match visibility(entry) {
+            PendingRowVisibility::Hidden => return false,
+            PendingRowVisibility::Closed => false,
+            PendingRowVisibility::Open => true,
+        };
+        let preview = pending_preview(list::first_line(&entry.command).0);
+        pending_action(entry, &preview, open, editing == Some(entry.id.as_str())) != PendingAction::Review
+    })
+}
+
 impl SharedTerminals {
-    pub(super) fn render_bulk_actions(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_bulk_actions(
+        &self,
+        visibility: impl Fn(&Entry) -> PendingRowVisibility,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let pending = snapshot(&self.entries);
         let mut actions = h_flex().flex_none().min_h(px(32.)).gap(px(8.));
         if !self.read_only && !pending.is_empty() {
@@ -40,15 +74,24 @@ impl SharedTerminals {
                 actions = actions.child(ui::note("Applying decisions…", palette));
             } else {
                 let declined = pending.clone();
+                let editing = self.editing.as_ref().map(|(id, _)| id.as_str());
                 actions = actions
                     .child(
-                        ui::ghost_button("commands-decline-all", "Decline all", palette).on_click(cx.listener(
-                            move |this, _, _, cx| this.perform_pending_batch("decline", declined.clone(), cx),
-                        )),
+                        ui::ghost_button("commands-decline-all", "Decline all", palette)
+                            .debug_selector(|| "commands-decline-all".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.perform_pending_batch("decline", declined.clone(), cx)
+                            })),
                     )
-                    .child(ui::primary_button("commands-run-all", "Run all", palette).on_click(
-                        cx.listener(move |this, _, _, cx| this.perform_pending_batch("execute", pending.clone(), cx)),
-                    ));
+                    .when(can_run_all(&self.entries, visibility, editing), |actions| {
+                        actions.child(
+                            ui::primary_button("commands-run-all", "Run all", palette)
+                                .debug_selector(|| "commands-run-all".into())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.perform_pending_batch("execute", pending.clone(), cx)
+                                })),
+                        )
+                    });
             }
         }
         actions.into_any_element()
@@ -105,6 +148,36 @@ mod tests {
         )
         .unwrap()
     }
+
+    #[test]
+    fn run_all_uses_each_waiting_commands_review_state() {
+        use PendingRowVisibility::{Closed, Hidden, Open};
+
+        let mut entries = [pending("one"), pending("two")];
+        assert!(can_run_all(&entries, |_| Closed, None));
+        assert!(!can_run_all(&entries, |_| Closed, Some("two")));
+        for open in [false, true] {
+            assert!(!can_run_all(&entries, |_| PendingRowVisibility::new(false, open), None));
+        }
+        assert!(!can_run_all(
+            &entries,
+            |entry| if entry.id == "one" { Open } else { Hidden },
+            None
+        ));
+
+        entries[1].command = format!("printf {}", "a".repeat(100));
+        assert!(!can_run_all(
+            &entries,
+            |entry| if entry.id == "one" { Open } else { Closed },
+            None
+        ));
+        assert!(can_run_all(
+            &entries,
+            |entry| if entry.id == "two" { Open } else { Closed },
+            None
+        ));
+    }
+
     #[test]
     fn snapshot_excludes_new_arrivals_and_requests_that_are_not_pending() {
         let mut entries = vec![pending("one"), pending("two"), pending("active")];

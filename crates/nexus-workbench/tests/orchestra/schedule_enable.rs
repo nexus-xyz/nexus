@@ -30,6 +30,8 @@ fn settings_save(schedule: &Schedule, prompt: &str) -> ScheduleInput {
         enabled: schedule.enabled,
         max_runs_per_day: Some(schedule.max_runs_per_day),
         catch_up: schedule.catch_up,
+        overlap: schedule.overlap,
+        timeout_minutes: schedule.timeout_minutes,
     }
 }
 

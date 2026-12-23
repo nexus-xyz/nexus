@@ -5,11 +5,13 @@ use nexus_agents::{AgentT, Muse};
 use serde_json::Value;
 
 use super::{
-    AccountFolders, AppTools, Harness, Instructions, LauncherDelivery, LinkedPolicy, McpDelivery, McpStatus,
-    ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, effort_under,
+    AccountFolders, AppTools, Harness, Instructions, LauncherDelivery, Launching, LinkedPolicy, McpDelivery, McpStatus,
+    ModeSettings, PayerCheck, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures,
+    effort_under,
 };
+use crate::LaunchRequest;
 use crate::driver::{Protocol, Start};
-use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
+use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
 use crate::mcp_servers::{self, HttpEntry, McpServer, Values};
 use crate::muse::Driver;
 
@@ -29,7 +31,35 @@ impl Harness for Muse {
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
-        Box::new(Driver::new(start))
+        Box::new(Driver::new(start, Default::default()))
+    }
+
+    fn refuse_request(&self, request: &LaunchRequest) -> Result<(), String> {
+        self.launch_refusal(request.via, None)?;
+        if request.provider.is_some() {
+            return Err("Muse Code runs on your local subscription only.".into());
+        }
+        crate::muse::check_payer(request.required_payer)
+    }
+
+    fn payer_check(&self) -> PayerCheck {
+        PayerCheck::BeforeSpawn
+    }
+
+    fn mode_refusal(&self, mode: PermissionMode, offered: &[PermissionMode]) -> Option<String> {
+        use nexus_session_types::mode_words::mode_words;
+        let name = |mode| mode_words(SessionAgent::Muse, mode).0;
+        let choices: Vec<_> = offered.iter().copied().map(name).collect();
+        Some(format!(
+            "{} does not offer {}. Choose {}.",
+            self.label(),
+            name(mode),
+            choices.join(", ")
+        ))
+    }
+
+    fn launch(&self, start: &Start) -> Launching {
+        crate::muse::launching(start)
     }
 
     fn capabilities(&self, _version: Option<&str>) -> Option<AgentCapabilities> {

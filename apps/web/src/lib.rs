@@ -8,6 +8,8 @@ mod accounts;
 #[cfg(test)]
 mod accounts_tests;
 pub mod app;
+mod assistant;
+mod assistant_place;
 #[cfg(target_family = "wasm")]
 mod browser;
 mod channels;
@@ -27,6 +29,7 @@ pub mod fonts;
 pub mod gateway;
 pub mod health;
 pub mod images;
+mod inbox;
 pub mod lines;
 mod mac_keys;
 pub mod model_menu;

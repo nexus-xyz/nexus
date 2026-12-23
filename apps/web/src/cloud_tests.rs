@@ -19,6 +19,8 @@ use crate::app::{NexusWeb, Phase};
 use crate::gateway::{Failure, Session};
 use crate::route::Route;
 
+#[path = "assistant_tests.rs"]
+mod assistant;
 #[path = "skill_tests.rs"]
 mod skill;
 
@@ -30,6 +32,10 @@ mod image;
 
 #[path = "channels_tests.rs"]
 mod channels;
+
+#[path = "inbox_tests.rs"]
+mod inbox;
+
 #[path = "model_tests.rs"]
 mod model;
 
