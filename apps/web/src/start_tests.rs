@@ -101,9 +101,15 @@ fn the_first_message_in_a_project_starts_a_code_session(cx: &mut TestAppContext)
 fn a_new_session_is_a_chat_until_the_person_picks_a_project(cx: &mut TestAppContext) {
     let (app, mut server, made, cx) = open(None, cx);
     assert_eq!(project(&app, cx), None);
+    assert!(drawn("composer-attach", cx), "a chat takes files");
     pick(&mut server, cx);
+    assert!(
+        !drawn("composer-attach", cx),
+        "a Code session takes none in the browser"
+    );
     press("launch-project", &mut server, cx);
     press("launch-no-project", &mut server, cx);
+    assert!(drawn("composer-attach", cx));
     cx.simulate_input("Where to eat?");
     cx.simulate_keystrokes("enter");
     server.settle(cx);
