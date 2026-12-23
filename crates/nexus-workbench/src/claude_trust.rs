@@ -55,10 +55,6 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-#[cfg(feature = "muse")]
-use nexus_session_types::notice_text::MUSE_OFF;
-use nexus_session_types::notice_text::{CLAUDE_OFF, OPENCODE_OFF};
-pub use nexus_session_types::notice_text::{TrustNotice, trust_notice};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -78,6 +74,9 @@ const OTHER_KEYS: [&str; 8] = [
     "otelHeadersHelper",
     "statusLine",
 ];
+
+/// The start of the session notice for a project nobody answered yet ([`Workbench::claude_trust_launch`]).
+const NOTICE: &str = "This project's own Claude settings are off";
 
 /// The start of the notice for a review session, whose branch is someone else's.
 const REVIEW_NOTICE: &str = "This pull request's own Claude settings are off";
@@ -661,8 +660,8 @@ struct Limiter {
 }
 
 const CLAUDE: Limiter = Limiter {
-    name: CLAUDE_OFF.agent,
-    notice: CLAUDE_OFF.start,
+    name: "Claude",
+    notice: NOTICE,
     review: REVIEW_NOTICE,
     changed: CHANGED_NOTICE,
     scan,
@@ -670,8 +669,8 @@ const CLAUDE: Limiter = Limiter {
 };
 
 const OPENCODE: Limiter = Limiter {
-    name: OPENCODE_OFF.agent,
-    notice: OPENCODE_OFF.start,
+    name: "OpenCode",
+    notice: "This project's own OpenCode config is off",
     review: "This pull request's own OpenCode config is off",
     changed: "This worktree's OpenCode config differs from the project's",
     scan: scan_opencode,
@@ -680,13 +679,43 @@ const OPENCODE: Limiter = Limiter {
 
 #[cfg(feature = "muse")]
 const MUSE: Limiter = Limiter {
-    name: MUSE_OFF.agent,
-    notice: MUSE_OFF.start,
+    name: "Muse Code",
+    notice: "This project's own Muse Code config is off",
     review: "This pull request's own Muse Code config is off",
     changed: "This worktree's Muse Code config differs from the project's",
     scan: crate::muse::scan,
     turned_on: crate::muse::turned_on,
 };
+
+/// The notice a session gets in a project nobody answered yet, read back so a window can offer the answer beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustNotice {
+    /// The agent the notice is about: "Claude" or "OpenCode".
+    pub agent: &'static str,
+    /// What the project's settings would turn on, as [`Found::summary`] wrote it: "3 skills, subagents or slash
+    /// commands".
+    pub found: String,
+}
+
+/// The notice `text` when it is the one for a project nobody answered yet ([`limited`]); None for any other notice,
+/// a review's or a changed worktree's included: trusting the project does not change those.
+pub fn trust_notice(text: &str) -> Option<TrustNotice> {
+    [
+        CLAUDE,
+        OPENCODE,
+        #[cfg(feature = "muse")]
+        MUSE,
+    ]
+    .into_iter()
+    .find_map(|agent| {
+        let rest = text.strip_prefix(agent.notice)?.strip_prefix(" (")?;
+        let (found, _) = rest.split_once("). ")?;
+        Some(TrustNotice {
+            agent: agent.name,
+            found: found.to_string(),
+        })
+    })
+}
 
 /// The variable that keeps OpenCode from loading the project's `opencode.json(c)` and `.opencode/` folders.
 pub const OPENCODE_PROJECT_CONFIG_OFF: &str = "OPENCODE_DISABLE_PROJECT_CONFIG";

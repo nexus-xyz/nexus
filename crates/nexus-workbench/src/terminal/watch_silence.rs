@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use nexus_session_types::notice_text::{MAY_BE_HUNG, SILENT_FOR};
+use nexus_session_types::notice_text::{MAY_BE_HUNG, NOT_TOLD, SILENT_FOR};
 pub use nexus_session_types::notice_text::{SilentNotice, silent_notice};
 
 use super::{Terminals, notice_name};
