@@ -26,27 +26,14 @@ use crate::code::Block;
 impl Workspace {
     /// Whether the open Code session shows a tool approval card (not a question, a plan or a secret).
     fn tool_approval_shown(&self) -> bool {
-        self.runner.is_some() && self.shown_permission_request().is_some()
-    }
-
-    pub(super) fn shown_permission_request(&self) -> Option<&str> {
-        let View::Code(view) = &self.view else { return None };
-        if self.org_scope.active_board().is_some() || self.open_secret_request().is_some() {
-            return None;
-        }
-        let queue = &view.dock.permissions;
-        // The review overlay sits above the composer, including any question or plan underneath.
-        let request = if queue.reviewing {
-            queue.selected(&view.blocks)
-        } else {
-            queue.current(&view.blocks)
+        let View::Code(view) = &self.view else {
+            return false;
         };
-        match request {
-            Some(Block::Approval { request_id, tool, .. }) if tool != QUESTION_TOOL && tool != PLAN_TOOL => {
-                Some(request_id)
-            }
-            _ => None,
-        }
+        self.org_scope.active_board().is_none()
+            && self.runner.is_some()
+            && self.open_secret_request().is_none()
+            && matches!(view.dock.permissions.current(&view.blocks),
+                Some(Block::Approval { tool, .. }) if tool != QUESTION_TOOL && tool != PLAN_TOOL)
     }
 
     /// Whether the card appeared too recently for its keys.
@@ -114,9 +101,9 @@ impl Workspace {
 
     /// A plain key while a tool approval shows: Enter allows once; Esc answers nothing. True when the card took the key.
     pub(super) fn approval_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(id) = self.shown_permission_request().filter(|_| self.runner.is_some()) else {
+        if !self.tool_approval_shown() {
             return false;
-        };
+        }
         let Some(focus) = self.approval_focus(window, cx) else {
             return false;
         };
@@ -129,13 +116,7 @@ impl Workspace {
             return false;
         };
         match answer {
-            KeyAnswer::Allow => {
-                if self.allow_visible_request(id, cx) {
-                    let id = id.to_owned();
-                    self.composer.edit(cx, |composer, _| composer.note = None);
-                    self.answer_tool_request(id, Decision::Allow, None, cx);
-                }
-            }
+            KeyAnswer::Allow => self.answer(Decision::Allow, None, None, None, cx),
             KeyAnswer::CloseReason => self.close_deny_reason(window, cx),
             KeyAnswer::ClearReason => {
                 let reason = view.dock.reason.clone();

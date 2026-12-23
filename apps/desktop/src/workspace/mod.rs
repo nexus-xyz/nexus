@@ -2427,27 +2427,11 @@ impl Workspace {
 
     /// A Code session's notification was clicked (`notify.rs`): open its session, or its pull request page for a
     /// pull request change.
-    pub fn open_notified(
-        &mut self,
-        thread_id: &str,
-        pull: bool,
-        review: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn open_notified(&mut self, thread_id: &str, pull: bool, window: &mut Window, cx: &mut Context<Self>) {
         if pull {
             self.open_pull(thread_id, window, cx);
         } else {
             self.open_code(thread_id, window, cx);
-            let id = self.session_key(thread_id).id().to_string();
-            if let Some(request) = review
-                && let View::Code(view) = &mut self.view
-                && view.id == id
-            {
-                view.dock.permissions.review(request, &view.blocks);
-                let pending = view.dock.permissions.current(&view.blocks);
-                view.dock.follow(pending, cx);
-            }
         }
         cx.notify();
     }

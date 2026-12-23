@@ -33,16 +33,15 @@ impl Workspace {
     ) {
         let View::Code(view) = &mut self.view else { return };
         let queue = &mut view.dock.permissions;
-        let closed_review = queue.reviewing;
-        if closed_review {
+        if queue.reviewing {
             queue.reviewing = false;
         } else if review {
             queue.collapsed = false;
-            let first = queue
+            queue.open = queue
                 .pending(&view.blocks)
                 .first()
-                .and_then(|block| tool_request(block));
-            queue.select(first.map(str::to_owned));
+                .and_then(|block| tool_request(block))
+                .map(str::to_owned);
             queue.reviewing = small;
             queue.scroll.set_offset(point(px(0.), px(0.)));
         } else {
@@ -51,9 +50,6 @@ impl Workspace {
         view.dock.menu = None;
         view.dock.permissions.keep_focus = true;
         view.dock.keys.card.focus(window, cx);
-        if closed_review {
-            self.dock_request_changed(cx);
-        }
         cx.notify();
     }
 
@@ -64,8 +60,8 @@ impl Workspace {
         }
         view.dock.permissions.keep_focus = true;
         view.dock.keys.card.focus(window, cx);
-        let queue = &mut view.dock.permissions;
-        queue.select((queue.open() != Some(&id)).then_some(id));
+        view.dock.permissions.open = (view.dock.permissions.open.as_ref() != Some(&id)).then_some(id);
+        view.dock.permissions.noting = false;
         view.dock.menu = None;
         view.dock.reason.update(cx, |state, cx| state.set_value("", window, cx));
         let pending = view.dock.permissions.current(&view.blocks);
@@ -84,7 +80,7 @@ impl Workspace {
             && let Some(ix) = queue
                 .pending(&view.blocks)
                 .iter()
-                .position(|block| tool_request(block) == queue.open())
+                .position(|block| tool_request(block) == queue.open.as_deref())
         {
             queue.scroll.scroll_to_item(ix + 1);
         }
@@ -111,10 +107,7 @@ impl Workspace {
         view.dock.permissions.keep_focus = true;
         view.dock.menu = None;
         let reason = view.dock.reason.clone();
-        reason.update(cx, |state, cx| {
-            state.set_value("", window, cx);
-            state.focus(window, cx);
-        });
+        reason.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
@@ -126,18 +119,6 @@ impl Workspace {
         reason.update(cx, |state, cx| state.set_value("", window, cx));
         window.focus(&card, cx);
         cx.notify();
-    }
-
-    pub(super) fn allow_visible_request(&self, id: &str, cx: &mut Context<Self>) -> bool {
-        let View::Code(view) = &self.view else { return false };
-        if self.org_scope.active_board().is_some() {
-            return false;
-        }
-        let visible = view.dock.permissions.reveal_before_allow(id);
-        if !visible {
-            cx.notify();
-        }
-        visible
     }
 
     pub(super) fn answer_tool_request(
@@ -208,15 +189,8 @@ impl Workspace {
         let id = id.to_owned();
         match act {
             RequestAct::Toggle => self.toggle_permission(id, window, cx),
-            RequestAct::Allow => {
-                if self.allow_visible_request(&id, cx) {
-                    self.answer_tool_request(id, Decision::Allow, None, cx);
-                }
-            }
+            RequestAct::Allow => self.answer_tool_request(id, Decision::Allow, None, cx),
             RequestAct::AllowSession => {
-                if !self.allow_visible_request(&id, cx) {
-                    return;
-                }
                 let View::Code(view) = &self.view else { return };
                 let rule = view.blocks.iter().find_map(|block| match block {
                     Block::Approval {
@@ -230,10 +204,7 @@ impl Workspace {
             }
             RequestAct::Deny => {
                 let simple = self.simple_approvals();
-                let message = if !simple
-                    && let View::Code(view) = &mut self.view
-                    && view.dock.permissions.notes_request(&id)
-                {
+                let message = if !simple && let View::Code(view) = &mut self.view {
                     let message = view.dock.reason.read(cx).value().trim().to_string();
                     view.dock.reason.update(cx, |state, cx| state.set_value("", window, cx));
                     Some(message).filter(|message| !message.is_empty())
@@ -286,7 +257,6 @@ impl Workspace {
             this.update(cx, |this, cx| this.request_act(id, act, window, cx)).ok();
         });
         let mut footer = None;
-        let mut selected_row = None;
         let mut rows = Vec::new();
         for block in pending {
             let Block::Approval {
@@ -302,7 +272,7 @@ impl Workspace {
             };
             let busy = queue.is_busy(request_id);
             let rules = if simple { Vec::new() } else { describe_all(suggestions) };
-            let open = (queue.open() == Some(request_id)).then(|| OpenRequest {
+            let open = (queue.open.as_ref() == Some(request_id)).then(|| OpenRequest {
                 mark: match agent {
                     Some(agent) => super::model_menu::maker_mark(super::new_code::agent_maker(agent), 14., palette),
                     None => glyph(super::code_view::tool_icon(tool), palette.icon).into_any_element(),
@@ -338,9 +308,6 @@ impl Workspace {
                 },
                 open,
             };
-            if request.open.is_some() {
-                selected_row = Some(rows.len());
-            }
             let (row, answers) = permission::request_row(request, &on, palette);
             rows.push(row);
             footer = footer.or(answers);
@@ -360,7 +327,6 @@ impl Workspace {
             label,
             limit,
             rows,
-            selected_row,
             footer,
             focus: &view.dock.keys.card,
         };
@@ -400,7 +366,7 @@ fn render_rules(
             })
             .when(!busy, |button| {
                 button.on_click(cx.listener(move |this, _, _, cx| {
-                    this.answer_tool_request(id.clone(), Decision::AllowSession, Some(rule.index), cx);
+                    this.answer_tool_request(id.clone(), Decision::AllowSession, Some(rule.index), cx)
                 }))
             }),
             palette,

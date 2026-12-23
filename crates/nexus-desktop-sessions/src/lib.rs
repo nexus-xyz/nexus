@@ -17,7 +17,6 @@ pub mod editor_choice;
 pub mod held_back;
 pub mod machine_source;
 pub mod machines;
-mod notification_approval;
 pub mod now_line;
 pub mod outgoing;
 pub mod outside;

@@ -121,17 +121,6 @@ pub fn message(event: &WbEvent, asker: Option<&str>) -> Option<String> {
     })
 }
 
-/// The action text a command or URL notification actually shows.
-pub(crate) fn shown_action(tool: &str, input: &Value) -> Option<String> {
-    let field = match tool {
-        "Bash" => "command",
-        "WebFetch" => "url",
-        _ => return None,
-    };
-    let action = cut(text(input, field), ASK_CHARS);
-    (!action.is_empty()).then_some(action)
-}
-
 /// What an approval asks for: the command, the file, the question, or the tool.
 fn ask(tool: &str, input: &Value, description: Option<&str>) -> String {
     let path = || {
@@ -147,10 +136,14 @@ fn ask(tool: &str, input: &Value, description: Option<&str>) -> String {
     let said = match tool {
         "AskUserQuestion" => return question(input),
         "ExitPlanMode" => return "Has a plan for you to approve".into(),
-        "Bash" => shown_action(tool, input).map(|action| format!("Wants to run: {action}")),
+        "Bash" => Some(text(input, "command"))
+            .filter(|command| !command.is_empty())
+            .map(|command| format!("Wants to run: {}", cut(command, ASK_CHARS))),
         "Write" => path().map(|path| format!("Wants to write: {path}")),
         "Edit" | "MultiEdit" | "NotebookEdit" => path().map(|path| format!("Wants to edit: {path}")),
-        "WebFetch" => shown_action(tool, input).map(|action| format!("Wants to fetch: {action}")),
+        "WebFetch" => Some(text(input, "url"))
+            .filter(|url| !url.is_empty())
+            .map(|url| format!("Wants to fetch: {}", cut(url, ASK_CHARS))),
         _ => match tool.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
             Some((server, name)) if !server.is_empty() && !name.is_empty() => {
                 Some(format!("Wants to use {name} ({server})"))

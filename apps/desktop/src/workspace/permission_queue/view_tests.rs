@@ -4,7 +4,7 @@ use crate::workspace::{Auth, machine_source::MachineSource};
 use core::prelude::v1::test;
 use gpui_kit::{TestAppContext, VisualTestContext};
 use serde_json::json;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 struct QueueView {
     workspace: Entity<Workspace>,
@@ -121,91 +121,8 @@ fn real_permission_actions_fit_after_resize_and_collapsed_requests_stay_visible(
             unreachable!()
         };
         assert!(view.dock.permissions.reviewing);
-        assert_eq!(view.dock.permissions.open(), Some("request-0"));
+        assert_eq!(view.dock.permissions.open.as_deref(), Some("request-0"));
     });
-}
-
-#[gpui_kit::test]
-fn opening_a_notification_scrolls_to_its_offscreen_request(cx: &mut TestAppContext) {
-    let _agents = crate::code_run::fixture_agents(Vec::new());
-    let (queue, cx) = fixture(cx);
-    let workspace = queue.read_with(cx, |queue, _| queue.workspace.clone());
-    let reviewed_row_is_visible = |cx: &mut VisualTestContext| {
-        workspace.read_with(cx, |workspace, _| {
-            let View::Code(view) = &workspace.view else {
-                unreachable!()
-            };
-            let scroll = &view.dock.permissions.scroll;
-            let row = scroll.bounds_for_item(98).expect("the request row is laid out");
-            let top = row.top() + scroll.offset().y;
-            let body = scroll.bounds();
-            top >= body.top() && top < body.bottom()
-        })
-    };
-
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(
-        !reviewed_row_is_visible(cx),
-        "the request starts below the scroll viewport"
-    );
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open_notified("tray-test", false, Some("request-98".into()), window, cx);
-    });
-    queue.update(cx, |_, cx| cx.notify());
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-
-    assert!(cx.debug_bounds("permission-allow-request-98").is_some());
-    assert!(
-        reviewed_row_is_visible(cx),
-        "the row behind the Allow footer is visible"
-    );
-}
-
-#[gpui_kit::test]
-fn denying_a_notified_request_leaves_the_previous_draft_behind(cx: &mut TestAppContext) {
-    use crate::workspace::runs::{Runs, Source};
-    use futures::channel::oneshot;
-
-    let _agents = crate::code_run::fixture_agents(Vec::new());
-    let (queue, cx) = fixture(cx);
-    let workspace = queue.read_with(cx, |queue, _| queue.workspace.clone());
-    let answers: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
-    let sent = answers.clone();
-    let runs = Runs::deferred_source(
-        Source::Machine("box".into()),
-        Arc::new(move |name, args| {
-            if name == "wb_approve" {
-                sent.lock().unwrap().push(args);
-            }
-            let (send, receive) = oneshot::channel();
-            let _ = send.send(Ok(serde_json::Value::Null));
-            receive
-        }),
-    );
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace.code_state.run_fixtures.insert("tray-test".into(), runs);
-        workspace.request_act("request-0", RequestAct::Reason, window, cx);
-        let View::Code(view) = &mut workspace.view else {
-            unreachable!()
-        };
-        view.dock.reason.update(cx, |state, cx| {
-            state.set_value("Reason for the first request", window, cx)
-        });
-        workspace.open_notified("tray-test", false, Some("request-1".into()), window, cx);
-    });
-    queue.update(cx, |_, cx| cx.notify());
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    let deny = cx
-        .debug_bounds("permission-deny-request-1")
-        .expect("the notified request is open");
-    cx.simulate_click(deny.center(), Modifiers::default());
-    cx.run_until_parked();
-
-    let answers = answers.lock().unwrap();
-    assert_eq!(answers.len(), 1);
-    assert_eq!(answers[0]["requestId"], "request-1");
-    assert_eq!(answers[0]["decision"], "deny");
-    assert_eq!(answers[0]["message"], serde_json::Value::Null);
 }
 
 /// One Bash request whose command fills the tray, with a rule to remember.
@@ -271,6 +188,3 @@ fn remember_shows_its_rules_inside_the_tray(cx: &mut TestAppContext) {
         "the rule {rule:?} must show inside the tray {tray:?}"
     );
 }
-
-#[path = "review_tests.rs"]
-mod review_tests;

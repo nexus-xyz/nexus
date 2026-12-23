@@ -238,7 +238,6 @@ impl CodeSession {
                 if enters(event)
                     && !this.dock.keys.arming(Instant::now())
                     && let Some(pending) = this.pending()
-                    && this.dock.permissions.notes_request(&pending.request)
                 {
                     this.deny(pending.request, window, cx);
                 }
@@ -315,7 +314,7 @@ impl CodeSession {
             return false;
         };
         match answer {
-            KeyAnswer::Allow => self.allow_visible(pending.request, Decision::Allow, cx),
+            KeyAnswer::Allow => self.send_answer(pending.request, Answer::of(Decision::Allow), cx),
             KeyAnswer::ClearReason => self.dock.empty_reason(window, cx),
             KeyAnswer::CloseReason => {
                 self.dock.permissions.noting = false;
@@ -455,16 +454,13 @@ impl CodeSession {
     pub(super) fn request_act(&mut self, id: &str, act: RequestAct, window: &mut Window, cx: &mut Context<Self>) {
         match act {
             RequestAct::Toggle => self.toggle_permission(id, window, cx),
-            RequestAct::Allow => self.allow_visible(id.to_owned(), Decision::Allow, cx),
-            RequestAct::AllowSession => self.allow_visible(id.to_owned(), Decision::AllowSession, cx),
-            RequestAct::QuickAllow => self.send_answer(id.to_owned(), Answer::of(Decision::Allow), cx),
+            RequestAct::Allow | RequestAct::QuickAllow => {
+                self.send_answer(id.to_owned(), Answer::of(Decision::Allow), cx);
+            }
+            RequestAct::AllowSession => self.send_answer(id.to_owned(), Answer::of(Decision::AllowSession), cx),
             RequestAct::QuickDeny => self.send_answer(id.to_owned(), Answer::of(Decision::Deny), cx),
             RequestAct::Deny => self.deny(id.to_owned(), window, cx),
             RequestAct::Reason => {
-                if self.dock.permissions.open() != Some(id) {
-                    return;
-                }
-                self.dock.empty_reason(window, cx);
                 self.dock.permissions.noting = true;
                 self.dock.permissions.keep_focus = true;
                 if let Some(fields) = &self.dock.fields {
@@ -481,29 +477,19 @@ impl CodeSession {
         }
     }
 
-    fn allow_visible(&mut self, request: String, decision: Decision, cx: &mut Context<Self>) {
-        if self.dock.permissions.reveal_before_allow(&request) {
-            self.send_answer(request, Answer::of(decision), cx);
-        } else {
-            cx.notify();
-        }
-    }
-
-    /// Denies, with the reason typed for this request, if any.
+    /// Denies, with the reason typed, if any.
     fn deny(&mut self, request: String, window: &mut Window, cx: &mut Context<Self>) {
-        let mut answer = Answer::of(Decision::Deny);
-        if self.dock.permissions.notes_request(&request) {
-            let reason = self.dock.fields.as_ref().map(|fields| fields.reason.read(cx).value());
-            answer = answer.saying(reason.unwrap_or_default().trim().to_owned());
-            self.dock.empty_reason(window, cx);
-        }
-        self.send_answer(request, answer, cx);
+        let reason = self.dock.fields.as_ref().map(|fields| fields.reason.read(cx).value());
+        let reason = reason.unwrap_or_default().trim().to_owned();
+        self.dock.empty_reason(window, cx);
+        self.send_answer(request, Answer::of(Decision::Deny).saying(reason), cx);
     }
 
     fn toggle_permission(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let queue = &mut self.dock.permissions;
         queue.keep_focus = true;
-        queue.select((queue.open() != Some(id)).then(|| id.to_owned()));
+        queue.open = (queue.open.as_deref() != Some(id)).then(|| id.to_owned());
+        queue.noting = false;
         window.focus(&self.dock.keys.card, cx);
         self.dock.empty_reason(window, cx);
         self.dock.follow(&self.asks.blocks, cx);
@@ -519,7 +505,7 @@ impl CodeSession {
         } else if small || act == TrayAct::Review {
             queue.collapsed = false;
             let first = queue.pending(&self.asks.blocks).first().copied().and_then(tool_request);
-            queue.select(first.map(str::to_owned));
+            queue.open = first.map(str::to_owned);
             queue.reviewing = small;
             queue.scroll.set_offset(point(px(0.), px(0.)));
         } else {
