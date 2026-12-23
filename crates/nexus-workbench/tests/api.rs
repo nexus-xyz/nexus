@@ -1778,6 +1778,7 @@ async fn schedules_are_kept_over_the_wire() {
             "maxRunsPerDay",
             "model",
             "nextRunAt",
+            "overlap",
             "permissionMode",
             "projectId",
             "prompt",
