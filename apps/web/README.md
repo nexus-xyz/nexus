@@ -87,7 +87,7 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - Enter sends and Shift + Enter starts a line. While an answer comes, Enter puts the message in line and Escape stops
   the answer. Each chat keeps its own unsent text, also over a reload or a new
   sign-in in the same tab (`src/composer.rs`). A message that the server does not have yet comes back to the composer,
-  and the next session's project stays too.
+  and what the person picked for the next session stays too: its project, model, reasoning and permissions.
 - Tab moves between the composer and the sidebar's rows; Enter presses a row. Page Up, Page Down, Home and End scroll
   the open chat.
 - A long chat lays out only the messages on screen (`src/transcript.rs`). It follows a growing answer only while the

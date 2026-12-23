@@ -70,6 +70,18 @@ export default {
   "pick what a new Code session runs with, light": picks.light,
   "pick what a new Code session runs with, dark": picks.dark,
 
+  async "a reload keeps the picks of a new Code session"(t) {
+    serve(t);
+    const app = await openNew(t);
+    await pickProject(t, app, 1);
+    await keys(app, "Tab", "Enter"); await app.page.keyboard.type("haiku"); await keys(app, "Enter"); await app.wait(300);
+    await keys(app, "Tab", "Enter", ...tabs(PLAN), "Enter"); await keys(app, "Escape"); await t.shot("picked");
+    await app.page.reload(); await app.ready(); await app.quiet(); await t.shot("reloaded");
+    await app.focusComposer(); await app.page.keyboard.type("Fix the sign-in page"); await keys(app, "Enter");
+    const [started] = await starts(t, app);
+    t.check(started?.model === HAIKU.id && started.mode === "plan", `the session starts with the picks, got ${settings(started ?? {})}`);
+  },
+
   async "change an open Code session"(t) {
     const app = await openCode(t);
     await t.shot("chip");

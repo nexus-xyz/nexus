@@ -13,6 +13,7 @@ use nexus_protocol::ops::{ConfigureSession, ListModels, ResolveSessionStart};
 use nexus_protocol::rows::{AgentModels, SessionRow};
 use nexus_protocol::start::{ResolveSessionStartAnswer, StartIntent};
 use nexus_protocol_client::{CallError, Client};
+use serde::{Deserialize, Serialize};
 
 use super::{Cloud, in_the_cloud};
 use crate::conversation::change;
@@ -25,7 +26,8 @@ const AUTO: [&str; 3] = ["", "auto", "nexus/auto"];
 const SWITCH: [&str; 2] = ["claude", "codex"];
 
 /// Settings of a session, or a change of them. Absent: as it is. Empty: the default.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub agent: Option<String>,
     pub model: Option<String>,
@@ -77,6 +79,16 @@ impl Settings {
     }
 }
 
+/// What the person picked for the sessions they start next. It stays from one to the next, and over a reload.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Next {
+    /// A chat's model.
+    pub model: Option<String>,
+    /// A Code session's settings.
+    pub code: Settings,
+}
+
 /// The session whose settings show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subject {
@@ -113,9 +125,7 @@ pub(super) struct Held {
     agents: Vec<AgentModels>,
     /// Every one of those models once, for a chat.
     models: Rc<[Choice]>,
-    /// The model of the next new chat. It stays from one to the next, as the next new Code session's settings do.
-    pub(super) chat_model: Option<String>,
-    code: Settings,
+    pub(super) next: Next,
     /// The changes of a session that the server has not answered yet.
     changing: HashMap<String, Settings>,
     /// The server's answers, and what it was asked since the menu last opened.
@@ -124,6 +134,16 @@ pub(super) struct Held {
 }
 
 impl Cloud {
+    pub fn next(&self) -> &Next {
+        &self.settings.next
+    }
+
+    /// Another page of this tab had `next` picked.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub fn pick_next(&mut self, next: Next) {
+        self.settings.next = next;
+    }
+
     /// Asks for the models, and the efforts and modes, again: an organization's rules can change.
     pub fn read_models(&mut self, cx: &mut Context<Self>) {
         self.settings.asked.clear();
@@ -151,11 +171,11 @@ impl Cloud {
             Subject::Chat(Some(id)) | Subject::Code(id) => id,
             Subject::Chat(None) => {
                 return Settings {
-                    model: self.settings.chat_model.clone(),
+                    model: self.settings.next.model.clone(),
                     ..Settings::default()
                 };
             }
-            Subject::NewCode(_) => return self.settings.code.clone(),
+            Subject::NewCode(_) => return self.settings.next.code.clone(),
         };
         let row = self.row(id).map(Settings::of).unwrap_or_default();
         let mut now = match self.settings.changing.get(id) {
@@ -278,10 +298,10 @@ impl Cloud {
     pub fn configure(&mut self, subject: &Subject, change: Settings, cx: &mut Context<Self>) {
         cx.notify();
         match subject {
-            Subject::Chat(None) => self.settings.chat_model = change.named().model,
+            Subject::Chat(None) => self.settings.next.model = change.named().model,
             Subject::NewCode(_) => {
-                let code = std::mem::take(&mut self.settings.code);
-                self.settings.code = code.with(&change).named();
+                let code = std::mem::take(&mut self.settings.next.code);
+                self.settings.next.code = code.with(&change).named();
             }
             Subject::Chat(Some(id)) | Subject::Code(id) => self.configure_open(id.clone(), subject, change, cx),
         }
