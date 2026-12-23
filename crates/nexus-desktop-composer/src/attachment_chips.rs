@@ -10,6 +10,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::artifact_refs::ArtifactRef;
 use nexus_desktop_ui::attachments::Draft;
+use nexus_desktop_ui::buttons::focusable;
 use nexus_desktop_ui::format;
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::library::Kind;
@@ -104,7 +105,7 @@ pub fn artifact_chips(
             };
             let button = action.map(|(button, label, action)| {
                 let id = ElementId::NamedInteger(button.into(), attachment_id);
-                crate::file_card::close_button(id, label, palette)
+                focusable(crate::file_card::close_button(id, label, palette), palette)
                     .on_click(move |_, window, cx| action(attachment_id, window, cx))
                     .into_any_element()
             });

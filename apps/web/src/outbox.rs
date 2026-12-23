@@ -1,20 +1,21 @@
 //! The messages the person sent that the chat's events do not tell of yet: on their way, or waiting for their turn.
 
 use gpui_kit::SharedString;
+use nexus_desktop_ui::attachments::Draft;
 use nexus_protocol::session::{EventBody, QueuedMessage, StoredEvent};
 use nexus_protocol::wire::Seq;
 use nexus_session_types::event::WbEvent;
 
-use crate::images::{Attached, Message};
+use crate::images::Message;
 use crate::notice;
 
 /// One message, until its own event arrives.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Sent {
     /// The `idempotencyKey` it goes with, each time it goes.
     pub key: String,
     pub text: SharedString,
-    pub images: Vec<Attached>,
+    pub images: Draft,
     /// Its images still go up, so no event is this message.
     uploading: bool,
     /// Its turn, once the server took it.

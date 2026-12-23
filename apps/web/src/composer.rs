@@ -6,10 +6,11 @@ use std::collections::HashMap;
 use gpui_kit::component::input::{Position, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, Entity, KeyBinding, Window, actions, div};
+use nexus_desktop_ui::attachments::{Attachment, Draft};
 use serde::{Deserialize, Serialize};
 
 use crate::cloud::settings::Next;
-use crate::images::{Attached, Message};
+use crate::images::Message;
 
 actions!(composer, [NextControl, PreviousControl, PageUp, PageDown, Stop]);
 
@@ -75,7 +76,9 @@ pub struct Drafts {
     /// Text for the open chat's field, from a message that did not go out.
     returned: String,
     /// Not kept over a page load: a tab's storage is too small for them.
-    images: HashMap<Chat, Vec<Attached>>,
+    images: HashMap<Chat, Draft>,
+    /// What a chat with none has.
+    nothing: Draft,
 }
 
 impl Drafts {
@@ -112,29 +115,31 @@ impl Drafts {
         }
     }
 
-    pub fn images(&self, chat: &Chat) -> &[Attached] {
-        self.images.get(chat).map_or(&[], Vec::as_slice)
+    pub fn images(&self, chat: &Chat) -> &Draft {
+        self.images.get(chat).unwrap_or(&self.nothing)
     }
 
-    pub fn attach(&mut self, chat: Chat, image: Attached) {
-        self.images.entry(chat).or_default().push(image);
+    pub fn attach(&mut self, chat: Chat, attachment: Attachment) {
+        self.images.entry(chat).or_default().push(attachment);
     }
 
-    /// The person took image `id` out.
+    /// The person took attachment `id` out.
     pub fn detach(&mut self, chat: &Chat, id: u64) {
         if let Some(images) = self.images.get_mut(chat) {
-            images.retain(|image| image.id() != id);
+            images.remove(id);
         }
     }
 
-    /// The images of `chat`, which go out now.
-    pub fn take_images(&mut self, chat: &Chat) -> Vec<Attached> {
+    /// The images and files of `chat`, which go out now.
+    pub fn take_images(&mut self, chat: &Chat) -> Draft {
         self.images.remove(chat).unwrap_or_default()
     }
 
     /// `message` did not go out: `chat`'s composer gets it back.
     pub fn give_back(&mut self, chat: Chat, Message { text, images }: Message) {
-        self.images.entry(chat.clone()).or_default().splice(0..0, images);
+        let kept = self.images.entry(chat.clone()).or_default();
+        kept.images.splice(0..0, images.images);
+        kept.files.splice(0..0, images.files);
         let kept = if chat == self.open {
             &mut self.returned
         } else {
@@ -171,7 +176,7 @@ impl Drafts {
             returned: kept.remove(&None).unwrap_or_default(),
             open: None,
             kept,
-            images: HashMap::new(),
+            ..Drafts::default()
         }
     }
 }

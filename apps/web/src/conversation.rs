@@ -49,7 +49,7 @@ enum Source {
 }
 
 /// What the app hears of a chat.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Told {
     /// This message did not go out, or was taken back: the composer gets it.
     Unsent(Message),

@@ -156,7 +156,7 @@ fn a_file_dropped_on_a_channel_does_not_go_to_the_chat_behind(cx: &mut TestAppCo
             })
         });
         draw(cx);
-        app.read_with(cx, |app, _| app.drafts.images(&app.open().id).len())
+        app.read_with(cx, |app, _| app.drafts.images(&app.open().id).all().count())
     };
     click("channels", cx);
     assert_eq!(drop_one(cx), 0);

@@ -55,7 +55,7 @@ pub enum Listed {
 }
 
 /// This message did not go out, or was taken back: it belongs in the composer of the chat, or of the new chat.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Unsent {
     pub chat: Option<String>,
     pub message: Message,

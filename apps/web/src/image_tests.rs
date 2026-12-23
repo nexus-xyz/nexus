@@ -35,7 +35,7 @@ fn dot() -> Vec<u8> {
 }
 
 fn attached(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> usize {
-    app.read_with(cx, |app, _| app.drafts.images(&app.open().id).len())
+    app.read_with(cx, |app, _| app.drafts.images(&app.open().id).all().count())
 }
 
 #[gpui_kit::test]
@@ -119,7 +119,7 @@ fn a_paste_says_why_it_takes_no_image(cx: &mut TestAppContext) {
     paste(&app, dot(), cx);
     assert_eq!(note(cx).as_deref(), Some("A message takes at most 8 images."));
     assert_eq!(attached(&app, cx), 8);
-    let id = app.read_with(cx, |app, _| app.drafts.images(&app.open().id)[0].id());
+    let id = app.read_with(cx, |app, _| app.drafts.images(&app.open().id).images[0].id);
     app.update(cx, |app, _| app.drafts.detach(&app.open().id.clone(), id));
     paste(&app, b"not an image".to_vec(), cx);
     assert_eq!(
@@ -149,8 +149,9 @@ fn dropped_files_go_up_with_the_message(cx: &mut TestAppContext) {
     server.settle(cx);
     let uploads = server.calls("uploadAttachment");
     let sent = |at: usize| (uploads[at]["name"].as_str(), uploads[at]["mediaType"].as_str());
-    assert_eq!(sent(0), (Some("sales.csv"), Some("text/csv")));
-    assert_eq!(sent(1), (Some("dot.png"), Some("image/png")));
+    // Images first, as their cards show.
+    assert_eq!(sent(0), (Some("dot.png"), Some("image/png")));
+    assert_eq!(sent(1), (Some("sales.csv"), Some("text/csv")));
     let message = &server.calls("sendSessionMessage")[0];
     assert_eq!(message["text"], "Sum it");
     assert_eq!(message["attachments"].as_array().map(Vec::len), Some(2));

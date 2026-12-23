@@ -127,6 +127,20 @@ impl Attachment {
     }
 }
 
+/// A prepared image or data file, ready to send.
+impl From<message_image::Prepared> for Attachment {
+    fn from(file: message_image::Prepared) -> Attachment {
+        Attachment {
+            artifact: None,
+            id: next_id(),
+            name: file.name,
+            bytes: Arc::new(file.bytes),
+            media_type: Some(file.media_type).filter(|media_type| is_image_type(Some(media_type))),
+            thumbnail: file.thumbnail,
+        }
+    }
+}
+
 /// What the composer holds besides its text.
 #[derive(Debug, Clone, Default)]
 pub struct Draft {
@@ -145,6 +159,14 @@ impl Draft {
     /// Images first, then files: the order the chips show.
     pub fn all(&self) -> impl Iterator<Item = &Attachment> {
         self.images.iter().chain(&self.files)
+    }
+
+    /// Adds one that fits, after the others of its kind.
+    pub fn push(&mut self, attachment: Attachment) {
+        match attachment.media_type {
+            Some(_) => self.images.push(attachment),
+            None => self.files.push(attachment),
+        }
     }
 
     pub fn remove(&mut self, id: u64) {
@@ -495,15 +517,7 @@ fn fit_files(files: Vec<Incoming>) -> (Vec<Incoming>, Vec<String>) {
 
 /// One image to send, or why not ([`message_image::prepare`]).
 fn prepare_image(file: &Incoming, bytes: &[u8]) -> Result<Attachment, String> {
-    let image = message_image::prepare(&file.name, file.media_type.as_deref(), bytes)?;
-    Ok(Attachment {
-        artifact: None,
-        id: next_id(),
-        name: image.name,
-        bytes: Arc::new(image.bytes),
-        media_type: Some(image.media_type),
-        thumbnail: image.thumbnail,
-    })
+    message_image::prepare(&file.name, file.media_type.as_deref(), bytes).map(Attachment::from)
 }
 
 /// Add `prepared` to the draft as it is now, which another attach may have changed meanwhile, and say what was left

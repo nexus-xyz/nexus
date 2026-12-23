@@ -1,18 +1,16 @@
 //! Images and data files in a chat's message, as Desktop takes them (`nexus_desktop_ui::{message_image, message_file}`):
 //! a person pastes, drops or picks one, it shows as a card over the text, and goes up with the message.
 
-use std::fmt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::rc::Rc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures::future::LocalBoxFuture;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClipboardEntry, ClipboardItem, Context, ElementId, Entity, SharedString, Window, div, px};
-use nexus_desktop_transcript::attached_files::kind;
-use nexus_desktop_transcript::file_card::{FileCard, arriving, close_button, detail, file_card};
+use gpui_kit::{App, ClipboardEntry, ClipboardItem, Context, Entity, SharedString, Window, div, px};
+use nexus_desktop_composer::attachment_chips::{OnChip, attachment_chips};
+use nexus_desktop_ui::attachments::{Attachment, Draft};
 use nexus_desktop_ui::buttons::focusable;
 use nexus_desktop_ui::composer_parts::{attach_ring, drop_overlay};
 use nexus_desktop_ui::i18n::tr;
@@ -35,80 +33,40 @@ pub(crate) const NOT_IN_CODE: &str = "Code sessions can't take images or files i
 const NOT_IN_SAMPLES: &str = "Sample chats can't take images or files.";
 const NOT_THIS: &str = "A chat takes images and data files (CSV, JSON, text and Excel).";
 
-/// An image or a data file, ready to send.
-#[derive(Clone)]
-pub struct Attached {
-    id: u64,
-    image: Arc<Prepared>,
-}
-
-impl Attached {
-    pub(crate) fn new(image: Prepared) -> Attached {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        Attached {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
-            image: Arc::new(image),
-        }
-    }
-
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
-    fn is_image(&self) -> bool {
-        is_image_type(Some(self.image.media_type))
-    }
-}
-
-impl PartialEq for Attached {
-    fn eq(&self, other: &Attached) -> bool {
-        self.id == other.id
-    }
-}
-
-impl Eq for Attached {}
-
-impl fmt::Debug for Attached {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Attached({}, {})", self.id, self.image.name)
-    }
-}
-
 /// What a person sends in a chat.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct Message {
     pub text: String,
-    pub images: Vec<Attached>,
+    pub images: Draft,
 }
 
 impl From<String> for Message {
     fn from(text: String) -> Message {
         Message {
             text,
-            images: Vec::new(),
+            images: Draft::default(),
         }
     }
 }
 
 /// The line under a message that says what came with it, in Gateway's words for a stored one. None: nothing did.
-pub fn names(images: &[Attached]) -> Option<SharedString> {
-    let names: Vec<&str> = images.iter().map(|one| one.image.name.as_str()).collect();
+pub fn names(images: &Draft) -> Option<SharedString> {
+    let names: Vec<&str> = images.all().map(|one| one.name.as_str()).collect();
     (!names.is_empty()).then(|| format!("Attached: {}", names.join(", ")).into())
 }
 
 /// Why a message with `had` does not take `next` too.
-fn no_room(had: &[Attached], next: &Attached) -> Option<String> {
-    let total: usize = had.iter().chain([next]).map(|one| one.image.bytes.len()).sum();
-    let alike = had.iter().filter(|one| one.is_image() == next.is_image()).count();
-    if next.is_image() && alike == had.len() {
-        return message_image::no_room(alike, total);
-    }
-    if next.is_image() {
+fn no_room(had: &Draft, next: &Attachment) -> Option<String> {
+    let total: usize = had.all().chain([next]).map(Attachment::size).sum();
+    if next.media_type.is_some() {
+        if had.files.is_empty() {
+            return message_image::no_room(had.images.len(), total);
+        }
         // The files count in the total, so its words name both.
-        if let Some(why) = message_image::no_room(alike, 0) {
+        if let Some(why) = message_image::no_room(had.images.len(), 0) {
             return Some(why);
         }
-    } else if alike >= FILE_COUNT {
+    } else if had.files.len() >= FILE_COUNT {
         return Some(format!("A message takes at most {FILE_COUNT} files."));
     }
     let most = IMAGE_TOTAL_BYTES / (1024 * 1024);
@@ -116,18 +74,19 @@ fn no_room(had: &[Attached], next: &Attached) -> Option<String> {
 }
 
 /// Sends `images` to the server for a message in `session`, and gives their ids there.
-pub async fn upload(client: Client, session: String, images: Vec<Attached>) -> Result<Vec<String>, CallError> {
+pub async fn upload(client: Client, session: String, images: Draft) -> Result<Vec<String>, CallError> {
     let mut ids = Vec::new();
-    for Attached { image, .. } in images {
+    for one in images.all() {
+        let media_type = one.media_type.or_else(|| data_file_type(&one.name));
         let upload = Client::new_key();
-        let mut chunks = image.bytes.chunks(CHUNK).peekable();
+        let mut chunks = one.bytes.chunks(CHUNK).peekable();
         while let Some(chunk) = chunks.next() {
             let done = chunks.peek().is_none();
             let args = UploadAttachmentArgs {
                 session: Some(session.clone()),
                 upload: upload.clone(),
-                name: image.name.clone(),
-                media_type: image.media_type.to_owned(),
+                name: one.name.clone(),
+                media_type: media_type.unwrap_or("application/octet-stream").to_owned(),
                 data: STANDARD.encode(chunk),
                 done,
                 idempotency_key: Client::new_key(),
@@ -326,7 +285,7 @@ impl NexusWeb {
             let (mut ready, mut problem) = (Vec::new(), None);
             for file in offered {
                 match self::ready(file, cx).await {
-                    Ok(file) => ready.push(Attached::new(file)),
+                    Ok(file) => ready.push(Attachment::from(file)),
                     Err(why) => problem = Some(why),
                 }
             }
@@ -339,7 +298,7 @@ impl NexusWeb {
     fn attached(
         &mut self,
         chat: &Entity<Conversation>,
-        ready: Vec<Attached>,
+        ready: Vec<Attachment>,
         mut problem: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -365,31 +324,15 @@ impl NexusWeb {
         }
     }
 
-    /// The images and files of the open chat's message, over its text.
+    /// The images and files of the open chat's message, over its text: Desktop's cards.
     pub(crate) fn render_images(&self, palette: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let images = self.drafts.images(&self.open().id);
-        let cards = images.iter().map(|one| {
-            let (id, image) = (one.id, &one.image);
-            let kind = kind(&image.name);
-            let word = if one.is_image() { tr("Image") } else { tr(kind.word) };
-            let button = ElementId::NamedInteger("remove-attachment".into(), id);
-            let remove = focusable(close_button(button, tr("Remove"), palette), palette).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.drafts.detach(&this.open().id.clone(), id);
-                    cx.notify();
-                },
-            ));
-            let card = FileCard {
-                id: ElementId::NamedInteger("composer-image".into(), id),
-                name: image.name.clone().into(),
-                label: kind.label.into(),
-                detail: detail(&word, image.bytes.len()).into(),
-                thumbnail: image.thumbnail.clone(),
-                progress: None,
-            };
-            arriving(file_card(card, Some(remove.into_any_element()), palette), id)
-        });
-        let cards = (!images.is_empty()).then(|| h_flex().flex_wrap().gap(px(6.)).children(cards));
+        let remove: OnChip = Rc::new(cx.processor(|this: &mut Self, id, _, cx| {
+            this.drafts.detach(&this.open().id.clone(), id);
+            cx.notify();
+        }));
+        let cards = (!images.is_empty())
+            .then(|| attachment_chips("composer-attachment", images, palette, Some(remove), None, None));
         let preparing = (self.attaching > 0).then(|| {
             div()
                 .text_size(px(13.))
