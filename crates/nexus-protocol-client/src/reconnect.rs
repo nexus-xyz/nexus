@@ -16,6 +16,16 @@ pub(crate) struct End {
     pub error: Option<Box<ErrorObject>>,
 }
 
+impl End {
+    /// The token no longer signs the person in, whether or not the server has closed the connection yet.
+    pub(crate) fn token_over() -> End {
+        End {
+            code: Some(4001),
+            error: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Next {
     /// Connect again after this wait.
