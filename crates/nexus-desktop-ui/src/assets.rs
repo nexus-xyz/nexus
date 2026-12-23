@@ -397,6 +397,8 @@ pub mod web_icons {
         AlarmClockOff,
         // What starts one.
         Cloud, MessageSquare,
+        // The mode a session runs in, on its model chip.
+        Shield, ShieldX,
     ]);
 
     /// What the browser app draws with: [`WebIcons`], the makers' marks and the app's own [`super::drawing`]s.
