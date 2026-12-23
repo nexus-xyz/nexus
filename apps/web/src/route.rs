@@ -5,6 +5,7 @@
 //!
 //! - `<base>/<org>`: the workspace, with a new chat open.
 //! - `<base>/<org>/sessions/<id>`: chat `<id>`.
+//! - `<base>/<org>/board`: Channels, as they were last open.
 //!
 //! The base is empty when the app owns the origin's root (`nexus.inc/acme/sessions/cs_1`). The page sets it with
 //! `<meta name="nexus-base" content="/app/gpui">`, so the same bundle also works under a path. The preview with
@@ -16,6 +17,9 @@
 /// The org segment of the preview's sample chats.
 pub const PREVIEW_ORG: &str = "preview";
 
+/// The page of Channels, at nexus.inc's own address for them.
+const BOARD: &str = "board";
+
 /// Where the app is.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Route {
@@ -23,6 +27,8 @@ pub struct Route {
     pub org: Option<String>,
     /// The open chat. None: a new chat.
     pub chat: Option<String>,
+    /// Channels are open, over whatever chat.
+    pub board: bool,
 }
 
 impl Route {
@@ -45,10 +51,12 @@ impl Route {
             [org, sessions, id, ..] if sessions == "sessions" => Route {
                 org: Some(org.clone()),
                 chat: Some(id.clone()),
+                board: false,
             },
-            [org, ..] => Route {
+            [org, rest @ ..] => Route {
                 org: Some(org.clone()),
                 chat: None,
+                board: rest.first().is_some_and(|page| page == BOARD),
             },
         }
     }
@@ -58,6 +66,7 @@ impl Route {
         let base = base.trim_end_matches('/');
         match (&self.org, &self.chat) {
             (None, _) => format!("{base}/"),
+            (Some(org), _) if self.board => format!("{base}/{}/{BOARD}", encode(org)),
             (Some(org), None) => format!("{base}/{}", encode(org)),
             (Some(org), Some(chat)) => format!("{base}/{}/sessions/{}", encode(org), encode(chat)),
         }
@@ -97,6 +106,9 @@ pub struct Boot {
     /// Where Gateway speaks the core protocol: a `wss://` address, or a path on this page's origin. A page's own origin
     /// may not carry WebSockets to Gateway, and only the page knows Gateway's own address.
     pub core: Option<String>,
+    /// Where the Board of the organization in the address answers, a path on this page's origin that ends with the
+    /// organization's id. None: the organization has no Channels.
+    pub board: Option<String>,
 }
 
 impl Boot {
@@ -183,6 +195,14 @@ impl Links {
             Some(rest) => format!("ws{rest}"),
             None => url,
         }
+    }
+
+    /// The organization's Board on `origin`, this page's origin. The person's token goes there, so an address anywhere
+    /// else counts as none.
+    pub fn board(&self, origin: &str) -> Option<String> {
+        let path = self.boot.board.as_deref()?;
+        let plain = !path.contains(['?', '#', '\\']);
+        (path.starts_with('/') && !path.starts_with("//") && plain).then(|| format!("{origin}{path}"))
     }
 
     /// nexus.inc's sign-in, coming back to `here` (path, query and fragment of this page). From the bundle's own host
@@ -322,6 +342,7 @@ mod tests {
         Route {
             org: org.map(String::from),
             chat: chat.map(String::from),
+            board: false,
         }
     }
 
@@ -339,6 +360,48 @@ mod tests {
         );
         // A workspace area GPUI does not have yet still names the org.
         assert_eq!(Route::parse("", "/acme/settings"), route(Some("acme"), None));
+    }
+
+    #[test]
+    fn channels_have_the_address_nexus_inc_gives_them() {
+        let board = Route {
+            board: true,
+            ..route(Some("acme"), None)
+        };
+        assert_eq!(Route::parse("", "/acme/board"), board);
+        assert_eq!(board.path(""), "/acme/board");
+        // The chat behind them is not in it.
+        let over = Route {
+            chat: Some("cs_1".into()),
+            ..board.clone()
+        };
+        assert_eq!(over.path("/app/gpui"), "/app/gpui/acme/board");
+        assert_eq!(Route::parse("", "/board"), route(Some("board"), None));
+    }
+
+    #[test]
+    fn the_board_is_on_this_origin_or_nowhere() {
+        let at = |board: Option<&str>| {
+            let boot = Boot {
+                board: board.map(String::from),
+                ..Boot::default()
+            };
+            Links::new(Some(boot), "", true).board("https://nexus.inc")
+        };
+        assert_eq!(
+            at(Some("/app/api/board/ten_1")).as_deref(),
+            Some("https://nexus.inc/app/api/board/ten_1")
+        );
+        for elsewhere in [
+            "https://board.example/ten_1",
+            "//board.example/ten_1",
+            "/\\board.example/ten_1",
+            "board/ten_1",
+            "/board/ten_1?to=x",
+        ] {
+            assert_eq!(at(Some(elsewhere)), None, "{elsewhere}");
+        }
+        assert_eq!(at(None), None);
     }
 
     #[test]

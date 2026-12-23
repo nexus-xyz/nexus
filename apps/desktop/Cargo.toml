@@ -63,6 +63,8 @@ nexus-desktop-composer = { path = "../../crates/nexus-desktop-composer" }
 nexus-desktop-side-chat = { path = "../../crates/nexus-desktop-side-chat" }
 # Channels: a Board's channels, threads and direct messages (`src/workspace/channels` before step 8).
 nexus-desktop-channels = { path = "../../crates/nexus-desktop-channels" }
+# What Settings is drawn with, shared with the browser app.
+nexus-desktop-settings = { path = "../../crates/nexus-desktop-settings" }
 # The sidebar's rows (`src/workspace/sidebar.rs` before step 8).
 nexus-desktop-sidebar = { path = "../../crates/nexus-desktop-sidebar" }
 nexus-desktop-new-session = { path = "../../crates/nexus-desktop-new-session" }

@@ -12,8 +12,8 @@ export default {
     t.gateway.models = MODELS;
     const app = await t.open("/acme/sessions/cs_1");
     await app.quiet(); await t.shot("auto");
-    // The chip is left of Send, and says "Auto".
-    const chip = { x: 1068, y: app.composer.y };
+    // The chip is under the box, at its right, and says "Auto".
+    const chip = app.modelChip;
     await app.click(chip.x, chip.y); await app.quiet(); await t.shot("menu");
     await app.page.keyboard.type("haiku"); await app.quiet(); await t.shot("searched");
     await app.page.keyboard.press("Enter"); await app.quiet(); await t.shot("picked");
@@ -42,6 +42,6 @@ export default {
     t.gateway.models = MODELS;
     const app = await t.open("/acme/sessions/cs_1", { context: PHONE });
     await app.quiet(); await t.shot("chip");
-    await app.page.touchscreen.tap(318, app.composer.y); await app.quiet(); await t.shot("menu");
+    await app.page.touchscreen.tap(app.modelChip.x, app.modelChip.y); await app.quiet(); await t.shot("menu");
   },
 };

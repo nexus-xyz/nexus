@@ -15,6 +15,7 @@ use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::related::{FinishSessionArgs, StartFromSessionArgs};
+use nexus_protocol::requests::{AnswerSessionRequestArgs, UndoSessionActionArgs};
 use nexus_protocol::start::CreateSessionAnswer;
 use nexus_workbench::command_answers::Kept;
 use nexus_workbench::session_commands::Refusal;
@@ -43,6 +44,8 @@ const OFFERED: &[&str] = &[
     ops::StartFromSession::INFO.name,
     ops::FinishSession::INFO.name,
     ops::AddSessionCard::INFO.name,
+    ops::AnswerSessionRequest::INFO.name,
+    ops::UndoSessionAction::INFO.name,
     ops::WriteSessionFile::INFO.name,
     ops::RunSessionGit::INFO.name,
     ops::OpenSessionPullRequest::INFO.name,
@@ -57,6 +60,9 @@ const OFFERED: &[&str] = &[
 
 /// The app actions. They name no session.
 const ACTIONS: &[&str] = &[ops::RunAppAction::INFO.name, ops::UndoAppAction::INFO.name];
+
+/// The person's part in what a session's agent asks of the app.
+const REQUESTS: &[&str] = &[ops::AnswerSessionRequest::INFO.name, ops::UndoSessionAction::INFO.name];
 
 /// These hold back only the output of their terminal, and wait only for each other.
 const ON_TERMINAL: &[&str] = &[
@@ -83,13 +89,15 @@ const ON_FOLDER: &[&str] = &[
     ops::OpenSessionPullRequest::INFO.name,
 ];
 
-/// These can wait for an agent to start or to stop, or for a folder to be made, so the session's pushes do not wait for them.
+/// These can wait for an agent to start or to stop, for a folder to be made, or for a window, so the session's pushes do not wait for them.
 const SLOW: &[&str] = &[
     ops::SendSessionMessage::INFO.name,
     ops::ConfigureSession::INFO.name,
     ops::RewindSession::INFO.name,
     ops::StartFromSession::INFO.name,
     ops::FinishSession::INFO.name,
+    ops::AnswerSessionRequest::INFO.name,
+    ops::UndoSessionAction::INFO.name,
 ];
 
 pub(super) fn is_command(name: &str) -> bool {
@@ -111,6 +119,9 @@ fn lane(call: &Call) -> String {
         "project commands".to_owned()
     } else if ACTIONS.contains(&call.call.as_str()) {
         "actions".to_owned()
+    } else if REQUESTS.contains(&call.call.as_str()) {
+        // So an answer never waits behind a message that starts the agent.
+        format!("request\n{}", field("session"))
     } else if ON_FOLDER.contains(&call.call.as_str()) {
         // So an interrupt never waits behind a slow `pull`.
         format!("folder\n{}", field("session"))
@@ -503,6 +514,24 @@ impl Client {
                 self.held(&session).await?;
                 api.add_session_card(session, card).await.map_err(refused)?;
                 ok::<ops::AddSessionCard>(&done)
+            }
+            name if name == ops::AnswerSessionRequest::INFO.name => {
+                let args: AnswerSessionRequestArgs = args::<ops::AnswerSessionRequest>(call.args)?;
+                self.held(&args.session).await?;
+                let answered = api
+                    .answer_session_request(args.session, args.request, args.answer)
+                    .await;
+                answered.map_err(|refusal| match refusal {
+                    Refusal::PromptNotOpen => super::ui::not_open(),
+                    refusal => refused(refusal),
+                })?;
+                ok::<ops::AnswerSessionRequest>(&done)
+            }
+            name if name == ops::UndoSessionAction::INFO.name => {
+                let UndoSessionActionArgs { session, run, .. } = args::<ops::UndoSessionAction>(call.args)?;
+                self.held(&session).await?;
+                api.undo_session_action(session, run).await.map_err(refused)?;
+                ok::<ops::UndoSessionAction>(&done)
             }
             name if name == ops::UploadAttachment::INFO.name => {
                 let args: UploadAttachmentArgs = args::<ops::UploadAttachment>(call.args)?;
