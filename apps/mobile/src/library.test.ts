@@ -18,7 +18,7 @@ describe("kinds and the type pills", () => {
 
 describe("provenance", () => {
   it("says the kind, the version and how it was written", () => {
-    expect(provenance("doc", 7, "chat_tool")).toBe("Doc · v7 · written in a chat");
+    expect(provenance("doc", 7, "chat_tool")).toBe("Doc · v7 · written in a session");
     expect(provenance("site", 8, "restore", 6)).toBe("Site · v8 · restored from v6");
     expect(provenance("doc", 1, undefined)).toBe("Doc · v1");
   });

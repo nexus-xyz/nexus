@@ -21,14 +21,19 @@ impl Render for Sized {
 
 /// The Overview of an organization with a $10 budget, drawn `width` px wide.
 fn overview(width: f32, cx: &mut TestAppContext) -> &mut VisualTestContext {
+    with_spend(width, 2.08, cx)
+}
+
+fn with_spend(width: f32, spent: f64, cx: &mut TestAppContext) -> &mut VisualTestContext {
     support::init(cx);
     let gateway = support::backend::BackendFixture::new();
     let report = Report::parse(&json!({
         "from": "2026-12-01", "to": "2026-12-09", "groupBy": "team", "scope": "org",
-        "totals": { "spentUsd": 2.08, "calls": 218, "inputTokens": 0, "outputTokens": 0,
+        "totals": { "spentUsd": spent, "calls": 218, "inputTokens": 0, "outputTokens": 0,
             "callsByStatus": { "settled": 214, "failed": 0, "refused": 4, "released": 0 }, "errorRate": 0,
             "overspendPrevented": { "calls": 4, "amountUsd": 6.17 } },
-        "groups": [], "series": []
+        "groups": [{"key": "team", "label": "Engineering", "spentUsd": spent}],
+        "series": [{"day": "2026-12-01", "spentUsd": spent, "groups": {"team": spent}}]
     }))
     .unwrap();
     let budgets = Budgets::parse(&json!({
@@ -51,9 +56,9 @@ fn overview(width: f32, cx: &mut TestAppContext) -> &mut VisualTestContext {
             // No reset date: the pace runs over the current month, so its line always draws.
             page.spend = Load::Ready(Spend {
                 budget: Some(10.),
-                spent: 2.08,
+                spent,
                 reserved: 0.,
-                remaining: 7.92,
+                remaining: 10. - spent,
                 period: Some("month".into()),
                 resets_at: None,
             });
@@ -120,6 +125,24 @@ fn assert_head_apart(cx: &mut VisualTestContext) {
         !bounds(cx, "usage-title").intersects(&range),
         "the title and the range overlap"
     );
+}
+
+#[gpui_kit::test]
+fn exact_spend_fits_the_compact_budget_legend_and_team_cell(cx: &mut TestAppContext) {
+    let cx = with_spend(400., 0.002814, cx);
+    assert_budget_text_apart(cx);
+    let label = "$0.002814";
+    for (selector, size) in [("usage-legend-spent-0", 12.), ("usage-team-spent-0", 13.)] {
+        let width = cx.update(|window, _| {
+            let run = window.text_style().to_run(label.len());
+            window
+                .text_system()
+                .shape_line(label.into(), px(size), &[run], None)
+                .width
+        });
+        let cell = bounds(cx, selector);
+        assert!(width <= cell.size.width + px(1.), "{selector} clips {label}: {cell:?}");
+    }
 }
 
 #[gpui_kit::test]

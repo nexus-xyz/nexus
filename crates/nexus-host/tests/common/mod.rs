@@ -23,6 +23,8 @@ pub struct TestHost {
     /// The host's folder: its `agent.env` and `mcp.json` reach the stand-in as they reach the real agents.
     files: AgentFiles,
     record_inputs: bool,
+    /// The real host whose sign-in this one has, for a test that changes it. Unset: no identity.
+    pub sign_in: std::sync::OnceLock<Arc<nexus_host::gateway::HeadlessHost>>,
 }
 
 impl Host for TestHost {
@@ -89,6 +91,10 @@ impl Host for TestHost {
     fn emit(&self, emit: Emit) {
         self.hub.publish(&emit);
     }
+
+    fn session_choice_identity(&self) -> Option<String> {
+        self.sign_in.get()?.session_choice_identity()
+    }
 }
 
 pub struct TestMachine {
@@ -137,6 +143,7 @@ pub struct Running {
     /// The same server the socket serves, for a connection a test opens itself.
     pub server: Arc<Server>,
     pub hub: Hub,
+    pub host: Arc<TestHost>,
 }
 
 pub fn root(name: &str) -> PathBuf {
@@ -175,7 +182,9 @@ fn start_configured(name: &str, terminal: bool, cloud: bool) -> Running {
         memory,
         files: AgentFiles::new(root.clone()),
         record_inputs: cloud,
+        sign_in: Default::default(),
     });
+    let test_host = host.clone();
     let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
     let config = Config {
         scope: "gw|org".into(),
@@ -245,5 +254,6 @@ fn start_configured(name: &str, terminal: bool, cloud: bool) -> Running {
         stop,
         server,
         hub,
+        host: test_host,
     }
 }

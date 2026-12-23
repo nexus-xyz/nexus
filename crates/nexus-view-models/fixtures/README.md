@@ -67,3 +67,10 @@ Each case gives fields of a session's `row`, over a session at rest.
 `expect` gives the bar's `text` at the time `now`, in UTC, or `null` when there is no bar.
 `atReset` is the second button: its label, and the `continueAtReset` that a press sends. "Continue now" is always there.
 `when` is the time of the reset in words, for a version that takes it from the app.
+
+## `waiting.json`
+
+Resume, over the message box, for the messages that wait for the person.
+`held` says of each message that waits, the next one first, whether it is held.
+`working` and `limited` say that a turn runs, and that the plan's usage limit stopped the session.
+`expect` is the place in `held` of the message that Resume sends, or `null` when Resume does not show.

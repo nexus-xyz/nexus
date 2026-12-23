@@ -69,7 +69,7 @@ export default function HiddenContent() {
         <View style={styles.empty}>
           <Text style={[styles.emptyTitle, { color: theme.foreground }]}>Nothing hidden</Text>
           <Text style={[styles.emptyText, { color: theme.muted }]}>
-            When you hide someone's shared chats, pages or comments, they are listed here, so you can show them again.
+            When you hide someone's shared sessions, pages or comments, they are listed here, so you can show them again.
           </Text>
         </View>
       )}

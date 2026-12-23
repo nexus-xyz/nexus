@@ -203,6 +203,14 @@ const CONNECTORS: &[(&str, &str, &[u8], Option<u32>)] = &[
     ),
     ("Zendesk", "zendesk", held!("connectors/zendesk.svg"), None),
     ("Zoom", "zoom", held!("connectors/zoom.svg"), Some(0x0B5CFF)),
+    // The Gateway catalog's own marks for these two, so both apps draw the same one.
+    ("Context7", "context7", held!("connectors/context7.svg"), Some(0x059669)),
+    (
+        "Firecrawl",
+        "firecrawl",
+        held!("connectors/firecrawl.svg"),
+        Some(0xFA5D19),
+    ),
 ];
 
 pub fn connector(name: &str) -> Option<(SharedString, Option<gpui_kit::Hsla>)> {
@@ -407,6 +415,8 @@ pub mod web_icons {
         Share2, UsersRound,
         // The mode a session runs in, on its model chip.
         Shield, ShieldX,
+        // The Inbox.
+        CreditCard, Hand,
     ]);
 
     /// What the browser app draws with: [`WebIcons`], the makers' marks and the app's own [`super::drawing`]s.
@@ -464,8 +474,8 @@ mod tests {
         found
     }
 
-    /// The browser build has every icon the browser app, the shared Code session views, Channels and Settings name: a missing
-    /// one draws nothing there.
+    /// The browser build has every icon the browser app, the shared Code session views, Channels, the Inbox and
+    /// Settings name: a missing one draws nothing there.
     #[test]
     fn the_browser_has_the_code_session_icons() {
         let listed = include_str!("assets.rs")
@@ -481,7 +491,9 @@ mod tests {
         let mut named = 0;
         for (path, text) in sources(&[
             "../nexus-desktop-transcript/src",
+            "../nexus-desktop-assistant/src",
             "../nexus-desktop-channels/src",
+            "../nexus-desktop-inbox/src",
             "../nexus-desktop-settings/src",
             "../../apps/web/src",
         ]) {
@@ -521,6 +533,7 @@ mod tests {
         for (path, text) in sources(&[
             "src",
             "../nexus-desktop-transcript/src",
+            "../nexus-desktop-assistant/src",
             "../nexus-desktop-sidebar/src",
             "../nexus-desktop-rich-text/src",
             "../../apps/web/src",

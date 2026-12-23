@@ -1,12 +1,16 @@
 //! `nexus codex` with phone control. With Phone control on (`nexus devices control on`) and session sync
-//! on, the CLI starts Codex's own `codex app-server` on a private Unix socket and runs Codex's TUI as its client
-//! (`codex --remote unix://PATH`). The person uses the TUI as before. The CLI's own client (`client.rs`) attaches to
-//! the same thread, so a phone can send a message, stop the turn and answer an approval while the TUI runs.
+//! on, the CLI starts Codex's own `codex app-server` and runs Codex's TUI as its client. On Unix the server listens on
+//! a private Unix socket (`codex --remote unix://PATH`). On Windows, where Codex's TUI joins a server only by
+//! WebSocket, it listens on a loopback port that takes only the run's token (`loopback.rs`). The person uses the TUI as
+//! before. The CLI's own client (`client.rs`) attaches to the same thread, so a phone can send a message, stop the turn
+//! and answer an approval while the TUI runs.
 //!
 //! Both are experimental in Codex 0.169. When the installed Codex has no `--remote`, or its app-server does not start,
 //! Codex runs as before: the phone reads the session only, and one line says why.
 
 pub mod client;
+#[cfg(any(windows, test))]
+mod loopback;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -125,14 +129,49 @@ pub fn server_args(args: &[String]) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// The TUI's arguments: the run's, as a client of the app-server at `socket`.
-pub fn tui_args(socket: &Path, args: &[String]) -> Vec<String> {
-    let mut out = vec!["--remote".to_string(), format!("unix://{}", socket.display())];
+/// The variable the TUI reads the run's token from, on a loopback endpoint.
+pub const TOKEN_ENV: &str = "NEXUS_CODEX_REMOTE_TOKEN";
+
+/// Where the run's app-server listens.
+#[derive(Clone, PartialEq)]
+pub enum Endpoint {
+    /// A Unix socket in the CLI's runtime folder, which only the person can read.
+    Socket(PathBuf),
+    /// A WebSocket on 127.0.0.1 (`ws://127.0.0.1:PORT`), which takes a client only with `token`.
+    Loopback { url: String, token: String },
+}
+
+/// The TUI's arguments: the run's, as a client of the app-server at `endpoint`.
+pub fn tui_args(endpoint: &Endpoint, args: &[String]) -> Vec<String> {
+    let mut out = match endpoint {
+        Endpoint::Socket(socket) => vec!["--remote".to_string(), format!("unix://{}", socket.display())],
+        Endpoint::Loopback { url, .. } => vec![
+            "--remote".to_string(),
+            url.clone(),
+            "--remote-auth-token-env".to_string(),
+            TOKEN_ENV.to_string(),
+        ],
+    };
     out.extend(args.iter().cloned());
     out
 }
 
-/// Whether this Codex's TUI connects to an app-server on a Unix socket: `codex --help` names `--remote` and `unix://`.
+/// The TUI's environment: the run's, with the token of a loopback endpoint.
+pub fn tui_env(endpoint: &Endpoint, mut env: HashMap<String, String>) -> HashMap<String, String> {
+    if let Endpoint::Loopback { token, .. } = endpoint {
+        env.insert(TOKEN_ENV.to_string(), token.clone());
+    }
+    env
+}
+
+/// What `codex --help` names when its TUI can join this system's endpoint: `unix://` on Unix, and on Windows the
+/// variable that carries a WebSocket's token.
+#[cfg(unix)]
+const TRANSPORT: &str = "unix://";
+#[cfg(not(unix))]
+const TRANSPORT: &str = "--remote-auth-token-env";
+
+/// Whether this Codex's TUI can join the run's app-server: `codex --help` names `--remote` and [`TRANSPORT`].
 pub fn supported(bin: &Path, env: &HashMap<String, String>) -> bool {
     Command::new(bin)
         .arg("--help")
@@ -145,7 +184,7 @@ pub fn supported(bin: &Path, env: &HashMap<String, String>) -> bool {
         .filter(|output| output.status.success())
         .is_some_and(|output| {
             let help = String::from_utf8_lossy(&output.stdout);
-            help.contains("--remote <") && help.contains("unix://")
+            help.contains("--remote <") && help.contains(TRANSPORT)
         })
 }
 
@@ -172,7 +211,7 @@ pub fn for_run(
     let started = if supported(bin, env) {
         Server::start(bin, args, env, cwd, &crate::session_log::dir(ctx).join("run"))
     } else {
-        Err("this Codex cannot run as an app-server client; Codex 0.169 or later can".into())
+        Err(UNSUPPORTED.into())
     };
     match started {
         Ok(server) => Some(server),
@@ -185,16 +224,22 @@ pub fn for_run(
     }
 }
 
-/// The run's app-server. Dropping it stops the server and removes its socket.
+/// Why the installed Codex cannot be the run's client.
+#[cfg(unix)]
+const UNSUPPORTED: &str = "this Codex cannot run as an app-server client; Codex 0.169 or later can";
+#[cfg(not(unix))]
+const UNSUPPORTED: &str = "this Codex cannot join an app-server with a token; a newer Codex can";
+
+/// The run's app-server. Dropping it stops the server and removes its files: the socket, or the token's file.
 pub struct Server {
     child: Child,
-    socket: PathBuf,
+    endpoint: Endpoint,
+    file: PathBuf,
 }
 
 impl Server {
-    /// Starts `codex app-server` on a new socket in `dir`, the CLI's runtime folder (made private to the person), and
-    /// waits until it listens. Codex keeps the socket itself in a folder only the person can read, with mode 0600, and
-    /// links it at the path.
+    /// Starts `codex app-server` in `dir`, the CLI's runtime folder (made private to the person), and waits until it
+    /// listens.
     pub fn start(
         bin: &Path,
         args: &[String],
@@ -204,61 +249,92 @@ impl Server {
     ) -> Result<Server, String> {
         let args = server_args(args)?;
         private_dir(dir).map_err(|_| "the CLI's runtime folder could not be made".to_string())?;
-        let socket = dir.join(format!("codex-{}.sock", uuid::Uuid::new_v4().simple()));
-        let child = Command::new(bin)
+        let name = format!("codex-{}", uuid::Uuid::new_v4().simple());
+        let mut command = Command::new(bin);
+        command
             .arg("app-server")
-            .arg("--listen")
-            .arg(format!("unix://{}", socket.display()))
-            .args(args)
             .env_clear()
             .envs(env)
             .current_dir(cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        return Server::on_socket(command, &args, dir.join(format!("{name}.sock")));
+        #[cfg(not(unix))]
+        return loopback::start(command, &args, dir.join(format!("{name}.token")));
+    }
+
+    /// Listens on `socket`. Codex keeps the socket itself in a folder only the person can read, with mode 0600, and
+    /// links it at the path.
+    #[cfg(unix)]
+    fn on_socket(mut command: Command, args: &[String], socket: PathBuf) -> Result<Server, String> {
+        let child = command
+            .arg("--listen")
+            .arg(format!("unix://{}", socket.display()))
+            .args(args)
             .spawn()
             .map_err(|_| "Codex's app-server did not start".to_string())?;
-        let mut server = Server { child, socket };
+        let mut server = Server {
+            child,
+            endpoint: Endpoint::Socket(socket.clone()),
+            file: socket,
+        };
         let started = Instant::now();
         loop {
-            if std::os::unix::net::UnixStream::connect(&server.socket).is_ok() {
+            if std::os::unix::net::UnixStream::connect(&server.file).is_ok() {
                 return Ok(server);
             }
-            if !matches!(server.child.try_wait(), Ok(None)) {
-                return Err("Codex's app-server stopped as it started".into());
-            }
-            if started.elapsed() >= LISTEN {
-                return Err("Codex's app-server did not listen in time".into());
-            }
+            server.starting(started)?;
             std::thread::sleep(Duration::from_millis(50));
         }
     }
 
-    pub fn socket(&self) -> &Path {
-        &self.socket
+    /// Fails when the server stopped, or did not listen within [`LISTEN`] of `started`.
+    fn starting(&mut self, started: Instant) -> Result<(), String> {
+        if !matches!(self.child.try_wait(), Ok(None)) {
+            return Err("Codex's app-server stopped as it started".into());
+        }
+        if started.elapsed() >= LISTEN {
+            return Err("Codex's app-server did not listen in time".into());
+        }
+        Ok(())
+    }
+
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
     }
 }
 
 impl Drop for Server {
-    /// Asks the server to stop, so it writes the rest of the conversation, and kills it after two seconds.
+    /// On Unix, asks the server to stop, so it writes the rest of the conversation, and kills it after two seconds.
+    /// Windows has no such request: the server is killed at once.
     fn drop(&mut self) {
-        let pid = nix::unistd::Pid::from_raw(self.child.id() as i32);
-        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM);
-        let asked = Instant::now();
-        while matches!(self.child.try_wait(), Ok(None)) && asked.elapsed() < Duration::from_secs(2) {
-            std::thread::sleep(Duration::from_millis(20));
+        #[cfg(unix)]
+        {
+            let pid = nix::unistd::Pid::from_raw(self.child.id() as i32);
+            let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM);
+            let asked = Instant::now();
+            while matches!(self.child.try_wait(), Ok(None)) && asked.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_file(&self.socket);
+        let _ = std::fs::remove_file(&self.file);
     }
 }
 
-/// Makes the CLI's runtime folder `dir`, readable by the person only.
+/// Makes the CLI's runtime folder `dir`, readable by the person only. On Windows the folder is in the person's
+/// profile, which only they can read.
 pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
     std::fs::create_dir_all(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -323,11 +399,35 @@ mod tests {
                 "--config=web_search=\"disabled\""
             ])
         );
-        let socket = Path::new("/run/codex.sock");
+        let socket = Endpoint::Socket(PathBuf::from("/run/codex.sock"));
         assert_eq!(
-            tui_args(socket, &run)[..2],
+            tui_args(&socket, &run)[..2],
             args(&["--remote", "unix:///run/codex.sock"])
         );
-        assert_eq!(tui_args(socket, &run)[2..], run[..]);
+        assert_eq!(tui_args(&socket, &run)[2..], run[..]);
+    }
+
+    #[test]
+    fn a_loopback_tui_names_the_variable_and_only_the_tui_gets_the_token() {
+        let loopback = Endpoint::Loopback {
+            url: "ws://127.0.0.1:4100".into(),
+            token: "secret".into(),
+        };
+        let run = args(&["resume", "019a"]);
+        assert_eq!(
+            tui_args(&loopback, &run),
+            args(&[
+                "--remote",
+                "ws://127.0.0.1:4100",
+                "--remote-auth-token-env",
+                TOKEN_ENV,
+                "resume",
+                "019a"
+            ])
+        );
+        let env = HashMap::from([("PATH".to_string(), "/bin".to_string())]);
+        assert_eq!(tui_env(&loopback, env.clone())[TOKEN_ENV], "secret");
+        let socket = Endpoint::Socket(PathBuf::from("/run/codex.sock"));
+        assert_eq!(tui_env(&socket, env.clone()), env);
     }
 }

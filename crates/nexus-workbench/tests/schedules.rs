@@ -49,10 +49,13 @@ fn input(project: &str, when: When) -> ScheduleInput {
         effort: None,
         via: Via::Subscription,
         worktree: true,
+        repo: None,
         when,
         enabled: true,
         max_runs_per_day: None,
         catch_up: true,
+        overlap: Default::default(),
+        timeout_minutes: None,
     }
 }
 
@@ -239,6 +242,33 @@ async fn run_now_counts_against_the_daily_cap() {
     let refused = s.workbench.run_schedule_now(&id).await.err().unwrap_or_default();
     assert!(refused.contains("daily limit"), "{refused}");
     assert_eq!(s.workbench.threads().unwrap_or_default().len(), 1);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// In a project folder of several repositories, a schedule names none: its run starts in the folder, with no
+/// worktree, instead of failing.
+#[tokio::test]
+async fn a_run_in_a_folder_of_repositories_starts_in_the_folder() {
+    let s = setup_with("schedule-multi", bounded(), false, |config| config);
+    for repo in ["api", "web"] {
+        let path = s.root.join("repo").join(repo);
+        std::fs::create_dir_all(&path).unwrap_or_else(|e| panic!("{e}"));
+        git(&path, &["init", "--quiet", "--initial-branch", "main"]);
+        git(&path, &["commit", "--quiet", "--allow-empty", "-m", "one"]);
+    }
+    let id = s
+        .workbench
+        .save_schedule(None, input(&s.project, When::Manual), None)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .schedule
+        .id;
+    let started = s
+        .workbench
+        .run_schedule_now(&id)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(thread(&s.workbench, &started.id).worktree.is_none());
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -480,6 +510,9 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
         permission_mode: Some(PermissionMode::BypassPermissions),
         max_runs_per_day: Some(3),
         catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
+        repo: None,
     };
     let view = s
         .workbench
@@ -550,6 +583,9 @@ async fn scheduling_opencode_in_auto_lists_the_available_modes() {
         permission_mode: Some(PermissionMode::Auto),
         max_runs_per_day: None,
         catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
+        repo: None,
     };
     let refused = s
         .workbench
@@ -585,6 +621,9 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
         permission_mode: None,
         max_runs_per_day: None,
         catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
+        repo: None,
     };
     let schedule = async |agent| {
         s.workbench

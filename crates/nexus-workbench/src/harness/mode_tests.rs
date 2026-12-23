@@ -171,8 +171,6 @@ fn every_agents_mode_settings() {
             }
         }
         for agent in [
-            #[cfg(feature = "copilot")]
-            SessionAgent::Copilot,
             #[cfg(feature = "vibe")]
             SessionAgent::Vibe,
         ] {
@@ -194,6 +192,19 @@ fn every_agents_mode_settings() {
         ] {
             let expected = profile.map_or_else(|| settings(&[]), |profile| settings(&[("permissionProfile", profile)]));
             assert_eq!(harness(SessionAgent::Muse).mode_settings(mode, &run), expected);
+        }
+        #[cfg(feature = "copilot")]
+        for (mode, native, allow) in [
+            (M::Default, "agent", "off"),
+            (M::Plan, "plan", "off"),
+            (M::Auto, "agent", "auto"),
+            (M::BypassPermissions, "agent", "on"),
+        ] {
+            let native = format!("https://agentclientprotocol.com/protocol/session-modes#{native}");
+            assert_eq!(
+                harness(SessionAgent::Copilot).mode_settings(mode, &run),
+                settings(&[("modeId", &native), ("allow_all", allow)])
+            );
         }
         for mode in EVERY_MODE {
             let (mode_id, permission, forced) = agy(mode, run.auto_offered);
@@ -273,7 +284,7 @@ fn every_agent_has_a_supported_default_mode() {
                 PermissionMode::Plan,
             ],
             #[cfg(feature = "copilot")]
-            SessionAgent::Copilot => &[M::Default],
+            SessionAgent::Copilot => &[M::Default, M::Plan, M::Auto, M::BypassPermissions],
             #[cfg(feature = "vibe")]
             SessionAgent::Vibe => &[M::Default, M::AcceptEdits, M::Auto, M::BypassPermissions],
             #[cfg(feature = "muse")]
@@ -289,7 +300,7 @@ fn every_agent_has_a_supported_default_mode() {
             #[cfg(feature = "grok")]
             SessionAgent::Grok => None,
             #[cfg(feature = "copilot")]
-            SessionAgent::Copilot => Some("GitHub Copilot has no Auto mode in this build."),
+            SessionAgent::Copilot => None,
             #[cfg(feature = "vibe")]
             SessionAgent::Vibe => None,
             #[cfg(feature = "muse")]
@@ -315,7 +326,7 @@ fn restart_policy_matches_every_acp_mode_mapping() {
             #[cfg(feature = "grok")]
             SessionAgent::Grok => grok::ACP_PROFILE,
             #[cfg(feature = "copilot")]
-            SessionAgent::Copilot => continue,
+            SessionAgent::Copilot => super::copilot::ACP_PROFILE,
             #[cfg(feature = "vibe")]
             SessionAgent::Vibe => super::vibe::profile(),
             #[cfg(feature = "muse")]
@@ -328,6 +339,39 @@ fn restart_policy_matches_every_acp_mode_mapping() {
                 assert_eq!(
                     (mapping.at_start)(started, next),
                     harness(agent).mode_change_requires_restart(started, next),
+                    "{agent:?} started in {started:?}, switching to {next:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The screens read `nexus_session_types::agent_facts`, so a choice they offer is one the agent takes.
+#[test]
+fn the_screens_facts_are_each_harness_own() {
+    use nexus_session_types::agent_facts::{AgentFacts, facts, mode_change_requires_restart};
+    for agent in SessionAgent::ALL.into_iter().chain([SessionAgent::Acp]) {
+        let harness = harness(agent);
+        let features = harness.session_features();
+        let own = AgentFacts {
+            native_commands: features.native_commands.is_some(),
+            skill_probe: features.skill_probe,
+            effort_selection: features.effort_selection,
+            persistent_effort: features.persistent_effort,
+            usual_efforts: harness.usual_efforts(),
+            offered_modes: harness.offered_modes(),
+            default_mode: harness.default_mode(),
+            no_auto_reason: harness.no_auto_reason(),
+            uses_simple_approvals: features.uses_simple_approvals,
+            local_only: features.local_only,
+        };
+        assert_eq!(facts(agent), own, "{agent:?}: change `agent_facts::facts` with it");
+        assert_eq!(agent.label(), harness.label());
+        for started in EVERY_MODE {
+            for next in EVERY_MODE {
+                assert_eq!(
+                    mode_change_requires_restart(agent, started, next),
+                    harness.mode_change_requires_restart(started, next),
                     "{agent:?} started in {started:?}, switching to {next:?}"
                 );
             }

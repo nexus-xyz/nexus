@@ -6030,7 +6030,9 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "chrono",
  "crossterm",
+ "crossterm_winapi",
  "futures",
  "hex",
  "nexus-agent-memory",
@@ -6150,6 +6152,20 @@ dependencies = [
  "nexus-desktop-ui",
  "nexus-session-types",
  "nexus-workbench",
+]
+
+[[package]]
+name = "nexus-desktop-assistant"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "gpui-kit",
+ "nexus-assistant",
+ "nexus-desktop-settings",
+ "nexus-desktop-transcript",
+ "nexus-desktop-ui",
+ "serde_json",
+ "web-time",
 ]
 
 [[package]]
@@ -6351,6 +6367,7 @@ dependencies = [
  "nexus-desktop-composer",
  "nexus-desktop-core",
  "nexus-desktop-gateway",
+ "nexus-desktop-inbox",
  "nexus-desktop-keep-awake",
  "nexus-desktop-mcp",
  "nexus-desktop-models",
@@ -6411,6 +6428,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-inbox"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "nexus-client-core",
+ "nexus-desktop-ui",
+ "nexus-desktop-values",
+ "serde_json",
+]
+
+[[package]]
 name = "nexus-desktop-keep-awake"
 version = "0.1.0"
 dependencies = [
@@ -6430,6 +6458,7 @@ dependencies = [
 name = "nexus-desktop-mcp"
 version = "0.1.0"
 dependencies = [
+ "iana-time-zone",
  "nexus-agent-memory",
  "nexus-desktop-core",
  "nexus-process-tree",
@@ -6456,6 +6485,7 @@ dependencies = [
  "nexus-client",
  "nexus-cloud",
  "nexus-desktop-core",
+ "nexus-desktop-inbox",
  "nexus-desktop-services",
  "nexus-desktop-transcript",
  "nexus-desktop-ui",
@@ -6501,10 +6531,12 @@ dependencies = [
  "libc",
  "log",
  "nexus-agent-memory",
+ "nexus-assistant",
  "nexus-client",
  "nexus-cloud",
  "nexus-credentials",
  "nexus-desktop-agents",
+ "nexus-desktop-assistant",
  "nexus-desktop-code-view",
  "nexus-desktop-composer",
  "nexus-desktop-core",
@@ -6819,6 +6851,7 @@ dependencies = [
  "nexus-desktop-side",
  "nexus-desktop-ui",
  "nexus-desktop-voice",
+ "nexus-view-models",
  "nexus-workbench",
  "serde_json",
 ]
@@ -6923,6 +6956,7 @@ dependencies = [
 name = "nexus-desktop-values"
 version = "0.1.0"
 dependencies = [
+ "nexus-client-core",
  "serde",
  "serde_json",
  "url",
@@ -7175,6 +7209,7 @@ dependencies = [
  "nexus-task",
  "nexus-workbench",
  "nix 0.31.3",
+ "rusqlite",
  "rustls",
  "rustls-platform-verifier",
  "semver",
@@ -7210,12 +7245,15 @@ dependencies = [
 name = "nexus-session-types"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
+ "futures",
  "nexus-agents",
  "nexus-providers",
  "serde",
  "serde_json",
  "sha2",
+ "uuid",
 ]
 
 [[package]]
@@ -7270,10 +7308,13 @@ dependencies = [
  "hex",
  "js-sys",
  "log",
+ "nexus-assistant",
  "nexus-board-client",
  "nexus-client-core",
+ "nexus-desktop-assistant",
  "nexus-desktop-channels",
  "nexus-desktop-command-tray",
+ "nexus-desktop-inbox",
  "nexus-desktop-new-session",
  "nexus-desktop-protocol",
  "nexus-desktop-settings",
