@@ -429,8 +429,12 @@ pub trait Host: Send + Sync + 'static {
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch>>;
 
     #[cfg(test)]
-    fn test_launch_steps(&self, steps: Option<Box<dyn harness::LaunchSteps>>) -> Option<Box<dyn harness::LaunchSteps>> {
-        steps
+    fn test_launch_steps(
+        &self,
+        steps: Option<Box<dyn harness::LaunchSteps>>,
+        payer_check: harness::PayerCheck,
+    ) -> (Option<Box<dyn harness::LaunchSteps>>, harness::PayerCheck) {
+        (steps, payer_check)
     }
 
     /// Prepare the Nexus agent's local state and return a pending notice if its model context was skipped.
@@ -6866,8 +6870,9 @@ impl Workbench {
             is_agy.then(|| harness::antigravity::LaunchSettings::new(run.mode, sandbox, agy_auto_offered));
         let behavior = harness::harness(agent);
         let harness::Launching { protocol, steps } = behavior.launch(&run);
+        let payer_check = behavior.payer_check();
         #[cfg(test)]
-        let steps = self.inner.host.test_launch_steps(steps);
+        let (steps, payer_check) = self.inner.host.test_launch_steps(steps, payer_check);
         let mut steps = steps;
         let kills_when_closed_early = steps.as_ref().is_some_and(|steps| steps.kills_when_closed_early());
         // A new conversation asks its agent for a title, and so does a fork's first start: a side chat forked at its
@@ -7293,7 +7298,7 @@ impl Workbench {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
         start_timing::mark("context");
-        let mut payer_request = (behavior.payer_check() == harness::PayerCheck::BeforeSpawn).then(|| request.clone());
+        let mut payer_request = (payer_check == harness::PayerCheck::BeforeSpawn).then(|| request.clone());
         let mut launch = match self.inner.host.launch(request).await {
             Ok(launch) => launch,
             Err(_) if stopped(&live) => {
@@ -7627,6 +7632,9 @@ impl Workbench {
                         checked = check => Some(checked),
                     };
                     checked.filter(|_| !stopped(&live))
+                }
+                None if payer_request.is_some() && prepared.is_ok() => {
+                    Some(Err("Nexus could not confirm who pays for this session.".into()))
                 }
                 None => Some(Ok(())),
             }

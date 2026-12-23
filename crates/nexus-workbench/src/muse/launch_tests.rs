@@ -15,6 +15,7 @@ use tempfile::TempDir;
 use crate::event::{PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
 use crate::{Config, Emit, Host, Launch, LaunchRequest, NewThread, ProcessEnd, Spawn, Store, Usage, Workbench};
 
+const STDERR_HEADER: &str = "fixture-stderr-header-value";
 const NATIVE_ID: &str = "018f0000-0000-7000-8000-000000000001";
 const GRANTS: &[&str] = &[
     crate::mcp_servers::APP_ADDRESS_VAR,
@@ -172,6 +173,14 @@ impl Host for LocalHost {
         if self.folder.join("fixture-grants").exists() {
             env.extend(GRANTS.iter().map(|name| (name.to_string(), "fixture-grant".into())));
         }
+        let mut session_mcp = crate::mcp_servers::SessionMcp::default();
+        if self.folder.join("stderr-fixture").exists() {
+            env.insert("FIXTURE_STDERR_HEADER".into(), STDERR_HEADER.into());
+            session_mcp.servers.push(serde_json::json!({
+                "name": "sample",
+                "headers": [{"name": "Authorization", "value": STDERR_HEADER}],
+            }));
+        }
         Box::pin(async move {
             Ok(Launch {
                 spawn: Spawn {
@@ -186,7 +195,7 @@ impl Host for LocalHost {
                 local_run: Some("test-local-muse".into()),
                 local_provider: None,
                 model: None,
-                session_mcp: Default::default(),
+                session_mcp,
             })
         })
     }
@@ -455,6 +464,32 @@ async fn muse_does_not_probe_or_spawn_for_nexus_or_ask_mode() {
     }
     assert!(f.log("checks").is_empty());
     assert!(f.log("runs").is_empty());
+    f.wb.shutdown().await;
+}
+
+#[tokio::test]
+async fn stderr_credentials_never_reach_the_workbench_log() {
+    let f = Fixture::new();
+    f.touch("stderr-fixture");
+    let thread = f.wb.create_thread(f.new_thread()).await.expect("create record");
+    let live = f.wb.live(&thread.id).expect("starting session");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while live.state().stderr.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        f.touch("exit-after-stderr");
+        while f.wb.is_live(&thread.id) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Workbench read stderr and finished the failed launch");
+    let events = serde_json::to_string(&f.events(&thread.id)).expect("stored event log");
+    assert!(events.contains("[redacted]"), "{events}");
+    assert!(
+        !events.contains(STDERR_HEADER),
+        "the header value reached the event log"
+    );
     f.wb.shutdown().await;
 }
 
@@ -1024,6 +1059,16 @@ if [ "$MUSE_NO_AUTO_UPDATE" = 1 ]; then
     fi
 else
     test -z "${META_API_KEY+x}" || exit 6
+    if [ -n "$FIXTURE_STDERR_HEADER" ]; then
+        printf 'Fixture startup failed for %s\n' "$FIXTURE_STDERR_HEADER" >&2
+        attempt=0
+        while [ "$attempt" -lt 500 ]; do
+            if [ -f "$HOME/exit-after-stderr" ]; then exit 1; fi
+            attempt=$((attempt + 1))
+            /bin/sleep 0.01
+        done
+        exit 1
+    fi
     grants >> "$HOME/run-grants"
     IFS= read -r line || exit 7
     case "$line" in

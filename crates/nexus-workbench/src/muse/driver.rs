@@ -149,9 +149,10 @@ impl Driver {
         if !session["activeTurnId"].is_null() {
             return Err("Muse Code has a running turn. Stop it in Muse Code and try again.".into());
         }
-        if let Some(project) = self.project.get() {
-            project.check()?;
-        }
+        self.project
+            .get()
+            .ok_or("Nexus could not check this project's settings.")?
+            .check()?;
         self.setup.check_deadline()?;
         self.opening = Some(Opening {
             id: id.into(),

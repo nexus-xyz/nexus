@@ -13,6 +13,15 @@ fn assert_refused(out: &[Out], message: &str) {
 }
 
 #[test]
+fn the_driver_refuses_to_open_without_a_project_check() {
+    let mut d = configured(PermissionMode::Plan, false, true);
+    d.project = Arc::default();
+    let open = opening(&mut d);
+    let out = reply(&mut d, &open, opened(":read-only"));
+    assert_refused(&out, "Nexus could not check this project's settings.");
+}
+
+#[test]
 fn inventory_gates_both_start_and_resume() {
     for resume in [false, true] {
         for rows in [
