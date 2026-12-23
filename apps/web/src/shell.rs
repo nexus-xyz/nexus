@@ -46,13 +46,13 @@ impl SidebarHost for WebHost {
     fn render_panel(&self, sidebar: &Sidebar, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let app = self.0.upgrade()?;
         Some(app.update(cx, |app, cx| {
-            let palette = palette(window);
+            let palette = palette(window, cx);
             app.render_sidebar_panel(sidebar, palette, window, cx)
         }))
     }
 
-    fn theme(&self, _: &App) -> Option<ThemeChoice> {
-        Some(ThemeChoice::System)
+    fn theme(&self, cx: &App) -> Option<ThemeChoice> {
+        Some(theme(cx))
     }
 
     // The browser has no find field yet.
@@ -76,13 +76,30 @@ impl SidebarHost for WebHost {
     }
 }
 
-/// Desktop's palette, solid: the browser has no Transparency setting and no colour theme yet.
-pub fn palette(window: &Window) -> Palette {
-    Palette::nexus(is_dark(window))
+/// The theme the person picked, for everything on the page.
+struct Worn(ThemeChoice);
+
+impl Global for Worn {}
+
+pub(crate) fn theme(cx: &App) -> ThemeChoice {
+    cx.try_global::<Worn>().map(|worn| worn.0).unwrap_or_default()
 }
 
-pub fn is_dark(window: &Window) -> bool {
-    Palette::is_dark(ThemeChoice::System, window.appearance())
+/// Draws the page in `choice` from the next frame.
+pub(crate) fn wear_theme(choice: ThemeChoice, cx: &mut App) {
+    cx.set_global(Worn(choice));
+    #[cfg(target_family = "wasm")]
+    crate::browser::tint(choice);
+    cx.refresh_windows();
+}
+
+/// Desktop's palette, solid: the browser has no Transparency setting and no colour theme yet.
+pub fn palette(window: &Window, cx: &App) -> Palette {
+    Palette::nexus(is_dark(window, cx))
+}
+
+pub fn is_dark(window: &Window, cx: &App) -> bool {
+    Palette::is_dark(theme(cx), window.appearance())
 }
 
 /// The sidebar's width: Desktop's, or the whole window when it is narrow.
@@ -188,6 +205,7 @@ impl NexusWeb {
         match event {
             SidebarEvent::NewSession => self.new_chat(window, cx),
             SidebarEvent::OpenInbox => self.open_inbox(cx),
+            SidebarEvent::OpenAssistant => self.open_assistant(cx),
             SidebarEvent::OpenChannels => self.open_channels(cx),
             _ => {}
         }
@@ -334,6 +352,7 @@ impl NexusWeb {
         // An empty chat has its question in the middle, and no title.
         let side = !covers && self.side(cx).is_some();
         let heading = self.channels.heading().filter(|_| !covers);
+        let assistant = self.render_assistant_head(palette, cx).filter(|_| !covers);
         let chat = !covers && !self.covered();
         let inbox = !covers && self.inbox.open;
         let titled = chat && !self.open().is_empty() && !(side && side_width(window, open).is_none());
@@ -343,6 +362,7 @@ impl NexusWeb {
                 .text_color(palette.foreground)
                 .child(head)
                 .children(heading)
+                .children(assistant)
                 .when(titled || inbox, |content| {
                     content.child(
                         window_head::chat_title().pr(px(16.)).h_full().overflow_hidden().child(
@@ -478,9 +498,16 @@ impl NexusWeb {
             .on_click(sb.ask(SidebarEvent::NewSession))
             .into_any_element();
         let board = self.channels.row(sb, narrow(window), palette);
+        // First, as on Desktop.
+        let assistant = self.assistant.row(sb, palette, cx);
         let inbox = self.inbox.row(palette);
         let inbox = inbox.map(|row| row.on_click(sb.ask(SidebarEvent::OpenInbox)).into_any_element());
-        let places = std::iter::once(new_session).chain(inbox).chain(board).collect();
+        let places = assistant
+            .into_iter()
+            .chain([new_session])
+            .chain(inbox)
+            .chain(board)
+            .collect();
         let Names {
             person,
             organization,

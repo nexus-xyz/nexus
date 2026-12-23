@@ -618,7 +618,7 @@ impl Files {
 
 impl Render for Files {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::shell::palette(window);
+        let palette = crate::shell::palette(window, cx);
         let page = match self.render_file(palette, window, cx) {
             Some(file) => file,
             None => self.render_tree(palette, window, cx),

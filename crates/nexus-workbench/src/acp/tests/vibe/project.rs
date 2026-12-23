@@ -55,6 +55,11 @@ fn trust(driver: &mut dyn Protocol, input: &Value, answer: &str) -> Vec<Out> {
     reply(driver, input, json!({ "trust_status": answer }))
 }
 
+fn allow_account(driver: &mut dyn Protocol, out: &[Out]) -> Vec<Out> {
+    assert_eq!(methods(out), ["_account/read"]);
+    reply(driver, &sent(out)[0], json!({"plan": {"kind": "chat"}}))
+}
+
 fn opened_result() -> Value {
     let mut result = config("ask", "fake", "max", &["max"]);
     result["sessionId"] = json!(SESSION);
@@ -111,6 +116,7 @@ fn a_clear_answer_allows_open_and_prompt() {
     assert_eq!(methods(&out), ["_trust/status"]);
     let out = trust(driver.as_mut(), &sent(&out)[0], "untrusted");
     assert!(out.iter().any(|out| matches!(out, Out::Init { .. })));
+    let out = allow_account(driver.as_mut(), &out);
     assert_eq!(methods(&out), ["_trust/status"]);
     let out = trust(driver.as_mut(), &sent(&out)[0], "untrusted");
     assert_eq!(methods(&out), ["session/prompt"]);
@@ -166,7 +172,7 @@ fn instructions_open_and_a_file_that_appears_during_open_is_checked() {
 }
 
 #[test]
-fn trusted_projects_continue_without_an_admission_request() {
+fn a_trusted_session_opens_without_an_account_read_until_its_first_prompt() {
     let fixture = tempfile::tempdir().expect("project");
     let cwd = fixture.path().canonicalize().expect("fixture path");
     create(&cwd.join(".vibe/config.toml"), "active_model = 'test'\n");
@@ -175,7 +181,25 @@ fn trusted_projects_continue_without_an_admission_request() {
     assert_eq!(methods(&out), ["session/new"]);
     let out = reply(driver.as_mut(), &sent(&out)[0], opened_result());
     assert!(out.iter().any(|out| matches!(out, Out::Init { .. })));
-    assert_eq!(methods(&say(driver.as_mut())), ["session/prompt"]);
+    assert!(methods(&out).is_empty());
+    let out = say(driver.as_mut());
+    assert_eq!(methods(&allow_account(driver.as_mut(), &out)), ["session/prompt"]);
+}
+
+#[test]
+fn project_settings_added_during_the_account_read_still_block_the_prompt() {
+    let fixture = tempfile::tempdir().expect("project");
+    let cwd = fixture.path().canonicalize().expect("fixture path");
+    let mut driver = setup(&cwd, &cwd, None, false);
+    assert!(say(driver.as_mut()).is_empty());
+    let open = begin(driver.as_mut(), true);
+    let account = reply(driver.as_mut(), &request(&open, "session/new"), opened_result());
+    assert!(!account.iter().any(|out| matches!(out, Out::Init { .. })));
+    let file = cwd.join(".vibe/config.toml");
+    create(&file, "active_model = 'test'\n");
+    let out = allow_account(driver.as_mut(), &account);
+    assert_eq!(methods(&out), ["_trust/status"]);
+    refused(&trust(driver.as_mut(), &sent(&out)[0], "trusted"), &file);
 }
 
 fn interrupt_check(driver: &mut dyn Protocol) {
@@ -202,13 +226,14 @@ fn finished_interrupt(driver: &mut dyn Protocol) {
     assert!(methods(&out).iter().all(|method| method == "session/cancel"));
 }
 
-fn replacement_prompt(driver: &mut dyn Protocol, checking: &[Out]) {
+fn replacement_prompt(driver: &mut dyn Protocol, checking: &[Out]) -> Vec<Out> {
     let out = trust(driver, &request(checking, "_trust/status"), "untrusted");
     assert_eq!(methods(&out), ["session/prompt"]);
     let outgoing = sent(&out);
     let content = outgoing[0]["params"]["prompt"].as_array().expect("prompt content");
     assert!(content.iter().any(|part| part["text"] == "replacement message"));
     assert!(driver.quiet().is_empty());
+    out
 }
 
 #[test]
@@ -235,14 +260,16 @@ fn replacing_stopped_input_keeps_the_opening_and_sends_only_the_replacement() {
         assert!(trust(driver.as_mut(), &request(&checking, "_trust/status"), "untrusted").is_empty());
         finished_interrupt(driver.as_mut());
         let continued = driver.quiet();
-        let checking_prompt = if before_open {
+        let account = if before_open {
             let post = reply(driver.as_mut(), &request(&continued, "session/new"), opened_result());
             trust(driver.as_mut(), &request(&post, "_trust/status"), "untrusted")
         } else {
             continued
         };
-        assert!(checking_prompt.iter().any(|out| matches!(out, Out::Init { .. })));
-        replacement_prompt(driver.as_mut(), &checking_prompt);
+        assert!(!account.iter().any(|out| matches!(out, Out::Init { .. })));
+        let checking_prompt = allow_account(driver.as_mut(), &account);
+        let out = replacement_prompt(driver.as_mut(), &checking_prompt);
+        assert!(matches!(out.as_slice(), [Out::Init { .. }, Out::Reply(_)]));
         fs::remove_file(&path).expect("clear fixture settings");
     }
 }
@@ -272,7 +299,8 @@ fn stop_during_the_prompt_check_cannot_send_the_cancelled_input() {
     reply(driver.as_mut(), &request(&open, "session/new"), opened_result());
     create(&cwd.join(".vibe/config.toml"), "active_model = 'test'\n");
 
-    let checking = say(driver.as_mut());
+    let account = say(driver.as_mut());
+    let checking = allow_account(driver.as_mut(), &account);
     interrupt_check(driver.as_mut());
     replacement(driver.as_mut());
     assert!(trust(driver.as_mut(), &request(&checking, "_trust/status"), "untrusted").is_empty());

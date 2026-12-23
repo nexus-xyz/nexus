@@ -7238,12 +7238,15 @@ dependencies = [
 name = "nexus-session-types"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
+ "futures",
  "nexus-agents",
  "nexus-providers",
  "serde",
  "serde_json",
  "sha2",
+ "uuid",
 ]
 
 [[package]]
@@ -7298,8 +7301,10 @@ dependencies = [
  "hex",
  "js-sys",
  "log",
+ "nexus-assistant",
  "nexus-board-client",
  "nexus-client-core",
+ "nexus-desktop-assistant",
  "nexus-desktop-channels",
  "nexus-desktop-command-tray",
  "nexus-desktop-inbox",

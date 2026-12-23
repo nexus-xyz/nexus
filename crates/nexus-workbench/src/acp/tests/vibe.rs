@@ -421,4 +421,5 @@ fn a_signed_out_open_explains_how_to_sign_in() {
     assert!(out.contains(&Out::Close));
 }
 
+mod plan;
 mod project;
