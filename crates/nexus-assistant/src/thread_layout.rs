@@ -1,6 +1,6 @@
 //! Where the Assistant's thread puts its centered time lines (brand v5 A1·C·j, A22): one before the first message
 //! with a time, and one before a message after 15 minutes of quiet or on a new day, as Messages does.
-//! `pages/agent.rs` computes it when the thread changes and reads it in `render`.
+//! The page computes it when the thread changes and reads it in `render`.
 
 use chrono::{DateTime, Datelike as _, Duration, Local};
 

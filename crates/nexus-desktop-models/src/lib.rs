@@ -31,7 +31,7 @@ pub mod code_turns;
 pub use nexus_session_types::effort;
 pub mod gateway_project_delete;
 pub mod gateway_projects;
-pub mod inbox;
+pub use nexus_desktop_inbox::rules as inbox;
 pub use nexus_desktop_transcript::inbox_message;
 pub mod local_clone;
 pub use nexus_desktop_values::page_id;
