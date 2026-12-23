@@ -552,7 +552,9 @@ async fn start_run(
         None => clock.step(
             "session",
             beside(
-                thread_of(start, run, Patience::START, || cloud.gateway_session(&session.id)),
+                thread_of(start, run, Patience::START, machines.session_runs(&session.id), || {
+                    cloud.gateway_session(&session.id)
+                }),
                 start_steps::watch_host(machines, &machine, run),
             )
             .await,
@@ -706,11 +708,13 @@ async fn machine_of(machines: &Machines, cloud: &Cloud, session: &str) -> Result
 }
 
 /// Waits until Gateway says the session runs on its machine: answers its id there. Fails when the session ended,
-/// when the person ended it, or after [`Patience::most`].
+/// when the person ended it, or after [`Patience::most`]. Once `runs` ends, it asks at once rather than at the next
+/// `look`: Gateway told the app that the session runs.
 pub(super) async fn thread_of<F, Fut>(
     start: &CloudStart,
     run: &ProjectRun,
     patience: Patience,
+    runs: impl Future<Output = ()>,
     mut read: F,
 ) -> Result<String, String>
 where
@@ -718,6 +722,8 @@ where
     Fut: Future<Output = Result<CloudSession, Error>>,
 {
     let mut since = Instant::now();
+    let mut runs = std::pin::pin!(runs);
+    let mut told = false;
     loop {
         if start.waiting.ended() {
             return Err(ENDED.into());
@@ -738,7 +744,10 @@ where
         if since.elapsed() >= patience.most {
             return Err(NOT_STARTED.into());
         }
-        tokio::time::sleep(patience.look).await;
+        tokio::select! {
+            () = runs.as_mut(), if !told => told = true,
+            () = tokio::time::sleep(patience.look) => {}
+        }
     }
 }
 
@@ -775,7 +784,7 @@ where
         "cloud start: the app could not reach its machine ({failure}); waiting for Gateway to start the session"
     );
     run.with(|state| state.gateway_runs = true);
-    let waited = thread_of(start, run, patience, read).await;
+    let waited = thread_of(start, run, patience, std::future::pending(), read).await;
     run.with(|state| state.gateway_runs = false);
     match waited {
         Ok(thread) => Ok(thread),

@@ -591,7 +591,7 @@ impl Machines {
         receiver
     }
 
-    fn changed(&self, machine: &str) {
+    pub(crate) fn changed(&self, machine: &str) {
         self.tell(machine, false);
     }
 

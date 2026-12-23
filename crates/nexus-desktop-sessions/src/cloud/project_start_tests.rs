@@ -275,7 +275,7 @@ async fn a_start_gateway_ended_at_its_deadline_says_gateways_reason() {
         let next = answers.borrow_mut().pop_front();
         async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
     };
-    let failed = thread_of(&start, &run, QUICK, read)
+    let failed = thread_of(&start, &run, QUICK, std::future::pending(), read)
         .await
         .expect_err("Gateway ended it");
     assert_eq!(failed, reason);
@@ -451,7 +451,53 @@ async fn the_start_waits_for_the_session_on_its_machine_through_blips() {
         let next = answers.borrow_mut().pop_front();
         async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
     };
-    assert_eq!(thread_of(&start, &run, QUICK, read).await, Ok("th_1".into()));
+    assert_eq!(
+        thread_of(&start, &run, QUICK, std::future::pending(), read).await,
+        Ok("th_1".into())
+    );
+}
+
+/// The app hears that the session runs: the start asks Gateway for its thread then, not at its next look.
+#[tokio::test]
+async fn a_start_asks_for_its_thread_once_it_hears_that_the_session_runs() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let machines = Machines::new(
+        std::sync::Arc::new(|_| panic!("no machine is reached")),
+        nexus_remote::machine::Backoff::default(),
+        tokio::runtime::Handle::current(),
+    );
+    let row = |state: &str| {
+        let row = serde_json::json!({
+            "id": "cs_1", "kind": "code", "title": "T", "state": state, "busy": false, "openPrompts": 0, "queued": 0,
+            "where": {"kind": "cloud", "machine": null}, "org": "org_1", "project": null, "agent": null,
+            "model": null, "parent": null, "archived": false, "createdAt": "2026-12-23T06:30:00Z",
+            "updatedAt": "2026-12-23T06:30:00Z",
+        });
+        machines.tell_row(serde_json::from_value(row).expect("a row"));
+        machines.changed("cm_1");
+    };
+    row("starting");
+    let answers = script(vec![
+        Ok(session(State::Starting, None, None)),
+        Ok(session(State::Running, Some("th_1"), None)),
+    ]);
+    let read = || {
+        let next = answers.borrow_mut().pop_front();
+        async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
+    };
+    let slow = Patience {
+        look: Duration::from_secs(3600),
+        most: Duration::from_secs(3600),
+    };
+    let thread = thread_of(&start, &run, slow, machines.session_runs("cs_1"), read);
+    let told = async {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        row("running");
+    };
+    let both = async { futures::join!(thread, told).0 };
+    let thread = tokio::time::timeout(Duration::from_secs(10), both).await;
+    assert_eq!(thread.expect("it waited for the next look"), Ok("th_1".into()));
 }
 
 #[tokio::test]
@@ -463,7 +509,7 @@ async fn an_ended_session_fails_the_start_and_try_again_starts_a_new_one() {
         let next = answers.borrow_mut().pop_front();
         async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
     };
-    let failed = thread_of(&start, &run, QUICK, read).await;
+    let failed = thread_of(&start, &run, QUICK, std::future::pending(), read).await;
     assert!(failed.is_err_and(|error| error.contains("setup failed")));
     assert_eq!(
         ask(&start, &run).key,
@@ -495,7 +541,11 @@ async fn a_replaced_session_leaves_its_thread_and_the_messages_go_to_the_new_one
         let next = answers.borrow_mut().pop_front();
         async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
     };
-    assert!(thread_of(&start, &run, QUICK, read).await.is_err());
+    assert!(
+        thread_of(&start, &run, QUICK, std::future::pending(), read)
+            .await
+            .is_err()
+    );
     assert_eq!(
         (run.thread(), run.session().as_deref(), run.machine().as_deref()),
         (None, Some("cs_1"), Some("cm_1")),
@@ -516,7 +566,10 @@ async fn a_replaced_session_leaves_its_thread_and_the_messages_go_to_the_new_one
         let next = answers.borrow_mut().pop_front();
         async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
     };
-    assert_eq!(thread_of(&start, &run, QUICK, read).await, Ok("t_2".into()));
+    assert_eq!(
+        thread_of(&start, &run, QUICK, std::future::pending(), read).await,
+        Ok("t_2".into())
+    );
     let sent: Vec<Message> = std::iter::from_fn(|| start.waiting.next()).collect();
     assert_eq!(sent.len(), 1, "the new session gets the message typed while it started");
     assert_eq!(sent[0].text, "Go on");
@@ -536,7 +589,10 @@ async fn a_start_the_person_ended_stops_waiting() {
     let run = run_of(&start);
     start.waiting.end();
     let read = || async { Ok(session(State::Starting, None, None)) };
-    assert_eq!(thread_of(&start, &run, QUICK, read).await, Err(ENDED.to_string()));
+    assert_eq!(
+        thread_of(&start, &run, QUICK, std::future::pending(), read).await,
+        Err(ENDED.to_string())
+    );
 }
 
 #[tokio::test]
@@ -544,7 +600,10 @@ async fn a_machine_that_never_starts_the_session_fails_at_the_deadline() {
     let start = start(Via::Nexus);
     let run = run_of(&start);
     let read = || async { Ok(session(State::Starting, None, None)) };
-    assert_eq!(thread_of(&start, &run, QUICK, read).await, Err(NOT_STARTED.to_string()));
+    assert_eq!(
+        thread_of(&start, &run, QUICK, std::future::pending(), read).await,
+        Err(NOT_STARTED.to_string())
+    );
     assert_eq!(
         Patience::START.most,
         std::time::Duration::from_secs(300),
@@ -570,7 +629,10 @@ async fn a_start_does_not_give_up_while_the_host_runs_the_setup() {
         }
         async { Ok(session(State::Starting, None, None)) }
     };
-    assert_eq!(thread_of(&start, &run, QUICK, read).await, Err(NOT_STARTED.to_string()));
+    assert_eq!(
+        thread_of(&start, &run, QUICK, std::future::pending(), read).await,
+        Err(NOT_STARTED.to_string())
+    );
     // The setup ran for twice the patience: the start waited for it. A slow runner's looks make the end vary, so
     // only the setup's end bounds it.
     assert!(
