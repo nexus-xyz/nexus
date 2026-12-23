@@ -178,8 +178,12 @@ impl ConnectorsPage {
     pub(super) fn toggle(&mut self, card: &Card, window: &mut Window, cx: &mut Context<Self>) {
         self.access_review = None;
         if self.open.as_deref() == Some(card.connector.name.as_str()) {
-            self.open = None;
-            cx.notify();
+            if self.side == Side::Mine {
+                self.dismiss(window, cx);
+            } else {
+                self.open = None;
+                cx.notify();
+            }
             return;
         }
         self.open = Some(card.connector.name.clone());

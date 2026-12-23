@@ -121,6 +121,9 @@ fn denied_personal_accounts_do_not_imply_organization_setup(cx: &mut TestAppCont
             let card = cards[0].clone();
             assert!(!page.footer_connect(&card, Rights::default()));
             page.toggle(&card, window, cx);
+            page.key_form = Some("mail".into());
+            page.toggle(&card, window, cx);
+            assert!(page.key_form.is_none(), "closing a tile must discard its form");
         });
     })
     .unwrap();

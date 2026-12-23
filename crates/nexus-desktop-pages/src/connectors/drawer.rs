@@ -45,7 +45,7 @@ pub fn connector_details_key(view: &AnyView, key: &Keystroke, window: &mut Windo
         return false;
     };
     let state = page.read(cx);
-    if state.open.is_none() || !state.drawer.focus.is_rendered(window) {
+    if state.open.is_none() {
         return false;
     }
     let modifiers = key.modifiers;
@@ -56,7 +56,7 @@ pub fn connector_details_key(view: &AnyView, key: &Keystroke, window: &mut Windo
         || (modifiers.alt && matches!(key.key.as_str(), "left" | "right"))
     {
         cx.stop_propagation();
-    } else if !state.drawer.focus.contains_focused(window, cx) {
+    } else if state.drawer.focus.is_rendered(window) && !state.drawer.focus.contains_focused(window, cx) {
         state.drawer.focus.clone().focus(window, cx);
     }
     true

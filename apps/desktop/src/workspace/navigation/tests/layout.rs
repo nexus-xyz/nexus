@@ -158,7 +158,7 @@ fn connector_details_keep_settings_focus_and_scroll(cx: &mut TestAppContext) {
     cx.simulate_click(tile.center(), Modifiers::none());
     draw(cx);
     assert!(cx.debug_bounds("connector-details").is_some());
-    for key in ["ctrl-f", "ctrl-k", "tab", "shift-tab"] {
+    for key in ["ctrl-f", "ctrl-k", "ctrl-j", "ctrl-,", "tab", "shift-tab"] {
         cx.simulate_keystrokes(key);
         draw(cx);
         cx.update(|window, cx| {
