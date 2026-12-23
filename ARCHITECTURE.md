@@ -57,6 +57,7 @@ flowchart LR
   A page crash does not stop the app.
 - **The CLI.** `nexus-cli` uses `nexus-client`, with its blocking client.
   `nexus sessions` reads cloud sessions with `nexus-protocol-client`, and over REST when Gateway has no core protocol.
+  With no desktop app on the computer, it runs the sessions engine itself (`apps/cli/src/sessions_engine.rs`).
   It discovers product commands from Gateway at run time (`apps/cli/src/lib.rs`).
 - **The phone app.** Every Gateway call goes through `@nexus/kit`.
   The kit is not an npm dependency: `apps/mobile/tsconfig.json` maps the import.

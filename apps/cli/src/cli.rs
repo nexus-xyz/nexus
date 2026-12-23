@@ -347,7 +347,6 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         if let Some(code) = crate::sessions::cloud_command(words, ctx, config, args, json, style)? {
             return Ok(code);
         }
-        #[cfg(unix)]
         if let Some(code) = crate::sessions::engine_command(words, ctx, config, args, json, style)? {
             return Ok(code);
         }
@@ -465,7 +464,6 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
                 _ => false,
             };
             save(ctx, &Config::with_url(&config.url))?;
-            #[cfg(unix)]
             crate::sessions::sign_out_of_engine(ctx);
             if json {
                 return Ok(print(&json!({ "loggedOut": true, "url": config.url })));

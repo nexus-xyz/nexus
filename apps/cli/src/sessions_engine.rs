@@ -6,29 +6,41 @@
 //! - `start` starts the engine. The other commands reach it once it has run here before; until then they answer as they
 //!   always did.
 //! - The sessions go over the core protocol's version 2 ([`Cloud::on_engine`]). It has no operation yet to sign the
-//!   engine in or to add a project, so those two go over version 1, on a connection that closes before the command.
+//!   engine in, to add a project, or to read a session's worktree and pull requests, so those go over version 1, on a
+//!   connection that closes before the command.
 //! - Each command hands the engine this CLI's sign-in, as the app does, so another login moves the engine with it.
 //!   `nexus auth logout` stops the engine.
 //! - The engine stops by itself when nothing runs (`nexus_host::lifetime`).
 
-use std::os::unix::net::UnixStream;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use nexus_client::account;
-use nexus_protocol::ops::CreateSession;
+use nexus_protocol::args::{ListProjectsArgs, UpdateSessionArgs};
+use nexus_protocol::ops::{CreateSession, ListProjects, UpdateSession};
+use nexus_protocol::rows::SessionRow;
 use nexus_protocol::start::{CreateSessionArgs, StartIntent};
 use nexus_protocol_client::Client as Core;
+#[cfg(not(unix))]
+use nexus_protocol_client::transport::TokioTransport;
+#[cfg(unix)]
 use nexus_protocol_client::transport::UnixTransport;
 use nexus_remote::client::{self, Connection, Pushed};
-use nexus_remote::local::LocalService;
+use nexus_remote::local::{LocalService, SocketAccess};
+use nexus_workbench::event::{Project, ThreadSummary};
 use nexus_workbench::lease::RESERVE_CALL;
+use nexus_workbench::project_lookup::find_project;
+use nexus_workbench::pull_owner::{holders, pull_key};
+use nexus_workbench::session_name;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::cloud::{Link, changed, on_one, row_status, summary_of_row};
 use super::{
-    Cloud, ID_PREFIX, SESSION_NOT_FOUND, SESSION_TITLE_AMBIGUOUS, START_USAGE, TITLE_LIMIT, in_session, number,
-    print_list, project_of, socket, start_prompt,
+    Cloud, ID_PREFIX, NAME_USAGE, SESSION_NOT_FOUND, SESSION_TITLE_AMBIGUOUS, START_USAGE, TITLE_LIMIT, in_session,
+    names_pull, new_name, number, print_list, project_of, start_prompt,
 };
 use crate::Context;
 use crate::args::Args;
@@ -44,6 +56,8 @@ const SERVE: &str = "__engine";
 const CONNECT: Duration = Duration::from_secs(10);
 /// How long a start may take: it makes a worktree, and starts the agent.
 const START: Duration = Duration::from_secs(120);
+/// How long a read or another change may take.
+const ANSWER: Duration = Duration::from_secs(30);
 const LIST_LIMIT: u64 = 50;
 
 /// Runs the engine when `argv` asks for it, until it stops. None: an ordinary command.
@@ -66,12 +80,9 @@ pub fn engine_command(
     match (action, named) {
         ("start", _) if ours(ctx, true) => start(words, ctx, config, args, json, style).map(Some),
         ("list", _) if ours(ctx, false) => list(ctx, config, args, json, style).map(Some),
+        ("name", Some(word)) if ours(ctx, false) => name(words, word, ctx, config, args, json).map(Some),
         ("show" | "wait" | "send" | "stop", Some(word)) if ours(ctx, false) => {
-            on_one(words, ctx, args, json, style, || {
-                let sessions = Cloud::on_engine(open(ctx, config, None)?.0);
-                let id = find(&sessions, word)?;
-                Ok((sessions, id))
-            })
+            on_one(words, ctx, args, json, style, || open_one(ctx, config, word))
         }
         _ => Ok(None),
     }
@@ -87,8 +98,13 @@ pub fn sign_out(ctx: &Context) {
 
 /// Whether this computer has no desktop app for the sessions, and the CLI's engine has them, or may `start` them.
 fn ours(ctx: &Context, start: bool) -> bool {
-    let app = ctx.var("NEXUS_DESKTOP_SOCKET").is_some_and(|path| !path.is_empty())
-        || socket(ctx).is_some_and(|path| UnixStream::connect(path).is_ok())
+    #[cfg(unix)]
+    let answers = super::socket(ctx).is_some_and(|path| std::os::unix::net::UnixStream::connect(path).is_ok());
+    // Outside access has no socket on Windows.
+    #[cfg(not(unix))]
+    let answers = false;
+    let app = answers
+        || ctx.var("NEXUS_DESKTOP_SOCKET").is_some_and(|path| !path.is_empty())
         || crate::recordings::desktop_binary(ctx).is_some();
     if app {
         return false;
@@ -97,7 +113,7 @@ fn ours(ctx: &Context, start: bool) -> bool {
         return false;
     };
     // An engine started in a session would keep that session's environment.
-    start || (engine.data.join("workbench.sqlite3").exists() && (engine.running().is_some() || !in_session(ctx)))
+    start || (engine.data.join("workbench.sqlite3").exists() && (engine.is_running() || !in_session(ctx)))
 }
 
 fn engine(ctx: &Context) -> Result<LocalService> {
@@ -130,15 +146,11 @@ fn failed(error: String) -> Error {
     CliError::new(error).into()
 }
 
-fn token(engine: &LocalService) -> Result<String> {
-    let text = std::fs::read_to_string(engine.data.join("token"));
-    let text = text.map_err(|error| CliError::new(format!("Could not read the sessions engine's token: {error}")))?;
-    Ok(text.trim().to_owned())
-}
-
-/// A connection to the engine on version 1, which has what version 2 lacks: its sign-in and its projects.
+/// A connection to the engine on version 1, for what version 2 lacks.
 struct Version1 {
     connection: Connection,
+    /// Where the engine listens, and its token.
+    access: SocketAccess,
     version: String,
     /// The connection ends when nothing takes its pushes.
     _pushes: tokio::sync::mpsc::UnboundedReceiver<Pushed>,
@@ -146,14 +158,14 @@ struct Version1 {
 
 /// The engine over version 1, and the version it is.
 async fn version_1(engine: &LocalService) -> Result<Version1> {
-    engine.start().await.map_err(failed)?;
+    let access = engine.start_and_locate().await.map_err(failed)?;
     let unreachable = |error: String| CliError::new(format!("Could not reach the sessions engine: {error}"));
-    let stream = tokio::net::UnixStream::connect(&engine.socket).await;
-    let stream = stream.map_err(|error| unreachable(error.to_string()))?;
-    let opened = client::open(Box::new(stream), &token(engine)?, None).await;
+    let stream = access.connect().await.map_err(|error| unreachable(error.to_string()))?;
+    let opened = client::open(stream, &access.token, None).await;
     let (connection, info, pushes) = opened.map_err(|error| unreachable(error.to_string()))?;
     Ok(Version1 {
         connection,
+        access,
         version: info.version,
         _pushes: pushes,
     })
@@ -183,11 +195,11 @@ fn sign_in(config: &Config) -> Result<Value> {
     Ok(json!({"gateway": gateway, "token": key, "scope": format!("{gateway}|{org}")}))
 }
 
-/// The engine, started, up to date and signed in, and the id of the project in the folder `project`.
-fn open(ctx: &Context, config: &Config, project: Option<&str>) -> Result<(Link, Option<String>)> {
+/// The engine, started, up to date and signed in, and its answer to `first`: a version 1 call and its arguments.
+fn open<T: DeserializeOwned>(ctx: &Context, config: &Config, first: (&str, Value)) -> Result<(Link, T)> {
     let engine = engine(ctx)?;
     let sign_in = sign_in(config)?;
-    let project = run(async {
+    let (access, answer) = run(async {
         let mut opened = version_1(&engine).await?;
         // Left over from another version of the CLI: replaced, unless something runs in it.
         let old = opened.version != nexus_host::VERSION;
@@ -204,21 +216,48 @@ fn open(ctx: &Context, config: &Config, project: Option<&str>) -> Result<(Link, 
         }
         let connection = &opened.connection;
         ask(connection, "host_sign_in", sign_in).await?;
-        let project = match project {
-            Some(path) => s(&ask(connection, "wb_project_add", json!({"path": path})).await?, "id").map(str::to_owned),
-            None => None,
-        };
+        let answer = ask(connection, first.0, first.1).await?;
         connection.close();
-        Ok(project)
+        Ok((opened.access, answer))
     })?;
-    let link = Link::over(UnixTransport::new(&engine.socket), &token(&engine)?, CONNECT);
+    #[cfg(unix)]
+    let transport = UnixTransport::new(&access.socket);
+    #[cfg(not(unix))]
+    let transport = TokioTransport::new(format!("ws://127.0.0.1:{}/", access.port)).map_err(failed)?;
+    let link = Link::over(transport, &access.token, CONNECT);
     let link = link.ok_or_else(|| {
         CliError::hint(
             "The sessions engine did not answer.",
             format!("See {}.", engine.log().display()),
         )
     })?;
-    Ok((link, project))
+    let answer = serde_json::from_value(answer);
+    let answer =
+        answer.map_err(|error| CliError::new(format!("Could not read the sessions engine's answer: {error}")))?;
+    Ok((link, answer))
+}
+
+/// Every session as the engine stores it, with the worktree and the pull requests that version 2's rows leave out.
+fn threads() -> (&'static str, Value) {
+    ("wb_threads", json!({}))
+}
+
+/// The engine's sessions, and the id of the one `word` names.
+fn open_one(ctx: &Context, config: &Config, word: &str) -> Result<(Cloud, String)> {
+    let (link, threads) = open::<Vec<ThreadSummary>>(ctx, config, threads())?;
+    let sessions = Cloud::on_engine(link);
+    let id = if names_pull(word) {
+        let held = pull_key(word).map(|key| holders(&threads, &key)).unwrap_or_default();
+        let owner = held.into_iter().next().map(|(thread, _)| thread.id);
+        owner.ok_or_else(|| CliError::new(format!("No session holds {word}.")).with_code(SESSION_NOT_FOUND))?
+    } else {
+        find(&sessions, word)?
+    };
+    Ok((sessions, id))
+}
+
+fn has_name(session: &Value, name: &str) -> bool {
+    s(session, "name").is_some_and(|own| own.eq_ignore_ascii_case(name))
 }
 
 /// The session `word` names: its id, else its name in any case, else its exact title.
@@ -227,8 +266,8 @@ fn find(sessions: &Cloud, word: &str) -> Result<String> {
         return Ok(word.to_owned());
     }
     let listed = sessions.list(true, TITLE_LIMIT as usize)?;
-    let named = |session: &&Value| s(session, "name").is_some_and(|name| name.eq_ignore_ascii_case(word));
-    if let Some(id) = listed.iter().find(named).and_then(|session| s(session, "id")) {
+    let named = listed.iter().find(|session| has_name(session, word));
+    if let Some(id) = named.and_then(|session| s(session, "id")) {
         return Ok(id.to_owned());
     }
     let titled = listed.iter().filter(|session| session["title"] == word);
@@ -248,49 +287,177 @@ fn find(sessions: &Cloud, word: &str) -> Result<String> {
     }
 }
 
-/// Refuses flags whose work only the desktop app does.
-fn app_only(args: &Args, flags: &[&str], usage_line: &str) -> Result<()> {
-    match flags
-        .iter()
-        .find(|flag| args.flags.contains_key(**flag) || args.has(flag))
-    {
-        Some(flag) => usage(
-            format!("--{flag} needs Nexus for desktop, which is not on this computer."),
-            Some(usage_line),
-        ),
-        None => Ok(()),
-    }
+/// What `--project` needs of `wb_overview`: the projects with their folders, and the sessions.
+#[derive(Deserialize)]
+struct Overview {
+    projects: Vec<Project>,
+    threads: Vec<ThreadSummary>,
 }
 
 fn list(ctx: &Context, config: &Config, args: &Args, json: bool, style: &Style) -> Result<i32> {
-    app_only(
-        args,
-        &["project", "pr"],
-        "nexus sessions list [--archived] [--limit N] [--json]",
-    )?;
+    const USAGE: &str = "nexus sessions list [--project P] [--archived] [--limit N] [--pr <url|owner/repo#N>] [--json]";
+    for flag in ["project", "pr"] {
+        if args.has(flag) || (args.flags.contains_key(flag) && args.flag_set(flag).is_none()) {
+            return usage(format!("--{flag} needs a value."), Some(USAGE));
+        }
+    }
     let limit = number(args, "limit")?.unwrap_or(LIST_LIMIT).clamp(1, TITLE_LIMIT) as usize;
-    let sessions = Cloud::on_engine(open(ctx, config, None)?.0).list(args.has("archived"), limit)?;
+    let pull = args.flag_set("pr");
+    let key = match pull {
+        Some(text) => match pull_key(text) {
+            Some(key) => Some(key),
+            None => {
+                return usage(
+                    format!("{text} names no pull request: give its link or owner/repo#N."),
+                    Some(USAGE),
+                );
+            }
+        },
+        None => None,
+    };
+    let (link, project, threads) = match args.flag_set("project") {
+        Some(word) => {
+            let (link, all) = open::<Overview>(ctx, config, ("wb_overview", json!({})))?;
+            let project = find_project(&all.projects, &project_of(ctx, word)).map_err(|refusal| {
+                CliError::new(refusal.replace("Add its folder in the app first.", "Start a session in it first."))
+            })?;
+            (link, Some(project.id.clone()), all.threads)
+        }
+        None => {
+            let (link, threads) = open(ctx, config, threads())?;
+            (link, None, threads)
+        }
+    };
+    let projects = changed(link.call::<ListProjects>(&ListProjectsArgs { org: None }, ANSWER))?;
+    let names: HashMap<String, String> = projects
+        .into_iter()
+        .flat_map(|answer| answer.projects)
+        .map(|project| (project.id, project.name))
+        .collect();
+    // A filter sees every session, and the limit is for what it leaves. A pull request's archived holders count too.
+    let filtered = project.is_some() || key.is_some();
+    let read = if filtered { usize::MAX } else { limit };
+    let mut sessions = Cloud::on_engine(link).list(args.has("archived") || key.is_some(), read)?;
+    if let Some(project) = &project {
+        sessions.retain(|session| session["project"]["id"] == project.as_str());
+    }
+    if let Some(key) = &key {
+        let mut rows: HashMap<String, Value> = sessions
+            .into_iter()
+            .filter_map(|session| Some((s(&session, "id")?.to_owned(), session)))
+            .collect();
+        sessions = holders(&threads, key)
+            .into_iter()
+            .filter_map(|(thread, role)| {
+                let mut session = rows.remove(&thread.id)?;
+                session["pullRole"] = json!(role.as_str());
+                Some(session)
+            })
+            .collect();
+    }
+    sessions.truncate(limit);
+    let threads: HashMap<&str, &ThreadSummary> = threads.iter().map(|thread| (thread.id.as_str(), thread)).collect();
+    for session in &mut sessions {
+        if let Some(name) = s(&session["project"], "id").and_then(|id| names.get(id)) {
+            session["project"]["name"] = json!(name);
+        }
+        let Some(thread) = s(session, "id").and_then(|id| threads.get(id)) else {
+            continue;
+        };
+        session["worktree"] = json!(
+            thread
+                .worktree
+                .as_ref()
+                .map(|tree| json!({"path": tree.path, "branch": tree.branch, "base": tree.base}))
+        );
+        session["pullRequests"] = json!(thread.pulls());
+        session["createdPullRequests"] = json!(thread.created_pulls());
+    }
     if json {
         ctx.io.out(&pretty(&json!({"sessions": sessions})));
-    } else if sessions.is_empty() {
-        ctx.io.out("No Code sessions on this computer.");
-    } else {
+    } else if !sessions.is_empty() {
         print_list(ctx, style, &sessions);
+    } else if let Some(pull) = pull {
+        ctx.io.out(&format!("No session holds {pull}."));
+    } else {
+        ctx.io.out("No Code sessions on this computer.");
+    }
+    Ok(0)
+}
+
+/// Gives the session `id` the name `name`; empty takes its name away. None: this engine keeps no names.
+fn rename(link: &Link, id: &str, name: &str) -> Result<Option<SessionRow>> {
+    let args = UpdateSessionArgs {
+        session: id.to_owned(),
+        title: None,
+        archived: None,
+        pinned: None,
+        settled: None,
+        snoozed_until: None,
+        continue_at_reset: None,
+        name: Some(name.to_owned()),
+        idempotency_key: Core::new_key(),
+    };
+    let answer = changed(link.call::<UpdateSession>(&args, ANSWER))?;
+    Ok(answer.map(|answer| answer.row).filter(|row| row.name.is_some()))
+}
+
+fn name(words: &[String], word: &str, ctx: &Context, config: &Config, args: &Args, json: bool) -> Result<i32> {
+    let name = new_name(words, args)?;
+    if !name.is_empty()
+        && let Err(refusal) = session_name::check(&name)
+    {
+        return usage(refusal, Some(NAME_USAGE));
+    }
+    let (sessions, id) = open_one(ctx, config, word)?;
+    let Some(link) = sessions.engine_link() else {
+        return Err(CliError::new("The sessions engine did not answer.").into());
+    };
+    let Some(row) = rename(link, &id, &name)? else {
+        return Err(CliError::new("The sessions engine keeps no names. Nothing was changed.").into());
+    };
+    if json {
+        let mut summary = summary_of_row(&row);
+        summary["status"] = json!(row_status(&row));
+        ctx.io.out(&pretty(&summary));
+    } else if name.is_empty() {
+        ctx.io.out(&format!("{id} has no name now."));
+    } else {
+        ctx.io.out(&format!("{id} is named {name}."));
     }
     Ok(0)
 }
 
 fn start(words: &[String], ctx: &Context, config: &Config, args: &Args, json: bool, style: &Style) -> Result<i32> {
     let text = start_prompt(ctx, words, args)?;
-    app_only(args, &["name"], START_USAGE)?;
+    let name = args.flag_set("name");
+    if let Some(name) = name
+        && let Err(refusal) = session_name::check(name)
+    {
+        return usage(refusal, Some(START_USAGE));
+    }
     let project = project_of(ctx, args.flag_set("project").unwrap_or("."));
     if !std::path::Path::new(&project).is_dir() {
         return usage("Give --project a folder on this computer.", Some(START_USAGE));
     }
-    let (link, project) = open(ctx, config, Some(&project))?;
+    let (link, project) = open::<Project>(ctx, config, ("wb_project_add", json!({"path": project})))?;
+    let sessions = Cloud::on_engine(link);
+    // Before the start: a session with a taken name would run without it.
+    if let Some(name) = name
+        && let Some(holder) = sessions
+            .list(true, usize::MAX)?
+            .iter()
+            .find(|session| has_name(session, name))
+    {
+        let holder = s(holder, "id").unwrap_or_default();
+        return Err(CliError::new(session_name::taken(name, holder)).into());
+    }
+    let Some(link) = sessions.engine_link() else {
+        return Err(CliError::new("The sessions engine did not answer. Nothing was started.").into());
+    };
     let picked = |flag| args.flag_set(flag).map(str::to_owned);
     let intent = StartIntent {
-        project: project.ok_or_else(|| CliError::new("The sessions engine did not take the project."))?,
+        project: project.id,
         text,
         place: None,
         agent: picked("agent"),
@@ -311,13 +478,21 @@ fn start(words: &[String], ctx: &Context, config: &Config, args: &Args, json: bo
     let Some(started) = changed(link.call::<CreateSession>(&start, START))? else {
         return Err(CliError::new("The sessions engine cannot start a session. Nothing was started.").into());
     };
-    let mut summary = summary_of_row(&started.row);
-    summary["status"] = json!(row_status(&started.row));
+    let mut row = started.row;
+    if let Some(name) = name {
+        let id = row.id.clone();
+        let unnamed = |why: String| CliError::new(format!("Started {id}, but without the name {name}: {why}"));
+        row = rename(link, &id, name)
+            .map_err(|error| unnamed(super::message_of(&error)))?
+            .ok_or_else(|| unnamed("the sessions engine keeps no names.".into()))?;
+    }
+    let mut summary = summary_of_row(&row);
+    summary["status"] = json!(row_status(&row));
     if json {
         ctx.io.out(&pretty(&summary));
         return Ok(0);
     }
-    let id = &started.row.id;
+    let id = &row.id;
     ctx.io
         .out(&format!("Started {id}: {}", s(&summary, "title").unwrap_or_default()));
     ctx.io.out(&style.dim(&format!("nexus sessions show {id}")));

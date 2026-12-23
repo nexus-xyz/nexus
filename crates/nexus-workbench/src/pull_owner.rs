@@ -5,8 +5,8 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-use nexus_workbench::event::ThreadSummary;
-use nexus_workbench::pull_link::{pull_number, repo_of_pull};
+use crate::event::ThreadSummary;
+use crate::pull_link::{pull_number, repo_of_pull};
 
 /// A pull request as its repository (`owner/name`, lower-cased) and its number.
 #[derive(Debug, Clone, PartialEq, Eq)]
