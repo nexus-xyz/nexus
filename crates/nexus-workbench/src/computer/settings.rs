@@ -53,8 +53,10 @@ impl Api {
         let wb = self.workbench();
         let agents: Vec<_> = SessionAgent::ALL
             .into_iter()
-            .filter(|agent| phone_offers(*agent))
-            .filter(|agent| session.as_ref().is_none_or(|(selected, _)| selected == agent))
+            .filter(|agent| match &session {
+                Some((selected, _)) => selected == agent,
+                None => phone_offers(*agent),
+            })
             .collect();
         let profiles = match session {
             Some((agent, account)) => wb
