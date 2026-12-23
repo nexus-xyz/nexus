@@ -140,10 +140,29 @@ impl Offer {
         )
     }
 
-    /// The agents of the models, by id, in the list's order. A chat has one, with no id: Nexus.
-    fn agents(&self) -> Vec<Option<&(String, SharedString)>> {
+    /// The models, and the one in use when the server does not offer it any more: a Code session keeps it, and its
+    /// reasoning and permissions are beside it.
+    fn models(&self) -> Vec<Choice> {
+        let mut models = self.models.to_vec();
+        if let (Some(run), Some(id)) = (&self.run, &self.picked)
+            && !models.iter().any(|model| self.is_picked(Some(model)))
+        {
+            let of = |model: &Choice| model.agent.clone().filter(|(agent, _)| *agent == run.agent);
+            let agent = models.iter().find_map(of);
+            let gone = Choice {
+                id: id.clone(),
+                name: self.name(),
+                agent: Some(agent.unwrap_or_else(|| (run.agent.clone(), run.agent.clone().into()))),
+            };
+            models.insert(0, gone);
+        }
+        models
+    }
+
+    /// The agents of `models`, by id, in the list's order. A chat has one, with no id: Nexus.
+    fn agents<'a>(&self, models: &'a [Choice]) -> Vec<Option<&'a (String, SharedString)>> {
         let mut agents = Vec::new();
-        for model in self.models.iter() {
+        for model in models {
             let agent = model.agent.as_ref().filter(|_| self.run.is_some());
             if !agents.contains(&agent) {
                 agents.push(agent);
@@ -154,7 +173,8 @@ impl Offer {
 
     /// What the panel lists for what the person typed, by Desktop's rules.
     fn listed(&self, query: &str) -> Listed {
-        let agents = self.agents();
+        let models = self.models();
+        let agents = self.agents(&models);
         let mut catalogs: Vec<Catalog<usize>> = agents
             .iter()
             .enumerate()
@@ -167,8 +187,7 @@ impl Offer {
                 installed: true,
                 // A Code session has no Auto here: its agent's default is one of the models.
                 default_name: self.run.is_none().then(|| tr("Auto").to_string()),
-                models: self
-                    .models
+                models: models
                     .iter()
                     .filter(|model| model.agent.as_ref() == *agent)
                     .map(|model| code_picker::Model {
@@ -188,7 +207,7 @@ impl Offer {
         let choice = |row: &Row<usize>| {
             let agent = agents.get(row.agent).copied().flatten();
             let is = |model: &&Choice| row.model.as_ref() == Some(&model.id) && model.agent.as_ref() == agent;
-            self.models.iter().find(is).cloned()
+            models.iter().find(is).cloned()
         };
         Listed {
             rows: panel.rows.iter().map(choice).collect(),
