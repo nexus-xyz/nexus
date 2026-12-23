@@ -1,6 +1,8 @@
 //! Broken frames ([`nexus_protocol::fuzz`]) on this host's real socket code: each call gets one answer, any other frame
 //! an error or a close, and the host goes on.
 
+use std::time::Duration;
+
 use nexus_protocol::conformance::{AsyncTarget, Received};
 use nexus_protocol::fuzz::{Frames, Sent};
 use serde_json::{Value, json};
@@ -22,11 +24,16 @@ async fn hello(host: &mut Host) {
     assert!(hello["hello"].is_object(), "{hello}");
 }
 
+/// How often the clock may move while an answer is not there, and how far each time. The host looks again after a
+/// moment whether a running agent took a change or ended, for two seconds at most.
+const MOMENTS: (usize, Duration) = (110, Duration::from_millis(20));
+
 /// Everything the client hears until the host closed, or answered the probe and the call.
 async fn heard(host: &mut Host, call: Option<u64>) -> Vec<Received> {
     let mut heard = Vec::new();
     let mut waits = vec![PROBE];
     waits.extend(call);
+    let mut moments = MOMENTS.0;
     while !waits.is_empty() {
         let next = host.receive().await;
         match &next {
@@ -34,6 +41,11 @@ async fn heard(host: &mut Host, call: Option<u64>) -> Vec<Received> {
                 waits.retain(|id| frame.get("id").and_then(Value::as_u64) != Some(*id));
             }
             Received::Frame(_) => {}
+            Received::Quiet if moments > 0 => {
+                moments -= 1;
+                tokio::time::advance(MOMENTS.1).await;
+                continue;
+            }
             Received::Closed(_) | Received::Quiet => waits.clear(),
         }
         heard.push(next);
