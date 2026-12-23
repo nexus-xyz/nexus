@@ -258,15 +258,15 @@ impl Api {
         };
         let message = args.message.filter(|message| !message.trim().is_empty());
         let given = args.answers.as_ref();
+        if let Some(reason) = given.and_then(|given| unfit_answers(input, given)) {
+            return Err(Refusal::Argument("answers", reason));
+        }
         let answers = match (prompt.kind, decision, &message) {
             (PromptKind::Question, Decision::Allow, None) if given.is_none() => {
                 let reason = "An answer to a question needs its text.".to_owned();
                 return Err(Refusal::Argument("message", reason));
             }
             (PromptKind::Question, Decision::Allow, text) => {
-                if let Some(reason) = given.and_then(|given| unfit_answers(input, given)) {
-                    return Err(Refusal::Argument("answers", reason));
-                }
                 Some(answers(input, given, text.as_deref().unwrap_or_default()))
             }
             _ => None,
