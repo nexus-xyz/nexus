@@ -489,6 +489,8 @@ type TerminalFixture =
 pub struct CodeRunner {
     #[cfg(any(test, feature = "test-support"))]
     terminal_fixture: Mutex<Option<TerminalFixture>>,
+    #[cfg(any(test, feature = "test-support"))]
+    served_fixture: std::sync::atomic::AtomicBool,
     /// Where the commands go: this build's workbench, or the background service.
     api: Engine,
     host: Arc<GpuiHost>,
@@ -969,6 +971,8 @@ impl CodeRunner {
         let runner = CodeRunner {
             #[cfg(any(test, feature = "test-support"))]
             terminal_fixture: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            served_fixture: std::sync::atomic::AtomicBool::new(false),
             api: Engine::here(api),
             host,
             runtime,
@@ -1143,6 +1147,8 @@ impl CodeRunner {
         let runner = CodeRunner {
             #[cfg(any(test, feature = "test-support"))]
             terminal_fixture: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            served_fixture: std::sync::atomic::AtomicBool::new(false),
             api: engine,
             host,
             runtime,
@@ -1670,6 +1676,10 @@ impl CodeRunner {
     /// Whether this build runs the sessions' commands itself. Over the background service, Commands work in this window
     /// ([`CodeRunner::terminal`]), but cannot move to another one.
     pub fn commands_in_process(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.served_fixture.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
         self.api.remote().is_none()
     }
 
@@ -1677,6 +1687,12 @@ impl CodeRunner {
     /// to the app's own service through its dedicated call (`host_terminal`), never through generic host calls.
     pub fn terminal(&self, thread: String, op: String, args: Value) -> Answer<Value> {
         self.terminal_guarded(thread, op, args, self.source_guard())
+    }
+
+    /// From now on it says that the background service runs the commands.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fixture_served(&self) {
+        self.served_fixture.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[cfg(any(test, feature = "test-support"))]
