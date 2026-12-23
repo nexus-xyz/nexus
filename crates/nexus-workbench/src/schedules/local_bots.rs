@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::run_failure;
 use super::to_bots::agent_id;
-use crate::event::{Effort, LimitStop, PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
+use crate::event::{Effort, LimitStop, PermissionMode, SessionAgent, ThreadSummary, TurnStatus, Via, WbEvent};
 use crate::project_links::ProjectLink;
 use crate::{NewThread, NewWorktree, Workbench};
 
@@ -317,6 +317,16 @@ pub struct PlanLimit {
     pub stop: Option<LimitStop>,
 }
 
+impl PlanLimit {
+    /// What `summary` says of its session's plan limit.
+    pub fn of(summary: &ThreadSummary) -> Self {
+        PlanLimit {
+            plan: summary.via == Via::Subscription && summary.provider.is_none(),
+            stop: summary.limited,
+        }
+    }
+}
+
 /// The first turn's end in `events`, skipping each turn Nexus continues by itself ([`continues`]).
 pub fn first_turn(events: &[WbEvent], limit: PlanLimit) -> Option<TurnEnded> {
     let mut last = None;
@@ -441,13 +451,9 @@ impl Workbench {
                         .events_after(thread_id, 0)
                         .map(|events| events.into_iter().map(|stored| stored.event).collect())
                         .unwrap_or_default();
-                    let limit = self.record(thread_id).map_or_else(
-                        |_| PlanLimit::default(),
-                        |record| PlanLimit {
-                            plan: record.summary.via == Via::Subscription && record.summary.provider.is_none(),
-                            stop: record.summary.limited,
-                        },
-                    );
+                    let limit = self
+                        .record(thread_id)
+                        .map_or_else(|_| PlanLimit::default(), |record| PlanLimit::of(&record.summary));
                     (first_turn(&events, limit), self.live(thread_id).is_some())
                 }
                 None => (None, false),
