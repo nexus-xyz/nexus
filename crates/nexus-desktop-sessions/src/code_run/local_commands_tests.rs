@@ -40,8 +40,8 @@ fn kinds(events: &[Value]) -> Vec<&str> {
 async fn messages_wait_and_change_over_the_protocol() {
     let _serial = LOCAL_DRAFT_TEST.lock().await;
     let (id, none) = ("commands-1", Draft::default());
-    let app = open(id).await;
-    let logs = app.logs();
+    let mut app = open(id).await;
+    let logs = app.logs().clone();
     for text in ["One", "Two", "Three"] {
         assert_eq!(logs.send(id, text, &none, true, None).await, Some(Ok(())));
     }
@@ -98,12 +98,15 @@ async fn messages_wait_and_change_over_the_protocol() {
     // The log does not name an image that joined later, but the agent gets it.
     app.session.told();
     assert_eq!(logs.change_queue(id, 4, QueueChange::SendNow, None).await, Some(Ok(())));
-    until("the image", || {
-        let told = app.session.told();
-        told.iter()
-            .any(|line| line.contains("Two more") && line.contains(&image[0].data))
-    })
-    .await;
+    let agent = async {
+        let has = |line: &String| line.contains("Two more") && line.contains(&image[0].data);
+        while !app.session.told().iter().any(has) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), agent)
+        .await
+        .expect("the agent has the image");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
