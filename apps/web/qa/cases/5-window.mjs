@@ -46,11 +46,11 @@ export default {
     const here = app.url;
     const sidebar = { x: 0, y: 0, width: 256, height: 800 };
     await app.quiet();
-    // Back from the composer: its "+", the answer's Copy, the person, then the chats.
+    // Back from the composer: its "+", the answer's Copy, the gear, the person, then the chats.
     await app.page.keyboard.press("Shift+Tab"); await app.page.keyboard.press("Shift+Tab");
     t.check(!(await same(app, () => app.page.keyboard.press("Shift+Tab"), sidebar)), "Shift+Tab leaves the composer, and the row it reaches shows it");
-    await t.shot("person focused");
-    await app.page.keyboard.press("Shift+Tab"); await app.quiet();
+    await t.shot("gear focused");
+    await app.page.keyboard.press("Shift+Tab"); await app.page.keyboard.press("Shift+Tab"); await app.quiet();
     await t.shot("chat focused");
     await app.page.keyboard.press("Enter"); await app.wait(500);
     t.check(/sessions\/cs_/.test(app.url) && app.url !== here, `Enter opens the focused chat, got ${app.url}`);
