@@ -20,15 +20,15 @@ fn live_with(side: &ServerSide, queue: &Value) {
     push(side, "sessionLive", live);
 }
 
-/// The messages the window shows on queue.
+/// The messages the window shows on queue, without the one that waits on the machine (event 2). That one is first.
 fn shown(machines: &Machines, machine: &str) -> Vec<(i64, String)> {
     let read = machines
         .transcript(machine, "t1", false)
         .expect("a page")
         .expect("a transcript");
-    crate::code::queued(&read.blocks)
-        .map(|(seq, text)| (seq, text.to_owned()))
-        .collect()
+    let mut rows = crate::code::queued(&read.blocks);
+    assert_eq!(rows.next(), Some((2, "Two")));
+    rows.map(|(seq, text)| (seq, text.to_owned())).collect()
 }
 
 fn named(rows: &[(i64, &str)]) -> Vec<(i64, String)> {
@@ -51,19 +51,19 @@ async fn what_waits_on_gateway_shows_and_is_changed_there() {
     let mut side = watched(&mut connections, 2).await;
     live_with(
         &side,
-        &json!([waits("tu_1", "One", false), waits("tu_2", "Two", false)]),
+        &json!([waits("tu_1", "Three", false), waits("tu_2", "Two", false)]),
     );
     until("the queue", || {
-        shown(&machines, "queue1") == named(&[(-1, "One"), (-2, "Two")])
+        shown(&machines, "queue1") == named(&[(-1, "Three"), (-2, "Two")])
     })
     .await;
     // The first one goes, and another comes. Two keeps its number.
     queue(
         &side,
-        &json!([waits("tu_2", "Two", false), waits("tu_3", "Three", false)]),
+        &json!([waits("tu_2", "Two", false), waits("tu_3", "Four", false)]),
     );
     until("the next queue", || {
-        shown(&machines, "queue1") == named(&[(-2, "Two"), (-3, "Three")])
+        shown(&machines, "queue1") == named(&[(-2, "Two"), (-3, "Four")])
     })
     .await;
 
