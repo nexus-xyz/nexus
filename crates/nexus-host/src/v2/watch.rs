@@ -338,6 +338,13 @@ async fn sessions(
                 () = &mut wait => break,
             }
         }
+        // A side chat that is gone names its session no more, so what was shown says it.
+        let beside = shown.values().filter(|row| {
+            let sides = row.details.iter().flat_map(|details| &details.side_chats);
+            sides.into_iter().any(|side| dirty.ids.contains(&side.id))
+        });
+        let beside: Vec<String> = beside.map(|row| row.id.clone()).collect();
+        dirty.ids.extend(beside);
         let ids = (!dirty.every).then_some(dirty.ids);
         let now = match rows_now(client, &filter, ids.clone()).await {
             Ok(now) => now,
