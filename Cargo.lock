@@ -6874,6 +6874,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
+ "futures",
  "gpui",
  "gpui-kit",
  "gpui_platform_linux",

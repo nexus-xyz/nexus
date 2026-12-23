@@ -5,6 +5,8 @@ pub use nexus_desktop_transcript::attached_files::*;
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use base64::Engine as _;
     use nexus_workbench::attachments::{FileInput, prepare};
