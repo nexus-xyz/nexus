@@ -2004,6 +2004,22 @@ impl Driver {
         }
         let tool_use_id = tool_use_id.map(String::from);
         let retained = tool_use_id.as_ref().and_then(|id| self.calls.get(id));
+        let preview = match retained {
+            Some(call) if generic => Some(("ACP tool".into(), call.permission_snapshot.approval_input())),
+            Some(call) => Self::approval_preview(call, &self.profile),
+            None if self.profile.lists_every_change => None,
+            None => Some((self.profile.name.to_string(), Value::Null)),
+        };
+        let Some((preview_tool, preview_input)) = preview else {
+            if let Some(id) = &tool_use_id {
+                self.open_calls.remove(id);
+            }
+            out.push(Self::cancelled_approval(&rpc));
+            out.push(Out::Event(WbEvent::notice(
+                "Nexus cancelled the approval because the agent did not send enough information to show what the tool would do.",
+            )));
+            return out;
+        };
         let mut description = frame.get("title").and_then(Value::as_str).map(String::from);
         let (tool, input, feature) = if let Some(view) = self.profile.permission_presentation {
             use crate::event::{DENY_ONLY_APPROVAL_FEATURE, REVIEW_FULL_APPROVAL_FEATURE};
@@ -2055,23 +2071,7 @@ impl Driver {
             };
             (name, input, Some(feature.to_owned()))
         } else {
-            let preview = match retained {
-                Some(call) if generic => Some(("ACP tool".into(), call.permission_snapshot.approval_input())),
-                Some(call) => Self::approval_preview(call, &self.profile),
-                None if self.profile.lists_every_change => None,
-                None => Some((self.profile.name.to_string(), Value::Null)),
-            };
-            let Some((tool, input)) = preview else {
-                if let Some(id) = &tool_use_id {
-                    self.open_calls.remove(id);
-                }
-                out.push(Self::cancelled_approval(&rpc));
-                out.push(Out::Event(WbEvent::notice(
-                    "Nexus cancelled the approval because the agent did not send enough information to show what the tool would do.",
-                )));
-                return out;
-            };
-            (tool, input, None)
+            (preview_tool, preview_input, None)
         };
         let suggestions = options
             .iter()
