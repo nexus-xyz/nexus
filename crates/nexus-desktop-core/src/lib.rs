@@ -62,6 +62,7 @@ pub mod session_history;
 pub mod session_readiness;
 pub mod session_sync;
 pub mod settings;
+pub mod settings_file;
 pub mod setup_line;
 pub mod sharing;
 pub mod signals;
