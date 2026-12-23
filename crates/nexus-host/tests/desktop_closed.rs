@@ -25,9 +25,9 @@ use nexus_host::server::SignInBody;
 use nexus_remote::client::{self, Connection};
 use nexus_remote::local::LocalService;
 use nexus_workbench::event::{PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
-use nexus_workbench::mcp_servers;
 use nexus_workbench::schedules::{RunStatus, Schedule, When};
 use nexus_workbench::store::Store;
+use nexus_workbench::{mcp_launch, mcp_servers};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -478,29 +478,48 @@ fn program(root: &Path, name: &str, script: &str) {
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("executable");
 }
 
-/// Calls one tool as the agent's MCP server does, with the credential its launch got. The reply's text, and how long
-/// it took.
-async fn tool(root: &Path, tools: Option<&str>, name: &str, arguments: Value) -> (String, Duration) {
-    let launch = std::fs::read_to_string(root.join("launch.json")).expect("the launch record");
-    let env = serde_json::from_str::<Value>(&launch).expect("json")["env"].clone();
-    let (address, token) = match tools {
-        Some(_) => (mcp_servers::APP_ADDRESS_VAR, mcp_servers::APP_TOKEN_VAR),
-        None => (mcp_servers::BROWSER_ADDRESS_VAR, mcp_servers::BROWSER_TOKEN_VAR),
-    };
-    let address = env[address]
-        .as_str()
-        .and_then(|text| text.parse().ok())
-        .expect("address");
-    let request = json!({ "token": env[token], "tools": tools, "message": {
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments },
-    }});
-    let asked = std::time::Instant::now();
-    let reply = nexus_task::spawn_blocking(move || {
-        nexus_workbench::app_socket::relay(&address, &request, Duration::from_secs(60)).expect("a reply")
-    })
-    .await
-    .expect("the call");
-    (reply, asked.elapsed())
+/// One of the agent's MCP servers, with the socket and the credential its start gave it.
+struct Tools {
+    address: std::net::SocketAddr,
+    token: String,
+}
+
+impl Tools {
+    /// Starts the server `name` as the agent's launcher does, on the credential the agent got: it starts each server
+    /// once and calls no tool.
+    async fn start(root: &Path, name: &'static str, address: &str, token: &str) -> Tools {
+        let launch = std::fs::read_to_string(root.join("launch.json")).expect("the launch record");
+        let env = serde_json::from_str::<Value>(&launch).expect("json")["env"].clone();
+        let given = |name: &str| env[name].as_str().unwrap_or_default().to_string();
+        let ask = Tools {
+            address: given(mcp_servers::APP_ADDRESS_VAR).parse().expect("address"),
+            token: given(mcp_servers::APP_TOKEN_VAR),
+        };
+        let reply = ask.relay(mcp_launch::request(&ask.token, name)).await;
+        let server = mcp_launch::answer(&reply).unwrap_or_else(|error| panic!("{name}: {error}"));
+        Tools {
+            address: server.env[address].parse().expect("address"),
+            token: server.env[token].clone(),
+        }
+    }
+
+    async fn relay(&self, request: Value) -> String {
+        let address = self.address;
+        nexus_task::spawn_blocking(move || {
+            nexus_workbench::app_socket::relay(&address, &request, Duration::from_secs(60)).expect("a reply")
+        })
+        .await
+        .expect("the call")
+    }
+
+    /// The reply to one tool's call, and how long it took.
+    async fn call(&self, tools: Option<&str>, name: &str, arguments: &Value) -> (String, Duration) {
+        let asked = std::time::Instant::now();
+        let request = json!({ "token": self.token, "tools": tools, "message": {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments },
+        }});
+        (self.relay(request).await, asked.elapsed())
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -560,6 +579,15 @@ async fn an_agents_tools_work_or_say_why_with_the_desktop_closed() {
     })
     .await;
 
+    let nexus = Tools::start(&root, "nexus", mcp_servers::APP_ADDRESS_VAR, mcp_servers::APP_TOKEN_VAR).await;
+    let browser = Tools::start(
+        &root,
+        mcp_servers::BROWSER,
+        mcp_servers::BROWSER_ADDRESS_VAR,
+        mcp_servers::BROWSER_TOKEN_VAR,
+    )
+    .await;
+
     // Only the CLI is connected, then nobody: what needs the app is refused at once.
     let note = json!({ "text": "Widgets are blue." });
     let secret = json!({ "name": "API_KEY", "reason": "to call the API" });
@@ -568,7 +596,7 @@ async fn an_agents_tools_work_or_say_why_with_the_desktop_closed() {
             (mcp_servers::MEMORY_TOOLS, "remember", &note),
             (mcp_servers::SECRET_TOOLS, "request_secret", &secret),
         ] {
-            let (reply, took) = tool(&root, Some(tools), name, arguments.clone()).await;
+            let (reply, took) = nexus.call(Some(tools), name, arguments).await;
             assert!(
                 reply.contains("\"isError\":true") && reply.contains("open"),
                 "{name}: {reply}"
@@ -577,19 +605,21 @@ async fn an_agents_tools_work_or_say_why_with_the_desktop_closed() {
         }
     };
     refused().await;
-    let (watching, _) = tool(
-        &root,
-        Some(mcp_servers::PULL_REQUEST_TOOLS),
-        "watch_pull_request",
-        json!({ "url": PULL }),
-    )
-    .await;
+    let (watching, _) = nexus
+        .call(
+            Some(mcp_servers::PULL_REQUEST_TOOLS),
+            "watch_pull_request",
+            &json!({ "url": PULL }),
+        )
+        .await;
     assert!(watching.contains("Watching pull request #7"), "{watching}");
     cli.close();
     refused().await;
 
     // The browser is the service's own, on an empty profile in its folder. This one cannot start, and says why.
-    let (opened, _) = tool(&root, None, "browser_open", json!({ "url": "http://127.0.0.1:9/" })).await;
+    let (opened, _) = browser
+        .call(None, "browser_open", &json!({ "url": "http://127.0.0.1:9/" }))
+        .await;
     assert!(opened.contains("sandbox") && opened.contains("open Nexus"), "{opened}");
     let arguments = std::fs::read_to_string(root.join("browser-args")).expect("the browser's arguments");
     assert!(
@@ -609,13 +639,13 @@ async fn an_agents_tools_work_or_say_why_with_the_desktop_closed() {
     tokio::time::sleep(Duration::from_secs(8)).await;
     assert!(local.running().is_some(), "the service stopped with a watch on");
 
-    let (done, _) = tool(
-        &root,
-        Some(mcp_servers::PULL_REQUEST_TOOLS),
-        "unwatch_pull_request",
-        json!({ "url": PULL }),
-    )
-    .await;
+    let (done, _) = nexus
+        .call(
+            Some(mcp_servers::PULL_REQUEST_TOOLS),
+            "unwatch_pull_request",
+            &json!({ "url": PULL }),
+        )
+        .await;
     assert!(!done.contains("\"isError\":true"), "{done}");
     eventually(
         "the service stops once nothing is watched",
