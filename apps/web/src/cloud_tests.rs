@@ -19,6 +19,9 @@ use crate::app::{NexusWeb, Phase};
 use crate::gateway::{Failure, Session};
 use crate::route::Route;
 
+#[path = "image_tests.rs"]
+mod image;
+
 #[path = "code_tests.rs"]
 mod code;
 
@@ -144,6 +147,7 @@ fn signed_in_with<'a>(
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::composer::bind_keys(cx);
+        crate::code::bind_keys(cx);
     });
     let mut app = None;
     let (_, cx) = cx.add_window_view(|window, cx| {

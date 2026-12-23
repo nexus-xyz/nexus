@@ -4,6 +4,7 @@
 //! the shared session store's, and text streams through the shared "Show replies" rules
 //! (`nexus_view_models::session::SessionView`), as in Desktop.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use futures::FutureExt as _;
@@ -22,7 +23,8 @@ use nexus_session_types::event::PermissionMode;
 use nexus_session_types::reply_reveal::ReplyStreaming;
 use nexus_view_models::session::{Input, SessionView, Status};
 
-use crate::lines::{Kind, Line, Lines};
+use crate::images::{self, Message};
+use crate::lines::{Line, Lines};
 pub use crate::outbox::Waiting;
 use crate::outbox::{Outbox, Sent};
 use crate::{notice, samples};
@@ -46,8 +48,8 @@ enum Source {
 /// What the app hears of a chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Told {
-    /// This text did not go out: the composer gets it back.
-    Unsent(String),
+    /// This message did not go out: the composer gets it back.
+    Unsent(Message),
 }
 
 /// Whether the chat can be read.
@@ -66,6 +68,11 @@ pub struct Conversation {
     view: SessionView,
     lines: Lines,
     outbox: Outbox,
+    /// The keys of the messages to post, in order. One whose images go up holds back the ones after it.
+    line: VecDeque<String>,
+    uploading: bool,
+    /// The last message with images, to ask it again: the server gives no image back.
+    asked: Option<Message>,
     /// Why the last message did not go out.
     trouble: Option<SharedString>,
     /// The session's machine did not answer the last change.
@@ -85,6 +92,9 @@ impl Conversation {
             view: SessionView::default(),
             lines: Lines::default(),
             outbox: Outbox::default(),
+            line: VecDeque::new(),
+            uploading: false,
+            asked: None,
             trouble: None,
             unreachable: false,
             last: Seq(0),
@@ -132,18 +142,16 @@ impl Conversation {
     /// Nexus did not make the new chat: what the person sent comes back to the composer.
     pub fn not_born(&mut self, why: String, cx: &mut Context<Self>) {
         self.trouble = Some(why.into());
-        for text in self.take_unsent() {
-            cx.emit(Told::Unsent(text));
+        for message in self.take_unsent() {
+            cx.emit(Told::Unsent(message));
         }
         cx.notify();
     }
 
     /// Takes out what the server has not taken yet. Its turn comes for the rest, with or without this page.
-    pub fn take_unsent(&mut self) -> Vec<String> {
+    pub fn take_unsent(&mut self) -> Vec<Message> {
         let sent = self.outbox.take_all().into_iter();
-        sent.filter(|sent| sent.turn.is_none())
-            .map(|sent| sent.text.to_string())
-            .collect()
+        sent.filter(|sent| sent.turn.is_none()).map(Sent::message).collect()
     }
 
     /// Its id. None: a new chat that Nexus has not made yet.
@@ -189,7 +197,7 @@ impl Conversation {
 
     /// The transcript: what is stored, then the messages on their way.
     pub fn lines(&self) -> impl Iterator<Item = Line> {
-        let sent = |sent: &Sent| Line::new(Kind::Question, sent.text.clone());
+        let sent = |sent: &Sent| Line::question(sent.text.clone(), images::names(&sent.images));
         self.lines.iter().cloned().chain(self.outbox.on_their_way().map(sent))
     }
 
@@ -280,20 +288,29 @@ impl Conversation {
         }
     }
 
-    /// The question whose answer failed, to ask it again.
-    pub fn failed_question(&self, cx: &App) -> Option<SharedString> {
+    /// The question whose answer failed, to ask it again. None also when it had images that this page did not send.
+    pub fn failed_question(&self, cx: &App) -> Option<Message> {
         let failed = matches!(Status::of(&Input::from(self.store(cx)?)), Status::Failed(_));
-        (failed && !self.is_busy(cx))
-            .then(|| self.lines.last_question().map(|line| line.text.clone()))
-            .flatten()
+        if !failed || self.is_busy(cx) {
+            return None;
+        }
+        let line = self.lines.last_question()?;
+        if line.files.is_none() {
+            return Some(line.text.to_string().into());
+        }
+        let asked = |asked: &&Message| line.files == images::names(&asked.images) && asked.text == line.text.trim();
+        self.asked.as_ref().filter(asked).cloned()
     }
 
-    /// Sends `text`. It shows at once, and waits for the connection when there is none.
-    pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
+    /// Sends `message`. It shows at once, and waits for the connection when there is none.
+    pub fn send(&mut self, message: Message, cx: &mut Context<Self>) {
         self.trouble = None;
         let key = Client::new_key();
         let waits = self.is_busy(cx);
-        self.outbox.push(key.clone(), text.into(), waits);
+        if !message.images.is_empty() {
+            self.asked = Some(message.clone());
+        }
+        self.outbox.push(key.clone(), message, waits);
         match &self.source {
             // `born` sends it.
             Source::Unborn => {}
@@ -303,7 +320,53 @@ impl Conversation {
         cx.notify();
     }
 
-    fn post(&self, key: String, cx: &mut Context<Self>) {
+    /// Posts a message once the ones before it went out.
+    fn post(&mut self, key: String, cx: &mut Context<Self>) {
+        self.line.push_back(key);
+        self.post_next(cx);
+    }
+
+    fn post_next(&mut self, cx: &mut Context<Self>) {
+        while !self.uploading
+            && let Some(key) = self.line.pop_front()
+        {
+            let images = self
+                .outbox
+                .get(&key)
+                .map(|sent| sent.images.clone())
+                .unwrap_or_default();
+            if images.is_empty() {
+                self.post_with(key, Vec::new(), cx);
+            } else if let Some((client, session)) = self.client(cx) {
+                self.uploading = true;
+                let upload = images::upload(client, session, images);
+                cx.spawn(async move |this, cx| {
+                    let uploaded = upload.await;
+                    this.update(cx, |this, cx| {
+                        this.uploading = false;
+                        match uploaded {
+                            Ok(attachments) => this.post_with(key, attachments, cx),
+                            Err(error) => this.not_sent(&key, &error, cx),
+                        }
+                        this.post_next(cx);
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn not_sent(&mut self, key: &str, error: &CallError, cx: &mut Context<Self>) {
+        self.trouble = Some(notice::refused(error).into());
+        if let Some(sent) = self.outbox.take(key) {
+            cx.emit(Told::Unsent(sent.message()));
+        }
+        cx.notify();
+    }
+
+    fn post_with(&mut self, key: String, attachments: Vec<String>, cx: &mut Context<Self>) {
+        self.outbox.uploaded(&key);
         let Source::Live { client, feed, .. } = &self.source else {
             return;
         };
@@ -311,7 +374,7 @@ impl Conversation {
         let args = SendSessionMessageArgs {
             session: feed.read(cx).store().session().to_owned(),
             text: sent.text.to_string(),
-            attachments: Vec::new(),
+            attachments,
             turn: None,
             team: None,
             web_search: None,
@@ -327,12 +390,7 @@ impl Conversation {
                         this.outbox.accepted(&key, answer.turn, answer.queued);
                         this.read(cx);
                     }
-                    Err(error) => {
-                        this.trouble = Some(notice::refused(&error).into());
-                        if let Some(sent) = this.outbox.take(&key) {
-                            cx.emit(Told::Unsent(sent.text.to_string()));
-                        }
-                    }
+                    Err(error) => this.not_sent(&key, &error, cx),
                 }
                 cx.notify();
             })

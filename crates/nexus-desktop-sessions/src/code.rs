@@ -129,6 +129,14 @@ impl Transcript {
     }
 }
 
+/// The messages that wait behind the running turn, by their numbers, in their order.
+pub fn queued(blocks: &[Block]) -> impl Iterator<Item = (i64, &str)> {
+    blocks.iter().filter_map(|block| match block {
+        Block::Queued { seq, text } => Some((*seq, text.as_str())),
+        _ => None,
+    })
+}
+
 pub struct CodeStore {
     data: std::path::PathBuf,
     store: Store,

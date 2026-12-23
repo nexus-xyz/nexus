@@ -49,19 +49,34 @@ pub(in super::super) fn connect(machines: &Machines) -> (Client, MemoryServer) {
     (client, connections)
 }
 
-/// The server's side, once it took the watch from event `after`.
-pub(in super::super) async fn watched(connections: &mut MemoryServer, after: u64) -> ServerSide {
+/// The client's next connection, up, to a server with these features.
+pub(in super::super) async fn greeted(connections: &mut MemoryServer, features: &[&str]) -> ServerSide {
     let mut side = connections.next().await.expect("a connection");
     side.receive().await.expect("the client's hello");
     let hello = json!({"hello": {
         "protocol": 2, "server": {"kind": "gateway", "version": "1", "connection": "co_1"},
-        "features": ["sessions", "terminals"], "auth": null, "now": "2026-12-22T07:00:00Z",
+        "features": features, "auth": null, "now": "2026-12-22T07:00:00Z",
         "limits": {
             "frameBytes": 100_000, "pingIntervalMs": 20000, "quietTimeoutMs": 45000, "reconnectBaseMs": 1,
             "reconnectMaxMs": 1, "terminalWriteBytes": 4,
         },
     }});
     side.send(Incoming::Text(hello.to_string()));
+    side
+}
+
+/// The server's side, once it took the watch from event `after`.
+pub(in super::super) async fn watched(connections: &mut MemoryServer, after: u64) -> ServerSide {
+    watched_with(connections, after, &["sessions", "terminals"]).await
+}
+
+/// [`watched`], by a server with these features.
+pub(in super::super) async fn watched_with(
+    connections: &mut MemoryServer,
+    after: u64,
+    features: &[&str],
+) -> ServerSide {
+    let mut side = greeted(connections, features).await;
     let call: Value = serde_json::from_str(&side.receive().await.expect("a call")).expect("JSON");
     assert_eq!(call["call"], "watchSession");
     assert_eq!(call["args"], json!({"session": "cs_1", "after": after}));

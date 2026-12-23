@@ -40,12 +40,16 @@ use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 mod cloud_memory;
 mod core_calls;
 mod core_log;
+mod core_place;
+mod core_queue;
 mod core_rows;
 mod core_shells;
+mod core_tabs;
 mod hooks;
 mod machine_browser;
 mod server_tools;
 pub(crate) use core_calls::Unheard;
+pub(crate) use core_queue::waits_on_gateway;
 pub use hooks::{MachineHooks, Told};
 pub use machine_browser::machine_tabs;
 pub use server_tools::ServerTools;
@@ -329,6 +333,8 @@ struct Followed {
     carried_commands: Option<(i64, Vec<String>)>,
     /// The log over the core protocol, for a cloud machine's session (`core_log.rs`).
     log: core_log::Log,
+    /// Its messages that wait on Gateway (`core_queue.rs`).
+    queue: core_queue::CoreQueue,
 }
 
 impl Followed {
@@ -712,9 +718,10 @@ impl Machines {
 
     /// Whether machine `machine` is connected and its host names `feature` in its hello (`host.features`).
     pub fn has_feature(&self, machine: &str, feature: &str) -> bool {
-        self.remote(machine).is_ok_and(|remote| {
+        let named = self.remote(machine).is_ok_and(|remote| {
             matches!(remote.status(), Status::Connected { host, .. } if host.features.iter().any(|named| named == feature))
-        })
+        });
+        named || self.tabs_cover(machine, feature)
     }
 
     /// The name machine `machine`'s host gives itself, while it is connected (the Connection pane's execution host).
@@ -885,7 +892,7 @@ impl Machines {
                 .iter()
                 .map(|(seq, (at, event))| (*seq, *at, event.clone()))
                 .collect::<Vec<_>>();
-            (false, before, Some(Ok((shown, more))))
+            (false, before, Some(Ok((shown, more, followed.queue.shown()))))
         })?;
         if start {
             self.read_page(machine, thread, None);
@@ -896,16 +903,18 @@ impl Machines {
         self.follow_log(machine, thread);
         // Reducing a long transcript must not hold the mutex that UI status reads use.
         answer.map(|answer| {
-            answer.map(|(events, more)| {
+            answer.map(|(events, more, waiting)| {
                 crate::stream::settle(
                     &crate::stream::DraftStore::Machine(machine.into()),
                     thread,
                     events.iter().map(|(_, _, event)| event),
                 );
-                Transcript {
+                let mut transcript = Transcript {
                     more,
                     ..Transcript::of(events)
-                }
+                };
+                core_queue::show(&mut transcript, waiting);
+                transcript
             })
         })
     }
@@ -1232,13 +1241,28 @@ impl Machines {
                 return answered;
             }
         };
+        if let Some(done) = self.queue_over_core(machine, call, &args) {
+            self.runtime.spawn_boxed(async move {
+                let done = done.await.map(|()| Value::Null);
+                let _ = answer.send(done.map_err(|refusal| error(CallError::Refused(refusal))));
+            });
+            return answered;
+        }
         let over_core = self.call_over_core(machine, call, &args);
+        let tabs_over_core = self.tabs_over_core(machine, call, &args);
+        let args = core_queue::for_machine(call, args);
         let (machine, call, me) = (machine.to_string(), call.to_string(), self.me.clone());
         self.runtime.spawn_boxed(async move {
             if let Some(done) = over_core
                 && done.await
             {
                 let _ = answer.send(Ok(Value::Null));
+                return;
+            }
+            if let Some(done) = tabs_over_core
+                && let Some(done) = done.await
+            {
+                let _ = answer.send(done.map_err(error));
                 return;
             }
             let thread = args.get("threadId").and_then(Value::as_str).map(str::to_string);

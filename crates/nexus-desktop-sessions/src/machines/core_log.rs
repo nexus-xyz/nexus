@@ -10,12 +10,13 @@
 use std::sync::{Arc, Weak};
 
 use futures::StreamExt as _;
-use nexus_protocol::session::{Delta as CoreDelta, EventBody, SessionPush, StoredEvent as CoreEvent};
+use nexus_protocol::session::{Delta as CoreDelta, EventBody, QueuedMessage, SessionPush, StoredEvent as CoreEvent};
 use nexus_protocol::wire::{Seq, Time};
 use nexus_protocol_client::{Client, Watch, WatchItem};
 use nexus_task::SpawnBoxed as _;
 use nexus_workbench::event::{Delta, NoticeKind, StoredEvent, UNREADABLE, WbEvent};
 
+use super::core_queue::release;
 use super::history::{HistoryRead, OMITTED};
 use super::{Followed, Machines};
 use crate::stream::{self, DraftSource, DraftStore};
@@ -150,6 +151,7 @@ impl Machines {
             self.with_server(&machine, |server| {
                 if let Some(followed) = server.followed.get_mut(&thread) {
                     followed.log = Log::Unasked;
+                    followed.queue.forget();
                 }
             });
             clear_drafts(&machine, &thread);
@@ -159,6 +161,18 @@ impl Machines {
     /// Takes one thing the server told of session `thread`. False: it was the last one.
     fn told_over_core(&self, machine: &str, thread: &str, item: WatchItem<SessionPush>) -> bool {
         let source = DraftSource::Core(machine.into());
+        let queue = |queue: Option<Vec<QueuedMessage>>| {
+            let take = |server: &mut super::Server| {
+                let followed = server.followed.get_mut(thread)?;
+                Some(followed.queue.take(queue))
+            };
+            let left = self.with_server(machine, take).flatten().unwrap_or_default();
+            if !left.is_empty()
+                && let Some((client, session)) = self.over_core(machine, thread)
+            {
+                self.runtime.spawn_boxed(release(client, session, left));
+            }
+        };
         let live = |live: bool| {
             self.with_server(machine, |server| {
                 if let Some(Log::Watched(log)) = server.followed.get_mut(thread).map(|followed| &mut followed.log) {
@@ -194,15 +208,18 @@ impl Machines {
                 for partial in now.partials {
                     stream::delta_from(&source, &delta_of(thread, partial));
                 }
-                self.tell(machine, true);
+                queue(now.queue);
+                self.changed(machine);
             }
             WatchItem::Push(SessionPush::Delta(push)) => {
                 if stream::delta_from(&source, &delta_of(thread, push.delta)) {
                     self.tell(machine, true);
                 }
             }
-            // The queue and the prompts are in the events of a code session.
-            WatchItem::Push(SessionPush::Queue(_)) => {}
+            WatchItem::Push(SessionPush::Queue(push)) => {
+                queue(Some(push.queue));
+                self.changed(machine);
+            }
             // The client watches again by itself. Until `sessionLive` comes, the relay tells the text.
             WatchItem::Push(SessionPush::Lagged(_)) | WatchItem::Started { .. } => live(false),
             // `Restarted`: the server's log is shorter than it was. The machine has the whole of it.
@@ -227,6 +244,7 @@ async fn read(machines: Weak<Machines>, machine: String, thread: String, mut wat
     machines.with_server(&machine, |server| {
         if let Some(followed) = server.followed.get_mut(&thread) {
             followed.log = if refused { Log::Refused } else { Log::Unasked };
+            followed.queue.forget();
         }
     });
     clear_drafts(&machine, &thread);

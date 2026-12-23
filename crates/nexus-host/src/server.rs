@@ -100,6 +100,8 @@ pub struct Hub {
     apps: watch::Sender<usize>,
     /// The app asked its own service to stop ([`Hub::ask_stop`]).
     stop: Arc<tokio::sync::Notify>,
+    /// The commands of the app in this program that carry what the person typed.
+    pub(crate) typed: crate::typed_input::TypedInputs,
 }
 
 /// An app's connection, counted until it is dropped ([`Hub::app_joined`]).
@@ -303,6 +305,7 @@ impl Hub {
             moves: broadcast::channel(PUSH_QUEUE).0,
             apps: watch::Sender::new(0),
             stop: Arc::new(tokio::sync::Notify::new()),
+            typed: crate::typed_input::TypedInputs::default(),
         }
     }
 
@@ -935,6 +938,8 @@ impl Server {
             eprintln!("nexus-host: the branch prefix of the app's settings: {error}");
         }
         workbench.set_scope(&body.scope);
+        // The service started before it knew whose sessions to look at: the turns its last stop cut go on now.
+        workbench.resume_cut_turns();
         // Once per run: the list of lost sessions is taken by the first call.
         nexus_task::spawn(async move { workbench.end_lost_sessions().await });
         Ok(())

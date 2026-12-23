@@ -1,9 +1,11 @@
 //! The window's own questions, to a stand-in for the core protocol's server.
 use super::followed::{Server, open, shown};
 use super::{Probe, ask, fixture};
+use crate::attachments::{Draft, persisted_attachment};
 use crate::workspace::Workspace;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
+use std::sync::Arc;
 
 /// A chat whose server takes questions over the protocol.
 fn chat<'a>(probe: &Probe, cx: &'a mut TestAppContext) -> (Server, Entity<Workspace>, &'a mut VisualTestContext) {
@@ -57,8 +59,77 @@ fn a_plain_question_goes_over_the_protocol(cx: &mut TestAppContext) {
     assert!(probe.asks().is_empty());
 }
 
+/// A picture, and a file of more than one piece.
+fn with_files(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    let file = |name: &str, media, size| persisted_attachment(name.into(), media, Arc::new(vec![7; size]));
+    let payload = Draft {
+        images: vec![file("sketch.png", Some("image/png"), 3)],
+        files: vec![file("notes.txt", None, 600 * 1024)],
+        ..Draft::default()
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.ask("Read these".into(), payload, cx);
+        workspace.sync_gateway_chat(window, cx);
+    });
+}
+
 #[gpui_kit::test]
-fn a_question_with_more_than_words_goes_over_the_rest_api(cx: &mut TestAppContext) {
+fn the_files_of_a_question_go_before_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (mut server, workspace, cx) = chat(&probe, cx);
+    with_files(&workspace, cx);
+    server.answer(cx);
+    let pieces: Vec<(&str, &str, bool)> = server
+        .calls
+        .iter()
+        .filter(|call| call["call"] == "uploadAttachment")
+        .filter_map(|call| {
+            let args = &call["args"];
+            Some((
+                args["name"].as_str()?,
+                args["mediaType"].as_str()?,
+                args["done"].as_bool()?,
+            ))
+        })
+        .collect();
+    let plain = "application/octet-stream";
+    assert_eq!(
+        pieces,
+        [
+            ("sketch.png", "image/png", true),
+            ("notes.txt", plain, false),
+            ("notes.txt", plain, true)
+        ]
+    );
+    let sent = server
+        .calls
+        .last()
+        .map(|call| (&call["call"], &call["args"]["attachments"]));
+    let names = json!(["up_sketch.png", "up_notes.txt"]);
+    assert_eq!(sent, Some((&json!("sendSessionMessage"), &names)));
+    assert!(probe.asks().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_question_whose_file_the_server_refuses_goes_over_the_rest_api_with_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (mut server, workspace, cx) = chat(&probe, cx);
+    server.refuses_files = true;
+    with_files(&workspace, cx);
+    server.answer(cx);
+    assert_eq!(server.called("sendSessionMessage"), 0);
+    let asks = probe.asks();
+    let files: Vec<(&str, usize)> = asks
+        .iter()
+        .map(|ask| (ask.prompt.as_str(), ask.attachments.all().count()))
+        .collect();
+    assert_eq!(files, [("Read these", 2)]);
+}
+
+#[gpui_kit::test]
+fn a_question_with_a_team_the_server_does_not_take_goes_over_the_rest_api(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let probe = Probe::new();
     let (mut server, workspace, cx) = chat(&probe, cx);

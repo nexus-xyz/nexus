@@ -22,6 +22,7 @@ mod direction;
 pub mod fonts;
 pub mod gateway;
 pub mod health;
+pub mod images;
 pub mod lines;
 mod mac_keys;
 pub mod notice;
@@ -60,6 +61,7 @@ pub fn run(cx: &mut gpui_kit::App) {
     #[cfg(target_family = "wasm")]
     fonts::watch(cx);
     composer::bind_keys(cx);
+    code::bind_keys(cx);
     app::open(cx);
 }
 

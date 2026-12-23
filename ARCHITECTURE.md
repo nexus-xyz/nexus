@@ -57,6 +57,7 @@ flowchart LR
   A page crash does not stop the app.
 - **The CLI.** `nexus-cli` uses `nexus-client`, with its blocking client.
   `nexus sessions` reads cloud sessions with `nexus-protocol-client`, and over REST when Gateway has no core protocol.
+  With no desktop app on the computer, it runs the sessions engine itself (`apps/cli/src/sessions_engine.rs`).
   It discovers product commands from Gateway at run time (`apps/cli/src/lib.rs`).
 - **The phone app.** Every Gateway call goes through `@nexus/kit`.
   The kit is not an npm dependency: `apps/mobile/tsconfig.json` maps the import.
@@ -126,6 +127,8 @@ These rules hold today. Each one names where it is enforced or written.
   The ratchet counts reads elsewhere and blocks growth.
 - **The desktop architecture counts only go down.** `apps/desktop/scripts/architecture_check.py` compares them with `architecture_baseline.json`.
   CI runs it in `.github/workflows/architecture.yml`.
+- **The session engine stays inside its size limits.** The same check counts the fields of `LiveState` and `Inner`,
+  the files with an `impl Workbench` block, and the lines of `crates/nexus-workbench/src/lib.rs`.
 - **Shared crates start processes through `nexus_workbench::process`.** `crates/clippy.toml` forbids `Command::new`, so no console window opens on Windows.
 - **`nexus-client` prints nothing.** Callers decide what a person sees (`crates/nexus-client/src/lib.rs`).
 - **`nexus-agents` and `nexus-providers` do no I/O.** Their `lib.rs` docs say so.

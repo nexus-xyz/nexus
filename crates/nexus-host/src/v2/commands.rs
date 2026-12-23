@@ -3,6 +3,7 @@
 //! when its app leaves.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use nexus_protocol::args::{
     AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, Empty, RewindSessionArgs, RowAnswer,
@@ -41,7 +42,12 @@ const OFFERED: &[&str] = &[
     ops::ResizeTerminal::INFO.name,
     ops::ChangeTerminal::INFO.name,
     ops::CloseTerminal::INFO.name,
+    ops::RunAppAction::INFO.name,
+    ops::UndoAppAction::INFO.name,
 ];
+
+/// The app actions. They name no session.
+const ACTIONS: &[&str] = &[ops::RunAppAction::INFO.name, ops::UndoAppAction::INFO.name];
 
 /// These hold back only the output of their terminal, and wait only for each other.
 const ON_TERMINAL: &[&str] = &[
@@ -81,6 +87,8 @@ fn lane(call: &Call) -> String {
     } else if call.call == ops::CreateSession::INFO.name {
         // It has no session yet, and waits for no other.
         format!("new\n{}", field("idempotencyKey"))
+    } else if ACTIONS.contains(&call.call.as_str()) {
+        "actions".to_owned()
     } else if ON_FOLDER.contains(&call.call.as_str()) {
         // So an interrupt never waits behind a slow `pull`.
         format!("folder\n{}", field("session"))
@@ -89,6 +97,17 @@ fn lane(call: &Call) -> String {
     } else {
         field("session").to_owned()
     }
+}
+
+/// How long a call that ends what a terminal runs waits for the calls before it. A program that reads no keys can keep a
+/// `writeTerminal` waiting for as long as it runs, and only such a call frees it.
+const ENDS_WITHIN: Duration = Duration::from_secs(1);
+
+/// Whether `call` ends what its terminal runs.
+fn ends_terminal(call: &Call) -> bool {
+    call.call == ops::CloseTerminal::INFO.name
+        || call.call == ops::ChangeTerminal::INFO.name
+            && call.args.get("change").and_then(|change| change.get("kind")) == Some(&json!("stop"))
 }
 
 /// The order of one connection's commands.
@@ -101,6 +120,8 @@ pub(super) struct Lanes {
 /// A command's place in its lane. The next command starts when this is dropped.
 pub(super) struct Turn {
     before: Option<oneshot::Receiver<()>>,
+    /// The longest it waits. `None`: until the command before it has ended.
+    within: Option<Duration>,
     _ends: oneshot::Sender<()>,
 }
 
@@ -111,6 +132,7 @@ impl Lanes {
         let (ends, last) = oneshot::channel();
         Turn {
             before: self.last.insert(lane(call), last),
+            within: ends_terminal(call).then_some(ENDS_WITHIN),
             _ends: ends,
         }
     }
@@ -118,8 +140,14 @@ impl Lanes {
 
 impl Turn {
     pub(super) async fn comes(&mut self) {
-        if let Some(before) = self.before.take() {
-            let _ = before.await;
+        let Some(before) = self.before.take() else { return };
+        match self.within {
+            Some(within) => {
+                let _ = tokio::time::timeout(within, before).await;
+            }
+            None => {
+                let _ = before.await;
+            }
         }
     }
 }
@@ -281,6 +309,10 @@ fn first(mut kept: Value) -> Answer {
 impl Client {
     pub(super) async fn command(&self, call: Call) -> Answer {
         self.reachable()?;
+        if ACTIONS.contains(&call.call.as_str()) {
+            // Before the key: this refusal is no answer to keep.
+            self.offers_actions(&call.call)?;
+        }
         let key = key(&call)?;
         if !QUIET.contains(&call.call.as_str()) {
             // The person is at work here: an idle machine stays up.
@@ -338,12 +370,18 @@ impl Client {
             name if name == ops::SendSessionMessage::INFO.name => {
                 let args: SendSessionMessageArgs = args::<ops::SendSessionMessage>(call.args)?;
                 self.held(&args.session).await?;
-                ok::<ops::SendSessionMessage>(&api.send_session_message(&args).await.map_err(refused)?)
+                let typed = &self.server.hub.typed;
+                let sent = typed.run(&args.idempotency_key, api.send_session_message(&args)).await;
+                ok::<ops::SendSessionMessage>(&sent.map_err(refused)?)
             }
             name if name == ops::ChangeQueuedMessage::INFO.name => {
                 let args: ChangeQueuedMessageArgs = args::<ops::ChangeQueuedMessage>(call.args)?;
                 self.held(&args.session).await?;
-                api.change_queued_message(args).await.map_err(refused)?;
+                let (typed, key) = (&self.server.hub.typed, args.idempotency_key.clone());
+                typed
+                    .run(&key, api.change_queued_message(args))
+                    .await
+                    .map_err(refused)?;
                 ok::<ops::ChangeQueuedMessage>(&done)
             }
             name if name == ops::AnswerSessionPrompt::INFO.name => {
@@ -406,6 +444,8 @@ impl Client {
             name if name == ops::RunSessionGit::INFO.name => self.run_git(call).await,
             name if name == ops::OpenSessionPullRequest::INFO.name => self.open_pull_request(call).await,
             name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
+            name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,
+            name if name == ops::UndoAppAction::INFO.name => self.undo_action(call).await,
             name => Err(ErrorObject::new(
                 "unknown_call",
                 format!("This Nexus host does not offer {name}."),
