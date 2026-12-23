@@ -646,7 +646,7 @@ impl EntityInputHandler for Terminal {
 
 impl Render for Terminal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::shell::palette(window);
+        let palette = crate::shell::palette(window, cx);
         let colors = TermColors::new(palette);
         let family = component::Theme::global(cx).mono_font_family.clone();
         let (screen, place, this) = (self.screen.clone(), self.place.clone(), cx.entity());

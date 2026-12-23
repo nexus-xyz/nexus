@@ -32,7 +32,7 @@ pub mod app_actions;
 pub mod app_socket;
 pub mod app_store;
 pub mod app_tools;
-pub mod attachment_upload;
+pub use nexus_session_types::attachment_upload;
 pub mod attachments;
 pub use nexus_session_types::attention;
 pub mod attribution;
@@ -40,7 +40,7 @@ pub mod awake;
 pub mod branch_changes;
 pub mod browser_routing;
 pub mod changes_source;
-pub mod chat_queue;
+pub use nexus_session_types::chat_queue;
 mod checkpoint_scope;
 pub use nexus_session_types::cite;
 pub mod claude;
@@ -63,7 +63,7 @@ pub use nexus_local_agents::codex_models;
 pub mod code_skills;
 pub mod command_answers;
 mod commands;
-pub mod composer_drafts;
+pub use nexus_session_types::composer_drafts;
 pub mod computer;
 pub mod connection;
 pub mod connection_view;
@@ -106,8 +106,8 @@ pub mod lines;
 pub mod link_menu;
 pub mod linked;
 pub mod machine_awake;
-pub mod markdown_indent;
-pub mod markdown_newline;
+pub use nexus_session_types::markdown_indent;
+pub use nexus_session_types::markdown_newline;
 pub mod mcp_bridge;
 mod mcp_calls;
 pub mod mcp_launch;
@@ -427,6 +427,15 @@ pub trait Host: Send + Sync + 'static {
     /// Before an agent process starts: choose the model, open the Nexus agent session, and say what to run (the
     /// agent's binary with `request.args` and the environment that routes it through Nexus).
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch>>;
+
+    #[cfg(test)]
+    fn test_launch_steps(
+        &self,
+        steps: Option<Box<dyn harness::LaunchSteps>>,
+        payer_check: harness::PayerCheck,
+    ) -> (Option<Box<dyn harness::LaunchSteps>>, harness::PayerCheck) {
+        (steps, payer_check)
+    }
 
     /// Prepare the Nexus agent's local state and return a pending notice if its model context was skipped.
     fn prepare_nexus_agent<'a>(
@@ -1500,8 +1509,8 @@ struct Live {
     tx: mpsc::UnboundedSender<Input>,
     state: Mutex<LiveState>,
     exited: watch::Receiver<bool>,
-    #[cfg(feature = "muse")]
     launch_stop: tokio::sync::Notify,
+    kills_when_closed_early: bool,
     /// The agent's protocol for this run: what goes on its stdin, what its stdout means.
     protocol: Mutex<Box<dyn Protocol>>,
     protocol_wake: tokio::sync::Notify,
@@ -6859,7 +6868,13 @@ impl Workbench {
         args.extend(trust.args);
         let antigravity_launch =
             is_agy.then(|| harness::antigravity::LaunchSettings::new(run.mode, sandbox, agy_auto_offered));
-        let protocol = driver::protocol(agent, &run);
+        let behavior = harness::harness(agent);
+        let harness::Launching { protocol, steps } = behavior.launch(&run);
+        let payer_check = behavior.payer_check();
+        #[cfg(test)]
+        let (steps, payer_check) = self.inner.host.test_launch_steps(steps, payer_check);
+        let mut steps = steps;
+        let kills_when_closed_early = steps.as_ref().is_some_and(|steps| steps.kills_when_closed_early());
         // A new conversation asks its agent for a title, and so does a fork's first start: a side chat forked at its
         // session's end resumes the session's conversation, but is still a new session the agent names.
         let protocol = if !resumed && record.automatic_title {
@@ -6887,8 +6902,8 @@ impl Workbench {
             turn_order: Mutex::new(()),
             tx,
             exited,
-            #[cfg(feature = "muse")]
             launch_stop: tokio::sync::Notify::new(),
+            kills_when_closed_early,
             state: Mutex::new(LiveState {
                 sandbox: None,
                 pid: None,
@@ -7054,7 +7069,12 @@ impl Workbench {
         };
         // The launch failed: the run ends here. Like `finish`, it leaves `live` only after its last write, so a message
         // sent meanwhile waits for it rather than start a run this would then mark failed.
-        let fail = |this: &Workbench, text: String, detail: Option<String>| -> Result<bool> {
+        let fail = |this: &Workbench,
+                    steps: Option<Box<dyn harness::LaunchSteps>>,
+                    text: String,
+                    detail: Option<String>|
+         -> Result<bool> {
+            drop(steps);
             let (turns, changes, steered, stopped) = {
                 let _turn_order = live.turn_order();
                 let mut state = live.state();
@@ -7129,14 +7149,10 @@ impl Workbench {
             written.map(|()| false)
         };
 
-        let launch_refusal: Option<String> = match agent {
-            #[cfg(feature = "muse")]
-            SessionAgent::Muse => muse::launch_refusal(request.via, request.provider.is_some())
-                .and_then(|()| driver::check_mode(agent, run.mode, None))
-                .err()
-                .or_else(|| muse::native_history_refusal(&run).map(str::to_owned)),
-            _ => None,
-        };
+        let launch_refusal = behavior
+            .refuse_request(&request)
+            .and_then(|()| steps.as_ref().map_or(Ok(()), |steps| steps.refuse_start(&run)))
+            .err();
 
         // From here on, a write that fails ends the run as a failed launch does, rather than leave the session
         // registered as running with no agent reading it.
@@ -7156,14 +7172,20 @@ impl Workbench {
         })();
         match opened {
             Ok(true) => {}
-            Ok(false) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
-            Err(error) if error == linked::inbox::QUIT || (idle_result && linked::is_halt_refusal(&error)) => {
-                return self.cancel_launch(&thread_id, &live, None, &exited_tx).await;
+            Ok(false) => {
+                return self
+                    .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
+                    .await;
             }
-            Err(error) => return fail(self, UNSAVED.into(), Some(error)),
+            Err(error) if error == linked::inbox::QUIT || (idle_result && linked::is_halt_refusal(&error)) => {
+                return self
+                    .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
+                    .await;
+            }
+            Err(error) => return fail(self, steps.take(), UNSAVED.into(), Some(error)),
         }
         if let Some(error) = launch_refusal {
-            return fail(self, error, None);
+            return fail(self, steps.take(), error, None);
         }
         start_timing::mark("prepare");
 
@@ -7173,7 +7195,7 @@ impl Workbench {
         let pinned = if record.summary.parent_thread_id.is_some() && Self::plan_accounts(&record.summary).is_some() {
             match self.reader().account_is_pinned(&thread_id) {
                 Ok(pinned) => pinned,
-                Err(error) => return fail(self, UNSAVED.into(), Some(error)),
+                Err(error) => return fail(self, steps.take(), UNSAVED.into(), Some(error)),
             }
         } else {
             false
@@ -7185,8 +7207,12 @@ impl Workbench {
         } else if let Some(folders) = Self::plan_accounts(&record.summary) {
             match self.rotate(&record, folders).await {
                 Ok(account) => account,
-                Err(_) if stopped(&live) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
-                Err(error) => return fail(self, error, None),
+                Err(_) if stopped(&live) => {
+                    return self
+                        .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
+                        .await;
+                }
+                Err(error) => return fail(self, steps.take(), error, None),
             }
         } else {
             record.summary.account.clone()
@@ -7194,8 +7220,12 @@ impl Workbench {
         let _account_lock = if let Some(id) = account.as_deref().filter(|_| pinned) {
             match self.hold_start_account(agent, id) {
                 Ok(lock) => Some(lock),
-                Err(_) if stopped(&live) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
-                Err(error) => return fail(self, error.message, None),
+                Err(_) if stopped(&live) => {
+                    return self
+                        .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
+                        .await;
+                }
+                Err(error) => return fail(self, steps.take(), error.message, None),
             }
         } else {
             None
@@ -7203,12 +7233,18 @@ impl Workbench {
         if let Some(account) = &account {
             match self.account_dir(record.summary.agent, account) {
                 Ok(dir) => request.account_dir = Some(dir),
-                Err(_) if stopped(&live) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
-                Err(error) => return fail(self, error, None),
+                Err(_) if stopped(&live) => {
+                    return self
+                        .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
+                        .await;
+                }
+                Err(error) => return fail(self, steps.take(), error, None),
             }
         }
         if live.state().stop.is_some() {
-            return self.cancel_launch(&thread_id, &live, None, &exited_tx).await;
+            return self
+                .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
+                .await;
         }
         // Rotation or a settings edit may change the choice between admission and launch.
         // Reuse admission on an exact match. A pre-spawn retry without it checks the current choice.
@@ -7229,17 +7265,19 @@ impl Workbench {
             if !admitted {
                 let spawned = match self.reader().has_spawned_agent(&thread_id) {
                     Ok(spawned) => spawned,
-                    Err(error) => return fail(self, UNSAVED.into(), Some(error)),
+                    Err(error) => return fail(self, steps.take(), UNSAVED.into(), Some(error)),
                 };
                 if !spawned {
                     let checked = self
                         .check_execution_selection(agent, request.account_dir.clone(), &selection)
                         .await;
                     if stopped(&live) {
-                        return self.cancel_launch(&thread_id, &live, None, &exited_tx).await;
+                        return self
+                            .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
+                            .await;
                     }
                     if let Err(error) = checked {
-                        return fail(self, error, None);
+                        return fail(self, steps.take(), error, None);
                     }
                 }
             }
@@ -7251,7 +7289,7 @@ impl Workbench {
         if agent == SessionAgent::Vibe
             && let Err(error) = harness::harness(agent).launch_refusal(request.via, None)
         {
-            return fail(self, error, None);
+            return fail(self, steps.take(), error, None);
         }
         // The person's instructions and skills from their Nexus account, on the disk before the agent reads it.
         if let Some(text) = self.inner.host.agent_context(agent).await
@@ -7260,14 +7298,19 @@ impl Workbench {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
         start_timing::mark("context");
+        let mut payer_request = (payer_check == harness::PayerCheck::BeforeSpawn).then(|| request.clone());
         let mut launch = match self.inner.host.launch(request).await {
             Ok(launch) => launch,
-            Err(_) if stopped(&live) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
+            Err(_) if stopped(&live) => {
+                return self
+                    .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
+                    .await;
+            }
             Err(error) => {
                 if !live.saved_provider {
                     faults::agent_failed(agent, "launch_refused");
                 }
-                return fail(self, error, None);
+                return fail(self, steps.take(), error, None);
             }
         };
         start_timing::mark("launch");
@@ -7280,7 +7323,7 @@ impl Workbench {
         if live.state().stop.is_some() {
             drop(local_run.take());
             return self
-                .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
+                .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx, steps.take())
                 .await;
         }
         #[cfg(feature = "vibe")]
@@ -7294,7 +7337,7 @@ impl Workbench {
                 Err(error) => {
                     drop(local_run.take());
                     self.end_unspawned(launch.nexus_session.clone()).await;
-                    return fail(self, error, None);
+                    return fail(self, steps.take(), error, None);
                 }
             }
         }
@@ -7303,7 +7346,7 @@ impl Workbench {
             if stopped(&live) {
                 drop(local_run.take());
                 return self
-                    .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
+                    .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx, steps.take())
                     .await;
             }
             match prepared {
@@ -7318,7 +7361,7 @@ impl Workbench {
                 Err(error) => {
                     drop(local_run.take());
                     self.end_unspawned(launch.nexus_session.clone()).await;
-                    return fail(self, error, None);
+                    return fail(self, steps.take(), error, None);
                 }
             }
         } else {
@@ -7329,7 +7372,7 @@ impl Workbench {
         {
             drop(local_run.take());
             self.end_unspawned(launch.nexus_session.clone()).await;
-            return fail(self, error, None);
+            return fail(self, steps.take(), error, None);
         }
         // An agent that takes its servers in its session says which it skipped itself; for the others, the host lists
         // the servers it could not start (`mcp_servers::through_launcher_or_builtin`).
@@ -7349,7 +7392,7 @@ impl Workbench {
                 Err(error) => {
                     drop(local_run.take());
                     self.end_unspawned(launch.nexus_session.clone()).await;
-                    return fail(self, error, None);
+                    return fail(self, steps.take(), error, None);
                 }
             }
         } else {
@@ -7361,15 +7404,6 @@ impl Workbench {
                 .await;
         }
         start_timing::mark("arm");
-        #[cfg(feature = "muse")]
-        if let Some(trust) = trust.muse {
-            let terminal = launch
-                .session_mcp
-                .app_servers
-                .session_tools
-                .is_some_and(|tools| tools.terminal);
-            trust.configure(&mut launch.spawn, terminal);
-        }
         let session_memory = memory
             .as_ref()
             .and_then(|memory| memory.after_launch(&launch.session_mcp));
@@ -7428,16 +7462,30 @@ impl Workbench {
                 Err(error) => {
                     drop(local_run.take());
                     self.end_unspawned(launch.nexus_session.clone()).await;
-                    return fail(self, error, None);
+                    return fail(self, steps.take(), error, None);
                 }
             }
         } else {
             None
         };
+        if let Some(step) = &mut steps {
+            let facts = harness::SpawnFacts {
+                session_mcp: &launch.session_mcp,
+                project_settings_limited: trust.project_settings_limited,
+            };
+            let prepared = step.prepare_spawn(&mut launch.spawn, live.protocol().as_mut(), &facts);
+            if let Err(error) = prepared {
+                // Revoke the tools that `arm` granted before notifying the host that the run ended.
+                live.state().grant = None;
+                drop(local_run.take());
+                self.end_unspawned(launch.nexus_session.clone()).await;
+                return fail(self, steps.take(), error, None);
+            }
+        }
         self.attach_startup_memory(&live, &record, resumed || fork.is_some(), session_memory);
-        // The conversation opens only once the agent answers `initialize`, which it cannot do before it spawns below.
-        #[cfg(feature = "muse")]
-        let stderr_redactor = trust.muse.map(|_| muse::Redactor::new(&launch.session_mcp));
+        let mut stderr_filter = steps
+            .as_ref()
+            .and_then(|steps| steps.stderr_filter(&launch.session_mcp));
         live.protocol().session_mcp(std::mem::take(&mut launch.session_mcp));
         if launch
             .local_provider
@@ -7459,7 +7507,7 @@ impl Workbench {
                 drop(local_run.take());
                 self.end_unspawned(launch.nexus_session.clone()).await;
                 if idle_result {
-                    return fail(self, UNSAVED.into(), Some(error));
+                    return fail(self, steps.take(), UNSAVED.into(), Some(error));
                 }
                 return Err(error);
             }
@@ -7489,14 +7537,10 @@ impl Workbench {
                 .filter(|local| &local.id == provider && launch.nexus_session.is_none() && local_run.is_some())
                 .ok_or_else(|| "This computer did not prepare the session's saved provider.".to_string())
                 .and_then(|local| local.check_payer(required_payer))
-        } else if agent.coding() == Some(nexus_agents::Agent::Muse) {
-            // The final Muse probe runs inside the same sandbox as the session.
-            #[cfg(feature = "muse")]
-            {
-                muse::check_payer(required_payer)
-            }
-            #[cfg(not(feature = "muse"))]
-            unreachable!("Muse sessions require the muse feature")
+        } else if let Some(request) = &mut payer_request {
+            // The run confirms the account after preparing the sandbox. The saved intent may have changed during launch.
+            request.required_payer = required_payer;
+            behavior.refuse_request(request)
         } else if local_run.is_some() {
             agent_launch::check_local_subscription(agent, required_payer, &launch.spawn).await
         } else {
@@ -7513,13 +7557,13 @@ impl Workbench {
         if let Err(error) = payer_checked {
             drop(local_run.take());
             self.end_unspawned(launch.nexus_session.clone()).await;
-            return fail(self, error, None);
+            return fail(self, steps.take(), error, None);
         }
         start_timing::mark("payer check");
         if stopped(&live) {
             drop(local_run.take());
             return self
-                .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
+                .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx, steps.take())
                 .await;
         }
         let usage_run = match launch.subscription_usage.take() {
@@ -7546,19 +7590,19 @@ impl Workbench {
         }
         if let Some(local) = &launch.local_provider {
             if let Err(error) = self.check_saved_provider_record(&record) {
-                return fail(self, error, None);
+                return fail(self, steps.take(), error, None);
             }
             if local.kind == nexus_providers::ProviderKind::OpenAiCompatible
                 && let Some(model) = launch.model.as_deref()
                 && record.summary.model.as_deref() != Some(model)
                 && let Err(error) = self.change(&thread_id, |row| row.summary.model = Some(model.into()))
             {
-                return fail(self, UNSAVED.into(), Some(error));
+                return fail(self, steps.take(), UNSAVED.into(), Some(error));
             }
             if let Some(text) = local.mcp_warning()
                 && let Err(error) = self.append(&thread_id, WbEvent::notice(text))
             {
-                return fail(self, UNSAVED.into(), Some(error));
+                return fail(self, steps.take(), UNSAVED.into(), Some(error));
             }
         }
         live.protocol()
@@ -7573,52 +7617,42 @@ impl Workbench {
         // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
         let sandbox = windows_policy.unwrap_or_else(|| agent_sandbox::policy(agent));
         live.state().sandbox = Some(sandbox);
-        #[cfg(feature = "muse")]
-        let project_check = trust
-            .muse
-            .map(|trust| muse::ProjectCheck::new(trust, launch.spawn.cwd.clone(), &launch.spawn.env));
-        #[cfg(feature = "muse")]
-        if let Some(check) = &project_check
-            && let Err(error) = check.check_on_worker().await
-        {
-            drop(local_run.take());
-            if stopped(&live) {
-                return self
-                    .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
-                    .await;
-            }
-            self.end_unspawned(launch.nexus_session.clone()).await;
-            return fail(self, error, None);
-        }
         let process_spawn = launch.spawn.with_working_directory(startup_path);
         let prepared = agent_sandbox::prepare_launch(&process_spawn, agent, &thread_id, sandbox).await;
-        #[cfg(feature = "muse")]
-        if agent == SessionAgent::Muse
-            && let Ok((start, _)) = &prepared
-        {
-            let checked = tokio::select! {
-                biased;
-                () = live.launch_stop.notified() => None,
-                checked = muse::check_prepared_launch(start, project_check.as_ref()) => Some(checked),
-            };
-            match checked.filter(|_| !stopped(&live)) {
-                None => {
-                    drop(local_run.take());
-                    return self
-                        .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
-                        .await;
+        let checked = {
+            let check = steps.as_mut().and_then(|step| {
+                let (start, _) = prepared.as_ref().ok()?;
+                step.before_spawn(&launch.spawn, start)
+            });
+            match check {
+                Some(check) => {
+                    let checked = tokio::select! {
+                        biased;
+                        () = live.launch_stop.notified() => None,
+                        checked = check => Some(checked),
+                    };
+                    checked.filter(|_| !stopped(&live))
                 }
-                Some(Err(error)) => {
-                    drop(local_run.take());
-                    self.end_unspawned(launch.nexus_session.clone()).await;
-                    return fail(self, error, None);
+                None if payer_request.is_some() && prepared.is_ok() => {
+                    Some(Err("Nexus could not confirm who pays for this session.".into()))
                 }
-                Some(Ok(())) => {
-                    if let Some(check) = project_check {
-                        live.protocol().project_trusted(check);
-                    }
-                }
+                None => Some(Ok(())),
             }
+        };
+        match checked {
+            None => {
+                drop(local_run.take());
+                return self
+                    .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx, steps.take())
+                    .await;
+            }
+            Some(Err(error)) => {
+                live.state().grant = None;
+                drop(local_run.take());
+                self.end_unspawned(launch.nexus_session.clone()).await;
+                return fail(self, steps.take(), error, None);
+            }
+            Some(Ok(())) => {}
         }
         let mut sandbox_notice = None;
         let spawned = prepared.and_then(|(start, notice)| {
@@ -7663,7 +7697,7 @@ impl Workbench {
                 } else {
                     format!("Could not start {program} in {}.", launch.spawn.cwd.display())
                 };
-                return fail(self, title, Some(error.to_string()));
+                return fail(self, steps.take(), title, Some(error.to_string()));
             }
         };
         // A stop that came in since the check above found no process to signal: the agent is killed before it reads
@@ -7715,9 +7749,13 @@ impl Workbench {
             )
         })();
         if let Err(error) = saved {
-            self.end_unread(&thread_id, &live, child, started).await;
-            run_mark::end_run(run);
-            return fail(self, UNSAVED.into(), Some(error));
+            let swept = steps.is_some();
+            let end = Self::reap_unread(&live, child, &run, steps.take()).await;
+            self.end_unread(&thread_id, &live, end, started).await;
+            if !swept {
+                run_mark::end_run(run);
+            }
+            return fail(self, None, UNSAVED.into(), Some(error));
         }
 
         #[cfg(all(test, unix))]
@@ -7727,9 +7765,13 @@ impl Workbench {
         let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
-            let run = live.state().local_run.take();
-            drop(run);
-            let _ = child.start_kill();
+            if steps.is_some() {
+                Self::reap_unread(&live, child, &run, steps.take()).await;
+            } else {
+                let local_run = live.state().local_run.take();
+                drop(local_run);
+                let _ = child.start_kill();
+            }
             let session = live.state().nexus_session.take();
             if let Some(session) = session {
                 self.store().close_session(&session)?;
@@ -7740,7 +7782,7 @@ impl Workbench {
                 };
                 self.inner.host.ended(session, end).await;
             }
-            return fail(self, "Could not talk to the agent.".into(), None);
+            return fail(self, steps.take(), "Could not talk to the agent.".into(), None);
         };
         let mut rx = rx;
         // A killed agent gets no input: its stdin closes here.
@@ -7771,19 +7813,13 @@ impl Workbench {
         let stderr_live = live.clone();
         nexus_task::spawn(async move {
             let mut buffer = [0u8; 4096];
-            #[cfg(feature = "muse")]
-            let mut pending = Vec::new();
             while let Ok(read) = stderr.read(&mut buffer).await {
-                let bytes = &buffer[..read];
-                #[cfg(feature = "muse")]
+                let mut bytes = &buffer[..read];
                 let cleaned;
-                #[cfg(feature = "muse")]
-                let bytes = if let Some(redactor) = &stderr_redactor {
-                    cleaned = redactor.stderr(&mut pending, bytes, read == 0);
-                    cleaned.as_slice()
-                } else {
-                    bytes
-                };
+                if let Some(filter) = &mut stderr_filter {
+                    cleaned = filter(bytes, read == 0);
+                    bytes = &cleaned;
+                }
                 let mut state = stderr_live.state();
                 state.stderr.push_str(&String::from_utf8_lossy(bytes));
                 // The last few kilobytes are enough to say why it failed.
@@ -7805,6 +7841,12 @@ impl Workbench {
             let pid = child.id();
             let mut exit = Box::pin(async move { child.wait().await.ok() });
             let mut status = None;
+            let mut leftovers = None;
+            let wait_for_leftovers = steps.is_some();
+            let reap = || {
+                live.mark_reaped();
+                harness::end_launch_leftovers(pid, run.clone(), wait_for_leftovers)
+            };
             let mut drained_by = None;
             let mut reader = lines::Lines::new(BufReader::new(stdout), lines::MAX_LINE, thread_id.clone());
             let mut buffer = Vec::new();
@@ -7866,9 +7908,7 @@ impl Workbench {
                         // Set before the Gateway call in `finish`, which can take a while: a stop's escalation must
                         // not signal a pid the system may already have given to another process. The grant goes
                         // with it: a process the agent left behind keeps its token, and no call from it is taken.
-                        live.mark_reaped();
-                        process::end_leftovers(pid);
-                        run_mark::end_run(run.clone());
+                        leftovers = reap();
                         drained_by = Some(tokio::time::Instant::now() + process::DRAIN);
                     }
                     () = tokio::time::sleep_until(drained_by.unwrap_or_else(tokio::time::Instant::now)),
@@ -7879,12 +7919,14 @@ impl Workbench {
                 Some(status) => status,
                 None => {
                     let status = exit.await;
-                    live.mark_reaped();
-                    process::end_leftovers(pid);
-                    run_mark::end_run(run.clone());
+                    leftovers = reap();
                     status
                 }
             };
+            if let Some(leftovers) = leftovers {
+                let _ = leftovers.await;
+            }
+            drop(steps);
             drop(startup_directory);
             #[cfg(feature = "vibe")]
             drop(vibe_instructions);
@@ -7910,15 +7952,35 @@ impl Workbench {
         Ok(())
     }
 
-    /// An agent spawned that nothing will read: killed and waited for, and the Nexus session its launch opened ended.
-    async fn end_unread(&self, thread_id: &str, live: &Live, mut child: tokio::process::Child, started: Instant) {
-        let run = live.state().local_run.take();
-        drop(run);
-        process::kill(child.id());
-        let (exit_code, signal) = exit_of(child.wait().await.ok());
-        // Before the Gateway call below, as the read loop does: a stop's escalation must not signal a pid the system
-        // may already have given to another process.
+    // A spawned child that cannot be used must still be reaped before dropping its steps.
+    async fn reap_unread(
+        live: &Live,
+        mut child: tokio::process::Child,
+        run: &run_mark::RunMark,
+        steps: Option<Box<dyn harness::LaunchSteps>>,
+    ) -> (i32, Option<String>) {
+        let local = live.state().local_run.take();
+        drop(local);
+        let pid = child.id();
+        process::kill(pid);
+        let end = exit_of(child.wait().await.ok());
         live.mark_reaped();
+        if steps.is_some()
+            && let Some(leftovers) = harness::end_launch_leftovers(pid, run.clone(), true)
+        {
+            let _ = leftovers.await;
+        }
+        drop(steps);
+        end
+    }
+
+    async fn end_unread(
+        &self,
+        thread_id: &str,
+        live: &Live,
+        (exit_code, signal): (i32, Option<String>),
+        started: Instant,
+    ) {
         let session = live.state().nexus_session.take();
         if let Some(session) = session {
             if let Err(error) = self.store().close_session(&session) {
@@ -7954,7 +8016,9 @@ impl Workbench {
         live: &Arc<Live>,
         nexus_session: Option<String>,
         exited: &watch::Sender<bool>,
+        steps: Option<Box<dyn harness::LaunchSteps>>,
     ) -> Result<bool> {
+        drop(steps);
         live.state().nexus_session = nexus_session;
         self.finish(thread_id, live, (0, None), Instant::now()).await;
         let _ = exited.send(true);
@@ -8785,12 +8849,9 @@ impl Workbench {
             Out::Close | Out::Terminate => {
                 let mut state = live.state();
                 state.explained = true;
-                if matches!(out, Out::Terminate) && !state.reaped {
-                    process::kill(state.pid);
-                }
-                #[cfg(feature = "muse")]
-                if live.agent == SessionAgent::Muse && !state.initialized && !state.reaped {
-                    // A Muse process stuck during startup may never read EOF.
+                if !state.reaped
+                    && (matches!(out, Out::Terminate) || (live.kills_when_closed_early && !state.initialized))
+                {
                     process::kill(state.pid);
                 }
                 let _ = live.tx.send(Input::Close);
@@ -9807,10 +9868,7 @@ impl Workbench {
         drop(run);
         // Still starting: `start` sees the stop before it spawns the agent, or as it stores the pid, and ends the run.
         if !spawned {
-            #[cfg(feature = "muse")]
-            if live.agent == SessionAgent::Muse {
-                live.launch_stop.notify_one();
-            }
+            live.launch_stop.notify_one();
             return Some(false);
         }
         if busy {
@@ -10531,6 +10589,9 @@ fn signal_name(signal: i32) -> String {
 fn exit_of(status: Option<std::process::ExitStatus>) -> (i32, Option<String>) {
     (status.and_then(|s| s.code()).unwrap_or(1), None)
 }
+
+#[cfg(all(test, unix))]
+mod launch_steps_tests;
 
 #[cfg(all(test, unix))]
 mod local_run_tests;

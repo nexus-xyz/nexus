@@ -709,6 +709,8 @@ impl AgentPage {
             VoiceEvent::SwitchToText => self.composer.update(cx, |state, cx| state.focus(window, cx)),
             // The Assistant's call asks the agent API itself: it relays nothing.
             VoiceEvent::Relay { .. } => {}
+            // Only a Code session's call answers cards ("Answer cards by voice", `session_voice_cards.rs`).
+            VoiceEvent::Card { .. } => {}
         }
         cx.notify();
     }
@@ -722,11 +724,7 @@ impl AgentPage {
     /// The thread changed: its time lines again (`thread_layout.rs`), and its quick replies and link cards
     /// (`thread_links.rs`).
     fn relayout(&mut self, cx: &mut Context<Self>) {
-        // One slot per entry, so an entry without a time still draws.
-        let times: Vec<_> = (0..self.pane.entries.len())
-            .map(|ix| self.pane.times.get(ix).copied().flatten())
-            .collect();
-        self.items = thread_layout::layout(&times, chrono::Local::now());
+        self.items = thread_layout::of(&self.pane);
         self.links = thread_links::Links::of(&self.pane.entries);
         self.keep_arcs(cx);
         self.start_text_cards(cx);
@@ -1159,7 +1157,7 @@ impl Render for AgentPage {
                 self.scope.clone(),
                 busy,
                 palette,
-                cx.listener(|this, _, _, cx| this.toggle_card(cx)),
+                Some(Box::new(cx.listener(|this, _, _, cx| this.toggle_card(cx)))),
             ));
         if self.pane.loading {
             thread = thread.child(ui::note("Loading the conversation…", palette));
@@ -1331,19 +1329,7 @@ impl Render for AgentPage {
         // is text, Stop while Nexus answers.
         let in_call = self.in_call(cx);
         let send_enabled = !busy && !in_call && self.boxed.wire(self.composer.read(cx).value().as_ref()).is_some();
-        let composer = v_flex()
-            .relative()
-            .w_full()
-            .max_w(px(widths.composer))
-            .gap(px(10.))
-            .pt(px(12.))
-            .pr(px(12.))
-            .pb(px(10.))
-            .pl(px(16.))
-            .rounded(px(16.))
-            .bg(palette.raised)
-            .border_1()
-            .border_color(palette.border)
+        let composer = composer_box(widths.composer, palette)
             .children(self.composer_menu(palette, cx))
             .children(self.composer_chips(palette, cx))
             .child(
@@ -1366,34 +1352,12 @@ impl Render for AgentPage {
                         bar.child(voice_button(in_call, palette, cx))
                     })
                     .child(if busy {
-                        round_button("agent-stop", palette)
-                            .border_1()
-                            .border_color(palette.border)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(palette.hover))
+                        stop_button(palette)
                             .tip_icon_keys("Stop", "escape")
                             .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx)))
-                            .child(
-                                div()
-                                    .size(px(8.))
-                                    .rounded(px(2.))
-                                    .border(px(1.5))
-                                    .border_color(palette.muted),
-                            )
                     } else {
-                        round_button("agent-send", palette)
-                            .bg(palette.primary)
-                            .when(!send_enabled, |button| button.opacity(0.4))
-                            .when(send_enabled, |button| {
-                                button.cursor_pointer().hover(|style| style.opacity(0.88))
-                            })
-                            .aria_label("Send")
+                        send_button(send_enabled, palette)
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
-                            .child(
-                                Icon::new(Lucide::ArrowUp)
-                                    .size(px(16.))
-                                    .text_color(palette.primary_foreground),
-                            )
                     }),
             );
         let card = self

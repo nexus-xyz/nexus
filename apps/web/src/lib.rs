@@ -8,6 +8,8 @@ mod accounts;
 #[cfg(test)]
 mod accounts_tests;
 pub mod app;
+mod assistant;
+mod assistant_place;
 #[cfg(target_family = "wasm")]
 mod browser;
 mod channels;
