@@ -22,3 +22,6 @@ serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
+
+[lints]
+workspace = true
