@@ -190,6 +190,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/outbox.rs` | Messages on their way to Nexus. |
 | `src/health.rs` | What to say while Nexus is out of reach. |
 | `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
+| `src/model_menu.rs` | The composer's model picker: the chip, and its menu with a search. |
 | `src/images.rs` | Images in a chat's message: pasted, shown as cards over the text, and uploaded before the message goes. |
 | `src/paste.rs` | Paste from the composer's menu, and what the app says when the browser refuses it. |
 | `src/composer.rs` | The message field, and each chat's unsent text. |
