@@ -4,13 +4,12 @@ use crate::checkpoint_scope;
 use crate::gitlab;
 use crate::process;
 use crate::source_host::{Host, HostOfRepo};
+pub use nexus_session_types::source_host::PullRequestInfo;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
-
-pub use nexus_session_types::source_host::PullRequestInfo;
 
 pub mod editor;
 mod force_remove;
