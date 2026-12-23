@@ -38,7 +38,7 @@ impl ConnectorsPage {
                 .text_color(palette.faint)
                 .child(count.to_string()),
         );
-        if !folds || !self.filter.read(cx).value().trim().is_empty() {
+        if !folds || self.gallery.filtered() || !self.filter.read(cx).value().trim().is_empty() {
             return head;
         }
         let toggle = ui::focusable(
@@ -85,7 +85,7 @@ impl ConnectorsPage {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let filtering = !self.filter.read(cx).value().trim().is_empty();
+        let filtering = self.gallery.filtered() || !self.filter.read(cx).value().trim().is_empty();
         // A filter opens every group: a match is never hidden behind Show. So does a setup fix that opens on one of its
         // rows (`row_anchor`).
         let pending = self.ctx.settings_fields.pending();
@@ -171,7 +171,7 @@ impl ConnectorsPage {
         .when(!open, |row| row.hover(|style| style.bg(palette.hover)))
         .active(|style| style.opacity(0.8))
         .on_click(cx.listener(move |this, _, window, cx| this.toggle(&toggle_card, window, cx)))
-        .child(service_tile(&card.name, palette))
+        .child(service_tile(card, palette))
         .child(
             ui::two_lines(card.name.clone(), card.line.clone(), palette)
                 .flex_1()
@@ -438,7 +438,7 @@ impl ConnectorsPage {
                 button(id, text)
                     .on_click(cx.listener(move |this, _, _, cx| this.start_oauth(target.clone(), scope, cx)))
             };
-            form = form.child(h_flex().gap(px(10.)).child(button).child(ui::note(
+            form = form.child(h_flex().flex_wrap().gap(px(10.)).child(button).child(ui::note(
                 format!("You approve it at {} in your browser.", card.name),
                 palette,
             )));
@@ -526,7 +526,17 @@ impl ConnectorsPage {
                 this.abilities.clear();
                 this.load(cx)
             }));
-        toolbar(&self.filter, refresh, false, palette)
+        let search = toolbar(&self.filter, refresh, false, palette);
+        if self.side == Side::Org || self.gallery.shelves.is_empty() {
+            return search;
+        }
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(px(12.))
+            .justify_between()
+            .child(search.flex_1().flex_basis(px(325.)).min_w(px(0.)).max_w(px(520.)))
+            .child(self.render_filters(palette, cx))
     }
 }
 
@@ -546,11 +556,13 @@ fn toolbar(input: &Entity<InputState>, refresh: Stateful<Div>, locked: bool, pal
             h_flex()
                 .flex_1()
                 .min_w(px(0.))
-                .h(px(ui::CONTROL_HEIGHT))
+                .h(px(42.))
                 .gap(px(8.))
-                .px(px(10.))
-                .rounded(px(crate::tokens::radius::CONTROL))
-                .bg(palette.hover)
+                .px(px(14.))
+                .rounded(px(crate::tokens::radius::CARD))
+                .border_1()
+                .border_color(palette.border)
+                .bg(palette.raised)
                 .text_size(px(13.))
                 .child(ui::icon(Lucide::Search, palette.icon))
                 .child(
@@ -565,10 +577,14 @@ fn toolbar(input: &Entity<InputState>, refresh: Stateful<Div>, locked: bool, pal
 
 /// A connector's logo on its tile, the marks the conversation's connector calls use (`assets::connector`), or its first
 /// letter where the app has no mark.
-fn service_tile(name: &str, palette: Palette) -> Div {
-    match crate::assets::connector(name) {
+pub(super) fn service_mark(id: &str) -> Option<(SharedString, Option<Hsla>)> {
+    crate::assets::connector_named(id).or_else(|| crate::assets::connector(&connector_name(id)))
+}
+
+fn service_tile(card: &Card, palette: Palette) -> Div {
+    match service_mark(&card.connector.name) {
         Some((path, color)) => ui::mark_tile(path, color, palette),
-        None => ui::letter_tile(name, palette),
+        None => ui::letter_tile(&card.name, palette),
     }
 }
 

@@ -363,6 +363,7 @@ mod chat_voice;
 mod queued_edit;
 mod restart_prompt;
 mod revoked_notice;
+mod schedule_card;
 use nexus_desktop_sidebar::section_pick;
 mod session_drag;
 mod session_drag_edge;

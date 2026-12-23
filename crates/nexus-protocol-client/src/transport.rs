@@ -19,6 +19,8 @@ pub use self::browser::BrowserTransport;
 pub use self::memory::{MemoryServer, MemoryTransport, ServerSide, pair};
 #[cfg(not(target_family = "wasm"))]
 pub use self::tokio::TokioTransport;
+#[cfg(unix)]
+pub use self::tokio::UnixTransport;
 
 /// Opens sockets to one server.
 pub trait Transport: MaybeSend + 'static {

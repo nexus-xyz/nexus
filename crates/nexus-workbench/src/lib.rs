@@ -42,7 +42,7 @@ pub mod browser_routing;
 pub mod changes_source;
 pub mod chat_queue;
 mod checkpoint_scope;
-pub mod cite;
+pub use nexus_session_types::cite;
 pub mod claude;
 pub mod claude_transcripts;
 pub mod claude_trust;
@@ -73,7 +73,7 @@ pub mod core_test;
 pub mod created_pulls;
 pub mod credential_env;
 pub use nexus_session_types::crew_chips;
-pub mod crew_fold;
+pub use nexus_session_types::crew_fold;
 pub mod cycle;
 #[cfg(unix)]
 pub mod desktop_service;
@@ -99,7 +99,7 @@ pub mod hooks;
 pub mod idle_hold;
 pub mod inline_media;
 mod input_receipts;
-pub mod interrupt;
+pub use nexus_session_types::interrupt;
 pub mod lease;
 pub use nexus_session_types::limit_stop;
 pub mod lines;
@@ -157,7 +157,7 @@ pub mod pull_link;
 pub mod pushed_branches;
 mod queue_hold;
 mod queue_races;
-pub mod queued_delivery;
+pub use nexus_session_types::queued_delivery;
 mod queued_turns;
 pub mod reader;
 mod receipt;
@@ -197,7 +197,7 @@ pub mod session_tools;
 pub use nexus_session_types::session_tree;
 mod settle;
 pub mod setup;
-pub mod setup_timeline;
+pub use nexus_session_types::setup_timeline;
 #[cfg(target_os = "linux")]
 pub mod setup_user;
 pub mod shell_pty;
@@ -211,14 +211,14 @@ mod startup_memory;
 mod steered_notices;
 pub mod store;
 pub mod stream_snapshot;
-pub mod subagent;
+pub use nexus_session_types::subagent;
 pub mod subscription_usage;
 pub mod sync;
 pub mod terminal;
 pub mod tied_spawn;
 mod title;
 mod tool_images;
-pub mod tool_rows;
+pub use nexus_session_types::tool_rows;
 pub mod turn_files;
 pub mod turn_results;
 mod turn_stop;
@@ -227,7 +227,7 @@ pub mod update_restart;
 pub mod usage;
 mod voice_call;
 pub mod wake;
-pub mod work_folds;
+pub use nexus_session_types::work_folds;
 pub mod workspace;
 
 use crate::session_scope::SessionScope;
@@ -4790,9 +4790,9 @@ impl Workbench {
             .map(|stored| (stored.at, &stored.event));
         let sync_identity =
             sync_identity.filter(|identity| self.session_sync_identity(&source.scope).as_ref() == Some(identity));
-        let saved =
-            self.store()
-                .insert_thread_with_identity(&record, copied.chain([(now, &notice)]), sync_identity.as_ref());
+        let saved = self
+            .store()
+            .insert_thread_copy(&record, copied, (now, &notice), sync_identity.as_ref());
         // Not saved (a full disk): the worktree made for it goes too, so a failed fork leaves nothing behind.
         if let Err(error) = saved {
             if let Some(worktree) = record.summary.worktree.clone() {

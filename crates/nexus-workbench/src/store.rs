@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::event::{
-    Effort, LimitStop, PermissionMode, Project, SessionAgent, SetupStatus, StoredEvent, ThreadStatus, ThreadSummary,
-    Via, WbEvent,
+    Decision, Effort, LimitStop, PermissionMode, Project, SessionAgent, SetupStatus, StoredEvent, ThreadStatus,
+    ThreadSummary, Via, WbEvent,
 };
 use crate::orchestra::grant::hash_token;
 use crate::schedules::Schedule;
@@ -1713,7 +1713,34 @@ impl Store {
         self.insert_thread_with_identity(record, events, None)
     }
 
-    pub(crate) fn insert_thread_with_identity<'a>(
+    /// Saves a copied conversation and expires its open requests. The source still holds those requests.
+    pub(crate) fn insert_thread_copy<'a>(
+        &self,
+        record: &ThreadRecord,
+        events: impl IntoIterator<Item = (i64, &'a WbEvent)>,
+        notice: (i64, &'a WbEvent),
+        identity: Option<&crate::session_sync::Identity>,
+    ) -> Result<()> {
+        let events: Vec<_> = events.into_iter().collect();
+        let expired: Vec<_> = open_approval_ids(events.iter().map(|(_, event)| *event))
+            .into_iter()
+            .map(|request_id| WbEvent::ApprovalResolved {
+                request_id: request_id.to_owned(),
+                decision: Decision::Expired,
+                message: None,
+            })
+            .collect();
+        self.insert_thread_with_identity(
+            record,
+            events
+                .into_iter()
+                .chain(expired.iter().map(|event| (notice.0, event)))
+                .chain([notice]),
+            identity,
+        )
+    }
+
+    fn insert_thread_with_identity<'a>(
         &self,
         record: &ThreadRecord,
         events: impl IntoIterator<Item = (i64, &'a WbEvent)>,
@@ -2487,15 +2514,23 @@ fn hash_plain_schedule_tokens(db: &Connection) -> Result<()> {
 }
 
 fn open_approvals(db: &Connection, thread_id: &str) -> Result<Vec<String>> {
-    let mut open: Vec<String> = Vec::new();
-    for stored in events_after(db, thread_id, 0)? {
-        match stored.event {
-            WbEvent::Approval { request_id, .. } => open.push(request_id),
-            WbEvent::ApprovalResolved { request_id, .. } => open.retain(|id| *id != request_id),
+    let events = events_after(db, thread_id, 0)?;
+    Ok(open_approval_ids(events.iter().map(|stored| &stored.event))
+        .into_iter()
+        .map(str::to_owned)
+        .collect())
+}
+
+fn open_approval_ids<'a>(events: impl IntoIterator<Item = &'a WbEvent>) -> Vec<&'a str> {
+    let mut open = Vec::new();
+    for event in events {
+        match event {
+            WbEvent::Approval { request_id, .. } => open.push(request_id.as_str()),
+            WbEvent::ApprovalResolved { request_id, .. } => open.retain(|id| *id != request_id.as_str()),
             _ => {}
         }
     }
-    Ok(open)
+    open
 }
 
 #[cfg(test)]
