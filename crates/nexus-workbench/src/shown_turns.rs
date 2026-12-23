@@ -107,7 +107,8 @@ impl Turns {
                     TurnStatus::Error => "error",
                 };
                 if self.open.is_empty() {
-                    self.open.extend(self.current().map(|turn| turn.seq));
+                    let last = self.current().map(|turn| turn.seq);
+                    self.open.extend(last);
                 }
                 for turn in self.all.iter_mut().filter(|turn| self.open.contains(&turn.seq)) {
                     turn.status = status;
