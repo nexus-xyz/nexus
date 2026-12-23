@@ -158,6 +158,9 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::Sessions,
         Feature::Workspace,
         Feature::FullWorkspace,
+        Feature::SessionLifecycle,
+        Feature::RelatedSessions,
+        Feature::SessionCards,
         Feature::WorkspaceExtras,
     ];
     let shares = server.api.workbench().shares_commands();
