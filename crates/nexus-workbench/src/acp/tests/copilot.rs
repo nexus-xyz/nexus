@@ -344,7 +344,12 @@ fn ambiguous_and_unmounted_titles_keep_the_full_input_without_attribution() {
 #[test]
 fn plan_waits_for_the_person_and_sends_their_rejection() {
     let mut driver = approval_driver(PermissionMode::Plan, &["nexus_app"]);
-    let result = request_permission(&mut driver, "unknown", "personal-read", "read", &json!({}));
+    let input = json!({"path":"README.md"});
+    let result = request_permission(&mut driver, "unknown", "personal-read", "read", &input);
+    assert_eq!(
+        approval_feature(&result),
+        Some(crate::event::REVIEW_FULL_APPROVAL_FEATURE)
+    );
     let request_id = result
         .iter()
         .find_map(|out| match out {
@@ -352,8 +357,9 @@ fn plan_waits_for_the_person_and_sends_their_rejection() {
                 request_id,
                 tool,
                 description: Some(title),
+                input: shown,
                 ..
-            }) if tool == "Copilot tool" && title == "read" => Some(request_id.clone()),
+            }) if tool == "Copilot tool" && title == "personal-read" && shown == &input => Some(request_id.clone()),
             _ => None,
         })
         .expect("Plan asks about the unknown tool");
