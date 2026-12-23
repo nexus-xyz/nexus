@@ -121,8 +121,6 @@ nexus-desktop-gateway = { path = "../nexus-desktop-gateway", features = ["test-s
 # GPUI's test platform (`TestAppContext`): a window with no display, for the tests that click.
 gpui = { version = "=0.3.0", features = ["test-support"] }
 nexus-cloud = { path = "../nexus-cloud", features = ["fake"] }
-# Sessions whose agent a test plays (`code_run/session_logs_tests.rs`).
-nexus-workbench = { path = "../nexus-workbench", features = ["core-test-support"] }
 
 # The web host process points its stdout at stderr and keeps a private copy for the protocol (`src/web/host.rs`).
 [target.'cfg(unix)'.dependencies]
