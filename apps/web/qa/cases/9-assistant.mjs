@@ -51,7 +51,7 @@ export default {
   async "its row, and back to a chat"(t) {
     const app = await open(t, "/acme");
     t.check((await app.text()).chats[0] === "Nexus", "the first row is the Assistant's");
-    await app.click(110, 147); await app.wait(300);
+    await app.click(110, 114); await app.wait(300);
     const text = await app.until((now) => now.title === "Nexus");
     t.check(text.title === "Nexus" && app.url === "/acme/agent", `a press opens it, got ${text.title} at ${app.url}`);
     await app.page.goBack();
@@ -119,4 +119,4 @@ export default {
 /** The round button at the right end of the composer. */
 function stopButton(app) { const { width, height } = app.page.viewportSize(); return [Math.round((256 + width) / 2) + 335, height - 40]; }
 
-const APPROVE = [420, 400];
+const APPROVE = [840, 385];

@@ -16,7 +16,7 @@ use nexus_assistant::agent::{self as rules, Message};
 use nexus_assistant::agent_cards::{self as cards, Decision, Intro};
 use nexus_assistant::agent_compaction::MARKER_LABEL;
 use nexus_assistant::decisions::Decisions;
-use nexus_assistant::pane::{Asks, Call, Chunk, Compaction, Draft, Entry, Pane, Sent, placeholder};
+use nexus_assistant::pane::{Asks, Call, Chunk, Compaction, Draft, Entry, Pane, Sent};
 use nexus_assistant::thread_layout::{self, Item};
 use nexus_desktop_assistant::thread::{self, ROW_GAP, header, notice_error, quiet_ink, time_line};
 use nexus_desktop_assistant::thread_cards::{Decides, EditBoxes, first_open, starters};
@@ -37,6 +37,9 @@ use crate::composer::{self, Stop};
 const RESEND_EVERY: Duration = Duration::from_secs(15);
 /// How near its end the thread still follows an answer.
 const NEAR_END: f32 = 48.;
+
+/// Desktop's words without "/ for skills, @ for context": the browser offers neither yet.
+const PLACEHOLDER: &str = "Delegate anything";
 
 /// The conversation changed: another one is open, or a new one has its id now.
 pub struct Moved;
@@ -97,7 +100,7 @@ impl AssistantPage {
         let (mut pane, _) = Pane::new(None);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder(placeholder(&pane))
+                .placeholder(PLACEHOLDER)
                 .submit_on_enter(true)
                 .auto_grow(1, 10)
         });
