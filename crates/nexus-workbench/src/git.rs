@@ -208,7 +208,7 @@ pub(crate) fn git_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Resul
 /// that holds a single space, and trimming it leaves the last hunk one line short of its header's counts.
 /// `core.fsmonitor` is turned off: a repository's own `.git/config` could otherwise name a program that `status` or
 /// `diff` runs. Each output is kept to [`GIT_LISTING_CAP`].
-fn git_untrimmed(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
+pub(crate) fn git_untrimmed(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
     let mut command = process::command("git");
     command
         .arg("-C")
@@ -1168,7 +1168,7 @@ fn git_until(
 }
 
 /// git in `dir` with `env` and `input`, killed with what it started at `deadline`: a snapshot's step.
-fn run_until(
+pub(crate) fn run_until(
     dir: &Path,
     args: &[&str],
     env: &[(&str, &str)],
@@ -1308,7 +1308,7 @@ pub fn drop_refs(dir: &Path, prefix: &str) -> Result<(), String> {
 
 /// Makes git write a blank context line as a single space, whatever the person's `diff.suppressBlankEmpty` says: the
 /// Changes parser skips an empty line, which would count every line after it one short.
-const KEEP_BLANK_CONTEXT: &str = "diff.suppressBlankEmpty=false";
+pub(crate) const KEEP_BLANK_CONTEXT: &str = "diff.suppressBlankEmpty=false";
 
 /// The unified diff from `from` to `to` (commits or refs), renames found, as git wrote it; cut by [`cut_patch`] at
 /// `max` bytes (the bool says so).
@@ -1622,7 +1622,7 @@ pub fn local_branches(dir: &Path) -> Result<Vec<String>, String> {
 }
 
 /// The most branches [`worktree_bases`] lists.
-const MAX_BASES: usize = 300;
+pub(crate) const MAX_BASES: usize = 300;
 
 /// What a new worktree can start from, for the New session form's picker (as T3 Code's base branch picker): the
 /// default base first ([`default_base`], `origin/main`), then the checked-out branch, then the local branches and the

@@ -1,6 +1,8 @@
 //! What the log says about a session's turns and prompts, for [`crate::turn_results`] and [`crate::open_prompts`]. Each
 //! read picks its events by kind in SQL, so a session with a long log does not decode all of it.
 
+use std::collections::HashMap;
+
 use rusqlite::{OptionalExtension, params};
 
 use super::{Reader, read_events, sql};
@@ -20,7 +22,41 @@ const PERSON_MESSAGES: &str = "select seq from events
                  where thread_id = ?1 and json_extract(body, '$.kind') = 'user' and json_extract(body, '$.from') is null
                  order by seq desc";
 
+const FROM: &str = "select seq, at, body from events where thread_id = ?1 and seq > ?2 order by seq limit ?3";
+const TURN_MARK: &str = "select seq, at, body from events
+                 where thread_id = ?1 and seq <= ?2 and json_extract(body, '$.kind') in ('turnStart', 'turnEnd')
+                 order by seq desc limit 1";
+
 impl Reader {
+    /// At most `limit` of the session's events after event `after`, oldest first.
+    pub(crate) fn events_from(&self, thread_id: &str, after: i64, limit: usize) -> Result<Vec<StoredEvent>> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.with(|db| {
+            let mut statement = db.prepare_cached(FROM).map_err(sql)?;
+            read_events(&mut statement, params![thread_id, after, limit], thread_id)
+        })
+    }
+
+    /// The last event up to `seq` that started or ended a turn.
+    pub(crate) fn turn_mark(&self, thread_id: &str, seq: i64) -> Result<Option<StoredEvent>> {
+        self.with(|db| {
+            let mut statement = db.prepare_cached(TURN_MARK).map_err(sql)?;
+            Ok(read_events(&mut statement, params![thread_id, seq], thread_id)?.pop())
+        })
+    }
+
+    /// How many messages wait for each session's agent (`queued_turns`). A session with none is not in it.
+    pub(crate) fn owed_counts(&self) -> Result<HashMap<String, usize>> {
+        self.with(|db| {
+            db.prepare_cached("select thread_id, count(*) from queued_turns group by thread_id")
+                .map_err(sql)?
+                .query_map([], |row| Ok((row.get(0)?, row.get::<_, u32>(1)? as usize)))
+                .map_err(sql)?
+                .collect::<std::result::Result<_, _>>()
+                .map_err(sql)
+        })
+    }
+
     /// The session's events of `kinds` (their names on the wire) with `after < seq < before`, oldest first.
     pub(crate) fn events_of_kinds(
         &self,
@@ -67,5 +103,17 @@ impl Reader {
                 .query_row(params![thread_id, seq], |row| row.get(0))
                 .map_err(sql)
         })
+    }
+}
+
+#[cfg(feature = "core-test-support")]
+impl super::Store {
+    /// The folder of the sessions that have no project, for a session a test plays.
+    pub(crate) fn set_folder_of_no_project(&self, folder: &std::path::Path) -> Result<()> {
+        let insert = "insert or replace into projects (id, name, path, added_at) values ('', '', ?1, 0)";
+        self.db
+            .execute(insert, [folder.to_string_lossy()])
+            .map(drop)
+            .map_err(sql)
     }
 }

@@ -166,14 +166,18 @@ async fn concurrent_catalog_refreshes_share_discovery_and_leave_sessions_alone()
     assert_eq!(a.expect("first catalog"), b.expect("shared catalog"));
     let overview = s.api.overview().await.expect("overview");
     assert!(overview.projects.is_empty() && overview.threads.is_empty());
-    // All three reads refresh agent status and share the successful model discovery.
+    // All three reads refresh status for agents with discovery and share the successful model reads.
+    let readable = SessionAgent::ALL
+        .into_iter()
+        .filter(|agent| nexus_workbench::harness::harness(*agent).reads_model_catalog())
+        .collect::<Vec<_>>();
     assert_eq!(
         s.machine.calls.load(std::sync::atomic::Ordering::SeqCst),
-        3 * SessionAgent::ALL.len()
+        3 * readable.len()
     );
     assert_eq!(
         s.machine.discoveries.load(std::sync::atomic::Ordering::SeqCst),
-        SessionAgent::ALL.len() - 1
+        readable.into_iter().filter(|agent| agent.coding().is_some()).count()
     );
 }
 
@@ -233,6 +237,12 @@ impl Machine for SlowDiscovery {
                 SessionAgent::Opencode => Some(one_model("opencode-model")),
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => Some(one_model("grok-model")),
+                #[cfg(feature = "copilot")]
+                SessionAgent::Copilot => panic!("unavailable agent reached model discovery"),
+                #[cfg(feature = "vibe")]
+                SessionAgent::Vibe => panic!("unavailable agent reached model discovery"),
+                #[cfg(feature = "muse")]
+                SessionAgent::Muse => panic!("unavailable agent reached model discovery"),
                 SessionAgent::Claude => Some(one_model("claude-model")),
                 SessionAgent::Nexus | SessionAgent::Acp => None,
             })
@@ -284,6 +294,23 @@ async fn slow_discovery_does_not_hold_back_fast_agents_models() {
         Some(vec!["gemini-9-pro".to_string()])
     );
     assert_eq!(models_of(&all, SessionAgent::Codex), Some(vec!["gpt-9".to_string()]));
+    for agent in [
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot,
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe,
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse,
+    ] {
+        let row = all
+            .iter()
+            .find(|info| info.agent == agent)
+            .expect("unavailable agent row");
+        assert!(
+            row.path.is_none() && row.models.is_none() && row.problem.is_none(),
+            "{row:?}"
+        );
+    }
     // The cache answers the next read with one list, and `agent_models` with the same catalog.
     let mut cached = 0;
     let again = api.agent_models_each(|_| cached += 1).await.expect("cached");
@@ -862,6 +889,12 @@ async fn overview_answers_as_the_code_page_reads_it() {
         json!({ "agent": "opencode", "path": null, "version": null }),
         #[cfg(feature = "grok")]
         json!({ "agent": "grok", "path": null, "version": null }),
+        #[cfg(feature = "copilot")]
+        json!({ "agent": "copilot", "path": null, "version": null }),
+        #[cfg(feature = "vibe")]
+        json!({ "agent": "vibe", "path": null, "version": null }),
+        #[cfg(feature = "muse")]
+        json!({ "agent": "muse", "path": null, "version": null }),
     ];
     assert_eq!(
         overview,
@@ -1219,6 +1252,7 @@ fn every_agent_tree_field_is_in_the_contract() {
             description: None,
             suggestions: vec![],
             parent: parent.clone(),
+            feature: Some("secret-vault".into()),
         },
         WbEvent::Usage {
             model: "m".into(),
@@ -1337,6 +1371,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_controller_answer",
             json!({ "deviceId": "device", "answer": "decline" }),
         ),
+        ("wb_remote_control_ask_dismiss", json!({ "deviceId": "device" })),
         ("wb_remote_control_sign_out", json!({})),
         ("wb_control_recent", json!({ "threadId": t })),
         ("wb_overview", json!({})),
@@ -1422,6 +1457,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
                     "maxRunsPerDay": 4, "catchUp": false } }),
         ),
         ("wb_schedule_delete", json!({ "scheduleId": "s_none" })),
+        ("wb_schedule_pause", json!({ "scheduleId": "s_none" })),
         ("wb_schedule_run", json!({ "scheduleId": "s_none" })),
         ("wb_schedule_webhook", json!({ "scheduleId": "s_none", "on": false })),
         (
@@ -1432,6 +1468,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ),
         ("wb_pull_requests", json!({ "projectId": p })),
         ("wb_worktree_bases", json!({ "projectId": p })),
+        (
+            "wb_start_resolve",
+            json!({ "intent": { "project": p, "text": "" }, "person": { "picks": { "agent": "claude" } } }),
+        ),
         ("wb_files", json!({ "threadId": t })),
         ("wb_files", json!({ "projectId": p })),
         ("wb_file_preview", json!({ "threadId": t, "path": "src/main.rs" })),
@@ -2079,6 +2119,51 @@ async fn a_cloned_repository_opens_as_a_project() {
     let again = s.api.call("wb_project_clone", args).await.err().unwrap_or_default();
     assert!(again.contains("already exists"), "{again}");
     assert!(dest.join(".git").is_dir());
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// `wb_start_resolve` reads the machine, the project's folder and its settings, and starts nothing.
+#[tokio::test]
+async fn a_start_resolves_from_the_project_and_names_what_it_refuses() {
+    let s = setup("start-resolve");
+    let git = |args: &[&str]| {
+        let out = nexus_workbench::process::command("git")
+            .arg("-C")
+            .arg(&s.repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "--quiet", "--initial-branch", "main"]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "one"]);
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let id = &project["id"];
+    let defaults = json!({ "projectId": id, "defaults": { "mode": "plan" } });
+    call(&s.api, "wb_project_defaults_set", defaults).await;
+
+    let args = json!({
+        "intent": { "project": id, "text": "hi", "worktree": true },
+        "person": { "picks": { "mode": "acceptEdits", "models": { "claude": { "model": "opus" } } } },
+    });
+    let start = call(&s.api, "wb_start_resolve", args).await["start"].take();
+    assert_eq!(
+        start["where"],
+        json!({ "value": { "kind": "local" }, "from": "default" })
+    );
+    assert_eq!(start["mode"], json!({ "value": "plan", "from": "project" }));
+    assert_eq!(start["model"], json!({ "value": "opus", "from": "person" }));
+    assert_eq!(start["worktree"], json!({ "value": true, "from": "asked" }));
+    assert_eq!(start["base"]["value"], "main");
+
+    // This machine has no Codex.
+    let args = json!({ "intent": { "project": id, "text": "hi", "agent": "codex" } });
+    let refused = call(&s.api, "wb_start_resolve", args).await["refused"].take();
+    assert_eq!(refused["code"], "start_refused");
+    assert_eq!(refused["param"], "agent");
+    assert!(s.api.workbench().threads().expect("sessions").is_empty());
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

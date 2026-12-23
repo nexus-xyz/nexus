@@ -1148,14 +1148,7 @@ impl Workspace {
             Some(mark) => mark.clone().into_any_element(),
             None => maker_mark("nexus", super::cold_start::MARK, palette).into_any_element(),
         };
-        let question = div()
-            .mt(px(8.))
-            .text_size(px(20.))
-            .line_height(px(28.))
-            .font_weight(FontWeight::NORMAL)
-            .text_color(palette.foreground)
-            .text_center()
-            .child("What should we build?");
+        let question = crate::ui::chat_message::launch_question(palette);
         v_flex()
             .w_full()
             .items_center()
@@ -4232,3 +4225,7 @@ mod project_picker_tests;
 #[cfg(test)]
 #[path = "runs_on_cloud_tests.rs"]
 mod runs_on_cloud_tests;
+
+#[cfg(test)]
+#[path = "session_start_fixture_tests.rs"]
+mod session_start_fixture_tests;

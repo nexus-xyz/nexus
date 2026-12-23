@@ -16,8 +16,11 @@ use crate::launch::{CredentialEnv, LaunchOptions};
 mod antigravity;
 mod claude;
 mod codex;
+pub(crate) mod copilot;
 mod grok;
+mod muse;
 mod opencode;
+mod vibe;
 
 pub use antigravity::{antigravity_config, antigravity_conversation, antigravity_login, antigravity_settings};
 pub use claude::{

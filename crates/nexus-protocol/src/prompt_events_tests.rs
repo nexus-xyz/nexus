@@ -91,3 +91,57 @@ fn a_prompt_always_says_something_in_one_short_line() {
     let described = OpenPrompt::of_approval("r", "Bash", &json!({"command": "ls"}), Some("List\nthe files"), &[]);
     assert_eq!(described.summary, "List the files");
 }
+
+#[test]
+fn always_allow_names_the_rule_the_agent_saves() {
+    let rule = |destination: &str, behavior: &str, rules: Value| {
+        let raw = json!({"type": "addRules", "destination": destination, "behavior": behavior, "rules": rules});
+        PermissionSuggestion {
+            kind: "addRules".into(),
+            label: String::new(),
+            raw,
+        }
+    };
+    let offered = |suggestions: &[PermissionSuggestion]| {
+        let mut prompt = OpenPrompt::of_approval("r", "Bash", &json!({"command": "npm test"}), None, suggestions);
+        prompt.offer_always(suggestions);
+        assert_eq!(prompt.options.last().map(|last| &last.decision), Some(&Decision::Deny));
+        let always = prompt
+            .options
+            .into_iter()
+            .find(|option| option.decision == Decision::AllowAlways);
+        always.map(|option| (option.label, option.rule.expect("a rule")))
+    };
+    let tests = json!([{"toolName": "Bash", "ruleContent": "npm test:*"}, {"toolName": "WebSearch"}]);
+    let everywhere = rule("userSettings", "allow", tests.clone());
+    let here = rule("localSettings", "allow", tests.clone());
+    let text = "Bash(npm test:*), WebSearch".to_owned();
+    assert_eq!(
+        offered(&[everywhere.clone(), here]),
+        Some(("Always allow in this project".into(), text.clone())),
+        "the narrowest place"
+    );
+    assert_eq!(
+        offered(&[everywhere]),
+        Some(("Always allow in every project".into(), text))
+    );
+    assert_eq!(offered(&[rule("localSettings", "deny", tests.clone())]), None);
+    assert_eq!(offered(&[rule("session", "allow", tests)]), None);
+    assert_eq!(
+        offered(&[rule("localSettings", "allow", json!([]))]),
+        None,
+        "nothing to show"
+    );
+}
+
+#[test]
+fn a_prompt_for_an_app_offers_only_a_no() {
+    let event = json!({"kind": "approval", "requestId": "r", "toolUseId": null, "tool": "request_secret",
+        "input": {"name": "API key"}, "description": "Give the agent the API key", "feature": "secret",
+        "suggestions": [{"type": "acceptForSession", "label": "Allow", "raw": "acceptForSession"}]});
+    let prompt = OpenPrompt::from_event(&serde_json::from_value(event).expect("a stored event")).expect("a prompt");
+    assert_eq!(prompt.kind, PromptKind::Ui);
+    assert_eq!(prompt.feature, Some(crate::hello::Feature::Secret));
+    assert_eq!(prompt.summary, "Give the agent the API key");
+    assert_eq!(decisions(&prompt), [Decision::Deny]);
+}

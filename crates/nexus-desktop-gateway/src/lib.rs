@@ -15,6 +15,8 @@ mod bot_mention;
 mod busy_model_tests;
 #[cfg(test)]
 mod chat_authority_tests;
+pub mod chat_turn;
+mod core_link;
 mod device_code;
 pub mod identity;
 mod queries;
@@ -363,14 +365,7 @@ impl Account {
                 .map(String::from)
         };
         let email = field(user, "email").unwrap_or_default();
-        let name = field(user, "name")
-            .or_else(|| {
-                email
-                    .split('@')
-                    .next()
-                    .filter(|part| !part.is_empty())
-                    .map(String::from)
-            })
+        let name = nexus_client::account::person_name(field(user, "name").as_deref(), Some(&email))
             .unwrap_or_else(|| "You".into());
         let org = field(Some(tenant), "slug").or_else(|| field(Some(tenant), "id"))?;
         Some(Account {
@@ -490,6 +485,11 @@ struct Inner {
     credential_writes: tokio::sync::Mutex<()>,
     /// Page addresses asked for before the click (`frame_prefetch.rs`).
     frames: Mutex<crate::frame_prefetch::Prefetched>,
+    /// The core protocol's connection, for every window ([`Gateway::core`]).
+    core: Arc<core_link::CoreLink>,
+    /// A unit test's Gateway counts the calls it gets, so it opens no core connection unless the test asks.
+    #[cfg(any(test, feature = "test-support"))]
+    core_on: AtomicBool,
     /// Every window's side, for the events all of them take (signed in, signed out) and for stopping every answer at a
     /// Gateway switch. A closed window's side drops out.
     sides: Mutex<Vec<std::sync::Weak<Side>>>,
@@ -606,7 +606,7 @@ impl Gateway {
         // The usage signals go with the signed-in client of the Gateway in use, after a switch too. Not in
         // the unit tests: their windows start a Gateway each, and the loop would outlive the test binary's last test.
         #[cfg(not(any(test, feature = "test-support")))]
-        runtime.spawn(nexus_desktop_core::signals::run(
+        runtime.spawn_boxed(nexus_desktop_core::signals::run(
             nexus_desktop_core::signals::App::DesktopGpui,
             || {
                 let inner = SIGNALS_INNER.lock().ok()?.upgrade()?;
@@ -619,7 +619,7 @@ impl Gateway {
         if nexus_desktop_core::daily_active::enabled()
             && let Some(dir) = crate::paths::own_data_dir()
         {
-            runtime.spawn(nexus_desktop_core::daily_active::run(dir, || {
+            runtime.spawn_boxed(nexus_desktop_core::daily_active::run(dir, || {
                 let inner = SIGNALS_INNER.lock().ok()?.upgrade()?;
                 inner.client.lock().ok().map(|client| client.clone())
             }));
@@ -721,6 +721,9 @@ impl Gateway {
             device_attempt: Mutex::default(),
             credential_writes: tokio::sync::Mutex::new(()),
             frames: Mutex::default(),
+            core: Arc::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            core_on: AtomicBool::new(false),
             sides: Mutex::new(Vec::new()),
             peers: Mutex::default(),
             minted_peers: Mutex::default(),
@@ -1707,6 +1710,23 @@ impl Gateway {
         })
     }
 
+    /// The core protocol's connection with the sign-in in use. The first call opens it, so it may not be up yet. None:
+    /// this Gateway does not have the protocol, and the caller goes on over the REST API.
+    pub fn core(&self) -> Option<nexus_protocol_client::Client> {
+        #[cfg(any(test, feature = "test-support"))]
+        if !self.inner.core_on.load(Ordering::SeqCst) {
+            return None;
+        }
+        let rest = || self.inner.client.lock().expect("client lock").clone();
+        self.inner.core.client(rest, &self.inner.runtime)
+    }
+
+    /// Lets a test's Gateway open the core protocol's connection.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_core_on(&self) {
+        self.inner.core_on.store(true, Ordering::SeqCst);
+    }
+
     fn set_token(&self, token: Option<String>) {
         // An empty saved sign-in is no sign-in: kept, it signed the window in and every call went out as
         // `Bearer ` with no token, which Gateway answers 401 `missing_credential`.
@@ -1737,6 +1757,7 @@ impl Gateway {
             }
         }
         if changed {
+            self.inner.core.end();
             self.inner.cache_revision.fetch_add(1, Ordering::SeqCst);
             self.inner.read_versions.lock().expect("read versions").clear();
         }
@@ -2645,6 +2666,11 @@ impl Gateway {
         });
         self.side.register(turn, task.abort_handle(), &epoch, expected);
     }
+}
+
+/// Whether `prompt` starts with an @-mention, so [`Gateway::ask`] may send it to a bot.
+pub fn mentions_bot(prompt: &str) -> bool {
+    bot_mention::parse(prompt).is_some()
 }
 
 /// The @-mention's round trip (`bot_mention`): the bot `name` names, its session (opened on first use), the message,

@@ -10,7 +10,9 @@ use futures::channel::{mpsc, oneshot};
 use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::error::{ErrorObject, ErrorType};
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged};
-use nexus_protocol::wire::Seq;
+use nexus_protocol::terminals::TerminalPush;
+use nexus_protocol::wire::{Bytes, Seq};
+use nexus_protocol::workspace::{SessionChanges, WatchSessionChangesArgs};
 use nexus_protocol::{Operation, ServerHello};
 use serde_json::{Map, Value};
 
@@ -161,6 +163,28 @@ impl Client {
     /// Watches the person's organizations and projects.
     pub fn watch_account(&self) -> Watch<AccountChanged> {
         self.watch(|items| Subject::Account { items })
+    }
+
+    /// Watches the files a session changed. Each change brings the whole list again, in pages, with `reset` on the first.
+    pub fn watch_changes(&self, args: WatchSessionChangesArgs) -> Watch<SessionChanges> {
+        self.watch(|items| Subject::Changes { args, items })
+    }
+
+    /// Watches a terminal from the cursor after the last byte the app has, or 0. No byte is lost or comes twice,
+    /// through every reconnect. The stream ends after [`TerminalPush::Exit`].
+    pub fn watch_terminal(
+        &self,
+        session: impl Into<String>,
+        terminal: impl Into<String>,
+        after: Bytes,
+    ) -> Watch<TerminalPush> {
+        let (session, terminal) = (session.into(), terminal.into());
+        self.watch(|items| Subject::Terminal {
+            session,
+            terminal,
+            after,
+            items,
+        })
     }
 
     fn watch<P>(&self, subject: impl FnOnce(Items<P>) -> Subject) -> Watch<P> {

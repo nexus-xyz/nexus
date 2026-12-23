@@ -315,7 +315,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                             it. A cloud subsession's machine is deleted, unless it holds commits on no remote: then \
                             it stays and the refusal names them. Its branch stays. Its worktree stays until the \
                             person's worktree cleanup removes it, which never drops uncommitted or unpushed work. Tell \
-                            the person.",
+                            the person. If any of your messages expire, expired_message_ids lists their IDs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"session_id": {"type": "string",
@@ -357,8 +357,9 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "description": format!(
                 "{ALIAS} use inbox_status. Says how far a message this session sent with message_session got: queued \
                  (it waits in that session's inbox, and edit_message can still change it), delivered, read, \
-                 cancelled, or expired (nobody took it within 24 hours, or that session was archived; this session \
-                 also gets a notice). Its answer arrives as a message: never poll this to wait for it."
+                 cancelled, or expired (nobody took it within 24 hours, or that session was archived). \
+                 This session gets an expiry notice unless its archive_session result listed the message. \
+                 Its answer arrives as a message: never poll this to wait for it."
             ),
             "inputSchema": {
                 "type": "object",
@@ -408,8 +409,10 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
         json!({
             "name": SCHEDULES,
             "title": "List schedules",
-            "description": "Lists the schedules on this session's project: each one's prompt, times, next run, and \
-                            last runs with the sessions they started.",
+            "description": "Lists every schedule on this session's project, the person's and agents': each one's \
+                            prompt, times, whether it is on (enabled), its next run (nextRunAt, null while off), \
+                            who added it (addedBy), and last runs with the sessions they started. A schedule an agent \
+                            added waits off until the person turns it on in Settings › Schedules; no tool turns one on.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
         }),
@@ -580,9 +583,13 @@ pub(crate) async fn call(
                 .archive_cloud_child(caller, &child)
                 .await
                 .map(|running| json!({"session_id": child, "status": "archived", "was_running": running})),
-            Ok(target) => workbench.archive_session(caller, target.as_deref()).map(|was_running| {
-                json!({"session_id": target.as_deref().unwrap_or(caller), "status": "archived",
-                           "was_running": was_running})
+            Ok(target) => workbench.archive_session(caller, target.as_deref()).map(|archived| {
+                let mut result = json!({"session_id": target.as_deref().unwrap_or(caller), "status": "archived",
+                                        "was_running": archived.was_running});
+                if !archived.expired_message_ids.is_empty() {
+                    result["expired_message_ids"] = json!(archived.expired_message_ids);
+                }
+                result
             }),
             Err(error) => Err(error),
         },
@@ -593,9 +600,7 @@ pub(crate) async fn call(
                 .and_then(|view| serde_json::to_value(view).map_err(|e| OrchError::from(e.to_string()))),
             Err(error) => Err(error),
         },
-        SCHEDULES => workbench
-            .schedules_for(caller)
-            .and_then(|views| serde_json::to_value(views).map_err(|e| OrchError::from(e.to_string()))),
+        SCHEDULES => workbench.listed_for(caller),
         UNSCHEDULE => string(args, "schedule_id").and_then(|id| {
             workbench
                 .unschedule_for(caller, &id)

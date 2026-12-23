@@ -154,6 +154,8 @@ mod tests {
         let agents: Vec<Value> = Agent::ALL
             .into_iter()
             .zip(access)
+            // The kit fixture describes the agents in the shipped CLI.
+            .filter(|(agent, _)| *agent != Agent::Copilot)
             .map(|(agent, access)| row(agent, access))
             .collect();
         let fixture = json!({
