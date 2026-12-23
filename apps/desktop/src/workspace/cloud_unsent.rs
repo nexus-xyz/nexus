@@ -19,32 +19,32 @@ const NO_ROOM: &str = "Too many messages waited for this session. Send this one 
 /// Why a message that waited for a start does not go by itself: the session's queue here was closed.
 const NOT_HELD: &str = "This message did not go to the session. Send it again.";
 
-impl Workspace {
-    /// `start` made session `session`: the start's files and messages that did not go, go to it now.
-    pub(super) fn send_start_unsent(&mut self, session: &str, start: &CloudStart, cx: &mut Context<Self>) {
-        let unsent = start.take_unsent();
-        if unsent.messages.is_empty() && unsent.doubted.is_empty() {
-            return;
-        }
-        for (message, error) in unsent.doubted {
-            self.cloud_ui.held.refuse(session, refused(message, error));
-        }
-        for message in unsent.messages {
-            match self.cloud_ui.held.hold_back_sent(session, message) {
-                Push::Queued => {}
-                Push::Full(message) => {
-                    self.cloud_ui.held.refuse(session, refused(message, NO_ROOM.into()));
-                }
-                // The session's queue here never closes while it is kept (`HeldBack::next`), so this does not happen.
-                // Should it, the person sends the message again rather than lose it.
-                Push::Late(message) => {
-                    self.cloud_ui.held.refuse(session, refused(message, NOT_HELD.into()));
-                }
-            }
-        }
-        self.flush_held_outgoing(session, cx);
-        cx.notify();
+/// `start` made session `session`: the start's files and messages that did not go, go to it now.
+pub(super) fn send_start_unsent(
+    workspace: &mut Workspace,
+    session: &str,
+    start: &CloudStart,
+    cx: &mut Context<Workspace>,
+) {
+    let unsent = start.take_unsent();
+    if unsent.messages.is_empty() && unsent.doubted.is_empty() {
+        return;
     }
+    let held = &mut workspace.cloud_ui.held;
+    for (message, error) in unsent.doubted {
+        held.refuse(session, refused(message, error));
+    }
+    for message in unsent.messages {
+        match held.hold_back_sent(session, message) {
+            Push::Queued => {}
+            Push::Full(message) => held.refuse(session, refused(message, NO_ROOM.into())),
+            // The session's queue here never closes while it is kept (`HeldBack::next`), so this does not happen.
+            // Should it, the person sends the message again rather than lose it.
+            Push::Late(message) => held.refuse(session, refused(message, NOT_HELD.into())),
+        }
+    }
+    workspace.flush_held_outgoing(session, cx);
+    cx.notify();
 }
 
 fn refused(message: Message, error: String) -> Refused {
