@@ -97,12 +97,8 @@ fn before(waiting: &[i64], message: i64, position: u32) -> Option<i64> {
 impl Workbench {
     /// The seqs of the messages that wait for the running turn, first the next one.
     fn waiting_messages(&self, thread_id: &str) -> Vec<i64> {
-        let Some(live) = self.live(thread_id) else {
-            return Vec::new();
-        };
-        let state = live.state();
-        let waiting = state.turns.iter().filter(|turn| turn.held.is_some());
-        waiting.filter_map(|turn| turn.seq).collect()
+        let line = self.waiting_line(thread_id);
+        line.into_iter().map(|(seq, _)| seq).collect()
     }
 
     /// The approval that opened prompt `request_id`, while it waits for its answer.
@@ -276,15 +272,15 @@ impl Api {
         };
         let message = args.message.filter(|message| !message.trim().is_empty());
         let given = args.answers.as_ref();
+        if let Some(reason) = given.and_then(|given| unfit_answers(input, given)) {
+            return Err(Refusal::Argument("answers", reason));
+        }
         let answers = match (prompt.kind, decision, &message) {
             (PromptKind::Question, Decision::Allow, None) if given.is_none() => {
                 let reason = "An answer to a question needs its text.".to_owned();
                 return Err(Refusal::Argument("message", reason));
             }
             (PromptKind::Question, Decision::Allow, text) => {
-                if let Some(reason) = given.and_then(|given| unfit_answers(input, given)) {
-                    return Err(Refusal::Argument("answers", reason));
-                }
                 Some(answers(input, given, text.as_deref().unwrap_or_default()))
             }
             _ => None,

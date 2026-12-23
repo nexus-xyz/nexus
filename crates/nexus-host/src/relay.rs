@@ -3,7 +3,7 @@
 //!
 //! 1. `GET /v1/cloud/machines/{machineId}/host`, upgraded, with `Authorization: Bearer <the machine's token>`: the
 //!    control connection. Gateway keeps one per machine. It sends `{ "type": "open", "stream": "<id>" }` each time an
-//!    app connects; the host sends only pings.
+//!    app connects. The host sends pings and what changed of its sessions (`relay/facts.rs`).
 //! 2. For each `open`, `GET /v1/cloud/machines/{machineId}/host/streams/{id}` with the same token. Gateway joins it to
 //!    the app's connection and passes every frame through as it is. The host serves it as one more client, in this
 //!    process ([`crate::server::serve_socket`], [`Peer::Relayed`]): the hello and its protocol as always, but not the
@@ -12,6 +12,8 @@
 //! Every connection pings every 20 seconds (Cloudflare closes one idle for 100). A lost control connection is dialled
 //! again after 1 second, doubled up to 30, plus up to a quarter more at random, so a fleet back from a Gateway restart
 //! does not dial at once. A refused token (401 or 403) or a missing route (404) waits 5 minutes. No frame's content is ever logged.
+
+pub(crate) mod facts;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -237,6 +239,8 @@ async fn control_loop(
     let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + PING, PING);
     let silence = tokio::time::sleep(SILENCE);
     tokio::pin!(silence);
+    // Ends with this connection, when `said` goes. The next one says everything again.
+    let mut said = facts::start(server);
     loop {
         tokio::select! {
             _ = stopped(stop) => {
@@ -245,6 +249,11 @@ async fn control_loop(
             }
             _ = pings.tick() => {
                 if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    return Ended::Lost;
+                }
+            }
+            Some(frame) = said.recv() => {
+                if sink.send(Message::text(frame)).await.is_err() {
                     return Ended::Lost;
                 }
             }

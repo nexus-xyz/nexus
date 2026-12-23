@@ -515,6 +515,7 @@ impl Workspace {
                     // Started from a section's "+": it goes in that section, even with New session opened again since.
                     self.file_section_start(&draft, &id);
                     if self.pending_created(&draft, &id, cx) {
+                        self.code_state.just_started = Some(id.clone());
                         self.rename_draft(&draft, &id, cx);
                         self.code_state.held_send.renamed(&draft, &id);
                     }

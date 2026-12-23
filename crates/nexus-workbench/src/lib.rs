@@ -222,11 +222,13 @@ mod tool_images;
 pub use nexus_session_types::tool_rows;
 pub mod turn_files;
 pub mod turn_results;
+mod turn_state;
 mod turn_stop;
 pub mod ui_prompts;
 pub mod update_restart;
 pub mod usage;
 mod voice_call;
+mod waiting_words;
 pub mod wake;
 pub use nexus_session_types::work_folds;
 pub mod workspace;
@@ -1216,6 +1218,7 @@ impl Change {
 /// open, Running while a turn is under way, Idle between turns. None once its clean-up began (`finish` decides).
 /// Formal model: a private formal model (`derived`).
 fn live_status(state: &LiveState) -> Option<ThreadStatus> {
+    turn_state::watch(state);
     if state.done {
         None
     } else if !state.initialized {
@@ -1670,6 +1673,8 @@ struct Inner {
     update_activities: std::sync::atomic::AtomicUsize,
     /// Nexus sessions whose agent was running when the app last stopped without ending them, and when each started.
     lost: Mutex<Vec<(String, i64)>>,
+    /// The scopes whose cut turns this run already looked at (`restart_resume`).
+    resumed_scopes: Mutex<HashSet<String>>,
     /// The limits and active account of each agent that supports extra subscription accounts.
     accounts: HashMap<SessionAgent, Mutex<Accounts>>,
     usage: usage::Usage,
@@ -2062,7 +2067,7 @@ earlier turn of this conversation. The changes made in the turns after it are go
 them.)";
 
 /// The most of a diff shown at once.
-const MAX_DIFF: usize = 2 << 20;
+pub const MAX_DIFF: usize = 2 << 20;
 
 /// A session's folder as git sees it (the session's git panel).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -2575,6 +2580,7 @@ impl Workbench {
                 reply_streaming: std::sync::atomic::AtomicU8::new(0),
                 update_activities: std::sync::atomic::AtomicUsize::new(0),
                 lost: Mutex::new(Vec::new()),
+                resumed_scopes: Mutex::new(HashSet::new()),
                 accounts: SessionAgent::ALL
                     .into_iter()
                     .filter(|agent| harness::harness(*agent).accounts().is_some())
@@ -5001,6 +5007,19 @@ impl Workbench {
         path: &str,
         footer: Option<&attribution::PrFooter>,
     ) -> Result<ThreadSummary> {
+        self.pull_request_url(thread_id, title, body, path, footer).await?;
+        Ok(self.record(thread_id)?.summary)
+    }
+
+    /// As [`Self::open_pull_request`]: the pull request's address.
+    pub(crate) async fn pull_request_url(
+        &self,
+        thread_id: &str,
+        title: &str,
+        body: &str,
+        path: &str,
+        footer: Option<&attribution::PrFooter>,
+    ) -> Result<String> {
         let record = self.record(thread_id)?;
         let worktree = record
             .summary
@@ -5044,7 +5063,8 @@ impl Workbench {
             if let Some(worktree) = record.summary.worktree.as_mut() {
                 worktree.add_pull(&url);
             }
-        })
+        })?;
+        Ok(url)
     }
 
     /// The folder the session's agent works in: its worktree, else its project's folder.
@@ -6438,6 +6458,10 @@ impl Workbench {
             let at = Self::waiting(&mut state, seq)?;
             state.turns[at].editing = on;
         }
+        // No event says it, and an app that watches the queue shows it.
+        self.inner
+            .host
+            .moved(session_feed::Moved::Session(thread_id.to_owned()));
         self.resume_queue(thread_id, &live, false)
     }
 
@@ -6471,7 +6495,7 @@ impl Workbench {
             // A paused queue has no turn to join: the message goes first and starts one (`queue_hold.rs`).
             if state.steered_notices.holds() && !state.paused {
                 let before = state.turns.iter().skip(1).find_map(|turn| turn.seq);
-                queue_hold::to_position(&mut state, at, 1);
+                queue_hold::to_next(&mut state, at);
                 drop(state);
                 if before != Some(seq) {
                     self.append(thread_id, WbEvent::QueueMove { seq, before })?;
