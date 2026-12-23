@@ -75,6 +75,8 @@ pub(super) struct AgentsTool {
     next: Instant,
     /// When the last read ended: a shorter wait than the one it set (the tab opened, an agent works) counts from here.
     read_at: Option<Instant>,
+    /// What the session's row said at the last read: another word there makes the next read due at once.
+    row: Option<RowWork>,
     error: Option<String>,
     action_error: Option<String>,
     output: Option<String>,
@@ -136,6 +138,7 @@ impl AgentsTool {
             busy: false,
             next: Instant::now(),
             read_at: None,
+            row: None,
             error: None,
             action_error: None,
             output: None,
@@ -191,11 +194,30 @@ fn status(node: &AgentNode) -> &'static str {
     }
 }
 
+/// What a session's row says of its work: pushed at once, while the crew is read from the log every few seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RowWork {
+    /// The agent's process runs.
+    live: bool,
+    /// How many things run past the turn.
+    background: usize,
+}
+
+impl RowWork {
+    fn of(session: &crate::code::CodeSession) -> Self {
+        Self {
+            live: session.live,
+            background: session.background_total,
+        }
+    }
+}
+
 impl AgentsTool {
-    /// Whether the next read is due: its time came, or `every` passed since the last read.
-    fn due(&self, every: Duration) -> bool {
+    /// Whether the next read is due: its time came, `every` passed since the last read, or the session's `row` says
+    /// that work started or ended.
+    fn due(&self, every: Duration, row: Option<RowWork>) -> bool {
         let now = Instant::now();
-        self.next <= now || self.read_at.is_some_and(|at| at + every <= now)
+        self.next <= now || self.read_at.is_some_and(|at| at + every <= now || row != self.row)
     }
 
     fn refresh_live(&mut self, store: &crate::stream::DraftStore, cx: &mut App) {
@@ -290,13 +312,14 @@ impl Workspace {
         let every = crew_poll(self.side.showing(super::side_pane::Tool::Agents), live);
         let id = view.id.clone();
         let provider = self.code_session().map_or(SessionAgent::Claude, |s| s.agent);
+        let row = self.code_session().map(RowWork::of);
         if self.side.agents.as_ref().is_none_or(|a| a.id != id) {
             self.side.agents = Some(AgentsTool::new(id.clone(), provider, cx));
         }
         let store = crate::stream::DraftStore::from_machine(self.machine_source.machine_of(&id));
         self.side.agents.as_mut().unwrap().refresh_live(&store, cx);
         let state = self.side.agents.as_ref().unwrap();
-        if state.loading || !state.due(every) {
+        if state.loading || !state.due(every, row) {
             return;
         }
         let runs = self.runs(&id);
@@ -326,6 +349,7 @@ impl Workspace {
             .unwrap_or_default();
         let state = self.side.agents.as_mut().unwrap();
         state.loading = true;
+        state.row = row;
         let old = state.events.clone();
         let mut compaction = state.compaction.clone();
         let folds = state.folds.clone();
