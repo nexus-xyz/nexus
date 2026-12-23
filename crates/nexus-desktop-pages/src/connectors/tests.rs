@@ -470,8 +470,7 @@ fn a_persons_page_groups_by_what_they_do_next_and_never_shows_the_organizations_
     let reader = Rights::default();
     for connector in &connectors[..2] {
         let shelves = mine_shelves(std::slice::from_ref(connector), &connections, reader);
-        assert_ne!(shelves[0].0, Shelf::Shared);
-        assert_ne!(shelves[0].0, Shelf::Ready);
+        assert_eq!(shelves[0].0, Shelf::Restricted);
         assert!(shelves[0].1[0].mine.is_empty());
         assert!(!quick_connect(&shelves[0].1[0], reader));
     }

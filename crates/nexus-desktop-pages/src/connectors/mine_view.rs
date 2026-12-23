@@ -28,7 +28,12 @@ impl ConnectorsPage {
                 }),
         );
         if link.is_some() {
-            page = page.child(self.render_scope(Lucide::User, "Only you see and change these".into(), link, palette));
+            let scope = if rights.own {
+                "Only you see and change these"
+            } else {
+                "Personal accounts are restricted"
+            };
+            page = page.child(self.render_scope(Lucide::User, scope.into(), link, palette));
         }
         page = page.child(self.render_toolbar(palette, cx));
         if !self.refresh_errors.is_empty() {

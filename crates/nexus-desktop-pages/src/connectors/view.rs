@@ -376,7 +376,8 @@ impl ConnectorsPage {
                 .px(px(10.))
                 .py(px(9.))
                 .when(ix != 0, |row| row.border_t_1().border_color(palette.border))
-                .when(asking, |row| row.flex_wrap().bg(palette.destructive.opacity(0.06)))
+                .flex_wrap()
+                .when(asking, |row| row.bg(palette.destructive.opacity(0.06)))
                 .when(!asking, |row| {
                     row.child(
                         h_flex()
@@ -388,7 +389,7 @@ impl ConnectorsPage {
                             .child(ui::icon(Lucide::User, palette.icon)),
                     )
                 })
-                .child(lines.flex_1().when(asking, |lines| lines.flex_basis(px(180.))));
+                .child(lines.flex_1().flex_basis(px(if asking { 180. } else { 118. })));
             let mut actions = h_flex().flex_none().gap(px(5.));
             if can_change {
                 if !asking && can_connect && item.needs_reconnect && connector.oauth {
@@ -419,11 +420,17 @@ impl ConnectorsPage {
                     } else {
                         ui::danger_button(id, "Disconnect", palette)
                     }
+                } else if busy {
+                    h_flex()
+                        .id(id)
+                        .flex_none()
+                        .size(px(32.))
+                        .justify_center()
+                        .child(ui::icon(Lucide::X, palette.faint))
                 } else {
                     crate::row::icon_button(id, Lucide::X, "Disconnect account", palette)
                         .size(px(32.))
                         .aria_label(format!("Disconnect {}", item.name))
-                        .when(busy, |button| button.opacity(0.5))
                 };
                 actions = actions.child(disconnect.when(!busy, |button| {
                     button.on_click(cx.listener(move |this, _, _, cx| this.disconnect(&target, cx)))
