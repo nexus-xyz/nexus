@@ -1,4 +1,4 @@
-//! Paste from the composer's menu. A page may read the clipboard only with the person's leave, so the browser can refuse.
+//! Paste from the composer's menu, of text and of images (`images.rs`). A page may read the clipboard only with the person's leave, so the browser can refuse.
 //! The field alone would then do nothing. Ctrl or Cmd + V needs no leave: the browser itself hands over the text.
 
 use gpui_kit::component::input::Paste;
@@ -78,9 +78,11 @@ impl NexusWeb {
     ) {
         match read {
             Ok(item) => {
-                if let Some(text) = item.and_then(|item| item.text()).filter(|text| !text.is_empty()) {
+                let Some(item) = item else { return };
+                if let Some(text) = item.text().filter(|text| !text.is_empty()) {
                     self.composer.update(cx, |field, cx| field.replace(text, window, cx));
                 }
+                self.attach(crate::images::on_clipboard(&item), window, cx);
             }
             Err(error) => {
                 log::warn!("paste: {error}");

@@ -3,6 +3,8 @@
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
 
+use crate::images::Offered;
+
 /// The URL's path, such as `/acme/sessions/cs_1`.
 pub fn path() -> String {
     web_sys::window()
@@ -110,6 +112,48 @@ pub fn on_network(changed: impl FnMut() + 'static) {
     }
     if heard {
         listener.forget();
+    }
+}
+
+/// Calls `pasted` with the files of a paste, before the field takes its text. For the life of the page.
+pub fn on_file_paste(pasted: impl Fn(Vec<Offered>) + 'static) {
+    let Some(window) = web_sys::window() else { return };
+    let listener = Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(move |event: web_sys::ClipboardEvent| {
+        let Some(items) = event.clipboard_data().map(|data| data.items()) else {
+            return;
+        };
+        // The browser empties the list after this call. The files stay readable.
+        let items = (0..items.length()).filter_map(|at| items.get(at));
+        let files = items.filter_map(|item| item.get_as_file().ok().flatten());
+        pasted(files.map(offered).collect());
+    });
+    // First on the way down: GPUI's own listener is on the field.
+    let first = web_sys::AddEventListenerOptions::new();
+    first.set_capture(true);
+    let call = listener.as_ref().unchecked_ref();
+    if window
+        .add_event_listener_with_callback_and_add_event_listener_options("paste", call, &first)
+        .is_ok()
+    {
+        listener.forget();
+    }
+}
+
+fn offered(file: web_sys::File) -> Offered {
+    let media_type = file.type_();
+    // Browsers call an image that has no name of its own `image.png`. Desktop's name says more.
+    let name = match file.name().strip_prefix("image.") {
+        Some(extension) => format!("Pasted image.{extension}"),
+        None => file.name(),
+    };
+    let bytes = wasm_bindgen_futures::JsFuture::from(file.array_buffer());
+    Offered {
+        name,
+        media_type,
+        bytes: Box::pin(async move {
+            let bytes = bytes.await.map_err(|error| format!("{error:?}"))?;
+            Ok(js_sys::Uint8Array::new(&bytes).to_vec())
+        }),
     }
 }
 

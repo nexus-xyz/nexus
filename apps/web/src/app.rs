@@ -29,6 +29,7 @@ use crate::fonts;
 #[cfg(target_family = "wasm")]
 use crate::gateway;
 use crate::gateway::{Account, Failure, Session};
+use crate::images::Message;
 use crate::lines::{Kind, Line};
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
 use crate::transcript::Transcript;
@@ -136,14 +137,17 @@ pub struct NexusWeb {
     mirror: Option<crate::a11y::Mirror>,
     /// What is wrong now, in a sentence: the connection, else the open chat.
     pub(crate) error: Option<SharedString>,
-    /// Why the menu's Paste gave nothing (`paste.rs`).
+    /// Why a paste gave nothing (`paste.rs`, `images.rs`).
     pub(crate) paste_note: Option<SharedString>,
     pub(crate) composer: Entity<TextareaState>,
+    /// How many pastes with images are being read, and whether the message goes out after them.
+    pub(crate) attaching: usize,
+    pub(crate) send_when_ready: bool,
     /// The composer's placeholder as last set.
     pub(crate) placeholder: &'static str,
     /// Whether the composer's text has wrapped, so its button has a row of its own.
     pub(crate) composer_stacked: Rc<Cell<bool>>,
-    /// The unsent text of the other chats.
+    /// The unsent text of the other chats, and the unsent images of all.
     pub(crate) drafts: Drafts,
     pub(crate) transcript: Transcript,
     /// The next frame puts the caret in the composer: a chat opened, so typing goes to it with no click first. Not in
@@ -200,7 +204,7 @@ impl NexusWeb {
         let chat = cloud.update(cx, |cloud, cx| cloud.new_chat(cx));
         let cloud_changes = cx.observe(&cloud, |this, _, cx| this.sync(cx));
         let unsent = cx.subscribe(&cloud, |this, _, unsent: &Unsent, cx| {
-            this.drafts.give_back(unsent.chat.clone(), &unsent.text);
+            this.drafts.give_back(unsent.chat.clone(), unsent.message.clone());
             this.keep_drafts(cx);
             cx.notify();
         });
@@ -226,6 +230,8 @@ impl NexusWeb {
             error: None,
             paste_note: None,
             composer,
+            attaching: 0,
+            send_when_ready: false,
             placeholder: ASK,
             composer_stacked: Rc::default(),
             drafts: Drafts::default(),
@@ -241,6 +247,8 @@ impl NexusWeb {
             _subscriptions: vec![subscription, sidebar_events, cloud_changes, unsent],
         };
         this.follow_history(cx);
+        #[cfg(target_family = "wasm")]
+        Self::follow_file_pastes(window, cx);
         this.start(route, cx);
         this
     }
@@ -354,9 +362,10 @@ impl NexusWeb {
                 .iter()
                 .map(|message| Line {
                     mine: message.mine(),
-                    text: message.text.to_string(),
+                    text: message.words(),
                 })
                 .collect(),
+            attached: crate::images::names(self.drafts.images(&self.open.id)).map(|names| names.to_string()),
             error,
         }
     }
@@ -573,6 +582,7 @@ impl NexusWeb {
         self.chat = chat;
         self.code = None;
         self.paste_note = None;
+        self.send_when_ready = false;
         self.follow_code(cx);
         self.open = self.read_open(cx);
         self.transcript.show(self.open.rows());
@@ -722,7 +732,7 @@ impl NexusWeb {
         if matches!(self.chat.read(cx).state(cx), State::Failed(_)) {
             self.chat.update(cx, |chat, cx| chat.open_again(cx));
         } else if let Some(question) = self.chat.read(cx).failed_question(cx) {
-            self.send(question.to_string(), cx);
+            self.send(question, cx);
         }
     }
 
@@ -795,12 +805,20 @@ impl NexusWeb {
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
         let blocked = self.open.missing || self.composer_waits() || self.phase != Phase::Ready;
-        if text.is_empty() || blocked || matches!(self.chat.read(cx).state(cx), State::Failed(_)) {
+        if blocked || matches!(self.chat.read(cx).state(cx), State::Failed(_)) {
+            return;
+        }
+        if self.attaching > 0 {
+            self.send_when_ready = true;
+            return;
+        }
+        let images = self.drafts.take_images(&self.open.id);
+        if text.is_empty() && images.is_empty() {
             return;
         }
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
-        self.send(text, cx);
+        self.send(Message { text, images }, cx);
         self.keep_drafts(cx);
     }
 
@@ -814,9 +832,9 @@ impl NexusWeb {
         &self.chat
     }
 
-    fn send(&mut self, text: String, cx: &mut Context<Self>) {
+    fn send(&mut self, message: Message, cx: &mut Context<Self>) {
         let chat = self.chat.clone();
-        self.cloud.update(cx, |cloud, cx| cloud.send(&chat, text, cx));
+        self.cloud.update(cx, |cloud, cx| cloud.send(&chat, message, cx));
         self.sync(cx);
         // The end shows, wherever the person was reading.
         self.transcript.to_end();
