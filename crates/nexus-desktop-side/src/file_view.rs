@@ -48,6 +48,7 @@ mod pdf_flags;
 mod pdf_ink;
 mod pdf_marks;
 mod pdf_memory;
+mod pdf_notes_list;
 mod pdf_passages;
 mod pdf_toolbar;
 use editor::{Draft, LocalDocument, Resolve};
@@ -55,6 +56,7 @@ pub use pdf_cards::{DeletePdfNote, EditPdfNote, NOTE_EDITOR_CONTEXT, NOTE_KEYS_C
 pub use pdf_contents::CONTENTS_KEYS;
 pub use pdf_flags::{NextNote, PreviousNote};
 pub use pdf_ink::{ERASER_KEYS, PEN_KEYS, PdfEraserTool, PdfPenTool, UNDO_INK_KEYS, UndoPdfInk};
+pub use pdf_notes_list::NOTES_KEYS;
 pub use pdf_passages::{
     HUE_KEYS, HighlightPdf, HighlightPdfApricot, HighlightPdfIce, HighlightPdfIris, HighlightPdfMint,
     HighlightPdfOrchid, LAST_HUE_KEYS,
@@ -64,7 +66,8 @@ pub use pdf_toolbar::FOCUS_READING_KEYS;
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
 // Copy the text selected on a PDF page (⌘C / Ctrl+C), or copy it with its citation (⇧⌘C / Ctrl+Shift+C), turn its
 // pages (← and →), zoom it (⌘+, ⌘−, ⌘0) and go back and forward over its jumps (⌘[ and ⌘]), while the page has focus.
-// Open and close its contents (⌥⌘3 / Ctrl+Shift+3) from the page or the contents. Find in it (⌘F), and go to the next
+// Open and close its contents (⌥⌘3 / Ctrl+Shift+3) and its Notes list (⌥⌘4 / Ctrl+Shift+4) from the page or the
+// sidebar. Find in it (⌘F), and go to the next
 // and previous match (⌘G, ⇧⌘G), from the page or the find bar. Focus reading (⌥⌘F / Ctrl+Alt+F) is the window's: the
 // Workbench that holds the Files tool takes it (`PdfFocus`).
 actions!(
@@ -82,6 +85,7 @@ actions!(
         PdfBack,
         PdfForward,
         TogglePdfContents,
+        TogglePdfNotes,
         FindInPdf,
         FindNextInPdf,
         FindPreviousInPdf,
@@ -2276,6 +2280,7 @@ impl FileView {
             || has_keys(pdf.goto.as_ref().map(|(input, _)| input))
             || (has_keys(contents.filter.as_ref().map(|(input, _)| input))
                 && (contents.filtering() || contents.overlays(self.width)))
+            || pdf_notes_list::takes_escape(pdf, self.width, window, cx)
     }
 
     /// Escape on the page closes the right-click menu or the View menu before it goes on (to focus reading's, say).

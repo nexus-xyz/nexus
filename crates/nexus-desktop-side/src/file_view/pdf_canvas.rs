@@ -131,6 +131,11 @@ impl Canvas {
         self.sizes.len()
     }
 
+    /// Page `page`'s (from 1) height in points, for a place on it as a share of the page (the Notes list).
+    pub(super) fn page_height(&self, page: usize) -> Option<f32> {
+        self.sizes.get(page.checked_sub(1)?).map(|size| size.1)
+    }
+
     /// Bring the box `[left, top, right, bottom]` (points) of page `page` (from 0) into view, a third of the way down
     /// the view below the toolbar and across in it, unless it shows already there (find). `covered` is what else lies
     /// over the view (the find bar, in the view's pixels): a box under it does not show, and lands below it instead.
