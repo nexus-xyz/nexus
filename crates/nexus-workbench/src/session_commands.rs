@@ -12,18 +12,23 @@ use nexus_protocol::args::{
     SendSessionMessageArgs, UpdateSessionArgs, UploadAttachmentArgs,
 };
 use nexus_protocol::prompt_events::{always_suggestion, question_name, session_suggestion, unfit_answers};
+use nexus_protocol::related::{
+    FinishSessionAnswer, RelatedStart, SessionFinish, SessionMerge, SessionMergeKind, StartFromSessionArgs,
+};
 use nexus_protocol::session::EventBody;
 use nexus_protocol::turns::{Decision as Asked, PromptKind};
-use nexus_protocol::wire::Time;
+use nexus_protocol::wire::{Seq, Time};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::api::{Api, UpdateArgs};
 use crate::attachments::{self, About, FileInput};
-use crate::event::{Decision, Image, SessionAgent, WbEvent};
+use crate::event::{Decision, Image, SessionAgent, Via, WbEvent};
+use crate::linked::merge::MergeOutcome;
 use crate::turn_results::message_turn_id;
 use crate::{
-    IMAGE_TYPES, MAX_IMAGE_BYTES, REQUEST_GONE, Result, Workbench, driver, git, now_ms, open_prompts, session_name,
+    ForkSubscription, IMAGE_TYPES, MAX_IMAGE_BYTES, REQUEST_GONE, Result, Workbench, driver, git, now_ms, open_prompts,
+    session_name,
 };
 
 /// Why a command was not done.
@@ -90,6 +95,22 @@ pub(crate) fn answers(input: &Value, given: Option<&BTreeMap<String, Vec<String>
         Some((key.to_owned(), value))
     };
     questions.filter_map(answer).collect()
+}
+
+/// A merge in the protocol's words.
+fn merge(outcome: MergeOutcome) -> SessionMerge {
+    let (kind, branch, into, commit, paths) = match outcome {
+        MergeOutcome::Merged { branch, into, commit } => (SessionMergeKind::Merged, branch, into, Some(commit), vec![]),
+        MergeOutcome::UpToDate { branch, into } => (SessionMergeKind::UpToDate, branch, into, None, vec![]),
+        MergeOutcome::Conflict { branch, into, paths } => (SessionMergeKind::Conflict, branch, into, None, paths),
+    };
+    SessionMerge {
+        kind,
+        branch,
+        into,
+        commit,
+        paths,
+    }
 }
 
 /// The queued message to place `message` before, so that it is number `position` (from 1). None: it goes last.
@@ -235,7 +256,10 @@ impl Api {
             .find(|seq| message_turn_id(&session, *seq) == args.message)
             .ok_or(Refusal::NoTurn)?;
         match args.change {
-            QueueChange::Edit { text } => self.queue_edit(session, seq, text).await?,
+            QueueChange::Edit { text, attachments } => {
+                let (images, files) = self.attached(&session, &attachments)?;
+                self.queue_edit_attached(session, seq, text, images, files).await?;
+            }
             QueueChange::Move { position } => {
                 let before = before(&self.wb.waiting_messages(&session), seq, position);
                 self.queue_move(session, seq, before).await?;
@@ -309,26 +333,49 @@ impl Api {
                 .ok_or_else(|| Refusal::Argument("agent", "This host does not know this agent.".into()))?,
             None => now.agent,
         };
-        let can_be_fast = driver::fast_allowed(agent, now.via);
+        let via = match &args.via {
+            Some(_) if args.agent.is_none() => {
+                let reason = "Who pays changes only with the agent.";
+                return Err(Refusal::Argument("via", reason.into()));
+            }
+            Some(via) => {
+                Via::parse(via).ok_or_else(|| Refusal::Argument("via", "This host does not know this payer.".into()))?
+            }
+            None => now.via,
+        };
+        let expected = match &args.expected_agent {
+            Some(expected) => Some(
+                SessionAgent::parse(expected)
+                    .ok_or_else(|| Refusal::Argument("expectedAgent", "This host does not know this agent.".into()))?,
+            ),
+            None => None,
+        };
+        if expected.is_some_and(|expected| expected != now.agent) && agent != now.agent {
+            let reason = "The session's agent changed. Choose the model again.";
+            return Err(Refusal::Argument("expectedAgent", reason.into()));
+        }
+        let can_be_fast = driver::fast_allowed(agent, via);
         if args.fast == Some(true) && !can_be_fast {
             return Err(Refusal::Argument("fast", "This session cannot have fast mode.".into()));
         }
         let mut fast = args.fast.filter(|_| can_be_fast);
-        let (mut model, mut effort) = (args.model, args.effort);
-        if agent != now.agent {
+        let (mut model, mut effort, mut account) = (args.model, args.effort, args.account);
+        // With an expected agent, the switch itself says if the choice still holds, or is made already.
+        if agent != now.agent || expected.is_some_and(|expected| expected != agent) {
             let switch = json!({
                 "threadId": args.session,
-                "expectedAgent": now.agent,
+                "expectedAgent": expected.unwrap_or(now.agent),
                 "agent": agent,
                 "model": model.take().filter(|model| !model.is_empty()),
                 "effort": effort.take().filter(|effort| !effort.is_empty()),
-                "via": now.via,
-                "account": null,
+                "via": via,
+                "account": account.take().filter(|account| !account.is_empty()),
                 "fast": fast.take().unwrap_or(now.fast) && can_be_fast,
             });
             self.call("wb_thread_switch_agent", switch).await?;
         }
-        if model.is_none() && effort.is_none() && args.mode.is_none() && fast.is_none() {
+        let own = model.is_some() || effort.is_some() || args.mode.is_some() || fast.is_some();
+        if !own && account.is_none() && args.orchestration.is_none() {
             return Ok(());
         }
         let changes = UpdateArgs {
@@ -337,6 +384,8 @@ impl Api {
             effort,
             fast,
             permission_mode: args.mode,
+            account,
+            orchestration: args.orchestration,
             ..UpdateArgs::default()
         };
         self.thread_update(changes).await?;
@@ -386,6 +435,71 @@ impl Api {
         Ok(())
     }
 
+    /// `startFromSession`: the new session's id.
+    pub async fn start_from_session(&self, args: StartFromSessionArgs) -> Done<String> {
+        let session = args.session;
+        let started = match args.start {
+            RelatedStart::Fork { after, agent, account } => {
+                let subscription = match agent {
+                    Some(agent) => Some(ForkSubscription {
+                        agent: SessionAgent::parse(&agent)
+                            .ok_or_else(|| Refusal::Argument("agent", "This host does not know this agent.".into()))?,
+                        account: account.filter(|account| !account.is_empty()),
+                    }),
+                    None if account.is_some() => {
+                        return Err(Refusal::Argument("account", "Name the account's agent too.".into()));
+                    }
+                    None => None,
+                };
+                let turn = after.map(|Seq(end)| i64::try_from(end).unwrap_or(i64::MAX));
+                self.thread_fork_with_subscription(&session, turn, subscription).await?
+            }
+            RelatedStart::SideChat => self.side_chat(&session).await?,
+            RelatedStart::Child { text } if text.trim().is_empty() => {
+                return Err(Refusal::Argument("text", "A subsession needs a task.".into()));
+            }
+            RelatedStart::Child { text } => self.subsession_start(&session, &text).await?,
+        };
+        Ok(started.id)
+    }
+
+    /// `finishSession`.
+    pub async fn finish_session(&self, session: &str, how: SessionFinish) -> Done<FinishSessionAnswer> {
+        let nothing = FinishSessionAnswer::default();
+        Ok(match how {
+            SessionFinish::SendBack => {
+                self.send_back(session).await?;
+                nothing
+            }
+            SessionFinish::Merge => FinishSessionAnswer {
+                merge: Some(merge(self.wb.merge_subsession(session).await?)),
+                ..nothing
+            },
+            SessionFinish::Keep => {
+                let kept = self.wb.keep_subsession(session).await?;
+                FinishSessionAnswer {
+                    merge: Some(merge(kept.merge)),
+                    discarded: kept.discarded,
+                    ..nothing
+                }
+            }
+            SessionFinish::Discard => {
+                self.wb.discard_subsession(session)?;
+                FinishSessionAnswer {
+                    discarded: vec![session.to_owned()],
+                    ..nothing
+                }
+            }
+            SessionFinish::Close => FinishSessionAnswer {
+                deleted: self.side_chat_close(session).await?,
+                ..nothing
+            },
+            SessionFinish::Other(how) => {
+                return Err(Refusal::Argument("how", format!("This host does not know {how}.")));
+            }
+        })
+    }
+
     /// `addSessionCard`.
     pub async fn add_session_card(&self, session: String, card: EventBody) -> Done {
         let EventBody::Known(card) = card else {
@@ -399,10 +513,11 @@ impl Api {
         Ok(())
     }
 
-    /// `deleteSession`. Work that is only in the session's worktree keeps it.
-    pub async fn delete_session(&self, session: &str) -> Done {
-        let deleted = self.thread_delete(session).await;
-        deleted.map(drop).map_err(|reason| match reason.as_str() {
+    /// `deleteSession`. Work that is only in the session's worktree keeps it, unless the person agreed to lose it
+    /// (`discard`). The answer says what stayed on the disk.
+    pub async fn delete_session(&self, session: &str, discard: bool) -> Done<Option<String>> {
+        let deleted = self.thread_delete_with_options(session, discard).await;
+        deleted.map_err(|reason| match reason.as_str() {
             git::WORKTREE_UNCOMMITTED | git::WORKTREE_UNPUSHED => Refusal::Confirm(reason),
             _ => Refusal::Refused(reason),
         })

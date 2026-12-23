@@ -91,6 +91,8 @@ open_enum! {
         FullWorkspace = "fullWorkspace",
         SharedCommands = "sharedCommands",
         CommandHistory = "commandHistory",
+        SessionLifecycle = "sessionLifecycle",
+        RelatedSessions = "relatedSessions",
         SessionCards = "sessionCards",
     }
 }

@@ -7,6 +7,7 @@ use nexus_protocol::conformance::SetupTool;
 use serde_json::{Map, Value, json};
 
 use crate::queue::Message;
+use crate::related::Origin;
 use crate::terminals::Terminal;
 use crate::workspace::Workspace;
 
@@ -34,6 +35,8 @@ pub struct Session {
     pub tools: Vec<SetupTool>,
     /// Remote control does not include it: it stays on its computer.
     pub not_included: bool,
+    /// The session it comes from. None: a person started it.
+    pub(crate) origin: Option<Origin>,
 }
 
 impl Session {
@@ -52,6 +55,7 @@ impl Session {
             terminals: Vec::new(),
             tools: Vec::new(),
             not_included: false,
+            origin: None,
         }
     }
 

@@ -27,6 +27,7 @@ mod engine;
 mod lists;
 mod own_computer;
 mod queue;
+mod related;
 #[cfg(not(target_family = "wasm"))]
 pub mod serve;
 mod start;
@@ -193,6 +194,8 @@ impl FakeServer {
                 Feature::FullWorkspace,
                 Feature::SharedCommands,
                 Feature::CommandHistory,
+                Feature::SessionLifecycle,
+                Feature::RelatedSessions,
                 Feature::SessionCards,
             ],
             limits: self.limits,

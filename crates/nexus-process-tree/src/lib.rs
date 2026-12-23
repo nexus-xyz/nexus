@@ -37,6 +37,6 @@ pub use linux::{close_inherited_on_exec, not_dumpable, term_on_parent_death};
 #[cfg(target_os = "macos")]
 pub use macos::close_inherited_on_exec;
 pub use parent::parent;
-pub use start_time::start_time;
+pub use start_time::{pid_namespace, start_time};
 #[cfg(windows)]
 pub use windows::Job;

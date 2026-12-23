@@ -78,6 +78,10 @@ const SKIPPED: &[(&str, &str)] = &[
         "listing",
         "a settle ends the session's agent, and the next message starts a real one",
     ),
+    (
+        "subsession",
+        "a subsession starts a real agent (`commands_tests.rs` has its refusals)",
+    ),
     ("rest-facts", "a played agent leaves no work in the background"),
 ];
 

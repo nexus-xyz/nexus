@@ -2,8 +2,8 @@
 //! `invalid_request` with its name, as a real server answers.
 
 use nexus_protocol::args::{
-    AddSessionCardArgs, AnswerSessionPromptArgs, ConfigureSessionArgs, GetTurnArgs, ListSessionEventsArgs,
-    ListSessionsArgs, SendSessionMessageArgs, SessionArgs, SessionCommandArgs, UnwatchArgs, UpdateSessionArgs,
+    AddSessionCardArgs, AnswerSessionPromptArgs, ConfigureSessionArgs, DeleteSessionArgs, GetTurnArgs,
+    ListSessionEventsArgs, ListSessionsArgs, SendSessionMessageArgs, SessionArgs, UnwatchArgs, UpdateSessionArgs,
     WatchSessionArgs, WatchSessionsArgs,
 };
 use nexus_protocol::error::ErrorObject;
@@ -41,6 +41,8 @@ const OFFERED: &[&str] = &[
     "configureSession",
     "updateSession",
     "deleteSession",
+    "startFromSession",
+    "finishSession",
     "addSessionCard",
     "listSessionTools",
     "uploadAttachment",
@@ -336,6 +338,16 @@ impl FakeServer {
             "configureSession" => {
                 let args: ConfigureSessionArgs = parse(args)?;
                 let session = self.session_mut(&args.session)?;
+                if args.via.is_some() && args.agent.is_none() {
+                    let error = ErrorObject::new("invalid_request", "Who pays changes only with the agent.");
+                    return Err(error.with_param("via"));
+                }
+                let now = session.row.get("agent").and_then(Value::as_str);
+                let changes = args.agent.as_deref().is_some_and(|agent| Some(agent) != now);
+                if changes && args.expected_agent.is_some() && args.expected_agent.as_deref() != now {
+                    let error = ErrorObject::new("invalid_request", "The session has another agent now.");
+                    return Err(error.with_param("expectedAgent"));
+                }
                 if let Some(fast) = args.fast {
                     if session.row.contains_key("fast") {
                         session.row.insert("fast".into(), fast.into());
@@ -418,11 +430,13 @@ impl FakeServer {
                 Ok(json!({"row": session.row()}))
             }
             "deleteSession" => {
-                let args: SessionCommandArgs = parse(args)?;
+                let args: DeleteSessionArgs = parse(args)?;
                 self.session(&args.session)?;
                 after.push(Effect::Delete { session: args.session });
                 Ok(json!({}))
             }
+            "startFromSession" => self.start_from(args, after),
+            "finishSession" => self.finish(args, after),
             "addProject" => self.add_project(args),
             "uploadAttachment" => self.upload(args),
             "createSession" => self.create_session(args, after),

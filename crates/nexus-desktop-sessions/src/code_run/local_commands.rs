@@ -7,14 +7,13 @@
 //! engine refused. An act whose answer was lost never goes twice: it goes again with the same key.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use nexus_host::typed_input::Typed;
 use nexus_protocol::args::{
     AddSessionCardArgs, AnswerSessionPromptArgs, ChangeQueuedMessageArgs, QueueChange, RewindSessionArgs,
-    SendSessionMessageArgs, SessionCommandArgs, UploadAttachmentArgs,
+    SendSessionMessageArgs, SessionCommandArgs, StopSessionArgs, UploadAttachmentArgs,
 };
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::Feature;
@@ -27,13 +26,15 @@ use nexus_protocol::session::EventBody;
 use nexus_protocol::turns::Decision as Asked;
 use nexus_protocol::wire::Seq;
 use nexus_protocol_client::{CallError, Client, Status};
-use nexus_workbench::event::{Decision, WbEvent};
+use nexus_workbench::attachments::FileInput;
+use nexus_workbench::event::{Decision, Image, WbEvent};
 use nexus_workbench::turn_results::message_turn_id;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use super::local_rows::knows_lifecycle;
 use super::session_logs::SessionLogs;
-use crate::attachments::{Attachment, Draft};
+use crate::attachments::Draft;
 
 /// What came of an act. None: the engine did not do it.
 pub(super) type Did = Option<Result<(), String>>;
@@ -47,6 +48,9 @@ const DROPS: usize = 3;
 const PIECE: usize = 512 * 1024;
 /// A larger image is refused on the older way, which says so. The protocol would send it as a file.
 const MAX_IMAGE: usize = 20 * 1024 * 1024;
+
+/// A file goes as a file, also when it is an image.
+const PLAIN: &str = "application/octet-stream";
 
 pub(super) const UNHEARD: &str = "Nexus did not hear whether this was done. Look at the session before you try again.";
 
@@ -120,7 +124,7 @@ pub(super) async fn change<O: Operation>(
 }
 
 /// An act whose refusal the older way says.
-fn did<T>(answer: Result<T, Not>) -> Did {
+pub(super) fn did<T>(answer: Result<T, Not>) -> Did {
     match answer {
         Ok(_) => Some(Ok(())),
         Err(Not::Done(_)) => None,
@@ -154,6 +158,7 @@ impl SessionLogs {
             "wb_send_files",
             "wb_interrupt",
             "wb_stop",
+            "wb_thread_switch_agent",
             "wb_approve",
             "wb_rewind_message",
             "wb_queue_cancel",
@@ -164,6 +169,9 @@ impl SessionLogs {
         ];
         if !known.contains(&name) {
             return None;
+        }
+        if name == "wb_thread_switch_agent" {
+            return self.switch_agent(args).await;
         }
         let args = Older::deserialize(args).ok()?;
         if !args.images.is_empty() || !args.files.is_empty() {
@@ -176,7 +184,7 @@ impl SessionLogs {
                 return self.send(id, &args.text?, &Draft::default(), args.queued, None).await;
             }
             "wb_interrupt" => return self.interrupt(id, || true).await,
-            "wb_stop" if !args.restart => return self.stop(id).await,
+            "wb_stop" => return self.stop(id, args.restart).await,
             "wb_rewind_message" => return self.rewind(id, args.seq?).await,
             "wb_approve" => {
                 let request = args.request_id?;
@@ -193,7 +201,10 @@ impl SessionLogs {
             }
             "wb_queue_move" => return self.move_queued(id, args.seq?, args.before).await,
             "wb_queue_cancel" => QueueChange::Cancel,
-            "wb_queue_edit" => QueueChange::Edit { text: args.text? },
+            "wb_queue_edit" => QueueChange::Edit {
+                text: args.text?,
+                attachments: Vec::new(),
+            },
             "wb_queue_hold" => QueueChange::Hold { held: args.on },
             "wb_queue_steer" => QueueChange::SendNow,
             _ => return None,
@@ -220,7 +231,8 @@ impl SessionLogs {
         let mut attachments = Vec::new();
         for file in draft.all() {
             // Nothing was sent yet, so whatever is wrong, the older way sends it all.
-            attachments.push(upload(&client, id, file).await?);
+            let kind = file.media_type.unwrap_or(PLAIN);
+            attachments.push(upload(&client, id, &file.name, kind, &file.bytes).await?);
         }
         let args = SendSessionMessageArgs {
             session: id.into(),
@@ -259,13 +271,21 @@ impl SessionLogs {
         did(change::<InterruptSession>(&client, &on(id), valid).await)
     }
 
-    /// Ends the session's agent.
-    pub(super) async fn stop(&self, id: &str) -> Did {
+    /// Ends the session's agent. `restart`: the log says that it starts again with the next message.
+    pub(super) async fn stop(&self, id: &str, restart: bool) -> Did {
         if self.is_sending(id) {
             return None;
         }
         let client = self.client()?;
-        did(change::<StopSession>(&client, &on(id), || true).await)
+        if restart && !knows_lifecycle(&client) {
+            return None;
+        }
+        let args = StopSessionArgs {
+            session: id.into(),
+            restart: restart.then_some(true),
+            idempotency_key: Client::new_key(),
+        };
+        did(change::<StopSession>(&client, &args, || true).await)
     }
 
     /// Adds the card of a voice call or a purchase to the log.
@@ -358,6 +378,35 @@ impl SessionLogs {
         did(change_queued(&client, id, message_turn_id(id, seq), change, key).await)
     }
 
+    /// New words for message `seq`, and more images and files.
+    pub(super) async fn edit_queued(
+        &self,
+        id: &str,
+        seq: i64,
+        text: String,
+        images: &[Image],
+        files: &[FileInput],
+        authority: Option<String>,
+    ) -> Did {
+        let client = self.client()?;
+        if (!images.is_empty() || !files.is_empty()) && !knows_lifecycle(&client) {
+            return None;
+        }
+        let mut attachments = Vec::new();
+        for image in images {
+            let bytes = STANDARD.decode(&image.data).ok()?;
+            let name = image.name.as_deref().unwrap_or("image");
+            attachments.push(upload(&client, id, name, &image.media_type, &bytes).await?);
+        }
+        for file in files {
+            // A large file went up the older way already, so its message goes that way too.
+            let bytes = STANDARD.decode(file.data.as_deref()?).ok()?;
+            attachments.push(upload(&client, id, &file.name, PLAIN, &bytes).await?);
+        }
+        self.change_queue(id, seq, QueueChange::Edit { text, attachments }, authority)
+            .await
+    }
+
     /// Puts message `seq` just before message `before`, or last.
     pub(super) async fn move_queued(&self, id: &str, seq: i64, before: Option<i64>) -> Did {
         let position = place(
@@ -420,8 +469,7 @@ async fn change_queued(
 }
 
 /// Sends one file, and gives the id that a message names it by. None: it did not go.
-async fn upload(client: &Client, id: &str, file: &Attachment) -> Option<String> {
-    let bytes: Arc<Vec<u8>> = file.bytes.clone();
+async fn upload(client: &Client, id: &str, name: &str, media_type: &str, bytes: &[u8]) -> Option<String> {
     // An empty file is one empty piece.
     let pieces = bytes.len().div_ceil(PIECE).max(1);
     let upload = Client::new_key();
@@ -431,9 +479,8 @@ async fn upload(client: &Client, id: &str, file: &Attachment) -> Option<String> 
         let args = UploadAttachmentArgs {
             session: Some(id.into()),
             upload: upload.clone(),
-            name: file.name.clone(),
-            // A file of the draft goes as a file, also when it is an image.
-            media_type: file.media_type.unwrap_or("application/octet-stream").into(),
+            name: name.into(),
+            media_type: media_type.into(),
             data: STANDARD.encode(&bytes[start..bytes.len().min(start + PIECE)]),
             done: piece + 1 == pieces,
             idempotency_key: Client::new_key(),

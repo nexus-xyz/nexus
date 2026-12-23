@@ -29,6 +29,7 @@ pub mod hello;
 pub mod lint;
 pub mod ops;
 pub mod prompt_events;
+pub mod related;
 pub mod rows;
 pub mod schema;
 pub mod session;

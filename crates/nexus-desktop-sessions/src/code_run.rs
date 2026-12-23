@@ -410,6 +410,7 @@ mod local_rows;
 mod local_shells;
 mod mcp_setup;
 mod projects;
+mod related_sessions;
 pub mod secret_request;
 mod service_handoff;
 mod session_drafts;
@@ -1694,8 +1695,14 @@ impl CodeRunner {
 
     /// The older call `name`: over the core protocol when it has the words (`local_commands.rs`).
     pub(crate) fn call(&self, name: &'static str, args: Value) -> Answer<Value> {
-        let logs = self.session_logs();
+        let (logs, data) = (self.session_logs(), self.host.data.clone());
         self.ask(move |api| async move {
+            if let Some(done) = logs.related_call(name, &args, &data).await {
+                return done;
+            }
+            if let Some(answer) = logs.delete_call(name, &args).await {
+                return answer;
+            }
             if let Some(read) = logs.read_call(name, &args).await {
                 return Ok(read);
             }
@@ -1950,12 +1957,8 @@ impl CodeRunner {
     /// Rewrite a queued message before the agent reads it.
     pub fn queue_edit(&self, thread_id: String, seq: i64, text: String) {
         let authority = self.host.mcp_setup.authority();
-        let (id, edit, typed) = (
-            thread_id.clone(),
-            QueueChange::Edit { text: text.clone() },
-            authority.clone(),
-        );
-        let done = move |logs: Arc<SessionLogs>| async move { logs.change_queue(&id, seq, edit, typed).await };
+        let (id, edit, typed) = (thread_id.clone(), text.clone(), authority.clone());
+        let done = move |logs: Arc<SessionLogs>| async move { logs.edit_queued(&id, seq, edit, &[], &[], typed).await };
         self.change_queue(done, move |api| async move {
             nexus_workbench::app_actions::mcp::with_desktop_input(authority, api.queue_edit(thread_id, seq, text)).await
         });
@@ -1970,7 +1973,13 @@ impl CodeRunner {
         files: Vec<nexus_workbench::attachments::FileInput>,
     ) -> Answer<()> {
         let authority = self.host.mcp_setup.authority();
+        let logs = self.session_logs();
         self.ask(move |api| async move {
+            let typed = authority.clone();
+            let edited = logs.edit_queued(&thread_id, seq, text.clone(), &images, &files, typed);
+            if let Some(done) = edited.await {
+                return done;
+            }
             nexus_workbench::app_actions::mcp::with_desktop_input(
                 authority,
                 api.queue_edit_attached(thread_id, seq, text, images, files),
@@ -2034,7 +2043,11 @@ impl CodeRunner {
         turn: Option<i64>,
         subscription: Option<nexus_workbench::ForkSubscription>,
     ) -> futures::channel::oneshot::Receiver<Result<String, String>> {
+        let logs = self.session_logs();
         self.ask(move |api| async move {
+            if let Some(forked) = logs.fork(&thread_id, turn, subscription.as_ref()).await {
+                return forked;
+            }
             api.thread_fork_with_subscription(&thread_id, turn, subscription)
                 .await
                 .map(|thread| thread.id)

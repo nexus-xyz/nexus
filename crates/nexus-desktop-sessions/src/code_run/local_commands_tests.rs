@@ -1,6 +1,7 @@
 //! What the person does, on this app's own workbench with an agent the test plays, and on an engine that the test
 //! plays, for what goes wrong.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt as _;
@@ -11,6 +12,7 @@ use serde_json::{Value, json};
 use super::super::draft_admission::LOCAL_DRAFT_TEST;
 use super::super::session_logs::tests::{App, event, live, watched};
 use super::*;
+use crate::attachments::Attachment;
 use crate::machines::tests::until;
 
 /// The app with one running session that the engine tells of.
@@ -38,8 +40,8 @@ fn kinds(events: &[Value]) -> Vec<&str> {
 async fn messages_wait_and_change_over_the_protocol() {
     let _serial = LOCAL_DRAFT_TEST.lock().await;
     let (id, none) = ("commands-1", Draft::default());
-    let app = open(id).await;
-    let logs = app.logs();
+    let mut app = open(id).await;
+    let logs = app.logs().clone();
     for text in ["One", "Two", "Three"] {
         assert_eq!(logs.send(id, text, &none, true, None).await, Some(Ok(())));
     }
@@ -50,10 +52,23 @@ async fn messages_wait_and_change_over_the_protocol() {
     until("the first place", || logs.waiting(id) == turns(&[5, 3, 4])).await;
     assert_eq!(logs.move_queued(id, 5, None).await, Some(Ok(())));
     until("the last place", || logs.waiting(id) == turns(&[3, 4, 5])).await;
-    let edit = QueueChange::Edit {
-        text: "Two more".into(),
+    let image = [Image {
+        media_type: "image/png".into(),
+        data: STANDARD.encode(b"\x89PNG\r\n\x1a\n"),
+        name: Some("shot.png".into()),
+    }];
+    let notes = |data: Option<String>| FileInput {
+        name: "notes.txt".into(),
+        data,
+        upload: Some("up".into()),
     };
-    assert_eq!(logs.change_queue(id, 4, edit, Some("me".into())).await, Some(Ok(())));
+    let whole = [notes(Some(STANDARD.encode(b"notes")))];
+    let words = "Two more".to_owned();
+    let edit = logs.edit_queued(id, 4, words.clone(), &image, &whole, Some("me".into()));
+    assert_eq!(edit.await, Some(Ok(())));
+    // It went up the older way already.
+    let sent = [notes(None)];
+    assert_eq!(logs.edit_queued(id, 4, words, &[], &sent, None).await, None);
     assert_eq!(logs.change_queue(id, 5, QueueChange::Cancel, None).await, Some(Ok(())));
     until("the queue", || logs.waiting(id) == turns(&[3, 4])).await;
     assert_eq!(logs.change_queue(id, 3, QueueChange::SendNow, None).await, Some(Ok(())));
@@ -74,10 +89,24 @@ async fn messages_wait_and_change_over_the_protocol() {
         ],
         "{events:?}"
     );
+    let edited = &events[5];
+    let text = edited["text"].as_str().expect("text");
+    assert!(text.starts_with("Two more") && text.contains("notes.txt"), "{text}");
     // The engine refuses a message that does not wait: the older way says why.
-    let late = QueueChange::Edit { text: "Late".into() };
-    assert_eq!(logs.change_queue(id, 5, late, None).await, None);
+    assert_eq!(logs.edit_queued(id, 5, "Late".into(), &[], &[], None).await, None);
     assert_eq!(logs.move_queued(id, 4, Some(5)).await, None);
+    // The log does not name an image that joined later, but the agent gets it.
+    app.session.told();
+    assert_eq!(logs.change_queue(id, 4, QueueChange::SendNow, None).await, Some(Ok(())));
+    let agent = async {
+        let has = |line: &String| line.contains("Two more") && line.contains(&image[0].data);
+        while !app.session.told().iter().any(has) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), agent)
+        .await
+        .expect("the agent has the image");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -231,16 +260,16 @@ async fn the_older_calls_go_over_the_protocol() {
         assert!(kinds.contains(&kind), "{kind}: {kept:?}");
     }
 
-    // The older way has these: no word, files, an id of its own, a restart.
+    // The older way has these: no word, files, an id of its own.
     let file = json!([{"name": "a.txt"}]);
     for (name, args) in [
         ("wb_send_files", json!({"text": "Look", "images": [], "files": file})),
         ("wb_send", json!({"text": "Look", "images": [], "messageId": "m1"})),
-        ("wb_stop", json!({"restart": true})),
     ] {
         assert_eq!(call(name, args).await, None, "{name}");
     }
     assert_eq!(call("wb_interrupt", json!({})).await, done);
+    assert_eq!(call("wb_stop", json!({"restart": true})).await, done);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

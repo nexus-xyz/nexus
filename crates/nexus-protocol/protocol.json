@@ -403,7 +403,7 @@
     },
     {
       "name": "configureSession",
-      "summary": "Changes the agent, the model, the effort, the mode or fast mode.",
+      "summary": "Changes the agent, the model, the effort, the mode, fast mode, or who pays.",
       "level": "beta",
       "scope": "sessions.steer",
       "servers": [
@@ -528,7 +528,7 @@
       "idempotencyKey": true,
       "pushes": [],
       "args": {
-        "$ref": "#/$defs/SessionCommandArgs"
+        "$ref": "#/$defs/StopSessionArgs"
       },
       "answer": {
         "$ref": "#/$defs/Empty"
@@ -566,10 +566,48 @@
       "idempotencyKey": true,
       "pushes": [],
       "args": {
-        "$ref": "#/$defs/SessionCommandArgs"
+        "$ref": "#/$defs/DeleteSessionArgs"
       },
       "answer": {
-        "$ref": "#/$defs/Empty"
+        "$ref": "#/$defs/DeleteSessionAnswer"
+      }
+    },
+    {
+      "name": "startFromSession",
+      "summary": "Starts a fork, a side chat or a subsession of a session.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "relatedSessions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/StartFromSessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/RowAnswer"
+      }
+    },
+    {
+      "name": "finishSession",
+      "summary": "Sends back, merges, keeps, discards or closes a session that comes from another one.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "relatedSessions",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/FinishSessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/FinishSessionAnswer"
       }
     },
     {
@@ -2041,6 +2079,34 @@
           ],
           "description": "Send this only when the row has `fast`: elsewhere `true` is refused."
         },
+        "expectedAgent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent that the person saw when they chose another. When the session has a third one now, nothing changes.\nThis field and the ones below are only for a server with the `sessionLifecycle` feature."
+        },
+        "via": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before."
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The plan account that pays from the next turn on. Empty: the agent's own sign-in."
+        },
+        "orchestration": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the agent may start sessions of its own."
+        },
         "idempotencyKey": {
           "type": "string"
         }
@@ -2188,6 +2254,40 @@
         "deny"
       ],
       "x-nexus-open": true
+    },
+    "DeleteSessionAnswer": {
+      "type": "object",
+      "properties": {
+        "left": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What could not be deleted from the disk, in words for the person."
+        }
+      }
+    },
+    "DeleteSessionArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "discardUncommitted": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "The person agreed to lose work that is only in the session's folder. Without it, such work answers\n`confirmation_required`. Only for a server with the `sessionLifecycle` feature."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "idempotencyKey"
+      ]
     },
     "Delta": {
       "type": "object",
@@ -2348,6 +2448,8 @@
         "fullWorkspace",
         "sharedCommands",
         "commandHistory",
+        "sessionLifecycle",
+        "relatedSessions",
         "sessionCards"
       ],
       "x-nexus-open": true
@@ -2463,6 +2565,52 @@
         "path"
       ],
       "description": "One match: a file, or a line of one."
+    },
+    "FinishSessionAnswer": {
+      "type": "object",
+      "properties": {
+        "merge": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionMerge"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the merge did. After `merge` and `keep`."
+        },
+        "discarded": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The sessions that went to the archive."
+        },
+        "deleted": {
+          "type": "boolean",
+          "description": "The session is gone. After `close`."
+        }
+      }
+    },
+    "FinishSessionArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "how": {
+          "$ref": "#/$defs/SessionFinish"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "how",
+        "idempotencyKey"
+      ]
     },
     "GetSessionAnswer": {
       "type": "object",
@@ -3926,6 +4074,13 @@
             },
             "text": {
               "type": "string"
+            },
+            "attachments": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The `attachment` ids of uploads to add to the message. It keeps the ones it has.\nOnly for a server with the `sessionLifecycle` feature."
             }
           },
           "required": [
@@ -4168,6 +4323,79 @@
       "required": [
         "token"
       ]
+    },
+    "RelatedStart": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fork"
+            },
+            "after": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Seq"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The `turnEnd` event to go on from: its `seq`. Absent: the latest turn."
+            },
+            "agent": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Go on with this agent, on the person's own plan. Absent: the same agent, and the same payer."
+            },
+            "account": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The plan account that pays. It needs `agent`. Absent: the agent's own sign-in."
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "It goes on from the end of a turn, in a folder of its own, with the files as they were then."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "sideChat"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "A conversation beside the session, in its folder. It knows what was said so far, and it only reads."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "child"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "description": "A session under this one, with this task."
+        }
+      ],
+      "description": "What the new session is to the one it comes from."
     },
     "Repository": {
       "type": "object",
@@ -4743,6 +4971,17 @@
       ],
       "description": "`sessionEvents`: a page of stored events, in `seq` order with no gaps."
     },
+    "SessionFinish": {
+      "type": "string",
+      "enum": [
+        "sendBack",
+        "merge",
+        "keep",
+        "discard",
+        "close"
+      ],
+      "x-nexus-open": true
+    },
     "SessionGit": {
       "type": "object",
       "properties": {
@@ -4906,6 +5145,50 @@
         "prompts"
       ],
       "description": "`sessionLive`: the catch-up has ended. Live events and deltas follow."
+    },
+    "SessionMerge": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/SessionMergeKind"
+        },
+        "branch": {
+          "type": "string",
+          "description": "The session's branch."
+        },
+        "into": {
+          "type": "string",
+          "description": "The branch of its parent."
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The merge commit. After `merged`."
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The files that conflict. After `conflict`."
+        }
+      },
+      "required": [
+        "kind",
+        "branch",
+        "into"
+      ]
+    },
+    "SessionMergeKind": {
+      "type": "string",
+      "enum": [
+        "merged",
+        "upToDate",
+        "conflict"
+      ],
+      "x-nexus-open": true
     },
     "SessionQueue": {
       "type": "object",
@@ -5363,6 +5646,26 @@
       ],
       "description": "A field of the start that is on or off, and where its value came from."
     },
+    "StartFromSessionArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "The session that the new one comes from."
+        },
+        "start": {
+          "$ref": "#/$defs/RelatedStart"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "start",
+        "idempotencyKey"
+      ]
+    },
     "StartIntent": {
       "type": "object",
       "properties": {
@@ -5504,6 +5807,28 @@
         "from"
       ],
       "description": "A field of the start that holds text, and where its value came from."
+    },
+    "StopSessionArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "restart": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "The agent starts again with the next message, and the session's log says so.\nOnly for a server with the `sessionLifecycle` feature."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "idempotencyKey"
+      ]
     },
     "StoredEvent": {
       "type": "object",
