@@ -22,6 +22,9 @@ use crate::route::Route;
 #[path = "image_tests.rs"]
 mod image;
 
+#[path = "model_tests.rs"]
+mod model;
+
 #[path = "code_tests.rs"]
 mod code;
 
@@ -34,6 +37,8 @@ struct Server {
     heard: Vec<Value>,
     /// The server refuses each of these calls, with the error's code.
     refuses: Option<(&'static str, &'static str)>,
+    /// What the server answers to `listModels`. None: it is an older one, with no such call.
+    models: Option<Value>,
 }
 
 impl Server {
@@ -56,6 +61,11 @@ impl Server {
                     Some((call, code)) if frame["call"] == call => {
                         let error = json!({"type": "api_error", "code": code, "message": "Refused."});
                         side.send(Incoming::Text(json!({"id": frame["id"], "error": error}).to_string()));
+                    }
+                    _ if frame["call"] == "listModels" && self.models.is_some() => {
+                        side.send(Incoming::Text(
+                            json!({"id": frame["id"], "ok": self.models}).to_string(),
+                        ));
                     }
                     _ => self.fake.send(frame),
                 }
@@ -168,6 +178,7 @@ fn signed_in_with<'a>(
         side: None,
         heard: Vec::new(),
         refuses: None,
+        models: None,
     };
     let made = Rc::new(Cell::new(0));
     let count = Rc::clone(&made);
@@ -178,7 +189,7 @@ fn signed_in_with<'a>(
     app.update(cx, |app, cx| {
         let cloud = app.cloud.clone();
         cloud.update(cx, |cloud, cx| {
-            let make = move || {
+            let make = move |_| {
                 count.set(count.get() + 1);
                 futures::future::ready(Ok("cs_2".to_owned())).boxed_local()
             };

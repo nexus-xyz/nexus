@@ -31,6 +31,7 @@ use crate::gateway;
 use crate::gateway::{Account, Failure, Session};
 use crate::images::Message;
 use crate::lines::{Kind, Line};
+use crate::model_menu::{self, ModelMenu, Offer};
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
 use crate::transcript::Transcript;
 use nexus_desktop_ui::floating_dock::DockHeight;
@@ -140,6 +141,8 @@ pub struct NexusWeb {
     /// Why a paste gave nothing (`paste.rs`, `images.rs`).
     pub(crate) paste_note: Option<SharedString>,
     pub(crate) composer: Entity<TextareaState>,
+    /// The model of the open chat (`model_menu.rs`).
+    pub(crate) model_menu: Entity<ModelMenu>,
     /// How many pastes with images are being read, and whether the message goes out after them.
     pub(crate) attaching: usize,
     pub(crate) send_when_ready: bool,
@@ -196,6 +199,8 @@ impl NexusWeb {
                 InputEvent::PressEnter { .. } => {}
             },
         );
+        let model_menu = cx.new(|_| ModelMenu::new());
+        let picks = cx.subscribe_in(&model_menu, window, Self::on_model_menu);
         let (shell, sidebar_events) = crate::shell::Shell::new(window, cx);
         let transcript = Transcript::new();
         let transcript_focus = cx.focus_handle();
@@ -235,6 +240,7 @@ impl NexusWeb {
             error: None,
             paste_note: None,
             composer,
+            model_menu,
             attaching: 0,
             send_when_ready: false,
             words_follow: false,
@@ -250,7 +256,7 @@ impl NexusWeb {
             transcript_focus,
             #[cfg(target_family = "wasm")]
             _sign_in: None,
-            _subscriptions: vec![subscription, sidebar_events, cloud_changes, unsent],
+            _subscriptions: vec![subscription, picks, sidebar_events, cloud_changes, unsent],
         };
         this.follow_history(cx);
         #[cfg(target_family = "wasm")]
@@ -716,12 +722,46 @@ impl NexusWeb {
         } else if let Some(first) = was.first_change(&self.open) {
             self.transcript.changed(first, self.open.rows());
         }
+        self.offer_models(cx);
         let notice = self.cloud.read(cx).notice(online(), cx);
         self.error = notice.or_else(|| self.open.trouble.clone());
         if let Some(code) = &self.code {
             let again = self.open.again && self.error == self.open.trouble;
             let error = self.error.clone();
             code.update(cx, |code, _| code.say(error, again));
+        }
+    }
+
+    /// The composer's picker follows the open chat.
+    fn offer_models(&mut self, cx: &mut Context<Self>) {
+        let cloud = self.cloud.read(cx);
+        let offer = Offer {
+            models: cloud.models().clone(),
+            picked: cloud.model(self.open.id.as_deref()),
+        };
+        self.model_menu.update(cx, |menu, cx| menu.offer(offer, cx));
+    }
+
+    /// Whether the open chat has a model to pick. The server tells a Code session's models with its agents.
+    pub(crate) fn picks_model(&self, cx: &App) -> bool {
+        !self.open.code && !self.preview && !self.open.missing && !self.cloud.read(cx).models().is_empty()
+    }
+
+    fn on_model_menu(
+        &mut self,
+        _: &Entity<ModelMenu>,
+        told: &model_menu::Told,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match told {
+            model_menu::Told::Opened => self.cloud.update(cx, |cloud, cx| cloud.read_models(cx)),
+            model_menu::Told::Picked(model) => {
+                let chat = self.open.id.clone();
+                self.cloud
+                    .update(cx, |cloud, cx| cloud.pick_model(chat.as_deref(), model.clone(), cx));
+            }
+            model_menu::Told::Closed => self.composer.update(cx, |composer, cx| composer.focus(window, cx)),
         }
     }
 

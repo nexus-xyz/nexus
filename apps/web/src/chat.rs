@@ -356,7 +356,12 @@ impl NexusWeb {
             stacked: self.composer_stacked.clone(),
             attach: None,
             chips: None,
-            tools: self.composer_buttons(send, nothing, palette, cx),
+            tools: self
+                .picks_model(cx)
+                .then(|| self.model_menu.clone().into_any_element())
+                .into_iter()
+                .chain(self.composer_buttons(send, nothing, palette, cx))
+                .collect(),
         };
         let shell = composer::composer_shell(false, palette)
             .children(self.render_images(palette, cx))

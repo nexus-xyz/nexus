@@ -50,6 +50,8 @@ export class Gateway {
     this.titles = ["Release plan", "Wasm size", "Trip to Lisbon", "Hiring loop"];
     this.chats = this.titles.map((title, i) => ({ id: `cs_${i + 1}`, title, updatedAt: new Date(Date.now() - (i + 1) * 3_600_000).toISOString(), messages: turns(`cs_${i + 1}`, 12) }));
     /** The person's projects, `{ id, name, org }`, for Code sessions to be in. */
+    /** What `listModels` tells, as `{ id, name }`. Empty: a server without that call. */
+    this.models = [];
     this.projects = [];
     this.sockets = new Set();
     this.core = new Core(this);
@@ -119,7 +121,7 @@ export class Gateway {
     if (route === "/v1/tenants/me") return json(200, { user: { name: "Sam Rivera", email: "sam@example.com" }, tenant: { name: "Acme", kind: "company" } });
     if (route === "/v1/chat/sessions" && req.method === "POST") {
       const chat = { id: `cs_new${this.made += 1}`, title: "", updatedAt: new Date().toISOString() };
-      this.core.add(chat);
+      this.core.add({ ...chat, row: { model: body?.model ?? null } });
       return json(200, chat);
     }
     return json(404, { error: { message: "no such route", code: "not_found" } });

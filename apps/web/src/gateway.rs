@@ -325,11 +325,11 @@ mod browser {
         /// Makes a chat, with a new token when the last one ended.
         pub fn make_chat(&self) -> MakeChat {
             let sign_in = self.clone();
-            Rc::new(move || {
+            Rc::new(move |model| {
                 let sign_in = sign_in.clone();
                 Box::pin(async move {
-                    match new_chat(&sign_in.token(false).await?).await {
-                        Err(Failure::SignedOut) => new_chat(&sign_in.token(true).await?).await,
+                    match new_chat(&sign_in.token(false).await?, model.as_deref()).await {
+                        Err(Failure::SignedOut) => new_chat(&sign_in.token(true).await?, model.as_deref()).await,
                         made => made,
                     }
                 })
@@ -344,8 +344,8 @@ mod browser {
         }
     }
 
-    async fn new_chat(token: &str) -> std::result::Result<String, Failure> {
-        Ok(chat::start(&Fetch::signed_in(token)).await?.id)
+    async fn new_chat(token: &str, model: Option<&str>) -> std::result::Result<String, Failure> {
+        Ok(chat::start(&Fetch::signed_in(token), model).await?.id)
     }
 
     /// The query parameter `name` of this page's address.
