@@ -42,8 +42,10 @@ actions!(
 /// The keys that highlight the selection in each colour, in `Hue::ALL`'s order, and in the last one used.
 pub const HUE_KEYS: [&str; 5] = ["1", "2", "3", "4", "5"];
 pub const LAST_HUE_KEYS: &str = "h";
-/// Where they work: on a PDF page with focus, never while typing in a field on it (a card's words).
-pub const PASSAGE_CONTEXT: &str = "PdfPage && !Input";
+/// Where they work: on a PDF page with focus, never while typing a note's words on it (`NOTE_EDITOR`).
+pub const PASSAGE_CONTEXT: &str = "PdfPage && !PdfNoteEditor";
+/// The key context of a note's words being typed, inside the page's: plain keys type there.
+const NOTE_EDITOR: &str = "PdfNoteEditor";
 
 /// How strongly a highlight tints its passage: its colour at this opacity, on every page theme. PROVISIONAL.
 const HIGHLIGHT_ALPHA: f32 = 0.4;
@@ -530,7 +532,10 @@ fn passage_card(
     let id = note.id.clone();
     let page = note.page().map_or_else(String::new, |page| pdf.page_name(page));
     let words: AnyElement = match editing {
-        Some(input) => Input::new(input).appearance(false).into_any_element(),
+        Some(input) => div()
+            .key_context(NOTE_EDITOR)
+            .child(Input::new(input).appearance(false))
+            .into_any_element(),
         None => div().child(card.text.clone()).into_any_element(),
     };
     div()

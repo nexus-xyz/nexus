@@ -182,7 +182,7 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
             Some("PdfPage"),
         ),
         // Highlight the selection in one of the five note colours (1 to 5) or the last one used (H), from the page but
-        // never while typing in a field on it (a note's words).
+        // never while typing a note's words on it (`PdfNoteEditor`).
         KeyBinding::new(
             side::file_view::HUE_KEYS[0],
             side::file_view::HighlightPdfApricot,
@@ -855,7 +855,7 @@ mod tests {
         }
     }
 
-    /// 1 to 5 and H highlight a PDF page's selection, from its page; typing in a field on the page (a note's words) and
+    /// 1 to 5 and H highlight a PDF page's selection, from its page; typing a note's words on the page and
     /// outside a PDF they are plain keys.
     #[test]
     fn the_colour_keys_highlight_from_a_pdfs_page_but_type_in_a_field_on_it() {
@@ -868,7 +868,7 @@ mod tests {
                 .collect()
         };
         let page = context(&["Workspace", "FileView", "PdfPage"]);
-        let field = context(&["Workspace", "FileView", "PdfPage", "Input"]);
+        let field = context(&["Workspace", "FileView", "PdfPage", "PdfNoteEditor", "Input"]);
         let keys: [(&str, &dyn Action); 6] = [
             (side::file_view::HUE_KEYS[0], &side::file_view::HighlightPdfApricot),
             (side::file_view::HUE_KEYS[1], &side::file_view::HighlightPdfIce),
