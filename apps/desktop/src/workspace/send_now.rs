@@ -41,7 +41,17 @@ impl Workspace {
         {
             return;
         }
+        // Enter in an empty box is Resume while messages wait for the person.
+        if prompt.is_empty() && self.nothing_to_send() && self.resumable().is_some() {
+            self.resume_queue(cx);
+            return;
+        }
         self.submit_code(self.slash_prompt(prompt, cx), queued, window, cx);
+    }
+
+    /// Whether nothing goes with the composer's words: no image or file, comment on a change or reply.
+    fn nothing_to_send(&self) -> bool {
+        self.draft.is_empty() && self.pending_diff_comments().is_empty() && self.pending_replies().is_empty()
     }
 
     /// Send now (Ctrl+Enter) in a Code session. True when the keys were taken: elsewhere they do nothing here.
@@ -54,10 +64,7 @@ impl Workspace {
             return true;
         }
         self.sync_draft(window, cx);
-        let typed = !self.composer.text.read(cx).value().trim().is_empty()
-            || !self.draft.is_empty()
-            || !self.pending_diff_comments().is_empty()
-            || !self.pending_replies().is_empty();
+        let typed = !self.composer.text.read(cx).value().trim().is_empty() || !self.nothing_to_send();
         let steer = self.code_can_steer();
         if typed {
             self.submit_code_as(!steer, window, cx);
@@ -65,6 +72,36 @@ impl Workspace {
             self.steer_first_queued(cx);
         }
         true
+    }
+
+    /// The message Resume sends: the first of those that wait for the person, while nothing runs.
+    pub(super) fn resumable(&self) -> Option<i64> {
+        let View::Code(view) = &self.view else {
+            return None;
+        };
+        let queued = view.blocks.iter().filter_map(|block| match block {
+            Block::Queued { seq, .. } => Some(*seq),
+            _ => None,
+        });
+        let waiting: Vec<i64> = queued.collect();
+        let held = waiting.iter().map(|seq| view.queue.is_held(*seq));
+        let limited = self.code_session().is_some_and(|session| session.limited.is_some());
+        nexus_view_models::waiting::resume(held, self.code_running(), limited).map(|at| waiting[at])
+    }
+
+    /// Resume: the first message that waits goes now, and the others follow it.
+    pub(super) fn resume_queue(&mut self, cx: &mut Context<Self>) {
+        let (Some(seq), View::Code(view)) = (self.resumable(), &self.view) else {
+            return;
+        };
+        let id = view.id.clone();
+        if !self.begin_queue_action(seq) {
+            return;
+        }
+        if let Some(runs) = self.runs(&id) {
+            runs.queue_steer(id, seq);
+        }
+        cx.notify();
     }
 
     /// The first queued message goes into the turn under way now, as its row's Send now. Not one being rewritten: its

@@ -171,3 +171,41 @@ fn send_now_with_nothing_typed_sends_the_first_queued_message(cx: &mut TestAppCo
     let asked = press(&workspace, cx, &calls, "", force, "wb_queue_steer");
     assert_eq!(asked, json!({ "threadId": "keys", "seq": 7 }));
 }
+
+/// Stops the session's turn with the messages 7 and 9 behind it. `held`: the log says they wait for the person.
+fn stopped_with_two(workspace: &Entity<Workspace>, held: bool, cx: &mut VisualTestContext) {
+    workspace.update(cx, |workspace, cx| {
+        workspace.projects[0].sessions[0].status = crate::code::Status::Idle;
+        let View::Code(view) = &mut workspace.view else {
+            unreachable!()
+        };
+        view.blocks = [(7, "first in line"), (9, "second")]
+            .map(|(seq, text)| Block::Queued { seq, text: text.into() })
+            .into();
+        if held {
+            view.queue.hold(7);
+            view.queue.hold(9);
+        }
+        cx.notify();
+    });
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+/// Enter in an empty box is Resume: the first message that waits goes, and the engine sends the others after it.
+#[gpui_kit::test]
+fn enter_with_nothing_typed_resumes_the_messages_a_stop_kept(cx: &mut TestAppContext) {
+    let (workspace, cx, calls) = workspace(cx);
+    stopped_with_two(&workspace, true, cx);
+    let asked = press(&workspace, cx, &calls, "", "enter", "wb_queue_steer");
+    assert_eq!(asked, json!({ "threadId": "keys", "seq": 7 }));
+}
+
+#[gpui_kit::test]
+fn resume_shows_only_while_messages_wait_for_the_person(cx: &mut TestAppContext) {
+    let (workspace, cx, _) = workspace(cx);
+    stopped_with_two(&workspace, false, cx);
+    assert!(cx.debug_bounds("code-queue-resume").is_none(), "they go by themselves");
+    stopped_with_two(&workspace, true, cx);
+    assert!(cx.debug_bounds("code-queue-resume").is_some());
+}

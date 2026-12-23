@@ -1162,6 +1162,8 @@ impl NexusWeb {
         }
         let images = self.drafts.take_images(&self.open.id);
         if text.is_empty() && images.is_empty() {
+            // Enter in an empty box is Resume while messages wait for the person.
+            self.chat.update(cx, |chat, cx| chat.resume_waiting(cx));
             return;
         }
         self.composer

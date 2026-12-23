@@ -993,6 +993,9 @@ _version: 2
 "Send now":
   es: "Enviar ahora"
   pt-BR: "Enviar agora"
+"Resume":
+  es: "Reanudar"
+  pt-BR: "Retomar"
 "Reply to the agent":
   es: "Responde al agente"
   pt-BR: "Responda ao agente"
