@@ -96,6 +96,8 @@ pub struct Hub {
     pub(crate) v2: crate::v2::ui::Clients,
     /// What changed, for the watches of those clients ([`Hub::moves`]).
     moves: broadcast::Sender<Moved>,
+    /// The app asked its own service to stop ([`Hub::ask_stop`]).
+    stop: Arc<tokio::sync::Notify>,
 }
 
 /// Whether a session's agent is working, or waiting for the person: a turn is in progress. A turn that waits for the
@@ -288,6 +290,7 @@ impl Hub {
             beat: Arc::new(tokio::sync::Notify::new()),
             v2: crate::v2::ui::Clients::default(),
             moves: broadcast::channel(PUSH_QUEUE).0,
+            stop: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -298,6 +301,16 @@ impl Hub {
 
     pub(crate) fn moves(&self) -> broadcast::Receiver<Moved> {
         self.moves.subscribe()
+    }
+
+    /// The app asked its own service to stop (`host_stop`). Kept until [`Hub::stop_asked`] hears it.
+    pub fn ask_stop(&self) {
+        self.stop.notify_one();
+    }
+
+    /// Until the app asks its own service to stop ([`Hub::ask_stop`]).
+    pub async fn stop_asked(&self) {
+        self.stop.notified().await;
     }
 
     /// Until a turn starts while the last heartbeat said idle. Gateway sleeps an idle machine by the last report, so
@@ -509,6 +522,17 @@ struct WorktreeRoots {
 }
 
 impl Server {
+    /// `host_stop`: the app stops its own service, as SIGTERM does on Unix (Windows has no signals). The service
+    /// then stops its agents as on any stop. Only the app's own service takes it, and only from a client that passed
+    /// the token.
+    fn stop_service(&self, peer: Peer) -> Result<(), String> {
+        if self.local.is_none() || peer != Peer::Local {
+            return Err("Only the desktop app stops its own background service.".into());
+        }
+        self.hub.ask_stop();
+        Ok(())
+    }
+
     /// `host_worktree_roots`: only from the app whose service this is.
     fn worktree_roots(&self, args: Value) -> Result<(), String> {
         if self.local.is_none() {
@@ -563,6 +587,13 @@ impl Server {
                         Err(error) => Answer::Error(error),
                     },
                     None => Answer::Error(crate::secrets::UNAVAILABLE.into()),
+                },
+            },
+            nexus_remote::local::STOP_CALL => Reply {
+                id: request.id,
+                answer: match self.stop_service(peer) {
+                    Ok(()) => Answer::Ok(Value::Null),
+                    Err(error) => Answer::Error(error),
                 },
             },
             "host_status" => Reply {
@@ -1583,6 +1614,35 @@ pub(crate) mod tests {
             runners: None,
             tools_host: Some(host),
         }
+    }
+
+    /// The app's own service stops on `host_stop` from a client that passed the token; a server's host, or a client
+    /// Gateway relays, cannot stop it this way.
+    #[tokio::test]
+    async fn only_the_app_stops_its_own_service() {
+        let stop = |id| Request {
+            id,
+            call: nexus_remote::local::STOP_CALL.into(),
+            args: Value::Null,
+        };
+        let mut server = local_service(false);
+        let refused = server.answer(stop(1), Peer::Relayed).await;
+        assert!(matches!(refused.answer, Answer::Error(_)));
+        let asked = server.hub.clone();
+        let heard = nexus_task::spawn(async move { asked.stop_asked().await });
+        assert_eq!(
+            server.answer(stop(2), Peer::Local).await.answer,
+            Answer::Ok(Value::Null)
+        );
+        tokio::time::timeout(Duration::from_secs(5), heard)
+            .await
+            .expect("the stop is heard")
+            .expect("the listener ran");
+        server.local = None;
+        assert!(matches!(
+            server.answer(stop(3), Peer::Local).await.answer,
+            Answer::Error(_)
+        ));
     }
 
     #[tokio::test]

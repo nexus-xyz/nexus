@@ -1,5 +1,5 @@
 //! This harness refuses both launch routes before a process starts.
-//! The agent's own implementation will replace it.
+//! Sessions use Muse Code's own profiles over MSP.
 
 use nexus_agents::{AgentT, Muse};
 use serde_json::Value;
@@ -8,10 +8,20 @@ use super::{
     AccountFolders, AppTools, Harness, Instructions, LauncherDelivery, LinkedPolicy, McpDelivery, McpStatus,
     ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, effort_under,
 };
-use crate::acp::{Driver, Profile};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{McpServer, Values};
+use crate::muse::Driver;
+
+pub(crate) fn permission_profile(mode: PermissionMode) -> Option<&'static str> {
+    match mode {
+        PermissionMode::Plan => Some(":read-only"),
+        PermissionMode::AcceptEdits => Some(":ask-me"),
+        PermissionMode::Auto => Some(":auto-review"),
+        PermissionMode::BypassPermissions => Some(":unrestricted"),
+        PermissionMode::Default => None,
+    }
+}
 
 impl Harness for Muse {
     fn args(&self, _start: &Start, _run: &RunFacts) -> Vec<String> {
@@ -19,7 +29,7 @@ impl Harness for Muse {
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
-        Box::new(Driver::new(start, Profile::generic(self.label().to_owned())))
+        Box::new(Driver::new(start))
     }
 
     fn capabilities(&self, _version: Option<&str>) -> Option<AgentCapabilities> {
@@ -47,8 +57,8 @@ impl Harness for Muse {
             persistent_effort: false,
             cursor_starts_turn: false,
             local_only: true,
-            deny_reason_as_message: true,
-            steers_mid_turn: false,
+            deny_reason_as_message: false,
+            steers_mid_turn: true,
         }
     }
 
@@ -103,20 +113,30 @@ impl Harness for Muse {
         false
     }
 
-    fn mode_settings(&self, _mode: PermissionMode, _run: &RunFacts) -> ModeSettings {
-        ModeSettings(Vec::new())
+    fn mode_settings(&self, mode: PermissionMode, _run: &RunFacts) -> ModeSettings {
+        ModeSettings(
+            permission_profile(mode)
+                .into_iter()
+                .map(|profile| ("permissionProfile", profile.into()))
+                .collect(),
+        )
     }
 
     fn no_auto_reason(&self) -> Option<&'static str> {
-        Some("Muse Code has no Auto mode in this build.")
+        None
     }
 
     fn offered_modes(&self) -> &'static [PermissionMode] {
-        &[PermissionMode::Default]
+        &[
+            PermissionMode::Plan,
+            PermissionMode::AcceptEdits,
+            PermissionMode::Auto,
+            PermissionMode::BypassPermissions,
+        ]
     }
 
     fn default_mode(&self) -> PermissionMode {
-        PermissionMode::Default
+        PermissionMode::Plan
     }
 
     fn mode_change_requires_restart(&self, _started: PermissionMode, _next: PermissionMode) -> bool {
