@@ -176,6 +176,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_short_name_takes_its_version_from_the_description() {
+        let named = |name: &str, description: &str| {
+            parse(&json!({"response":{"subtype":"success", "response":{"models":[
+                {"value":"model", "displayName":name, "description":description}
+            ]}}}))
+            .expect("models")
+            .remove(0)
+            .name
+        };
+        // What Claude Code 2.1.354 answers in a new home, then once it has its own list.
+        assert_eq!(
+            named("Sonnet", "Sonnet 5.6 · Most efficient for simpler tasks"),
+            "Sonnet 5.6"
+        );
+        assert_eq!(named("Sonnet 5.6", "Most efficient for simpler tasks"), "Sonnet 5.6");
+        // The default says which model it is today: its own name stays.
+        assert_eq!(
+            named(
+                "Default (recommended)",
+                "Opus 5.6 · For complex work and everyday tasks"
+            ),
+            "Default (recommended)"
+        );
+        assert_eq!(named("Sonnet", "Sonnet for long sessions · Uses more"), "Sonnet");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn waits_for_an_agent_that_starts_slowly() {
