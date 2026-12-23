@@ -86,7 +86,11 @@ fn a_session_that_opens_before_its_machine_is_known_shows_its_files_then(cx: &mu
     cx.executor().allow_parking();
     let (workspace, _, cx) = setup(cx, &probe, &source, &Rpc::default());
     lifecycle::isolate_navigation(&workspace, cx);
-    workspace.update_in(cx, |workspace, window, cx| select(workspace, REMOTE, window, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        // The setup's own session leaves the pane, as it does when a person opens another one.
+        workspace.retire_files_view(cx);
+        select(workspace, REMOTE, window, cx)
+    });
     sync(&workspace, cx);
     workspace.update(cx, |workspace, _| workspace.fixture_open_files_pane());
     sync(&workspace, cx);
