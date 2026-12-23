@@ -42,7 +42,7 @@ pub(super) const MINE_ADDRESS: &str = "/settings/integrations#connectors";
 pub(super) const ORG_ADDRESS: &str = "/settings/connector-rules";
 
 pub(super) fn build_locked(window: &mut Window, cx: &mut App) -> AnyView {
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter connectors"));
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search by name or task"));
     ui::locked_page(cx, move |palette| {
         view::locked_toolbar(&input, palette).into_any_element()
     })
@@ -50,21 +50,28 @@ pub(super) fn build_locked(window: &mut Window, cx: &mut App) -> AnyView {
 
 pub fn build(ctx: Ctx, side: Side, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let view = cx.new(|cx| {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter connectors"));
-        let filter_changes = cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        });
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search by name or task"));
+        let filter_changes = cx.subscribe_in(
+            &filter,
+            window,
+            |page: &mut ConnectorsPage, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } if page.side == Side::Mine => page.open_result(window, cx),
+                _ => {}
+            },
+        );
         let mut page = ConnectorsPage {
             ctx,
             side,
+            gallery: gallery::Gallery::default(),
+            columns: 1,
             abilities: HashMap::new(),
             abilities_open: None,
             me: Load::Loading,
             catalog: Load::Loading,
             connections: Load::Loading,
             availability: None,
+            access_review: None,
             chat: None,
             open: None,
             inputs: HashMap::new(),
@@ -72,6 +79,8 @@ pub fn build(ctx: Ctx, side: Side, window: &mut Window, cx: &mut App) -> Option<
             confirm: None,
             notice: None,
             refresh_errors: HashMap::new(),
+            revision: 0,
+            accounts_revision: 0,
             filter,
             _filter_changes: filter_changes,
             unfolded: Vec::new(),
@@ -120,8 +129,10 @@ pub fn row_anchor(connector: &str) -> Option<&'static str> {
     }
 }
 
+mod access_review;
 /// Discover (`assistant_views/discover.rs`) reads its `short_line` too.
 pub(super) mod cards;
+mod gallery;
 mod mine_view;
 mod model;
 mod org_view;
@@ -129,6 +140,7 @@ mod shelves;
 mod state;
 #[cfg(test)]
 mod tests;
+mod tiles;
 mod view;
 
 #[cfg(test)]

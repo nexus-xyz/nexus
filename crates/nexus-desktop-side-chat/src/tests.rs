@@ -345,6 +345,8 @@ fn delete_asks_inside_the_menu_and_keep_closes_it(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn queued_messages_wait_over_the_composer_not_in_the_history(cx: &mut TestAppContext) {
+    // The tray slides open on the wall clock. Reduced motion draws it open at once.
+    cx.update(|cx| cx.set_reduce_motion(true));
     let (panel, cx) = panel(cx);
     let chat = panel.read_with(cx, |panel, _| panel.chat.clone());
     chat.update(cx, |chat, cx| {
@@ -479,7 +481,7 @@ fn command_permission_uses_a_card_and_keeps_the_draft(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("side-allow").is_some());
     assert!(cx.debug_bounds("side-deny").is_some());
     assert_eq!(
-        crate::models::permission_rules::payload("Bash", &serde_json::json!({"command":"cargo test\n--workspace"})),
+        crate::models::permission_rules::payload(&serde_json::json!({"command":"cargo test\n--workspace"})),
         "cargo test\n--workspace"
     );
     chat.read_with(cx, |chat, cx| {

@@ -21,6 +21,10 @@ mod reply_recovery;
 #[path = "tests/draft_order.rs"]
 mod draft_order;
 
+#[cfg(test)]
+#[path = "tests/lost_push.rs"]
+mod lost_push;
+
 /// The stand-in host's sessions: what `wb_overview` and `wb_thread_page` read, and the pushes it sends.
 #[derive(Default)]
 pub struct Host {
@@ -46,8 +50,10 @@ pub struct Host {
     pub memory: Vec<(Value, usize)>,
     /// `host_memory` is refused by the host (as an older host, or a failed write), and its copy is not taken.
     pub refuse_memory: bool,
-    /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save` and `wb_schedule_delete` change them.
+    /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save`, `wb_schedule_pause` and `wb_schedule_delete` change them.
     pub schedules: Vec<Value>,
+    /// An older host, which does not know `wb_schedule_pause`.
+    pub no_schedule_pause: bool,
     events: Vec<Value>,
     events_reads: Vec<(String, i64)>,
     /// A durable event logged after catch-up and visible in the next reply refresh page.
@@ -379,6 +385,17 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
             if saved["enabled"] == false {
                 saved["nextRunAt"] = Value::Null;
             }
+            Ok(saved.clone())
+        }
+        "wb_schedule_pause" if host.no_schedule_pause => Err("Unknown command wb_schedule_pause.".into()),
+        "wb_schedule_pause" => {
+            let saved = host
+                .schedules
+                .iter_mut()
+                .find(|schedule| schedule["id"] == args["scheduleId"])
+                .ok_or("That schedule no longer exists.")?;
+            saved["enabled"] = json!(false);
+            saved["nextRunAt"] = Value::Null;
             Ok(saved.clone())
         }
         "wb_schedule_delete" => {

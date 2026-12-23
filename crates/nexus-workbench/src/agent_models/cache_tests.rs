@@ -30,7 +30,7 @@ impl Machine for Lists {
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
         AgentInfo {
             agent,
-            path: None,
+            path: (agent == SessionAgent::Antigravity).then(|| "/bin/agy".into()),
             version: Some("1.5.23".into()),
             models: None,
             problem: None,
@@ -41,9 +41,9 @@ impl Machine for Lists {
         Box::pin(async { false })
     }
 
-    fn discover_models(&self, info: &AgentInfo, _: &str) -> BoxFuture<'static, Option<Vec<Model>>> {
+    fn discover_models(&self, info: &AgentInfo, _: &str) -> BoxFuture<'static, Result<Option<Vec<Model>>>> {
         if info.agent != SessionAgent::Antigravity {
-            return Box::pin(async { None });
+            return Box::pin(async { Ok(None) });
         }
         let models = self
             .answers
@@ -56,7 +56,7 @@ impl Machine for Lists {
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
-            models
+            Ok(models)
         })
     }
 }
@@ -174,6 +174,32 @@ async fn unknown_model_refresh_reuses_the_catalog_a_concurrent_caller_refreshed(
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_tool_timeout_only_reuses_a_catalog_from_the_same_path() {
+    let agent = SessionAgent::Antigravity;
+    let delay = TOOL_DISCOVERY_TIMEOUT + Duration::from_secs(1);
+    for (path, expected) in [("/bin/agy", Some(list("neon"))), ("/old/agy", None)] {
+        let mut machine = probe_answers([Some(list("carbon"))]);
+        machine.delay = delay;
+        let mut info = machine.agent(agent);
+        info.path = Some(path.into());
+        info.models = Some(list("neon"));
+        let cache = Arc::new(Cache::new(Arc::new(machine)));
+        cache.entries.lock().expect("entries").insert(
+            agent,
+            Entry {
+                at: Instant::now() - TTL,
+                info,
+            },
+        );
+
+        let start = tokio::time::Instant::now();
+        let tool = cache.get(agent).await;
+        assert!((TOOL_DISCOVERY_TIMEOUT..delay).contains(&start.elapsed()));
+        assert_eq!(tool.ok().and_then(|entry| entry.info.models), expected);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_picker_can_finish_a_discovery_past_the_tool_deadline() {
     let mut machine = probe_answers([Some(list("neon"))]);
     machine.delay = TOOL_DISCOVERY_TIMEOUT + Duration::from_secs(1);
@@ -187,4 +213,18 @@ async fn the_picker_can_finish_a_discovery_past_the_tool_deadline() {
         .find(|info| info.agent == agent)
         .expect("Antigravity catalog");
     assert_eq!(info.models, Some(list("neon")));
+}
+
+/// A start waits for no agent: it takes what an earlier read found, or no models.
+#[tokio::test]
+async fn known_reads_no_models_and_keeps_those_already_read() {
+    let agent = SessionAgent::Antigravity;
+    let cache = Arc::new(Cache::new(Arc::new(probe_answers([Some(list("gemini"))]))));
+    let cold = cache.known(agent).await.expect("installed");
+    assert_eq!((cold.path.as_deref(), cold.models), (Some("/bin/agy"), None));
+    cache.get(agent).await.expect("models");
+    assert_eq!(
+        cache.known(agent).await.expect("installed").models,
+        Some(list("gemini"))
+    );
 }

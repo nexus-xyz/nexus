@@ -1,0 +1,27 @@
+{
+  "name": "workspace-shared-extras",
+  "about": "A person the session is shared with gets no file outside its folder, no pull request, no repository inside a folder without one, and no names of ignored files.",
+  "covers": ["workspace", "access"],
+  "needs": ["workspace", "guest"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"},
+    "workspace": {"files": {"a.txt": {"text": "new\n", "was": "old\n"}, "secret.env": {"text": "x\n", "git": "ignored"}}}}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:guestToken", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "readSessionOutput", "args": {"session": "cs_a", "path": "/etc/hosts"}}},
+    {"expect": {"id": 1, "error": {"type": "permission_error", "code": "owner_only"}}},
+    {"send": {"id": 2, "call": "openSessionPullRequest", "args": {"session": "cs_a", "title": "Mine", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "error": {"type": "permission_error", "code": "owner_only"}}},
+    {"send": {"id": 3, "call": "listSessionFiles", "args": {"session": "cs_a", "recursive": true}}},
+    {"expect": {"id": 3, "ok": {"entries": [{"path": "a.txt"}]}}},
+    {"send": {"id": 4, "call": "listSessionDiffs", "args": {"session": "cs_a", "against": {"kind": "head"}}}},
+    {"expect": {"id": 4, "ok": {"diffs": [{"file": {"path": "a.txt"}}], "next": "$absent"}}},
+    {"send": {"id": 5, "call": "getSessionGit", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 5, "ok": {"repository": true, "folder": "$absent"}}},
+    {"send": {"id": 6, "call": "getSessionGit", "args": {"session": "cs_a", "repo": "api"}}},
+    {"expect": {"id": 6, "error": {"type": "permission_error", "code": "path_private", "param": "repo"}}},
+    {"send": {"id": 7, "call": "getSessionChanges", "args": {"session": "cs_a", "against": {"kind": "head"}, "repo": "api"}}},
+    {"expect": {"id": 7, "error": {"type": "permission_error", "code": "path_private", "param": "repo"}}},
+    {"expectQuiet": null}
+  ]
+}

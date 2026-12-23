@@ -67,9 +67,11 @@ pub fn data_dir() -> Option<PathBuf> {
 }
 
 /// The custom ACP registry, inside the home folder that the agent sandbox closes.
+pub const LOCAL_ACP_DIR: &str = ".nexus/local-acp";
+
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 pub(crate) fn local_acp_dir(home: &std::path::Path) -> PathBuf {
-    home.join(".nexus").join("local-acp")
+    home.join(LOCAL_ACP_DIR)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -145,8 +147,9 @@ pub struct IsolatedAppSettings(std::marker::PhantomData<std::rc::Rc<()>>);
 #[cfg(any(test, feature = "test-support"))]
 impl IsolatedAppSettings {
     pub fn new() -> Self {
-        // The ui reads its choices from these files too, not from memory (`ui/saved.rs`).
-        crate::ui_saved::install();
+        // The ui reads its choices from these files too, not from memory (`ui/saved.rs`), through the platform `main`
+        // installs.
+        crate::ui_platform::install();
         TEST_APP_SETTINGS.with_borrow_mut(|dir| {
             assert!(dir.is_none());
             *dir = Some(tempfile::tempdir().expect("test app settings directory"));
@@ -493,6 +496,29 @@ pub fn save_board_groups(scope: &str, value: Value) {
             } else {
                 scopes.insert(scope.to_owned(), value);
             }
+        }
+    });
+}
+
+/// The conversations with messages the person has not seen, and the Board's place they were read at, for the exact
+/// Board and signed-in actor.
+pub fn board_unread(scope: &str) -> Option<Value> {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return None;
+    }
+    stored_setting("boardUnread").and_then(|marks| marks.get(scope).cloned())
+}
+
+pub fn save_board_unread(scope: &str, value: Value) {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        let scopes = stored.entry("boardUnread").or_insert_with(|| serde_json::json!({}));
+        if let Some(scopes) = scopes.as_object_mut() {
+            scopes.insert(scope.to_owned(), value);
         }
     });
 }
@@ -1092,7 +1118,7 @@ thread_local! {
 static SIDEBAR_TEAM: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
 
 /// Settings › Appearance's "New design" (`newDesign`): the sidebar splits into a rail of tabs (Work, Chat, Inbox,
-/// Board, Artifacts) and the list of the tab picked (the app's `sidebar_rail.rs`). Off by default; on keeps `true`.
+/// Artifacts) and the list of the tab picked (the app's `sidebar_rail.rs`). Off by default; on keeps `true`.
 /// The sidebar reads it while it draws, so the value is kept in memory, as `agent_logos`'s.
 pub fn new_design() -> bool {
     #[cfg(any(test, feature = "test-support"))]

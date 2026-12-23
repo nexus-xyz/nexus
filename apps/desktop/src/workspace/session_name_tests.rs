@@ -356,3 +356,41 @@ fn custom_agent_name_reaches_the_row_hover_card_and_meter(cx: &mut TestAppContex
     assert!(cx.debug_bounds("code-meter-Agent=Local review profile").is_some());
     assert!(cx.debug_bounds("code-meter-Who pays=Local agent").is_some());
 }
+
+#[test]
+fn custom_model_chip_uses_profile_name_or_falls_back() {
+    use nexus_workbench::event::SessionAgent::Acp;
+
+    let mut row = session("custom");
+    let chip = |row: &crate::code::CodeSession| {
+        crate::workspace::code_dock::code_model_chip_label(row, None, false, None, &[])
+    };
+    assert_eq!(chip(&row), nexus_workbench::driver::label(row.agent));
+    row.agent = Acp;
+    assert_eq!(chip(&row), crate::code::CUSTOM_AGENT_LABEL);
+    let profile = "Hermes Agent";
+    row.profile_name = Some(profile.into());
+    assert_eq!(chip(&row), profile);
+}
+
+#[gpui_kit::test]
+fn open_custom_picker_shows_which_profile_chooses_the_model(cx: &mut TestAppContext) {
+    use crate::workspace::code_dock::Menu;
+    use nexus_workbench::event::SessionAgent;
+
+    let mut row = session("custom");
+    row.agent = SessionAgent::Acp;
+    row.profile_name = Some("Hermes Agent".into());
+    let data = tempfile::tempdir().unwrap();
+    let (runner, _events) = crate::code_run::test_runner(data.path().to_path_buf(), "picker-test");
+    let (workspace, cx) = workspace_with("custom", "Test session", vec![row], cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace.runner = Some(std::rc::Rc::new(runner));
+        workspace.toggle_dock_menu(Menu::Model, cx);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("Hermes Agent chooses its own model.").is_some());
+    assert!(cx.debug_bounds("launch-model-list").is_none());
+}

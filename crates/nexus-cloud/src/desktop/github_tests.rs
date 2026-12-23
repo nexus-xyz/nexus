@@ -60,9 +60,7 @@ impl CloudEnv for TestEnv {
     }
 
     fn source(&self) -> Source {
-        Source::Local {
-            path: self.data.join("unused"),
-        }
+        Source::release("http://127.0.0.1:1", "1.0.0+test", None)
     }
 
     fn fetch(&self) -> Option<Fetch> {

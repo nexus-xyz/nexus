@@ -33,8 +33,6 @@ import type {
   E2eDevice,
   RegisterDeviceRequest,
   RevokeDeviceRequest,
-  DeviceNoticesResponse,
-  DismissNoticeRequest,
   DeviceReset,
   DeviceResetResponse,
   CancelDeviceResetRequest,
@@ -182,6 +180,7 @@ import type {
   OrgBudgetChange,
   BillingResponse,
   ReferralList,
+  MissionList,
   BillingStatementResponse,
   BuyCreditsResponse,
   BillingOperation,
@@ -246,9 +245,12 @@ import type {
   VoiceToken,
   Whoami,
 } from "./api";
+import { newIdempotencyKey } from "./idempotency-key";
 import { Etags, needsIfMatch, readPathOf, readsFirst } from "./if-match";
 import type { SearchQuery, SearchResponse } from "./search";
 import { readServerConsent, SESSION_SERVER_VIEWER, type ServerConsent, type ServerEventPage, type ServerSessionPage } from "./session-server-protocol";
+
+export { newIdempotencyKey } from "./idempotency-key";
 
 export type Fetch = (input: Request | string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -795,10 +797,6 @@ export function createCoreClient(options: CoreClientOptions) {
     recoverE2eDevice: (body: RecoverDeviceRequest) => call<E2eDevice>("POST", "/v1/devices/recover", body),
     approveE2eDevice: (id: string, body: ApproveDeviceRequest) => call<E2eDevice>("POST", `/v1/devices/${encodeURIComponent(id)}/approve`, body),
     revokeE2eDevice: (id: string, body: RevokeDeviceRequest) => call<E2eDevice>("POST", `/v1/devices/${encodeURIComponent(id)}/revoke`, body),
-    /** The devices you added lately, newest first, for your other devices to confirm or remove. */
-    e2eNotices: (signal?: AbortSignal) => call<DeviceNoticesResponse>("GET", "/v1/devices/notices", undefined, undefined, signal),
-    /** "It was me": hides the notice of device `id`, signed by an older trusted device (`noticeDismissMessage`). */
-    dismissE2eNotice: (id: string, body: DismissNoticeRequest) => call<void>("POST", `/v1/devices/${encodeURIComponent(id)}/notice/dismiss`, body),
     /** The open reset of your devices that an admin started, or null. */
     e2eDeviceReset: (signal?: AbortSignal) => call<DeviceResetResponse>("GET", "/v1/devices/reset", undefined, undefined, signal),
     /** Cancels the open reset, signed by one of your trusted devices (`resetCancelMessage`). */
@@ -941,6 +939,14 @@ export function createCoreClient(options: CoreClientOptions) {
       if (options.apiKey) headers.authorization = `Bearer ${options.apiKey}`;
       if (options.client) headers["x-nexus-client"] = options.client;
       return open(`${base.replace(/^http/, "ws")}/v1/cloud/machines/${encodeURIComponent(machineId)}/connect`, headers);
+    },
+    /**
+     * The core protocol's socket (`GET /v1/core`). `open` gets its address and the token, which goes in the hello and
+     * never in the address.
+     */
+    coreConnect: <T>(open: (url: string, token: string) => T): T => {
+      if (!/^https?:\/\//.test(base) || !options.apiKey) throw new Error("The core protocol needs the Gateway's full address and a sign-in.");
+      return open(`${base.replace(/^http/, "ws")}/v1/core`, options.apiKey);
     },
     /**
      * A private link to a port on your cloud machine (a dev server's preview, until the machine sleeps), or to its
@@ -1211,6 +1217,8 @@ export function createCoreClient(options: CoreClientOptions) {
     plansCatalog: (signal?: AbortSignal) => call<unknown>("GET", "/v1/plans/catalog", undefined, undefined, signal),
     /** Rust gateway, everyone: your referral code and the people who joined through it, a page at a time (a Gateway without it answers 404). */
     referrals: (cursor?: string) => call<ReferralList>("GET", `/v1/referrals${search({ cursor })}`),
+    /** Rust gateway, everyone: your missions, and the discount they unlock when you joined through a person's link (a Gateway without it answers 404). */
+    missions: () => call<MissionList>("GET", "/v1/missions"),
     /** Rust gateway, owners: a Stripe Checkout link that saves a card; open `url` before `expiresAt`. */
     startPaymentMethodSetup: () => call<PaymentMethodSetupResponse>("POST", "/v1/billing/payment-method"),
     /** The same card setup as a form inside Nexus UI's billing page; Stripe's own page when Gateway can't. */
@@ -1622,12 +1630,6 @@ async function* chatEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<Cha
     }
     if (done) break;
   }
-}
-
-/** A fresh idempotency key: a UUID where the runtime has `crypto.randomUUID`, else time and randomness (React Native). */
-export function newIdempotencyKey(): string {
-  const random = globalThis.crypto?.randomUUID?.();
-  return random ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 }
 
 /**

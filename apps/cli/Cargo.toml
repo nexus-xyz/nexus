@@ -10,6 +10,7 @@ license = "MIT"
 # One test binary (`tests/it.rs`), not one per file.
 autotests = false
 build = "build.rs"
+default-run = "nexus"
 
 [lib]
 name = "nexus_cli"
@@ -18,6 +19,13 @@ path = "src/lib.rs"
 [[bin]]
 name = "nexus"
 path = "src/main.rs"
+
+[[bin]]
+# The workbench's stand-in `claude`, built here too so this crate's tests can launch it. Not shipped: release builds
+# take `--bin nexus`.
+name = "fake-claude"
+path = "../../crates/nexus-workbench/src/bin/fake-claude.rs"
+test = false
 
 [features]
 # Use `--no-default-features` to build without Grok, or add `--features grok` to include it.
@@ -28,6 +36,9 @@ staff = []
 plans = []
 # Grok on the person's subscription (`nexus grok`, `--agent grok`).
 grok = ["nexus-workbench/grok"]
+copilot = ["nexus-workbench/copilot"]
+vibe = ["nexus-workbench/vibe"]
+muse = ["nexus-workbench/muse"]
 # `nexus pages publish`/`update` print the page's short link, `<Nexus UI>/a/<page id>`, not `/app/<org>/pages/<id>`.
 # Off until the production Gateway serves `GET /v1/pages/{id}/link`. To ship it, add "page-short-links" to `default`.
 page-short-links = []
@@ -39,6 +50,10 @@ nexus-credentials.workspace = true
 # `nexus chat --image`: the files as base64 (the workspace's pin, which nexus-client already builds).
 base64.workspace = true
 nexus-client = { workspace = true, features = ["blocking", "mcp", "runner"] }
+# `nexus sessions` for cloud sessions: Gateway's core protocol (src/sessions_cloud.rs).
+nexus-protocol.workspace = true
+nexus-protocol-client.workspace = true
+nexus-task = { path = "../../crates/nexus-task" }
 serde.workspace = true
 serde_json.workspace = true
 reqwest = { workspace = true, features = ["blocking", "rustls-no-provider"] }
@@ -55,6 +70,10 @@ unicode-width.workspace = true
 nexus-agent-memory.workspace = true
 # `opencode`: `nexus opencode` keeps a session log too (src/opencode_remote.rs).
 nexus-workbench = { workspace = true, features = ["memory-mcp", "opencode"] }
+# `nexus sessions` with no desktop app: the engine that runs the sessions, and how to start and reach it
+# (src/sessions_engine.rs).
+nexus-host = { path = "../../crates/nexus-host" }
+nexus-remote = { path = "../../crates/nexus-remote" }
 # `nexus agy` reads its calls' token counts from agy's conversation file (src/antigravity_usage.rs). nexus-workbench's
 # range and features, so the lock keeps the one rusqlite it already has.
 rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }
@@ -80,6 +99,7 @@ tokio-tungstenite.workspace = true
 portable-pty = "=0.9.0"
 
 [dev-dependencies]
+nexus-protocol-fake = { path = "../../crates/nexus-protocol-fake" }
 axum.workspace = true
 
 [[test]]

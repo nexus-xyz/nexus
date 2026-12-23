@@ -1,6 +1,7 @@
 import { newIdempotencyKey, type CoreClient } from "@nexus/kit";
-import { openCloudRelay, relayApprove, relayRename, relaySend, relaySendFiles, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelayApproval, type RelayFile, type RelaySocket } from "@nexus/kit/cloud-relay";
+import { openCloudRelay, relayApprove, relayRename, relayReserveSleep, relaySend, relaySendFiles, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelayApproval, type RelayFile, type RelaySocket, type SleepReservation } from "@nexus/kit/cloud-relay";
 import { steerRoute, type CloudRow } from "./cloud-sessions";
+import type { SessionCommands } from "./core-session";
 
 type Core = Pick<CoreClient, "sendCloudSessionMessage" | "answerCloudSession" | "stopCloudSession" | "cloudMachine" | "wakeCloudMachine" | "cloudMachineConnect">;
 export type SteerTarget = Pick<CloudRow, "sessionId" | "machineId" | "threadId">;
@@ -12,9 +13,12 @@ export const WAKE_EVERY_MS = 3_000;
 /**
  * Steers one cloud session from the phone: Send, an approval's answer and Stop (`steerRoute` says which way each
  * goes). The stream to the machine's host opens on the first action and stays open for the next, until `close`. A
- * machine that sleeps is woken first, and the phone waits for its host. No React Native, so vitest runs it.
+ * machine that sleeps is woken first, and the phone waits for its host. While the screen follows the session over the core
+ * protocol, `commands` takes what it can first. No React Native, so vitest runs it.
  */
 export class CloudSteer {
+  /** The session's commands over the core protocol, while its screen follows it that way. */
+  commands: SessionCommands | undefined;
   private relay: CloudRelay | undefined;
   private opening: Promise<CloudRelay> | undefined;
   private closed = false;
@@ -30,7 +34,7 @@ export class CloudSteer {
   async send(target: SteerTarget, text: string, queued: boolean, files: readonly RelayFile[] = []): Promise<void> {
     if (steerRoute("send", target, files.length > 0) === "gateway") {
       if (this.sendKey?.text !== text) this.sendKey = { text, key: newIdempotencyKey() };
-      await this.core.sendCloudSessionMessage(target.sessionId!, { text }, this.sendKey.key);
+      if (!await this.commands?.send(text, this.sendKey.key)) await this.core.sendCloudSessionMessage(target.sessionId!, { text }, this.sendKey.key);
       this.sendKey = undefined;
       return;
     }
@@ -43,6 +47,7 @@ export class CloudSteer {
   }
 
   async approve(target: SteerTarget, approval: RelayApproval): Promise<void> {
+    if (target.sessionId && !approval.answers && await this.commands?.answer(approval.requestId, approval.decision, approval.message)) return;
     if (steerRoute("approve", target, approval) === "gateway") {
       const decision = approval.decision === "deny" ? "deny" : "allow";
       await this.core.answerCloudSession(target.sessionId!, { requestId: approval.requestId, decision, message: approval.message });
@@ -51,8 +56,9 @@ export class CloudSteer {
     await relayApprove(await this.host(target), thread(target), approval);
   }
 
-  /** Stop interrupts the current turn through the host. The next message continues the session. */
+  /** Stop interrupts the current turn: over the core protocol, else through the host. The next message continues the session. */
   async stop(target: SteerTarget): Promise<"interrupted" | "unreachable"> {
+    if (target.sessionId && await this.commands?.interrupt()) return "interrupted";
     let relay: CloudRelay;
     try {
       relay = await this.host(target);
@@ -95,6 +101,20 @@ export class CloudSteer {
   ): Promise<T> {
     const threadId = thread(target);
     return run(await this.host(target, onWake), threadId);
+  }
+
+  /**
+   * Reserves machine `machineId` for a sleep through its host (`relayReserveSleep`). It never wakes the machine. A host
+   * the phone cannot reach now holds no turn it could cut, so the sleep goes ahead unchecked.
+   */
+  async reserveSleep(machineId: string): Promise<SleepReservation> {
+    let relay: CloudRelay;
+    try {
+      relay = this.relay?.open() ? this.relay : await this.dial(machineId);
+    } catch {
+      return { kind: "unchecked" };
+    }
+    return relayReserveSleep(relay);
   }
 
   /** Closes the stream; the next action opens it again. */

@@ -1,7 +1,9 @@
 //! Shared coding-agent lookup and Gateway model selection for desktop hosts.
 
 pub mod gateway;
+pub mod session_end;
 
+use crate::api::AgentInfo;
 use crate::driver::label;
 use crate::event::{SessionAgent, SessionKind, Via};
 use crate::harness::harness;
@@ -15,8 +17,10 @@ use nexus_client::{Client, agents, auto_route};
 use nexus_providers::{CatalogModelId, ModelOffer, Room};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 /// List prices per million tokens: (input, output), by the names the agents use.
 pub type Prices = HashMap<String, (f64, f64)>;
@@ -46,6 +50,35 @@ impl Catalog {
     pub fn id(&self, model: &str) -> Option<CatalogModelId> {
         self.ids.get(&model_key(model)).cloned()
     }
+
+    /// One call's list price in USD on `model`: its own prices, else those of the longest catalog id it starts with
+    /// (a dated release of a priced model). None when no price matches.
+    pub fn price(&self, model: &str, usage: &crate::event::Usage) -> Option<f64> {
+        let key = model_key(model);
+        let (input, output) = self.prices.get(&key).copied().or_else(|| {
+            self.prices
+                .iter()
+                .filter(|(id, _)| key.starts_with(id.as_str()))
+                .max_by_key(|(id, _)| id.len())
+                .map(|(_, price)| *price)
+        })?;
+        Some(list_price(input, output, usage))
+    }
+
+    /// One call's price at the highest input and the highest output price of any model: never below what the call
+    /// cost. None with an empty catalog.
+    pub fn top_price(&self, usage: &crate::event::Usage) -> Option<f64> {
+        let input = self.prices.values().map(|(input, _)| *input).reduce(f64::max)?;
+        let output = self.prices.values().map(|(_, output)| *output).reduce(f64::max)?;
+        Some(list_price(input, output, usage))
+    }
+}
+
+/// One call at these prices per million tokens, cache reads at a tenth of input and writes at 1.25 times.
+fn list_price(input: f64, output: f64, usage: &crate::event::Usage) -> f64 {
+    let input_tokens =
+        usage.input_tokens as f64 + usage.cache_read_tokens as f64 * 0.1 + usage.cache_write_tokens as f64 * 1.25;
+    (input_tokens * input + usage.output_tokens as f64 * output) / 1_000_000.0
 }
 
 /// Loads the catalog's priced models from Gateway. A model with no list price is left out, as Auto does not offer it.
@@ -53,6 +86,16 @@ pub async fn load_catalog(client: &Client) -> Catalog {
     match client.get("/v1/models?status=all").await {
         Ok(models) => catalog_of(&models),
         Err(_) => Catalog::default(),
+    }
+}
+
+/// Replaces `known` with Gateway's catalog now. A failed or empty answer keeps the prices already known.
+pub async fn refresh_catalog(client: &Client, known: &RwLock<Catalog>) {
+    let catalog = load_catalog(client).await;
+    if !catalog.is_empty()
+        && let Ok(mut held) = known.write()
+    {
+        *held = catalog;
     }
 }
 
@@ -107,6 +150,66 @@ pub fn find(agent: SessionAgent, env: &HashMap<String, String>, cwd: &Path) -> O
         SessionKind::Nexus => crate::nexus_runtime::select(env).ready().map(Path::to_path_buf),
         SessionKind::Acp => None,
     }
+}
+
+/// An agent on this computer: where it is and its version, its models not read yet.
+pub fn agent_info(agent: SessionAgent, env: &HashMap<String, String>, cwd: &Path) -> AgentInfo {
+    // Nexus's own agent is no coding agent: it is the nexus CLI.
+    if agent == SessionAgent::Nexus {
+        return crate::nexus_runtime::info(&crate::nexus_runtime::select(env));
+    }
+    let path = find(agent, env, cwd);
+    let search = env.get("PATH").map_or("", String::as_str);
+    let (version, problem) = match agent.coding().zip(path.as_deref()) {
+        Some((agent, path)) => match version(agent, path, search) {
+            Ok(version) => (version, None),
+            Err(error) => (None, Some(error.to_string())),
+        },
+        None => (None, None),
+    };
+    AgentInfo {
+        agent,
+        path: path.map(|path| path.to_string_lossy().to_string()),
+        version,
+        models: None,
+        problem,
+    }
+}
+
+/// `<path> --version`, once per agent and path, giving up after five seconds. An error preparing the sandbox is not
+/// kept, so the next call tries again.
+fn version(agent: nexus_agents::Agent, path: &Path, search: &str) -> io::Result<Option<String>> {
+    type Versions = HashMap<(nexus_agents::Agent, PathBuf), Option<String>>;
+    static VERSIONS: OnceLock<Mutex<Versions>> = OnceLock::new();
+    let versions = VERSIONS.get_or_init(Default::default);
+    let key = (agent, path.to_path_buf());
+    if let Some(known) = versions.lock().ok().and_then(|versions| versions.get(&key).cloned()) {
+        return Ok(known);
+    }
+    let found = version_of(agent, path, search)?;
+    if let Ok(mut versions) = versions.lock() {
+        versions.insert(key, found.clone());
+    }
+    Ok(found)
+}
+
+fn version_of(agent: nexus_agents::Agent, path: &Path, search: &str) -> io::Result<Option<String>> {
+    let mut version = crate::process::command(path);
+    version.arg("--version").env("PATH", search);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let version = nexus_local_agents::probe::command(agent, version, true, deadline)?;
+    let Some((status, stdout)) = crate::process::stdout_before(version, deadline) else {
+        return Ok(None);
+    };
+    if !status.success() {
+        return Ok(None);
+    }
+    // Only the first line: a leftover process may print into the output after the command exited.
+    Ok(stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned))
 }
 
 /// The model as the agent names it: Claude Code and Codex take their provider's own id; Nexus's agent takes the
@@ -324,6 +427,8 @@ pub async fn plan_reading(
         nexus_local_agents::agents::local(coding)
             .models(program, path_env, None, None)
             .await
+            .ok()
+            .flatten()
             .unwrap_or_default()
     } else {
         auto.installed
@@ -648,7 +753,7 @@ pub(crate) fn strip_gateway_env(env: &mut HashMap<String, String>) {
 }
 
 /// Checks the local login using the same environment as the child. A check that gives no answer in time (a slow
-/// network, a busy computer) does not stop the start: the agent starts, and its own sign-in error says what is wrong.
+/// network, a busy computer) lets the agent start. A sandbox preparation error stops the start.
 pub(crate) async fn check_local_subscription(
     agent: SessionAgent,
     payer: Option<crate::computer::BillingPayer>,
@@ -670,7 +775,7 @@ pub(crate) async fn check_local_subscription(
         nexus_local_agents::check_login(coding, &spawn.program, &spawn.env, &spawn.cwd)
     })
     .await
-    .map_err(|_| format!("Could not verify the {} subscription sign-in.", label(agent)))?;
+    .map_err(|_| format!("Could not verify the {} subscription sign-in.", label(agent)))??;
     let login = match checked {
         Some(LoginCheck::NoAnswer) => return Ok(()),
         Some(LoginCheck::Read(login)) => Some(login),
@@ -760,8 +865,12 @@ pub async fn open_session(
         Ok(key) => key,
         Err(error) => {
             // The agent never starts: the session closes, as one that could not start does.
-            let end = format!("/v1/agents/sessions/{}/end", nexus_client::url::enc(&session_id));
-            let _ = client.post(&end, json!({ "exitCode": 1, "durationMs": 0 })).await;
+            let _ = client
+                .post(
+                    &session_end::path(&session_id),
+                    json!({ "exitCode": 1, "durationMs": 0 }),
+                )
+                .await;
             return Err(error);
         }
     };
@@ -932,6 +1041,10 @@ pub async fn launch(
 mod tools_key_tests;
 
 #[cfg(test)]
+#[path = "agent_launch/price_tests.rs"]
+mod price_tests;
+
+#[cfg(test)]
 mod conversation_tests {
     use super::conversation_of;
 
@@ -947,8 +1060,13 @@ mod conversation_tests {
     }
 }
 
+#[cfg(test)]
+#[path = "agent_launch/test_gateway.rs"]
+pub(crate) mod test_gateway;
+
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
+    pub(crate) use super::test_gateway::fake_gateway;
     use super::*;
     use nexus_agents::Agent;
     use nexus_client::agents::{LaunchOptions, Route};
@@ -1255,68 +1373,6 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(dir).expect("remove temporary directory");
     }
 
-    pub(crate) async fn fake_gateway<R: Into<Option<(u16, Value)>>>(
-        handler: impl Fn(&str, &str) -> R + Send + Sync + 'static,
-    ) -> (String, tokio::task::JoinHandle<()>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let handler = std::sync::Arc::new(handler);
-        let task = nexus_task::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let handler = handler.clone();
-                nexus_task::spawn(async move {
-                    let mut buf = Vec::new();
-                    let mut chunk = [0u8; 4096];
-                    let mut header_end = None;
-                    let mut content_len = 0usize;
-                    while let Ok(n) = stream.read(&mut chunk).await {
-                        if n == 0 {
-                            break;
-                        }
-                        buf.extend_from_slice(&chunk[..n]);
-                        if header_end.is_none()
-                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-                        {
-                            header_end = Some(pos + 4);
-                            let head = String::from_utf8_lossy(&buf[..pos]);
-                            for line in head.lines() {
-                                if let Some((k, v)) = line.split_once(':')
-                                    && k.eq_ignore_ascii_case("content-length")
-                                {
-                                    content_len = v.trim().parse().unwrap_or(0);
-                                }
-                            }
-                        }
-                        if let Some(end) = header_end
-                            && buf.len() >= end + content_len
-                        {
-                            break;
-                        }
-                    }
-                    let Some(end) = header_end else { return };
-                    let head = String::from_utf8_lossy(&buf[..end]);
-                    let path = head
-                        .lines()
-                        .next()
-                        .and_then(|line| line.split_whitespace().nth(1))
-                        .unwrap_or("/");
-                    let body = String::from_utf8_lossy(&buf[end..buf.len().min(end + content_len)]);
-                    let Some((status, payload)) = handler(path, &body).into() else {
-                        return;
-                    };
-                    let json = payload.to_string();
-                    let resp = format!(
-                        "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
-                        json.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes()).await;
-                });
-            }
-        });
-        (format!("http://{addr}"), task)
-    }
-
     pub(crate) fn auto_request(via: Via) -> crate::LaunchRequest {
         crate::LaunchRequest {
             thread_id: "t".into(),
@@ -1344,6 +1400,72 @@ pub(crate) mod tests {
             fast: false,
         }
     }
+
+    #[cfg(any(feature = "copilot", feature = "muse"))]
+    #[tokio::test]
+    async fn registered_agents_refuse_launch_before_gateway_or_process() {
+        let dir = tempfile::tempdir().expect("launch fixture");
+        let program = dir.path().join("agent");
+        let marker = dir.path().join("launched");
+        crate::process::write_fake_script(&program, "#!/bin/sh\nprintf launched > \"$LAUNCH_MARKER\"\n");
+        let env = HashMap::from([("LAUNCH_MARKER".into(), marker.to_string_lossy().into_owned())]);
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let (url, server) = fake_gateway(move |_, _| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            (404, json!({}))
+        })
+        .await;
+        let client = Client::new(nexus_client::ClientOptions::new(&url));
+        for agent in [
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot,
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse,
+        ] {
+            let entry = agent.coding().expect("coding agent").entry();
+            let plan_refusal = format!("{} sessions are not available in this build.", entry.identity.name);
+            for (via, expected) in [
+                (Via::Nexus, entry.route_unsupported()),
+                (Via::Subscription, plan_refusal.clone()),
+            ] {
+                let request = crate::LaunchRequest {
+                    agent,
+                    ..auto_request(via)
+                };
+                let result = open_session(
+                    &client,
+                    &request,
+                    &program,
+                    env.clone(),
+                    None,
+                    None,
+                    &crate::provider::SessionFacts {
+                        usage_data: false,
+                        session_key_policy: SessionKeyPolicy::Local,
+                    },
+                )
+                .await;
+                assert_eq!(result.err().expect("launch refused"), expected);
+            }
+            let result = local_subscription(
+                SubscriptionAdmission(()),
+                &local_request(agent),
+                program.clone(),
+                env.clone(),
+                |_| panic!("refused launch reached process setup"),
+            )
+            .await;
+            assert_eq!(result.expect_err("local plan launch refused"), plan_refusal);
+        }
+        server.abort();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert!(!marker.exists(), "a refused launch ran the agent");
+    }
+
+    #[cfg(feature = "vibe")]
+    #[path = "vibe_tests.rs"]
+    mod vibe;
 
     #[cfg(feature = "grok")]
     #[tokio::test]

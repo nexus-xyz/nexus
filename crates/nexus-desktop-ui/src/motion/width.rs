@@ -5,7 +5,7 @@
 // Moved from the app, whose lints did not include this one; kept as written.
 #![allow(clippy::field_reassign_with_default)]
 
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui_kit::*;
 
@@ -35,14 +35,6 @@ struct CollapsingWidth {
     minimum: f32,
     height: f32,
     content: AnyElement,
-}
-
-impl IntoElement for CollapsingWidth {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 const TWEEN: Tween = Tween::new(HOVER, standard);
@@ -146,14 +138,6 @@ struct RevealWidth {
     id: ElementId,
     shown: bool,
     content: Option<AnyElement>,
-}
-
-impl IntoElement for RevealWidth {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 const REVEAL: Tween = Tween::new(super::COLLAPSE, super::ease_out);

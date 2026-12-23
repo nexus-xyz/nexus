@@ -8,9 +8,13 @@
 //! - Stopping the service ends its agents and their children: nothing is left running.
 //! - The socket is private, a wrong token is refused, and a server's host refuses the app's sign-in.
 //! - The service says where a session's folder is, for the app's "Open in".
-//! - An idle service of another version is replaced, and a service with no app stops by itself.
+//! - An idle service of another version is replaced, and a service with no app stops by itself, once its turn, its
+//!   queued message and its waiting question are done.
 //! - Its agents get the built-in Nexus server, and their calls of the app's tools reach the app and come back.
 //! - Given the app's device key, it syncs as the app's computer; without one, it syncs nothing.
+
+// nexus-remote's `LocalService` and the service's socket and signals are Unix only.
+#![cfg(unix)]
 
 mod common;
 
@@ -151,6 +155,7 @@ fn service(root: &Path, gateway: &str, idle_exit: Duration, version: Option<&str
         program: PathBuf::from(env!("CARGO_BIN_EXE_nexus-host")),
         command: vec!["local".into()],
         data: root.join("data"),
+        protected_credentials: None,
         // Short: a Unix socket's path has a length limit.
         socket: root.join("run").join("s.sock"),
         worktrees: Some(root.join("wt")),
@@ -415,8 +420,12 @@ async fn a_turn_outlives_the_app_and_the_service_leaves_nothing_behind() {
 
     // The agent started on the app's own Gateway sign-in.
     assert_eq!(gateway.session_opens(), vec![format!("Bearer {APP_TOKEN}")]);
-    // The app handed over no device key, so the service never asked who it syncs as.
-    assert!(gateway.calls("GET /v1/auth/whoami").is_empty());
+    // It asked once whose the sign-in is, for the app's own token: a stopped session stays that person's after they
+    // sign in again.
+    assert_eq!(
+        gateway.calls("GET /v1/auth/whoami"),
+        vec![format!("Bearer {APP_TOKEN}")]
+    );
 
     // Stopping the service (the switch turned off, or a sign-out) ends the agent and what it started.
     let pids = std::fs::read_to_string(repo.join("keepchild.pids")).unwrap_or_default();
@@ -534,6 +543,7 @@ async fn what_a_killed_service_left_running_ends_when_the_next_one_starts() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_this_person_with_the_token_gets_in() {
+    use nexus_remote::machine::Link as _;
     use std::os::unix::fs::PermissionsExt as _;
     let root = common::root("svc-lock");
     let gateway = Gateway::start().await;
@@ -575,7 +585,26 @@ async fn only_this_person_with_the_token_gets_in() {
     let _ = server.stop.send(true);
     let _ = std::fs::remove_dir_all(&server.root);
 
-    assert_eq!(local.stop().await, Ok(true));
+    let home = tempfile::Builder::new()
+        .prefix("nx")
+        .tempdir_in("/tmp")
+        .expect("short home");
+    let mut blocked = local.clone();
+    blocked.protected_credentials = Some(nexus_remote::local::ProtectedCredentials {
+        paths: nexus_workbench::desktop_service::ProtectedPaths::new(home.path(), &local.data)
+            .expect("protected paths"),
+        wanted: true,
+    });
+    assert_eq!(
+        blocked.open().await.err().as_deref(),
+        Some(nexus_remote::local::LEGACY_SERVICE)
+    );
+    assert!(
+        local.running().is_some(),
+        "the protected window leaves the legacy service running"
+    );
+    // Desktop's explicit quit hand-off calls this even when its service connection is unavailable.
+    assert_eq!(blocked.stop().await, Ok(true));
     drop(_stop);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -615,6 +644,193 @@ async fn an_idle_older_service_is_replaced_and_one_with_no_app_stops_by_itself()
     })
     .await;
     assert!(stopped.is_ok(), "the idle service kept running");
+    drop(_stop);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The app, connected to its service.
+async fn connected(local: &LocalService) -> (Remote, mpsc::UnboundedReceiver<Heard>, View) {
+    let (tx, mut heard) = mpsc::unbounded_channel();
+    let app = Remote::start(Arc::new(local.clone()), Arc::new(Channel(tx)), fast());
+    let mut view = View::default();
+    until(&mut heard, &mut view, |v| v.connected() == 1).await;
+    (app, heard, view)
+}
+
+/// Starts a session with `text` and reads its log up to the first event of `kind`.
+async fn started(
+    root: &Path,
+    app: &Remote,
+    heard: &mut mpsc::UnboundedReceiver<Heard>,
+    view: &mut View,
+    text: &str,
+    kind: &str,
+) {
+    let repo = root.join("repo");
+    let _ = std::fs::create_dir_all(&repo);
+    let project = call(app, "wb_project_add", json!({ "path": repo })).await;
+    let created = call(
+        app,
+        "wb_thread_create",
+        json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": text, "images": [], "worktree": null,
+        }),
+    )
+    .await;
+    view.thread = created["id"].as_str().unwrap_or_default().to_string();
+    read_log(app, view).await;
+    until(heard, view, |v| v.kinds().contains(&kind)).await;
+}
+
+/// The session's log so far.
+async fn read_log(app: &Remote, view: &mut View) {
+    let args = json!({ "threadId": view.thread, "afterSeq": view.last() });
+    for event in call(app, "wb_thread_events", args)
+        .await
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        view.add(event);
+    }
+}
+
+/// How each turn of the session ended.
+fn ends(view: &View) -> Vec<&str> {
+    view.events
+        .values()
+        .filter(|e| e["event"]["kind"] == "turnEnd")
+        .filter_map(|e| e["event"]["status"].as_str())
+        .collect()
+}
+
+/// Waits for the service to stop by itself.
+async fn stops_alone(local: &LocalService) {
+    let stopped = tokio::time::timeout(Duration::from_secs(30), async {
+        while local.running().is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(stopped.is_ok(), "the idle service kept running");
+}
+
+/// The app quits for good, with the service's idle time much shorter than the work: a running turn and the message
+/// queued behind it both finish before the service stops by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_service_with_no_app_finishes_its_turn_and_the_queued_message_before_it_stops() {
+    let root = common::root("svc-queue");
+    let gateway = Gateway::start().await;
+    let local = service(&root, &gateway.url, Duration::from_millis(1500), None);
+    let _stop = StopService(local.clone());
+    let (app, mut heard, mut view) = connected(&local).await;
+    started(&root, &app, &mut heard, &mut view, "slow work", "text").await;
+    call(
+        &app,
+        "wb_send",
+        json!({ "threadId": view.thread, "text": "slow again", "images": [], "queued": true }),
+    )
+    .await;
+    assert_eq!(view.turn_ends(), 0, "the turn ended before the app quit");
+    app.close();
+
+    stops_alone(&local).await;
+
+    // The next launch finds both turns done, none cut by the stop.
+    let (app, _heard, mut after) = connected(&local).await;
+    after.thread = view.thread.clone();
+    read_log(&app, &mut after).await;
+    assert_eq!(ends(&after), ["completed", "completed"], "{:?}", after.kinds());
+    app.close();
+    drop(_stop);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The computer restarts in the middle of a turn: the service stops with a message queued. It starts again with no
+/// sign-in, and the cut turn and then the message go on once the app hands one over. An app that connects again later
+/// starts nothing twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_the_services_stop_cut_goes_on_when_the_app_is_back() {
+    let root = common::root("svc-resume");
+    let gateway = Gateway::start().await;
+    let local = service(&root, &gateway.url, Duration::from_secs(600), None);
+    let _stop = StopService(local.clone());
+    let (app, mut heard, mut view) = connected(&local).await;
+    started(&root, &app, &mut heard, &mut view, "slow work", "text").await;
+    call(
+        &app,
+        "wb_send",
+        json!({ "threadId": view.thread, "text": "slow again", "images": [], "queued": true }),
+    )
+    .await;
+    assert_eq!(view.turn_ends(), 0, "the turn ended before the service stopped");
+    app.close();
+    let pid = local.running().unwrap_or_else(|| panic!("no service runs"));
+    let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGTERM);
+    assert!(
+        all_end(&[pid], Duration::from_secs(20)).await,
+        "the service {pid} kept running"
+    );
+
+    let (app, mut heard, mut after) = connected(&local).await;
+    after.thread = view.thread.clone();
+    read_log(&app, &mut after).await;
+    until(&mut heard, &mut after, |v| v.turn_ends() == 3).await;
+    assert_eq!(
+        ends(&after),
+        ["interrupted", "completed", "completed"],
+        "{:?}",
+        after.kinds()
+    );
+    app.close();
+
+    let (app, _heard, mut again) = connected(&local).await;
+    again.thread = view.thread.clone();
+    read_log(&app, &mut again).await;
+    assert_eq!(ends(&again).len(), 3, "{:?}", again.kinds());
+    app.close();
+    drop(_stop);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A question that waits for the person holds the service well past its idle time, and the answer still reaches the
+/// agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_service_with_no_app_keeps_a_waiting_question() {
+    let root = common::root("svc-ask");
+    let gateway = Gateway::start().await;
+    let local = service(&root, &gateway.url, Duration::from_millis(1500), None);
+    let _stop = StopService(local.clone());
+    let (app, mut heard, mut view) = connected(&local).await;
+    started(&root, &app, &mut heard, &mut view, "use a tool", "approval").await;
+    let pid = local.running().unwrap_or_else(|| panic!("no service runs"));
+    app.close();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(local.running(), Some(pid), "the service stopped over a question");
+
+    let (app, mut heard, mut again) = connected(&local).await;
+    again.thread = view.thread.clone();
+    read_log(&app, &mut again).await;
+    let asked = again
+        .events
+        .values()
+        .find(|e| e["event"]["kind"] == "approval")
+        .cloned()
+        .unwrap_or_default();
+    call(
+        &app,
+        "wb_approve",
+        json!({ "threadId": again.thread, "requestId": asked["event"]["requestId"], "decision": "allow",
+                "message": null, "suggestion": null, "answers": null }),
+    )
+    .await;
+    until(&mut heard, &mut again, |v| v.turn_ends() == 1).await;
+    assert_eq!(ends(&again), ["completed"]);
+
+    // Answered: nothing holds it any more.
+    app.close();
+    stops_alone(&local).await;
     drop(_stop);
     let _ = std::fs::remove_dir_all(&root);
 }

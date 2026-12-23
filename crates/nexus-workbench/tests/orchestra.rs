@@ -11,6 +11,8 @@ mod check_usage;
 mod model_alias;
 #[path = "orchestra/read_session_result.rs"]
 mod read_session_result;
+#[path = "orchestra/schedule_enable.rs"]
+mod schedule_enable;
 #[path = "orchestra/session_choice.rs"]
 mod session_choice;
 #[path = "orchestra/session_place.rs"]
@@ -130,8 +132,18 @@ struct Launched {
 }
 
 impl Launched {
+    /// The variable `name`, as the agent's process sees it. Windows names variables without case: when the app sets
+    /// both `NO_PROXY` and `no_proxy`, the process gets one of them under either name.
     fn env(&self, name: &str) -> Option<&str> {
-        self.env.get(name).and_then(Value::as_str)
+        let value = if cfg!(windows) {
+            self.env
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value)
+        } else {
+            self.env.get(name)
+        };
+        value.and_then(Value::as_str)
     }
 }
 
@@ -1107,6 +1119,12 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => unreachable!("not among the agents this test runs"),
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => unreachable!("not among the agents this test runs"),
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => unreachable!("not among the agents this test runs"),
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => unreachable!("not among the agents this test runs"),
             SessionAgent::Antigravity => unreachable!("not among the agents this test runs"),
         }
         assert_eq!(
@@ -1129,13 +1147,17 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__inbox_edit",
                 "mcp__nexus_app__inbox_read",
                 "mcp__nexus_app__list_schedules",
+                "mcp__nexus_app__request_schedule_enable",
                 "mcp__nexus_app__check_usage",
             ]
         );
         assert_eq!(at.token.len(), 64);
         assert!(launch.args.iter().all(|arg| !arg.contains(&at.token)), "{agent:?}");
         assert_eq!(launch.env("NO_PROXY"), Some("corp.test,127.0.0.1"));
-        assert_eq!(launch.env("no_proxy"), Some("corp.test,127.0.0.1"));
+        // Windows names variables without case: there `no_proxy` is the same variable as `NO_PROXY`.
+        if cfg!(unix) {
+            assert_eq!(launch.env("no_proxy"), Some("corp.test,127.0.0.1"));
+        }
         assert_eq!(post(&at, &ping()).await.status, 200);
         s.workbench.stop(&lead.id).unwrap_or_else(|e| panic!("{e}"));
         until_stopped(&s.workbench, &lead.id).await;
@@ -1232,6 +1254,12 @@ async fn end_to_end(name: &str, agent: SessionAgent) {
         SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "grok")]
         SessionAgent::Grok => unreachable!("not among the agents this test runs"),
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => unreachable!("not among the agents this test runs"),
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => unreachable!("not among the agents this test runs"),
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => unreachable!("not among the agents this test runs"),
         SessionAgent::Antigravity => unreachable!("not among the agents this test runs"),
     };
     assert!(
@@ -1404,6 +1432,130 @@ fn tool_answer(answer: &Answer) -> (bool, Value) {
     let text = result["content"][0]["text"].as_str().unwrap_or_default();
     let data = serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"));
     (result["isError"] == true, data)
+}
+
+#[tokio::test]
+async fn archiving_a_child_reports_only_the_callers_expired_messages() {
+    use nexus_workbench::MessageStatus;
+    use nexus_workbench::event::{InboxRelation, InboxStatus};
+
+    let lead = lead_with("archive-inbox-http", timing(), "relay").await;
+    let s = &lead.s;
+    let peer = root(s, new_root(&s.project, "Reviewer")).await;
+    s.host
+        .extra
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert("FAKE_NEXUS_ASK".into(), "1".into());
+    let worker = s
+        .workbench
+        .start_child(&lead.id, child(SessionAgent::Nexus, "tool"))
+        .await
+        .expect("start the child");
+    approval(&s.workbench, &worker.id).await;
+
+    let turns_left = || {
+        s.workbench
+            .list_children(&lead.id)
+            .expect("list children")
+            .limits
+            .turns_left
+    };
+    let before = turns_left();
+    let sent = s
+        .workbench
+        .message_session(&worker.id, &lead.id, "The build is ready.")
+        .await
+        .expect("send to the busy parent");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    let child_message_id = sent.message_id.expect("the child's message id");
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("open the inbox store");
+    db.execute("update inbox set expires_at = 0 where id = ?1", [child_message_id])
+        .expect("age the child's message");
+
+    let mut caller_message_ids = Vec::new();
+    for text in ["Check the build.", "Run the tests."] {
+        let send = json!({"session_id": worker.id, "text": text});
+        let (error, sent) = tool_answer(&post(&lead.at, &tool_call("inbox_send", &send)).await);
+        assert!(!error, "{sent}");
+        assert_eq!(sent["status"], "pending");
+        caller_message_ids.push(sent["message_id"].as_i64().expect("the caller's message id"));
+    }
+    assert!(caller_message_ids[0] < caller_message_ids[1]);
+    assert_eq!(turns_left(), before.map(|n| n - 2));
+
+    let notice_id: i64 = db
+        .query_row(
+            "select id from inbox where thread_id = ?1 and sender_id = ?2 and relation = 'notice' and state = 'pending'",
+            [&worker.id, &lead.id],
+            |row| row.get(0),
+        )
+        .expect("the child's expiry notice is still waiting");
+
+    let sent = s
+        .workbench
+        .message_session(&peer.id, &worker.id, "Review the build.")
+        .await
+        .expect("send the peer's message");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    let peer_message_id = sent.message_id.expect("the peer's message id");
+
+    let archive = tool_call("archive_session", &json!({"session_id": worker.id}));
+    let (error, archived) = tool_answer(&post(&lead.at, &archive).await);
+    assert!(!error, "{archived}");
+    assert!(thread(&s.workbench, &worker.id).archived);
+    assert_eq!(turns_left(), before);
+
+    let child_events = s.workbench.events(&worker.id, 0).expect("child log");
+    for id in caller_message_ids.iter().copied().chain([peer_message_id, notice_id]) {
+        let state: (String, String) = db
+            .query_row("select state, reason from inbox where id = ?1", [id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .expect("the expired inbox row");
+        assert_eq!(state, ("expired".into(), "target_archived".into()));
+        assert!(child_events.iter().any(|event| matches!(
+            &event.event,
+            WbEvent::InboxState { inbox_id, state: InboxStatus::Expired, reason: Some(reason), .. }
+                if *inbox_id == id && reason == "target_archived"
+        )));
+    }
+
+    drop(db);
+
+    let notices = |id: &str| {
+        s.workbench
+            .events(id, 0)
+            .expect("sender log")
+            .into_iter()
+            .filter_map(|event| match event.event {
+                WbEvent::InboxSent {
+                    relation: InboxRelation::Notice,
+                    text,
+                    ..
+                } => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(notices(&lead.id).is_empty(), "the caller received an expiry notice");
+    assert_eq!(
+        notices(&peer.id),
+        [format!(
+            "Your message i_{peer_message_id} to \"{}\" expired: that session was archived.",
+            thread(&s.workbench, &worker.id).title
+        )]
+    );
+    assert_eq!(
+        archived,
+        json!({"session_id": worker.id, "status": "archived", "was_running": true,
+               "expired_message_ids": caller_message_ids})
+    );
+
+    let (error, archived_again) = tool_answer(&post(&lead.at, &archive).await);
+    assert!(!error, "{archived_again}");
+    assert!(archived_again.get("expired_message_ids").is_none(), "{archived_again}");
+    done(lead).await;
 }
 
 #[tokio::test]
@@ -1765,6 +1917,7 @@ async fn a_sandboxed_child_cannot_report_after_sign_in_changes() {
     s.host
         .antigravity_sandbox
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    *s.host.antigravity_program.lock().expect("fixture program") = Some(support::fake_acp_install(&s.root));
     {
         let mut env = s.host.extra.lock().expect("fixture environment");
         env.insert("FAKE_AGY_VERSION".into(), "1.5.24".into());

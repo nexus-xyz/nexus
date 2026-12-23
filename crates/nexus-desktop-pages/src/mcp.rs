@@ -1005,18 +1005,24 @@ impl Render for McpPage {
                                     .child("No additional servers"),
                             )
                             .child(ui::setting_detail(
-                                "Add another tool with a command or a remote server's URL.",
+                                "Add a command or server URL, or import your setup from Claude Code, Cursor or Codex.",
                                 palette,
                             ))
-                            .child(h_flex().mt(px(6.)).gap(px(8.)).child(add).child({
-                                let navigate = self.ctx.navigate.clone();
-                                ui::button(
-                                    "mcp-bring-setup",
-                                    "Bring your setup from Claude Code, Cursor or Codex",
-                                    palette,
-                                )
-                                .on_click(move |_, window, cx| navigate(super::PageId::ImportSetup, window, cx))
-                            }))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .flex_wrap()
+                                    .justify_center()
+                                    .mt(px(6.))
+                                    .gap(px(8.))
+                                    .child(add)
+                                    .child({
+                                        let navigate = self.ctx.navigate.clone();
+                                        ui::button("mcp-bring-setup", "Import setup", palette).on_click(
+                                            move |_, window, cx| navigate(super::PageId::ImportSetup, window, cx),
+                                        )
+                                    }),
+                            )
                             .into_any_element(),
                     ));
                 }

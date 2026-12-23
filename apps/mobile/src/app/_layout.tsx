@@ -20,6 +20,7 @@ import { installDeviceTrust } from "@/device-trust";
 import { GUEST_ENABLED } from "@/guest";
 import { DiagramRenderer } from "@/markdown";
 import { ErrorBoundary as ReportingErrorBoundary, installReporting, useReporting } from "@/reporting";
+import { signInOptions } from "@/sign-in-status";
 import { restoreAppearance, useTheme } from "@/theme";
 
 void SplashScreen.preventAutoHideAsync();
@@ -46,6 +47,7 @@ export function ErrorBoundary(props: ErrorBoundaryProps) {
 function Screens() {
   const { core } = useAuth();
   const theme = useTheme();
+  const dark = useColorScheme() === "dark";
   const revealed = useRef(false);
   useReporting(core);
   // The display cut is not in @expo-google-fonts: it is brand/v1.0's static file, copied with its license.
@@ -76,7 +78,7 @@ function Screens() {
         <Stack.Screen name="connect" />
       </Stack.Protected>
       <Stack.Protected guard={!core} redirectTo={connectionIntent() ? "/connect" : "/session/new"}>
-        <Stack.Screen name="sign-in" options={{ animation: "none" }} />
+        <Stack.Screen name="sign-in" options={signInOptions(Platform.OS, dark)} />
       </Stack.Protected>
       {/* Signed out, with guest mode built in: the guest Home, before sign-in. */}
       <Stack.Protected guard={!core && GUEST_ENABLED}>

@@ -141,6 +141,8 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
 
 1. `nexus-desktop-ui` (`crates/nexus-desktop-ui`): done. No app state.
    It reads and writes its saved choices through the `Saved` trait (`saved.rs`), which `main` installs.
+   It asks where it runs through the `Platform` trait (`platform.rs`): what the place offers, and the `Saved` store.
+   `main` installs Desktop's (`services/ui_platform.rs`); the browser app installs its own.
    `main.rs` names it `crate::ui`, so the app's paths did not change.
    `settings_fields` (the Settings search anchors) and the card row corners (`card_edge.rs`) joined it later too.
    `motion` (the shared animations every feature folder draws with) joined it later, with the two things it took
@@ -151,8 +153,9 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    Its stand-ins for tests (folders, settings, keychain, vault) are behind its `test-support` feature, which the app
    turns on in its dev-dependencies: `cfg(test)` is set only for a crate's own tests.
 3. `nexus-desktop-models` (`crates/nexus-desktop-models`): done for `src/models`. No views; it uses only `services`.
-   `main.rs` names it `crate::models`. The Code session data (`CodeProject`, `CodeSession`, `Status`) and
-   `PlainProject` moved with it, and `code.rs` and `project_groups.rs` re-export them.
+   `main.rs` names it `crate::models`. `PlainProject` moved with it, and `project_groups.rs` re-exports it.
+   The Code session data (`CodeProject`, `CodeSession`, `Status`) moved on down to `nexus-session-types`, which has no
+   I/O and builds for the browser too; `models::code_sessions` and `code.rs` re-export it at the old paths.
    What the models took from the app now comes in as arguments: the agents' `PATH` getter for cloning, and the
    account's ids for the projects mode's key. The few reads only the app's tests use sit behind its `test-support`
    feature.
@@ -218,6 +221,9 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
      its rows, and the rules for its lists, drags, folds, find field and edge cue. Its window is its host
      (`host::SidebarHost`). The app draws the panel from the window's data and keeps the window's side of each action
      in `workspace/sidebar*.rs`.
+   - `nexus-desktop-channels` (`crates/nexus-desktop-channels`): done. A Board's channels, threads, direct messages and
+     the private Nexus pane. Its window is its host (`Host`). The app keeps the window's side in
+     `workspace/channels.rs`: whether the account has a Board, opening it, and where a message leads.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:

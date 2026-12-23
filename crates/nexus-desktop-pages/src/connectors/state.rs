@@ -26,9 +26,13 @@ pub(super) fn refreshed<T>(
 
 pub(super) struct ConnectorsPage {
     pub(super) refresh_errors: HashMap<&'static str, String>,
+    pub(super) revision: u64,
+    pub(super) accounts_revision: u64,
     pub(super) ctx: Ctx,
     /// Whose settings this page holds.
     pub(super) side: Side,
+    pub(super) gallery: gallery::Gallery,
+    pub(super) columns: u16,
     /// What each opened connector lets agents do, read when its row first opens.
     pub(super) abilities: HashMap<String, Load<Vec<Ability>>>,
     /// The connector whose abilities list is unfolded.
@@ -38,6 +42,7 @@ pub(super) struct ConnectorsPage {
     pub(super) connections: Load<Vec<Connection>>,
     /// Owners and admins only: `None` for anyone else.
     pub(super) availability: Option<Load<Vec<Availability>>>,
+    pub(super) access_review: Option<access_review::AccessReview>,
     pub(super) chat: Option<Load<bool>>,
     /// The open row's connector.
     pub(super) open: Option<String>,
@@ -61,25 +66,48 @@ pub(super) struct ConnectorsPage {
 }
 
 impl ConnectorsPage {
+    /// A saved answer cannot authorize actions. Keep the account guard in `read` and reject late refreshes.
+    fn read_current(
+        &self,
+        path: &str,
+        cx: &mut Context<Self>,
+        mut apply: impl FnMut(&mut Self, Result<Value, String>, &mut Context<Self>) + 'static,
+    ) {
+        let revision = self.revision;
+        let mut request = self.ctx.gateway.query(path.into());
+        request.take_cached();
+        super::read(cx, request, move |page, answer, cx| {
+            if revision == page.revision {
+                apply(page, answer, cx);
+            }
+        });
+    }
+
     pub(super) fn load(&mut self, cx: &mut Context<Self>) {
-        let gateway = self.ctx.gateway.clone();
-        super::read(
-            cx,
-            gateway.query(nexus_client::account::TENANT.into()),
-            |this, answer, cx| match answer {
-                Ok(me) => {
-                    let rights = parse_rights(&me);
-                    refreshed(&mut this.me, Ok(rights), &mut this.refresh_errors, "access");
-                    this.load_rest(rights, cx);
-                }
-                Err(error) => refreshed(&mut this.me, Err(plain(&error)), &mut this.refresh_errors, "access"),
-            },
-        );
+        self.revision += 1;
+        self.access_review = None;
+        self.inputs.retain(|key, _| !key.ends_with("|teams"));
+        self.availability = None;
+        if self.side == Side::Org {
+            self.open = None;
+        }
+        self.me = Load::Loading;
+        self.gallery.shelves = Default::default();
+        self.refresh_errors.clear();
+        self.read_current(nexus_client::account::TENANT, cx, |this, answer, cx| match answer {
+            Ok(me) => {
+                let rights = parse_rights(&me);
+                refreshed(&mut this.me, Ok(rights), &mut this.refresh_errors, "access");
+                this.load_rest(rights, cx);
+            }
+            Err(error) => refreshed(&mut this.me, Err(plain(&error)), &mut this.refresh_errors, "access"),
+        });
     }
 
     pub(super) fn load_rest(&mut self, rights: Rights, cx: &mut Context<Self>) {
-        let gateway = self.ctx.gateway.clone();
-        super::read(cx, gateway.query(wire::CATALOG.into()), |this, answer, _| {
+        self.catalog = Load::Loading;
+        self.connections = Load::Loading;
+        self.read_current(wire::CATALOG, cx, |this, answer, _| {
             refreshed(
                 &mut this.catalog,
                 answer
@@ -88,27 +116,29 @@ impl ConnectorsPage {
                 &mut this.refresh_errors,
                 "catalog",
             );
+            this.update_gallery();
         });
         if rights.own {
             self.load_connections(cx);
         } else {
             self.connections = Load::Ready(Vec::new());
+            self.update_gallery();
         }
         // Only the organization's page shows who can use each connector and chat's switch.
         if rights.manage && self.side == Side::Org {
             self.availability.get_or_insert(Load::Loading);
             self.chat.get_or_insert(Load::Loading);
-            super::read(cx, gateway.query(wire::AVAILABILITY.into()), |this, answer, _| {
+            self.read_current(wire::AVAILABILITY, cx, |this, answer, _| {
                 refreshed(
                     this.availability.get_or_insert(Load::Loading),
                     answer
-                        .map(|answer| parse_availability(&answer))
+                        .and_then(|answer| access_review::access_snapshot(&answer))
                         .map_err(|error| plain(&error)),
                     &mut this.refresh_errors,
                     "availability",
                 );
             });
-            super::read(cx, gateway.query(wire::CHAT_WRITES.into()), |this, answer, _| {
+            self.read_current(wire::CHAT_WRITES, cx, |this, answer, _| {
                 refreshed(
                     this.chat.get_or_insert(Load::Loading),
                     answer.map_err(|error| plain(&error)).and_then(|answer| {
@@ -125,8 +155,12 @@ impl ConnectorsPage {
     }
 
     pub(super) fn load_connections(&mut self, cx: &mut Context<Self>) {
-        let gateway = self.ctx.gateway.clone();
-        super::read(cx, gateway.query(wire::CONNECTIONS.into()), |this, answer, _| {
+        self.accounts_revision += 1;
+        let accounts_revision = self.accounts_revision;
+        self.read_current(wire::CONNECTIONS, cx, move |this, answer, _| {
+            if this.accounts_revision != accounts_revision {
+                return;
+            }
             refreshed(
                 &mut this.connections,
                 answer
@@ -135,11 +169,13 @@ impl ConnectorsPage {
                 &mut this.refresh_errors,
                 "connections",
             );
+            this.update_gallery();
         });
     }
 
     /// Open or close a row. Opening makes the inputs its forms need.
     pub(super) fn toggle(&mut self, card: &Card, window: &mut Window, cx: &mut Context<Self>) {
+        self.access_review = None;
         if self.open.as_deref() == Some(card.connector.name.as_str()) {
             self.open = None;
             cx.notify();
@@ -150,18 +186,6 @@ impl ConnectorsPage {
         let name = &card.connector.name;
         if !card.connector.operations.is_empty() && !self.abilities.contains_key(name) {
             self.load_abilities(name.clone(), cx);
-        }
-        if let Some(availability) = &card.availability {
-            let key = format!("{name}|teams");
-            if !self.inputs.contains_key(&key) {
-                let teams = availability.teams.join(", ");
-                let input = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder("Teams, comma-separated (empty: everyone)")
-                        .default_value(teams)
-                });
-                self.inputs.insert(key, input);
-            }
         }
         for scope in ["user", "org"] {
             for field in &card.connector.fields {
@@ -182,7 +206,7 @@ impl ConnectorsPage {
     fn load_abilities(&mut self, name: String, cx: &mut Context<Self>) {
         self.abilities.insert(name.clone(), Load::Loading);
         let path = wire::connector(&name);
-        super::read(cx, self.ctx.gateway.query(path), move |this, answer, _| {
+        self.read_current(&path, cx, move |this, answer, _| {
             match answer {
                 Ok(answer) => {
                     this.abilities
@@ -220,21 +244,34 @@ impl ConnectorsPage {
     }
 
     /// Owners and admins: who may use a connector, and for which teams.
-    pub(super) fn set_availability(&mut self, connector: String, level: &'static str, cx: &mut Context<Self>) {
-        if self.busy.is_some() || !self.refresh_errors.is_empty() {
-            return;
-        }
-        let teams = team_list(&self.input_text(&format!("{connector}|teams"), cx));
-        let mut body = json!({ "availability": level });
+    pub(super) fn set_availability(&mut self, reviewed: Availability, cx: &mut Context<Self>) {
+        let connector = reviewed.name.clone();
+        let teams = &reviewed.teams;
+        let mut body = json!({ "availability": reviewed.level });
         if !teams.is_empty() {
             body["teams"] = json!(teams);
         }
         self.busy = Some(format!("{connector}|availability"));
         let path = wire::availability(&connector);
+        let revision = self.revision;
         let request = self.ctx.gateway.request(Verb::Put, path, Some(body));
         fetch(cx, request, move |this, answer, cx| {
+            if revision != this.revision || !this.ctx.gateway.current() {
+                this.busy = None;
+                return;
+            }
             let saved = answer.and_then(|answer| {
-                parse_one_availability(&answer).ok_or_else(|| "Gateway's answer did not read.".to_string())
+                parse_one_availability(&answer)
+                    .filter(|saved| access_review::valid_rule(&answer, saved))
+                    .map(|mut saved| {
+                        saved.teams.sort();
+                        saved.teams.dedup();
+                        saved
+                    })
+                    .filter(|saved| {
+                        saved.name == connector && saved.level == reviewed.level && saved.teams == reviewed.teams
+                    })
+                    .ok_or_else(|| "Could not verify the saved access. Refresh to check it.".to_string())
             });
             match saved {
                 Ok(saved) => {
@@ -249,7 +286,10 @@ impl ConnectorsPage {
                     // Policy changes also change the catalog's per-person `usable` result.
                     this.load(cx);
                 }
-                Err(error) => this.done(&connector, Err(error)),
+                Err(error) => {
+                    this.inputs.remove(&format!("{connector}|teams"));
+                    this.done(&connector, Err(error));
+                }
             }
         });
         cx.notify();
@@ -257,7 +297,7 @@ impl ConnectorsPage {
 
     /// Owners and admins: chat's master switch. The allowlist is left as it is.
     pub(super) fn set_chat(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.busy.is_some() || !self.refresh_errors.is_empty() {
+        if self.busy.is_some() || !self.refresh_errors.is_empty() || self.access_review.is_some() {
             return;
         }
         self.busy = Some("chat".into());
@@ -385,6 +425,9 @@ impl ConnectorsPage {
                     let landed = this.accounts_of(&connector) > before;
                     if !landed {
                         this.load_connections(cx);
+                    } else if connector == "github" {
+                        // The cloud setup card and each project's setup status read GitHub: they read again.
+                        cx.set_global(crate::CloudSetupChanged);
                     }
                     landed
                 });

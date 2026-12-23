@@ -100,6 +100,16 @@ pub fn next_step(run: &HeldRun, turn: Option<(bool, Option<String>)>, live: bool
     }
 }
 
+/// The session creation id of attempt `attempt` of run `run_id`: a UUID, as [`crate::creation_thread_id`] needs, the
+/// same for the same run and attempt, so a run is never started twice.
+pub fn run_request_id(run_id: &str, attempt: u64) -> String {
+    uuid::Uuid::new_v5(
+        &uuid::Uuid::NAMESPACE_OID,
+        format!("nexus-bot-run:{run_id}:{attempt}").as_bytes(),
+    )
+    .to_string()
+}
+
 /// The agent Gateway names `id` by, the inverse of [`agent_id`].
 pub fn agent_of(id: &str) -> Option<SessionAgent> {
     let agents = [
@@ -111,6 +121,12 @@ pub fn agent_of(id: &str) -> Option<SessionAgent> {
         SessionAgent::Opencode,
         #[cfg(feature = "grok")]
         SessionAgent::Grok,
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot,
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe,
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse,
     ];
     agents.into_iter().find(|agent| agent_id(*agent) == Some(id))
 }
@@ -320,7 +336,7 @@ impl Workbench {
         run.began = true;
         self.hold_bot_run(&run);
         let attempt = run.claim["run"]["attempt"].as_u64().unwrap_or(1);
-        let request_id = format!("botrun:{}:{attempt}", run.run_id);
+        let request_id = run_request_id(&run.run_id, attempt);
         let thread = match self.create_thread_once(new, &request_id).await {
             Ok(thread) => thread,
             Err(why) => {

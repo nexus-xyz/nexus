@@ -1,0 +1,423 @@
+//! A session as the core protocol shows it (docs/protocol, "Session rows"): its row, its open prompts, its current
+//! turn, and its log in pages.
+//!
+//! note: a session here never ends for good, because its next message starts its agent again. So a row's `state` is
+//! `starting` or `running`, also after the person stopped the agent. `busy` says whether a turn runs.
+
+use std::collections::HashMap;
+
+use nexus_protocol::args::{GetSessionAnswer, ListSessionEventsAnswer, ListSessionsArgs, WatchSessionsArgs};
+use nexus_protocol::rows::{
+    AgentModels, Background, BackgroundWork, HandoffFrom, Limited, Listing, Model, Place, SessionKind, SessionRow,
+    SessionState, Wake,
+};
+use nexus_protocol::session::{EventBody, StoredEvent};
+use nexus_protocol::turns::{OpenPrompt, Turn, TurnState};
+use nexus_protocol::wire::Seq;
+
+use crate::api::AgentInfo;
+use crate::event::{self, ThreadStatus, WbEvent};
+use crate::running_work::RunningWork;
+use crate::session_scope::SessionScope;
+use crate::store::{Reader, ThreadRecord};
+use crate::turn_results::wire_time;
+use crate::{Result, Workbench, driver, open_prompts};
+
+mod facts;
+
+pub use facts::SessionFacts;
+
+/// The most rows in one page of `listSessions`, and the page when the app names none.
+const ROWS: (usize, usize) = (200, 100);
+
+/// The most a page of a session's log holds. One event larger than `bytes` still goes, alone.
+#[derive(Debug, Clone, Copy)]
+pub struct PageSize {
+    pub events: usize,
+    pub bytes: usize,
+    /// A larger event goes as `omitted`: an app could not read a message that holds it.
+    pub event_bytes: usize,
+}
+
+impl Default for PageSize {
+    fn default() -> Self {
+        PageSize {
+            events: 100,
+            bytes: 512 << 10,
+            event_bytes: 32 << 20,
+        }
+    }
+}
+
+/// Why a page of a session's log has no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageError {
+    /// `after` is past the last event: this one.
+    Ahead(i64),
+    Store(String),
+}
+
+impl From<String> for PageError {
+    fn from(error: String) -> Self {
+        PageError::Store(error)
+    }
+}
+
+/// The organization in a session's scope (`<gateway>|<org>`).
+fn org(scope: &str) -> Option<String> {
+    let (_, org) = scope.split_once('|')?;
+    (!org.is_empty()).then(|| org.to_owned())
+}
+
+/// What a row says that the store's record does not hold.
+#[derive(Debug, Default)]
+struct Around {
+    open_prompts: usize,
+    queued: usize,
+    work: RunningWork,
+    /// The sessions its agent waits on.
+    sessions: Vec<String>,
+    wake: Option<event::Wake>,
+}
+
+/// What the agent left running past its turn. None while a turn runs, and when nothing does.
+fn background(busy: bool, work: RunningWork, sessions: Vec<String>) -> Option<Background> {
+    let count = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+    let waiting = work.waiting + sessions.len();
+    let waits = work.agent_holds || waiting > 0;
+    if busy || (!waits && work.total == 0) {
+        return None;
+    }
+    Some(Background {
+        waits,
+        waiting: count(waiting),
+        running: count(work.total - work.waiting),
+        work: work
+            .listed
+            .into_iter()
+            .map(|work| BackgroundWork {
+                kind: match work.kind {
+                    event::BackgroundKind::Agent => "agent".into(),
+                    event::BackgroundKind::Shell => "shell".into(),
+                },
+                title: work.title,
+                started_at: work.started_at.map(wire_time),
+                waits: work.waits,
+            })
+            .collect(),
+        sessions,
+    })
+}
+
+fn row(record: ThreadRecord, around: Around, place: &Place) -> SessionRow {
+    let summary = record.summary;
+    let busy = summary.status.busy();
+    SessionRow {
+        id: summary.id,
+        kind: SessionKind::Code,
+        title: summary.title,
+        state: match summary.status {
+            ThreadStatus::Starting => SessionState::Starting,
+            _ => SessionState::Running,
+        },
+        busy,
+        open_prompts: u32::try_from(around.open_prompts).unwrap_or(u32::MAX),
+        queued: u32::try_from(around.queued).unwrap_or(u32::MAX),
+        place: place.clone(),
+        org: org(&record.scope),
+        project: (!summary.project_id.is_empty()).then_some(summary.project_id),
+        fast: driver::fast_allowed(summary.agent, summary.via).then_some(summary.fast),
+        agent: Some(summary.agent.as_str().to_owned()),
+        model: summary.model,
+        parent: summary.parent_thread_id,
+        archived: summary.archived,
+        created_at: wire_time(summary.created_at),
+        updated_at: wire_time(summary.updated_at),
+        acted_at: summary.acted_at.map(wire_time),
+        attention_at: summary.listed_at.map(wire_time),
+        listing: Some(Listing {
+            pinned: summary.pinned,
+            settled: summary.aside.settled_at.is_some(),
+            snoozed_until: summary.aside.snoozed_until.map(wire_time),
+        }),
+        effort: summary.effort.map(|effort| effort.as_str().to_owned()),
+        mode: Some(summary.permission_mode.as_str().to_owned()),
+        name: Some(summary.name.unwrap_or_default()),
+        limited: summary.limited.map(|stop| Limited {
+            resets_at: stop.resets_at.map(wire_time),
+            scheduled: stop.scheduled,
+        }),
+        background: background(busy, around.work, around.sessions),
+        wake: around.wake.map(|wake| Wake {
+            at: wire_time(wake.at),
+            set_at: wire_time(wake.set_at),
+            reason: wake.reason,
+        }),
+        handoff_from: summary.handoff_from.map(|from| HandoffFrom {
+            session: from.thread_id,
+            title: from.title,
+            agent: from.agent.as_str().to_owned(),
+        }),
+    }
+}
+
+/// Whether a list with `filter` shows `row`.
+pub fn shows(filter: &WatchSessionsArgs, row: &SessionRow) -> bool {
+    filter
+        .project
+        .as_ref()
+        .is_none_or(|id| row.project.as_ref() == Some(id))
+        && (filter.state.is_empty() || filter.state.contains(&row.state))
+        && filter.archived.is_none_or(|archived| row.archived == archived)
+}
+
+/// The page of `rows` after `cursor`, and the cursor of the next one. A cursor names the last row of its page by time
+/// and id, so a row that changes between two pages moves no other. None: `cursor` is not one of ours.
+fn page(
+    mut rows: Vec<(i64, SessionRow)>,
+    cursor: Option<&str>,
+    limit: Option<u32>,
+) -> Option<(Vec<SessionRow>, Option<String>)> {
+    rows.sort_by(|(at, row), (other_at, other)| other_at.cmp(at).then_with(|| row.id.cmp(&other.id)));
+    if let Some(cursor) = cursor {
+        let (at, id) = cursor.split_once('.')?;
+        let at: i64 = at.parse().ok()?;
+        rows.retain(|(other, row)| *other < at || (*other == at && row.id.as_str() > id));
+    }
+    let limit = limit.map_or(ROWS.1, |limit| (limit as usize).clamp(1, ROWS.0));
+    let next = (rows.len() > limit).then(|| format!("{}.{}", rows[limit - 1].0, rows[limit - 1].1.id));
+    rows.truncate(limit);
+    Some((rows.into_iter().map(|(_, row)| row).collect(), next))
+}
+
+/// The protocol's events of one session, from the store's. `open`: the turn under way before the first of them.
+fn on_the_wire(events: Vec<event::StoredEvent>, mut open: Option<String>, size: PageSize) -> Vec<StoredEvent> {
+    let (mut page, mut bytes) = (Vec::new(), 0);
+    for stored in events {
+        let length = serde_json::to_string(&stored.event).map_or(0, |text| text.len());
+        if page.len() == size.events || (!page.is_empty() && bytes + length > size.bytes) {
+            break;
+        }
+        bytes += length;
+        let turn = match &stored.event {
+            WbEvent::TurnStart { turn_id } => {
+                open = Some(turn_id.clone());
+                open.clone()
+            }
+            WbEvent::TurnEnd { turn_id, .. } => {
+                open = None;
+                Some(turn_id.clone())
+            }
+            _ => open.clone(),
+        };
+        page.push(StoredEvent {
+            seq: Seq(stored.seq.unsigned_abs()),
+            at: wire_time(stored.at),
+            turn,
+            message_id: None,
+            event: if length > size.event_bytes {
+                EventBody::Omitted {
+                    bytes: u32::try_from(length).unwrap_or(u32::MAX),
+                    reason: "This event is too large to send.".to_owned(),
+                }
+            } else {
+                EventBody::Known(Box::new(stored.event))
+            },
+        });
+    }
+    page
+}
+
+/// The events of session `thread_id` after `after`, and its last seq.
+pub(crate) fn read_page(
+    reader: &Reader,
+    thread_id: &str,
+    after: u64,
+    size: PageSize,
+) -> std::result::Result<ListSessionEventsAnswer, PageError> {
+    // Before the events, so the answer never names a head that its own events are past.
+    let head = reader.latest_event_seq(thread_id)?;
+    let after = i64::try_from(after).unwrap_or(i64::MAX);
+    if after > head {
+        return Err(PageError::Ahead(head));
+    }
+    let events = reader.events_from(thread_id, after, size.events)?;
+    let open = reader
+        .turn_mark(thread_id, after)?
+        .and_then(|mark| turn_started(&mark.event));
+    Ok(ListSessionEventsAnswer {
+        events: on_the_wire(events, open, size),
+        head: Seq(head.unsigned_abs()),
+    })
+}
+
+fn turn_started(event: &WbEvent) -> Option<String> {
+    match event {
+        WbEvent::TurnStart { turn_id } => Some(turn_id.clone()),
+        _ => None,
+    }
+}
+
+/// The turn under way in session `thread_id`, if any.
+pub(crate) fn current_turn(reader: &Reader, thread_id: &str) -> Result<Option<Turn>> {
+    let Some(mark) = reader.turn_mark(thread_id, i64::MAX)? else {
+        return Ok(None);
+    };
+    Ok(turn_started(&mark.event).map(|id| Turn {
+        id,
+        state: TurnState::Running,
+        started_at: Some(wire_time(mark.at)),
+        ended_at: None,
+        result: None,
+    }))
+}
+
+impl Workbench {
+    /// Whether session `thread_id` is here and this host's clients may see it.
+    pub fn holds_session(&self, thread_id: &str) -> Result<bool> {
+        Ok(self.held_session(thread_id)?.is_some())
+    }
+
+    /// Whether the store has the session, also one this computer does not show.
+    pub fn has_session(&self, thread_id: &str) -> Result<bool> {
+        Ok(self.reader().thread(thread_id)?.is_some())
+    }
+
+    fn held_session(&self, thread_id: &str) -> Result<Option<ThreadRecord>> {
+        let record = self.reader().thread(thread_id)?;
+        Ok(record.filter(|record| self.emits_scope(&record.scope)))
+    }
+
+    /// The prompts of a session an answer can still reach. With no agent and no turn, none can.
+    pub(crate) fn answerable_prompts(&self, record: &ThreadRecord) -> Result<Vec<OpenPrompt>> {
+        let id = &record.summary.id;
+        if !record.summary.status.busy() && self.live(id).is_none() {
+            return Ok(Vec::new());
+        }
+        open_prompts::read(self.reader(), id)
+    }
+
+    fn around(&self, thread_id: &str, open_prompts: usize, queued: usize) -> Around {
+        Around {
+            open_prompts,
+            queued,
+            work: self.running_work(thread_id),
+            sessions: self.waits_on(thread_id),
+            wake: self.wake_of(thread_id),
+        }
+    }
+
+    /// The rows of every session this host shows, with when each last changed. A side chat is part of the session it
+    /// is shown beside, so it has no row in a list.
+    fn rows_by_time(&self, filter: &WatchSessionsArgs, place: &Place) -> Result<Vec<(i64, SessionRow)>> {
+        let scope = self.config().scope;
+        let mut records = self.reader().threads(&scope)?;
+        if !SessionScope::decode(&scope).is_local() && self.emits_scope(SessionScope::local_text()) {
+            records.extend(self.reader().threads(SessionScope::local_text())?);
+        }
+        self.rows_of(records, filter, place)
+    }
+
+    fn rows_of(
+        &self,
+        records: Vec<ThreadRecord>,
+        filter: &WatchSessionsArgs,
+        place: &Place,
+    ) -> Result<Vec<(i64, SessionRow)>> {
+        let queued: HashMap<String, usize> = self.reader().owed_counts()?;
+        let mut rows = Vec::new();
+        for record in records.into_iter().filter(|record| !record.summary.side_chat) {
+            let prompts = self.answerable_prompts(&record)?.len();
+            let waiting = queued.get(&record.summary.id).copied().unwrap_or_default();
+            let at = record.summary.updated_at;
+            let around = self.around(&record.summary.id, prompts, waiting);
+            let row = row(record, around, place);
+            if shows(filter, &row) {
+                rows.push((at, row));
+            }
+        }
+        Ok(rows)
+    }
+
+    /// The whole list a `watchSessions` call covers, the latest change first.
+    pub fn every_session_row(&self, filter: &WatchSessionsArgs, place: &Place) -> Result<Vec<SessionRow>> {
+        let mut rows = self.rows_by_time(filter, place)?;
+        rows.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        Ok(rows.into_iter().map(|(_, row)| row).collect())
+    }
+
+    /// The rows of `ids`, without those the list leaves out or this host no longer has.
+    pub fn session_rows_of<'a>(
+        &self,
+        ids: impl Iterator<Item = &'a String>,
+        filter: &WatchSessionsArgs,
+        place: &Place,
+    ) -> Result<Vec<SessionRow>> {
+        let mut records = Vec::new();
+        for id in ids {
+            records.extend(self.held_session(id)?);
+        }
+        let rows = self.rows_of(records, filter, place)?;
+        Ok(rows.into_iter().map(|(_, row)| row).collect())
+    }
+
+    /// `listSessions`: a page of rows, the latest change first, and the next page's cursor. None: the cursor is not
+    /// one this gave.
+    pub fn session_rows(
+        &self,
+        args: &ListSessionsArgs,
+        place: &Place,
+    ) -> Result<Option<(Vec<SessionRow>, Option<String>)>> {
+        let rows = self.rows_by_time(&args.filter, place)?;
+        Ok(page(rows, args.cursor.as_deref(), args.limit))
+    }
+
+    /// `getSession`: the row, the open prompts and the current turn. None: this host shows no such session.
+    pub fn session_now(&self, thread_id: &str, place: &Place) -> Result<Option<GetSessionAnswer>> {
+        let Some(record) = self.held_session(thread_id)? else {
+            return Ok(None);
+        };
+        let prompts = self.answerable_prompts(&record)?;
+        let queued = self.reader().owed_counts()?.get(thread_id).copied().unwrap_or_default();
+        Ok(Some(GetSessionAnswer {
+            row: row(record, self.around(thread_id, prompts.len(), queued), place),
+            prompts,
+            turn: current_turn(self.reader(), thread_id)?,
+        }))
+    }
+
+    /// `listSessionEvents`: a page of the session's log after event `after`. The caller checks [`Self::holds_session`].
+    pub fn session_page(
+        &self,
+        thread_id: &str,
+        after: u64,
+        size: PageSize,
+    ) -> std::result::Result<ListSessionEventsAnswer, PageError> {
+        read_page(self.reader(), thread_id, after, size)
+    }
+}
+
+/// `listModels`: the agents installed here, and the models each reports.
+pub fn agents_to_pick(found: Vec<AgentInfo>) -> Vec<AgentModels> {
+    let installed = found.into_iter().filter(|info| info.path.is_some());
+    installed
+        .map(|info| AgentModels {
+            agent: info.agent.as_str().to_owned(),
+            name: crate::harness::harness(info.agent).label().to_owned(),
+            models: info
+                .models
+                .unwrap_or_default()
+                .into_iter()
+                .map(|model| Model {
+                    id: model.id,
+                    name: model.name,
+                    default: model.synthetic_default,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "session_rows_tests.rs"]
+mod tests;

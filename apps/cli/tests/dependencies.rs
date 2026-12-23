@@ -15,14 +15,29 @@ const ALLOWED: &[&str] = &[
     "nexus-credentials",
     // Parses local setup files and MCP proposals. MIT, with no Nexus dependencies.
     "nexus-importers",
+    // The engine that runs Code sessions, which `nexus sessions` runs itself with no desktop app, and what it builds on:
+    // client code, MIT.
+    "nexus-host",
+    "nexus-remote",
+    "nexus-desktop-core",
+    "nexus-desktop-updates",
+    "nexus-desktop-values",
+    "nexus-pull-requests",
     // The device link's wire (handshake, framing, transports): client code with no Nexus dependencies.
     "nexus-link",
     "nexus-local-agents",
     // Finds the processes an agent run left behind by the mark in their environment: client code, MIT, only libc.
     "nexus-process-tree",
+    // The core protocol's wire types, which the workbench's turn results answer in: client code, MIT, no I/O.
+    "nexus-protocol",
+    // The core protocol's client and, for tests, its fake server: client code, MIT.
+    "nexus-protocol-client",
+    "nexus-protocol-fake",
     "nexus-providers",
     // Reads this computer's processes and disk use (the workbench's Resources actions): client code, MIT.
     "nexus-resources",
+    // The workbench's plain session data (events, summaries), shared with the browser app: client code, MIT.
+    "nexus-session-types",
     "nexus-agent-memory",
     // Starts tokio tasks boxed, so tokio's task code compiles once: client code, MIT, only tokio.
     "nexus-task",

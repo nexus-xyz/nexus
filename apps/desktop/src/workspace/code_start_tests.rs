@@ -116,6 +116,41 @@ fn a_start_answer_for_another_draft_leaves_this_one(cx: &mut TestAppContext) {
     });
 }
 
+/// The list on screen was read before the session was made: the view waits for the next one, and does not say that the
+/// session is not here. Once listed, a session that leaves the list is missing.
+#[gpui_kit::test]
+fn a_session_just_started_is_not_missing_before_the_list_has_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let (workspace, cx, draft) = starting(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let missing = |workspace: &Workspace| match &workspace.view {
+            View::Code(view) => workspace.code_missing(view),
+            _ => panic!("the Code view stays open"),
+        };
+        let id = "my-session".to_string();
+        workspace.on_code_events(vec![CodeEvent::Created { draft, id: id.clone() }], window, cx);
+        workspace.code_list.loaded = true;
+        workspace.just_started_listed();
+        assert!(!missing(workspace), "a read from before the start lands");
+
+        workspace.projects = vec![crate::code::CodeProject {
+            id: "project".into(),
+            name: "project".into(),
+            branch: None,
+            pinned: false,
+            remotes: Vec::new(),
+            sessions: vec![crate::workspace::session_keys::tests::session(&id)],
+            machine: None,
+            added_at: 0,
+            empty_workspace: false,
+        }];
+        workspace.just_started_listed();
+        assert!(!missing(workspace));
+        workspace.projects.clear();
+        assert!(missing(workspace), "it was listed, and it is gone");
+    });
+}
+
 /// Its own failure: the view offers Try again and Edit, and New session takes a start again.
 #[gpui_kit::test]
 fn its_own_failure_ends_the_start(cx: &mut TestAppContext) {
@@ -181,4 +216,51 @@ fn another_failure_waits_for_no_sign_in(cx: &mut TestAppContext) {
         let key = crate::setup::FixKey::from(super::nexus_sign_in::START_KEY);
         assert!(!crate::setup::state::waiting(&key, cx));
     });
+}
+/// A signed-in window whose local start failed with `error`, drawn. Signed in and with reduced motion, as
+/// `cloud_start_failure_tests::pending` is, so the failure's row is on screen at once.
+fn failed_start<'a>(cx: &'a mut TestAppContext, error: &str) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let (workspace, cx, draft) = starting(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.auth = super::Auth::SignedIn;
+        cx.set_reduce_motion(true);
+        let error = error.to_string();
+        workspace.on_code_events(vec![CodeEvent::StartFailed { draft, error }], window, cx);
+        assert!(open_id(workspace).1, "the start failed, so its row is the view's tail");
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    (workspace, cx)
+}
+
+/// A start error Nexus did not write shows one sentence; its raw words wait under Details (onboarding model,
+/// `failure-says-why`). Before, the raw words were the line.
+#[gpui_kit::test]
+fn a_raw_start_error_shows_a_sentence_and_keeps_its_words_under_details(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let raw = "error decoding response body: missing field `id` at line 1 column 2";
+    let (_workspace, cx) = failed_start(cx, raw);
+    assert!(
+        cx.debug_bounds("start-failed-text").is_some(),
+        "its line is the sentence"
+    );
+    assert!(
+        cx.debug_bounds("start-failed-detail").is_none(),
+        "the raw words are folded"
+    );
+    let details = cx.debug_bounds("start-details").expect("a raw error has Details");
+    cx.simulate_click(details.center(), gpui_kit::Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.debug_bounds("start-failed-detail").is_some(),
+        "Details opens to the raw words"
+    );
+}
+
+/// A sentence Nexus wrote is the line itself: no Details to open.
+#[gpui_kit::test]
+fn a_start_error_nexus_wrote_shows_as_it_is(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let (_workspace, cx) = failed_start(cx, "The account changed before the session could start.");
+    assert!(cx.debug_bounds("start-failed-text").is_some(), "the row is drawn");
+    assert!(cx.debug_bounds("start-details").is_none(), "nothing is folded away");
 }

@@ -10,6 +10,9 @@ repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
 
+[features]
+copilot = []
+
 [dependencies]
 nexus-task = { path = "../nexus-task" }
 nexus-credentials.workspace = true
@@ -18,6 +21,7 @@ nexus-agents.workspace = true
 nexus-providers.workspace = true
 nexus-agent-memory.workspace = true
 tempfile = "=3.27.0"
+log = "=0.4.35"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

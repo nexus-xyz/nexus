@@ -3,21 +3,26 @@
 //! a project) with the project's setup. The app then follows that machine as any of its cloud machines: it waits until
 //! the relay reaches it, waits for the session Gateway made there, and sends the messages that waited meanwhile.
 //!
-//! A refused start (any answer but a session, offline too) is said in the person's words and goes back to New session
-//! on this computer with the message kept: there is no queue for later.
+//! A refused start (an answer that says no session was made) is said in the person's words and goes back to New session
+//! on this computer with the message kept: there is no queue for later. A create with no sure answer (offline, a 408 or
+//! 504, a create Gateway is still making) is not a refusal: it stays a failed cloud start, and Try again asks with the
+//! same key (`start_signal::unconfirmed`).
 //!
 //! A start saved before Nexus closed goes on from the session it already has (`reconnect`): it never asks Gateway for
 //! another one, so a restart alone never makes a machine.
 //!
 //! Once the relay reaches the machine, the start sends it the read-only copy of this computer's notes, as a repository
 //! start does (`send_memory`).
+//!
+//! When the app can't reach a machine that runs, the start is not failed yet: Gateway starts the session there once
+//! its wait for the app ends, and the start answers that session (`gateway_runs_it`).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nexus_cloud::Error;
 use nexus_cloud::desktop::sessions::{CloudSession, SessionStart, Target};
+use nexus_cloud::{Error, LocalHostError};
 use nexus_desktop_core::settings::Settings;
 use nexus_workbench::event::Via;
 use serde::{Deserialize, Serialize};
@@ -44,6 +49,17 @@ impl Patience {
     pub const START: Patience = Patience {
         look: Duration::from_secs(1),
         most: Duration::from_secs(300),
+    };
+
+    /// How long a start the app could not attach waits for Gateway to start its session (`gateway_runs_it`): as a
+    /// start waits, which is longer than Gateway's own wait for the app. Short in tests, where a fake Gateway that
+    /// holds its threads never starts one.
+    #[cfg(not(test))]
+    const GATEWAY_RUNS: Patience = Patience::START;
+    #[cfg(test)]
+    const GATEWAY_RUNS: Patience = Patience {
+        look: Duration::from_millis(50),
+        most: Duration::from_secs(1),
     };
 }
 
@@ -80,11 +96,15 @@ struct RunState {
     thread: Option<String>,
     /// Why Gateway refused the start, in the person's words.
     refused: Option<String>,
+    /// A local failure before the request, not a refusal from Gateway.
+    local_host_error: Option<LocalHostError>,
     /// The start's files as its first message, made once per session: Try again does not send them again, and a
     /// session Gateway started after the last one ended gets them.
     files: Option<Waiting>,
     /// It was saved before Nexus closed, and its machine is not reached again yet.
     reconnecting: bool,
+    /// The app could not reach its machine, and it waits for Gateway to start the session there (`gateway_runs_it`).
+    gateway_runs: bool,
     /// What the start does and has done, for its row.
     steps: Steps,
 }
@@ -101,6 +121,8 @@ pub struct SavedRun {
     attempt: u32,
     /// The start's files went: they do not go again.
     files_sent: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_host_error: Option<LocalHostError>,
 }
 
 impl ProjectRun {
@@ -141,6 +163,7 @@ impl ProjectRun {
             machine: state.machine.clone(),
             thread: state.thread.clone(),
             attempt: self.attempt.load(Ordering::SeqCst),
+            local_host_error: state.local_host_error,
             files_sent: state
                 .files
                 .as_ref()
@@ -165,7 +188,9 @@ impl ProjectRun {
                 sent.close_empty();
                 sent
             });
-            state.reconnecting = true;
+            state.local_host_error = saved.local_host_error;
+            // A local check can stop a start before there is a session to reconnect to.
+            state.reconnecting = state.session.is_some() || state.local_host_error.is_none();
         });
         run
     }
@@ -173,6 +198,12 @@ impl ProjectRun {
     /// Whether it goes on after a restart, and its machine is not reached again yet.
     pub fn reconnecting(&self) -> bool {
         self.with(|state| state.reconnecting)
+    }
+
+    /// Whether its message runs on its machine while the app is not reaching that machine: after a restart, or while
+    /// Gateway starts the session without the app. Its line says so, never that the machine failed.
+    pub fn reaching(&self) -> bool {
+        self.with(|state| state.reconnecting || state.gateway_runs)
     }
 
     /// The Gateway project it starts in, when it starts in one.
@@ -203,6 +234,13 @@ impl ProjectRun {
         self
     }
 
+    /// This run once Gateway refused it, with `line` in the person's words.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn refused_with(self, line: &str) -> ProjectRun {
+        refuse(&self, line.into());
+        self
+    }
+
     /// Its machine, once known.
     pub fn machine(&self) -> Option<String> {
         self.with(|state| state.machine.clone())
@@ -211,6 +249,10 @@ impl ProjectRun {
     /// The session on its machine, once the host started it.
     pub fn thread(&self) -> Option<String> {
         self.with(|state| state.thread.clone())
+    }
+
+    pub(super) fn local_host_error(&self) -> Option<LocalHostError> {
+        self.with(|state| state.local_host_error)
     }
 
     /// Why Gateway refused the start. Read once: Try again starts clean.
@@ -319,6 +361,7 @@ async fn start_run(
     if start.waiting.ended() {
         return Err(ENDED.into());
     }
+    run.with(|state| state.local_host_error = None);
     let mut clock = StartClock::new();
     run.with_steps(|steps| steps.begin(&crate::paths::cloud_start_times(), Instant::now()));
     let reconnecting = run.reconnecting();
@@ -349,10 +392,16 @@ async fn start_run(
         machines.sync(&settings());
         (session, machine, None)
     } else {
-        let started = match clock.step_gateway("create", cloud.start_session(&ask(start, run)).await, |error| {
-            error.code()
-        }) {
+        let started = match clock.step_create(cloud.start_session(&ask(start, run)).await) {
             Ok(started) => started,
+            Err(Error::LocalHost(cause)) => {
+                log::warn!("Cloud start: {}", cause.message());
+                run.with(|state| state.local_host_error = Some(cause));
+                return Err(cause.message().into());
+            }
+            // Gateway may still have made it: no refusal, so the start stays a cloud start and Try again sends the same
+            // key, which answers the session if it was made.
+            Err(error) if super::start_signal::unconfirmed(&error) => return Err(refusal(&error)),
             Err(error) => return Err(refuse(run, refusal(&error))),
         };
         run.with(|state| state.session = Some(started.session.id.clone()));
@@ -380,39 +429,54 @@ async fn start_run(
         running(machines, &machine, failed, &start.waiting),
         start_steps::watch_machine(machines, &machine, run),
     );
-    clock.step("running", comes_up.await)?;
+    // The app could not reach the machine: Gateway may still start the session there (`gateway_runs_it`).
+    let by_gateway = match comes_up.await {
+        Ok(()) => {
+            clock.lap("running");
+            None
+        }
+        Err(failure) => {
+            let up = machine_up(machines, &machine);
+            let ran = gateway_runs_it(start, run, failure, up, Patience::GATEWAY_RUNS, || {
+                cloud.gateway_session(&session.id)
+            });
+            Some(clock.step("running", ran.await)?)
+        }
+    };
     run.with(|state| state.reconnecting = false);
-    run.with_steps(|steps| steps.nexus_ready(Instant::now()));
-    // Gateway may have started the agent already: its `recall` reads the copy once it lands.
-    send_memory(cloud, &machine, start).await;
-    // Codex on the ChatGPT plan signs in on its new machine first, with the code the start card shows: the first
-    // message waits for it (`codex_sign_in`). A machine that keeps its sign-in answers at once.
-    if nexus_workbench::cloud_agent::signs_in_on_machine(start.new.agent, start.new.via) {
-        let waiting = start.waiting.clone();
-        let ended = move || waiting.ended();
-        clock.step("codex", cloud.codex_sign_in(&machine, &ended).await)?;
-    }
-    // Gateway waits for the app's first message, with its attachments: the app starts the thread itself.
     let prompt = first_prompt(&start.new.text, &start.new.attachments);
     let creation = session.app_creation_id.as_deref();
-    if let (Some(creation), None) = (creation, &session.thread_id)
-        && let Err(error) = beside(
-            super::first_message::start_thread(
-                machines,
-                &machine,
-                start,
-                &run.target,
-                &prompt,
-                (&session.id, creation),
-            ),
-            start_steps::watch_host(machines, &machine, run),
-        )
-        .await
-    {
-        // Gateway starts the thread with the prompt alone once its wait ends; the attachments go after it.
-        eprintln!("nexus-desktop-gpui: the cloud session's first message goes without its attachments: {error}");
+    if by_gateway.is_none() {
+        run.with_steps(|steps| steps.nexus_ready(Instant::now()));
+        // Gateway may have started the agent already: its `recall` reads the copy once it lands.
+        send_memory(cloud, &machine, start).await;
+        // Codex on the ChatGPT plan signs in on its new machine first, with the code the start card shows: the first
+        // message waits for it (`codex_sign_in`). A machine that keeps its sign-in answers at once.
+        if nexus_workbench::cloud_agent::signs_in_on_machine(start.new.agent, start.new.via) {
+            let waiting = start.waiting.clone();
+            let ended = move || waiting.ended();
+            clock.step("codex", cloud.codex_sign_in(&machine, &ended).await)?;
+        }
+        // Gateway waits for the app's first message, with its attachments: the app starts the thread itself.
+        if let (Some(creation), None) = (creation, &session.thread_id)
+            && let Err(error) = beside(
+                super::first_message::start_thread(
+                    machines,
+                    &machine,
+                    start,
+                    &run.target,
+                    &prompt,
+                    (&session.id, creation),
+                ),
+                start_steps::watch_host(machines, &machine, run),
+            )
+            .await
+        {
+            // Gateway starts the thread with the prompt alone once its wait ends; the attachments go after it.
+            eprintln!("nexus-desktop-gpui: the cloud session's first message goes without its attachments: {error}");
+        }
     }
-    let thread = match session.thread_id.clone() {
+    let thread = match by_gateway.or(session.thread_id.clone()) {
         Some(thread) => {
             clock.lap("session");
             thread
@@ -591,10 +655,59 @@ where
     }
 }
 
+/// Whether machine `id` runs for Gateway: it can start a session there without the app.
+fn machine_up(machines: &Machines, id: &str) -> bool {
+    machines
+        .cloud_view(id)
+        .is_some_and(|machine| machine.info.state == CloudState::Ready)
+}
+
+/// The app could not reach a machine that runs (`up`), with `failure`: that alone is no failed start. Gateway starts
+/// the session's first turn on the machine's own host once its wait for the app ends, so the start waits for that
+/// thread ([`thread_of`]) and answers it, rather than say "could not start" while the session runs (#2170). It fails
+/// with `failure` when the machine is not up, and with Gateway's own reason when Gateway ended the session. Any other
+/// end of the wait (Gateway still says Starting, or its reads failed) says nothing sure about the session: the start
+/// says so ([`UNCONFIRMED`]) instead of a failure. While it waits, the start reads as reaching its machine
+/// ([`ProjectRun::reaching`]), not as failed.
+pub(super) async fn gateway_runs_it<F, Fut>(
+    start: &CloudStart,
+    run: &ProjectRun,
+    failure: String,
+    up: bool,
+    patience: Patience,
+    read: F,
+) -> Result<String, String>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<CloudSession, Error>>,
+{
+    if failure == ENDED || !up {
+        return Err(failure);
+    }
+    log::warn!(
+        "cloud start: the app could not reach its machine ({failure}); waiting for Gateway to start the session"
+    );
+    run.with(|state| state.gateway_runs = true);
+    let waited = thread_of(start, run, patience, read).await;
+    run.with(|state| state.gateway_runs = false);
+    match waited {
+        Ok(thread) => Ok(thread),
+        Err(error) if error == ENDED || error.starts_with(ENDED_BEFORE) => Err(error),
+        Err(_) => Err(UNCONFIRMED.into()),
+    }
+}
+
+/// Why a start whose session Gateway may run says nothing surer: Gateway named no thread and did not end the session.
+pub const UNCONFIRMED: &str =
+    "Nexus could not confirm the start. Check your sessions before you send the message again.";
+
+/// How [`ended_line`] begins.
+const ENDED_BEFORE: &str = "The session ended before it started";
+
 fn ended_line(error: Option<String>) -> String {
     match error {
-        Some(error) => format!("The session ended before it started: {error}"),
-        None => "The session ended before it started.".into(),
+        Some(error) => format!("{ENDED_BEFORE}: {error}"),
+        None => format!("{ENDED_BEFORE}."),
     }
 }
 

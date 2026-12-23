@@ -6,7 +6,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use gpui_kit::assets::IconName as Lucide;
-use nexus_workbench::event::PermissionMode;
+use nexus_session_types::event::PermissionMode;
 
 use crate::buttons::glyph;
 use crate::palette::Palette;
@@ -144,10 +144,14 @@ pub fn card(palette: Palette) -> Div {
 
 /// A dock card's head: its icon and title.
 pub fn card_head(icon: Lucide, title: String, palette: Palette) -> impl IntoElement {
+    marked_card_head(glyph(icon, palette.foreground), title)
+}
+
+pub fn marked_card_head(mark: impl IntoElement, title: String) -> impl IntoElement {
     h_flex()
         .gap(px(8.))
         .text_size(px(14.))
         .font_weight(FontWeight::MEDIUM)
-        .child(glyph(icon, palette.foreground))
+        .child(mark)
         .child(title)
 }

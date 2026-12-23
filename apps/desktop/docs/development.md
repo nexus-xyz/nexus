@@ -38,6 +38,9 @@ If you could not, say so in the PR body.
 
 Sign in and select your organization. Desktop reads its Board address from Gateway.
 When Gateway provides `features.boardUrl` in `GET /v1/tenants/me`, no environment variables are required.
+Until then, a beta shows Board to the organization selected at [release time](../packaging/RELEASE.md).
+Switch to an organization with no Board. Both sidebar layouts must hide the channels and direct messages.
+Release builds ignore the local override below.
 
 For local testing or older servers, override the address with a Board you trust with your Gateway token.
 Replace both example addresses and the tenant ID with values from the same environment.
@@ -50,6 +53,7 @@ cargo run --locked --profile fast -p nexus-desktop-gpui
 
 Sign in and select the organization with that tenant ID.
 Open **Board** in the sidebar.
+With **New design** on, open **Chat** in the rail. Channels and direct messages are above the chats with Nexus.
 If the row is missing, check both addresses and the active organization.
 A managed Gateway setting can override the environment.
 Use HTTPS except for a local server on the loopback interface.
@@ -76,6 +80,7 @@ Fold **Board** with its chevron and check that the other sidebar sections stay a
 Drag the left edge of the thread, shrink the window until the thread fills the pane, then
 widen it again. The split should return to your chosen width. Double-click the divider to reset it.
 Switch organizations and check that the first board closes.
+With **New design** on, the organizations are in the menu of the profile picture, on every tab.
 
 With a reply draft open, use **New channel group** beside **Channels** to select a few
 channels. Collapse the group and verify that the open conversation stays in place.

@@ -157,6 +157,16 @@ pub fn https_domain(address: &str) -> Option<String> {
     Some(host.to_lowercase())
 }
 
+/// A page the browser may open on start, kept as written: an address [`https_domain`] reads, with nothing a browser
+/// would strip or rewrite first anywhere in it (white space, control characters, backslashes), so the stored address is
+/// the page that opens.
+fn page_ok(address: &str) -> bool {
+    !address
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+        && https_domain(address).is_some()
+}
+
 fn focus(value: &Value) -> Result<Focus, Refusal> {
     let object = object(value, &["tool", "width", "openOnStart", "url"])?;
     let tool = object
@@ -186,7 +196,7 @@ fn focus(value: &Value) -> Result<Focus, Refusal> {
         Some(_) if tool != "browser" => return Err(Refusal::new("url_not_browser", "url")),
         Some(url) => Some(
             url.as_str()
-                .filter(|url| https_domain(url).is_some())
+                .filter(|url| page_ok(url))
                 .ok_or_else(|| Refusal::new("bad_url", "url"))?
                 .to_string(),
         ),

@@ -10,6 +10,8 @@
 
 use std::ffi::OsString;
 
+mod board;
+
 const BOARD_URL: &str = "NEXUS_BOARD_URL";
 const CANON_KEYS: &str = "NEXUS_DESKTOP_CANON_KEYS";
 const CANON_TRANSCRIPT_ACTIONS: &str = "NEXUS_DESKTOP_CANON_TRANSCRIPT_ACTIONS";
@@ -459,16 +461,45 @@ pub fn measure_page_hover_ms() -> Option<u64> {
     std::env::var(MEASURE_PAGE_HOVER_MS).ok().and_then(|ms| ms.parse().ok())
 }
 
+/// The platforms where Desktop offers custom ACP setup.
+pub const LOCAL_ACP_SUPPORTED: bool = cfg!(target_os = "linux");
+
 /// Local ACP profile setup requires explicit opt-in on Linux.
 pub fn local_acp_enabled() -> bool {
-    cfg!(target_os = "linux") && std::env::var(DESKTOP_LOCAL_ACP).is_ok_and(|value| value == "1")
+    LOCAL_ACP_SUPPORTED && std::env::var(DESKTOP_LOCAL_ACP).is_ok_and(|value| value == "1")
 }
 
 // Addresses and launch
 
-/// Optional local override for the Board URL supplied by Gateway.
-pub fn board_url() -> Option<String> {
-    std::env::var(BOARD_URL).ok().filter(|s| !s.trim().is_empty())
+/// Optional local override for the Board URL supplied by Gateway. A released build has none.
+pub fn board_override() -> Option<String> {
+    if crate::channel::RELEASE_BUILD {
+        return None;
+    }
+    std::env::var(BOARD_URL).ok().filter(|url| !url.trim().is_empty())
+}
+
+/// The Board of the pilot organization, from the beta's compiled configuration, for a Gateway that names none.
+pub fn board_url(gateway: &str, org: &str) -> Option<String> {
+    use board::BoardTarget;
+
+    if let Some(configured) = gateway_url()
+        && configured.trim_end_matches('/') != gateway.trim_end_matches('/')
+    {
+        return None;
+    }
+    if !crate::channel::RELEASE_BUILD {
+        return BoardTarget::for_build(None, board_override().as_deref(), None, None).workspace(gateway, org);
+    }
+    static TARGET: std::sync::LazyLock<BoardTarget> = std::sync::LazyLock::new(|| {
+        BoardTarget::for_build(
+            Some(crate::channel::VERSION),
+            None,
+            option_env!("NEXUS_DESKTOP_BETA_BOARD_ORIGIN"),
+            option_env!("NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256"),
+        )
+    });
+    TARGET.workspace(gateway, org)
 }
 
 /// `NEXUS_URL`: the Gateway to use at launch; unset or empty means none.

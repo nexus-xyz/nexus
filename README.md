@@ -134,11 +134,11 @@ maps the repository, and the [contributor guide](docs/guides/contributing.md) sa
 | `apps/mobile` | The phone app. See [The mobile app](#the-mobile-app). |
 | `packages/kit` | `@nexus/kit`, the TypeScript kit the phone app uses. |
 | `crates/` | The shared Rust crates. See [Crates](#crates). |
-| `vendor/` | Patched copies of GPUI's crates and `global-hotkey`. See [vendor/README.md](vendor/README.md). |
+| `vendor/` | Patched copies of GPUI's crates, `global-hotkey` and `alacritty_terminal`. See [vendor/README.md](vendor/README.md). |
 
 ## Build from source
 
-You need Rust 1.97, installed with [rustup](https://rustup.rs). `rust-toolchain.toml` pins it, so rustup installs it
+You need Rust 1.100, installed with [rustup](https://rustup.rs). `rust-toolchain.toml` pins it, so rustup installs it
 the first time you run `cargo` in the repository.
 
 Then install the system packages for your platform.

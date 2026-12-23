@@ -36,7 +36,11 @@ nexus-credentials.workspace = true
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-agent-memory = { path = "../nexus-agent-memory" }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode", "memory-mcp"] }
+# The core protocol, version 2 (src/v2/).
+nexus-protocol = { path = "../nexus-protocol" }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
+# The pull request watch and its tools, which the app's service runs while no app is connected (`src/pull_watch.rs`).
+nexus-pull-requests = { path = "../nexus-pull-requests" }
 # Which calls are the person using the machine (`activity::background`), shared with the desktop app's cloud machines.
 nexus-remote = { path = "../nexus-remote" }
 # A cloud machine's heartbeat sends its times as RFC 3339. The workbench's own version.
@@ -55,8 +59,6 @@ reqwest = { workspace = true, features = ["rustls-no-provider"] }
 # The WebSocket, over the Unix socket (or the loopback port), and a cloud machine's line out to Gateway (its TLS is
 # nexus-remote's src/relay.rs).
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
-# One host per person (flock), the root warning (geteuid), the machine's name (gethostname), `stop` (kill).
-nix = { version = "=0.31.3", default-features = false, features = ["fs", "hostname", "signal", "user"] }
 # Session sync (src/session_sync.rs): the device key file is base64url, and its text is wiped after use.
 base64 = "=0.22.1"
 zeroize = "=1.9.1"
@@ -72,9 +74,20 @@ uuid = { version = "=1.28.0", features = ["v5", "v7"] }
 # A project note's version names its note and its cache (src/project_memory/request.rs), as Desktop's does.
 sha2.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# The root warning (geteuid), the machine's name (gethostname), `stop` (kill), the boot service's user (getuid).
+nix = { version = "=0.31.3", default-features = false, features = ["hostname", "signal", "user"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Ending a host whose folder was replaced (src/one_host.rs): a pidfd, so the signal reaches the process it read. The
+# version already in the lockfile.
+rustix = { version = "=1.1.6", features = ["event", "process"] }
+
 [dev-dependencies]
 # Paused time: src/server.rs's write stall tests run their 30 seconds at once.
 tokio = { version = "=1.53.3", features = ["test-util"] }
+# The protocol's scenarios act on a session with no agent process (src/v2/conformance_tests.rs).
+nexus-workbench = { path = "../nexus-workbench", features = ["core-test-support"] }
 
 [lints.rust]
 unsafe_code = "forbid"

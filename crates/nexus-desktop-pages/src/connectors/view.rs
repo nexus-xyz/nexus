@@ -32,13 +32,24 @@ impl ConnectorsPage {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let head = ui::group_head(title.to_string(), palette).child(
-            div()
-                .text_size(px(12.))
-                .text_color(palette.faint)
-                .child(count.to_string()),
-        );
-        if !folds || !self.filter.read(cx).value().trim().is_empty() {
+        let head = h_flex()
+            .mt(px(30.))
+            .mb(px(13.))
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.strong)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(palette.faint)
+                    .child(count.to_string()),
+            );
+        if !folds || self.gallery.filtered() || !self.filter.read(cx).value().trim().is_empty() {
             return head;
         }
         let toggle = ui::focusable(
@@ -69,7 +80,7 @@ impl ConnectorsPage {
             }
             cx.notify();
         }));
-        head.child(toggle)
+        head.child(div().flex_1()).child(toggle)
     }
 
     /// One group of rows: its heading, then its card and footnote unless it is folded.
@@ -85,7 +96,7 @@ impl ConnectorsPage {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let filtering = !self.filter.read(cx).value().trim().is_empty();
+        let filtering = self.gallery.filtered() || !self.filter.read(cx).value().trim().is_empty();
         // A filter opens every group: a match is never hidden behind Show. So does a setup fix that opens on one of its
         // rows (`row_anchor`).
         let pending = self.ctx.settings_fields.pending();
@@ -96,6 +107,11 @@ impl ConnectorsPage {
         let page = page.child(self.render_group_head(title, cards.len(), folds, folded, palette, cx));
         if folded {
             return page;
+        }
+        if self.side == Side::Mine {
+            return page
+                .child(self.render_grid(cards, rights, palette, cx))
+                .when(!footnote.is_empty(), |page| page.child(ui::footnote(footnote, palette)));
         }
         let rows: Vec<Option<AnyElement>> = cards
             .iter()
@@ -163,7 +179,7 @@ impl ConnectorsPage {
                 None => div().into_any_element(),
             }
         };
-        let head = ui::card_focusable(
+        let head = ui::focusable(
             ui::card_edge(ui::card_row(), edge.above(open)).id(SharedString::from(format!("connector-{name}"))),
             palette,
         )
@@ -171,7 +187,7 @@ impl ConnectorsPage {
         .when(!open, |row| row.hover(|style| style.bg(palette.hover)))
         .active(|style| style.opacity(0.8))
         .on_click(cx.listener(move |this, _, window, cx| this.toggle(&toggle_card, window, cx)))
-        .child(service_tile(&card.name, palette))
+        .child(service_tile(card, palette))
         .child(
             ui::two_lines(card.name.clone(), card.line.clone(), palette)
                 .flex_1()
@@ -438,7 +454,7 @@ impl ConnectorsPage {
                 button(id, text)
                     .on_click(cx.listener(move |this, _, _, cx| this.start_oauth(target.clone(), scope, cx)))
             };
-            form = form.child(h_flex().gap(px(10.)).child(button).child(ui::note(
+            form = form.child(h_flex().flex_wrap().gap(px(10.)).child(button).child(ui::note(
                 format!("You approve it at {} in your browser.", card.name),
                 palette,
             )));
@@ -494,6 +510,7 @@ impl ConnectorsPage {
         palette: Palette,
     ) -> Div {
         let mut row = h_flex()
+            .flex_wrap()
             .gap(px(12.))
             .mb(px(14.))
             .child(ui::scope_tag(icon, whose, palette));
@@ -519,14 +536,35 @@ impl ConnectorsPage {
 
     /// The filter and Refresh, over the cards, so Refresh shows without scrolling.
     pub(super) fn render_toolbar(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let refresh =
-            ui::ghost_button("connectors-refresh", "Refresh", palette).on_click(cx.listener(|this, _, _, cx| {
-                this.notice = None;
-                this.confirm = None;
-                this.abilities.clear();
-                this.load(cx)
-            }));
-        toolbar(&self.filter, refresh, false, palette)
+        let refresh = if self.side == Side::Mine && self.columns == 1 {
+            ui::focusable(h_flex().id("connectors-refresh"), palette)
+                .aria_label("Refresh connectors")
+                .cursor_pointer()
+                .justify_center()
+                .size(px(36.))
+                .rounded(px(9.))
+                .hover(|style| style.bg(palette.hover))
+                .child(ui::icon(Lucide::RefreshCw, palette.icon))
+        } else {
+            ui::ghost_button("connectors-refresh", "Refresh", palette)
+        }
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.notice = None;
+            this.confirm = None;
+            this.abilities.clear();
+            this.load(cx)
+        }));
+        let search = toolbar(&self.filter, refresh, false, palette);
+        if self.side == Side::Org || self.gallery.shelves.is_empty() {
+            return search;
+        }
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(px(12.))
+            .justify_between()
+            .child(search.flex_1().flex_basis(px(325.)).min_w(px(0.)).max_w(px(520.)))
+            .child(self.render_filters(palette, cx))
     }
 }
 
@@ -546,11 +584,13 @@ fn toolbar(input: &Entity<InputState>, refresh: Stateful<Div>, locked: bool, pal
             h_flex()
                 .flex_1()
                 .min_w(px(0.))
-                .h(px(ui::CONTROL_HEIGHT))
+                .h(px(42.))
                 .gap(px(8.))
-                .px(px(10.))
-                .rounded(px(crate::tokens::radius::CONTROL))
-                .bg(palette.hover)
+                .px(px(14.))
+                .rounded(px(crate::tokens::radius::CARD))
+                .border_1()
+                .border_color(palette.border)
+                .bg(palette.raised)
                 .text_size(px(13.))
                 .child(ui::icon(Lucide::Search, palette.icon))
                 .child(
@@ -565,10 +605,14 @@ fn toolbar(input: &Entity<InputState>, refresh: Stateful<Div>, locked: bool, pal
 
 /// A connector's logo on its tile, the marks the conversation's connector calls use (`assets::connector`), or its first
 /// letter where the app has no mark.
-fn service_tile(name: &str, palette: Palette) -> Div {
-    match crate::assets::connector(name) {
+pub(super) fn service_mark(id: &str) -> Option<(SharedString, Option<Hsla>)> {
+    crate::assets::connector_named(id).or_else(|| crate::assets::connector(&connector_name(id)))
+}
+
+fn service_tile(card: &Card, palette: Palette) -> Div {
+    match service_mark(&card.connector.name) {
         Some((path, color)) => ui::mark_tile(path, color, palette),
-        None => ui::letter_tile(name, palette),
+        None => ui::letter_tile(&card.name, palette),
     }
 }
 
@@ -614,11 +658,24 @@ pub(super) fn field_box(input: &Entity<InputState>, width: Option<f32>, disabled
 }
 
 impl Render for ConnectorsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
         match self.side {
             Side::Mine => self.render_mine_page(palette, cx),
-            Side::Org => self.render_org_page(palette, cx),
+            Side::Org => {
+                if let (Some(name), Some(Load::Ready(rules))) = (&self.open, &self.availability)
+                    && let Some(rule) = rules.iter().find(|rule| &rule.name == name)
+                {
+                    self.inputs.entry(format!("{name}|teams")).or_insert_with(|| {
+                        cx.new(|cx| {
+                            InputState::new(window, cx)
+                                .placeholder("Team slugs, separated by commas")
+                                .default_value(rule.teams.join(", "))
+                        })
+                    });
+                }
+                self.render_org_page(palette, cx)
+            }
         }
     }
 }

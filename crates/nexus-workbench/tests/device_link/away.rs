@@ -259,14 +259,19 @@ fn refused(result: &Value, code: &str) {
     );
 }
 
-/// The desktop app turned Remote control off: the service starts nothing on its computer.
+/// The desktop app turned Remote control off: the service starts nothing on its computer, and says why, so the phone
+/// shows the computer off and not "Couldn't reach".
 #[tokio::test]
 async fn the_desktops_switch_off_refuses_a_start() {
     let a = away("dl-away-off", GATEWAY).await;
     a.consent(true, &[PHONE]);
     let revision = a.revision().await;
     a.consent(false, &[PHONE]);
-    refused(&a.start(&revision).await, "unavailable");
+    refused(&a.start(&revision).await, "remote_control_off");
+    refused(
+        &a.request(json!({"kind": "describeProjects"})).await,
+        "remote_control_off",
+    );
     assert_eq!(a.launches(), 0, "no session started");
     a.end().await;
 }

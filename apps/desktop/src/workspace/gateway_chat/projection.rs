@@ -137,23 +137,15 @@ impl Workspace {
         }
         Some(state.turn())
     }
-    pub(in crate::workspace) fn launch_gateway_chat(
-        &mut self,
-        prompt: String,
-        attachments: Draft,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.chat_binding_current(cx) {
-            return false;
-        }
-        let binding = self.chat_run.binding.as_ref().expect("current chat execution").clone();
+    /// The open chat as a run that answers now, with nothing on its way.
+    pub(super) fn capture_gateway_run(&mut self, key: u64, turn: u64, cx: &App) -> Run {
         let choices = self.chat_choices(cx);
-        let draft = self.detach_draft();
-        let key = self.chat_run.at.unwrap_or(self.chat_turns.turn);
-        let run = Run {
+        let id = self.open_chat.head(cx).id().map(String::from);
+        Run {
             key,
-            turn: self.chat_turns.turn,
-            id: self.open_chat.head(cx).id().map(String::from),
+            turn,
+            queue_key: id.clone().unwrap_or_else(|| format!("pending-chat:{key}")),
+            id,
             title: self.open_chat.head(cx).title().clone(),
             entries: self.open_chat.entries(cx).iter().map(Message::capture).collect(),
             model: self.model.clone(),
@@ -164,18 +156,29 @@ impl Workspace {
             archived: self.open_chat.head(cx).archived(),
             running: true,
             accepted: false,
-            queue_key: self
-                .open_chat
-                .head(cx)
-                .id()
-                .map(String::from)
-                .unwrap_or_else(|| format!("pending-chat:{key}")),
-            sent: self.chat_queue.sent.clone(),
-            edit: self.chat_edits.edit_sent.clone(),
+            log: None,
+            sent: None,
+            edit: None,
             restore_edit: None,
             finished: None,
-            draft,
-        };
+            draft: None,
+        }
+    }
+    pub(in crate::workspace) fn launch_gateway_chat(
+        &mut self,
+        prompt: String,
+        attachments: Draft,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.chat_binding_current(cx) {
+            return false;
+        }
+        let binding = self.chat_run.binding.as_ref().expect("current chat execution").clone();
+        let key = self.chat_run.at.unwrap_or(self.chat_turns.turn);
+        let mut run = self.capture_gateway_run(key, self.chat_turns.turn, cx);
+        run.sent = self.chat_queue.sent.clone();
+        run.edit = self.chat_edits.edit_sent.clone();
+        run.draft = self.detach_draft();
         self.chat_run.at = Some(key);
         crate::measure::renders::reply_started();
         binding.owner.update(cx, |owner, cx| {
@@ -187,9 +190,11 @@ impl Workspace {
                 .next_entry
                 .max(run.entries.iter().map(|entry| entry.id).max().unwrap_or(0));
             state.queues.rename("", &run.queue_key);
-            state.launch(&run, prompt, attachments);
+            state.launch(&mut run, prompt, attachments);
             state.runs.insert(key, run);
             let current = state.current();
+            drop(state);
+            owner.send_all(cx);
             cx.notify();
             current
         })
@@ -352,6 +357,7 @@ impl Workspace {
             }
             return;
         }
+        self.follow_gateway_chat(cx);
         let binding = self.chat_run.binding.as_ref().expect("current execution").clone();
         let (run, queues, rewrite, next_entry, named) = {
             let state = binding.owner.read(cx).state.borrow();
@@ -406,6 +412,7 @@ impl Workspace {
         self.chat_queue.queues = queues;
         self.open_chat.taken_up_to(next_entry, cx);
         if let Some(run) = run.filter(|_| matches!(self.view, View::Chat)) {
+            let began_elsewhere = run.began_elsewhere();
             let old_id = self.open_chat.head(cx).id().map(String::from);
             self.open_chat.edit_head(cx, |head| {
                 head.show(run.id.clone(), run.title);
@@ -449,11 +456,15 @@ impl Workspace {
                 }
                 if let Some(id) = self.open_chat.head(cx).id().map(String::from) {
                     self.read_chat(id.clone());
-                    if success && let Some(account) = self.account_gateway() {
+                    if success
+                        && !began_elsewhere
+                        && let Some(account) = self.account_gateway()
+                    {
                         account.suggest(id);
                     }
                 }
-                if success {
+                // A page written for someone elsewhere waits in the chat. It opens over nobody's work.
+                if success && !began_elsewhere {
                     if let Some(page) = page {
                         self.open_page_block(&page, true, cx);
                     }
@@ -485,6 +496,7 @@ impl Workspace {
             self.chat_run.projected = None;
             streamed = false;
         }
+        self.read_missed(cx);
         // A spoken turn in the chat hears its answer once it ends (`session_voice.rs`).
         super::super::session_voice::follow_chat(self, cx);
         // A streamed token changed only the entries, which tell the transcript themselves (`transcript/view.rs`).
@@ -541,6 +553,16 @@ impl Workspace {
                 entry.touch();
             }
         }
+        // The protocol tells no message ids, which Edit and Rewind need.
+        let missed = run.log.is_some() && run.entries.len() != chat.messages.len();
+        if run.log.is_some() && !missed {
+            for (entry, message) in run.entries.iter_mut().zip(&chat.messages) {
+                if entry.role == message.role && entry.stored.id.is_none() {
+                    entry.stored = message.stored.clone();
+                    entry.touch();
+                }
+            }
+        }
         self.open_chat.edit_entries(cx, |entries, cx| {
             for (entry, data) in entries.iter_mut().zip(&run.entries) {
                 data.apply(entry, cx);
@@ -559,6 +581,10 @@ impl Workspace {
             state.runs.remove(&key);
             self.chat_run.at = None;
         }
+        drop(state);
+        if missed {
+            binding.owner.update(cx, |owner, cx| owner.missed(id, cx));
+        }
         cx.notify();
         true
     }
@@ -570,8 +596,14 @@ impl Workspace {
             return false;
         };
         let binding = self.chat_run.binding.as_ref().expect("execution").clone();
+        let mut elsewhere = None;
         let stopped = binding.owner.update(cx, |owner, cx| {
             let mut state = owner.state.borrow_mut();
+            let followed = |run: &&Run| run.running && run.log.is_some() && run.accepted;
+            if let Some(run) = state.runs.get(&key).filter(followed) {
+                elsewhere = run.id.clone();
+                return true;
+            }
             let Some(mut run) = state.runs.remove(&key) else {
                 return false;
             };
@@ -579,15 +611,97 @@ impl Workspace {
             if stopped {
                 state.backend.stop(run.turn);
                 state.launched.remove(&run.turn);
+                if let Some(withdrawn) = state.withdraw(&run) {
+                    cx.spawn(async move |_, _| withdrawn.await).detach();
+                }
                 state.settle(&mut run, Outcome::Stopped);
             }
             state.runs.insert(key, run);
+            drop(state);
+            owner.send_all(cx);
             cx.notify();
             stopped
         });
-        if stopped {
+        if let Some(id) = elsewhere {
+            self.stop_elsewhere(id, cx);
+        } else if stopped {
             self.sync_gateway_chat(window, cx);
         }
         stopped
+    }
+
+    /// Follows the open chat, and shows what the protocol told of it.
+    pub(in crate::workspace) fn follow_gateway_chat(&mut self, cx: &mut Context<Self>) {
+        let open = matches!(self.view, View::Chat) && !self.chat_open.loading;
+        let id = open.then(|| self.open_chat.head(cx).id().map(String::from)).flatten();
+        let core = id.as_ref().and_then(|_| self.account_gateway()?.core());
+        if self.chat_run.binding.is_none() && (core.is_none() || !self.ensure_gateway_execution(cx)) {
+            return;
+        }
+        if !self.chat_binding_current(cx) {
+            return;
+        }
+        let binding = self.chat_run.binding.as_ref().expect("current execution").clone();
+        let idle = self.chat_turns.asking.is_none();
+        let news = binding.owner.update(cx, |owner, cx| {
+            owner.follow(id.as_deref(), core, cx);
+            owner.take_news(id.as_deref().filter(|_| idle)?)
+        });
+        let Some((id, news)) = id.zip(news) else {
+            return;
+        };
+        self.chat_open.read.mutated(Some(&id));
+        self.chat_open.kept.mutated();
+        let turn = binding.state.borrow_mut().turn();
+        let key = self.chat_run.at.unwrap_or(turn);
+        let run = self.capture_gateway_run(key, turn, cx);
+        self.chat_run.at = Some(key);
+        binding
+            .owner
+            .update(cx, |owner, cx| owner.show(&id, key, run, news, cx));
+    }
+
+    /// Leaves the open chat: its feed goes, unless an answer in it is followed.
+    pub(in crate::workspace) fn unfollow_gateway_chat(&mut self, cx: &mut App) {
+        if let Some(binding) = &self.chat_run.binding {
+            binding.owner.update(cx, |owner, cx| owner.follow(None, None, cx));
+        }
+    }
+
+    /// Reads the open chat again when a turn from elsewhere began and ended while this window could not hear of it.
+    fn read_missed(&mut self, cx: &mut Context<Self>) {
+        let idle = self.chat_turns.asking.is_none();
+        let Some(binding) = self.chat_run.binding.clone().filter(|_| idle) else {
+            return;
+        };
+        let Some(id) = self.open_chat.head(cx).id().map(String::from) else {
+            return;
+        };
+        if !binding.owner.update(cx, |owner, _| owner.take_missed(&id)) {
+            return;
+        }
+        if let Some(key) = self.chat_run.at.take() {
+            binding.state.borrow_mut().runs.remove(&key);
+        }
+        let account = self.account_gateway();
+        if let Some(read) = account.and_then(|account| account.open_session(id.clone())) {
+            self.chat_open.read.dispatched_again(id, read);
+        }
+    }
+
+    fn stop_elsewhere(&self, id: String, cx: &mut Context<Self>) {
+        let Some(client) = self.account_gateway().and_then(|account| account.core()) else {
+            return;
+        };
+        let stopped = followed::stop(&client, id);
+        cx.spawn(async move |this, cx| {
+            if let Err(why) = stopped.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.notice = Some(why.into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 }

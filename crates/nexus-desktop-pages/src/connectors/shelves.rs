@@ -20,7 +20,7 @@ pub(super) enum Shelf {
 
 pub(super) const SHELVES: [(Shelf, &str, &str); 6] = [
     (Shelf::Connected, "Connected", ""),
-    (Shelf::Ready, "Not connected yet", ""),
+    (Shelf::Ready, "Discover", ""),
     (
         Shelf::Shared,
         "Through your organization",
@@ -125,6 +125,9 @@ pub(super) fn org_status(card: &Card) -> Option<Status> {
     }
     if card.org.iter().any(|item| item.needs_reconnect) {
         return Some(status("Organization account needs reconnecting", Tone::Warn));
+    }
+    if let Some(problem) = suspended_status(card.org.iter()) {
+        return Some(problem);
     }
     let level = availability_status(card.availability.as_ref()?);
     (level.tone != Tone::Off).then_some(level)

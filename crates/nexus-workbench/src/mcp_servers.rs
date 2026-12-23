@@ -141,8 +141,24 @@ pub enum InheritedEnv {
 pub struct SessionServers {
     pub launchable: crate::app_socket::Launchables,
     pub remote: Vec<String>,
+    #[cfg(feature = "muse")]
+    pub(crate) http: BTreeMap<String, HttpEntry>,
     pub invalid_names: Vec<String>,
     pub strip_inherited_fence: bool,
+}
+
+#[cfg(feature = "muse")]
+#[derive(Clone, PartialEq)]
+pub(crate) struct HttpEntry {
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+}
+
+#[cfg(feature = "muse")]
+impl std::fmt::Debug for HttpEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpEntry").finish_non_exhaustive()
+    }
 }
 
 impl SessionServers {
@@ -252,6 +268,8 @@ impl SessionMcp {
             remote: servers.remote.clone(),
             invalid_names: servers.invalid_names.clone(),
             left_out: servers.launchable.keys().cloned().collect(),
+            #[cfg(feature = "muse")]
+            servers: http_entries(servers).collect(),
             ..Self::default()
         }
     }
@@ -296,11 +314,27 @@ pub fn session_entries(program: &str, address: &str, token: &str, servers: &Sess
             .launchable
             .keys()
             .map(|name| serde_json::json!({"name": name, "command": program, "args": [launch_arg(name)], "env": env}))
+            .chain(http_entries(servers))
             .collect(),
         remote: servers.remote.clone(),
         invalid_names: servers.invalid_names.clone(),
         ..SessionMcp::default()
     }
+}
+
+#[cfg(feature = "muse")]
+fn http_entries(servers: &SessionServers) -> impl Iterator<Item = serde_json::Value> + '_ {
+    servers.http.iter().map(|(name, entry)| {
+        serde_json::json!({
+            "type": "http", "name": name, "url": entry.url,
+            "headers": entry.headers.iter().map(|(name, value)| serde_json::json!({"name": name, "value": value})).collect::<Vec<_>>(),
+        })
+    })
+}
+
+#[cfg(not(feature = "muse"))]
+fn http_entries(_: &SessionServers) -> std::iter::Empty<serde_json::Value> {
+    std::iter::empty()
 }
 
 /// What an agent that starts its local servers through the launcher gets ([`Harness::mcp_launcher`]): its arguments
@@ -577,14 +611,16 @@ pub fn builtin(servers: &[McpServer], program: &str, gateway: &str, token: &str)
     Some((server, Values::from([(BUILTIN.into(), values)])))
 }
 
-#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+#[cfg(any(feature = "opencode", feature = "memory-mcp", feature = "vibe"))]
 mod antigravity_grants;
-#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+#[cfg(feature = "vibe")]
+pub(crate) use antigravity_grants::nexus_read_only_tools;
+#[cfg(any(feature = "opencode", feature = "memory-mcp", feature = "vibe"))]
 pub use antigravity_grants::{ANTIGRAVITY_GRANT_SERVERS, antigravity_allow_rules};
 
 /// Built-in Nexus tools that can run without approval: the contract's reads, memory's reads and the docs tools. Ask
 /// can spend model budget.
-#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+#[cfg(any(feature = "opencode", feature = "memory-mcp", feature = "vibe"))]
 pub fn nexus_tools_safe_without_approval() -> std::collections::BTreeSet<String> {
     nexus_client::mcp::tools()
         .into_iter()

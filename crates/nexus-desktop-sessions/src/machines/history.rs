@@ -6,8 +6,8 @@
 //! - **Opening** reads Gateway's latest page. When it holds events, they show, and older pages come from Gateway too.
 //!   A machine connected now is read as well, for what it logged after Gateway's copy; one that connects later is
 //!   read then ([`Machines::connected`]).
-//! - **Nothing stored** (history turned off for the organization, or a session from before it was stored): the
-//!   session reads from its machine as before, which answers only while it is awake.
+//! - **Nothing stored**: the session reads from its machine, which answers only while awake. A later sleep lets
+//!   the next transcript read ask Gateway once more, unless the organization turned history off.
 //! - **Gateway failed**: the machine is asked as before; while it sleeps, the session says why and offers Try again
 //!   ([`Machines::read_history_again`]).
 //! - **An event over Gateway's per-event cap** keeps its place as a [`OMITTED`] notice, drawn as its own row.
@@ -16,6 +16,7 @@ use nexus_task::SpawnBoxed;
 use std::sync::Arc;
 
 use nexus_cloud::desktop::history::{HistoryPage, MAX_PAGE, Page};
+use nexus_desktop_core::settings::{CloudSetting, CloudState};
 use nexus_remote::machine::Status;
 use nexus_workbench::event::WbEvent;
 
@@ -24,8 +25,7 @@ use super::{Caller, Followed, Machines, remote_page};
 /// How many pages of the machine's [`bridge`] reads, back from its latest, to meet Gateway's copy.
 pub(super) const BRIDGE_PAGES: usize = 20;
 
-/// What an event Gateway did not keep (over its per-event cap) shows in its place.
-pub const OMITTED: &str = "This item was too large to keep.";
+pub use nexus_desktop_transcript::read::OMITTED;
 
 /// What Gateway's history held for a cloud session, as last asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +90,32 @@ impl Followed {
 }
 
 impl Followed {
+    /// Another device could have used the machine and uploaded events between two sleeps. A repeated list,
+    /// an older list or the first timestamp for an unknown sleep does not establish a new sleep.
+    pub(super) fn refresh_empty_history(&mut self, cloud: Option<&CloudSetting>) {
+        if self.loaded || self.history != Some(HistoryRead::Empty) {
+            return;
+        }
+        let Some(now) = cloud
+            .filter(|c| c.state == CloudState::Sleeping)
+            .and_then(|c| c.sleeping_since)
+        else {
+            return;
+        };
+        let last = self.history_sleep.get_or_insert(now);
+        if now > *last {
+            self.retry_history();
+        }
+    }
+
+    /// Let the next transcript read ask Gateway again. Ignore the old relay's failure if it arrives later.
+    fn retry_history(&mut self) {
+        self.history_attempt += 1;
+        self.history = None;
+        self.error = None;
+        self.loading = false;
+    }
+
     /// A late relay failure must not replace a loaded page or block Try again, even before the next transcript read.
     pub(super) fn relay_failed(&mut self, attempt: Option<u64>, error: String) {
         if self.loaded || attempt.is_some_and(|attempt| attempt != self.history_attempt) {
@@ -161,10 +187,7 @@ impl Machines {
                 if !matches!(followed.history, Some(HistoryRead::Failed(_))) || followed.loaded {
                     return None;
                 }
-                followed.history_attempt += 1;
-                followed.history = None;
-                followed.error = None;
-                followed.loading = false;
+                followed.retry_history();
                 Some(())
             })
             .flatten();
@@ -190,6 +213,7 @@ impl Machines {
                 // Gateway said it holds none: the machine has it.
                 (None, Some(HistoryRead::Empty | HistoryRead::Off)) => false,
                 (None, _) => {
+                    followed.history_sleep = server.setting.cloud.as_ref().and_then(|cloud| cloud.sleeping_since);
                     followed.history = Some(HistoryRead::Reading);
                     true
                 }

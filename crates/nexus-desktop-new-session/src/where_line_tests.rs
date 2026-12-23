@@ -1,5 +1,6 @@
 // Not `super::*`: that brings GPUI's `test` macro in over the standard one.
 use super::{WhereLook, render_where_line};
+use crate::chips::ChipMark;
 use crate::menus::LaunchMenu;
 use crate::place::RunPlace;
 use crate::test_host::FakeHost;
@@ -13,6 +14,8 @@ fn look(plain: bool) -> WhereLook {
         plain,
         project: "nexus".into(),
         short_project: false,
+        project_by_tab: false,
+        project_mark: None,
         section: None,
         machine: Some(RunPlace::ThisComputer),
         default_label: None,
@@ -79,12 +82,59 @@ fn each_chip_opens_its_own_menu_and_the_window_draws_its_body(cx: &mut TestAppCo
     );
 }
 
+fn marked_line(mark: ChipMark, host: &FakeHost, cx: &mut Context<FakeHost>) -> AnyElement {
+    let mut look = look(false);
+    look.project_mark = Some((mark, "Checking that nexus can run in the cloud…".into()));
+    div()
+        .w(px(600.))
+        .child(render_where_line(host, look, FakeHost::palette(), cx))
+        .into_any_element()
+}
+
+fn checking_line(host: &FakeHost, cx: &mut Context<FakeHost>) -> AnyElement {
+    marked_line(ChipMark::Checking, host, cx)
+}
+
+fn attention_line(host: &FakeHost, cx: &mut Context<FakeHost>) -> AnyElement {
+    marked_line(ChipMark::Attention, host, cx)
+}
+
+/// While Cloud checks the project, its chip keeps its name and shows the ring; a project that can't run there shows the
+/// alert. Either way the chip still opens the project menu.
 #[gpui_kit::test]
-fn no_project_reads_no_branch_and_names_why_this_computer_waits(cx: &mut TestAppContext) {
+fn the_project_chip_shows_the_cloud_check(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let lines: [(crate::test_host::Shows, &str); 2] = [
+        (checking_line, "launch-project-checking"),
+        (attention_line, "launch-project-attention"),
+    ];
+    for (line, selector) in lines {
+        let (view, cx) = cx.add_window_view(move |_, _| FakeHost::showing(line));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+        let at = cx.debug_bounds("launch-project").expect("the chip").center();
+        cx.simulate_click(at, Modifiers::none());
+        view.read_with(cx, |host, _| {
+            assert_eq!(host.open, Some(LaunchMenu::Project), "{selector}")
+        });
+    }
+    let (_, cx) = cx.add_window_view(|_, _| FakeHost::showing(project_line));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.debug_bounds("launch-project-checking").is_none(),
+        "no check, no ring"
+    );
+}
+
+#[gpui_kit::test]
+fn no_project_shows_no_branch_chip_and_names_why_this_computer_waits(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (_, cx) = cx.add_window_view(|_, _| FakeHost::showing(plain_line));
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(cx.debug_bounds("launch-branch").is_some());
+    assert!(
+        cx.debug_bounds("launch-branch").is_none(),
+        "no project, nothing to branch"
+    );
     assert!(cx.debug_bounds("launch-local-machine").is_some());
     assert!(cx.debug_bounds("launch-workspace").is_none());
 }

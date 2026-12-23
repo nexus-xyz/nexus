@@ -1,21 +1,42 @@
-//! The app's one window: the chat list on the left, the open chat on the right, the composer under it.
+//! The app's one window: Desktop's frame, head and sidebar (`shell.rs`), and the open chat with its composer beside
+//! them (`chat.rs`).
+//!
+//! Each chat has its own address (`route`): opening one adds it to the tab's history, Back and Forward reopen it,
+//! and a reload or a copied link opens it again.
 //!
 //! Sign-in, sign-up, onboarding and sign-out stay nexus.inc's own pages: the page that serves this app is behind
-//! nexus.inc's sign-in, and Sign out goes to nexus.inc's sign-out (`/app/gpui/sign-out`). Served anywhere else (a
-//! static preview), the app has no sign-in and offers a preview with sample chats instead.
+//! nexus.inc's sign-in, and its boot data says where Sign out goes (`route::Links`). Served anywhere else (a static
+//! preview), the app has no sign-in and offers a preview with sample chats instead.
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
-    App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    App, AppContext, Context, Entity, FocusHandle, FontWeight, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, TaskExt as _, Window, div, px,
 };
 
 #[cfg(target_family = "wasm")]
-use crate::gateway;
-use crate::gateway::{ChatSummary, Failure, Message, Session};
-use crate::theme::{self, Palette};
+use crate::browser;
+use crate::chat::{ASK, hold_focus};
+use crate::chats::KeptSidebar;
+use crate::cloud::{Cloud, Listed, Unsent};
+use crate::code::{Asked, CodeSession, Tab};
+use crate::composer::Drafts;
+use crate::conversation::{Conversation, State, Waiting};
+use crate::fonts;
 #[cfg(target_family = "wasm")]
-use nexus_client_core::sse;
+use crate::gateway;
+use crate::gateway::{Account, Failure, Session};
+use crate::images::Message;
+use crate::lines::{Kind, Line};
+use crate::route::{self, History, Links, PREVIEW_ORG, Route};
+use crate::transcript::Transcript;
+use nexus_desktop_ui::floating_dock::DockHeight;
+use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::{buttons, kit_theme, tokens};
+use nexus_view_models::sidebar::{Arrangement, DEFAULT_SECTION, Sidebar, project_key};
 
 /// Where the app stands with the person's sign-in.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,19 +45,61 @@ pub enum Phase {
     Starting,
     /// No nexus.inc sign-in on this origin.
     SignedOut,
+    /// Signed in, but the organization in the address is not one of the person's.
+    NoAccess,
     /// Signed in, or the preview with sample chats.
     Ready,
 }
 
-/// The chat on the right.
-#[derive(Debug, Clone, Default)]
+/// The chat on the right, as the window draws it now ([`Conversation`] holds it).
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct OpenChat {
     /// None: a new chat, made on its first message.
     pub id: Option<String>,
+    /// A Code session: [`CodeSession`] draws it.
+    pub code: bool,
     pub title: String,
-    pub messages: Vec<Message>,
-    /// The answer as it streams.
-    pub streaming: Option<String>,
+    pub messages: Vec<Line>,
+    /// The answer that streams, as much as shows now. Empty while Nexus only thinks.
+    pub streaming: Option<SharedString>,
+    /// Nexus has no chat with this id (deleted, or a wrong link).
+    pub missing: bool,
+    /// Its messages are on their way.
+    pub loading: bool,
+    /// Nexus answers here, and can be told to stop.
+    pub stoppable: bool,
+    /// The messages that wait for this answer to end.
+    pub waiting: Vec<Waiting>,
+    /// Why it did not open, its last message did not go out, or its last answer failed.
+    pub trouble: Option<SharedString>,
+    /// "Try again" does something: it opens the chat, or asks the last question once more.
+    pub again: bool,
+}
+
+impl OpenChat {
+    /// A new chat with nothing sent yet: the page draws its question and the composer in the middle. A chat that did not
+    /// load is not one.
+    pub fn is_empty(&self) -> bool {
+        self.id.is_none() && self.rows() == 0
+    }
+
+    /// The rows of the transcript: the messages, and the answer that streams.
+    pub fn rows(&self) -> usize {
+        self.messages.len() + usize::from(self.streaming.is_some())
+    }
+
+    /// The first row that differs in `other`. None: they show the same rows.
+    fn first_change(&self, other: &OpenChat) -> Option<usize> {
+        let row = |chat: &OpenChat, at: usize| match chat.messages.get(at) {
+            Some(line) => Some((false, line.clone())),
+            None if at < chat.rows() => {
+                let text = chat.streaming.clone().unwrap_or_default();
+                Some((true, Line::new(Kind::Answer, text)))
+            }
+            None => None,
+        };
+        (0..self.rows().max(other.rows())).find(|at| row(self, *at) != row(other, *at))
+    }
 }
 
 pub struct NexusWeb {
@@ -44,355 +107,900 @@ pub struct NexusWeb {
     session: Option<Session>,
     /// The preview: sample chats, answers written here.
     preview: bool,
-    chats: Vec<ChatSummary>,
+    /// The connection to Nexus, the chat list and the chats.
+    pub(crate) cloud: Entity<Cloud>,
+    chat: Entity<Conversation>,
+    /// `chat` as a Code session, when it is one.
+    pub(crate) code: Option<Entity<CodeSession>>,
+    /// Hears `chat` change, and what `code` asks for.
+    _chat_changes: Vec<Subscription>,
     open: OpenChat,
-    error: Option<SharedString>,
-    composer: Entity<InputState>,
-    transcript: ScrollHandle,
+    /// The sidebar as it draws, and [`Self::whole`].
+    drawn_sidebar: KeptSidebar,
+    whole_sidebar: KeptSidebar,
+    /// The base path of the app's addresses (`route::base`).
+    base: String,
+    /// nexus.inc's sign-in, sign-out and session route for this page. Native builds sign in nowhere.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    links: Links,
+    /// The org slug in the address. None until nexus.inc names it.
+    org: Option<String>,
+    /// The tab's title as last set.
+    shown_title: String,
+    /// In a narrow window, whether the chat list fills it (else the open chat does). It starts true on a home
+    /// address, so a phone draws the list's empty column from the first frame, the same as the page's loading shell.
+    list_open: bool,
+    /// Where the page is in the tab's history, for the head's Back and Forward.
+    pub(crate) history: History,
+    /// The window's text for screen readers and the browser's find.
+    #[cfg(target_family = "wasm")]
+    mirror: Option<crate::a11y::Mirror>,
+    /// What is wrong now, in a sentence: the connection, else the open chat.
+    pub(crate) error: Option<SharedString>,
+    /// Why a paste gave nothing (`paste.rs`, `images.rs`).
+    pub(crate) paste_note: Option<SharedString>,
+    pub(crate) composer: Entity<TextareaState>,
+    /// How many pastes with images are being read, and whether the message goes out after them.
+    pub(crate) attaching: usize,
+    pub(crate) send_when_ready: bool,
+    /// The field is about to get the text that was copied with an image.
+    pub(crate) words_follow: bool,
+    /// The composer's placeholder as last set.
+    pub(crate) placeholder: &'static str,
+    /// Whether the composer's text has wrapped, so its button has a row of its own.
+    pub(crate) composer_stacked: Rc<Cell<bool>>,
+    /// The unsent text of the other chats, and the unsent images of all.
+    pub(crate) drafts: Drafts,
+    pub(crate) transcript: Transcript,
+    /// The next frame puts the caret in the composer: a chat opened, so typing goes to it with no click first. Not in
+    /// a narrow window, where it would raise a phone's keyboard over the chat.
+    wants_caret: bool,
+    /// The height of the composer floating over the transcript's foot.
+    pub(crate) dock: DockHeight,
+    /// The message just copied: its button shows a check until the reset runs.
+    pub(crate) copied: Option<usize>,
+    pub(crate) _copied_reset: Option<Task<()>>,
+    /// Desktop's frame and sidebar (`shell.rs`).
+    pub(crate) shell: crate::shell::Shell,
+    /// What the next new session starts with (`start.rs`).
+    pub(crate) start: crate::start::Start,
+    /// Takes focus from the composer when a drag starts between messages, so Ctrl or Cmd + C copies what it selects.
+    pub(crate) transcript_focus: FocusHandle,
+    #[cfg(target_family = "wasm")]
+    _sign_in: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl NexusWeb {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let composer = cx.new(|cx| InputState::new(window, cx).placeholder("Ask Nexus anything"));
-        let subscription = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { shift: false, .. } = event {
-                this.submit(window, cx);
-            }
+        // As Desktop's: it grows with its text up to ten lines, Enter sends and Shift + Enter starts a line.
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(ASK)
+                .submit_on_enter(true)
+                .auto_grow(1, 10)
+        });
+        let subscription = cx.subscribe_in(
+            &composer,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
+                InputEvent::Change => {
+                    // The text of a paste does not take away what the app says of its image.
+                    if !std::mem::take(&mut this.words_follow) {
+                        this.paste_note = None;
+                    }
+                    this.keep_drafts(cx);
+                    cx.notify();
+                }
+                // Send follows the text, and the ring follows the focus.
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                InputEvent::PressEnter { .. } => {}
+            },
+        );
+        let (shell, sidebar_events) = crate::shell::Shell::new(window, cx);
+        let transcript = Transcript::new();
+        let transcript_focus = cx.focus_handle();
+        let focus = transcript_focus.clone();
+        transcript
+            .list
+            .set_scroll_handler(move |_, window, cx| hold_focus(&focus, window, cx));
+        let (base, route, links) = address();
+        let list_open = route.chat.is_none();
+        let cloud = cx.new(Cloud::new);
+        let chat = cloud.update(cx, |cloud, cx| cloud.new_chat(cx));
+        let cloud_changes = cx.observe(&cloud, |this, _, cx| this.sync(cx));
+        let unsent = cx.subscribe(&cloud, |this, _, unsent: &Unsent, cx| {
+            this.drafts.give_back(unsent.chat.clone(), unsent.message.clone());
+            this.keep_drafts(cx);
+            cx.notify();
         });
         let mut this = NexusWeb {
             phase: Phase::Starting,
             session: None,
             preview: false,
-            chats: Vec::new(),
+            _chat_changes: vec![cx.observe(&chat, |this, _, cx| this.sync(cx))],
+            cloud,
+            chat,
+            code: None,
             open: OpenChat::default(),
+            drawn_sidebar: KeptSidebar::default(),
+            whole_sidebar: KeptSidebar::default(),
+            base,
+            links,
+            org: None,
+            shown_title: String::new(),
+            list_open,
+            history: History::new(place()),
+            #[cfg(target_family = "wasm")]
+            mirror: Self::mirror(cx),
             error: None,
+            paste_note: None,
             composer,
-            transcript: ScrollHandle::new(),
-            _subscriptions: vec![subscription],
+            attaching: 0,
+            send_when_ready: false,
+            words_follow: false,
+            placeholder: ASK,
+            composer_stacked: Rc::default(),
+            drafts: Drafts::default(),
+            transcript,
+            wants_caret: false,
+            dock: DockHeight::from_room(crate::chat::RESTING_DOCK),
+            copied: None,
+            _copied_reset: None,
+            shell,
+            start: crate::start::Start::default(),
+            transcript_focus,
+            #[cfg(target_family = "wasm")]
+            _sign_in: None,
+            _subscriptions: vec![subscription, sidebar_events, cloud_changes, unsent],
         };
-        this.start(cx);
+        this.follow_history(cx);
+        #[cfg(target_family = "wasm")]
+        Self::follow_file_pastes(window, cx);
+        this.start(route, cx);
         this
     }
 
+    /// The page's accessibility copy. A chat link in it opens the chat as a press on its row does.
     #[cfg(target_family = "wasm")]
-    fn start(&mut self, cx: &mut Context<Self>) {
-        let org = gateway::query("org");
-        cx.spawn(async move |this, cx| {
-            let signed_in = gateway::sign_in(org.as_deref()).await;
-            this.update(cx, |this, cx| {
-                match signed_in {
-                    Ok(session) => {
-                        this.session = Some(session);
-                        this.phase = Phase::Ready;
-                        this.new_chat_draft();
-                        this.load_chats(cx);
-                    }
-                    Err(Failure::SignedOut) => this.phase = Phase::SignedOut,
-                    Err(error) => {
-                        this.phase = Phase::SignedOut;
-                        this.error = Some(error.to_string().into());
-                    }
-                }
-                cx.notify();
+    fn mirror(cx: &mut Context<Self>) -> Option<crate::a11y::Mirror> {
+        let view = cx.entity().downgrade();
+        let cx = cx.to_async();
+        crate::a11y::Mirror::new(move |href| {
+            view.update(&mut cx.clone(), |this, cx| match Route::parse(&this.base, &href).chat {
+                Some(id) => this.open_chat(id, cx),
+                None => this.start_chat(cx),
             })
             .ok();
+        })
+    }
+
+    /// Back and Forward reopen the chat their address names.
+    #[cfg(target_family = "wasm")]
+    fn follow_history(&mut self, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        let mut cx = cx.to_async();
+        browser::on_history(move || {
+            view.update(&mut cx, |this, cx| {
+                this.history.moved(browser::place());
+                cx.notify();
+                let route = Route::parse(&this.base, &browser::path());
+                this.show(route.chat, cx);
+            })
+            .ok();
+        });
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn follow_history(&mut self, _: &mut Context<Self>) {}
+
+    /// Whether the sidebar shows. A narrow window has room for it or the chat, not both.
+    pub(crate) fn sidebar_open(&self, window: &Window) -> bool {
+        if narrow(window) {
+            self.list_open
+        } else {
+            self.shell.open
+        }
+    }
+
+    pub(crate) fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let open = if narrow(window) {
+            &mut self.list_open
+        } else {
+            &mut self.shell.open
+        };
+        *open = !*open;
+        cx.notify();
+    }
+
+    /// Shows chat `id`, or a new chat, with no change to the address.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    fn show(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.phase != Phase::Ready || self.open.id == id {
+            return;
+        }
+        match id {
+            Some(id) => self.show_chat(id, cx),
+            None => {
+                self.new_chat_draft(cx);
+                self.list_open = true;
+                cx.notify();
+            }
+        }
+    }
+
+    /// The address of the open chat.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    fn route_path(&self) -> Option<String> {
+        self.path(self.open.id.clone())
+    }
+
+    /// The window's text for the accessibility copy (`a11y`).
+    #[cfg(target_family = "wasm")]
+    fn snapshot(&self, cx: &App) -> crate::a11y::Snapshot {
+        use crate::a11y::{Line, Link, Snapshot};
+        let error = self.error.as_ref().map(|error| error.to_string());
+        if self.phase != Phase::Ready {
+            return Snapshot {
+                title: self.no_access_title().unwrap_or_else(|| "Nexus".into()),
+                pages: self.pages(),
+                error,
+                ..Snapshot::default()
+            };
+        }
+        let error = error
+            .or_else(|| self.paste_note.as_ref().map(|note| note.to_string()))
+            .or_else(|| self.open.missing.then(|| NOT_FOUND_TEXT.to_string()));
+        let whole = self.whole(cx);
+        Snapshot {
+            title: self.open.title.clone(),
+            new_chat: self.path(None),
+            pages: self.pages(),
+            chats: crate::chats::listed(&whole)
+                .map(|chat| Link {
+                    href: self.chat_path(&chat.id).unwrap_or_default(),
+                    title: chat.title.clone(),
+                    current: chat.open,
+                })
+                .collect(),
+            chat: self.open.id.clone(),
+            messages: self
+                .open
+                .messages
+                .iter()
+                .map(|message| Line {
+                    mine: message.mine(),
+                    text: message.words(),
+                })
+                .collect(),
+            attached: crate::images::names(self.drafts.images(&self.open.id)).map(|names| names.to_string()),
+            error,
+        }
+    }
+
+    /// nexus.inc's pages this window's buttons lead to, for the accessibility copy.
+    #[cfg(target_family = "wasm")]
+    fn pages(&self) -> Vec<crate::a11y::Link> {
+        let pages = match self.phase {
+            Phase::Starting => vec![],
+            _ if self.preview => vec![],
+            Phase::SignedOut => vec![("Sign in", self.links.sign_in(&browser::here()))],
+            Phase::NoAccess => vec![
+                ("Go to your workspace", self.links.app()),
+                ("Choose an account", self.links.choose_account()),
+                ("Sign out", self.links.sign_out()),
+            ],
+            Phase::Ready => vec![("Sign out", self.links.sign_out())],
+        };
+        let link = |(title, href): (&str, String)| crate::a11y::Link {
+            href,
+            title: title.into(),
+            current: false,
+        };
+        pages.into_iter().map(link).collect()
+    }
+
+    /// The address of chat `id`.
+    fn chat_path(&self, id: &str) -> Option<String> {
+        self.path(Some(id.to_string()))
+    }
+
+    /// The address of a chat, or of a new one. None while nexus.inc has not named the org.
+    fn path(&self, chat: Option<String>) -> Option<String> {
+        let org = if self.preview {
+            PREVIEW_ORG.to_string()
+        } else {
+            self.org.clone()?
+        };
+        let route = Route { org: Some(org), chat };
+        Some(route.path(&self.base))
+    }
+
+    /// Adds the open chat's address to the tab's history (`push`), or puts it in place of the current one.
+    #[cfg_attr(not(target_family = "wasm"), allow(unused_variables))]
+    fn set_address(&mut self, push: bool) {
+        #[cfg(target_family = "wasm")]
+        if let Some(path) = self.route_path()
+            && path != browser::path()
+        {
+            if push {
+                browser::push(&path, self.history.push())
+            } else {
+                browser::replace(&path, self.history.at())
+            }
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn start(&mut self, route: Route, cx: &mut Context<Self>) {
+        if route.org.as_deref() == Some(PREVIEW_ORG) {
+            self.start_preview(cx);
+            self.show(route.chat, cx);
+            return;
+        }
+        let org = route.org.clone().or_else(|| gateway::query("org"));
+        let (sign_in, mut answers) = gateway::SignIn::new(self.links.session(), org);
+        let socket = self.links.core(&browser::origin());
+        let config = nexus_protocol_client::Config::new("web-gpui", env!("CARGO_PKG_VERSION"), sign_in.clone());
+        let client = nexus_desktop_protocol::connect(config, &socket, cx);
+        self.cloud
+            .update(cx, |cloud, cx| cloud.connect(client.clone(), sign_in.make_chat(), cx));
+        self.look_for_protocol(client, cx);
+        self.follow_network(cx);
+        self._sign_in = Some(cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            while let Some(answer) = answers.next().await {
+                if this.update(cx, |this, cx| this.asked(answer, &route, cx)).is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Until the first connection: when a try fails, finds out whether this Gateway has the core protocol at all.
+    #[cfg(target_family = "wasm")]
+    fn look_for_protocol(&self, client: nexus_protocol_client::Client, cx: &mut Context<Self>) {
+        use futures::StreamExt as _;
+        use nexus_protocol_client::Status;
+        let cloud = self.cloud.downgrade();
+        cx.spawn(async move |_, cx| {
+            // Not the client itself: a handle kept here would keep the connection.
+            let mut changes = client.status_changes();
+            drop(client);
+            while let Some(status) = changes.next().await {
+                match status {
+                    Status::Up | Status::Closed => return,
+                    Status::Waiting { .. } if gateway::lacks_protocol().await => {
+                        cloud.update(cx, |cloud, cx| cloud.unsupported(cx)).ok();
+                    }
+                    _ => {}
+                }
+            }
         })
         .detach();
     }
 
-    #[cfg(not(target_family = "wasm"))]
-    fn start(&mut self, _: &mut Context<Self>) {
-        self.phase = Phase::SignedOut;
+    /// Connects at once when the network is back or the person looks at the tab again, and says when it is gone.
+    #[cfg(target_family = "wasm")]
+    fn follow_network(&self, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        let mut cx = cx.to_async();
+        browser::on_network(move || {
+            view.update(&mut cx, |this, cx| {
+                this.cloud.read(cx).connect_now();
+                this.sync(cx);
+            })
+            .ok();
+        });
     }
 
-    // Native builds (the tests) reach Gateway nowhere.
+    /// nexus.inc answered: with a token, the first one or a new one, or why not.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-    fn token(&self) -> Option<String> {
-        self.session.as_ref().map(|session| session.token.clone())
+    pub(crate) fn asked(&mut self, answer: Result<Session, Failure>, route: &Route, cx: &mut Context<Self>) {
+        match answer {
+            Ok(mut session) => {
+                self.cloud.update(cx, |cloud, cx| cloud.signed_in(None, cx));
+                let first = self.session.is_none();
+                session.account = self.session.take().and_then(|session| session.account);
+                self.session = Some(session);
+                if first {
+                    self.enter(route, cx);
+                }
+                #[cfg(target_family = "wasm")]
+                self.load_account(cx);
+            }
+            Err(Failure::SignedOut) => {
+                let ended = self.session.is_some();
+                self.leave(Phase::SignedOut, cx);
+                // nexus.inc's sign-in page comes back to this chat. A page that opens signed out offers it with a button,
+                // so the two never send the person around.
+                if ended {
+                    self.sign_in(cx);
+                }
+            }
+            Err(Failure::NoAccess) => {
+                self.org = route.org.clone();
+                self.leave(Phase::NoAccess, cx);
+            }
+            // nexus.inc's invitation page, as its own workspace does. The loading frame stays meanwhile.
+            Err(Failure::InviteRequired) => {
+                #[cfg(target_family = "wasm")]
+                gateway::go(&self.links.invite());
+            }
+            // The person is signed in, as far as anyone knows. The client asks again.
+            Err(failure) => self.cloud.update(cx, |cloud, cx| cloud.signed_in(Some(failure), cx)),
+        }
+        cx.notify();
+    }
+
+    /// Signed in: opens what the address names.
+    fn enter(&mut self, route: &Route, cx: &mut Context<Self>) {
+        // nexus.inc's answer names the org; an address that named another one gives way to it.
+        let slug = self.session.as_ref().and_then(|session| session.tenant.slug.clone());
+        self.org = slug.or_else(|| route.org.clone());
+        self.phase = Phase::Ready;
+        #[cfg(target_family = "wasm")]
+        if let Some(kept) = self.org.as_deref().and_then(browser::drafts) {
+            self.drafts = Drafts::restore(&kept);
+        }
+        self.new_chat_draft(cx);
+        let same_org = route.org.is_none() || route.org == self.org;
+        match route.chat.clone().filter(|_| same_org) {
+            Some(id) => self.show_chat(id, cx),
+            None => self.set_address(false),
+        }
+    }
+
+    /// The sign-in ended, or does not reach here. What did not go out waits in the tab's storage for the next one.
+    fn leave(&mut self, phase: Phase, cx: &mut Context<Self>) {
+        let ended = self.session.take().is_some();
+        self.phase = phase;
+        self.cloud.update(cx, |cloud, cx| cloud.close(cx));
+        self.error = (ended && self.phase == Phase::SignedOut)
+            .then(|| crate::notice::explain(&Failure::SignedOut, online()).into());
+    }
+
+    /// Keeps what the composers hold in the tab's storage: sign-in loads the page again.
+    fn keep_drafts(&self, cx: &App) {
+        let kept = self.drafts.save(&self.composer.read(cx).value());
+        #[cfg(target_family = "wasm")]
+        if let Some(org) = &self.org {
+            browser::keep_drafts(org, kept.as_deref());
+        }
+        #[cfg(not(target_family = "wasm"))]
+        let _ = kept;
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn start(&mut self, _: Route, _: &mut Context<Self>) {
+        self.phase = Phase::SignedOut;
     }
 
     /// The preview: sample chats and written answers, no Gateway.
     pub fn start_preview(&mut self, cx: &mut Context<Self>) {
         self.preview = true;
         self.phase = Phase::Ready;
-        self.chats = crate::preview::chats();
-        self.new_chat_draft();
+        self.cloud.update(cx, |cloud, cx| cloud.show_samples(cx));
+        self.new_chat_draft(cx);
+        self.set_address(false);
         cx.notify();
     }
 
     /// An empty chat on the right, made on Gateway with its first message.
-    fn new_chat_draft(&mut self) {
-        self.open = OpenChat {
-            id: None,
-            title: "New chat".into(),
-            ..OpenChat::default()
-        };
+    fn new_chat_draft(&mut self, cx: &mut Context<Self>) {
+        let chat = self.cloud.update(cx, |cloud, cx| cloud.new_chat(cx));
+        self.show_conversation(chat, cx);
     }
 
+    /// Puts `chat` on the right, at its end.
+    pub(crate) fn show_conversation(&mut self, chat: Entity<Conversation>, cx: &mut Context<Self>) {
+        self._chat_changes = vec![cx.observe(&chat, |this, _, cx| this.sync(cx))];
+        self.chat = chat;
+        self.code = None;
+        self.paste_note = None;
+        self.shell.launch = None;
+        self.send_when_ready = false;
+        self.follow_code(cx);
+        self.open = self.read_open(cx);
+        self.transcript.show(self.open.rows());
+        self.wants_caret = true;
+        self.sync(cx);
+    }
+
+    /// Reads the open chat as a Code session once the list says that it is one.
+    fn follow_code(&mut self, cx: &mut Context<Self>) {
+        let cloud = self.cloud.read(cx);
+        let Some(id) = self.chat.read(cx).id(cx).map(str::to_owned) else {
+            return;
+        };
+        if cloud.listed(&id) != Listed::Code {
+            return;
+        }
+        let row = cloud.row(&id).cloned();
+        let listed: Vec<String> = cloud.rows().iter().map(|row| row.id.clone()).collect();
+        let code = match &self.code {
+            Some(code) => code.clone(),
+            None => {
+                let chat = self.chat.clone();
+                let code = cx.new(|cx| CodeSession::new(chat, cx));
+                // It follows the chat, and says when it changed.
+                self._chat_changes = vec![
+                    cx.observe(&code, |this, _, cx| this.sync(cx)),
+                    cx.subscribe(&code, |this, _, asked: &Asked, cx| match asked {
+                        Asked::Open(id) => this.open_chat(id.clone(), cx),
+                        Asked::TryAgain => this.try_again(cx),
+                    }),
+                ];
+                self.code.insert(code).clone()
+            }
+        };
+        let offered = self.chat.read(cx).client(cx).and_then(|(client, _)| client.hello());
+        // What the server has offered once stays through a reconnect.
+        if let Some(hello) = offered {
+            self.shell.side_tabs = Tab::ALL
+                .into_iter()
+                .filter(|tab| hello.features.contains(&tab.needs()))
+                .collect();
+        }
+        let side = self.shell.side.then(|| self.shell.offered_tab()).flatten();
+        code.update(cx, |code, cx| {
+            code.listed_as(row.as_ref(), listed.into_iter());
+            code.show_side(side, cx);
+        });
+    }
+
+    /// The open chat as its conversation is now.
+    fn read_open(&self, cx: &App) -> OpenChat {
+        let chat = self.chat.read(cx);
+        let id = chat.id(cx).map(str::to_owned);
+        let listed = id.as_deref().map_or(Listed::Chat, |id| self.cloud.read(cx).listed(id));
+        let state = match (listed, chat.state(cx)) {
+            (Listed::Elsewhere, _) => State::Missing,
+            // How to draw it is not known yet.
+            (Listed::Waiting, State::Open) => State::Loading,
+            (_, state) => state,
+        };
+        let code = self.code.as_ref().map(|code| code.read(cx));
+        let row = id.as_deref().and_then(|id| self.cloud.read(cx).row(id));
+        let title = match &state {
+            State::Missing => NOT_FOUND,
+            _ => match (&id, row) {
+                (None, _) => NEW_CHAT,
+                // The list says the title. It can come after the chat.
+                (Some(_), None) => "",
+                (Some(_), Some(row)) if row.title.trim().is_empty() => NEW_CHAT,
+                (Some(_), Some(row)) => row.title.trim(),
+            },
+        };
+        let failed = matches!(state, State::Failed(_));
+        OpenChat {
+            title: title.to_owned(),
+            code: code.is_some(),
+            messages: match code {
+                Some(code) => code.lines(),
+                None => chat.lines().collect(),
+            },
+            streaming: chat.streaming(cx).filter(|_| code.is_none()),
+            // As on Desktop, an agent that waits for the person has nothing to stop.
+            stoppable: chat.is_stoppable(cx) && code.is_none_or(|code| !code.waits()),
+            waiting: match code {
+                Some(code) => code.waiting(cx),
+                None => chat.waiting(),
+            },
+            missing: state == State::Missing,
+            loading: state == State::Loading,
+            // A Code session's transcript says why its last turn failed.
+            again: failed || (code.is_none() && chat.failed_question(cx).is_some()),
+            trouble: match state {
+                State::Failed(why) => Some(why),
+                _ if code.is_some() => chat.refusal(),
+                _ => chat.trouble(cx),
+            },
+            id,
+        }
+    }
+
+    /// The chat, the list or the connection changed: draws what differs.
+    pub(crate) fn sync(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        if !matches!(self.phase, Phase::Ready | Phase::Starting) {
+            return;
+        }
+        self.follow_start(cx);
+        self.follow_code(cx);
+        let now = self.read_open(cx);
+        let was = std::mem::replace(&mut self.open, now);
+        if let (None, Some(id)) = (&was.id, self.open.id.clone()) {
+            // The new chat's address takes the place of the empty chat's.
+            self.drafts.started(&id);
+            self.set_address(false);
+        }
+        if was.loading && !self.open.loading {
+            self.transcript.show(self.open.rows());
+        } else if let Some(first) = was.first_change(&self.open) {
+            self.transcript.changed(first, self.open.rows());
+        }
+        let notice = self.cloud.read(cx).notice(online(), cx);
+        self.error = notice.or_else(|| self.open.trouble.clone());
+        if let Some(code) = &self.code {
+            let again = self.open.again && self.error == self.open.trouble;
+            let error = self.error.clone();
+            code.update(cx, |code, _| code.say(error, again));
+        }
+    }
+
+    /// The sidebar with nothing folded and every session shown.
+    pub(crate) fn whole(&self, cx: &App) -> Rc<Sidebar> {
+        let mut all = Arrangement::default();
+        all.show_all.insert(format!("section:{DEFAULT_SECTION}"));
+        let projects = self.cloud.read(cx).projects(cx).iter();
+        all.show_all.extend(projects.map(|project| project_key(&project.id)));
+        self.kept(&self.whole_sidebar, &all, cx)
+    }
+
+    /// The sidebar with the person's folds.
+    pub(crate) fn arranged(&self, arrangement: &Arrangement, cx: &App) -> Rc<Sidebar> {
+        self.kept(&self.drawn_sidebar, arrangement, cx)
+    }
+
+    fn kept(&self, kept: &KeptSidebar, arrangement: &Arrangement, cx: &App) -> Rc<Sidebar> {
+        let cloud = self.cloud.read(cx);
+        let now = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
+            .map_or(0, |now| i64::try_from(now.as_millis()).unwrap_or(i64::MAX));
+        kept.read(
+            cloud.rows(),
+            cloud.projects(cx),
+            arrangement,
+            self.open.id.as_deref(),
+            now,
+        )
+    }
+
+    /// Opens the chat again when it did not open, or asks the question again whose answer failed.
+    pub(crate) fn try_again(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.chat.read(cx).state(cx), State::Failed(_)) {
+            self.chat.update(cx, |chat, cx| chat.open_again(cx));
+        } else if let Some(question) = self.chat.read(cx).failed_question(cx) {
+            self.send(question, cx);
+        }
+    }
+
+    /// Reads who is signed in, for the sidebar. A failed read only keeps the stand-in names: the chats' own read says
+    /// what is wrong with the sign-in or the connection.
     #[cfg(target_family = "wasm")]
-    fn load_chats(&mut self, cx: &mut Context<Self>) {
-        let Some(token) = self.token() else { return };
-        cx.spawn(async move |this, cx| {
-            let chats = gateway::chats(&token).await;
-            this.update(cx, |this, cx| {
-                match chats {
-                    Ok(chats) => this.chats = chats,
-                    Err(error) => this.fail(error),
-                }
-                cx.notify();
-            })
-            .ok();
+    fn load_account(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_ref().filter(|session| session.account.is_none()) else {
+            return;
+        };
+        let token = session.token.clone();
+        cx.spawn(async move |this, cx| match gateway::account(&token).await {
+            Ok(account) => _ = this.update(cx, |this, cx| this.set_account(&token, account, cx)),
+            Err(error) => log::warn!("account: {error}"),
         })
         .detach();
     }
 
-    // Native builds (the tests) reach Gateway nowhere.
+    /// Shows who `token` is signed in as, unless that sign-in has ended.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-    fn fail(&mut self, error: Failure) {
-        if error == Failure::SignedOut {
-            self.phase = Phase::SignedOut;
-            self.session = None;
+    pub(crate) fn set_account(&mut self, token: &str, account: Account, cx: &mut Context<Self>) {
+        if let Some(session) = self.session.as_mut().filter(|session| session.token == token) {
+            session.account = Some(account);
+            cx.notify();
         }
-        self.error = Some(error.to_string().into());
     }
 
-    fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_chat_draft();
-        self.error = None;
+    pub(crate) fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_chat(cx);
         self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+    }
+
+    pub(crate) fn start_chat(&mut self, cx: &mut Context<Self>) {
+        self.new_chat_draft(cx);
+        self.set_address(true);
+        self.list_open = false;
         cx.notify();
     }
 
-    fn open_chat(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.open.streaming.is_some() {
-            return;
-        }
-        let title = self
-            .chats
-            .iter()
-            .find(|chat| chat.id == id)
-            .map(|chat| chat.title.clone())
-            .unwrap_or_default();
-        self.error = None;
-        if self.preview {
-            self.open = OpenChat {
-                id: Some(id.clone()),
-                title,
-                messages: crate::preview::messages(&id),
-                streaming: None,
-            };
-            self.transcript.scroll_to_bottom();
+    /// Opens chat `id` and adds its address to the tab's history.
+    pub(crate) fn open_chat(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.open.id.as_deref() == Some(id.as_str()) {
+            // In a narrow window the list covers the chat: a press on the open chat goes back to it.
+            self.list_open = false;
+            // The same row again is what a person tries first when the chat did not open.
+            if matches!(self.chat.read(cx).state(cx), State::Failed(_)) {
+                self.try_again(cx);
+            }
             cx.notify();
             return;
         }
-        self.open = OpenChat {
-            id: Some(id.clone()),
-            title,
-            messages: Vec::new(),
-            streaming: None,
-        };
-        cx.notify();
-        self.fetch_chat(id, cx);
+        self.show_chat(id, cx);
+        self.set_address(true);
     }
 
-    #[cfg(target_family = "wasm")]
-    fn fetch_chat(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(token) = self.token() else { return };
-        cx.spawn(async move |this, cx| {
-            let chat = gateway::chat(&token, &id).await;
-            this.update(cx, |this, cx| {
-                if this.open.id.as_deref() != Some(id.as_str()) {
-                    return;
-                }
-                match chat {
-                    Ok(chat) => {
-                        this.open.title = chat.summary.title;
-                        this.open.messages = chat.messages;
-                        this.transcript.scroll_to_bottom();
-                    }
-                    Err(error) => this.fail(error),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+    /// Opens chat `id` in a new browser tab: a Ctrl- or Cmd-click, or a middle click, as on a link.
+    pub(crate) fn open_chat_in_new_tab(&self, id: &str, cx: &mut Context<Self>) {
+        if let Some(path) = self.chat_path(id) {
+            cx.open_url(&path);
+        }
     }
 
-    #[cfg(not(target_family = "wasm"))]
-    fn fetch_chat(&mut self, _: String, _: &mut Context<Self>) {}
+    /// Shows chat `id` with no change to the address. An answer that streams in the chat before it goes on.
+    fn show_chat(&mut self, id: String, cx: &mut Context<Self>) {
+        self.list_open = false;
+        let chat = self.cloud.update(cx, |cloud, cx| cloud.chat(&id, cx));
+        self.show_conversation(chat, cx);
+    }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() || self.open.streaming.is_some() || self.phase != Phase::Ready {
+        let blocked = self.open.missing || self.composer_waits() || self.phase != Phase::Ready;
+        if blocked || matches!(self.chat.read(cx).state(cx), State::Failed(_)) {
+            return;
+        }
+        if self.attaching > 0 {
+            self.send_when_ready = true;
+            return;
+        }
+        if self.start_project(cx).is_some() && !self.drafts.images(&self.open.id).is_empty() {
+            // The message stays, for the person to take the images out or pick no project.
+            self.paste_note = Some(crate::images::NOT_IN_CODE.into());
+            cx.notify();
+            return;
+        }
+        let images = self.drafts.take_images(&self.open.id);
+        if text.is_empty() && images.is_empty() {
             return;
         }
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
-        self.error = None;
-        self.open.messages.push(Message {
-            role: "user".into(),
-            content: text.clone(),
-        });
-        self.open.streaming = Some(String::new());
-        self.transcript.scroll_to_bottom();
-        cx.notify();
-        if self.preview {
-            self.write_preview_answer(cx);
-        } else {
-            self.send(text, cx);
+        self.send(Message { text, images }, cx);
+        self.keep_drafts(cx);
+    }
+
+    /// Whether the composer holds its message until the answer ends. Nexus takes one at any time and puts it in line.
+    /// The sample chats have no line.
+    pub(crate) fn composer_waits(&self) -> bool {
+        self.preview && self.open.streaming.is_some()
+    }
+
+    pub(crate) fn chat(&self) -> &Entity<Conversation> {
+        &self.chat
+    }
+
+    fn send(&mut self, message: Message, cx: &mut Context<Self>) {
+        let chat = self.chat.clone();
+        let project = self.start_project(cx).map(|project| project.id.clone());
+        self.cloud
+            .update(cx, |cloud, cx| cloud.send(&chat, message, project, cx));
+        self.sync(cx);
+        // The end shows, wherever the person was reading.
+        self.transcript.to_end();
+        if let Some(code) = &self.code {
+            code.read(cx).to_end();
         }
     }
-
-    fn write_preview_answer(&mut self, cx: &mut Context<Self>) {
-        let words: Vec<String> = crate::preview::ANSWER.split_inclusive(' ').map(String::from).collect();
-        cx.spawn(async move |this, cx| {
-            for word in words {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(28))
-                    .await;
-                let going = this
-                    .update(cx, |this, cx| {
-                        if let Some(answer) = this.open.streaming.as_mut() {
-                            answer.push_str(&word);
-                        }
-                        this.transcript.scroll_to_bottom();
-                        cx.notify();
-                    })
-                    .is_ok();
-                if !going {
-                    return;
-                }
-            }
-            this.update(cx, |this, cx| this.finish_answer(cx)).ok();
-        })
-        .detach();
-    }
-
-    fn finish_answer(&mut self, cx: &mut Context<Self>) {
-        if let Some(answer) = self.open.streaming.take().filter(|answer| !answer.is_empty()) {
-            self.open.messages.push(Message {
-                role: "assistant".into(),
-                content: answer,
-            });
-        }
-        cx.notify();
-    }
-
-    #[cfg(target_family = "wasm")]
-    fn send(&mut self, text: String, cx: &mut Context<Self>) {
-        let Some(token) = self.token() else { return };
-        let existing = self.open.id.clone();
-        cx.spawn(async move |this, cx| {
-            let id = match existing {
-                Some(id) => id,
-                None => match gateway::new_chat(&token).await {
-                    Ok(chat) => {
-                        let id = chat.id.clone();
-                        let made = this.update(cx, |this, cx| {
-                            this.open.id = Some(id.clone());
-                            this.chats.insert(0, chat);
-                            cx.notify();
-                        });
-                        if made.is_err() {
-                            return;
-                        }
-                        id
-                    }
-                    Err(error) => {
-                        this.update(cx, |this, cx| {
-                            this.open.streaming = None;
-                            this.fail(error);
-                            cx.notify();
-                        })
-                        .ok();
-                        return;
-                    }
-                },
-            };
-            let streamed = gateway::send_message(&token, &id, &text, |chunk| {
-                let delta = sse::delta(chunk).map(str::to_string);
-                let title = sse::session_title(chunk).map(str::to_string);
-                this.update(cx, |this, cx| {
-                    if let Some(delta) = delta
-                        && let Some(answer) = this.open.streaming.as_mut()
-                    {
-                        answer.push_str(&delta);
-                    }
-                    if let Some(title) = title {
-                        this.open.title = title.clone();
-                        if let Some(row) = this.chats.iter_mut().find(|chat| chat.id == id) {
-                            row.title = title;
-                        }
-                    }
-                    this.transcript.scroll_to_bottom();
-                    cx.notify();
-                })
-                .ok();
-            })
-            .await;
-            if let Err(error) = streamed {
-                this.update(cx, |this, _| this.fail(error)).ok();
-            }
-            this.update(cx, |this, cx| this.finish_answer(cx)).ok();
-        })
-        .detach();
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    fn send(&mut self, _: String, _: &mut Context<Self>) {}
 
     fn sign_in(&mut self, _: &mut Context<Self>) {
         #[cfg(target_family = "wasm")]
-        gateway::go("/app/gpui");
+        gateway::go(&self.links.sign_in(&browser::here()));
     }
 
-    fn sign_out(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sign_out(&mut self, cx: &mut Context<Self>) {
         if self.preview {
             self.preview = false;
             self.phase = Phase::SignedOut;
-            self.chats.clear();
-            self.open = OpenChat::default();
+            self.cloud.update(cx, |cloud, cx| cloud.close(cx));
+            self.error = None;
+            #[cfg(target_family = "wasm")]
+            browser::replace(&Route::default().path(&self.base), self.history.at());
             cx.notify();
         } else {
             #[cfg(target_family = "wasm")]
-            gateway::go("/app/gpui/sign-out");
+            {
+                // The next person on this computer does not read it.
+                if let Some(org) = &self.org {
+                    browser::keep_drafts(org, None);
+                }
+                gateway::go(&self.links.sign_out());
+            }
         }
+    }
+
+    /// Opens one of nexus.inc's pages (`route::Links`) with a full page load.
+    #[cfg_attr(not(target_family = "wasm"), allow(unused_variables))]
+    fn go(&self, target: String) {
+        #[cfg(target_family = "wasm")]
+        gateway::go(&target);
+    }
+
+    /// The heading when the address names someone else's organization. None in any other phase.
+    fn no_access_title(&self) -> Option<String> {
+        (self.phase == Phase::NoAccess).then(|| match &self.org {
+            Some(org) => format!("You don't have access to {org}"),
+            None => "You don't have access to this organization".to_string(),
+        })
     }
 
     pub fn phase(&self) -> &Phase {
         &self.phase
     }
 
-    pub fn chats(&self) -> &[ChatSummary] {
-        &self.chats
-    }
-
     pub fn open(&self) -> &OpenChat {
         &self.open
+    }
+
+    pub(crate) fn session(&self) -> Option<&Session> {
+        self.session.as_ref()
+    }
+
+    pub(crate) fn is_preview(&self) -> bool {
+        self.preview
     }
 }
 
 impl Render for NexusWeb {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::for_appearance(window.appearance());
+        if self.phase == Phase::Ready {
+            self.drafts.open(&self.open.id, &self.composer, window, cx);
+            if let Some(code) = &self.code {
+                self.wants_caret |= code.update(cx, |code, _| code.take_caret());
+            }
+            if std::mem::take(&mut self.wants_caret) && !narrow(window) && !self.open.missing {
+                self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+            }
+        }
+        self.transcript.settle(fonts::loaded(), self.open.loading, &self.error);
+        let title = match self.phase {
+            Phase::Ready => route::title(Some(self.open.title.as_str())),
+            _ => route::title(self.no_access_title().as_deref()),
+        };
+        if title != self.shown_title {
+            window.set_window_title(&title);
+            self.shown_title = title;
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let snapshot = self.snapshot(cx);
+            if let Some(mirror) = self.mirror.as_mut() {
+                mirror.sync(snapshot);
+            }
+        }
+        let palette = crate::shell::palette(window);
+        // The kit draws Markdown, inputs and scrollbars from its own theme.
+        kit_theme::apply(crate::shell::is_dark(window), window, cx);
+        self.sync_placeholder(window, cx);
         let root = div()
             .size_full()
             .flex()
             .bg(palette.background)
             .text_color(palette.foreground)
-            .font_family(theme::UI_FONT)
+            .font_family(tokens::UI_FONT)
             .text_sm();
         match self.phase {
+            // The empty workspace frame, the same as the page's loading shell (web/index.html), so the page shows one
+            // steady frame from first paint until the chats arrive.
             Phase::Starting => root
                 .items_center()
                 .justify_center()
-                .child(div().text_color(palette.muted).child("Opening Nexus…")),
+                .child(crate::shell::empty_frame(
+                    palette,
+                    self.sidebar_open(window).then(|| crate::shell::sidebar_width(window)),
+                ))
+                // The sign-in or the connection takes long: why, over the frame.
+                .children(
+                    self.error
+                        .clone()
+                        .map(|error| div().relative().max_w(px(360.)).px_4().text_center().child(error)),
+                ),
             Phase::SignedOut => root.items_center().justify_center().child(self.signed_out(palette, cx)),
-            Phase::Ready => root
-                .child(self.sidebar(palette, cx))
-                .child(self.main(palette, window, cx)),
+            Phase::NoAccess => root.items_center().justify_center().child(self.no_access(palette, cx)),
+            Phase::Ready => {
+                // A narrow window shows one column: the sidebar, or the open chat.
+                let main = (!narrow(window) || !self.list_open).then(|| self.render_chat(palette, window, cx));
+                root.child(self.render_frame(palette, main, window, cx))
+            }
         }
     }
 }
@@ -418,248 +1026,113 @@ impl NexusWeb {
             )
     }
 
-    fn sidebar(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let who = match (&self.session, self.preview) {
-            (_, true) => "Preview".to_string(),
-            (Some(session), _) => session.tenant.name.clone(),
-            (None, _) => String::new(),
-        };
-        let rows = self.chats.iter().map(|chat| {
-            let selected = self.open.id.as_deref() == Some(chat.id.as_str());
-            let id = chat.id.clone();
-            let title = if chat.title.is_empty() {
-                "Untitled".to_string()
-            } else {
-                chat.title.clone()
-            };
-            div()
-                .id(SharedString::from(format!("chat-{}", chat.id)))
-                .h(px(theme::ROW_HEIGHT))
-                .px_2()
-                .flex()
-                .items_center()
-                .rounded(px(theme::ROW_RADIUS))
-                .when_selected(selected, palette.selected)
-                .hover(|style| style.bg(palette.hover))
-                .cursor_pointer()
-                .overflow_hidden()
-                .child(div().truncate().child(title))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_chat(id.clone(), cx)))
-        });
+    /// The address names an organization that is not the person's. The same words as nexus.inc's own page for it.
+    fn no_access(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .w(px(theme::SIDEBAR))
-            .h_full()
+            .w(px(360.))
+            .px_4()
             .flex()
             .flex_col()
-            .flex_none()
-            .bg(palette.sidebar)
-            .border_r_1()
-            .border_color(palette.border)
+            .gap_3()
             .child(
                 div()
-                    .h(px(theme::HEAD))
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Nexus"))
-                    .child(div().text_xs().text_color(palette.muted).truncate().child(who)),
-            )
-            .child(
-                div().px_2().child(
-                    div()
-                        .id("new-chat")
-                        .h(px(theme::ROW_HEIGHT))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .rounded(px(theme::ROW_RADIUS))
-                        .hover(|style| style.bg(palette.hover))
-                        .cursor_pointer()
-                        .child("New chat")
-                        .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
-                ),
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.no_access_title().unwrap_or_default()),
             )
             .child(
                 div()
-                    .px_4()
-                    .pt_3()
-                    .pb_1()
-                    .text_xs()
                     .text_color(palette.muted)
-                    .child("Chats"),
+                    .child("Switch to one of yours, or ask an admin there to invite you."),
             )
             .child(
-                div()
-                    .id("chats")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .px_2()
-                    .flex()
-                    .flex_col()
-                    .children(rows),
+                button("workspace", "Go to your workspace", true, palette)
+                    .on_click(cx.listener(|this, _, _, _| this.go(this.links.app()))),
             )
             .child(
-                div().p_2().border_t_1().border_color(palette.border).child(
-                    div()
-                        .id("sign-out")
-                        .h(px(theme::ROW_HEIGHT))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .rounded(px(theme::ROW_RADIUS))
-                        .text_color(palette.muted)
-                        .hover(|style| style.bg(palette.hover))
-                        .cursor_pointer()
-                        .child(if self.preview { "Leave preview" } else { "Sign out" })
-                        .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
-                ),
+                button("choose-account", "Choose an account", false, palette)
+                    .on_click(cx.listener(|this, _, _, _| this.go(this.links.choose_account()))),
+            )
+            .child(
+                button("no-access-sign-out", "Sign out", false, palette)
+                    .on_click(cx.listener(|this, _, _, _| this.go(this.links.sign_out()))),
             )
     }
 
-    fn main(&self, palette: Palette, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let mut rows: Vec<gpui_kit::AnyElement> = self
-            .open
-            .messages
-            .iter()
-            .map(|message| message_row(message.role == "user", message.content.clone(), palette))
-            .collect();
-        if let Some(answer) = &self.open.streaming {
-            let text = if answer.is_empty() {
-                "…".to_string()
-            } else {
-                answer.clone()
-            };
-            rows.push(message_row(false, text, palette));
-        }
-        let empty = rows.is_empty();
+    /// The open chat's address names a chat Gateway does not have.
+    pub(crate) fn not_found(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .flex_1()
-            .h_full()
+            .pt_24()
             .flex()
             .flex_col()
-            .min_w_0()
+            .items_center()
+            .gap_3()
+            .text_center()
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(NOT_FOUND))
+            .child(div().max_w(px(360.)).text_color(palette.muted).child(NOT_FOUND_TEXT))
             .child(
-                div()
-                    .h(px(theme::HEAD))
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(palette.border)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(self.open.title.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .id("transcript")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.transcript)
-                    .child(
-                        div()
-                            .mx_auto()
-                            .max_w(px(theme::CHAT_WIDTH))
-                            .w_full()
-                            .px_4()
-                            .py_6()
-                            .flex()
-                            .flex_col()
-                            .gap_4()
-                            .children(empty.then(|| {
-                                div()
-                                    .pt_24()
-                                    .text_center()
-                                    .text_lg()
-                                    .text_color(palette.muted)
-                                    .child("What can I help with?")
-                            }))
-                            .children(rows),
-                    ),
-            )
-            .children(self.error.clone().map(|error| {
-                div()
-                    .mx_auto()
-                    .max_w(px(theme::CHAT_WIDTH))
-                    .w_full()
-                    .px_4()
-                    .pb_2()
-                    .text_color(palette.destructive)
-                    .child(error)
-            }))
-            .child(
-                div()
-                    .mx_auto()
-                    .max_w(px(theme::CHAT_WIDTH))
-                    .w_full()
-                    .px_4()
-                    .pb_4()
-                    .child(
-                        div()
-                            .p_2()
-                            .rounded(px(theme::COMPOSER_RADIUS))
-                            .bg(palette.raised)
-                            .border_1()
-                            .border_color(palette.border)
-                            .child(Input::new(&self.composer).appearance(false)),
-                    ),
+                button("not-found-new-chat", "New chat", true, palette)
+                    .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
             )
     }
 }
 
-fn message_row(mine: bool, text: String, palette: Palette) -> gpui_kit::AnyElement {
-    let body = div().child(text);
-    if mine {
-        div()
-            .flex()
-            .justify_end()
-            .child(
-                div()
-                    .max_w(px(520.))
-                    .px_3()
-                    .py_2()
-                    .rounded(px(18.))
-                    .bg(palette.bubble)
-                    .child(body),
-            )
-            .into_any_element()
-    } else {
-        div().child(body).into_any_element()
-    }
+/// A chat without a title, as the sidebar names it.
+const NEW_CHAT: &str = "New chat";
+
+/// The heading and the sentence for a chat that is not there.
+const NOT_FOUND: &str = "Chat not found";
+const NOT_FOUND_TEXT: &str = "It may have been deleted, or the link is wrong. Your other chats are in the list.";
+
+/// Where the page is in the tab's history, kept across a reload.
+fn place() -> u32 {
+    #[cfg(target_family = "wasm")]
+    return browser::place();
+    #[cfg(not(target_family = "wasm"))]
+    0
 }
 
+/// Whether the browser thinks it is online. Native builds (the tests) are.
+pub(crate) fn online() -> bool {
+    #[cfg(target_family = "wasm")]
+    return browser::online();
+    #[cfg(not(target_family = "wasm"))]
+    true
+}
+
+/// The base path and the route the page's address names, and nexus.inc's pages for it.
+#[cfg(target_family = "wasm")]
+fn address() -> (String, Route, Links) {
+    let (path, meta, boot) = (browser::path(), browser::base_meta(), browser::boot_json());
+    route::Page {
+        meta: meta.as_deref(),
+        boot: boot.as_deref(),
+        path: &path,
+    }
+    .read()
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn address() -> (String, Route, Links) {
+    route::Page::default().read()
+}
+
+/// The width under which the window shows one column: the page's loading shell switches at the same width.
+pub const NARROW: f32 = 640.;
+
+/// Whether the window is narrower than [`NARROW`], such as a phone held upright.
+pub(crate) fn narrow(window: &Window) -> bool {
+    window.viewport_size().width < px(NARROW)
+}
+
+/// Desktop's text buttons (`nexus_desktop_ui::buttons`).
 fn button(id: &'static str, label: &'static str, primary: bool, palette: Palette) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let (bg, fg) = if primary {
-        (palette.primary, palette.primary_foreground)
+    if primary {
+        buttons::primary_button(id, label, palette)
     } else {
-        (palette.hover, palette.foreground)
-    };
-    div()
-        .id(id)
-        .h(px(36.))
-        .px_4()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(10.))
-        .bg(bg)
-        .text_color(fg)
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .child(label)
-}
-
-trait StyledExt: Styled + Sized {
-    fn when_selected(self, selected: bool, colour: gpui_kit::Hsla) -> Self {
-        if selected { self.bg(colour) } else { self }
+        buttons::button(id, label, palette)
     }
 }
-
-impl<T: Styled> StyledExt for T {}
 
 /// Opens the app's window, filling the page's canvas.
 pub fn open(cx: &mut App) {
@@ -667,9 +1140,14 @@ pub fn open(cx: &mut App) {
         titlebar: None,
         ..Default::default()
     };
+    // The window opens on the next tick. Nothing here needs its handle.
     cx.open_window(options, |window, cx| {
         let view = cx.new(|cx| NexusWeb::new(window, cx));
         cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
     })
-    .ok();
+    .detach_and_log_err(cx);
 }
+
+#[cfg(test)]
+#[path = "app_tests.rs"]
+mod tests;

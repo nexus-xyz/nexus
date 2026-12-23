@@ -680,3 +680,35 @@ fn a_computer_that_relied_on_approvals_follows_gateway_trust_only_after_it_opts_
         control_json(false, "gateway")
     );
 }
+
+/// The login item outlives a sign-in, so it can still be removed. Here none is installed, so nothing stops.
+#[test]
+#[cfg(unix)]
+fn the_login_item_of_serve_can_be_uninstalled_signed_out() {
+    let home = Home::new();
+    let uninstall = |more: &[&str]| {
+        let captured = Rc::new(Captured::default());
+        let mut ctx = home.context(&captured);
+        ctx.env.insert("HOME".into(), home.0.display().to_string());
+        let argv: Vec<String> = ["devices", "serve", "--uninstall"]
+            .iter()
+            .chain(more)
+            .map(|arg| arg.to_string())
+            .collect();
+        assert_eq!(run_cli(&argv, &ctx), 0);
+        captured.out.borrow().join("\n")
+    };
+    let out = uninstall(&[]);
+    assert!(out.contains("was not installed"), "{out}");
+    let answer: Value = serde_json::from_str(&uninstall(&["--json"])).expect("json");
+    assert_eq!(
+        (&answer["installed"], &answer["removed"]),
+        (&json!(false), &json!(false))
+    );
+    assert!(
+        answer["path"]
+            .as_str()
+            .expect("path")
+            .starts_with(&home.0.display().to_string())
+    );
+}

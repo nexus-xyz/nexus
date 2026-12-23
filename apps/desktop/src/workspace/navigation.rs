@@ -172,6 +172,10 @@ impl Workspace {
     /// between two pages or two Settings sections keeps what the caller just built. The kept Assistant page learns
     /// whether the person looks at it (`assistant.rs`).
     pub(super) fn set_view(&mut self, next: View, cx: &mut Context<Self>) {
+        let left = match &self.view {
+            View::Code(view) => Some((view.id.clone(), view.last_seq)),
+            _ => None,
+        };
         // A rewrite of a message held behind one on its way ends with its view, and its hold lets the queue go. The
         // machine may have answered meanwhile, so no event is coming: the next held message goes now
         // (`outgoing.rs`).
@@ -196,9 +200,11 @@ impl Workspace {
         if let Some(session) = held {
             self.flush_held_outgoing(&session, cx);
         }
-        // A voice call ends with its view: New session's, or its session's (`session_voice.rs`).
+        // A session's voice call goes on in another view; New session's and the chat's end with theirs
+        // (`session_voice.rs`).
         let open = super::session_voice::place_of(&self.view);
-        self.code_state.voice.end_unless(open.as_ref(), cx);
+        let left = left.as_ref().map(|(id, seq)| (id.as_str(), *seq));
+        self.code_state.voice.view_changed(open.as_ref(), left, cx);
         // Leaving New session forgets the section its "+" named: a session started later goes to its project.
         if !matches!(self.view, View::NewCode) {
             self.groups.section_pending = None;
@@ -221,6 +227,7 @@ impl Workspace {
             self.library.reader = None;
         }
         // Another session is open: ask who controlled it (`controlled_from.rs`).
+        self.read_told_session();
         self.probe_controlled_from(cx);
         // Another session or the New session form: its host's plans (`plan_probe.rs`).
         self.probe_plans_in_view(cx);

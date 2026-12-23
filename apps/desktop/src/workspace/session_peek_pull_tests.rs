@@ -33,14 +33,15 @@ fn the_open_action_is_a_button_apart_from_the_status_lines(cx: &mut TestAppConte
     .unwrap();
     let summary = Summary::of(&pull);
     assert_eq!(summary.notes, ["Waiting for a review"]);
-    let (_, cx) = cx.add_window_view(|_, _| Preview {
-        watch: PullWatch {
-            status: Some(pull),
-            read_at: Some(code::now_ms()),
-            ..PullWatch::default()
-        },
-        summary,
-        palette: Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark),
+    let (_, cx) = cx.add_window_view(|_, _| {
+        Preview::new(
+            PullWatch {
+                status: Some(pull),
+                read_at: Some(code::now_ms()),
+                ..PullWatch::default()
+            },
+            summary,
+        )
     });
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -73,14 +74,15 @@ fn the_card_lists_every_pull_request_with_the_open_ones_first(cx: &mut TestAppCo
     // The newest merged, two older still open: the watch's order, newest first.
     let pulls = vec![pull(30, "MERGED"), pull(20, "OPEN"), pull(10, "OPEN")];
     let summary = Summary::of(&pulls[1]);
-    let (_, cx) = cx.add_window_view(|_, _| Preview {
-        watch: PullWatch {
-            status: Some(pulls[1].clone()),
-            pulls,
-            ..PullWatch::default()
-        },
-        summary,
-        palette: Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark),
+    let (_, cx) = cx.add_window_view(|_, _| {
+        Preview::new(
+            PullWatch {
+                status: Some(pulls[1].clone()),
+                pulls,
+                ..PullWatch::default()
+            },
+            summary,
+        )
     });
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -135,21 +137,45 @@ fn a_parent_lists_its_subsessions_pull_requests_under_their_titles(cx: &mut Test
     }
 }
 
+/// The card as the sidebar draws it for a session with `watch`: its title in the head, the pull request in the body and
+/// its action in the foot.
 struct Preview {
     watch: PullWatch,
     summary: Summary,
     palette: Palette,
+    scroll: ScrollHandle,
+    reduce_motion: bool,
+}
+
+impl Preview {
+    fn new(watch: PullWatch, summary: Summary) -> Self {
+        Preview {
+            watch,
+            summary,
+            palette: Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark),
+            scroll: ScrollHandle::new(),
+            reduce_motion: false,
+        }
+    }
 }
 
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use super::super::session_peek_frame::{Zones, frame, title_row};
+        let (pull, foot) = body(&self.watch, &self.summary, self.palette)
+            .map(|pull| (pull.body, pull.foot))
+            .unzip();
+        let zones = Zones {
+            head: vec![title_row("Invite codes over HTTP".into(), Some("7m".into()), self.palette).into_any_element()],
+            body: pull.into_iter().collect(),
+            foot,
+        };
         // A sidebar row truncates its text. The card must explicitly restore wrapping.
-        let card = div().whitespace_nowrap().child(super::super::session_peek::frame(
-            v_flex()
-                .w_full()
-                .p(px(12.))
-                .children(body(&self.watch, &self.summary, self.palette)),
+        let card = div().whitespace_nowrap().child(frame(
+            zones,
             true,
+            &self.scroll,
+            self.reduce_motion,
             self.palette,
             window,
         ));
@@ -169,9 +195,8 @@ impl Render for Preview {
     }
 }
 
-#[gpui_kit::test]
-fn pull_previews_wrap_inside_the_card_and_scroll_without_clipping(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+/// A merged pull request with eight long reviews: its card is taller than the cap.
+fn tall_pull() -> (PullWatch, Summary) {
     let reviews: Vec<_> = (0..8).map(|ix| serde_json::json!({
         "id": format!("review-{ix}"), "author": { "login": format!("reviewer-{ix}") },
         "state": "APPROVED",
@@ -184,14 +209,32 @@ fn pull_previews_wrap_inside_the_card_and_scroll_without_clipping(cx: &mut TestA
     }))
     .unwrap();
     let summary = Summary::of(&pull);
-    let (_, cx) = cx.add_window_view(|_, _| Preview {
-        watch: PullWatch {
-            status: Some(pull),
-            ..PullWatch::default()
-        },
-        summary,
-        palette: Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark),
+    let watch = PullWatch {
+        status: Some(pull),
+        read_at: Some(code::now_ms()),
+        ..PullWatch::default()
+    };
+    (watch, summary)
+}
+
+fn wheel(cx: &mut VisualTestContext, at: Point<Pixels>, dy: f32) {
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
     });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui_kit::test]
+fn pull_previews_wrap_inside_the_card_and_scroll_without_clipping(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (watch, summary) = tall_pull();
+    let (_, cx) = cx.add_window_view(|_, _| Preview::new(watch, summary));
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let card = cx.debug_bounds("session-peek-card").unwrap();
@@ -207,20 +250,72 @@ fn pull_previews_wrap_inside_the_card_and_scroll_without_clipping(cx: &mut TestA
     }
     let before = cx.debug_bounds("session-peek-review-0").unwrap();
     let behind = cx.debug_bounds("behind-content").unwrap();
-    cx.simulate_mouse_move(card.center(), None, Modifiers::none());
-    cx.simulate_event(ScrollEvent {
-        position: card.center(),
-        delta: ScrollDelta::Pixels(point(px(0.), px(-180.))),
-        modifiers: Modifiers::none(),
-        touch_phase: TouchPhase::Moved,
-        source: ScrollSource::Pointer,
-    });
-    cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    // Over the pinned head, the wheel scrolls nothing: not the body, and not the session under the card.
+    let title = cx.debug_bounds("session-peek-title").unwrap();
+    wheel(cx, title.center(), -180.);
+    assert_eq!(cx.debug_bounds("session-peek-review-0").unwrap(), before);
+    assert_eq!(cx.debug_bounds("behind-content").unwrap(), behind);
+    // Over the body, it scrolls the body alone.
+    let body = cx.debug_bounds("session-peek-body").unwrap();
+    wheel(cx, body.center(), -180.);
     assert!(
         cx.debug_bounds("session-peek-review-0")
             .is_none_or(|after| after.top() < before.top())
     );
-    // The wheel scrolls the card alone, not the session under it.
     assert_eq!(cx.debug_bounds("behind-content").unwrap(), behind);
+}
+
+#[gpui_kit::test]
+fn a_tall_cards_title_and_action_stay_in_place_while_its_body_scrolls(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (watch, summary) = tall_pull();
+    let (_, cx) = cx.add_window_view(|_, _| Preview {
+        // The rule switches at once, so one frame shows it.
+        reduce_motion: true,
+        ..Preview::new(watch, summary)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let card = cx.debug_bounds("session-peek-card").unwrap();
+    let title = cx.debug_bounds("session-peek-title").unwrap();
+    let open = cx.debug_bounds("session-peek-open-pull").unwrap();
+    let review = cx.debug_bounds("session-peek-review-1").unwrap();
+    assert!(
+        cx.debug_bounds("session-peek-head-rule").is_none(),
+        "no rule while the body is at its top"
+    );
+    let body = cx.debug_bounds("session-peek-body").unwrap();
+    wheel(cx, body.center(), -120.);
+    assert_eq!(cx.debug_bounds("session-peek-card").unwrap(), card);
+    assert_eq!(cx.debug_bounds("session-peek-title").unwrap(), title);
+    assert_eq!(cx.debug_bounds("session-peek-open-pull").unwrap(), open);
+    for (name, bounds) in [("title", title), ("open button", open)] {
+        assert!(
+            bounds.top() >= card.top() && bounds.bottom() <= card.bottom(),
+            "the {name} stays inside the card: {bounds:?} in {card:?}"
+        );
+    }
+    let moved = cx.debug_bounds("session-peek-review-1").unwrap();
+    assert_eq!(moved.top(), review.top() - px(120.), "the review scrolls with the body");
+    assert!(
+        cx.debug_bounds("session-peek-head-rule").is_some(),
+        "a rule parts the head from the scrolled body"
+    );
+}
+
+#[gpui_kit::test]
+fn a_session_without_a_pull_request_has_no_foot(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (_, summary) = tall_pull();
+    // The watch has not read a pull request.
+    let (_, cx) = cx.add_window_view(|_, _| Preview {
+        reduce_motion: true,
+        ..Preview::new(PullWatch::default(), summary)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("session-peek-title").is_some());
+    assert!(cx.debug_bounds("session-peek-pull-footer").is_none());
+    assert!(cx.debug_bounds("session-peek-open-pull").is_none());
+    assert!(cx.debug_bounds("session-peek-head-rule").is_none());
 }

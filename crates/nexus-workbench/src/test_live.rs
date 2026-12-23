@@ -9,12 +9,18 @@ use std::{
 };
 use tokio::sync::{mpsc, watch};
 
+#[cfg(test)]
 pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::UnboundedReceiver<Input>) {
+    live_in(Box::new(protocol), "scope-a")
+}
+
+pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, mpsc::UnboundedReceiver<Input>) {
     let (tx, input) = mpsc::unbounded_channel();
     let (_, exited) = watch::channel(false);
     let agent = SessionAgent::Claude;
     let live = Arc::new(Live {
         saved_provider: false,
+        context_from_usage_update: protocol.context_from_usage_update(),
         idle_result_seq: None,
         started_mode: event::PermissionMode::Default,
         partial: Mutex::default(),
@@ -23,13 +29,14 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
         recovery_identity: String::new(),
         agent,
         antigravity_launch: None,
-        scope: "scope-a".into(),
-        protocol: Mutex::new(Box::new(protocol)),
+        scope: scope.into(),
+        protocol: Mutex::new(protocol),
         status: Mutex::new(()),
         turn_order: Mutex::new(()),
         tx,
         exited,
         state: Mutex::new(LiveState {
+            sandbox: None,
             pid: None,
             pending: HashMap::new(),
             terminal_review_due: HashMap::new(),
@@ -54,6 +61,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             unwritten: None,
             usage_written: None,
             streamed: HashMap::new(),
+            raw_streamed: HashMap::new(),
             replies: crate::reply_stream::ReplyFilter::default(),
             reply_timer: false,
             stderr: String::new(),
@@ -71,6 +79,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             release_queued: false,
             interrupt_after_release: None,
             settling_turn: false,
+            results_next: false,
             spend_notice_pending: false,
             unsent: VecDeque::new(),
             unreserved_steers: Default::default(),
@@ -104,6 +113,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             transcript: None,
             paused: false,
             wake: None,
+            mcp_calls: crate::mcp_calls::Calls::default(),
         }),
     });
     (live, input)

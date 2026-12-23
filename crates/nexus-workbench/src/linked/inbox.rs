@@ -2,9 +2,9 @@
 //!
 //! A message waits in the `inbox` table (`store/inbox.rs`) as `pending` until its recipient is idle. Then the pump
 //! takes up to [`BATCH`] of them, frames them ([`frame`]), and sends them as one automatic turn. The person's queued
-//! messages go first: a run with any turn or queued message is not idle. The pump runs on a send, at a turn's end,
-//! when a paused queue empties, at startup, and when a halt clears. It never delivers to a halted, stopping, starting
-//! or archived session.
+//! messages go first. On an idle live run, the inbox and pending child results take turns, with the inbox first.
+//! The pump runs on a send, at a turn's end, when a paused queue empties, at startup, and when a halt clears.
+//! It never delivers to a halted, stopping, starting or archived session.
 //!
 //! One rule keeps it exactly once: a message becomes `delivered` in the same transaction that logs the `User` row
 //! carrying it (`WbEvent::User::inbox_ids`). Every change is logged in the recipient's log as it is made
@@ -20,6 +20,8 @@ mod nudge;
 pub mod pull;
 mod steer_claim;
 
+use std::sync::Arc;
+
 use nexus_task::SpawnBoxed;
 use serde::Serialize;
 
@@ -27,7 +29,7 @@ use super::{Halt, OrchCode, OrchError, refuse};
 use crate::app_actions::setup_rights::{self, Authority, Evidence};
 use crate::event::{InboxRelation, InboxStatus, Sender, SessionAgent, StoredEvent, ThreadStatus, WbEvent};
 use crate::store::{InboxNote, InboxRow, NewInbox, ThreadRecord};
-use crate::{SendContext, Workbench, now_ms};
+use crate::{Live, SendContext, Workbench, now_ms};
 
 /// How long a message waits before it expires: 24 hours.
 pub const TTL_MS: i64 = 24 * 60 * 60 * 1000;
@@ -233,7 +235,7 @@ impl Workbench {
     }
 
     /// A retry: the message `sender_id` already sent `target_id` with `key`, as it stands now. None without a key, or
-    /// for a key not used yet. The caller asks under the target's message gate, so two sends with one key can't both
+    /// for a key not used within the time to live ([`TTL_MS`]). The caller asks under the target's message gate, so two sends with one key can't both
     /// miss it.
     pub(crate) fn inbox_repeat(
         &self,
@@ -242,7 +244,7 @@ impl Workbench {
         key: Option<&str>,
     ) -> Result<Option<InboxRow>, OrchError> {
         match key {
-            Some(key) => Ok(self.reader().inbox_keyed(sender_id, target_id, key)?),
+            Some(key) => Ok(self.reader().inbox_keyed(sender_id, target_id, key, now_ms())?),
             None => Ok(None),
         }
     }
@@ -336,10 +338,35 @@ impl Workbench {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        self.spawn_inbox_pump(runtime, thread_id, None);
+    }
+
+    /// When a result offer yielded, give it another chance if the inbox took no turn.
+    pub(super) fn spawn_inbox_pump(
+        &self,
+        runtime: tokio::runtime::Handle,
+        thread_id: &str,
+        yielded: Option<Arc<Live>>,
+    ) {
         let (this, id) = (self.clone(), thread_id.to_string());
         runtime.spawn_boxed(async move {
-            if let Err(error) = this.pump_inbox(&id).await {
-                eprintln!("nexus-workbench: {id}: {error}");
+            let delivered = match this.pump_inbox(&id).await {
+                Ok(ids) => !ids.is_empty(),
+                Err(error) => {
+                    eprintln!("nexus-workbench: {id}: {error}");
+                    false
+                }
+            };
+            if !delivered
+                && let Some(live) = yielded
+                && this.live(&id).is_some_and(|current| Arc::ptr_eq(&current, &live))
+            {
+                let mut state = live.state();
+                if state.idle() && !state.settling_turn {
+                    state.results_next = true;
+                    drop(state);
+                    this.offer_results(&id);
+                }
             }
         });
     }
@@ -387,10 +414,25 @@ impl Workbench {
                 return Ok(Vec::new());
             }
             let mut batch = self.store().inbox_pending(thread_id, BATCH)?;
+            // One sender per turn: its `User` row names that sender, and a parent's message resets the watch budget
+            // (`send_logged`'s `from_parent`). The first row (a reservation first) picks it; the rest wait a turn.
+            if let Some(sender) = batch.first().map(|row| row.sender_id.clone()) {
+                batch.retain(|row| row.sender_id == sender);
+            }
             batch.sort_unstable_by_key(|row| row.id);
             let Some(first) = batch.first() else {
                 return Ok(Vec::new());
             };
+            // A pump can run before the offer at notice release, or after the inbox's last turn ended.
+            if self.live(thread_id).is_some_and(|live| {
+                let state = live.state();
+                state.idle() && !state.settling_turn && state.results_next
+            }) {
+                self.offer_results(thread_id);
+                if !self.inbox_open(thread_id)? {
+                    return Ok(Vec::new());
+                }
+            }
             let ids: Vec<i64> = batch.iter().map(|row| row.id).collect();
             let from = Sender::Session {
                 thread_id: first.sender_id.clone(),

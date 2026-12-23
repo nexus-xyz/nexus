@@ -30,14 +30,15 @@ import { SessionSettingsSheet, type SessionSettingsPage } from "@/session-settin
 import { useCommandModel } from "@/use-command-model";
 import { composerControls } from "@/composer-controls";
 import { ProviderMark } from "@/provider-mark";
+import { chipModelName } from "@/model-label";
 import { Icon } from "@/icon";
 import { haptic } from "@/haptics";
-import { LAST_SESSION_PLACE, type SessionPlace } from "@/session-place";
 import { terminalCommands } from "@/read-only-workbench";
 import { hiddenBy } from "@/hidden-authors";
 import { HiddenNotice } from "@/hidden-notice";
 import { sessionReportTarget, threadHideTarget, threadKeys, type SessionAuthor } from "@/team-sessions";
 import { useHiddenAuthors } from "@/use-hidden-authors";
+import { usePushAsk } from "@/use-push";
 import { EdgeFade } from "@/top-bar";
 import { useKeysMove } from "@/end-to-end-org";
 
@@ -55,6 +56,8 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
+  // A computer's session keeps going while the phone is locked: the place to ask, once, for push.
+  usePushAsk();
   const [details, setDetails] = useState<SessionSettingsPage | null>(null);
   const savedView = useStored<TranscriptView>("choice", `transcript-view:${threadId}`);
   const [transcriptView, setTranscriptView] = useState<TranscriptView>(() => TRANSCRIPT_VIEWS.find(({ id }) => id === savedView.load())?.id ?? "normal");
@@ -86,16 +89,6 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   const approver = useUnconfirmedApprover(ready, keys);
   const unconfirmed = approver && !steerable ? approver.name : undefined;
   const running = view.thread?.status === "running";
-  const last = useStored<SessionPlace>("place", LAST_SESSION_PLACE);
-  const loaded = view.thread?.threadId;
-  useEffect(() => {
-    if (view.deleted || view.missing) {
-      const saved = last.load();
-      if (saved?.source === "synced" && saved.id === threadId) last.remove();
-    } else if (loaded === threadId) {
-      last.save({ id: threadId, source: "synced" });
-    }
-  }, [last, loaded, threadId, view.deleted, view.missing]);
   const [viewer, setViewer] = useState<{ core: typeof core; personId: string; organization?: string }>();
   useEffect(() => {
     const request = new AbortController();
@@ -186,7 +179,7 @@ export function NativeConversation({ threadId }: { threadId: string }) {
     transcriptView={transcriptView} onTranscriptView={pickTranscriptView}
     workbench={!!computerId && !cloud && view.keyHeld === true} terminal={terminal} running={running} handoff={handoff} command={commandModel}
     report={teammate ? { target: sessionReportTarget(teammate, title?.title, author, viewer?.organization), hide: threadHideTarget(teammate, viewerId, author) } : undefined} />;
-  const selectedModel = settingsState.settings?.models.find((m) => m.id === settingsState.settings?.model)?.name ?? settingsState.settings?.model ?? view.thread?.model ?? "Model";
+  const selectedModel = chipModelName(settingsState.settings?.models.find((m) => m.id === settingsState.settings?.model)?.name ?? settingsState.settings?.model ?? view.thread?.model ?? "Model");
   const payer = settingsState.settings?.payer;
   const payerText = payer?.kind === "plan" ? "Plan" : payer?.kind === "apiKey" ? "API key" : payer?.kind === "gateway" ? "Nexus" : "Who pays";
   const openSettings = (page: SessionSettingsPage) => { Keyboard.dismiss(); setDetails(page); };

@@ -16,8 +16,11 @@ use crate::launch::{CredentialEnv, LaunchOptions};
 mod antigravity;
 mod claude;
 mod codex;
+pub(crate) mod copilot;
 mod grok;
+mod muse;
 mod opencode;
+mod vibe;
 
 pub use antigravity::{antigravity_config, antigravity_conversation, antigravity_login, antigravity_settings};
 pub use claude::{
@@ -36,8 +39,9 @@ pub const FILE_CLOCK_SLACK: Duration = Duration::from_millis(100);
 pub type CatalogFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Option<std::path::PathBuf>> + Send + 'a>>;
 
-pub type ModelFuture<'a> =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<crate::models::Model>>> + Send + 'a>>;
+pub type ModelFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = std::io::Result<Option<Vec<crate::models::Model>>>> + Send + 'a>,
+>;
 
 /// The trait every coding agent's type implements in this crate (`src/agents/<agent>.rs`): what that agent does on
 /// this machine. It is not the [`LocalAgent`](crate::LocalAgent) status, which says what this machine has of an

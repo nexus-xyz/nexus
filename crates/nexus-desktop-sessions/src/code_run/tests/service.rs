@@ -136,6 +136,7 @@ pub fn stand_in(root: &Path, gateway: &str, scope: &str) -> LocalService {
             "local".into(),
         ],
         data: root.join("data"),
+        protected_credentials: None,
         socket: root.join("s.sock"),
         worktrees: Some(root.join("wt")),
         reviews: Some(root.join("rv")),
@@ -332,6 +333,7 @@ pub fn the_nexus_app_holding_the_store_itself_starts_no_second_owner() {
         program: PathBuf::from("/nonexistent/nexus-host"),
         command: vec!["local".into()],
         data: data.clone(),
+        protected_credentials: None,
         socket: root.join("s.sock"),
         worktrees: None,
         reviews: None,
@@ -1422,7 +1424,8 @@ pub fn the_services_sessions_share_their_terminal_with_this_window() {
     assert!(
         wait_for(Duration::from_secs(20), || {
             if let Ok(read) = terminal("read", json!({ "id": id, "after": 0 })) {
-                *output.borrow_mut() = read["output"].as_str().unwrap_or_default().to_string();
+                let bytes: Vec<u8> = serde_json::from_value(read["bytes"].clone()).unwrap_or_default();
+                *output.borrow_mut() = String::from_utf8_lossy(&bytes).into_owned();
             }
             output.borrow().contains("from-the-service")
         }),

@@ -17,7 +17,7 @@
 //! a cloud machine is listed as the Nexus app saved it, and its calls say so ([`NOT_HERE`]).
 
 use nexus_task::SpawnBoxed;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -38,9 +38,18 @@ use serde_json::{Value, json};
 use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 
 mod cloud_memory;
+mod core_calls;
+mod core_log;
+mod core_place;
+mod core_queue;
+mod core_rows;
+mod core_shells;
+mod core_tabs;
 mod hooks;
 mod machine_browser;
 mod server_tools;
+pub(crate) use core_calls::Unheard;
+pub(crate) use core_queue::waits_on_gateway;
 pub use hooks::{MachineHooks, Told};
 pub use machine_browser::machine_tabs;
 pub use server_tools::ServerTools;
@@ -59,6 +68,10 @@ pub const HOST_VERSION: &str = env!("NEXUS_HOST_VERSION");
 pub fn host_source() -> Source {
     Source::app(HOST_VERSION, crate::updates::verification_key())
 }
+
+/// A cloud machine host's keep-awake read and change ([`Machines::keep_awake`]).
+const KEEP_AWAKE_READ: &str = "host_keep_awake";
+const KEEP_AWAKE_SET: &str = "host_keep_awake_set";
 
 /// A server's connection or what it holds changed: read [`Machines`] again.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +106,25 @@ pub struct CloudView {
 }
 
 impl CloudView {
+    fn from_saved(setting: MachineSetting, read: bool, cloud: Option<&Cloud>) -> Self {
+        let id = setting.id.clone();
+        let (info, status, progress) = match cloud {
+            Some(cloud) => {
+                let progress = cloud.progress(&id);
+                let view = cloud.view(setting);
+                (view.cloud, view.status, progress)
+            }
+            None => (setting.cloud.as_ref().map(CloudInfo::from), Status::Closed, None),
+        };
+        Self {
+            id,
+            info: info.unwrap_or_else(|| CloudInfo::from(&Default::default())),
+            status,
+            progress,
+            read,
+        }
+    }
+
     /// What the app calls this machine: never its session's title ([`machine_label`](nexus_desktop_core::machine_label)).
     pub fn label(&self, room: Room) -> String {
         self.info.label(room)
@@ -163,6 +195,16 @@ pub struct Machines {
     known_features: features::KnownFeatures,
     /// What runs the person's hooks for the machines' sessions (`machines/hooks.rs`); unset: none runs.
     hooks: OnceLock<Arc<MachineHooks>>,
+    /// Gateway's core protocol, for the cloud sessions' new events (`machines/core_log.rs`), and the sessions that are
+    /// followed over it, the last one read at the end.
+    core: Mutex<Option<core_log::CoreSource>>,
+    core_open: Mutex<VecDeque<(String, String)>>,
+    /// Reads the sessions' rows over it (`machines/core_rows.rs`).
+    core_rows: Mutex<Option<tokio::task::AbortHandle>>,
+    /// Those rows.
+    core_sessions: Mutex<core_rows::Rows>,
+    /// The shells that opened over it (`machines/core_shells.rs`).
+    core_shells: core_shells::CoreShells,
     me: Weak<Machines>,
 }
 
@@ -270,7 +312,9 @@ struct Followed {
     events: BTreeMap<i64, (i64, WbEvent)>,
     /// What Gateway's history held for it (a cloud machine's session, `history.rs`); None until asked, and on a server.
     history: Option<HistoryRead>,
-    /// Try again invalidates failures from the previous Gateway read's machine fallback.
+    /// The latest sleep the machine reported when the last Gateway tail read started.
+    history_sleep: Option<i64>,
+    /// A retry invalidates failures from the previous Gateway read's machine fallback.
     history_attempt: u64,
     /// The first page arrived.
     loaded: bool,
@@ -289,6 +333,10 @@ struct Followed {
     gap: bool,
     /// The slash commands the agent last reported before the machine's latest page (its `carried`), by event number.
     carried_commands: Option<(i64, Vec<String>)>,
+    /// The log over the core protocol, for a cloud machine's session (`core_log.rs`).
+    log: core_log::Log,
+    /// Its messages that wait on Gateway (`core_queue.rs`).
+    queue: core_queue::CoreQueue,
 }
 
 impl Followed {
@@ -425,6 +473,11 @@ impl Machines {
             subsessions: Mutex::new(None),
             known_features: Default::default(),
             hooks: OnceLock::new(),
+            core: Mutex::new(None),
+            core_open: Mutex::default(),
+            core_rows: Mutex::new(None),
+            core_sessions: Mutex::default(),
+            core_shells: Default::default(),
             me: me.clone(),
         })
     }
@@ -434,6 +487,7 @@ impl Machines {
         if let Ok(mut slot) = self.cloud.lock() {
             *slot = Some(cloud);
         }
+        self.watch_rows();
         self.changed("");
     }
 
@@ -667,9 +721,10 @@ impl Machines {
 
     /// Whether machine `machine` is connected and its host names `feature` in its hello (`host.features`).
     pub fn has_feature(&self, machine: &str, feature: &str) -> bool {
-        self.remote(machine).is_ok_and(|remote| {
+        let named = self.remote(machine).is_ok_and(|remote| {
             matches!(remote.status(), Status::Connected { host, .. } if host.features.iter().any(|named| named == feature))
-        })
+        });
+        named || self.tabs_cover(machine, feature)
     }
 
     /// The name machine `machine`'s host gives itself, while it is connected (the Connection pane's execution host).
@@ -745,25 +800,21 @@ impl Machines {
         let cloud = self.cloud_machines();
         saved
             .into_iter()
-            .map(|(setting, read)| {
-                let id = setting.id.clone();
-                let (info, status, progress) = match &cloud {
-                    Some(cloud) => {
-                        let progress = cloud.progress(&id);
-                        let view = cloud.view(setting);
-                        (view.cloud, view.status, progress)
-                    }
-                    None => (setting.cloud.as_ref().map(CloudInfo::from), Status::Closed, None),
-                };
-                CloudView {
-                    id,
-                    info: info.unwrap_or_else(|| CloudInfo::from(&Default::default())),
-                    status,
-                    progress,
-                    read,
-                }
-            })
+            .map(|(setting, read)| CloudView::from_saved(setting, read, cloud.as_ref()))
             .collect()
+    }
+
+    /// The same view as [`Self::cloud`] for one machine. Release the registry lock before asking Cloud.
+    pub(crate) fn cloud_view(&self, id: &str) -> Option<CloudView> {
+        let (setting, read) = {
+            let state = self.state.lock().ok()?;
+            let server = state
+                .servers
+                .iter()
+                .find(|server| server.setting.id == id && matches!(server.reach, Reach::Cloud))?;
+            (server.setting.clone(), server.read)
+        };
+        Some(CloudView::from_saved(setting, read, self.cloud_machines().as_ref()))
     }
 
     /// What holds the computer awake on connected servers, including linked sessions hidden from the sidebar.
@@ -824,6 +875,7 @@ impl Machines {
     pub fn transcript(&self, machine: &str, thread: &str, older: bool) -> Option<Result<Transcript, String>> {
         let (start, before, answer) = self.with_server(machine, |server| {
             let followed = server.followed.entry(thread.to_string()).or_default();
+            followed.refresh_empty_history(server.setting.cloud.as_ref());
             if let Some(error) = &followed.error {
                 return (false, None, Some(Err(error.clone())));
             }
@@ -843,7 +895,7 @@ impl Machines {
                 .iter()
                 .map(|(seq, (at, event))| (*seq, *at, event.clone()))
                 .collect::<Vec<_>>();
-            (false, before, Some(Ok((shown, more))))
+            (false, before, Some(Ok((shown, more, followed.queue.shown()))))
         })?;
         if start {
             self.read_page(machine, thread, None);
@@ -851,18 +903,21 @@ impl Machines {
         if let Some(before) = before {
             self.read_page(machine, thread, Some(before));
         }
+        self.follow_log(machine, thread);
         // Reducing a long transcript must not hold the mutex that UI status reads use.
         answer.map(|answer| {
-            answer.map(|(events, more)| {
+            answer.map(|(events, more, waiting)| {
                 crate::stream::settle(
                     &crate::stream::DraftStore::Machine(machine.into()),
                     thread,
                     events.iter().map(|(_, _, event)| event),
                 );
-                Transcript {
+                let mut transcript = Transcript {
                     more,
                     ..Transcript::of(events)
-                }
+                };
+                core_queue::show(&mut transcript, waiting);
+                transcript
             })
         })
     }
@@ -1047,6 +1102,7 @@ impl Machines {
             }
             "wb:delta" => {
                 if let Ok(delta) = serde_json::from_value::<Delta>(push.payload.clone())
+                    && !(server.followed.get(&delta.thread_id)).is_some_and(Followed::streams_over_core)
                     && replies.delta(&delta)
                 {
                     streamed = true;
@@ -1188,8 +1244,30 @@ impl Machines {
                 return answered;
             }
         };
+        if let Some(done) = self.queue_over_core(machine, call, &args) {
+            self.runtime.spawn_boxed(async move {
+                let done = done.await.map(|()| Value::Null);
+                let _ = answer.send(done.map_err(|refusal| error(CallError::Refused(refusal))));
+            });
+            return answered;
+        }
+        let over_core = self.call_over_core(machine, call, &args);
+        let tabs_over_core = self.tabs_over_core(machine, call, &args);
+        let args = core_queue::for_machine(call, args);
         let (machine, call, me) = (machine.to_string(), call.to_string(), self.me.clone());
         self.runtime.spawn_boxed(async move {
+            if let Some(done) = over_core
+                && done.await
+            {
+                let _ = answer.send(Ok(Value::Null));
+                return;
+            }
+            if let Some(done) = tabs_over_core
+                && let Some(done) = done.await
+            {
+                let _ = answer.send(done.map_err(error));
+                return;
+            }
             let thread = args.get("threadId").and_then(Value::as_str).map(str::to_string);
             let result = remote.call(&call, args).await;
             if let (Ok(value), Some(machines)) = (&result, me.upgrade()) {
@@ -1232,6 +1310,33 @@ impl Machines {
         self.runtime.spawn_boxed(async move {
             let answered = remote.call(nexus_workbench::terminal::SERVICE_CALL, call).await;
             let _ = answer.send(answered.map_err(String::from));
+        });
+        answered
+    }
+
+    /// Cloud machine `machine`'s own keep-awake calls: with no `change`, `host_keep_awake` reads what holds it awake
+    /// now, and does not wake a sleeping machine (`nexus_remote::activity::NO_WAKE`); with one,
+    /// `host_keep_awake_set` applies it (`{"holdMinutes": n}`, `{"release": true}`, a session hold) and answers as the
+    /// read does.
+    pub fn keep_awake(&self, machine: &str, change: Option<Value>) -> oneshot::Receiver<Result<Value, String>> {
+        let (answer, answered) = oneshot::channel();
+        let remote = match self.caller(machine) {
+            Ok(remote @ Caller::Cloud(..)) => remote,
+            Ok(_) => {
+                let _ = answer.send(Err("Only a cloud machine keeps itself awake on request.".into()));
+                return answered;
+            }
+            Err(error) => {
+                let _ = answer.send(Err(error));
+                return answered;
+            }
+        };
+        let (call, args) = match change {
+            Some(change) => (KEEP_AWAKE_SET, change),
+            None => (KEEP_AWAKE_READ, json!({})),
+        };
+        self.runtime.spawn_boxed(async move {
+            let _ = answer.send(remote.call(call, args).await.map_err(String::from));
         });
         answered
     }
