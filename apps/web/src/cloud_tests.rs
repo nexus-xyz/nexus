@@ -383,11 +383,7 @@ fn a_message_that_did_not_go_out_comes_back_when_the_sign_in_ends(cx: &mut TestA
     cx.run_until_parked();
     app.read_with(cx, |app, cx| {
         assert_eq!(*app.phase(), Phase::SignedOut);
-        let kept = app
-            .drafts
-            .save(&app.composer.read(cx).value())
-            .expect("the text is kept");
-        assert_eq!(kept, r#"{"cs_1":"Do not lose this"}"#);
+        assert_eq!(app.kept(cx).texts["cs_1"], "Do not lose this", "once");
     });
 }
 

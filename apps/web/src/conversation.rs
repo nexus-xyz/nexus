@@ -182,6 +182,12 @@ impl Conversation {
         sent.filter(|sent| sent.turn.is_none()).map(Sent::message).collect()
     }
 
+    /// The words the server has not taken yet, in order. They stay on their way.
+    pub fn sending(&self) -> impl Iterator<Item = String> {
+        let words = self.outbox.not_taken().map(|sent| sent.text.to_string());
+        words.filter(|text| !text.trim().is_empty())
+    }
+
     /// Its id. None: a new chat that Nexus has not made yet.
     pub fn id<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
         self.store(cx).map(SessionStore::session).filter(|id| !id.is_empty())
