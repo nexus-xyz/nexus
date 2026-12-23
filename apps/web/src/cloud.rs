@@ -162,6 +162,17 @@ impl Cloud {
         cx.notify();
     }
 
+    /// The words of every chat's messages that the server has not taken yet, in order.
+    pub fn sending(&self, cx: &App) -> Vec<(Option<String>, String)> {
+        let chats = self.kept.iter().map(|kept| kept.chat.read(cx));
+        chats
+            .flat_map(|chat| {
+                let id = chat.id(cx).map(str::to_owned);
+                chat.sending().map(move |text| (id.clone(), text))
+            })
+            .collect()
+    }
+
     fn now(&self, cx: &App) -> Duration {
         cx.background_executor().now().saturating_duration_since(self.start)
     }
@@ -244,6 +255,12 @@ impl Cloud {
             Some((feed, _)) => feed.read(cx).list().projects(),
             None => &[],
         }
+    }
+
+    /// Whether the server told the whole list of the projects, or will not.
+    pub fn knows_projects(&self, cx: &App) -> bool {
+        let feed = self.account.as_ref().map(|(feed, _)| feed.read(cx));
+        feed.is_some_and(|feed| feed.list().loaded() || feed.ended().is_some())
     }
 
     fn watch_account(&mut self, cx: &mut Context<Self>) {

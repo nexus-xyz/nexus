@@ -299,13 +299,25 @@ async fn draw_smaller(
     Ok(Some((blob.type_(), js_sys::Uint8Array::new(&bytes).to_vec())))
 }
 
-/// The unsent text this tab kept, by organization. It lives in the tab's own storage: it survives the way through
+/// Calls `leaves` before the page goes away: a reload, another address, or a closed tab. For the life of the page.
+pub fn on_leave(leaves: impl FnMut() + 'static) {
+    let Some(window) = web_sys::window() else { return };
+    let listener = Closure::<dyn FnMut()>::new(leaves);
+    if window
+        .add_event_listener_with_callback("pagehide", listener.as_ref().unchecked_ref())
+        .is_ok()
+    {
+        listener.forget();
+    }
+}
+
+/// What this tab kept for its next page (`composer::Kept`), by organization. It lives in the tab's own storage: it survives the way through
 /// sign-in, and goes with the tab.
 pub fn drafts(org: &str) -> Option<String> {
     tab_storage()?.get_item(&drafts_key(org)).ok()?
 }
 
-/// Keeps the unsent text of this tab, or with None forgets it. A tab without storage keeps nothing.
+/// Keeps it for this tab, or with None forgets it. A tab without storage keeps nothing.
 pub fn keep_drafts(org: &str, json: Option<&str>) {
     let Some(storage) = tab_storage() else { return };
     let key = drafts_key(org);

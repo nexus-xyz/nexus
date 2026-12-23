@@ -23,7 +23,7 @@ use crate::chat::{ASK, hold_focus};
 use crate::chats::KeptSidebar;
 use crate::cloud::{Cloud, Listed, Unsent};
 use crate::code::{Asked, CodeSession, Tab};
-use crate::composer::Drafts;
+use crate::composer::{Drafts, Kept};
 use crate::conversation::{Conversation, State, Waiting};
 use crate::fonts;
 #[cfg(target_family = "wasm")]
@@ -145,6 +145,9 @@ pub struct NexusWeb {
     /// How many pastes, drops and picks are being read, and whether the message goes out after them.
     pub(crate) attaching: usize,
     pub(crate) send_when_ready: bool,
+    /// The person signs out, so this page leaves nothing behind.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    signing_out: bool,
     /// The field is about to get the text that was copied with an image.
     pub(crate) words_follow: bool,
     /// The composer's placeholder as last set.
@@ -242,6 +245,7 @@ impl NexusWeb {
             files_over: false,
             attaching: 0,
             send_when_ready: false,
+            signing_out: false,
             words_follow: false,
             placeholder: ASK,
             composer_stacked: Rc::default(),
@@ -499,6 +503,16 @@ impl NexusWeb {
             })
             .ok();
         });
+        let view = cx.entity().downgrade();
+        let cx = cx.to_async();
+        browser::on_leave(move || {
+            view.read_with(&cx, |this, cx| {
+                if this.phase == Phase::Ready && !this.signing_out {
+                    this.keep_drafts(cx);
+                }
+            })
+            .ok();
+        });
     }
 
     /// nexus.inc answered: with a token, the first one or a new one, or why not.
@@ -548,7 +562,9 @@ impl NexusWeb {
         self.phase = Phase::Ready;
         #[cfg(target_family = "wasm")]
         if let Some(kept) = self.org.as_deref().and_then(browser::drafts) {
-            self.drafts = Drafts::restore(&kept);
+            let kept = Kept::read(&kept);
+            self.drafts = Drafts::restore(kept.texts);
+            self.start.project = kept.project;
         }
         self.new_chat_draft(cx);
         let same_org = route.org.is_none() || route.org == self.org;
@@ -567,12 +583,22 @@ impl NexusWeb {
             .then(|| crate::notice::explain(&Failure::SignedOut, online()).into());
     }
 
+    /// What the next page of this tab needs of this one.
+    pub(crate) fn kept(&self, cx: &App) -> Kept {
+        Kept {
+            texts: self
+                .drafts
+                .save(&self.composer.read(cx).value(), self.cloud.read(cx).sending(cx)),
+            project: self.start.project.clone(),
+        }
+    }
+
     /// Keeps what the composers hold in the tab's storage: sign-in loads the page again.
     fn keep_drafts(&self, cx: &App) {
-        let kept = self.drafts.save(&self.composer.read(cx).value());
+        let kept = self.kept(cx);
         #[cfg(target_family = "wasm")]
         if let Some(org) = &self.org {
-            browser::keep_drafts(org, kept.as_deref());
+            browser::keep_drafts(org, kept.json().as_deref());
         }
         #[cfg(not(target_family = "wasm"))]
         let _ = kept;
@@ -849,7 +875,7 @@ impl NexusWeb {
             self.send_when_ready = true;
             return;
         }
-        if self.start_project(cx).is_some() && !self.drafts.images(&self.open.id).is_empty() {
+        if self.start_id(cx).is_some() && !self.drafts.images(&self.open.id).is_empty() {
             // The message stays, for the person to take the images out or pick no project.
             self.paste_note = Some(crate::images::NOT_IN_CODE.into());
             cx.notify();
@@ -877,7 +903,7 @@ impl NexusWeb {
 
     fn send(&mut self, message: Message, cx: &mut Context<Self>) {
         let chat = self.chat.clone();
-        let project = self.start_project(cx).map(|project| project.id.clone());
+        let project = self.start_id(cx);
         self.cloud
             .update(cx, |cloud, cx| cloud.send(&chat, message, project, cx));
         self.sync(cx);
@@ -906,6 +932,7 @@ impl NexusWeb {
             #[cfg(target_family = "wasm")]
             {
                 // The next person on this computer does not read it.
+                self.signing_out = true;
                 if let Some(org) = &self.org {
                     browser::keep_drafts(org, None);
                 }

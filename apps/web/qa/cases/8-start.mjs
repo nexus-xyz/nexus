@@ -78,6 +78,22 @@ export default {
     t.check(calls(t, "sendSessionMessage").length === 1, "the chat gets the message");
   },
 
+  async "a reload keeps the project, and a message that did not go out"(t) {
+    const app = await open(t);
+    await pick(t, app, 1);
+    t.gateway.core.fail("createSession", "offline", { times: 99 });
+    await app.page.keyboard.type("Fix the sign-in page"); await app.page.keyboard.press("Enter");
+    await app.until((text) => text.messages.length === 1);
+    await app.page.reload(); await app.ready();
+    t.check((await app.draft()) === "Fix the sign-in page", `the message is back in the composer, got "${await app.draft()}"`);
+    await t.shot("back");
+    t.gateway.core.faults.length = 0;
+    // At once: the page may not know the projects yet.
+    await app.page.reload(); await app.drawn(); await app.focusComposer(); await app.page.keyboard.press("Enter");
+    const started = await starts(t, app);
+    t.check(started.length === 1 && started[0].project === "pr_1", `it starts in the project, got ${JSON.stringify(started)}`);
+  },
+
   async "start a Code session from a project's plus"(t) {
     const app = await open(t);
     const rows = await app.lines({ x: 40, y: 130, width: 120, height: 600 });
