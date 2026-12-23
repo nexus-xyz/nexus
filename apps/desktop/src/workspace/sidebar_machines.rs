@@ -172,13 +172,30 @@ impl Workspace {
             .map(|section| section.id.as_str())
     }
 
+    /// The cloud sessions not listed yet that the person put aside in `group`.
+    pub(super) fn unread_aside(&self, group: crate::code::Aside, now: i64) -> impl Iterator<Item = CodeSession> {
+        let own = self.starting_machines();
+        self.unread_cloud_machines()
+            .filter(move |machine| !own.contains(&machine.id.as_str()))
+            .filter_map(|machine| self.unread_session(machine))
+            .filter(move |session| session.shown_aside(now, self.session_open(session)) == Some(group))
+    }
+
+    /// Whether unread session `session` shows in the list, not in a group put aside.
+    fn unread_active(&self, session: &CodeSession) -> bool {
+        session
+            .shown_aside(crate::code::now_ms(), self.session_open(session))
+            .is_none()
+    }
+
     /// The cloud sessions not listed yet that show in a section, by the section's id.
     pub(super) fn unread_by_section(&self) -> std::collections::HashMap<String, Vec<CodeSession>> {
         let own = self.starting_machines();
         let unread = self
             .unread_cloud_machines()
             .filter(|machine| !own.contains(&machine.id.as_str()))
-            .filter_map(|machine| Some((self.machine_repo_key(machine), self.unread_session(machine)?)));
+            .filter_map(|machine| Some((self.machine_repo_key(machine), self.unread_session(machine)?)))
+            .filter(|(_, session)| self.unread_active(session));
         let starting = self.starting_sessions().into_iter().map(|one| (one.key, one.session));
         let mut sections = std::collections::HashMap::<String, Vec<CodeSession>>::new();
         for (key, session) in starting.chain(unread) {
@@ -547,9 +564,18 @@ impl Workspace {
 
     /// The session of a machine not read yet, from what Gateway keeps, for the row every session has.
     fn unread_session(&self, machine: &CloudView) -> Option<CodeSession> {
-        let mut session =
-            super::session_menu_offer::cloud_stand_in(self.row_id(machine), machine, &cloud_title(machine))?;
-        if let Some(row) = self.gateway_session(machine) {
+        let told = machine.info.session_id.as_deref();
+        let told = told.and_then(|session| self.machine_source.session_row(session));
+        let mut session = super::session_menu_offer::cloud_stand_in(
+            self.row_id(machine),
+            machine,
+            &cloud_title(machine),
+            told.as_ref(),
+        )?;
+        // The server's own list, from one that does not tell its rows.
+        if told.is_none()
+            && let Some(row) = self.gateway_session(machine)
+        {
             if let Some(agent) = row.agent.as_deref().and_then(SessionAgent::parse) {
                 session.agent = agent;
             }
@@ -608,6 +634,7 @@ impl Workspace {
             .collect();
         let waiting = cloud_row_state::waiting(machines.iter().copied(), known || !starting.is_empty());
         let rows = waiting.rows.iter().filter_map(|ix| self.unread_session(machines[*ix]));
+        let rows = rows.filter(|session| self.unread_active(session));
         Unread {
             waiting: machines.len() - waiting.rows.len(),
             skeleton: waiting.skeleton,

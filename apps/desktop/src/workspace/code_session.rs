@@ -40,6 +40,8 @@ pub(super) struct CodeSessionState {
     pub(super) voice: super::session_voice::SessionVoice,
     /// Gateway's sessions, which file children under their parents on any machine (`code/cloud_children.rs`).
     pub(super) gateway_tree: crate::code::cloud_children::GatewayTree,
+    /// The open cloud session while its machine is not read, from its row on the server ([`Workspace::code_session`]).
+    pub(super) told: Option<crate::code::CodeSession>,
     /// The Stops pressed on sessions that run on a server or a cloud machine, until each turn ends (`code_stop.rs`).
     pub(super) stops: nexus_desktop_core::agent_children::Stops,
     /// A Code send pressed before its session or service was ready, held until it is (`held_send.rs`).
@@ -72,6 +74,7 @@ impl CodeSessionState {
             just_started: None,
             voice: Default::default(),
             gateway_tree: Default::default(),
+            told: None,
             stops: Default::default(),
             held_send: Default::default(),
             #[cfg(test)]
