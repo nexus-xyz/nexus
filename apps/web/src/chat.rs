@@ -336,6 +336,7 @@ impl NexusWeb {
                 column(gutter)
                     .gap(px(8.))
                     .child(self.render_composer(palette, window, cx))
+                    .children(self.render_where(palette, window, cx))
                     .children(self.error.clone().map(|error| error_row(error, palette))),
             )
     }
@@ -354,7 +355,7 @@ impl NexusWeb {
             textarea: Textarea::new(&self.composer).appearance(false),
             empty,
             stacked: self.composer_stacked.clone(),
-            attach: self.attach_button(palette),
+            attach: self.attach_button(palette, cx),
             chips: None,
             tools: self.composer_buttons(send, nothing, palette, cx),
         };

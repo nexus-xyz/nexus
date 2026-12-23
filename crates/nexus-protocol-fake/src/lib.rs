@@ -7,6 +7,7 @@
 //! It also offers the workspace and terminal operations, over files and output it keeps in memory.
 //! It plays Gateway for a session on a person's computer, and an engine that connected to Gateway itself.
 //! It lists a session's tools, asks an app for one, and starts sessions by the settings of the scenario.
+//! It plays the engine of a person's computer too: an app signs it in, and adds its one folder as a project.
 //! The hello token `$var:guestToken` signs in a person each session is shared with, and `$var:appToken` a third-party
 //! app of the owner. Any other token is the owner's Nexus app.
 //! Its queue fills by message count only: it keeps no byte limit and does not merge waiting deltas.
@@ -24,6 +25,7 @@ mod clock;
 mod computer;
 mod engine;
 mod lists;
+mod own_computer;
 mod queue;
 #[cfg(not(target_family = "wasm"))]
 pub mod serve;
@@ -190,6 +192,7 @@ impl FakeServer {
                 Feature::ChatSettings,
                 Feature::FullWorkspace,
                 Feature::SharedCommands,
+                Feature::CommandHistory,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
@@ -360,6 +363,7 @@ impl Target for FakeServer {
                 let state = open.state.as_deref().unwrap_or("running");
                 let mut terminal = Terminal::new(&open.id, &open.kind, state, (80, 24), &at);
                 terminal.runs(open.command.as_deref());
+                terminal.agent_inputs.clone_from(&open.agent_inputs);
                 terminal.print(
                     open.output.as_bytes(),
                     workspace_calls::most(self.limits.terminal_kept_bytes),

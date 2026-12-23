@@ -10,7 +10,7 @@ use base64::engine::general_purpose::STANDARD;
 use futures::future::LocalBoxFuture;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{ClipboardEntry, ClipboardItem, Context, ElementId, Entity, SharedString, Window, div, px};
+use gpui_kit::{App, ClipboardEntry, ClipboardItem, Context, ElementId, Entity, SharedString, Window, div, px};
 use nexus_desktop_transcript::attached_files::kind;
 use nexus_desktop_transcript::file_card::{FileCard, arriving, close_button, detail, file_card};
 use nexus_desktop_ui::buttons::focusable;
@@ -31,7 +31,7 @@ use crate::conversation::{Conversation, change};
 const CHUNK: usize = 512 * 1024;
 
 /// Gateway refuses them there (`sendSessionMessage`).
-const NOT_IN_CODE: &str = "Code sessions can't take images or files in the browser yet.";
+pub(crate) const NOT_IN_CODE: &str = "Code sessions can't take images or files in the browser yet.";
 const NOT_IN_SAMPLES: &str = "Sample chats can't take images or files.";
 const NOT_THIS: &str = "A chat takes images and data files (CSV, JSON, text and Excel).";
 
@@ -239,7 +239,7 @@ impl NexusWeb {
     pub(crate) fn on_files(&mut self, files: Files, window: &mut Window, cx: &mut Context<Self>) {
         let shown =
             *self.phase() == Phase::Ready && !self.open().missing && !(narrow(window) && self.sidebar_open(window));
-        let dragged = shown && self.takes_files() && matches!(files, Files::Dragged(true));
+        let dragged = shown && self.takes_files(cx) && matches!(files, Files::Dragged(true));
         if self.files_over != dragged {
             self.files_over = dragged;
             cx.notify();
@@ -254,13 +254,14 @@ impl NexusWeb {
         }
     }
 
-    /// Whether the open chat takes images and files. Code sessions do not in the browser, and the samples go nowhere.
-    fn takes_files(&self) -> bool {
-        !self.open().code && !self.is_preview()
+    /// Whether the open chat takes images and files. Code sessions, and the start of one, do not in the browser, and the
+    /// samples go nowhere.
+    fn takes_files(&self, cx: &App) -> bool {
+        !self.open().code && self.start_project(cx).is_none() && !self.is_preview()
     }
 
     /// The composer's "+", which opens the browser's file picker.
-    pub(crate) fn attach_button(&self, palette: Palette) -> Option<gpui_kit::AnyElement> {
+    pub(crate) fn attach_button(&self, palette: Palette, cx: &App) -> Option<gpui_kit::AnyElement> {
         let button = attach_ring("attach", false, palette)
             .debug_selector(|| "composer-attach".into())
             .aria_label("Attach images or files")
@@ -268,7 +269,7 @@ impl NexusWeb {
         // Inside the press: the browser opens its picker only then.
         #[cfg(target_family = "wasm")]
         let button = button.on_click(|_, _, _| crate::browser::pick_files());
-        self.takes_files()
+        self.takes_files(cx)
             .then(|| focusable(button, palette).into_any_element())
     }
 
@@ -308,7 +309,7 @@ impl NexusWeb {
         }
         self.words_follow = words;
         cx.notify();
-        self.paste_note = match (self.open().code, self.is_preview()) {
+        self.paste_note = match (self.open().code || self.start_project(cx).is_some(), self.is_preview()) {
             (true, _) => Some(NOT_IN_CODE.into()),
             (_, true) => Some(NOT_IN_SAMPLES.into()),
             _ => None,

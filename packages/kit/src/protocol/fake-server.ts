@@ -40,12 +40,18 @@ const GUEST_TOKEN = "$var:guestToken";
 /** The token of a third-party app that the owner allowed, with every scope. */
 const APP_TOKEN = "$var:appToken";
 
+/** The one folder of the fake's computer. A scenario names it, and the fake needs no value for it. */
+const FOLDER = "$var:folder";
+const PROJECT: JsonObject = { id: "pr_folder", name: "folder", org: null };
+
 /** The calls on a session that Gateway answers while the session's computer is offline. A new message waits there. */
 const WITHOUT_COMPUTER = new Set(["getSession", "listSessionEvents", "watchSession", "getTurn", "sendSessionMessage"]);
 
 /** The internal operations the fake offers: only the session's owner may call them, from a Nexus app. */
 const INTERNAL = new Set([
   "answerUiRequest",
+  "addProject",
+  "signInEngine",
   "deleteSession",
   "readSessionOutput",
   "writeSessionFile",
@@ -58,10 +64,12 @@ const INTERNAL = new Set([
   "resizeTerminal",
   "closeTerminal",
   "changeTerminal",
+  "listAgentInputs",
 ]);
 
 /** The operations that change state: each needs idempotencyKey. */
 const CHANGES_STATE = new Set([
+  "addProject",
   "sendSessionMessage",
   "changeQueuedMessage",
   "answerSessionPrompt",
@@ -85,11 +93,17 @@ const CHANGES_STATE = new Set([
   "changeTerminal",
 ]);
 
+/** The most ended commands in one page of `listTerminals`. */
+const COMMANDS = 200;
+
 /** The fields each operation the fake offers needs. */
 const REQUIRED: Record<string, string[]> = {
   ping: [],
   unwatch: ["sub"],
   watchAccount: [],
+  listProjects: [],
+  addProject: ["folder"],
+  signInEngine: ["gateway", "token", "org"],
   listSessions: [],
   watchSessions: [],
   getSession: ["session"],
@@ -127,6 +141,7 @@ const REQUIRED: Record<string, string[]> = {
   resizeTerminal: ["session", "terminal", "cols", "rows"],
   closeTerminal: ["session", "terminal"],
   changeTerminal: ["session", "terminal", "change"],
+  listAgentInputs: ["session", "terminal"],
 };
 
 /** A time as the wire writes one: RFC 3339 in UTC. */
@@ -321,8 +336,9 @@ export class FakeServer implements Target {
       workspace: new FakeWorkspace(workspace ?? {}, this.now()),
       tools,
       notIncluded,
-      terminals: terminals.map(({ id, kind, command, state = "running", output = "" }) => {
+      terminals: terminals.map(({ id, kind, command, state = "running", output = "", agentInputs = [] }) => {
         const terminal = new FakeTerminal(id, kind, state, 80, 24, this.now()).runs(command);
+        terminal.agentInputs = agentInputs;
         terminal.print(new TextEncoder().encode(output), this.limits.terminalKeptBytes);
         return terminal;
       }),
@@ -499,7 +515,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory"],
       limits: this.limits,
       now: this.now(),
     };
@@ -655,6 +671,13 @@ export class FakeServer implements Target {
         return this.watch(args, after);
       case "getTurn":
         return this.turnPage(args.session, args.turn, args.offset);
+      case "listProjects":
+        return { projects: (this.account.projects ?? []).filter((project) => args.org === undefined || project.org === args.org) };
+      case "signInEngine":
+        for (const field of ["gateway", "org"]) {
+          if (args[field] === "") throw new Refusal("invalid_request", `${field} is empty.`, field);
+        }
+        return {};
       case "listSessionTools": {
         const tools = this.session(args.session).tools.map(({ name: tool, server, requires = [] }): JsonObject => ({
           name: tool,
@@ -677,6 +700,12 @@ export class FakeServer implements Target {
   private change(name: string, args: JsonObject, after: (() => void)[]): JsonObject {
     if (name === "createSession") return this.createSession(args, after);
     if (name === "uploadAttachment") return this.upload(args);
+    if (name === "addProject") {
+      if (args.folder !== FOLDER) throw new Refusal("invalid_request", `${String(args.folder)} is not a folder.`, "folder");
+      const projects = this.account.projects ?? [];
+      if (!projects.some((project) => project.id === PROJECT.id)) this.account.projects = [...projects, PROJECT];
+      return { project: PROJECT };
+    }
     const session = this.session(args.session);
     const sessionId = String(args.session);
     switch (name) {
@@ -1098,7 +1127,11 @@ export class FakeServer implements Target {
       case "getSessionGit":
         return workspace.git(repoOf(args), guest);
       case "listTerminals":
-        return { terminals: session.terminals.filter(({ offTheList }) => !offTheList).map((terminal) => terminal.view()) };
+        return this.terminalPage(session, args);
+      case "listAgentInputs": {
+        const { agentInputs } = this.terminal(session, args.terminal);
+        return { inputs: agentInputs.map((text) => ({ text })), truncated: false };
+      }
       case "watchTerminal": {
         const terminal = this.terminal(session, args.terminal);
         const from = Number(args.after ?? 0);
@@ -1193,6 +1226,20 @@ export class FakeServer implements Target {
       default:
         throw new Refusal("unknown_call", `The fake server does not offer ${name}.`);
     }
+  }
+
+  /** The first page has every open terminal. Each page has the newest commands that ended before its cursor. */
+  private terminalPage({ terminals }: Session, { cursor, limit }: JsonObject): JsonObject {
+    const older = cursor === undefined ? terminals.length : terminals.findIndex(({ id }) => id === cursor);
+    if (older < 0) throw new Refusal("invalid_request", "cursor is not from an earlier page.", "cursor");
+    const listed = terminals.slice(0, older).filter(({ offTheList }) => !offTheList);
+    const ended = listed.filter(({ isEndedCommand }) => isEndedCommand);
+    const most = Math.min(Math.max(Number(limit ?? COMMANDS), 1), COMMANDS);
+    const page = ended.slice(-most);
+    const shown = listed.filter((one) => (one.isEndedCommand ? page.includes(one) : cursor === undefined));
+    const answer: JsonObject = { terminals: shown.map((terminal) => terminal.view()) };
+    if (page.length < ended.length) answer.next = page[0]!.id;
+    return answer;
   }
 
   private terminal(session: Session, id: Json | undefined): FakeTerminal {

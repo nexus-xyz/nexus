@@ -40,6 +40,7 @@ use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 mod cloud_memory;
 mod core_calls;
 mod core_log;
+mod core_place;
 mod core_queue;
 mod core_rows;
 mod core_shells;
@@ -200,6 +201,8 @@ pub struct Machines {
     core_open: Mutex<VecDeque<(String, String)>>,
     /// Reads the sessions' rows over it (`machines/core_rows.rs`).
     core_rows: Mutex<Option<tokio::task::AbortHandle>>,
+    /// Those rows.
+    core_sessions: Mutex<core_rows::Rows>,
     /// The shells that opened over it (`machines/core_shells.rs`).
     core_shells: core_shells::CoreShells,
     me: Weak<Machines>,
@@ -473,6 +476,7 @@ impl Machines {
             core: Mutex::new(None),
             core_open: Mutex::default(),
             core_rows: Mutex::new(None),
+            core_sessions: Mutex::default(),
             core_shells: Default::default(),
             me: me.clone(),
         })

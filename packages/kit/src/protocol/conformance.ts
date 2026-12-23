@@ -18,7 +18,8 @@ export type Need =
   | "thirdParty"
   | "guest"
   | "connectsOut"
-  | "computer";
+  | "computer"
+  | "ownComputer";
 
 export interface SetupSession {
   row: JsonObject;
@@ -67,6 +68,8 @@ export interface SetupTerminal {
   command?: string;
   state?: string;
   output?: string;
+  /** What the agent typed in it so far. */
+  agentInputs?: string[];
 }
 
 export interface Setup {
