@@ -143,7 +143,16 @@ impl ConnectorsPage {
         let open = self.open.as_deref() == Some(name.as_str());
         let toggle_card = card.clone();
         let dim = !card.connector.offered || matches!(card.group(), Group::Unavailable | Group::Off);
+        let compact = self.columns == 1;
         let end = org_status(card).map(|state| ui::status(state.label, tone_color(state.tone, palette), palette));
+        let lines = ui::two_lines(card.name.clone(), card.line.clone(), palette)
+            .min_w_0()
+            .when(dim, |lines| lines.opacity(0.6));
+        let mut identity = v_flex().flex_1().min_w_0().gap(px(4.)).child(lines);
+        let mut trailing = end;
+        if compact && let Some(status) = trailing.take() {
+            identity = identity.child(status.max_w_full());
+        }
         let head = ui::focusable(
             ui::card_edge(ui::card_row(), edge.above(open)).id(SharedString::from(format!("connector-{name}"))),
             palette,
@@ -153,13 +162,8 @@ impl ConnectorsPage {
         .active(|style| style.opacity(0.8))
         .on_click(cx.listener(move |this, _, window, cx| this.toggle(&toggle_card, window, cx)))
         .child(service_tile(card, palette))
-        .child(
-            ui::two_lines(card.name.clone(), card.line.clone(), palette)
-                .flex_1()
-                .min_w_0()
-                .when(dim, |lines| lines.opacity(0.6)),
-        )
-        .children(end)
+        .child(identity)
+        .children(trailing)
         .child(ui::icon(
             if open {
                 Lucide::ChevronDown
@@ -185,7 +189,8 @@ impl ConnectorsPage {
     /// Its fill is the open row's (`render_card`).
     pub(super) fn well(&self, card: &Card, palette: Palette) -> Div {
         let mut details = v_flex().gap(px(20.)).when(self.side == Side::Org, |details| {
-            details.pl(px(60.)).pr(px(16.)).pt(px(2.)).pb(px(16.)).gap(px(16.))
+            let left = if self.columns == 1 { 16. } else { 60. };
+            details.pl(px(left)).pr(px(16.)).pt(px(2.)).pb(px(16.)).gap(px(16.))
         });
         if let Some((key, result)) = &self.notice
             && *key == card.connector.name
@@ -230,7 +235,14 @@ impl ConnectorsPage {
                 let mut body = v_flex().gap(px(8.)).child(
                     h_flex()
                         .gap(px(8.))
-                        .child(div().flex_1().min_w_0().child(ui::note(summary, palette)))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex_basis(px(200.))
+                                .min_w_0()
+                                .child(ui::note(summary, palette)),
+                        )
                         .child(toggle),
                 );
                 if open {
@@ -430,6 +442,7 @@ impl ConnectorsPage {
         let another = !accounts.is_empty();
         let label = match (scope, another) {
             ("org", true) => "Add another organization account".to_string(),
+            ("org", false) if self.columns == 1 => "Connect organization account".to_owned(),
             ("org", false) => format!("Connect the organization's {} account", card.name),
             (_, true) => "Add another account".to_string(),
             (_, false) => format!("Connect {}", card.name),
@@ -477,10 +490,7 @@ impl ConnectorsPage {
                     .flex_wrap()
                     .gap(px(10.))
                     .when(!footer, |row| row.child(button))
-                    .child(ui::note(
-                        format!("You approve it at {} in your browser.", card.name),
-                        palette,
-                    )),
+                    .child(ui::note(format!("You approve it at {} in your browser.", card.name), palette).max_w_full()),
             );
             if connector.keyed {
                 let target = connector.name.clone();
@@ -560,7 +570,7 @@ impl ConnectorsPage {
 
     /// The filter and Refresh, over the cards, so Refresh shows without scrolling.
     pub(super) fn render_toolbar(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let refresh = if self.side == Side::Mine && self.columns == 1 {
+        let refresh = if self.columns == 1 {
             ui::focusable(h_flex().id("connectors-refresh"), palette)
                 .aria_label("Refresh connectors")
                 .cursor_pointer()

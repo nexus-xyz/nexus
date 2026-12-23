@@ -50,6 +50,15 @@ fn save_replies(_: ReplyStreaming) -> Result<(), String> {
     Ok(())
 }
 
+/// What Settings were opened over.
+#[derive(Clone, Copy)]
+enum Under {
+    Chat,
+    Channels,
+    Inbox,
+    Assistant,
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn save_theme(_: ThemeChoice) -> Result<(), String> {
     Ok(())
@@ -75,10 +84,8 @@ fn follow_theme(cx: &mut Context<NexusWeb>) {
 /// What the window holds for Settings.
 pub struct SettingsOpen {
     pub(crate) open: bool,
-    /// Channels were on screen before, so the way back leads to them.
-    over_channels: bool,
-    /// The same for the Assistant.
-    over_assistant: bool,
+    /// What was on screen before: the way back leads to it.
+    over: Under,
     /// Settings just opened: they take the keys in the next frame.
     wants_keys: bool,
     keys: FocusHandle,
@@ -94,8 +101,7 @@ impl SettingsOpen {
         follow_theme(cx);
         SettingsOpen {
             open: false,
-            over_channels: false,
-            over_assistant: false,
+            over: Under::Chat,
             wants_keys: false,
             keys: cx.focus_handle(),
             themes: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -105,9 +111,9 @@ impl SettingsOpen {
 }
 
 impl NexusWeb {
-    /// Settings, Channels or the Assistant have the main column, not the chat.
+    /// Settings, the Inbox, Channels or the Assistant have the main column, not the chat.
     pub(crate) fn covered(&self) -> bool {
-        self.settings.open || self.channels.active() || self.assistant.active()
+        self.settings.open || self.inbox.open || self.channels.active() || self.assistant.active()
     }
 
     /// The address of Settings. None while nexus.inc has not named the organization.
@@ -137,11 +143,16 @@ impl NexusWeb {
         // A narrow window has room for the page or the list, as with a chat.
         self.list_open = false;
         if !self.settings.open {
-            let over_channels = self.leave_channels();
-            let over_assistant = self.leave_assistant();
+            self.settings.over = if self.leave_channels() {
+                Under::Channels
+            } else if self.leave_inbox() {
+                Under::Inbox
+            } else if self.leave_assistant() {
+                Under::Assistant
+            } else {
+                Under::Chat
+            };
             self.settings.open = true;
-            self.settings.over_channels = over_channels;
-            self.settings.over_assistant = over_assistant;
             self.settings.wants_keys = true;
         }
         cx.notify();
@@ -153,17 +164,16 @@ impl NexusWeb {
         std::mem::take(&mut self.settings.open)
     }
 
-    /// "Back to app": the chat or the channel under Settings.
+    /// "Back to app": what Settings were opened over.
     fn close_settings(&mut self, cx: &mut Context<Self>) {
         if !self.leave_settings() {
             return;
         }
-        if self.settings.over_channels {
-            self.want_channels(cx);
-        } else if self.settings.over_assistant {
-            self.want_assistant_again(cx);
-        } else {
-            self.wants_caret = true;
+        match self.settings.over {
+            Under::Channels => self.want_channels(cx),
+            Under::Inbox => self.show_inbox_page(cx),
+            Under::Assistant => self.want_assistant_again(cx),
+            Under::Chat => self.wants_caret = true,
         }
         self.list_open = false;
         self.set_address(true);

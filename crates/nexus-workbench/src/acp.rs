@@ -1459,6 +1459,12 @@ impl Driver {
                     (Some(request_id), error) => vec![Out::Ack { request_id, error }],
                     (None, None) => self.settled(),
                     (None, Some(_)) if self.required_launch_model || !self.live_default_model => {
+                        if self.required_launch_model && self.profile.mode_option.is_some() {
+                            return self.fail_opening(format!(
+                                "{} could not select this session's requested model.",
+                                self.profile.name
+                            ));
+                        }
                         self.session = None;
                         self.deferred = None;
                         self.waiting.clear();
