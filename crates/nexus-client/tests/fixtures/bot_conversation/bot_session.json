@@ -1,0 +1,12 @@
+{
+  "id": "bss_shepherd",
+  "botId": "bot_shepherd",
+  "title": "Shepherd",
+  "conversation": {
+    "sessionId": "cs_conv_4",
+    "generation": 4,
+    "startedAt": 1799050000000,
+    "needsSignIn": true,
+    "enrolled": true
+  }
+}

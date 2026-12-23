@@ -1,0 +1,45 @@
+{
+  "id": "brun_11",
+  "botId": "bot_shepherd",
+  "status": "done",
+  "attempt": 1,
+  "readOnly": false,
+  "sessionIds": [
+    "cs_conv_4"
+  ],
+  "spendMicros": 800,
+  "outcomeLine": "PR #2241 is green.",
+  "queuedAt": "2026-12-21T11:30:00Z",
+  "startedAt": "2026-12-21T11:30:01Z",
+  "endedAt": "2026-12-21T11:30:40Z",
+  "botSessionId": "bss_shepherd",
+  "sessions": [
+    {
+      "id": "cs_conv_4",
+      "role": "run",
+      "attempt": 1
+    }
+  ],
+  "turn": {
+    "kind": "worker_end",
+    "sessionId": "cs_conv_4",
+    "generation": 4,
+    "startEvent": 61,
+    "endEvent": 66,
+    "members": [
+      {
+        "runId": "brun_11",
+        "event": {
+          "source": "worker",
+          "title": "Fix CI on #2241 ended"
+        }
+      }
+    ],
+    "state": "done",
+    "worker": {
+      "sessionId": "cs_worker_2",
+      "originRun": "brun_7",
+      "title": "Fix CI on #2241"
+    }
+  }
+}

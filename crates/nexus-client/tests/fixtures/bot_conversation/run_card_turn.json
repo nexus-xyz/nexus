@@ -1,0 +1,64 @@
+{
+  "id": "brun_7",
+  "botId": "bot_shepherd",
+  "triggerId": "trg_github",
+  "status": "running",
+  "attempt": 1,
+  "readOnly": false,
+  "sessionIds": [
+    "cs_conv_4",
+    "cs_worker_2"
+  ],
+  "spendMicros": 0,
+  "queuedAt": "2026-12-21T10:42:00Z",
+  "startedAt": "2026-12-21T10:42:05Z",
+  "source": "github",
+  "botSessionId": "bss_shepherd",
+  "sessions": [
+    {
+      "id": "cs_conv_4",
+      "role": "run",
+      "attempt": 1
+    },
+    {
+      "id": "cs_worker_2",
+      "role": "worker"
+    }
+  ],
+  "turn": {
+    "kind": "event",
+    "sessionId": "cs_conv_4",
+    "generation": 4,
+    "startEvent": 41,
+    "members": [
+      {
+        "runId": "brun_7",
+        "eventId": "evt_gh_1",
+        "event": {
+          "source": "github",
+          "kind": "pull_request.opened",
+          "title": "PR #2241 opened",
+          "payload": {
+            "number": 2241
+          }
+        }
+      },
+      {
+        "runId": "brun_8",
+        "eventId": "evt_gh_2",
+        "event": {
+          "source": "github",
+          "title": "PR #2241 synchronized"
+        }
+      }
+    ],
+    "posted": [
+      {
+        "source": "slack",
+        "target": "#nexus-bots",
+        "deliveredAt": "2026-12-21T10:43:10Z"
+      }
+    ],
+    "state": "accepted"
+  }
+}
