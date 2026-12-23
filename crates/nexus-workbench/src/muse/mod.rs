@@ -33,11 +33,9 @@ pub(crate) fn launch_refusal(via: Via, custom_provider: bool) -> Result<(), Stri
     Ok(())
 }
 
-pub(crate) fn check_history(unsupported: bool) -> Result<(), String> {
-    if unsupported {
-        return Err("Muse Code sessions cannot fork, rewind or open a side chat. Start a new session.".into());
-    }
-    Ok(())
+pub(crate) fn native_history_refusal(start: &crate::driver::Start<'_>) -> Option<&'static str> {
+    (start.fork || start.rewind.is_some() || start.rewind_required)
+        .then_some("Muse Code cannot fork or rewind its own conversation. Start a new session.")
 }
 
 pub(crate) fn check_payer(payer: Option<BillingPayer>) -> Result<(), String> {

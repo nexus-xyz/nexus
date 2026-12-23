@@ -6668,7 +6668,6 @@ impl Workbench {
         // Never above an ancestor's permission mode, whatever was stored when it last ran.
         let record = self.clamp_to_ancestors(record)?;
         let mut record = self.side_chat_read_only(record)?;
-        let agent = record.summary.agent;
         if record.summary.agent.permission_settings().is_some()
             && (record.summary.permission_mode != PermissionMode::Default || record.summary.parent_thread_id.is_some())
         {
@@ -6704,7 +6703,7 @@ impl Workbench {
         // As the person sent it, for a resume the agent can't open ([`resume_recovery`]).
         let sent = (record.native_started || record.fork_from.is_some()).then(|| first.clone());
         let mut first = first;
-        if rewind == Some(Rewind::Replay) && agent.coding() != Some(nexus_agents::Agent::Muse) {
+        if rewind == Some(Rewind::Replay) {
             self.restart_rewound_conversation(&mut record, &events, seq)?;
             rewind = None;
         }
@@ -6830,23 +6829,25 @@ impl Workbench {
                 Some(Rewind::At(at)) => Some(at.as_str()),
                 _ => None,
             },
-            rewind_required: events
-                .iter()
-                .rev()
-                .find_map(|event| match event.event {
-                    WbEvent::Rewind { .. } => Some(true),
-                    WbEvent::Revert { .. }
-                    | WbEvent::Notice {
-                        kind: Some(event::NoticeKind::AgentContextReset),
-                        ..
-                    } => Some(false),
-                    _ => None,
-                })
-                .unwrap_or(false),
+            rewind_required: resumed
+                && events
+                    .iter()
+                    .rev()
+                    .find_map(|event| match event.event {
+                        WbEvent::Rewind { .. } => Some(true),
+                        WbEvent::Revert { .. }
+                        | WbEvent::Notice {
+                            kind: Some(event::NoticeKind::AgentContextReset),
+                            ..
+                        } => Some(false),
+                        _ => None,
+                    })
+                    .unwrap_or(false),
             instructions: instructions.as_deref(),
             prompt: prompt.as_deref(),
             name: record.summary.name.as_deref(),
         };
+        let agent = record.summary.agent;
         let is_agy = agent == SessionAgent::Antigravity;
         let sandbox = is_agy && self.inner.host.antigravity_sandbox();
         let agy_auto_offered = is_agy.then(|| self.agy_auto(&record.summary.account)).flatten();
@@ -7123,30 +7124,24 @@ impl Workbench {
             written.map(|()| false)
         };
 
-        #[cfg(feature = "muse")]
-        if agent == SessionAgent::Muse
-            && let Err(error) = muse::launch_refusal(request.via, request.provider.is_some())
+        let launch_refusal: Option<String> = match agent {
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => muse::launch_refusal(request.via, request.provider.is_some())
                 .and_then(|()| driver::check_mode(agent, run.mode, None))
-                .and_then(|()| {
-                    muse::check_history(
-                        run.fork
-                            || rewind == Some(Rewind::Replay)
-                            || run.rewind.is_some()
-                            || run.rewind_required
-                            || record.summary.source_thread_id.is_some(),
-                    )
-                })
-        {
-            return fail(self, error, None);
-        }
+                .err()
+                .or_else(|| muse::native_history_refusal(&run).map(str::to_owned)),
+            _ => None,
+        };
 
         // From here on, a write that fails ends the run as a failed launch does, rather than leave the session
         // registered as running with no agent reading it.
         let opened = (|| {
             self.set_status(&thread_id, ThreadStatus::Starting)?;
-            let opening = live.protocol().open();
-            for out in opening {
-                self.handle(&thread_id, &live, out)?;
+            if launch_refusal.is_none() {
+                let opening = live.protocol().open();
+                for out in opening {
+                    self.handle(&thread_id, &live, out)?;
+                }
             }
             if let Some(text) = trust.notice {
                 self.append(&thread_id, WbEvent::notice(text))?;
@@ -7161,6 +7156,9 @@ impl Workbench {
                 return self.cancel_launch(&thread_id, &live, None, &exited_tx).await;
             }
             Err(error) => return fail(self, UNSAVED.into(), Some(error)),
+        }
+        if let Some(error) = launch_refusal {
+            return fail(self, error, None);
         }
         start_timing::mark("prepare");
 

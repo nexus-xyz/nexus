@@ -12,7 +12,7 @@ use nexus_agents::Agent;
 use nexus_providers::Credential;
 use tempfile::TempDir;
 
-use crate::event::{PermissionMode, SessionAgent, Via, WbEvent};
+use crate::event::{PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
 use crate::{Config, Emit, Host, Launch, LaunchRequest, NewThread, ProcessEnd, Spawn, Store, Usage, Workbench};
 
 const NATIVE_ID: &str = "018f0000-0000-7000-8000-000000000001";
@@ -209,6 +209,42 @@ impl Fixture {
         })
         .await
         .expect("Muse did not open");
+    }
+
+    async fn completed_turns(&self, thread: &str, count: usize) -> Vec<i64> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let events = self.events(thread);
+                let turns: Vec<_> = events
+                    .iter()
+                    .filter_map(|row| {
+                        matches!(
+                            row.event,
+                            WbEvent::TurnEnd {
+                                status: TurnStatus::Completed,
+                                ..
+                            }
+                        )
+                        .then_some(row.seq)
+                    })
+                    .collect();
+                if turns.len() >= count {
+                    return turns;
+                }
+                assert!(self.wb.is_live(thread), "{events:?}");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("Muse completed its turns")
+    }
+
+    fn prompt(&self, index: usize) -> String {
+        let line: serde_json::Value = serde_json::from_str(&self.log("prompts")[index]).expect("Muse prompt");
+        line["params"]["input"][0]["text"]
+            .as_str()
+            .expect("prompt text")
+            .to_owned()
     }
 
     fn refused(&self, thread: &str, previous: usize, fact: &str) {
@@ -456,12 +492,13 @@ async fn persisted_fork_rewind_side_chat_and_manual_mode_refuse_before_host_laun
     for (case, fact) in [
         ("fork", "cannot fork"),
         ("rewind", "cannot fork"),
-        ("side chat", "side chat"),
+        ("side chat", "cannot fork"),
         ("manual", "does not offer Manual"),
     ] {
         let f = Fixture::new();
+        f.touch("complete-turns");
         let thread = f.wb.create_thread(f.new_thread()).await.expect("create session");
-        f.opened(&thread.id, 1).await;
+        f.completed_turns(&thread.id, 1).await;
         f.settle(&thread.id).await;
         let id = thread.id;
         let id = match case {
@@ -484,7 +521,11 @@ async fn persisted_fork_rewind_side_chat_and_manual_mode_refuse_before_host_laun
                 .expect("record rewind");
                 id
             }
-            "side chat" => f.wb.side_chat(&id).await.expect("create side chat").id,
+            "side chat" => {
+                let side = f.wb.side_chat(&id).await.expect("create side chat").id;
+                assert!(f.wb.record(&side).expect("side chat").fork_from.is_some());
+                side
+            }
             "manual" => {
                 f.wb.change(&id, |record| record.summary.permission_mode = PermissionMode::Default)
                     .expect("set saved mode");
@@ -493,13 +534,162 @@ async fn persisted_fork_rewind_side_chat_and_manual_mode_refuse_before_host_laun
             _ => unreachable!(),
         };
         let previous = f.events(&id).len();
-        f.wb.resume(&id).await.expect("resume recorded");
+        f.wb.queue(&id, "Queued after the stop").await.expect("queue recorded");
         f.refused(&id, previous, fact);
+        let events = f.events(&id);
+        let recent = &events[previous..];
+        let activity: Vec<_> = recent
+            .iter()
+            .filter_map(|row| match &row.event {
+                WbEvent::TurnStart { .. } | WbEvent::TurnEnd { .. } | WbEvent::Error { .. } => Some(&row.event),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(
+                activity.as_slice(),
+                [
+                    WbEvent::TurnStart { turn_id: start },
+                    WbEvent::TurnEnd { turn_id: end, status: TurnStatus::Error, error: Some(error), .. },
+                    WbEvent::Error { text, .. }
+                ] if start == end && error == text && text.contains(fact)
+            ),
+            "{case}: {recent:?}"
+        );
+        let message = recent
+            .iter()
+            .find(|row| matches!(&row.event, WbEvent::User { text, .. } if text == "Queued after the stop"))
+            .expect("queued user message");
+        assert!(
+            !f.wb.store().is_owed(&id, message.seq).expect("read owed status"),
+            "{case}"
+        );
         assert_eq!(f.host.launches.load(Ordering::Relaxed), 1, "{case}");
         assert_eq!(f.log("checks"), ["plan"], "{case}");
         assert_eq!(f.log("runs"), ["start"], "{case}");
         f.wb.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn a_fork_from_an_earlier_turn_starts_with_a_seeded_prompt() {
+    let f = Fixture::new();
+    f.touch("complete-turns");
+    let repo = f.root.path().join("project");
+    for args in [
+        &["init", "--quiet", "--initial-branch=main"][..],
+        &["add", "marker"][..],
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "--quiet",
+            "-m",
+            "fixture",
+        ][..],
+    ] {
+        crate::git::git(&repo, args).expect("git fixture");
+    }
+    f.wb.set_worktree_roots(Some(f.root.path().join("worktrees")), None);
+    let source =
+        f.wb.create_thread(NewThread {
+            text: "Earlier prompt".into(),
+            ..f.new_thread()
+        })
+        .await
+        .expect("source session")
+        .id;
+    let earlier = f.completed_turns(&source, 1).await[0];
+    f.wb.send(&source, "Later prompt outside the fork")
+        .await
+        .expect("second turn");
+    f.completed_turns(&source, 2).await;
+    f.wb.checkpoint_written(&source).await;
+
+    let fork =
+        f.wb.fork_thread(&source, Some(earlier))
+            .await
+            .expect("fork earlier turn")
+            .id;
+    let record = f.wb.record(&fork).expect("fork record");
+    assert!(record.fork_from.is_none());
+    assert!(record.seed.is_some());
+    f.wb.send(&fork, "First prompt in the fork").await.expect("start fork");
+    f.completed_turns(&fork, 2).await;
+    assert_eq!(f.log("runs"), ["start", "start"]);
+    let prompt = f.prompt(2);
+    assert!(
+        prompt.contains("Earlier prompt") && prompt.contains("First prompt in the fork"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Later prompt outside the fork"), "{prompt}");
+    f.wb.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_replayed_rewind_starts_a_fresh_muse_conversation() {
+    let f = Fixture::new();
+    f.touch("complete-turns");
+    let thread =
+        f.wb.create_thread(NewThread {
+            text: "Retained prompt before the cut".into(),
+            ..f.new_thread()
+        })
+        .await
+        .expect("source session")
+        .id;
+    f.completed_turns(&thread, 1).await;
+    f.settle(&thread).await;
+    let discarded =
+        f.wb.append(
+            &thread,
+            WbEvent::User {
+                text: "Discarded prompt".into(),
+                images: vec![],
+                from: None,
+                inbox_ids: vec![],
+            },
+        )
+        .expect("message to rewind");
+    f.wb.append(
+        &thread,
+        WbEvent::Rewind {
+            before: discarded.seq,
+            cursor: Some("native cursor".into()),
+        },
+    )
+    .expect("previous native rewind");
+    f.wb.append(
+        &thread,
+        WbEvent::TurnEnd {
+            turn_id: "failed-rewind".into(),
+            status: TurnStatus::Error,
+            cost_usd: None,
+            duration_ms: 0,
+            error: Some("Native rewind failed".into()),
+            cursor: None,
+        },
+    )
+    .expect("rewind used replay");
+    assert_eq!(
+        crate::conversation(&f.events(&thread), SessionAgent::Muse).1,
+        Some(crate::Rewind::Replay)
+    );
+
+    f.wb.send(&thread, "First prompt after replay")
+        .await
+        .expect("start fresh");
+    f.completed_turns(&thread, 2).await;
+    assert_eq!(f.log("runs"), ["start", "start"]);
+    let prompt = f.prompt(1);
+    assert!(
+        prompt.contains("Retained prompt before the cut") && prompt.contains("First prompt after replay"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Discarded prompt"), "{prompt}");
+    f.wb.shutdown().await;
 }
 
 #[test]
@@ -575,5 +765,20 @@ else
     esac
     printf '{"jsonrpc":"2.0","id":%s,"result":{"session":{"sessionId":"018f0000-0000-7000-8000-000000000001","permissionState":{"profileId":":read-only"}}}}\n' "$id"
 fi
-while IFS= read -r line; do :; done
+while IFS= read -r line; do
+    case "$line" in
+        *'"method":"turn/start"'*)
+            printf '%s\n' "$line" >> "$HOME/prompts"
+            if [ -f "$HOME/complete-turns" ]; then
+                request=${line#*'"id":'}
+                request=${request%%,*}
+                command=${line#*'"commandId":"'}
+                command=${command%%"*}
+                session=018f0000-0000-7000-8000-000000000001
+                printf '{"jsonrpc":"2.0","id":%s,"result":{"turnId":"%s","disposition":"started"}}\n' "$request" "$command"
+                printf '{"jsonrpc":"2.0","method":"turn/started","params":{"sessionId":"%s","turnId":"%s","commandId":"%s"}}\n' "$session" "$command" "$command"
+                printf '{"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"%s","turnId":"%s","terminal":"completed"}}\n' "$session" "$command"
+            fi ;;
+    esac
+done
 "#;
