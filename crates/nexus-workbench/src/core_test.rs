@@ -8,7 +8,7 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use crate::driver::{self, Out, Start};
-use crate::event::{PermissionMode, SessionAgent, WbEvent};
+use crate::event::{PermissionMode, SessionAgent, ThreadStatus, WbEvent};
 use crate::store::ThreadRecord;
 use crate::{Asked, Input, Live, Result, Turn, TurnPhase, Workbench, now_ms, test_live};
 
@@ -162,6 +162,14 @@ impl PlayedSession {
     pub fn does(&self, event: WbEvent) -> Result<()> {
         asks(&self.live, &event);
         self.workbench.append_from(&self.id, &self.live, event).map(drop)
+    }
+
+    /// The agent's turn is over, and it waits for the person.
+    pub fn rests(&self) -> Result<()> {
+        self.live.state().turns.clear();
+        self.workbench
+            .change(&self.id, |record| record.summary.status = ThreadStatus::Idle)
+            .map(drop)
     }
 
     /// The agent streams this: message `id` is `text` so far.

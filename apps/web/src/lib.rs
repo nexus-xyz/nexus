@@ -8,18 +8,28 @@ pub mod app;
 #[cfg(target_family = "wasm")]
 mod browser;
 mod chat;
+mod chat_list;
 #[cfg(test)]
 mod chat_tests;
+mod chats;
+pub mod cloud;
+#[cfg(test)]
+mod cloud_tests;
 mod composer;
+pub mod conversation;
 mod direction;
 pub mod fonts;
 pub mod gateway;
-mod notice;
+pub mod health;
+pub mod lines;
+pub mod notice;
+pub mod outbox;
 mod paste;
 #[cfg(target_family = "wasm")]
 mod platform;
-mod preview;
+mod queue;
 pub mod route;
+mod samples;
 pub mod saved;
 mod shell;
 mod transcript;

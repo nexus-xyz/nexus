@@ -90,6 +90,7 @@ fn what_a_session_changed_is_from_its_first_checkpoint_to_its_last() {
         host.sessions["a"]
             .does(serde_json::from_value(end).expect("an event"))
             .expect("stored");
+        host.sessions["a"].rests().expect("stored");
         let ended = read(&mut host, "getSessionChanges", against).await;
         assert_eq!(
             paths(&ended["files"]),
@@ -207,8 +208,11 @@ fn a_rebase_that_conflicts_names_the_files_and_changes_nothing() {
         git(&folder, &["clone", "--quiet", "--bare", ".", &of(&remote)]);
         git(&folder, &["remote", "add", "origin", &of(&remote)]);
 
+        let push = |key: &str| json!({"session": "a", "action": {"kind": "push"}, "idempotencyKey": key});
+        let early = call(&mut host, "runSessionGit", push("k-0")).await;
+        assert_eq!(early["error"]["code"], "git_failed", "the agent works: {early}");
+        host.sessions["a"].rests().expect("stored");
         // The branch has no upstream before its first push.
-        let push = |key: &str| json!({"action": {"kind": "push"}, "idempotencyKey": key});
         let pushed = read(&mut host, "runSessionGit", push("k-1")).await;
         assert_eq!(
             pushed["upstream"],

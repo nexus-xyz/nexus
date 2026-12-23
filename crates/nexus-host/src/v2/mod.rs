@@ -20,6 +20,8 @@ mod conformance_tests;
 #[cfg(test)]
 mod full_workspace_tests;
 #[cfg(test)]
+mod fuzz_tests;
+#[cfg(test)]
 mod independence_tests;
 #[cfg(test)]
 mod played_folder;
