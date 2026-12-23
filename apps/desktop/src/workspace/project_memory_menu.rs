@@ -9,12 +9,9 @@
 use std::collections::{HashMap, HashSet};
 
 use futures::channel::oneshot;
-use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_agent_memory::Sharing;
 use serde_json::Value;
-
-use crate::palette::Palette;
 
 /// Each project's Memory choice as the menu last read it, the reads under way, the saves, and whether the menu shows
 /// the choices.

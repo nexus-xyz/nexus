@@ -6,7 +6,11 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::palette::Palette;
+
+use crate::kit;
+use crate::map::Dest;
 
 /// Below this window width the page's margins narrow.
 pub const NARROW_WIDTH: f32 = 900.;
@@ -273,4 +277,80 @@ pub fn page(narrow: bool) -> Stateful<Div> {
         .px(settings_gutter(narrow))
         .pt(px(SETTINGS_TOP))
         .pb(px(64.))
+}
+
+/// The person's role in the organization, beside its name.
+pub fn role_label(role: &str) -> &'static str {
+    match role {
+        "owner" => "Owner",
+        "admin" => "Admin",
+        "member" => "Member",
+        _ => "",
+    }
+}
+
+/// A row's icon in the list.
+pub fn dest_icon(dest: Dest) -> Lucide {
+    match dest {
+        Dest::Account => Lucide::CircleUser,
+        Dest::Assistant => Lucide::BotMessageSquare,
+        Dest::Preferences => Lucide::SlidersHorizontal,
+        Dest::Computer => Lucide::Laptop,
+        Dest::CloudMachines | Dest::CloudPolicy => Lucide::Cloud,
+        Dest::Installed => Lucide::Blocks,
+        Dest::KeepAwake => Lucide::Clock,
+        Dest::Schedules => Lucide::AlarmClock,
+        Dest::Privacy => Lucide::Lock,
+        Dest::Subscriptions => Lucide::Bot,
+        Dest::ApiKeys => Lucide::KeyRound,
+        Dest::Developer => Lucide::Blocks,
+        Dest::LocalProviders => Lucide::KeyRound,
+        Dest::Devices => Lucide::Smartphone,
+        // Connections: the person's own accounts. Integrations: the organization's rules for them.
+        Dest::Integrations => Lucide::Plug,
+        Dest::ConnectorRules => Lucide::Blocks,
+        Dest::Referrals => Lucide::Gift,
+        Dest::General => Lucide::Building2,
+        Dest::Members | Dest::Teams => Lucide::Users,
+        Dest::Policy | Dest::Providers => Lucide::ShieldCheck,
+        Dest::Usage | Dest::Budgets => Lucide::ChartColumn,
+        Dest::Billing => Lucide::Wallet,
+        Dest::Repositories => Lucide::FolderGit2,
+        Dest::Audit => Lucide::ScrollText,
+        Dest::Skills => Lucide::Sparkles,
+        Dest::Slack => Lucide::MessageSquare,
+        Dest::Design => Lucide::Eye,
+        Dest::Data => Lucide::Archive,
+    }
+}
+
+/// A setting a search found: its name over where it is. `locked`: it needs a sign-in. `away`: it opens in the browser.
+pub fn hit_row(
+    ix: usize,
+    label: &'static str,
+    crumbs: String,
+    picked: bool,
+    locked: bool,
+    away: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    h_flex()
+        .id(SharedString::from(format!("settings-hit-{ix}")))
+        .min_h(px(40.))
+        .px(px(8.))
+        .py(px(4.))
+        .gap(px(8.))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .when(picked, |row| row.bg(palette.selected))
+        .hover(|style| style.bg(palette.hover))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(px(0.))
+                .child(div().text_size(px(13.)).text_color(palette.strong).child(label))
+                .child(div().text_size(px(11.)).text_color(palette.faint).child(crumbs)),
+        )
+        .when(locked, |row| row.child(kit::requires_sign_in(palette)))
+        .when(away, |row| row.child(glyph(Lucide::ArrowUpRight, palette.faint)))
 }
