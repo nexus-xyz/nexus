@@ -156,6 +156,10 @@ operations! {
     ListProjects = "listProjects" (ListProjectsArgs => ListProjectsAnswer) {
         scope: Some("projects.use"), level: Stable, servers: Both, feature: None, changes_state: false, pushes: []
     }
+    /// Adds a folder on the engine's computer as a project. A folder that is one already gives that project.
+    AddProject = "addProject" (AddProjectArgs => ProjectAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: None, changes_state: true, pushes: []
+    }
     /// Organizations and projects, then each change.
     WatchAccount = "watchAccount" (Empty => WatchAnswer) {
         scope: Some("org.read"), level: Beta, servers: Gateway, feature: ACCOUNT, changes_state: false,
@@ -259,6 +263,11 @@ operations! {
     AnswerUiRequest = "answerUiRequest" (AnswerUiRequestArgs => Empty) {
         scope: None, level: Internal, servers: Both, feature: None, changes_state: false, pushes: []
     }
+    /// Signs the local engine in to an account.
+    // No idempotency key, as `refreshAuth`: signing in twice changes nothing more, and no token goes in the store.
+    SignInEngine = "signInEngine" (SignInEngineArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: None, changes_state: false, pushes: []
+    }
     /// A page of the entries in a folder.
     ListSessionFiles = "listSessionFiles" (ListSessionFilesArgs => ListSessionFilesAnswer) {
         scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
@@ -359,16 +368,8 @@ pub struct PlannedOp {
     pub feature: Option<&'static str>,
 }
 
-/// The operations the spec names that have no types yet.
-pub const PLANNED: &[PlannedOp] = &[PlannedOp {
-    name: "signInEngine",
-    after: "answerUiRequest",
-    summary: "Signs the local engine in to an account.",
-    scope: None,
-    level: Level::Internal,
-    servers: Servers::Engine,
-    feature: None,
-}];
+/// The operations the spec names that have no types yet. None now.
+pub const PLANNED: &[PlannedOp] = &[];
 
 /// The pushes, with their payload schemas.
 pub const PUSHES: &[(&str, SchemaFn)] = &[

@@ -888,6 +888,29 @@ impl Server {
         host.own_account().apply_from_app(|| self.apply_sign_in(host, body))
     }
 
+    /// An app's sign-in that brings no settings (`signInEngine`): the settings an app or this service handed over
+    /// before stay. A new account ends the session sync, which goes on once an app hands its device key over again.
+    pub(crate) fn sign_in_account(&self, gateway: &str, token: &str, org: &str) -> Result<(), String> {
+        let host = self.own_service()?;
+        let body = SignInBody {
+            gateway: gateway.into(),
+            token: token.into(),
+            scope: format!("{gateway}|{org}"),
+            device_key: None,
+            mcp: None,
+            accounts: None,
+            branch_prefix: None,
+        };
+        host.own_account().apply_from_app(|| {
+            let changed = self.apply_account(host, &body)?;
+            if changed {
+                host.local_sync().set_device(None);
+            }
+            self.enter_scope(&body.scope);
+            Ok(())
+        })
+    }
+
     /// The service's own sign-in ([`crate::own_account`]). It does nothing once an app has signed the service in.
     pub(crate) fn sign_in_own(&self, body: &SignInBody) -> Result<(), String> {
         let host = self.own_service()?;
@@ -907,7 +930,8 @@ impl Server {
             .ok_or_else(|| "This Nexus host signs in with `nexus-host login`.".into())
     }
 
-    fn apply_sign_in(&self, host: &crate::gateway::HeadlessHost, body: &SignInBody) -> Result<(), String> {
+    /// Puts the account of `body` in place. True: it is another one than before.
+    fn apply_account(&self, host: &crate::gateway::HeadlessHost, body: &SignInBody) -> Result<bool, String> {
         if nexus_workbench::session_scope::SessionScope::decode(&body.scope).is_local() {
             return Err("Choose a Nexus organization to sign in to.".into());
         }
@@ -921,11 +945,24 @@ impl Server {
         if changed {
             self.hub.push(nexus_workbench::secret_files::CHANGED, &Value::Null);
         }
+        Ok(changed)
+    }
+
+    /// Shows the sessions of `scope`, and ends those a crash left open.
+    fn enter_scope(&self, scope: &str) {
+        let workbench = self.api.workbench().clone();
+        workbench.set_scope(scope);
+        // Once per run: the list of lost sessions is taken by the first call.
+        nexus_task::spawn(async move { workbench.end_lost_sessions().await });
+    }
+
+    fn apply_sign_in(&self, host: &crate::gateway::HeadlessHost, body: &SignInBody) -> Result<(), String> {
+        self.apply_account(host, body)?;
         host.local_sync().set_device(body.device_key.as_deref());
         if let Some(tools) = host.app_tools() {
             tools.set_servers(body.mcp.clone().unwrap_or_default());
         }
-        let workbench = self.api.workbench().clone();
+        let workbench = self.api.workbench();
         if let Some(choices) = &body.accounts {
             workbench.apply_account_choices(choices);
         }
@@ -934,9 +971,7 @@ impl Server {
         {
             eprintln!("nexus-host: the branch prefix of the app's settings: {error}");
         }
-        workbench.set_scope(&body.scope);
-        // Once per run: the list of lost sessions is taken by the first call.
-        nexus_task::spawn(async move { workbench.end_lost_sessions().await });
+        self.enter_scope(&body.scope);
         Ok(())
     }
 

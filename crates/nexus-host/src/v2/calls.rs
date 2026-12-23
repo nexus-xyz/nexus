@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use nexus_protocol::args::{
     Empty, GetTurnArgs, ListModelsAnswer, ListProjectsAnswer, ListProjectsArgs, ListSessionEventsArgs,
-    ListSessionsAnswer, ListSessionsArgs, PingAnswer, SessionArgs,
+    ListSessionsAnswer, ListSessionsArgs, PingAnswer, SessionArgs, SignInEngineArgs,
 };
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
@@ -63,6 +63,15 @@ pub(super) fn no_session(id: &str) -> ErrorObject {
     ErrorObject::new("session_not_found", format!("This Nexus host has no session {id}.")).with_param("session")
 }
 
+/// A project here is a folder, which no organization owns.
+pub(super) fn project(project: nexus_workbench::event::Project) -> Project {
+    Project {
+        id: project.id,
+        name: project.name,
+        org: None,
+    }
+}
+
 /// Reads the store off the async threads.
 pub(super) async fn read<T: Send + 'static>(
     workbench: &Workbench,
@@ -100,6 +109,20 @@ impl Client {
             }
             name if name == ops::ListProjects::INFO.name => {
                 ok::<ops::ListProjects>(&self.projects(args::<ops::ListProjects>(call.args)?).await?)
+            }
+            // An app on this computer signs in the service of its own. A server and a cloud machine sign themselves in.
+            name if name == ops::SignInEngine::INFO.name && self.peer == Peer::Local && self.server.local.is_some() => {
+                let SignInEngineArgs { gateway, token, org } = args::<ops::SignInEngine>(call.args)?;
+                let gateway = gateway.trim().trim_end_matches('/').to_owned();
+                for (param, value) in [("gateway", gateway.as_str()), ("org", org.trim())] {
+                    if value.is_empty() {
+                        let error = ErrorObject::new("invalid_request", format!("{param} is empty."));
+                        return Err(error.with_param(param));
+                    }
+                }
+                let signed_in = self.server.sign_in_account(&gateway, token.expose(), org.trim());
+                signed_in.map_err(|reason| ErrorObject::new("invalid_request", reason))?;
+                ok::<ops::SignInEngine>(&Empty {})
             }
             name if name == ops::ListSessions::INFO.name => {
                 ok::<ops::ListSessions>(&self.sessions(args::<ops::ListSessions>(call.args)?).await?)
@@ -140,7 +163,7 @@ impl Client {
         }
     }
 
-    /// A project here is a folder, which no organization owns. An archived one is out of every picker.
+    /// An archived project is out of every picker, and no organization owns one here.
     async fn projects(&self, args: ListProjectsArgs) -> Answer<ListProjectsAnswer> {
         if args.org.is_some() {
             return Ok(ListProjectsAnswer { projects: Vec::new() });
@@ -148,14 +171,7 @@ impl Client {
         read(self.workbench(), |workbench| {
             let projects = workbench.projects().map_err(failed)?.into_iter();
             Ok(ListProjectsAnswer {
-                projects: projects
-                    .filter(|project| !project.archived)
-                    .map(|project| Project {
-                        id: project.id,
-                        name: project.name,
-                        org: None,
-                    })
-                    .collect(),
+                projects: projects.filter(|project| !project.archived).map(project).collect(),
             })
         })
         .await

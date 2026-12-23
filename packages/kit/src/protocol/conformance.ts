@@ -18,7 +18,8 @@ export type Need =
   | "thirdParty"
   | "guest"
   | "connectsOut"
-  | "computer";
+  | "computer"
+  | "ownComputer";
 
 export interface SetupSession {
   row: JsonObject;

@@ -40,12 +40,18 @@ const GUEST_TOKEN = "$var:guestToken";
 /** The token of a third-party app that the owner allowed, with every scope. */
 const APP_TOKEN = "$var:appToken";
 
+/** The one folder of the fake's computer. A scenario names it, and the fake needs no value for it. */
+const FOLDER = "$var:folder";
+const PROJECT: JsonObject = { id: "pr_folder", name: "folder", org: null };
+
 /** The calls on a session that Gateway answers while the session's computer is offline. A new message waits there. */
 const WITHOUT_COMPUTER = new Set(["getSession", "listSessionEvents", "watchSession", "getTurn", "sendSessionMessage"]);
 
 /** The internal operations the fake offers: only the session's owner may call them, from a Nexus app. */
 const INTERNAL = new Set([
   "answerUiRequest",
+  "addProject",
+  "signInEngine",
   "deleteSession",
   "writeSessionFile",
   "runSessionGit",
@@ -60,6 +66,7 @@ const INTERNAL = new Set([
 
 /** The operations that change state: each needs idempotencyKey. */
 const CHANGES_STATE = new Set([
+  "addProject",
   "sendSessionMessage",
   "changeQueuedMessage",
   "answerSessionPrompt",
@@ -86,6 +93,9 @@ const CHANGES_STATE = new Set([
 const REQUIRED: Record<string, string[]> = {
   ping: [],
   unwatch: ["sub"],
+  listProjects: [],
+  addProject: ["folder"],
+  signInEngine: ["gateway", "token", "org"],
   listSessions: [],
   watchSessions: [],
   getSession: ["session"],
@@ -272,6 +282,7 @@ export class FakeServer implements Target {
   private sessionCounter = 100;
   private attachmentCounter = 100;
   private attachments = new Set<string>();
+  private folderAdded = false;
   private start: SetupStart = {};
   private uiWaits: UiWait[] = [];
   private connections = 0;
@@ -625,6 +636,13 @@ export class FakeServer implements Target {
         return this.watch(args, after);
       case "getTurn":
         return this.turnPage(args.session, args.turn, args.offset);
+      case "listProjects":
+        return { projects: this.folderAdded && args.org === undefined ? [PROJECT] : [] };
+      case "signInEngine":
+        for (const field of ["gateway", "org"]) {
+          if (args[field] === "") throw new Refusal("invalid_request", `${field} is empty.`, field);
+        }
+        return {};
       case "listSessionTools": {
         const tools = this.session(args.session).tools.map(({ name: tool, server, requires = [] }): JsonObject => ({
           name: tool,
@@ -647,6 +665,11 @@ export class FakeServer implements Target {
   private change(name: string, args: JsonObject, after: (() => void)[]): JsonObject {
     if (name === "createSession") return this.createSession(args, after);
     if (name === "uploadAttachment") return this.upload(args);
+    if (name === "addProject") {
+      if (args.folder !== FOLDER) throw new Refusal("invalid_request", `${String(args.folder)} is not a folder.`, "folder");
+      this.folderAdded = true;
+      return { project: PROJECT };
+    }
     const session = this.session(args.session);
     const sessionId = String(args.session);
     switch (name) {

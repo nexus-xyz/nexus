@@ -67,6 +67,34 @@ pub struct ListProjectsAnswer {
     pub projects: Vec<Project>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AddProjectArgs {
+    /// The folder's full path on the engine's computer. `~` stands for the person's home folder.
+    pub folder: String,
+    /// The person picked this folder themselves, so the engine trusts it unless they said no before. Absent: it asks,
+    /// as for any folder. An app never sets it for a folder that an agent named.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picked: bool,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectAnswer {
+    pub project: Project,
+}
+
+/// Whose account the engine works for from now on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SignInEngineArgs {
+    /// Gateway's address, such as `https://gateway.example.com`.
+    pub gateway: String,
+    /// The person's Gateway token. The engine keeps it in memory only.
+    pub token: Token,
+    /// The organization's slug, or its id when it has no slug. New sessions belong to it.
+    pub org: String,
+}
+
 /// Which rows a list or a watch covers. Every filter is optional.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WatchSessionsArgs {

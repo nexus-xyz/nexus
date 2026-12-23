@@ -48,6 +48,8 @@ fn scenarios_send_real_frames_and_cover_the_subjects() {
         "ui",
         "computer",
         "chatSettings",
+        "signIn",
+        "projects",
         "messageId",
     ] {
         assert!(covered.contains(subject), "no scenario covers {subject}");
