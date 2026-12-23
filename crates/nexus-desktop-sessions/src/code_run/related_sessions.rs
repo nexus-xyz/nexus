@@ -30,7 +30,7 @@ pub(super) fn refused<T>(not: Not) -> Option<Result<T, String>> {
 }
 
 /// The session that just started, from the store in `data`.
-fn started(data: &Path, id: &str) -> Result<ThreadSummary, String> {
+pub(super) fn started(data: &Path, id: &str) -> Result<ThreadSummary, String> {
     crate::local_store::open_in(data)?
         .and_then(|store| store.thread(id).transpose())
         .map(|found| found.map(|record| record.summary))
