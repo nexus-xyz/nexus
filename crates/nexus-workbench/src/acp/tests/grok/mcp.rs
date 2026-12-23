@@ -196,7 +196,7 @@ fn grok_announces_skipped_servers_on_new_but_not_on_load() {
 }
 
 #[test]
-fn grok_keeps_execute_calls_as_shell_commands() {
+fn grok_keeps_the_shell_identity_for_execute_calls_that_only_report_a_title() {
     let mut mcp = session_mcp();
     mcp.servers.push(json!({"name":"db"}));
     let (mut driver, open) = open_with_mcp(Default, false, mcp);
@@ -219,7 +219,7 @@ fn grok_keeps_execute_calls_as_shell_commands() {
         assert!(
             out.iter()
                 .any(|out| matches!(out, Out::Event(WbEvent::Tool { name, input, .. })
-            if name == "Bash" && input["command"] == title))
+            if name == "Bash" && input == &json!({"description":title})))
         );
     }
 }
