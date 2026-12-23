@@ -1,32 +1,12 @@
-//! The files a Code session's message carried, at their old path (`nexus-desktop-transcript`), with what reads this
-//! computer.
-
-use std::path::Path;
+//! The files a Code session's message carried, at their old path (`nexus-desktop-transcript`), and the
+//! test that reads back what a session's computer wrote.
 
 pub use nexus_desktop_transcript::attached_files::*;
 
-/// The saved file, to attach again under the name the person gave it (the saved one starts with its place).
-pub fn incoming(file: &SentFile) -> nexus_desktop_services::attachments::Incoming {
-    nexus_desktop_services::attachments::Incoming {
-        name: file.name.clone(),
-        ..nexus_desktop_services::attachments::from_path(Path::new(&file.path))
-    }
-}
-
-/// The files a person attached, without the sources of the artifacts the message referenced: those were sent as files
-/// too (`attachments::Draft::take_artifacts`), and show as the artifacts' own chips.
-pub fn without_artifact_sources(
-    files: Vec<SentFile>,
-    refs: &[nexus_desktop_services::artifact_refs::ArtifactRef],
-) -> Vec<SentFile> {
-    files
-        .into_iter()
-        .filter(|file| !refs.iter().any(|reference| reference.source_file() == file.name))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use base64::Engine as _;
     use nexus_workbench::attachments::{FileInput, prepare};

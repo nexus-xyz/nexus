@@ -566,6 +566,13 @@ impl Runs {
         }
     }
 
+    /// How long an answer to the agent waits for its own answer. None for a cloud machine: it may wake first, which takes
+    /// longer than [`CALL_LIMIT`], and the answer still arrives then. "Timed out" would have the person answer again.
+    fn answer_limit(&self) -> Option<std::time::Duration> {
+        let wakes = matches!(self, Runs::There(relay) if relay.machines.is_cloud(&relay.machine));
+        (!wakes).then_some(CALL_LIMIT)
+    }
+
     pub fn approve_request(
         &self,
         thread: String,
@@ -580,12 +587,13 @@ impl Runs {
         {
             return runner.approve_custom_request(thread, request, decision, message, suggestion, answers);
         }
-        self.call(
+        self.call_within(
             "wb_approve",
             json!({
                 "threadId": thread, "requestId": request, "decision": decision,
                 "suggestion": suggestion, "message": message, "answers": answers,
             }),
+            self.answer_limit(),
         )
     }
 
@@ -1036,6 +1044,26 @@ mod tests {
         // No answer at all gives up.
         let silent = (0..1000).map(|_| Err(Error::Network("offline".into()))).collect();
         assert!(wait(silent, Duration::from_millis(100)).await.is_err());
+    }
+
+    #[test]
+    fn an_answer_waits_out_a_cloud_machines_wake_and_no_other_machines() {
+        let machine = |id: &str, kind: &str| nexus_desktop_core::settings::MachineSetting {
+            id: id.into(),
+            name: id.into(),
+            kind: kind.into(),
+            ssh: String::new(),
+            cloud: (kind == "cloud").then(Default::default),
+        };
+        let machines = super::isolated_machines();
+        machines.sync(&nexus_desktop_core::settings::Settings {
+            machines: vec![machine("cm_1", "cloud")],
+            ..Default::default()
+        });
+        let (events, _) = futures::channel::mpsc::unbounded();
+        let runs = |id: &str| Runs::There(super::Relay::new(id.into(), machines.clone(), events.clone()));
+        assert_eq!(runs("cm_1").answer_limit(), None);
+        assert_eq!(runs("box").answer_limit(), Some(super::CALL_LIMIT));
     }
 
     #[test]

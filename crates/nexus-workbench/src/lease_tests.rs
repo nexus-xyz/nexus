@@ -233,12 +233,15 @@ fn a_run_due_soon_holds_a_cloud_machine_against_a_sleep_only() {
         effort: None,
         via: crate::event::Via::Subscription,
         worktree: true,
+        repo: None,
         when: When::Interval {
             minutes: crate::schedules::when::MIN_INTERVAL_MINUTES,
         },
         enabled: true,
         max_runs_per_day: None,
         catch_up: true,
+        overlap: Default::default(),
+        timeout_minutes: None,
     };
     wb.save_schedule(None, input, None).expect("saved");
     assert!(!wb.lease().held(), "a computer's run holds nothing");

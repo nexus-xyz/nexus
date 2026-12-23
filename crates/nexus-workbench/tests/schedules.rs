@@ -49,10 +49,13 @@ fn input(project: &str, when: When) -> ScheduleInput {
         effort: None,
         via: Via::Subscription,
         worktree: true,
+        repo: None,
         when,
         enabled: true,
         max_runs_per_day: None,
         catch_up: true,
+        overlap: Default::default(),
+        timeout_minutes: None,
     }
 }
 
@@ -507,6 +510,9 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
         permission_mode: Some(PermissionMode::BypassPermissions),
         max_runs_per_day: Some(3),
         catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
+        repo: None,
     };
     let view = s
         .workbench
@@ -563,8 +569,8 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
 
 #[cfg(feature = "opencode")]
 #[tokio::test]
-async fn scheduling_opencode_in_auto_lists_the_available_modes() {
-    let s = setup("schedule-opencode-no-auto", Limits::default());
+async fn opencode_can_be_scheduled_in_auto() {
+    let s = setup("schedule-opencode-auto", Limits::default());
     let mut new = new_root(&s.project, "Lead");
     new.permission_mode = PermissionMode::BypassPermissions;
     let lead = root(&s, new).await;
@@ -577,19 +583,14 @@ async fn scheduling_opencode_in_auto_lists_the_available_modes() {
         permission_mode: Some(PermissionMode::Auto),
         max_runs_per_day: None,
         catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
+        repo: None,
     };
-    let refused = s
-        .workbench
-        .schedule_for(&lead.id, request)
-        .await
-        .expect_err("OpenCode has no Auto mode");
-    assert_eq!(refused.code, OrchCode::BadInput);
-    assert_eq!(
-        refused.message,
-        "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
-         The modes it offers here: permission_mode plan or default or acceptEdits."
-    );
-    assert!(s.workbench.schedules().expect("schedules").is_empty());
+    if let Err(error) = s.workbench.schedule_for(&lead.id, request).await {
+        panic!("OpenCode was not scheduled in Auto: {}", error.message);
+    }
+    assert_eq!(s.workbench.schedules().map(|list| list.len()), Ok(1));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -612,6 +613,9 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
         permission_mode: None,
         max_runs_per_day: None,
         catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
+        repo: None,
     };
     let schedule = async |agent| {
         s.workbench

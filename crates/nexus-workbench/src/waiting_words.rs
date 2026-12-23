@@ -40,14 +40,18 @@ impl WaitingWords {
 }
 
 impl Workbench {
-    /// With no running agent, nothing waits: a message sent then starts one.
+    /// The kept messages first ([`crate::kept_line`]): they were sent before the ones that wait for the running turn.
     pub(crate) fn waiting_line(&self, thread_id: &str) -> Line {
-        let Some(live) = self.live(thread_id) else {
-            return Line::new();
-        };
-        let state = live.state();
-        let waiting = state.turns.iter().filter(|turn| turn.held.is_some());
-        waiting.filter_map(|turn| Some((turn.seq?, turn.editing))).collect()
+        let live = self.live(thread_id);
+        let state = live.as_ref().map(|live| live.state());
+        let kept = self.kept(thread_id, state.as_deref()).unwrap_or_else(|error| {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
+            Vec::new()
+        });
+        let turns = state.iter().flat_map(|state| &state.turns);
+        let waiting = turns.filter(|turn| turn.held.is_some());
+        let waiting = waiting.filter_map(|turn| Some((turn.seq?, turn.editing)));
+        kept.iter().map(|kept| (kept.seq, true)).chain(waiting).collect()
     }
 
     fn words_of(&self, thread_id: &str, line: &[(i64, bool)]) -> Result<Vec<QueuedMessage>> {

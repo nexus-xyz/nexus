@@ -164,6 +164,11 @@ export interface ScheduleInput {
   via: Via;
   /** Each run in a new worktree of its own. Default: true. */
   worktree?: boolean;
+  /**
+   * In a project that is a folder of repositories, the one each run's worktree comes from: its folder name. Null or
+   * blank: none, and each run starts in the project's folder instead.
+   */
+  repo?: string | null;
   when: ScheduleWhen;
   /** Default: true. */
   enabled?: boolean;
@@ -171,7 +176,14 @@ export interface ScheduleInput {
   maxRunsPerDay?: number | null;
   /** A run Nexus missed (closed, asleep) runs once when it is back; false skips it. Default: true. */
   catchUp?: boolean;
+  /** A timed run while the last run still works: skipped, one queued, or started beside it. Default: "skip" for a
+   * new schedule. */
+  overlap?: ScheduleOverlap;
+  /** 1 to 1440: a run still working this many minutes after it started is stopped and failed. Default: no limit. */
+  timeoutMinutes?: number | null;
 }
+
+export type ScheduleOverlap = "skip" | "queue" | "allow";
 
 /** One run of a schedule, newest first in its `runs`: the session it started, or why it did not. */
 export interface ScheduleRun {
@@ -198,6 +210,8 @@ export interface Schedule {
   effort: Effort | null;
   via: Via;
   worktree: boolean;
+  /** The repository each run's worktree comes from, in a project that is a folder of repositories. */
+  repo?: string;
   when: ScheduleWhen;
   enabled: boolean;
   maxRunsPerDay: number;
@@ -216,6 +230,16 @@ export interface Schedule {
   webhookUrl?: string;
   /** When the person last turned it on: in Settings, or with Turn on on an agent's card (`session`). Absent: never. */
   turnedOn?: { at: number; from: "settings" | "card"; session?: string };
+  /** Absent in a row saved before it existed, which reads as "allow". */
+  overlap: ScheduleOverlap;
+  /** Absent: no time limit. */
+  timeoutMinutes?: number;
+  /** The one run `queue` holds until the last run ends, and the app process that held it. */
+  queued?: { slot: number; boot: string };
+  /** The runs it started whose first turn has not ended. Absent: none. */
+  active?: { threadId: string; at: number }[];
+  /** When it last notified the person of a run that did not run as expected. */
+  alertedAt?: number;
 }
 
 /**
@@ -231,12 +255,15 @@ export interface ScheduleCard {
   model: string | null;
   permissionMode: PermissionMode;
   worktree: boolean;
+  repo?: string;
   when: ScheduleWhen;
   nextRunAt: number | null;
   nextRun: string | null;
   maxRunsPerDay: number;
   catchUp: boolean;
   webhook: boolean;
+  overlap: ScheduleOverlap;
+  timeoutMinutes: number | null;
 }
 
 /** A webhook's address and token, shown once when it is turned on or its token replaced. */

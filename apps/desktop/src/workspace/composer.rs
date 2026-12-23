@@ -126,6 +126,11 @@ impl Workspace {
     /// What the composer asked for (`ComposerEvent`): the window does it, as the composer's own update has ended.
     pub(super) fn on_composer_event(&mut self, event: &ComposerEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            // Outside macOS the input already handles Ctrl+Enter as secondary Enter.
+            #[cfg(not(target_os = "macos"))]
+            ComposerEvent::Send { now: true } if matches!(self.view, View::Code(_)) => {
+                self.submit_forced(window, cx);
+            }
             ComposerEvent::Send { now } => self.submit_now(*now, window, cx),
             ComposerEvent::Stop => self.stop(window, cx),
             ComposerEvent::PickModel(row) => self.pick_model_row(row.clone(), window, cx),
@@ -595,13 +600,15 @@ impl Workspace {
         let slash = self.render_slash_menu(below, palette, cx);
         // The "@" and "#" menu (`mention.rs`), in the same place; it stays closed while the slash menu is open.
         let mention = self.render_mention_menu(below, palette, cx);
-        let composer = composer_frame(box_, focused, palette)
-            // Send now (Ctrl+Enter) in a Code session: the message goes next and stops the turn (`send_now.rs`).
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if super::send_now::is_force(&event.keystroke) && this.submit_forced(window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
+        let composer = composer_frame(box_, focused, palette);
+        // On macOS secondary Enter is Cmd+Enter. Ctrl+Enter is a separate Code shortcut.
+        #[cfg(target_os = "macos")]
+        let composer = composer.capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if super::send_now::is_force(&event.keystroke) && this.submit_forced(window, cx) {
+                cx.stop_propagation();
+            }
+        }));
+        let composer = composer
             // Up, Down, Enter, Tab and Esc go to the slash or mention menu while one is open, before the text takes them.
             // With no menu open, they walk through the session's sent messages (`prompt_history.rs`).
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
@@ -900,8 +907,8 @@ impl Workspace {
                 PLACEHOLDER.into()
             } else if matches!(self.view, View::Code(_)) {
                 if self.code_running() && self.code_can_steer() {
-                    tr("Enter queues for after this turn · {now} sends now")
-                        .replace("{now}", super::send_now::force_keys())
+                    tr("Enter queues · {now} sends now")
+                        .replace("{now}", &crate::shortcut_label::label("ctrl-enter"))
                         .into()
                 } else if self.open_session_asleep() {
                     // Only a sent message or Wake starts the machine (`cloud_asleep.rs`).

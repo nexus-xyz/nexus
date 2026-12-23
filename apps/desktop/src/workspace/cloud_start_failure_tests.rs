@@ -153,6 +153,39 @@ fn a_start_failed_event_keeps_the_retry_content_and_hides_raw_text(cx: &mut Test
     });
 }
 
+/// A failed project start, taken back to New session before the Gateway projects are read (just after a restart),
+/// still starts from its project when it is sent again (#2820). Before, it went as a start from its repository alone,
+/// and its machine had no project.
+#[gpui_kit::test]
+fn a_project_start_sent_again_after_a_restart_keeps_its_project(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let (workspace, cx, draft) = pending(cx);
+    workspace.update(cx, |workspace, _| {
+        let View::Code(view) = &mut workspace.view else {
+            unreachable!()
+        };
+        let start = view
+            .pending
+            .as_mut()
+            .and_then(|pending| pending.cloud.as_mut())
+            .unwrap();
+        start.run = project_start::ProjectRun::new("prj_abcdefabcdef");
+        start.repo = "https://github.com/acme/web".into();
+    });
+    fail(&workspace, draft, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        // The window lists no Gateway project, as before the first read after a restart.
+        workspace.edit_pending(window, cx);
+        assert!(matches!(workspace.view, View::NewCode));
+        let project = workspace.project_start(cx).map(|project| project.id);
+        assert_eq!(
+            project.as_deref(),
+            Some("prj_abcdefabcdef"),
+            "sent again, it names its project"
+        );
+    });
+}
+
 #[test]
 fn only_a_finished_start_can_edit_after_its_machine_disappears() {
     use crate::cloud::CloudState::{Failed, Gone};
@@ -266,6 +299,54 @@ fn a_start_gateway_ended_at_its_deadline_asks_before_it_uses_a_new_machine(cx: &
     cx.simulate_click(again.center(), gpui_kit::Modifiers::none());
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(cx.debug_bounds("start-again-question").is_some(), "it asks first");
+}
+
+/// A Codex start on the person's plan shows its sign-in code, then Gateway ends it at its deadline: the card and its
+/// actions go, and the failure line shows Gateway's reason (#2513).
+#[gpui_kit::test]
+fn a_codex_start_gateway_ended_drops_its_sign_in_card(cx: &mut TestAppContext) {
+    use nexus_workbench::event::{SessionAgent, Via};
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let (workspace, cx, draft) = pending(cx);
+    let reason = "The session did not start within 30 minutes: Codex was still signing in.";
+    workspace.update(cx, |workspace, _| {
+        let View::Code(view) = &mut workspace.view else {
+            unreachable!()
+        };
+        let start = view
+            .pending
+            .as_mut()
+            .and_then(|pending| pending.cloud.as_mut())
+            .unwrap();
+        start.new.agent = SessionAgent::Codex;
+        start.new.via = Via::Subscription;
+        start.run.on_machine("cm_codex");
+    });
+    let code = serde_json::json!({"machine": "cm_codex", "state": "code", "code": "K7QF-29XD",
+        "link": "https://auth.openai.com/codex/device", "expiresAt": 900_000});
+    crate::machines::get().cloud_event(nexus_cloud::desktop::codex_sign_in::EVENT, &code, &Default::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.debug_bounds("codex-sign-in-card").is_some(),
+        "the code shows while the start goes on"
+    );
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.starting_cloud().unwrap().run.ended_at_deadline(reason);
+        workspace.on_code_events(
+            vec![CodeEvent::StartFailed {
+                draft,
+                error: reason.into(),
+            }],
+            window,
+            cx,
+        );
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    for gone in ["codex-sign-in-card", "codex-team-api", "codex-open-again"] {
+        assert!(cx.debug_bounds(gone).is_none(), "{gone} stays after the start failed");
+    }
+    assert!(cx.debug_bounds("start-retry").is_some(), "the failure line shows");
 }
 
 /// Gateway refuses the start while its own view is open: New session comes back with the message, and the composer
