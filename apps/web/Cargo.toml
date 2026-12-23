@@ -33,6 +33,8 @@ web-time = "=1.1.0"
 # Desktop's palette, tokens and widgets (`nexus-desktop-ui` builds for WebAssembly without its Code-session modules).
 nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui" }
 nexus-desktop-values = { path = "../../crates/nexus-desktop-values" }
+# Desktop's message box: a chat's `/` menu (`skills.rs`).
+nexus-desktop-composer = { path = "../../crates/nexus-desktop-composer" }
 # A Code session's transcript and the cards that ask the person, drawn as Desktop's session page draws them (`code/`).
 nexus-desktop-transcript = { path = "../../crates/nexus-desktop-transcript" }
 # The dock's room for a permission request over the composer.

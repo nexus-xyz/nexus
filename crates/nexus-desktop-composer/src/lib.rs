@@ -18,6 +18,7 @@ pub mod parked_draft;
 mod passing_note;
 pub mod picker;
 pub mod sent_files;
+pub mod skills_menu;
 pub mod slash_menu;
 /// The strip's rules, at their old path: they moved to `nexus-desktop-ui`, which builds for the browser too.
 pub use nexus_desktop_ui::composer_strip as strip;
@@ -39,4 +40,4 @@ pub use passing_note::PASSING_NOTE_FOR;
 pub const PLACEHOLDER: &str = "Build anything, / for skills, @ for context";
 
 /// A row of the model panel: an agent and its model.
-pub type LaunchRow = nexus_desktop_models::code_picker::Row<nexus_workbench::event::SessionAgent>;
+pub type LaunchRow = nexus_session_types::code_picker::Row<nexus_session_types::event::SessionAgent>;

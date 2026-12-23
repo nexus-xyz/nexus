@@ -4,9 +4,9 @@
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_models::attached_files;
-use nexus_desktop_services::{artifact_refs, attachments};
+use nexus_desktop_transcript::attached_files;
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::{artifact_refs, attachments};
 
 pub use nexus_desktop_transcript::user_message::user_bubble;
 

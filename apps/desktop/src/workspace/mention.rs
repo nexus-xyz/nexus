@@ -11,6 +11,7 @@ use super::{MenuLook, render_menu};
 use crate::code::{CodeSession, Status};
 use crate::palette::Palette;
 pub(in crate::workspace) use nexus_desktop_composer::mention::*;
+use nexus_desktop_sessions::mention_reads;
 
 impl Workspace {
     /// The folder of the session `id`, read from the store.
@@ -110,9 +111,12 @@ impl Workspace {
     }
 
     fn load_wanted(&self, cx: &mut Context<Self>) {
-        self.slash
-            .mention
-            .load_wanted(cx, |this: &Workspace| &this.slash.mention);
+        self.slash.mention.load_wanted(
+            cx,
+            |this: &Workspace| &this.slash.mention,
+            mention_reads::files,
+            mention_reads::pull_requests,
+        );
     }
 
     /// Up or Down while the menu is open: the next pick, wrapping. False when it is closed.

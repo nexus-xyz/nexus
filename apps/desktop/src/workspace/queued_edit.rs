@@ -265,7 +265,7 @@ impl Workspace {
         self.composer.set_note(None, cx);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let saved = message_editor::save_with(runs, thread.clone(), seq, text, draft).await;
+            let saved = nexus_desktop_sessions::edited_message::save_with(runs, thread.clone(), seq, text, draft).await;
             let landed = this.update_in(cx, |this, window, cx| {
                 if !this.rewrites(&thread, seq) {
                     return;

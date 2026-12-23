@@ -8,7 +8,9 @@ use super::{
     rank_files, rank_pull_requests, rank_sessions, request_ref, session_link, session_rows,
 };
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 fn index(paths: &[&str]) -> FileIndex {
     FileIndex::new(Arc::new(paths.iter().map(|path| path.to_string()).collect()))
@@ -130,13 +132,13 @@ fn session(id: &str, title: &str, updated_at: i64, archived: bool) -> CodeSessio
         linked: None,
         title: title.into(),
         name: None,
-        status: nexus_desktop_models::code_sessions::Status::Idle,
+        status: nexus_session_types::code_sessions::Status::Idle,
         updated_at,
         created_at: 0,
         acted_at: 0,
-        agent: nexus_workbench::event::SessionAgent::Claude,
+        agent: nexus_session_types::event::SessionAgent::Claude,
         model: None,
-        mode: nexus_workbench::event::PermissionMode::Auto,
+        mode: nexus_session_types::event::PermissionMode::Auto,
         effort: None,
         fast: false,
         pinned: false,
@@ -177,9 +179,9 @@ fn session(id: &str, title: &str, updated_at: i64, archived: bool) -> CodeSessio
         account: None,
         connection: None,
         native_commands: None,
-        via: nexus_workbench::event::Via::Nexus,
-        activity: nexus_workbench::attention::Activity {
-            status: nexus_workbench::event::ThreadStatus::Idle,
+        via: nexus_session_types::event::Via::Nexus,
+        activity: nexus_session_types::attention::Activity {
+            status: nexus_session_types::event::ThreadStatus::Idle,
             updated_at,
             listed_at: None,
         },
@@ -329,6 +331,6 @@ fn session_rows_say_state_project_and_age() {
     let rows = session_rows(&[(&older, "nexus-web")], "fix", None, 5 * 60_000);
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].hint.as_str(), rows[0].end.as_str()), ("nexus-web", "5m"));
-    assert_eq!(rows[0].status, Some(nexus_desktop_models::code_sessions::Status::Idle));
+    assert_eq!(rows[0].status, Some(nexus_session_types::code_sessions::Status::Idle));
     assert_eq!(rows[0].token, "[Fix the login](session:a)");
 }

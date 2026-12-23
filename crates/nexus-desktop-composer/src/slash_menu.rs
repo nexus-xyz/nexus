@@ -8,12 +8,12 @@
 //! slid under the pointer.
 
 use std::cell::RefCell;
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::*;
-use nexus_desktop_models::slash::{SlashAt, SlashCommand, mcp_prompt, slash_at};
-use nexus_workbench::code_skills::Source;
+use nexus_session_types::code_skills::Source;
+use nexus_session_types::slash::{SlashAt, SlashCommand, mcp_prompt, slash_at};
 
 use crate::mention::MentionState;
 use crate::menu::{MenuFoot, MenuRow, RowKind, menu_row_child};

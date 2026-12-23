@@ -59,11 +59,11 @@ fn fixture(cx: &mut TestAppContext, view: View, with_account: bool) -> Entity<Wo
 fn opening_the_chat_reads_the_skills(cx: &mut TestAppContext) {
     let workspace = fixture(cx, View::NewCode, true);
     workspace.read_with(cx, |workspace, _| {
-        assert!(!workspace.chat_skills.loading, "New session has no skill list");
+        assert!(!workspace.chat_skills.menu.loading, "New session has no skill list");
     });
     workspace.update(cx, |workspace, cx| workspace.set_view(View::Chat, cx));
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.chat_skills.loading, "set_view read it")
+        assert!(workspace.chat_skills.menu.loading, "set_view read it")
     });
 }
 
@@ -72,7 +72,7 @@ fn opening_the_chat_reads_the_skills(cx: &mut TestAppContext) {
 fn the_account_arriving_reads_the_skills(cx: &mut TestAppContext) {
     let workspace = fixture(cx, View::Chat, false);
     workspace.read_with(cx, |workspace, _| {
-        assert!(!workspace.chat_skills.loading, "no account yet")
+        assert!(!workspace.chat_skills.menu.loading, "no account yet")
     });
     workspace.update(cx, |workspace, cx| {
         workspace.org_scope.put_account(account("org-a"), cx)
@@ -80,7 +80,7 @@ fn the_account_arriving_reads_the_skills(cx: &mut TestAppContext) {
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, _| {
         assert!(workspace.chat_skills.scope.contains("org-a"));
-        assert!(workspace.chat_skills.loading, "the account read it");
+        assert!(workspace.chat_skills.menu.loading, "the account read it");
     });
 }
 
@@ -89,13 +89,13 @@ fn the_account_arriving_reads_the_skills(cx: &mut TestAppContext) {
 fn another_organization_forgets_the_old_list(cx: &mut TestAppContext) {
     let workspace = fixture(cx, View::Chat, true);
     workspace.update(cx, |workspace, cx| {
-        workspace.chat_skills.loading = false;
-        workspace.chat_skills.rows = Some(Vec::new());
+        workspace.chat_skills.menu.loading = false;
+        workspace.chat_skills.menu.rows = Some(Vec::new());
         workspace.org_scope.put_account(account("org-b"), cx);
     });
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, _| {
         assert!(workspace.chat_skills.scope.contains("org-b"));
-        assert!(workspace.chat_skills.rows.is_none(), "org-a's list is gone");
+        assert!(workspace.chat_skills.menu.rows.is_none(), "org-a's list is gone");
     });
 }

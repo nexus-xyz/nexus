@@ -23,9 +23,18 @@ fn text(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> String {
     app.read_with(cx, |app, cx| app.composer.read(cx).value().to_string())
 }
 
+/// The app, where a closed menu is gone at once.
+fn open<'a>(
+    chat: Option<&str>,
+    cx: &'a mut TestAppContext,
+) -> (Entity<NexusWeb>, Server, Rc<Cell<u32>>, &'a mut VisualTestContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    signed_in(chat, cx)
+}
+
 #[gpui_kit::test]
 fn a_slash_lists_the_skills_and_enter_writes_one_in_the_message(cx: &mut TestAppContext) {
-    let (app, mut server, _, cx) = signed_in(Some("cs_1"), cx);
+    let (app, mut server, _, cx) = open(Some("cs_1"), cx);
     cx.simulate_input("Use /");
     assert!(drawn("skills-menu", cx), "it says that it reads the list");
     // Half a name does not go out while the list is on its way.
@@ -48,7 +57,7 @@ fn a_slash_lists_the_skills_and_enter_writes_one_in_the_message(cx: &mut TestApp
 
 #[gpui_kit::test]
 fn the_words_after_the_slash_find_a_skill_and_a_click_picks_it(cx: &mut TestAppContext) {
-    let (app, _, _, cx) = signed_in(None, cx);
+    let (app, _, _, cx) = open(None, cx);
     cx.simulate_input("/");
     has(&app, cx);
     cx.simulate_input("rele");
@@ -63,7 +72,7 @@ fn the_words_after_the_slash_find_a_skill_and_a_click_picks_it(cx: &mut TestAppC
 
 #[gpui_kit::test]
 fn escape_closes_the_menu_and_leaves_the_text(cx: &mut TestAppContext) {
-    let (app, mut server, made, cx) = signed_in(None, cx);
+    let (app, mut server, made, cx) = open(None, cx);
     cx.simulate_input("/re");
     has(&app, cx);
     cx.simulate_keystrokes("escape");
@@ -77,7 +86,7 @@ fn escape_closes_the_menu_and_leaves_the_text(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_list_that_does_not_come_offers_nothing_and_says_why(cx: &mut TestAppContext) {
-    let (app, _, _, cx) = signed_in(None, cx);
+    let (app, _, _, cx) = open(None, cx);
     cx.simulate_input("/");
     app.update(cx, |app, cx| {
         app.set_skills(Err(crate::gateway::Failure::Other("busy".into())), cx);

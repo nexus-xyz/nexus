@@ -2,8 +2,8 @@
 //! under its key while something else uses the composer (`workspace/drafts.rs`), such as a queued message being
 //! rewritten (`workspace/queued_edit.rs`).
 
-use nexus_desktop_services::attachments::Attachment;
-use nexus_workbench::composer_drafts::ComposerDraft;
+use nexus_desktop_ui::attachments::Attachment;
+use nexus_session_types::composer_drafts::ComposerDraft;
 
 /// A draft held aside.
 #[derive(Clone, Default)]

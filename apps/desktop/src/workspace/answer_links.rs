@@ -17,8 +17,8 @@ use nexus_workbench::changes_source::ChangesSource;
 use super::slash::Glyph;
 use super::{View, Workspace};
 use crate::code::Block;
-use crate::file_icons::FileIcon;
 use crate::palette::Palette;
+use crate::ui::file_mark::FileMark;
 
 pub(super) use nexus_desktop_sessions::answer_links::{Chip, answer_of, chips, is_video, media_in, media_kind, row_of};
 
@@ -171,7 +171,7 @@ impl Workspace {
                 None,
             ),
             Chip::File(file) => (
-                Some(Glyph::File(FileIcon::file(&file.path))),
+                Some(Glyph::File(FileMark::file(&file.path))),
                 file_name(&file.path).to_string(),
                 Some((file.added, file.removed)),
             ),
@@ -216,10 +216,7 @@ impl Workspace {
                         .size(px(13.))
                         .text_color(palette.muted)
                         .into_any_element(),
-                    Glyph::File(icon) => img(icon.asset(palette.dark))
-                        .flex_none()
-                        .size(px(13.))
-                        .into_any_element(),
+                    Glyph::File(mark) => mark.render(px(13.), palette),
                     // Answer chips name files and links only.
                     Glyph::None | Glyph::Status(_) => div().into_any_element(),
                 })

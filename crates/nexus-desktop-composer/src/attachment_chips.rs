@@ -8,11 +8,11 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_services::artifact_refs::ArtifactRef;
-use nexus_desktop_services::attachments::Draft;
-use nexus_desktop_services::library::Kind;
+use nexus_desktop_ui::artifact_refs::ArtifactRef;
+use nexus_desktop_ui::attachments::Draft;
 use nexus_desktop_ui::format;
 use nexus_desktop_ui::i18n::tr;
+use nexus_desktop_ui::library::Kind;
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 
@@ -108,7 +108,7 @@ pub fn artifact_chips(
                     .on_click(move |_, window, cx| action(attachment_id, window, cx))
                     .into_any_element()
             });
-            let kind = nexus_desktop_models::attached_files::kind(&attachment.name);
+            let kind = nexus_desktop_transcript::attached_files::kind(&attachment.name);
             let word = if attachment.media_type.is_some() {
                 tr("Image")
             } else {

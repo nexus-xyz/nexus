@@ -1,7 +1,7 @@
 use super::{Chrome, SlashState, discovery::SourceState, foot, menu_rows, settle};
 use crate::menu::RowKind;
-use nexus_desktop_models::slash::{Action, SlashCommand};
-use nexus_workbench::code_skills::Source;
+use nexus_session_types::code_skills::Source;
+use nexus_session_types::slash::{Action, SlashCommand};
 
 fn agent(name: &str) -> SlashCommand {
     SlashCommand {

@@ -13,6 +13,7 @@ use nexus_desktop_composer::mention::{self, Choice, MentionQuery};
 use nexus_desktop_composer::menu::{MenuLook, render_menu};
 use nexus_desktop_composer::slash_menu::menu_rows;
 use nexus_desktop_models::slash::{Action, SlashAt, SlashCommand, Submission, rows_for, slash_commands, submission};
+use nexus_desktop_sessions::mention_reads;
 use nexus_workbench::event::WbEvent;
 use std::sync::Arc;
 
@@ -259,9 +260,12 @@ impl SideChat {
             ));
         }
         let open = self.mention_rows(window, cx);
-        self.menus
-            .mention
-            .load_wanted(cx, |this: &SideChat| &this.menus.mention);
+        self.menus.mention.load_wanted(
+            cx,
+            |this: &SideChat| &this.menus.mention,
+            mention_reads::files,
+            mention_reads::pull_requests,
+        );
         let shown = open.as_ref().map(|(at, rows)| {
             (
                 mention::menu_rows(rows, &at.query),

@@ -177,7 +177,7 @@ impl Drafts {
 }
 
 /// The position after the last character of `text`, where the person goes on.
-pub fn end_of(text: &str) -> Position {
+fn end_of(text: &str) -> Position {
     Position {
         line: text.matches('\n').count() as u32,
         character: text.rsplit('\n').next().unwrap_or("").chars().count() as u32,
