@@ -94,9 +94,10 @@ pub use nexus_assistant::reactions::{Reactions, Tapback};
 pub use nexus_assistant::thread_layout::{Item, label as time_label};
 use nexus_assistant::{reactions, thread_layout};
 pub use nexus_desktop_assistant::thread::*;
-pub use nexus_desktop_assistant::thread_cards::{Approval, Decides, EditBoxes, approval_card};
-use nexus_desktop_assistant::thread_cards::{connect_card, first_open, starters};
+pub use nexus_desktop_assistant::thread_cards::{Decides, EditBoxes};
+use nexus_desktop_assistant::thread_cards::{first_open, starters};
 use nexus_desktop_assistant::thread_links;
+use nexus_desktop_assistant::thread_message::{self, Thread};
 use nexus_desktop_core::agent_cards::Decision;
 
 /// Who the first open greets: the first word of their name, and whether this is their Personal account.
@@ -1028,16 +1029,6 @@ impl AgentPage {
         }
         cx.notify();
     }
-
-    /// An answer's Markdown view, made once, with its long links shown short.
-    fn answer_view(&mut self, key: (usize, usize), text: &str, cx: &mut Context<Self>) -> Entity<TextViewState> {
-        self.answers
-            .entry(key)
-            .or_insert_with(|| {
-                cx.new(|cx| TextViewState::markdown(&nexus_desktop_ui::short_links::short_links(text), cx))
-            })
-            .clone()
-    }
 }
 
 /// Which side of the thread a bubble is on.
@@ -1083,6 +1074,70 @@ impl Decides for AgentPage {
             self._deciding.insert(card.to_string(), task);
         }
         cx.notify();
+    }
+}
+
+impl Thread for AgentPage {
+    fn name(&self) -> &SharedString {
+        &self.name
+    }
+
+    fn links(&self) -> &thread_links::Links {
+        &self.links
+    }
+
+    fn arc(&self, key: &str) -> Option<&Entity<thread_links::TurningArc>> {
+        self.arcs.get(key)
+    }
+
+    fn answer_view(&mut self, key: (usize, usize), text: &str, cx: &mut Context<Self>) -> Entity<TextViewState> {
+        self.answers
+            .entry(key)
+            .or_insert_with(|| thread_message::answer(text, cx))
+            .clone()
+    }
+
+    fn open_draft(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        AgentPage::open_draft(self, url, window, cx);
+    }
+
+    fn framed(&self, key: (usize, usize), bubble: Div, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        self.nexus_bubble(key, bubble, palette, cx)
+    }
+
+    /// The texts Nexus prepared, and a quiet row for each note it kept.
+    fn own_cards(&mut self, key: (usize, usize), palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut cards = self.text_cards(key, palette, cx);
+        cards.extend(
+            self.remembered_rows(key, palette, cx)
+                .map(IntoElement::into_any_element),
+        );
+        cards
+    }
+
+    fn own_notice(
+        &mut self,
+        key: (usize, usize),
+        message: &Message,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        // A watch Nexus proposes (A3·b): its line, then the card. Nothing is kept until Keep.
+        if let (Message::Notice { text, .. }, Some(proposal)) =
+            (message, nexus_desktop_core::agent_watches::notice_proposal(message))
+        {
+            let line = bubble(palette, false).child(text.clone());
+            let column = v_flex()
+                .w_full()
+                .items_start()
+                .gap(px(4.))
+                .child(self.nexus_bubble(key, line, palette, cx))
+                .child(self.watch_card(key, &proposal, palette, cx));
+            return Some(column.into_any_element());
+        }
+        // "Remembered" with its note: only the quiet row, with Undo.
+        self.remembered_rows(key, palette, cx)
+            .map(IntoElement::into_any_element)
     }
 }
 
@@ -1201,7 +1256,7 @@ impl Render for AgentPage {
                             list.iter()
                                 .enumerate()
                                 .map(|(n, message)| {
-                                    self.render_message((ix, n), message, tail && n == last, palette, cx)
+                                    thread_message::message(self, (ix, n), message, tail && n == last, palette, cx)
                                 })
                                 .collect::<Vec<_>>(),
                         )
@@ -1222,32 +1277,7 @@ impl Render for AgentPage {
         }
         if let Some(draft) = &self.pane.draft {
             let thinking = draft.text.is_empty();
-            let bubble = match (&self.draft, thinking) {
-                // Thinking (A1·C b): the breathing mark and the live step line, no bubble.
-                _ if draft.thinking_line().is_some() => div()
-                    .h(px(34.))
-                    .flex()
-                    .items_center()
-                    .child(self.step.clone())
-                    .into_any_element(),
-                (Some(view), false) => bubble(palette, true)
-                    .child(nexus_desktop_ui::prose::prose(
-                        crate::external_link::text_view(view).selectable(true).stream_fade(true),
-                        palette,
-                    ))
-                    .into_any_element(),
-                // Typing (A1·C·c), once the answer has a model and no tool runs: three dots in a 34 px bubble.
-                _ => h_flex()
-                    .h(px(34.))
-                    .px(px(14.))
-                    .rounded_tl(px(18.))
-                    .rounded_tr(px(18.))
-                    .rounded_br(px(18.))
-                    .rounded_bl(px(6.))
-                    .bg(palette.selected)
-                    .child(self.typing.clone())
-                    .into_any_element(),
-            };
+            let bubble = thread_message::draft(draft, self.draft.as_ref(), &self.step, &self.typing, palette);
             let column = v_flex().flex_1().min_w(px(0.)).items_start().child(bubble);
             // The answer under way is the thread's next entry: its avatar keeps its turn as it lands.
             let row = from_nexus(entries.len(), thinking, column, palette);
@@ -1643,191 +1673,6 @@ impl AgentPage {
     fn nexus_bubble(&self, key: (usize, usize), bubble: Div, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let id = key.0 * 100 + key.1 + 1;
         self.reactable(reactions::key(key.0, Some(key.1)), id, Side::Nexus, bubble, palette, cx)
-    }
-
-    /// An answer's session cards (A1·5), as the thread read them.
-    fn session_cards(&self, key: (usize, usize), palette: Palette, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        let Some(links) = self.links.messages.get(&key) else {
-            return Vec::new();
-        };
-        links
-            .sessions
-            .iter()
-            .enumerate()
-            .map(|(ix, session)| {
-                let arc = self.arcs.get(&thread_links::session_key(&session.url));
-                thread_links::session_card(
-                    (key.0 * 100 + key.1) * 10 + ix,
-                    session,
-                    arc,
-                    palette,
-                    cx.listener(|page, url: &String, window, cx| page.open_draft(url, window, cx)),
-                )
-            })
-            .collect()
-    }
-
-    /// One message of the agent's reply, as Nexus UI's `AgentReplyView`, with the desktop's own write card. An answer
-    /// or a note is a bubble; a card only when it carries an action (A1·A rules).
-    fn render_message(
-        &mut self,
-        key: (usize, usize),
-        message: &Message,
-        tail: bool,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        match message {
-            Message::Answer {
-                text,
-                sources,
-                ai_notice,
-                ..
-            } => {
-                let view = self.answer_view(key, text, cx);
-                let sources: Vec<(String, String)> = sources
-                    .iter()
-                    .filter_map(|source| {
-                        let url = rules::safe_url(&source.url)?;
-                        let title = if source.title.is_empty() {
-                            nexus_desktop_ui::short_links::short_url(
-                                &url,
-                                nexus_desktop_ui::short_links::SHORT_URL_CHARS,
-                            )
-                        } else {
-                            source.title.clone()
-                        };
-                        Some((title, url))
-                    })
-                    .collect();
-                let answer = bubble(palette, tail).child(nexus_desktop_ui::prose::prose(
-                    crate::external_link::text_view(&view)
-                        .selectable(true)
-                        .on_link_click(|href, _, _, cx| open_link(href, cx)),
-                    palette,
-                ));
-                v_flex()
-                    .w_full()
-                    .items_start()
-                    .gap(px(4.))
-                    .child(self.nexus_bubble(key, answer, palette, cx))
-                    .when(!sources.is_empty(), |column| {
-                        column.child(
-                            v_flex()
-                                .pl(px(4.))
-                                .pt(px(2.))
-                                .gap(px(2.))
-                                .child(ui::label("Sources", palette))
-                                .children(sources.into_iter().enumerate().map(|(ix, (title, url))| {
-                                    link(
-                                        ("agent-source", key.0 * 1000 + key.1 * 100 + ix),
-                                        format!("{}. {title}", ix + 1),
-                                        url,
-                                        palette,
-                                    )
-                                })),
-                        )
-                    })
-                    .when(*ai_notice, |column| {
-                        column.child(ui::note("AI can make mistakes. Check what matters.", palette).pl(px(4.)))
-                    })
-                    .children(
-                        cards::answer_connects(message)
-                            .into_iter()
-                            .enumerate()
-                            .map(|(ix, connect)| {
-                                connect_card((key.0 * 100 + key.1) * 10 + ix, connect, &self.name, palette)
-                            }),
-                    )
-                    .children(self.session_cards(key, palette, cx))
-                    .children(self.text_cards(key, palette, cx))
-                    .children(self.remembered_rows(key, palette, cx))
-                    .into_any_element()
-            }
-            Message::Refused { detail, billing_url } => card(palette)
-                .child(card_title("Refused", palette))
-                .child(body(detail.clone(), palette))
-                .when_some(billing_url.as_deref().and_then(rules::safe_url), |card, url| {
-                    card.child(link(
-                        ("agent-billing", key.0 * 100 + key.1),
-                        "Open billing",
-                        url,
-                        palette,
-                    ))
-                })
-                .into_any_element(),
-            Message::PendingAction { .. } => match Approval::of(self.decisions.resolve(message)) {
-                Some(approval) => approval_card(self, key.0 * 100 + key.1, approval, cx).into_any_element(),
-                None => div().into_any_element(),
-            },
-            Message::Notice { text, .. } if nexus_desktop_core::agent_watches::notice_proposal(message).is_some() => {
-                // A watch Nexus proposes (A3·b): its line, then the card. Nothing is kept until Keep.
-                let Some(proposal) = nexus_desktop_core::agent_watches::notice_proposal(message) else {
-                    return div().into_any_element();
-                };
-                let line = bubble(palette, false).child(text.clone());
-                v_flex()
-                    .w_full()
-                    .items_start()
-                    .gap(px(4.))
-                    .child(self.nexus_bubble(key, line, palette, cx))
-                    .child(self.watch_card(key, &proposal, palette, cx))
-                    .into_any_element()
-            }
-            Message::Notice { .. }
-                if self
-                    .links
-                    .messages
-                    .get(&key)
-                    .is_some_and(|links| !links.remembered.is_empty()) =>
-            {
-                // "Remembered" with its note: only the quiet row, with Undo.
-                self.remembered_rows(key, palette, cx)
-                    .map_or_else(|| div().into_any_element(), IntoElement::into_any_element)
-            }
-            Message::Notice { text, .. } => {
-                self.nexus_bubble(key, bubble(palette, tail).child(text.clone()), palette, cx)
-            }
-            Message::Insight { text, url } => match rules::safe_url(url) {
-                Some(url) => card(palette)
-                    .child(body(text.clone(), palette))
-                    .child(link(("agent-insight", key.0 * 100 + key.1), "Open it", url, palette))
-                    .into_any_element(),
-                None => self.nexus_bubble(key, bubble(palette, tail).child(text.clone()), palette, cx),
-            },
-            Message::Memories { enabled, notes } => {
-                let heading =
-                    nexus_desktop_core::agent_memory::thread_memory_heading(*enabled, notes.is_empty(), &self.name);
-                let bubble = bubble(palette, tail);
-                let bubble = if *enabled && !notes.is_empty() {
-                    bubble.child(
-                        v_flex()
-                            .child(heading)
-                            .children(notes.iter().map(|note| format!("• {}", note.text))),
-                    )
-                } else {
-                    bubble.child(heading)
-                };
-                self.nexus_bubble(key, bubble, palette, cx)
-            }
-            Message::Forgotten { count, notes } => {
-                let lines = nexus_desktop_core::agent_memory::thread_forgotten_lines(u64::from(*count), notes);
-                self.nexus_bubble(key, bubble(palette, tail).child(v_flex().children(lines)), palette, cx)
-            }
-            Message::Error { request_id, cut } => {
-                let what = if *cut {
-                    "The answer was cut off before it finished.".to_string()
-                } else {
-                    format!("{} could not finish this answer.", self.name)
-                };
-                let request = request_id
-                    .as_deref()
-                    .map(|id| format!(" Request {id}."))
-                    .unwrap_or_default();
-                notice_error(format!("{what}{request}"), palette).into_any_element()
-            }
-            Message::Unknown => div().into_any_element(),
-        }
     }
 }
 
