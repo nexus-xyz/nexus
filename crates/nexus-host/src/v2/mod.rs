@@ -14,6 +14,9 @@
 mod actions;
 #[cfg(test)]
 mod actions_tests;
+mod agent_work;
+#[cfg(test)]
+mod agent_work_tests;
 mod calls;
 mod commands;
 #[cfg(test)]
@@ -31,6 +34,7 @@ mod fuzz_tests;
 mod independence_tests;
 #[cfg(test)]
 mod played_folder;
+mod project_settings;
 #[cfg(test)]
 mod row_facts_tests;
 #[cfg(test)]
@@ -163,6 +167,10 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::SessionCards,
         Feature::SessionRequests,
         Feature::WorkspaceExtras,
+        Feature::AgentWork,
+        Feature::SessionDetails,
+        Feature::ProjectSettings,
+        Feature::Folders,
     ];
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {

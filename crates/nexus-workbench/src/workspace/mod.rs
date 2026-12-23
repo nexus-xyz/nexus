@@ -8,9 +8,11 @@
 mod changes;
 mod extras;
 mod files;
+mod folders;
 mod git_panel;
 mod listing;
 mod path;
+mod project_settings;
 
 pub use changes::{ChangesFeed, total};
 
