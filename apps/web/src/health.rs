@@ -103,13 +103,7 @@ impl Health {
 
     /// The sentence to show now. `online` is the browser's `navigator.onLine`.
     pub fn notice(&self, online: bool, now: Duration) -> Option<String> {
-        if !online && !self.wrong_offline {
-            return Some("You're offline. Nexus connects again by itself once you're back.".into());
-        }
-        if self.is_up() {
-            let late = !self.has_list && now.saturating_sub(self.since) >= SLOW;
-            return late.then(|| "Your chats are taking a while. Trying again.".into());
-        }
+        // The server said these two itself, so it can be reached.
         if self.outdated() {
             return Some("Nexus has a new version. Reload this page to keep going.".into());
         }
@@ -117,6 +111,15 @@ impl Health {
             return Some(
                 "This server can't open Nexus on the web yet. It opens here by itself once the server can.".into(),
             );
+        }
+        // The first try is not over yet, so the browser may still be wrong.
+        let trying = !self.is_up() && !self.failed && now.saturating_sub(self.since) < SLOW;
+        if !online && !self.wrong_offline && !trying {
+            return Some("You're offline. Nexus connects again by itself once you're back.".into());
+        }
+        if self.is_up() {
+            let late = !self.has_list && now.saturating_sub(self.since) >= SLOW;
+            return late.then(|| "Your chats are taking a while. Trying again.".into());
         }
         if now.saturating_sub(self.since) < self.patience() {
             return None;
@@ -213,7 +216,10 @@ mod tests {
     fn a_browser_that_says_offline_is_believed_only_until_the_connection_comes_up() {
         let offline = |text: Option<String>| text.is_some_and(|text| text.starts_with("You're offline"));
         let mut health = Health::new(ms(0));
-        assert!(offline(health.notice(false, ms(0))));
+        assert_eq!(health.notice(false, ms(0)), None, "the first try is not over");
+        assert!(offline(health.notice(false, ms(8000))), "it hangs");
+        health.status(waiting(), false, ms(300));
+        assert!(offline(health.notice(false, ms(300))));
         health.status(Status::Up, false, ms(500));
         health.listed();
         assert_eq!(health.notice(false, ms(600)), None, "the connection works");
@@ -241,7 +247,7 @@ mod tests {
         health.unsupported();
         assert!(
             health
-                .notice(true, ms(0))
+                .notice(false, ms(0))
                 .is_some_and(|text| text.contains("can't open Nexus"))
         );
     }
