@@ -12,7 +12,7 @@ use nexus_protocol::args::{ConfigureSessionArgs, Empty};
 use nexus_protocol::ops::{ConfigureSession, ListModels, ResolveSessionStart};
 use nexus_protocol::rows::{AgentModels, SessionRow};
 use nexus_protocol::start::{ResolveSessionStartAnswer, StartIntent};
-use nexus_protocol_client::Client;
+use nexus_protocol_client::{CallError, Client};
 
 use super::{Cloud, in_the_cloud};
 use crate::conversation::change;
@@ -241,17 +241,35 @@ impl Cloud {
         if self.settings.models.is_empty() || !self.settings.asked.insert(question.clone()) {
             return;
         }
-        let answer = change::<ResolveSessionStart>(client, question.clone().intent());
-        cx.spawn(async move |this, cx| match answer.await {
-            Ok(answer) => {
-                this.update(cx, |this, cx| {
-                    this.settings.starts.insert(question, answer);
-                    cx.notify();
-                })
-                .ok();
+        let client = client.clone();
+        let answer = change::<ResolveSessionStart>(&client, question.clone().intent());
+        cx.spawn(async move |this, cx| {
+            let mut answer = answer.await;
+            if matches!(answer, Err(CallError::Refused(_))) && question.model.is_some() {
+                // A session can run a model that a new one may not have. Its agent's modes are still there to pick.
+                let agent = Question {
+                    model: None,
+                    ..question.clone()
+                };
+                answer = change::<ResolveSessionStart>(&client, agent.intent())
+                    .await
+                    .map(|mut answer| {
+                        answer.start.model.value = question.model.clone();
+                        answer.choices.effort.clear();
+                        answer
+                    });
             }
-            // The models show without. A start that the server refuses says why when it is sent.
-            Err(error) => log::warn!("the choices of a start: {error}"),
+            match answer {
+                Ok(answer) => {
+                    this.update(cx, |this, cx| {
+                        this.settings.starts.insert(question, answer);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                // The models show without. A start that the server refuses says why when it is sent.
+                Err(error) => log::warn!("the choices of a start: {error}"),
+            }
         })
         .detach();
     }
@@ -362,6 +380,11 @@ impl Cloud {
             Subject::NewCode(project) => project.clone(),
         };
         let Settings { agent, model, .. } = self.settings(subject);
+        let listed = |model: String| {
+            let id = agent.as_deref().and_then(|agent| self.listed_model(agent, &model));
+            id.unwrap_or(model)
+        };
+        let model = model.map(listed);
         Some(Question { project, agent, model })
     }
 }

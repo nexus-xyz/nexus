@@ -202,6 +202,8 @@ fn a_person_changes_an_open_session(cx: &mut TestAppContext) {
     // The machine can name a model without its maker.
     let row = json!({"model": "claude-opus-5-5", "effort": "high"});
     let (app, mut server, cx) = open(Some(&row), cx);
+    let asked = server.calls("resolveSessionStart");
+    assert_eq!(asked.last().expect("a question")["model"], OPUS);
     assert_eq!(shown(&app, cx), says([OPUS, "high", "auto"]));
     press("model-chip", &mut server, cx);
     press("mode-plan", &mut server, cx);
@@ -262,4 +264,18 @@ fn a_session_with_no_choices_still_has_its_models(cx: &mut TestAppContext) {
     settle(&mut server, cx);
     pick_model("haiku", &mut server, cx);
     assert_eq!(shown(&app, cx)[0].as_deref(), Some(HAIKU));
+}
+
+#[gpui_kit::test]
+fn a_session_on_a_model_that_is_not_allowed_any_more_still_changes_its_mode(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = open(Some(&json!({"model": "anthropic/claude-old", "effort": "high"})), cx);
+    // The fake server itself answers now: it refuses a model that is not among its choices.
+    server.starts = None;
+    app.update(cx, |app, cx| app.cloud.update(cx, |cloud, cx| cloud.read_models(cx)));
+    settle(&mut server, cx);
+    let run = offer(&app, cx).run.expect("a Code session");
+    assert!(run.efforts.is_empty(), "nobody knows its efforts");
+    press("model-chip", &mut server, cx);
+    press("mode-plan", &mut server, cx);
+    assert_eq!(sent(&server.calls("configureSession")[0]), json!({"mode": "plan"}));
 }
