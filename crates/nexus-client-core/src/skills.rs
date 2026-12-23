@@ -150,20 +150,20 @@ mod tests {
 
     #[test]
     fn tokens_use_the_caret_and_leave_paths_urls_and_unicode_intact() {
-        assert_eq!(token("é /rev later", 7).unwrap().query, "rev");
+        assert_eq!(token("é /rev later", 7).expect("a token").query, "rev");
         for text in ["a/b", "./x", "http://x", "/usr/bin", "/bad_name"] {
             assert_eq!(token(text, text.len()), None);
         }
         assert_eq!(token("é", 1), None);
         let text = "é /re old";
-        let t = token(text, 6).unwrap();
+        let t = token(text, 6).expect("a token");
         assert_eq!(choose(text, &t, "review"), ("é /review old".into(), 11));
     }
 
     #[test]
     fn server_collision_flags_block_own_and_library_copies() {
         let value = json!({"own":{"skills":[{"name":"review","description":"mine"},{"name":"other"}]},"library":{"skills":[{"name":"review","scope":"org","duplicateName":true}]}});
-        let skills = catalog(&value).unwrap();
+        let skills = catalog(&value).expect("skills");
         assert_eq!(skills.iter().filter(|s| s.duplicate_name).count(), 2);
         assert_eq!(
             skills
@@ -179,14 +179,14 @@ mod tests {
     fn identical_library_copy_serves_and_missing_library_falls_back() {
         let own = json!({"skills":[{"name":"review"}]});
         let both = json!({"own":own,"library":{"skills":[{"name":"review","scope":"org"}]}});
-        assert_eq!(catalog(&both).unwrap().len(), 1);
-        assert_eq!(catalog(&json!({"own":own,"library":null})).unwrap().len(), 1);
+        assert_eq!(catalog(&both).expect("skills").len(), 1);
+        assert_eq!(catalog(&json!({"own":own,"library":null})).expect("skills").len(), 1);
         assert!(catalog(&json!({"own":own,"library":{}})).is_err());
     }
 
     #[test]
     fn filtering_keeps_name_prefixes_before_description_matches() {
-        let skills=catalog(&json!({"own":{"skills":[{"name":"other","description":"review"},{"name":"review"},{"name":"code-review"}]},"library":null})).unwrap();
+        let skills=catalog(&json!({"own":{"skills":[{"name":"other","description":"review"},{"name":"review"},{"name":"code-review"}]},"library":null})).expect("skills");
         assert_eq!(
             matches(&skills, "REV")
                 .iter()

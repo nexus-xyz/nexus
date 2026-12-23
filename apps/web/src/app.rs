@@ -568,7 +568,7 @@ impl NexusWeb {
     }
 
     /// Keeps what the composers hold in the tab's storage: sign-in loads the page again.
-    fn keep_drafts(&self, cx: &App) {
+    pub(crate) fn keep_drafts(&self, cx: &App) {
         let kept = self.drafts.save(&self.composer.read(cx).value());
         #[cfg(target_family = "wasm")]
         if let Some(org) = &self.org {
