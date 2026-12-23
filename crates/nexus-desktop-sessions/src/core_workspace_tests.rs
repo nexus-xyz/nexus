@@ -152,6 +152,8 @@ async fn rig() -> Rig {
         ("user.email", "test@example.invalid"),
         ("commit.gpgsign", "false"),
         ("core.autocrlf", "false"),
+        // The workbench gives a file with a quoted name the letter of the file before it. The protocol does not.
+        ("core.quotePath", "false"),
     ] {
         git(&folder, &["config", name, value]);
     }
