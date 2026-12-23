@@ -45,6 +45,9 @@ pub struct MoveReport {
     pub kept: Vec<(String, String)>,
 }
 
+#[cfg(feature = "muse")]
+pub(super) const MUSE_BOT_REFUSAL: &str = "Muse Code cannot run bots until it offers Ask mode.";
+
 /// The agent id Gateway names `agent` by.
 pub fn agent_id(agent: SessionAgent) -> Option<&'static str> {
     Some(match agent {
@@ -62,7 +65,7 @@ pub fn agent_id(agent: SessionAgent) -> Option<&'static str> {
         #[cfg(feature = "vibe")]
         SessionAgent::Vibe => "vibe",
         #[cfg(feature = "muse")]
-        SessionAgent::Muse => "muse",
+        SessionAgent::Muse => return None,
     })
 }
 
@@ -176,7 +179,12 @@ impl Workbench {
                 continue;
             }
             let Some(body) = bot_body(&schedule) else {
-                report.kept.push((schedule.id, crate::local_acp::LOCAL_ONLY.into()));
+                let reason = match schedule.agent {
+                    #[cfg(feature = "muse")]
+                    SessionAgent::Muse => MUSE_BOT_REFUSAL,
+                    _ => crate::local_acp::LOCAL_ONLY,
+                };
+                report.kept.push((schedule.id, reason.into()));
                 continue;
             };
             let bot = match gateway.post(nexus_client::bots::BOTS, body).await {
@@ -360,5 +368,14 @@ mod tests {
         nexus.model = None;
         assert_eq!(bot_body(&nexus).expect("built-in bot")["pays"], "credits");
         assert!(bot_body(&nexus).expect("built-in bot").get("model").is_none());
+    }
+
+    #[cfg(feature = "muse")]
+    #[test]
+    fn a_muse_schedule_stays_a_schedule() {
+        let mut schedule = schedule(When::Manual);
+        schedule.agent = SessionAgent::Muse;
+        schedule.permission_mode = PermissionMode::Auto;
+        assert!(bot_body(&schedule).is_none());
     }
 }

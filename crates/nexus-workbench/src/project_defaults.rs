@@ -82,18 +82,19 @@ fn stored_choices(json: Option<String>) -> (ProjectDefaults, bool) {
         return (ProjectDefaults::default(), false);
     };
     let agent = value["agent"].as_str().and_then(SessionAgent::parse);
-    let unknown = !value["agent"].is_null() && agent.is_none();
+    let mode = serde_json::from_value(value["mode"].clone()).ok();
+    let unknown = (!value["agent"].is_null() && agent.is_none()) || (!value["mode"].is_null() && mode.is_none());
     let defaults = ProjectDefaults {
         agent,
         model: value["model"].as_str().map(String::from),
-        mode: serde_json::from_value(value["mode"].clone()).ok(),
+        mode,
         workspace: serde_json::from_value(value["workspace"].clone()).ok(),
         runs_on: serde_json::from_value(value["runsOn"].clone()).ok(),
     };
     (defaults.clean(), unknown)
 }
 
-/// A phone cannot offer a project with an unknown launch agent.
+/// A phone cannot offer a project with an unknown launch agent or permission mode.
 pub(crate) fn phone_defaults(json: Option<String>) -> Option<ProjectDefaults> {
     let (defaults, unknown) = stored_choices(json);
     (!unknown).then_some(defaults)
@@ -140,6 +141,22 @@ mod tests {
             .map(|p| p.agent)
             .collect();
         assert_eq!(offered, [None, Some(SessionAgent::Codex)]);
+    }
+
+    #[test]
+    fn a_phone_refuses_unreadable_modes_but_other_readers_keep_the_valid_choices() {
+        for raw in [
+            r#"{"agent":"codex","mode":"future","workspace":"folder"}"#,
+            r#"{"agent":"codex","mode":12,"workspace":"folder"}"#,
+        ] {
+            assert!(phone_defaults(Some(raw.into())).is_none());
+            let saved = read(Some(raw.into()));
+            assert_eq!(saved.mode, None);
+            assert_eq!(saved.workspace, Some(Workspace::Folder));
+        }
+        for raw in [r#"{"agent":"codex"}"#, r#"{"agent":"codex","mode":null}"#] {
+            assert_eq!(phone_defaults(Some(raw.into())).expect("phone defaults").mode, None);
+        }
     }
 
     #[test]

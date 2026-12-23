@@ -77,6 +77,23 @@ fn notices(s: &Setup, id: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg(feature = "muse")]
+#[tokio::test]
+async fn a_muse_schedule_refuses_a_mode_it_does_not_offer() {
+    let s = setup("schedule-muse-mode", bounded());
+    let mut input = input(&s.project, When::Manual);
+    input.agent = SessionAgent::Muse;
+    input.permission_mode = PermissionMode::Default;
+    let view = s.workbench.save_schedule(None, input, None).expect("saved schedule");
+    let id = view.schedule.id;
+    let refusal = "Muse Code does not offer Manual. Choose Plan, Accept edits, Auto, Bypass permissions.";
+    assert_eq!(s.workbench.run_schedule_now(&id).await.err().as_deref(), Some(refusal));
+    let runs = saved(&s, &id).schedule.runs;
+    assert_eq!(runs[0].note.as_deref(), Some(refusal));
+    assert_eq!(runs[0].status, RunStatus::Failed);
+    assert!(s.host.launches.lock().expect("launches").is_empty());
+}
+
 #[tokio::test]
 async fn a_due_run_starts_a_session_the_way_a_person_does_and_only_once() {
     let s = setup("schedule-due", bounded());

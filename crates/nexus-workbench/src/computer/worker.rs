@@ -463,7 +463,10 @@ impl Api {
                 if text.trim().is_empty() || text.len() > 48 * 1024 {
                     return refused();
                 }
-                let Ok((projects, agents)) = self.phone_projects(backend.as_ref(), consent).await else {
+                let Ok((projects, agents, saved_mode)) = self
+                    .phone_start_choices(backend.as_ref(), consent, Some(&project_id))
+                    .await
+                else {
                     return refused();
                 };
                 let Some(choice) = projects.iter().find(|p| p.id == project_id) else {
@@ -511,6 +514,24 @@ impl Api {
                     return Outcome::ChoicesChanged {
                         projects,
                         agents: Some(agents),
+                    };
+                }
+                let mode = match super::project_choices::start_mode(agent, saved_mode) {
+                    Ok(mode) => mode,
+                    Err(message) => {
+                        return Outcome::Refused {
+                            code: "permission_mode".into(),
+                            message,
+                        };
+                    }
+                };
+                #[cfg(feature = "muse")]
+                if agent == SessionAgent::Muse
+                    && let Err(message) = crate::driver::check_mode(agent, mode, None)
+                {
+                    return Outcome::Refused {
+                        code: "permission_mode".into(),
+                        message,
                     };
                 }
                 if request.target.expires_at <= crate::now_ms() {
@@ -564,7 +585,7 @@ impl Api {
                         .as_ref()
                         .map(|v| v.model.clone())
                         .unwrap_or_else(|| s.model.clone()),
-                    permission_mode: s.permission_mode.clone(),
+                    permission_mode: mode.as_str().into(),
                     effort: selection
                         .as_ref()
                         .map(|v| v.effort.map(|e| e.as_str().to_string()))
