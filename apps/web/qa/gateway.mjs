@@ -5,6 +5,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import zlib from "node:zlib";
+import { Board, read } from "./board.mjs";
 import { Core } from "./core.mjs";
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json", ".ttf": "font/ttf" };
@@ -20,6 +21,9 @@ function brotli(file) {
   return compressed.get(key);
 }
 
+/** Where nexus.inc passes requests on to the organization's Board. */
+const BOARD = "/app/api/board/ten_acme";
+const PEOPLE = [["usr_ada", "Ada Lovelace"], ["usr_grace", "Grace Hopper"], ["usr_alan", "Alan Turing"]].map(([userId, name]) => ({ userId, name, email: `${name.split(" ")[0].toLowerCase()}@example.com`, online: userId !== "usr_alan", activity: null }));
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 export const WORDS = "Here is an answer that arrives word by word so a test can watch it grow and cut it off halfway. ".repeat(3).trim().split(" ");
 
@@ -49,6 +53,8 @@ export class Gateway {
     this.withdrawn = new Set();
     this.titles = ["Release plan", "Wasm size", "Trip to Lisbon", "Hiring loop"];
     this.chats = this.titles.map((title, i) => ({ id: `cs_${i + 1}`, title, updatedAt: new Date(Date.now() - (i + 1) * 3_600_000).toISOString(), messages: turns(`cs_${i + 1}`, 12) }));
+    /** The organization's Board, once a case calls `serveBoard`. */
+    this.board = undefined;
     /** The person's projects, `{ id, name, org }`, for Code sessions to be in. */
     this.projects = [];
     /** What a new Code session may start with, as the fake server's `setup` takes it. */
@@ -85,6 +91,13 @@ export class Gateway {
     this.faults.push({ method, route, status, body: body ?? { error: { message: `made to fail with ${status}`, code: `test_${status}` } }, headers, times, delayMs });
   }
 
+  /** The page names a Board from now on, so the app offers Channels. */
+  serveBoard() {
+    this.board = new Board();
+    this.boot.board = BOARD;
+    return this.board;
+  }
+
   get sent() { return this.core.sent; }
 
   count(method, route) {
@@ -95,6 +108,7 @@ export class Gateway {
     const url = new URL(req.url, "http://x");
     const route = decodeURIComponent(url.pathname);
     if (!route.startsWith("/v1/") && !route.startsWith("/app/api/")) return this.file(req, res, route);
+    if (this.board && route.startsWith(`${BOARD}/`)) return this.toBoard(req, res, url);
     let text = "";
     for await (const chunk of req) text += chunk;
     let body;
@@ -120,13 +134,27 @@ export class Gateway {
     if (!bearer || this.expired.has(bearer) || this.withdrawn.has(bearer)) return json(401, { error: { message: "This sign-in has expired", code: "unauthorized" } });
     // The server searches the web with an engine of its own, and the organization allows it.
     if (route === "/v1/orgs/settings") return json(200, { "webSearch.engine": "borrowed" });
-    if (route === "/v1/tenants/me") return json(200, { user: { name: "Sam Rivera", email: "sam@example.com" }, tenant: { name: "Acme", kind: "company" } });
+    if (route === "/v1/tenants/me") return json(200, { user: { id: "usr_ada", ...(this.board ? { name: "Ada Lovelace", email: "ada@example.com" } : { name: "Sam Rivera", email: "sam@example.com" }) }, tenant: { id: "ten_acme", name: "Acme", kind: "company" } });
+    if (route === "/v1/presence") return json(200, { members: PEOPLE, showOnline: true });
     if (route === "/v1/chat/sessions" && req.method === "POST") {
       const chat = { id: `cs_new${this.made += 1}`, title: "", updatedAt: new Date().toISOString() };
       this.core.add(chat);
       return json(200, chat);
     }
     return json(404, { error: { message: "no such route", code: "not_found" } });
+  }
+
+  /** A request for the Board, with the person's sign-in checked as nexus.inc checks it. */
+  async toBoard(req, res, url) {
+    const path = url.pathname.slice(BOARD.length);
+    const body = await read(req, path);
+    const bearer = req.headers.authorization?.replace("Bearer ", "");
+    this.log.push({ method: req.method, path: url.pathname, query: url.search, body: Buffer.isBuffer(body) ? body.length : body, headers: req.headers, at: Date.now() });
+    if (!bearer || this.expired.has(bearer) || this.withdrawn.has(bearer)) {
+      res.writeHead(401, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ error: { code: "unauthorized", message: "This sign-in has expired" } }));
+    }
+    return this.board.answer(req, res, path, url.searchParams, body);
   }
 
   file(req, res, route) {

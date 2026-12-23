@@ -85,7 +85,7 @@ async fn read<T, F: Future<Output = Result<T>>>(tx: &Sender<Update>, mut request
                 if tx.send(Update::Failed(error.clone())).await.is_err() {
                     return Err(error);
                 }
-                tokio::time::sleep(delay).await;
+                nexus_board_client::sleep(delay).await;
                 delay = (delay * 2).min(Duration::from_secs(30));
             }
             result => return result,
@@ -157,7 +157,7 @@ async fn watch(board: Board, load: Load, tx: &Sender<Update>) -> Result<()> {
             }
         }
         // Collapse a burst of edits and reactions into a single refresh.
-        let delay = tokio::time::sleep(Duration::from_millis(100));
+        let delay = nexus_board_client::sleep(Duration::from_millis(100));
         tokio::pin!(delay);
         loop {
             tokio::select! {

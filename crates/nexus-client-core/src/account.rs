@@ -20,6 +20,8 @@ pub struct Account {
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct User {
     #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub email: Option<String>,
@@ -27,6 +29,8 @@ pub struct User {
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct Tenant {
+    #[serde(default)]
+    pub id: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
     /// `personal` for the person's own account.

@@ -40,7 +40,7 @@ impl Groups {
     fn for_key(key: Option<String>) -> Self {
         let mut items: Vec<Group> = key
             .as_deref()
-            .and_then(crate::paths::board_groups)
+            .and_then(crate::platform::board_groups)
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
         // Invalid local settings cannot hide a channel or duplicate its navigation target.
@@ -66,7 +66,7 @@ impl Groups {
         if let Some(key) = self.key.as_deref()
             && let Ok(value) = serde_json::to_value(&self.items)
         {
-            crate::paths::save_board_groups(key, value);
+            crate::platform::save_board_groups(key, value);
         }
     }
 
@@ -238,7 +238,7 @@ impl Channels {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native"))]
 mod tests {
     use super::{BTreeSet, Groups};
 
