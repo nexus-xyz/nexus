@@ -86,9 +86,12 @@ fn setup() -> Setup {
         {"kind": "text", "id": "m_1", "text": "Not much.", "parent": null},
         {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": 0.01, "durationMs": 1, "error": null},
     ]);
+    // Used after the answer of `cs_1`, which the fake dates 07:00.
+    let mut later = row("cs_2", "Trip to Lisbon", "chat", "cloud", 5);
+    later["actedAt"] = "2026-12-21T07:30:00Z".into();
     serde_json::from_value(json!({"sessions": [
         {"row": row("cs_1", "Release plan", "chat", "cloud", 3), "events": said},
-        {"row": row("cs_2", "Trip to Lisbon", "chat", "cloud", 5)},
+        {"row": later},
         {"row": row("cs_3", "On my computer", "chat", "local", 6)},
         {"row": row("cs_4", "Fix the login", "code", "cloud", 6)},
     ]}))
