@@ -2214,16 +2214,13 @@ impl CodeRunner {
         links: Vec<nexus_workbench::project_links::ProjectLink>,
         drops: Vec<nexus_workbench::project_links::LinkDrop>,
         still: Box<dyn Fn() -> bool + Send + Sync>,
-    ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
+    ) -> futures::channel::oneshot::Receiver<Result<(), nexus_remote::engine::LinkRefusal>> {
         let (done, answer) = futures::channel::oneshot::channel();
         let still: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = std::sync::Arc::from(still);
         self.run(move |api| async move {
-            let written = api
-                .project_links_set(gateway, links, drops, still)
-                .await
-                .map_err(|error| error.to_string());
+            let written = api.project_links_set(gateway, links, drops, still).await;
             let _ = done.send(written.clone());
-            written?;
+            written.map_err(String::from)?;
             Ok(None)
         });
         answer
@@ -4461,6 +4458,7 @@ pub mod tests {
             effort: None,
             via: Via::Nexus,
             worktree: false,
+            repo: None,
             when: When::Interval { minutes: 60 },
             enabled: true,
             max_runs_per_day: None,

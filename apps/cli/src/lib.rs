@@ -75,6 +75,8 @@ pub mod remote_control;
 pub mod routines;
 pub mod runner;
 pub mod safe_text;
+pub mod schedules;
+mod schedules_view;
 pub mod search;
 pub mod service_accounts;
 pub mod session_log;

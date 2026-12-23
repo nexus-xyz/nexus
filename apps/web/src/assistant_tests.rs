@@ -293,3 +293,20 @@ fn settings_over_the_assistant_lead_back_to_its_conversation(cx: &mut TestAppCon
     assert!(drawn("agent-composer", cx));
     assert_eq!(service.calls(READ), 1, "the conversation kept its place");
 }
+
+#[gpui_kit::test]
+fn the_inbox_and_the_assistant_take_each_others_place(cx: &mut TestAppContext) {
+    let (app, _server, _, cx) = signed_in(None, cx);
+    serve(&app, cx);
+    app.update(cx, |app, cx| app.open_inbox(cx));
+    draw(cx);
+    app.update(cx, |app, cx| app.open_assistant(cx));
+    draw(cx);
+    assert_eq!(address(&app, cx), "/acme/agent");
+    assert!(drawn("agent-composer", cx));
+
+    app.update(cx, |app, cx| app.open_inbox(cx));
+    draw(cx);
+    assert_eq!(address(&app, cx), "/acme/notifications");
+    assert!(!drawn("agent-composer", cx), "the Inbox covers the Assistant");
+}

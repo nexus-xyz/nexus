@@ -161,6 +161,7 @@ async fn sandbox_policy_gates_nexus_routes_without_blocking_reports() {
         catch_up: None,
         overlap: None,
         timeout_minutes: None,
+        repo: None,
     };
     let handoff = HandOff {
         agent: SessionAgent::Nexus,

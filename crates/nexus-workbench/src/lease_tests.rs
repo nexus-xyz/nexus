@@ -233,6 +233,7 @@ fn a_run_due_soon_holds_a_cloud_machine_against_a_sleep_only() {
         effort: None,
         via: crate::event::Via::Subscription,
         worktree: true,
+        repo: None,
         when: When::Interval {
             minutes: crate::schedules::when::MIN_INTERVAL_MINUTES,
         },

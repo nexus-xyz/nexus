@@ -2266,6 +2266,12 @@ pub(crate) fn repo_names(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The repositories a project at `dir` holds, by folder name, when it is a folder of repositories: the `repo` a
+/// session or a schedule there names. Empty when `dir` is a repository itself.
+pub fn folder_repos(dir: &Path) -> Vec<String> {
+    if git::in_repo(dir) { Vec::new() } else { repo_names(dir) }
+}
+
 fn several_repos(project: &Path, names: &[String]) -> String {
     format!(
         "{} holds several repositories. Name the one to work in with repo: {}.",

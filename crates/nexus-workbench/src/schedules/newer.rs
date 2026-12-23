@@ -38,6 +38,7 @@ fn picked(id: &str, project_id: &str, body: &str) -> Schedule {
         effort: field(&raw, "effort"),
         via: field(&raw, "via").unwrap_or(Via::Nexus),
         worktree: field(&raw, "worktree").unwrap_or(true),
+        repo: field(&raw, "repo"),
         when: When::Manual,
         enabled: field(&raw, "enabled").unwrap_or(false),
         max_runs_per_day: field(&raw, "maxRunsPerDay").unwrap_or(DEFAULT_RUNS_PER_DAY),

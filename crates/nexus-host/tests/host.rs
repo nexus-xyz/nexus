@@ -878,11 +878,11 @@ async fn host_status_reports_idle_time() {
     )
     .await;
     until(&mut connection, &mut log, |l| l.turn_ends() == 1).await;
-    // The session's status settles just after its turn end is stored.
+    // The session's status settles just after its turn end is stored, and its lease just after that.
     let mut idle = Value::Null;
     for _ in 0..50 {
         let status = call(&mut connection, "host_status", Value::Null, &mut log).await;
-        if status["runningTurns"] == 0 {
+        if status["runningTurns"] == 0 && status["activeWork"] == false {
             idle = status;
             break;
         }

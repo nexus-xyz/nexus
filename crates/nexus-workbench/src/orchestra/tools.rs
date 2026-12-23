@@ -409,7 +409,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                     "overlap": {"type": "string", "enum": ["skip", "queue", "allow"], "default": "skip",
                         "description": "When the last run still works at a run's time: skip the run, queue one run for when the last ends, or allow both at once."},
                     "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": crate::schedules::MAX_TIMEOUT_MINUTES,
-                        "description": "Stop a run still working this many minutes after it started. Default: no limit."}
+                        "description": "Stop a run still working this many minutes after it started. Default: no limit."},
+                    "repo": {"type": "string", "description": "In a project that is a folder of repositories: the one each run works in, its folder name as list_projects lists it in repos. With repo, each run gets a worktree of that repository. Without it, each run starts in the project folder and works in the repositories its prompt names. An unknown name is refused."}
                 },
                 "required": ["prompt"],
                 "additionalProperties": false
@@ -884,6 +885,7 @@ fn schedule_args(args: &Map<String, Value>) -> Result<AgentSchedule, OrchError> 
         catch_up,
         overlap: choice(args, "overlap", Overlap::parse, "skip, queue and allow")?,
         timeout_minutes: number("timeout_minutes")?,
+        repo: optional(args, "repo")?.filter(|repo| !repo.trim().is_empty()),
     })
 }
 

@@ -307,6 +307,7 @@ fn only_a_click_turns_a_schedule_on(cx: &mut TestAppContext) {
                 model: None,
                 permission_mode: PermissionMode::AcceptEdits,
                 worktree: true,
+                repo: None,
                 when: When::Manual,
                 next_run_at: None,
                 next_run: None,

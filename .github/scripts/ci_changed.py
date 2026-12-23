@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Whether a change touches a workflow's paths. The checks run only when it says true.
 
-  ci_changed.py BASE   writes run=true or run=false to $GITHUB_OUTPUT (stdout without it)
+  ci_changed.py BASE   writes run=true or run=false, and draft=true or draft=false, to $GITHUB_OUTPUT
 
 cli.yml and crates.yml run it as the first step of their one job, and desktop.yml in its `changes` job. It is the one
 place that decides, so a new rule goes here and every workflow gets it.
@@ -17,17 +17,26 @@ it.
 
 The required checks report on every pull request and every merge group, so a workflow cannot use `paths:` on those
 events: a check that never starts keeps the pull request waiting. This decides instead, and the skipped steps or jobs
-count as passed. When git cannot say what changed, or the closure cannot be read, the checks run. Standard library only.
+count as passed. When git cannot say what changed, or the closure cannot be read, the checks run.
+
+draft=true defers the tests: only lint checks run. It needs a draft pull request without the `full-ci` label, both
+in the event and in the API now (CI_DRAFT_TOKEN). The event alone can be out of date: a re-run replays it, and a late
+one can replace the run that marking the pull request ready started. An API error runs the tests. Standard library only.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
+from typing import Any
 
 import queue_proof
+
+FULL_CI_LABEL = "full-ci"
 
 
 def git(*args: str) -> subprocess.CompletedProcess[str]:
@@ -93,6 +102,39 @@ def push_after_queue(files: list[str] | None) -> tuple[bool, str]:
     return queue_proof.push_decision(files, workflow, ran)
 
 
+def defers_tests(pull: Any) -> bool:
+    """Whether this pull request, from an event or the API, is a draft without the full-ci label."""
+    return pull["draft"] is True and all(label["name"].lower() != FULL_CI_LABEL for label in pull["labels"])
+
+
+def draft_decision(event: str, payload: Any, live: Callable[[int], Any]) -> tuple[bool, str]:
+    """Whether the tests are deferred, and why. `live` reads the pull request from the API."""
+    if event != "pull_request":
+        return False, "not a pull request, so the tests run"
+    try:
+        pull = payload["pull_request"]
+        if not defers_tests(pull):
+            return False, "the pull request is ready or has the full-ci label, so the tests run"
+        if not defers_tests(live(pull["number"])):
+            return False, "the pull request is now ready or has the full-ci label, so the tests run"
+    except Exception as error:  # noqa: BLE001 - any failure runs the tests
+        return False, f"the pull request cannot be read ({error!r}), so the tests run"
+    return True, "a draft pull request, so the tests are deferred"
+
+
+def draft_now(event: str) -> tuple[bool, str]:
+    token = os.environ.get("CI_DRAFT_TOKEN", "")
+    if not token:
+        return False, "no CI_DRAFT_TOKEN, which only a draft gets, so the tests run"
+    try:
+        with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+            payload = json.load(f)
+    except (OSError, KeyError, ValueError) as error:
+        return False, f"the event cannot be read ({error!r}), so the tests run"
+    api = queue_proof.github_api(token, os.environ.get("GITHUB_API_URL", "https://api.github.com"))
+    return draft_decision(event, payload, lambda number: api(f"repos/{os.environ.get('GITHUB_REPOSITORY', '')}/pulls/{number}"))
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
@@ -106,10 +148,12 @@ def main() -> int:
     if event == "push" and run:
         run, why = push_after_queue(files)
     print(f"run={str(run).lower()}: {why}")
+    draft, draft_why = draft_now(event)
+    print(f"draft={str(draft).lower()}: {draft_why}")
     out = os.environ.get("GITHUB_OUTPUT")
     if out:
         with open(out, "a", encoding="utf-8") as f:
-            f.write(f"run={str(run).lower()}\n")
+            f.write(f"run={str(run).lower()}\ndraft={str(draft).lower()}\n")
     return 0
 
 

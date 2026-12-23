@@ -281,6 +281,7 @@ fn due_schedule(project: &str, now: i64) -> Schedule {
         effort: None,
         via: Via::Nexus,
         worktree: false,
+        repo: None,
         when: When::Interval { minutes: 60 },
         enabled: true,
         max_runs_per_day: 5,
