@@ -488,12 +488,13 @@ async fn hooks_that_appear_during_the_account_check_refuse_the_spawn() {
 }
 
 #[tokio::test]
-async fn persisted_fork_rewind_side_chat_and_manual_mode_refuse_before_host_launch() {
+async fn persisted_muse_refusals_end_the_turn_before_host_launch() {
     for (case, fact) in [
         ("fork", "cannot fork"),
         ("rewind", "cannot fork"),
         ("side chat", "cannot fork"),
         ("manual", "does not offer Manual"),
+        ("route", "runs only on"),
     ] {
         let f = Fixture::new();
         f.touch("complete-turns");
@@ -529,6 +530,11 @@ async fn persisted_fork_rewind_side_chat_and_manual_mode_refuse_before_host_laun
             "manual" => {
                 f.wb.change(&id, |record| record.summary.permission_mode = PermissionMode::Default)
                     .expect("set saved mode");
+                id
+            }
+            "route" => {
+                f.wb.change(&id, |record| record.summary.via = Via::Nexus)
+                    .expect("set saved route");
                 id
             }
             _ => unreachable!(),

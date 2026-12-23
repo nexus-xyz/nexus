@@ -7556,6 +7556,11 @@ impl Workbench {
             && let Err(error) = check.check_on_worker().await
         {
             drop(local_run.take());
+            if stopped(&live) {
+                return self
+                    .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
+                    .await;
+            }
             self.end_unspawned(launch.nexus_session.clone()).await;
             return fail(self, error, None);
         }

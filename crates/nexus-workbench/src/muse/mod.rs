@@ -50,7 +50,7 @@ pub(crate) async fn check_prepared_launch(spawn: &Spawn, project: Option<&Projec
     if !matches!(account, Account::Subscription { .. }) {
         return Err(account.to_string());
     }
-    // The account check can take several seconds. Check the project again before spawning.
+    // Check untrusted projects for hooks again just before spawning.
     if let Some(project) = project {
         project.check_on_worker().await?;
     }
