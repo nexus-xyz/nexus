@@ -121,6 +121,7 @@ pub fn request_reason(request_id: &str, reason: String, palette: Palette) -> Div
 /// The exact command, or the full request, in mono, with its copy button at the right.
 pub fn exact_request(request_id: &str, exact: String, palette: Palette) -> Div {
     let copy = exact.clone();
+    let copy_id = SharedString::from(format!("permission-copy-{request_id}"));
     h_flex()
         .items_start()
         .py(px(8.))
@@ -142,7 +143,8 @@ pub fn exact_request(request_id: &str, exact: String, palette: Palette) -> Div {
         )
         .child(
             div()
-                .id(SharedString::from(format!("permission-copy-{request_id}")))
+                .id(copy_id.clone())
+                .debug_selector(move || copy_id.to_string())
                 .flex_none()
                 .pt(px(2.))
                 .cursor_pointer()

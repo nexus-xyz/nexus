@@ -5,8 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::ScrollHandle;
 
-use super::words::tool_request;
-use crate::agent_questions::{PLAN_TOOL, QUESTION_TOOL};
+use super::words::{special_tool, tool_request};
 use crate::read::Block;
 
 /// The tool requests waiting on the person, and which one is open.
@@ -51,7 +50,7 @@ impl PermissionQueue {
     /// agent no longer waits on, gives way while its log catches up.
     pub fn current<'a>(&self, blocks: &'a [Block]) -> Option<&'a Block> {
         match self.waiting(blocks) {
-            Some(block @ Block::Approval { tool, .. }) if tool == QUESTION_TOOL || tool == PLAN_TOOL => Some(block),
+            Some(block) if special_tool(block).is_some() => Some(block),
             _ => self.selected(blocks),
         }
     }
@@ -160,6 +159,7 @@ fn open_request(block: &Block) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_questions::{PLAN_TOOL, QUESTION_TOOL};
     use nexus_session_types::event::Decision;
     use serde_json::json;
     fn request(id: &str, command: &str) -> Block {

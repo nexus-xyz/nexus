@@ -19,7 +19,9 @@ use nexus_workbench::event::Decision;
 
 pub(super) use nexus_desktop_code_view::approval_keys::{ApprovalKeys, Focus, KeyAnswer, answer_key};
 
-use super::code_dock::{Menu, PLAN_TOOL, QUESTION_TOOL};
+use nexus_desktop_transcript::prompts::words::tool_request;
+
+use super::code_dock::Menu;
 use super::{View, Workspace};
 use crate::code::Block;
 
@@ -32,8 +34,12 @@ impl Workspace {
         self.org_scope.active_board().is_none()
             && self.runner.is_some()
             && self.open_secret_request().is_none()
-            && matches!(view.dock.permissions.current(&view.blocks),
-                Some(Block::Approval { tool, .. }) if tool != QUESTION_TOOL && tool != PLAN_TOOL)
+            && view
+                .dock
+                .permissions
+                .current(&view.blocks)
+                .and_then(tool_request)
+                .is_some()
     }
 
     /// Whether the card appeared too recently for its keys.

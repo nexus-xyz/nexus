@@ -3,6 +3,8 @@
 
 pub use crate::permission_input::{directory, input_summary, payload};
 
+use nexus_session_types::event::ApprovalReview;
+
 use crate::agent_questions::{PLAN_TOOL, QUESTION_TOOL};
 use crate::code_blocks::Block;
 use crate::tool_rows::ask_verb;
@@ -39,14 +41,26 @@ pub fn ask_title(agent: &str, tool: &str) -> String {
     format!("{agent} wants to {}", ask_verb(tool))
 }
 
+/// The pending requests that use a dedicated question or plan card.
+pub fn special_tool(block: &Block) -> Option<&str> {
+    match block {
+        Block::Approval {
+            tool,
+            review: ApprovalReview::Standard,
+            answer: None,
+            ..
+        } if matches!(tool.as_str(), QUESTION_TOOL | PLAN_TOOL) => Some(tool),
+        _ => None,
+    }
+}
+
 pub fn tool_request(block: &Block) -> Option<&str> {
     match block {
         Block::Approval {
             request_id,
-            tool,
             answer: None,
             ..
-        } if tool != QUESTION_TOOL && tool != PLAN_TOOL => Some(request_id),
+        } if special_tool(block).is_none() => Some(request_id),
         _ => None,
     }
 }

@@ -231,6 +231,7 @@ pub struct McpTool<'a> {
 #[derive(Clone, Copy)]
 pub struct PermissionPresentation {
     pub identify: Option<fn(&Value, &SessionMcp) -> Option<String>>,
+    /// Return the complete input for review before allowing the request.
     pub present: fn(ApprovalCall<'_>) -> ApprovalPresentation,
 }
 
