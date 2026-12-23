@@ -126,10 +126,19 @@ fn the_answer_to_a_call_comes_before_its_event() {
         let answer = json!({"request": "rq_1", "answer": {"value": "x"}});
         host.send(json!({"id": 2, "call": "answerUiRequest", "args": answer}))
             .await;
+        let head = |host: &Host| {
+            let feed = host.server.api.workbench().feed_session("a", 0).expect("the log");
+            feed.expect("the session").1.0
+        };
+        // The call has a thread of its own, so the clock's rounds do not wait for it.
+        let long = Duration::from_secs(30);
+        let since = std::time::Instant::now();
+        while head(&host) < 4 {
+            assert!(since.elapsed() < long, "the event never came in the log");
+            host.settle().await;
+        }
         let early = host.receive().await;
         assert!(matches!(early, Received::Quiet), "{early:?}");
-        let feed = host.server.api.workbench().feed_session("a", 0).expect("the log");
-        assert_eq!(feed.expect("the session").1.0, 4, "the event is in the log");
         drop(held);
 
         assert_eq!(frame(&mut host).await["id"], 2);
