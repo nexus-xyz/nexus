@@ -29,6 +29,7 @@ fn profile() -> Profile {
             },
             at_start: |_, _| false,
             confirm_opening: true,
+            listed_only: false,
             accepts_unreported_opening: false,
             opening_notice: |_| None,
         }),

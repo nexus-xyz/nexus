@@ -1891,13 +1891,15 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The engine also takes `default`: the agent's own model, over the one that the project or the person saved."
         },
         "effort": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The engine also takes `default`: the model's own effort."
         },
         "mode": {
           "type": [
@@ -1947,6 +1949,13 @@
             "type": "string"
           },
           "description": "Attachments from `uploadAttachment`."
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `account` of the start that the person saw. When another account is signed in now, the server starts\nnothing and answers `start_refused`, with `account` as its `param`. Absent: any account."
         },
         "idempotencyKey": {
           "type": "string"
@@ -3614,6 +3623,13 @@
         },
         "choices": {
           "$ref": "#/$defs/StartChoices"
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The signed-in account this start is for, as the server names it. Send it back in `createSession`. A server whose\nconnections each have one account leaves it out."
         }
       },
       "required": [
@@ -4698,13 +4714,15 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The engine also takes `default`: the agent's own model, over the one that the project or the person saved."
         },
         "effort": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The engine also takes `default`: the model's own effort."
         },
         "mode": {
           "type": [
