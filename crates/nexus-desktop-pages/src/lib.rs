@@ -528,12 +528,22 @@ pub use crate::palette::Theme;
 
 pub use crate::palette::current as palette;
 
-/// A value a page reads from Gateway.
-#[derive(Debug, Clone)]
-pub enum Load<T> {
-    Loading,
-    Ready(T),
-    Failed(SharedString),
+pub use nexus_desktop_account::Load;
+
+impl nexus_desktop_account::Account for Ctx {
+    fn read(&self, path: &str, mut heard: nexus_desktop_account::Heard, cx: &mut App) {
+        let request = self.gateway.query(path.into());
+        cx.spawn(async move |cx| hear(request, |answer| cx.update(|cx| heard(answer, cx))).await)
+            .detach();
+    }
+
+    fn open_web(&self, path: &str, cx: &mut App) {
+        Ctx::open_web(self, path, cx);
+    }
+
+    fn leaves_for_browser(&self) -> bool {
+        true
+    }
 }
 
 /// Await a Gateway call and apply its answer to the page, then redraw. A page that closed first ignores it.
@@ -559,43 +569,43 @@ pub fn read<V: 'static>(
     request: crate::backend::Query,
     mut apply: impl FnMut(&mut V, Result<Value, String>, &mut Context<V>) + 'static,
 ) {
-    let mut request = request;
     cx.spawn(async move |this, cx| {
-        if !request.current() {
-            return;
-        }
-        let cached = request.take_cached();
-        let saved_value = cached.clone();
-        let warmed = saved_value.is_some();
-        if let Some(saved) = cached
-            && this
-                .update(cx, |view, cx| {
-                    apply(view, Ok(saved), cx);
-                    cx.notify();
-                })
-                .is_err()
-        {
-            return;
-        }
-        let generation = request.generation.clone();
-        let answer = request.await;
-        if generation
-            .as_ref()
-            .is_some_and(|(epoch, expected)| epoch.load(std::sync::atomic::Ordering::SeqCst) != *expected)
-        {
-            return;
-        }
-        // A refresh failure keeps the saved data, as a stale React Query answer does.
-        if warmed && (answer.is_err() || answer.as_ref().ok() == saved_value.as_ref()) {
-            return;
-        }
-        this.update(cx, |view, cx| {
-            apply(view, answer, cx);
-            cx.notify();
+        hear(request, |answer| {
+            this.update(cx, |view, cx| {
+                apply(view, answer, cx);
+                cx.notify();
+            })
+            .is_ok()
         })
-        .ok();
+        .await;
     })
     .detach();
+}
+
+/// Tells `heard` what an earlier read kept, then Gateway's answer, while the account is the same and it says true.
+async fn hear(mut request: crate::backend::Query, mut heard: impl FnMut(Result<Value, String>) -> bool) {
+    if !request.current() {
+        return;
+    }
+    let saved = request.take_cached();
+    if let Some(saved) = saved.clone()
+        && !heard(Ok(saved))
+    {
+        return;
+    }
+    let generation = request.generation.clone();
+    let answer = request.await;
+    if generation
+        .as_ref()
+        .is_some_and(|(epoch, expected)| epoch.load(std::sync::atomic::Ordering::SeqCst) != *expected)
+    {
+        return;
+    }
+    // A refresh failure keeps the saved data, as a stale React Query answer does.
+    if saved.is_some() && (answer.is_err() || answer.as_ref().ok() == saved.as_ref()) {
+        return;
+    }
+    heard(answer);
 }
 
 /// A saved read whose form fields need the window. Writes use the single-result helper.

@@ -1,0 +1,26 @@
+# Settings' pages of the account that Desktop and the browser app both draw (`apps/desktop/ARCHITECTURE.md`, step 8). A
+# page holds what it read and draws it; the app hands it a way to ask Gateway (`Account`). It builds for a browser, so
+# nothing here reads this computer. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-account"
+description = "Settings' pages of the account, for Nexus Desktop and the browser app."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+# Without `web-threads` (on by default), as nexus-desktop-ui: the browser build stays on stable Rust.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+nexus-client-core = { path = "../nexus-client-core" }
+nexus-desktop-settings = { path = "../nexus-desktop-settings" }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
+
+[dev-dependencies]
+nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }

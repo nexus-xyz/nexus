@@ -228,6 +228,9 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
      browser app: the frame's list and page, the pieces of a page (`pages::ui`), what happened to a change, "Show
      replies" and "Reduce motion", and the map of every page and setting (`map.rs`) with its search. The window that shows
      a setting holds its state and saves it. The other settings still sit in the app and in `nexus-desktop-pages`.
+   - `nexus-desktop-account` (`crates/nexus-desktop-account`): started. Settings' pages of the account, for Desktop and
+     the browser app: Repositories so far. A page holds what Gateway answered; the app gives it a way to ask
+     (`Account`). Pages come from `nexus-desktop-pages` one by one.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:

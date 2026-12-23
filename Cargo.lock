@@ -6125,6 +6125,18 @@ name = "nexus-credentials"
 version = "0.1.0"
 
 [[package]]
+name = "nexus-desktop-account"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui-kit",
+ "nexus-client-core",
+ "nexus-desktop-settings",
+ "nexus-desktop-ui",
+ "serde_json",
+]
+
+[[package]]
 name = "nexus-desktop-agents"
 version = "0.1.0"
 dependencies = [
@@ -6488,6 +6500,7 @@ dependencies = [
  "nexus-client",
  "nexus-cloud",
  "nexus-credentials",
+ "nexus-desktop-account",
  "nexus-desktop-agents",
  "nexus-desktop-code-view",
  "nexus-desktop-composer",
@@ -7256,6 +7269,7 @@ dependencies = [
  "log",
  "nexus-board-client",
  "nexus-client-core",
+ "nexus-desktop-account",
  "nexus-desktop-channels",
  "nexus-desktop-command-tray",
  "nexus-desktop-new-session",

@@ -64,7 +64,12 @@ impl Search {
 impl NexusWeb {
     fn found(&self, window: &Window) -> Vec<Found> {
         let account = self.session().and_then(|session| session.account.as_ref());
-        find(&self.settings.search.query, account, settings::drawn(narrow(window)))
+        find(
+            &self.settings.search.query,
+            account,
+            settings::drawn(narrow(window)),
+            &self.drawn_pages(),
+        )
     }
 
     pub(crate) fn clear_search_words(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -100,7 +105,7 @@ impl NexusWeb {
 
     /// Opens what a search found. The words stay, so the next result is one press away.
     fn open_found(&mut self, found: &Found, cx: &mut Context<Self>) {
-        if let (Place::Here, Some(anchor)) = (found.place, found.anchor) {
+        if let (Place::Here(_), Some(anchor)) = (found.place, found.anchor) {
             self.settings.fields.request(anchor);
         }
         self.open_page(found.place, cx);
@@ -119,7 +124,7 @@ impl NexusWeb {
         }
         let picked = picker_navigation::clamp(self.settings.search.picked, found.len());
         let rows = found.into_iter().enumerate().map(|(ix, one)| {
-            let away = one.place != Place::Here;
+            let away = matches!(one.place, Place::Nexus(_));
             frame::hit_row(ix, one.label, one.on.into(), ix == picked, false, away, palette)
                 .debug_selector(move || format!("settings-hit-{ix}"))
                 .on_click(cx.listener(move |this, _, _, cx| {

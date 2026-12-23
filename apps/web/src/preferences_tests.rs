@@ -207,3 +207,43 @@ fn the_search_over_the_list_has_the_keys_and_shows_the_setting(cx: &mut TestAppC
     draw(cx);
     assert!(!drawn("settings", cx) && drawn("composer-surface", cx));
 }
+
+/// An account whose reads all answer `answer`.
+struct Answers(serde_json::Value);
+
+impl nexus_desktop_account::Account for Answers {
+    fn read(&self, _: &str, mut heard: nexus_desktop_account::Heard, cx: &mut gpui_kit::App) {
+        let answer = self.0.clone();
+        cx.spawn(async move |cx| cx.update(|cx| heard(Ok(answer), cx))).detach();
+    }
+    fn open_web(&self, _: &str, _: &mut gpui_kit::App) {}
+    fn leaves_for_browser(&self) -> bool {
+        false
+    }
+}
+
+#[gpui_kit::test]
+fn a_page_of_the_account_has_its_address_and_needs_the_account(cx: &mut TestAppContext) {
+    let (app, _server, _, cx) = signed_in(Some("cs_1"), cx);
+    let repositories = || Route::parse("", "/acme/settings/repositories");
+    app.update(cx, |app, cx| {
+        app.account = None;
+        app.show(repositories(), cx);
+    });
+    draw(cx);
+    assert_eq!(address(&app, cx), SETTINGS, "with nobody to ask, Preferences");
+    app.update(cx, |app, cx| {
+        app.account = Some(std::rc::Rc::new(Answers(serde_json::json!({
+            "configured": true,
+            "permissions": ["review.configure"],
+            "repositories": [{ "id": "repo_1", "fullName": "acme/web", "url": "https://github.com/acme/web" }],
+        }))));
+        app.show(repositories(), cx);
+    });
+    draw(cx);
+    assert_eq!(address(&app, cx), "/acme/settings/repositories");
+    assert!(drawn("repo-review-repo_1", cx));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(address(&app, cx), "/acme/sessions/cs_1");
+}

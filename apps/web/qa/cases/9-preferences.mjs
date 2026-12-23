@@ -141,6 +141,33 @@ export default {
     t.check(pathname === "/app/acme/settings/connectors", `the row leads to nexus.inc's page, got ${pathname}`);
   },
 
+  async "the organization's repositories"(t) {
+    const app = await t.open("/acme/settings/repositories");
+    await app.quiet(); await t.shot("repositories");
+    t.check(app.url === "/acme/settings/repositories", `the address holds, got ${app.url}`);
+    const read = t.gateway.log.filter((call) => call.path.startsWith("/v1/github/")).map((call) => call.path).sort();
+    t.check(read.join() === "/v1/github/app,/v1/github/repositories", `each is read once, got ${read}`);
+    // The list's Preferences, then Back.
+    await app.click(100, 182); await app.wait(300); await app.quiet();
+    t.check(app.url === SETTINGS, `the list opens the page in place, got ${app.url}`);
+    await app.page.goBack(); await app.wait(300); await app.quiet();
+    t.check(app.url === "/acme/settings/repositories", `Back opens Repositories again, got ${app.url}`);
+    // Its first read fails, and Try again reads all of it.
+    t.gateway.faults.push({ method: "GET", route: /^\/v1\/github\/repositories$/, times: 1, delayMs: 0, status: 500, body: { error: { message: "Down" } } });
+    await app.page.reload(); await app.ready(); await app.quiet(); await t.shot("it did not load");
+  },
+
+  async "repositories that nexus.inc keeps"(t) {
+    t.gateway.boot.owns = t.gateway.boot.owns.filter((page) => page.pattern !== "/settings/repositories");
+    const app = await t.open(SETTINGS);
+    await app.quiet();
+    await app.page.keyboard.type("repositories"); await app.wait(300); await app.quiet(); await t.shot("found");
+    const asked = app.page.waitForRequest((request) => request.isNavigationRequest(), { timeout: 8_000 });
+    await app.page.keyboard.press("Enter");
+    const { pathname } = new URL((await asked).url());
+    t.check(pathname === "/app/acme/settings/repositories", `it opens nexus.inc's page, got ${pathname}`);
+  },
+
   async "on a phone"(t) {
     const app = await t.open(SETTINGS, { context: PHONE });
     await app.quiet(); await t.shot("page");

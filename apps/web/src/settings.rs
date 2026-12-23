@@ -1,6 +1,6 @@
 //! Settings in the browser, drawn with Desktop's pieces (`nexus-desktop-settings`): their list in the sidebar's place and
-//! the open page beside it, over the chat or channel the person came from. This app draws one page so far, Preferences;
-//! the list leads to nexus.inc's for the others (`settings_pages.rs`).
+//! the open page beside it, over the chat or channel the person came from. This app draws Preferences, and the pages of
+//! the account in `nexus-desktop-account`; the list leads to nexus.inc's for the others (`settings_pages.rs`).
 //! What a person picks is kept in this browser ([`crate::saved`]).
 
 use std::collections::HashMap;
@@ -9,6 +9,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_account::repositories;
 use nexus_desktop_settings::change::{RowStatus, SAVED_FOR};
 use nexus_desktop_settings::language::{self, Changed, LanguagePicker};
 use nexus_desktop_settings::map::Part;
@@ -26,6 +27,7 @@ use web_time::Instant;
 use crate::app::{NexusWeb, narrow};
 #[cfg(target_family = "wasm")]
 use crate::platform::{replies as kept_replies, save_replies, save_theme};
+use crate::route::SettingsPage;
 use crate::settings_pages::{self, Place};
 use crate::settings_search::Search;
 use crate::shell;
@@ -93,6 +95,9 @@ fn follow_kept(cx: &mut Context<NexusWeb>) {
 /// What the window holds for Settings.
 pub struct SettingsOpen {
     pub(crate) open: bool,
+    page: SettingsPage,
+    /// The open page when it is one of the account's.
+    view: Option<AnyView>,
     /// Channels were on screen before, so the way back leads to them.
     over_channels: bool,
     /// Settings just opened: they take the keys in the next frame.
@@ -120,6 +125,8 @@ impl SettingsOpen {
         });
         SettingsOpen {
             open: false,
+            page: SettingsPage::default(),
+            view: None,
             over_channels: false,
             wants_keys: false,
             keys: cx.focus_handle(),
@@ -140,11 +147,24 @@ impl NexusWeb {
         self.settings.open || self.channels.active()
     }
 
+    /// The pages of Settings this app draws now: nexus.inc handed them over, and one of the account's has the account.
+    pub(crate) fn drawn_pages(&self) -> Vec<SettingsPage> {
+        let drawn = |page: &SettingsPage| {
+            self.links.draws(*page) && (*page == SettingsPage::Preferences || self.account.is_some())
+        };
+        SettingsPage::ALL.into_iter().filter(drawn).collect()
+    }
+
+    /// The page of Settings that is open.
+    pub(crate) fn settings_page(&self) -> Option<SettingsPage> {
+        self.settings.open.then_some(self.settings.page)
+    }
+
     /// The address of Settings. None while nexus.inc has not named the organization.
     #[cfg(target_family = "wasm")]
     pub(crate) fn settings_path(&self) -> Option<String> {
         self.route_to(crate::route::Route {
-            settings: true,
+            settings: Some(SettingsPage::Preferences),
             ..Default::default()
         })
     }
@@ -152,17 +172,17 @@ impl NexusWeb {
     /// Opens Settings, and gives them the address. Where they are nexus.inc's own page, the browser goes there.
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_family = "wasm")]
-        if !self.links.settings_here()
+        if !self.links.draws(SettingsPage::Preferences)
             && let Some(path) = self.settings_path()
         {
             return crate::gateway::go(&path);
         }
-        self.want_settings(cx);
+        self.want_settings(SettingsPage::Preferences, cx);
         self.set_address(true);
     }
 
-    /// Opens Settings, with no change to the address.
-    pub(crate) fn want_settings(&mut self, cx: &mut Context<Self>) {
+    /// Opens `page` of Settings, with no change to the address.
+    pub(crate) fn want_settings(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.shell.close_menus();
         // A narrow window has room for the page or the list, as with a chat.
         self.list_open = false;
@@ -172,12 +192,32 @@ impl NexusWeb {
             self.settings.over_channels = over_channels;
             self.settings.wants_keys = true;
         }
+        self.turn_to(page, cx);
         cx.notify();
+    }
+
+    /// Puts `page` in the column. One of the account's reads Gateway again each time it opens.
+    fn turn_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        let page = if self.drawn_pages().contains(&page) {
+            page
+        } else {
+            SettingsPage::Preferences
+        };
+        if self.settings.page != page {
+            self.settings.fields.scroll().set_offset(point(px(0.), px(0.)));
+        }
+        self.settings.page = page;
+        let account = self.account.clone();
+        self.settings.view = match page {
+            SettingsPage::Preferences => None,
+            SettingsPage::Repositories => account.map(|account| repositories::build(account, cx)),
+        };
     }
 
     /// Settings are no longer on screen. False: they were not.
     pub(crate) fn leave_settings(&mut self, cx: &mut Context<Self>) -> bool {
         self.settings.status.clear();
+        self.settings.view = None;
         self.settings.fields.clear();
         self.settings.language.update(cx, |picker, cx| picker.leave(cx));
         std::mem::take(&mut self.settings.open)
@@ -217,8 +257,8 @@ impl NexusWeb {
         }
     }
 
-    /// The open page.
-    pub(crate) fn render_settings(&self, palette: Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// What Preferences has under its title.
+    fn render_preferences(&self, palette: Palette, window: &Window, cx: &mut Context<Self>) -> Div {
         let narrow = narrow(window);
         let status = |anchor| self.settings.status.get(anchor);
         let wear = cx.listener(|this, choice: &ThemeChoice, _, cx| {
@@ -298,8 +338,24 @@ impl NexusWeb {
         let motion = fields.field(MOTION, motion, None, cx);
         let replies = fields.field(REPLIES, replies, None, cx);
         let width = width.map(|width| fields.field(WIDTH, width, None, cx));
-        frame::page(narrow)
-            .track_scroll(&fields.scroll())
+        v_flex()
+            .child(kit::note(tr("Kept in this browser."), palette).pt(px(8.)))
+            .child(theme)
+            .child(language)
+            .child(motion)
+            .child(replies)
+            .children(width)
+    }
+
+    /// The open page.
+    pub(crate) fn render_settings(&self, palette: Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let body = match &self.settings.view {
+            Some(view) => div().pt(px(8.)).child(view.clone()),
+            None => self.render_preferences(palette, window, cx),
+        };
+        let title = settings_pages::dest(self.settings.page).title();
+        frame::page(narrow(window))
+            .track_scroll(&self.settings.fields.scroll())
             .track_focus(&self.settings.keys)
             .key_context("Settings")
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -319,13 +375,8 @@ impl NexusWeb {
                     .w_full()
                     .max_w(px(kit::SETTINGS_COLUMN))
                     .mx_auto()
-                    .child(frame::page_title(tr("Preferences"), palette))
-                    .child(kit::note(tr("Kept in this browser."), palette).pt(px(8.)))
-                    .child(theme)
-                    .child(language)
-                    .child(motion)
-                    .child(replies)
-                    .children(width),
+                    .child(frame::page_title(tr(title), palette))
+                    .child(body),
             )
             .into_any_element()
     }
@@ -367,8 +418,12 @@ impl NexusWeb {
     /// Opens a page of Settings: here, or nexus.inc's with a full page load.
     pub(crate) fn open_page(&mut self, place: Place, cx: &mut Context<Self>) {
         match place {
-            Place::Here => {
+            Place::Here(page) => {
                 self.list_open = false;
+                if page != self.settings.page {
+                    self.turn_to(page, cx);
+                    self.set_address(true);
+                }
                 cx.notify();
             }
             #[cfg(target_family = "wasm")]
@@ -400,7 +455,7 @@ impl NexusWeb {
         let parts = if searches {
             Vec::new()
         } else {
-            settings_pages::rows(account)
+            settings_pages::rows(account, &self.drawn_pages())
         };
         for (ix, (part, pages)) in parts.into_iter().enumerate() {
             let label = match part {
@@ -422,7 +477,8 @@ impl NexusWeb {
             rows = rows.child(label.when(ix > 0, |label| label.mt(px(16.))));
             for (dest, place) in pages {
                 let id = format!("settings-nav-{}", dest.slug());
-                let here = place == Place::Here;
+                let away = matches!(place, Place::Nexus(_));
+                let here = place == Place::Here(self.settings.page);
                 let row = frame::nav_row(
                     id.into(),
                     frame::dest_icon(dest),
@@ -431,7 +487,7 @@ impl NexusWeb {
                     false,
                     palette,
                 )
-                .when(!here, |row| row.child(glyph(Lucide::ArrowUpRight, palette.faint)));
+                .when(away, |row| row.child(glyph(Lucide::ArrowUpRight, palette.faint)));
                 rows = rows.child(
                     focusable(row, palette).on_click(cx.listener(move |this, _, _, cx| this.open_page(place, cx))),
                 );

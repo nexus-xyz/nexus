@@ -6,7 +6,7 @@
 //! - `<base>/<org>`: the workspace, with a new chat open.
 //! - `<base>/<org>/sessions/<id>`: chat `<id>`.
 //! - `<base>/<org>/board`: Channels, as they were last open.
-//! - `<base>/<org>/settings/preferences`: Settings.
+//! - `<base>/<org>/settings/<page>`: a page of Settings ([`SettingsPage`]).
 //!
 //! The base is empty when the app owns the origin's root (`nexus.inc/acme/sessions/cs_1`). The page sets it with
 //! `<meta name="nexus-base" content="/app/gpui">`, so the same bundle also works under a path. The preview with
@@ -20,9 +20,38 @@ pub const PREVIEW_ORG: &str = "preview";
 
 /// The page of Channels, at nexus.inc's own address for them.
 const BOARD: &str = "board";
-/// Settings' address, and the one page they have here. Any other page of nexus.inc's Settings opens this one.
+/// Settings' address.
 const SETTINGS: &str = "settings";
-const PREFERENCES: &str = "preferences";
+
+/// A page of Settings that this app draws, at the address nexus.inc has for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsPage {
+    #[default]
+    Preferences,
+    Repositories,
+}
+
+impl SettingsPage {
+    pub const ALL: [SettingsPage; 2] = [SettingsPage::Preferences, SettingsPage::Repositories];
+
+    fn slug(self) -> &'static str {
+        match self {
+            SettingsPage::Preferences => "preferences",
+            SettingsPage::Repositories => "repositories",
+        }
+    }
+
+    /// The page at `slug`. Any other page of nexus.inc's Settings opens the first one.
+    fn at(slug: Option<&String>) -> SettingsPage {
+        let named = |page: &SettingsPage| slug.is_some_and(|slug| slug == page.slug());
+        SettingsPage::ALL.into_iter().find(named).unwrap_or_default()
+    }
+
+    /// Below the organization's address.
+    pub fn path(self) -> String {
+        format!("{SETTINGS}/{}", self.slug())
+    }
+}
 
 /// Where the app is.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -33,8 +62,8 @@ pub struct Route {
     pub chat: Option<String>,
     /// Channels are open, over whatever chat.
     pub board: bool,
-    /// Settings are open, over whatever chat or channel.
-    pub settings: bool,
+    /// The page of Settings that is open, over whatever chat or channel.
+    pub settings: Option<SettingsPage>,
 }
 
 impl Route {
@@ -63,7 +92,10 @@ impl Route {
                 org: Some(org.clone()),
                 chat: None,
                 board: rest.first().is_some_and(|page| page == BOARD),
-                settings: rest.first().is_some_and(|page| page == SETTINGS),
+                settings: rest
+                    .first()
+                    .is_some_and(|page| page == SETTINGS)
+                    .then(|| SettingsPage::at(rest.get(1))),
             },
         }
     }
@@ -71,9 +103,11 @@ impl Route {
     /// The path for this route under `base`.
     pub fn path(&self, base: &str) -> String {
         let base = base.trim_end_matches('/');
+        if let (Some(org), Some(page)) = (&self.org, self.settings) {
+            return format!("{base}/{}/{}", encode(org), page.path());
+        }
         match (&self.org, &self.chat) {
             (None, _) => format!("{base}/"),
-            (Some(org), _) if self.settings => format!("{base}/{}/{SETTINGS}/{PREFERENCES}", encode(org)),
             (Some(org), _) if self.board => format!("{base}/{}/{BOARD}", encode(org)),
             (Some(org), None) => format!("{base}/{}", encode(org)),
             (Some(org), Some(chat)) => format!("{base}/{}/sessions/{}", encode(org), encode(chat)),
@@ -222,9 +256,9 @@ impl Links {
         (path.starts_with('/') && !path.starts_with("//") && plain).then(|| format!("{origin}{path}"))
     }
 
-    /// Whether Settings open in this app. At nexus.inc's root they are nexus.inc's own page until it hands them over.
-    pub fn settings_here(&self) -> bool {
-        let ours = |page: &Owned| page.pattern == format!("/{SETTINGS}/{PREFERENCES}");
+    /// Whether `page` of Settings opens in this app. At nexus.inc's root it is nexus.inc's own until it hands it over.
+    pub fn draws(&self, page: SettingsPage) -> bool {
+        let ours = |owned: &Owned| owned.pattern.strip_prefix('/') == Some(page.path().as_str());
         !self.on_nexus || !self.base.is_empty() || self.boot.owns.iter().any(ours)
     }
 
@@ -410,25 +444,36 @@ mod tests {
     #[test]
     fn settings_have_the_address_nexus_inc_gives_them() {
         let settings = Route {
-            settings: true,
+            settings: Some(SettingsPage::Preferences),
             ..route(Some("acme"), None)
         };
         assert_eq!(settings.path("/app/gpui"), "/app/gpui/acme/settings/preferences");
         assert_eq!(Route::parse("", "/acme/settings/preferences"), settings);
         assert_eq!(Route::parse("", "/acme/settings"), settings);
+        for page in SettingsPage::ALL {
+            let route = Route {
+                org: Some("acme".into()),
+                settings: Some(page),
+                ..Route::default()
+            };
+            assert_eq!(Route::parse("", &route.path("")), route);
+        }
     }
 
     #[test]
     fn settings_stay_nexus_incs_page_until_it_hands_them_over() {
         let at = |base: &str, owns: &str| {
             let boot = Boot::read(&format!(r#"{{"v":1,"owns":{owns}}}"#)).expect("boot data");
-            Links::new(Some(boot), base, true).settings_here()
+            Links::new(Some(boot), base, true).draws(SettingsPage::Preferences)
         };
         let chats = r#"[{"pattern":""},{"pattern":"/sessions/:id","not":["cloud"]}]"#;
         assert!(!at("", chats), "at the root the React page has every setting");
         assert!(at("", r#"[{"pattern":"/settings/preferences"}]"#));
         assert!(at("/app/gpui", chats), "the app's own page");
-        assert!(Links::new(None, "", false).settings_here(), "the bundle's own host");
+        assert!(
+            Links::new(None, "", false).draws(SettingsPage::Repositories),
+            "the bundle's own host"
+        );
     }
 
     #[test]

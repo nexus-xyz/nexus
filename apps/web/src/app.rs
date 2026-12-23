@@ -133,6 +133,8 @@ pub struct NexusWeb {
     pub(crate) org: Option<String>,
     /// Reads the person's accounts for the switcher (`accounts.rs`). None: nobody signed in here.
     pub(crate) read_orgs: Option<crate::gateway::ReadOrgs>,
+    /// The signed-in account, for its pages in Settings. None in the preview.
+    pub(crate) account: Option<Rc<dyn nexus_desktop_account::Account>>,
     /// The switcher's list on its way. A new read drops the one before.
     pub(crate) reading_orgs: Option<Task<()>>,
     /// Where the switcher went: a native build has no page to load.
@@ -263,6 +265,7 @@ impl NexusWeb {
             links,
             org: None,
             read_orgs: None,
+            account: None,
             reading_orgs: None,
             #[cfg(not(target_family = "wasm"))]
             went_to: None,
@@ -327,7 +330,7 @@ impl NexusWeb {
                     return false;
                 }
                 match Route::parse(&this.base, &href) {
-                    Route { settings: true, .. } => this.open_settings(cx),
+                    Route { settings: Some(_), .. } => this.open_settings(cx),
                     Route { board: true, .. } => this.open_channels(cx),
                     Route { chat: Some(id), .. } => this.open_chat(id, cx),
                     _ => this.start_chat(cx),
@@ -382,8 +385,8 @@ impl NexusWeb {
         if self.phase != Phase::Ready {
             return;
         }
-        if route.settings {
-            return self.want_settings(cx);
+        if let Some(page) = route.settings {
+            return self.want_settings(page, cx);
         }
         let left_settings = self.leave_settings(cx);
         if route.board {
@@ -414,7 +417,7 @@ impl NexusWeb {
         self.route_to(Route {
             chat: self.open.id.clone(),
             board: self.channels.active(),
-            settings: self.settings.open,
+            settings: self.settings_page(),
             org: None,
         })
     }
@@ -607,6 +610,11 @@ impl NexusWeb {
         self.cloud
             .update(cx, |cloud, cx| cloud.connect(client.clone(), sign_in.make_chat(), cx));
         self.read_orgs = Some(sign_in.read_orgs());
+        self.account = Some(Rc::new(gateway::Signed::new(
+            sign_in.clone(),
+            self.links.clone(),
+            cx.weak_entity(),
+        )));
         self.look_for_protocol(client, cx);
         self.follow_network(cx);
         self._sign_in = Some(cx.spawn(async move |this, cx| {
@@ -720,8 +728,8 @@ impl NexusWeb {
             Some(id) => self.show_chat(id, cx),
             None => {
                 if same_org {
-                    if route.settings {
-                        self.want_settings(cx);
+                    if let Some(page) = route.settings {
+                        self.want_settings(page, cx);
                     } else if route.board {
                         self.want_channels(cx);
                     }

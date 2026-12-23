@@ -48,7 +48,7 @@
 
 pub mod account;
 // The portable core (`nexus-client-core`): the same modules at the same paths as before it moved.
-pub use nexus_client_core::{chat, sse, url};
+pub use nexus_client_core::{chat, github, sse, url};
 pub mod agent_entries;
 pub mod agent_instructions;
 pub mod agent_routes;
@@ -81,7 +81,6 @@ pub mod e2e;
 pub mod error;
 mod etag;
 pub mod fence;
-pub mod github;
 pub mod guest;
 pub mod invite_seats;
 mod lenient;

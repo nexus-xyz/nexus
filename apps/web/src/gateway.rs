@@ -382,6 +382,53 @@ mod browser {
         }
     }
 
+    /// The signed-in account, for its pages in Settings (`nexus-desktop-account`).
+    pub struct Signed {
+        sign_in: SignIn,
+        links: crate::route::Links,
+        app: gpui_kit::WeakEntity<crate::app::NexusWeb>,
+    }
+
+    impl Signed {
+        pub fn new(
+            sign_in: SignIn,
+            links: crate::route::Links,
+            app: gpui_kit::WeakEntity<crate::app::NexusWeb>,
+        ) -> Signed {
+            Signed { sign_in, links, app }
+        }
+    }
+
+    impl nexus_desktop_account::Account for Signed {
+        fn read(&self, path: &str, mut heard: nexus_desktop_account::Heard, cx: &mut gpui_kit::App) {
+            let (sign_in, path) = (self.sign_in.clone(), path.to_owned());
+            cx.spawn(async move |cx| {
+                let read = async |fresh| {
+                    let token = sign_in.token(fresh).await?;
+                    Ok::<_, Failure>(call(&Fetch::signed_in(&token), Method::GET, &path, None).await?)
+                };
+                let answer = match read(false).await {
+                    Err(Failure::SignedOut) => read(true).await,
+                    answer => answer,
+                };
+                let answer = answer.map_err(|failure| crate::notice::explain(&failure, crate::app::online()));
+                cx.update(|cx| heard(answer, cx));
+            })
+            .detach();
+        }
+
+        fn open_web(&self, path: &str, cx: &mut gpui_kit::App) {
+            let org = self.app.read_with(cx, |app, _| app.org.clone()).ok().flatten();
+            if let Some(org) = org {
+                go(&self.links.workspace(&org, path));
+            }
+        }
+
+        fn leaves_for_browser(&self) -> bool {
+            false
+        }
+    }
+
     impl SignIn {
         /// The same tokens for the Board's client (`channels.rs`).
         pub fn ask(&self) -> nexus_board_client::Shared<nexus_board_client::Ask> {

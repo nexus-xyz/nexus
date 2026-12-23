@@ -1,23 +1,37 @@
 //! The rows of Settings' list in the browser: the pages of Desktop's map that a browser can open, for the person who is
-//! signed in. This app draws Preferences; nexus.inc draws the others.
+//! signed in. This app draws some ([`SettingsPage`]); nexus.inc draws the others.
 
 use nexus_client_core::account::Account;
 use nexus_desktop_settings::map::{Dest, Part, Visibility, layout};
 use nexus_desktop_settings::search::search;
 
+use crate::route::SettingsPage;
+
 /// Where a row leads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Place {
     /// This app draws it.
-    Here,
+    Here(SettingsPage),
     /// nexus.inc's page, below the organization's address.
     Nexus(&'static str),
 }
 
-/// Where `dest` is, None for one that only an app on a computer has, or that nexus.inc has no page for.
-fn place(dest: Dest) -> Option<Place> {
-    Some(match dest {
-        Dest::Preferences => Place::Here,
+/// The page of Desktop's map that `page` is.
+pub(crate) fn dest(page: SettingsPage) -> Dest {
+    match page {
+        SettingsPage::Preferences => Dest::Preferences,
+        SettingsPage::Repositories => Dest::Repositories,
+    }
+}
+
+/// Where `dest` is: here when it is one of `ours`. None for one that only an app on a computer has, or that nexus.inc has
+/// no page for.
+fn place(at: Dest, ours: &[SettingsPage]) -> Option<Place> {
+    if let Some(page) = ours.iter().find(|page| dest(**page) == at) {
+        return Some(Place::Here(*page));
+    }
+    Some(match at {
+        Dest::Preferences => Place::Nexus("settings/preferences"),
         Dest::Integrations => Place::Nexus("settings/connectors"),
         Dest::Slack => Place::Nexus("settings/connectors/slack"),
         Dest::Teams => Place::Nexus("settings/teams"),
@@ -61,12 +75,17 @@ pub(crate) struct Found {
 
 /// What `query` names, best first: pages, and the settings this app draws (`drawn`). A setting on one of nexus.inc's
 /// pages gives the page: Desktop's page for it may have more on it than nexus.inc's.
-pub(crate) fn find(query: &str, account: Option<&Account>, drawn: &[&'static str]) -> Vec<Found> {
+pub(crate) fn find(
+    query: &str,
+    account: Option<&Account>,
+    drawn: &[&'static str],
+    ours: &[SettingsPage],
+) -> Vec<Found> {
     let mut found: Vec<Found> = Vec::new();
     for hit in search(query, &visibility(account)) {
-        let Some(place) = place(hit.dest) else { continue };
+        let Some(place) = place(hit.dest, ours) else { continue };
         let page = hit.dest.title();
-        let setting = hit.anchor.filter(|_| place == Place::Here);
+        let setting = hit.anchor.filter(|_| place == Place::Here(SettingsPage::Preferences));
         if setting.is_some_and(|anchor| !drawn.contains(&anchor))
             || found.iter().any(|one| one.place == place && one.anchor == setting)
         {
@@ -84,7 +103,7 @@ pub(crate) fn find(query: &str, account: Option<&Account>, drawn: &[&'static str
 
 /// The list of `account`, in Desktop's order. Desktop folds some pages under another's row, as Billing under Usage; here
 /// each has a row of its own, after that one. Nobody known yet: what everyone has.
-pub(crate) fn rows(account: Option<&Account>) -> Vec<(Part, Vec<(Dest, Place)>)> {
+pub(crate) fn rows(account: Option<&Account>, ours: &[SettingsPage]) -> Vec<(Part, Vec<(Dest, Place)>)> {
     let visibility = visibility(account);
     let held = |row: Dest| {
         let others = Dest::ALL
@@ -96,7 +115,10 @@ pub(crate) fn rows(account: Option<&Account>) -> Vec<(Part, Vec<(Dest, Place)>)>
         .into_iter()
         .map(|(part, rows)| {
             let pages = rows.into_iter().flat_map(held).filter(|dest| dest.visible(&visibility));
-            (part, pages.filter_map(|dest| Some((dest, place(dest)?))).collect())
+            (
+                part,
+                pages.filter_map(|dest| Some((dest, place(dest, ours)?))).collect(),
+            )
         })
         .collect()
 }
@@ -107,9 +129,11 @@ mod tests {
 
     use super::*;
 
+    const PREFERENCES: Place = Place::Here(SettingsPage::Preferences);
+
     fn listed(account: &serde_json::Value) -> Vec<Vec<&'static str>> {
         let account: Account = serde_json::from_value(account.clone()).expect("an account");
-        rows(Some(&account))
+        rows(Some(&account), &SettingsPage::ALL)
             .into_iter()
             .map(|(_, rows)| rows.into_iter().map(|(dest, _)| dest.title()).collect())
             .collect()
@@ -157,11 +181,11 @@ mod tests {
         .expect("an account");
         let drawn = ["theme", "show-replies"];
         let names = |query: &str| -> Vec<_> {
-            let found = find(query, Some(&account), &drawn);
+            let found = find(query, Some(&account), &drawn, &SettingsPage::ALL);
             found.into_iter().map(|one| (one.label, one.place)).collect()
         };
-        assert_eq!(names("theme")[0], ("Theme", Place::Here));
-        assert_eq!(names("streaming")[0], ("Show replies", Place::Here));
+        assert_eq!(names("theme")[0], ("Theme", PREFERENCES));
+        assert_eq!(names("streaming")[0], ("Show replies", PREFERENCES));
         assert!(names("transparency").is_empty(), "Desktop has it, this app does not");
         assert!(names("billing").contains(&("Billing", Place::Nexus("settings/billing"))));
         for query in ["usage", "key", "model", "a"] {
@@ -171,14 +195,29 @@ mod tests {
             assert_eq!(found, once, "{query}: each place once");
         }
         assert!(
-            find("billing", None, &drawn).iter().all(|one| one.label != "Billing"),
+            find("billing", None, &drawn, &SettingsPage::ALL)
+                .iter()
+                .all(|one| one.label != "Billing"),
             "not for a person who may not see it"
         );
     }
 
     #[test]
     fn the_list_is_there_before_the_account_is_known() {
-        let first = rows(None);
-        assert_eq!(first[0].1[0], (Dest::Preferences, Place::Here));
+        let first = rows(None, &SettingsPage::ALL);
+        assert_eq!(first[0].1[0], (Dest::Preferences, PREFERENCES));
+    }
+
+    #[test]
+    fn a_page_that_nexus_inc_keeps_opens_there() {
+        let at = |ours: &[SettingsPage]| {
+            let rows = rows(None, ours).into_iter().flat_map(|(_, rows)| rows);
+            rows.into_iter()
+                .find(|(dest, _)| *dest == Dest::Repositories)
+                .expect("a row")
+                .1
+        };
+        assert_eq!(at(&SettingsPage::ALL), Place::Here(SettingsPage::Repositories));
+        assert_eq!(at(&[SettingsPage::Preferences]), Place::Nexus("settings/repositories"));
     }
 }

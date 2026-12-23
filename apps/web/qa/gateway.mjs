@@ -23,6 +23,14 @@ function brotli(file) {
 
 /** Where nexus.inc passes requests on to the organization's Board. */
 const BOARD = "/app/api/board/ten_acme";
+/** The repositories the organization linked, for Settings. */
+const REPOSITORIES = {
+  installations: [{ id: "inst_1", account: "acme" }],
+  repositories: [
+    { id: "repo_1", fullName: "acme/web", url: "https://github.com/acme/web", defaultBranch: "main", private: true, linkedAt: "2026-10-02T10:00:00Z" },
+    { id: "repo_2", fullName: "acme/api", url: "https://github.com/acme/api", defaultBranch: "trunk", private: false, linkedAt: "2026-10-03T10:00:00Z" },
+  ],
+};
 const PEOPLE = [["usr_ada", "Ada Lovelace"], ["usr_grace", "Grace Hopper"], ["usr_alan", "Alan Turing"]].map(([userId, name]) => ({ userId, name, email: `${name.split(" ")[0].toLowerCase()}@example.com`, online: userId !== "usr_alan", activity: null }));
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 export const WORDS = "Here is an answer that arrives word by word so a test can watch it grow and cut it off halfway. ".repeat(3).trim().split(" ");
@@ -48,7 +56,7 @@ export class Gateway {
     /** What nexus.inc's page tells the app: where its session and sign-out are. */
     this.boot = { v: 1, session: "/app/api/session", signOut: "/app/sign-out" };
     // The pages nexus.inc has handed over to the app.
-    this.boot.owns = [{ pattern: "" }, { pattern: "/sessions/:id", not: ["cloud"] }, { pattern: "/settings/preferences" }];
+    this.boot.owns = [{ pattern: "" }, { pattern: "/sessions/:id", not: ["cloud"] }, { pattern: "/settings/preferences" }, { pattern: "/settings/repositories" }];
     /** The person's accounts (`GET /v1/orgs`), the one the last sign-in was for, and how often the list was read. */
     this.orgs = [
       { id: "t_acme", slug: "acme", name: "Acme", kind: "company", role: "member" },
@@ -147,7 +155,9 @@ export class Gateway {
     }
     const bearer = req.headers.authorization?.replace("Bearer ", "");
     if (!bearer || this.expired.has(bearer) || this.withdrawn.has(bearer)) return json(401, { error: { message: "This sign-in has expired", code: "unauthorized" } });
-    if (route === "/v1/tenants/me") return json(200, { user: { id: "usr_ada", ...(this.board ? { name: "Ada Lovelace", email: "ada@example.com" } : { name: "Sam Rivera", email: "sam@example.com" }) }, tenant: { id: "ten_acme", name: "Acme", kind: "company" }, role: "owner", permissions: ["org.billing", "spend.read_all", "chat_apps.manage", "provider_keys.manage", "referrals.read"] });
+    if (route === "/v1/tenants/me") return json(200, { user: { id: "usr_ada", ...(this.board ? { name: "Ada Lovelace", email: "ada@example.com" } : { name: "Sam Rivera", email: "sam@example.com" }) }, tenant: { id: "ten_acme", name: "Acme", kind: "company" }, role: "owner", permissions: ["org.billing", "spend.read_all", "chat_apps.manage", "provider_keys.manage", "referrals.read", "repositories.manage", "review.configure"] });
+    if (route === "/v1/github/app") return json(200, { configured: true, slug: "nexus-app", installUrl: "https://github.com/apps/nexus-app/installations/new" });
+    if (route === "/v1/github/repositories") return json(200, REPOSITORIES);
     if (route === "/v1/presence") return json(200, { members: PEOPLE, showOnline: true });
     // The server searches the web with an engine of its own, and the organization allows it.
     if (route === "/v1/orgs/settings") return json(200, { "webSearch.engine": "borrowed" });
