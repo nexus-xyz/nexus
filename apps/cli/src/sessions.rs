@@ -28,6 +28,13 @@ pub use desktop::{Desktop, exchange};
 #[path = "sessions_cloud.rs"]
 mod cloud;
 pub(crate) use cloud::{Cloud, cloud_command};
+#[cfg(unix)]
+#[path = "sessions_engine.rs"]
+mod engine;
+#[cfg(unix)]
+pub use engine::serve as serve_engine;
+#[cfg(unix)]
+pub(crate) use engine::{engine_command, sign_out as sign_out_of_engine};
 
 pub const SESSIONS_COMMANDS: &[(&str, &str)] = &[
     (
@@ -548,6 +555,29 @@ fn print_shown(ctx: &Context, style: &Style, shown: &Value) {
     }
 }
 
+const START_USAGE: &str =
+    "nexus sessions start \"<prompt>\" [--project P] [--agent A] [--model M] [--mode M] [--name N]";
+
+/// The first message of a start on this computer, once its flags make sense together.
+fn start_prompt(ctx: &Context, rest: &[String], args: &Args) -> Result<String> {
+    let prompt = text_of(ctx, rest.get(1), "first message", START_USAGE)?;
+    person_only(ctx, "start")?;
+    // The cloud start's flags: without --cloud they would be dropped, and the start would not wait or would start in
+    // the wrong place.
+    for flag in ["wait", "timeout", "repo", "idempotency-key", "title"] {
+        if args.flags.contains_key(flag) || args.has(flag) {
+            return usage(
+                format!("--{flag} is for a cloud session; add --cloud, or leave it out."),
+                Some(START_USAGE),
+            );
+        }
+    }
+    if args.has("worktree") && args.has("folder") {
+        return usage("Pick --worktree or --folder, not both.", Some(START_USAGE));
+    }
+    Ok(prompt)
+}
+
 pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool, style: &Style) -> Result<i32> {
     let out = |line: &str| ctx.io.out(line);
     let print = |value: &Value| {
@@ -630,23 +660,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             sessions_wait::command(ctx, style, word, args)
         }
         "start" => {
-            const USAGE: &str =
-                "nexus sessions start \"<prompt>\" [--project P] [--agent A] [--model M] [--mode M] [--name N]";
-            let prompt = text_of(ctx, rest.get(1), "first message", USAGE)?;
-            person_only(ctx, "start")?;
-            // The cloud start's flags: without --cloud they would be dropped, and the start would not wait or would
-            // start in the wrong place.
-            for flag in ["wait", "timeout", "repo", "idempotency-key", "title"] {
-                if args.flags.contains_key(flag) || args.has(flag) {
-                    return usage(
-                        format!("--{flag} is for a cloud session; add --cloud, or leave it out."),
-                        Some(USAGE),
-                    );
-                }
-            }
-            if args.has("worktree") && args.has("folder") {
-                return usage("Pick --worktree or --folder, not both.", Some(USAGE));
-            }
+            let prompt = start_prompt(ctx, rest, args)?;
             let project = project_of(ctx, args.flag_set("project").unwrap_or("."));
             let mut arguments = json!({"project": project, "prompt": prompt});
             for (flag, key) in [

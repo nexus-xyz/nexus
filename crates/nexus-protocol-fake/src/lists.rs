@@ -33,6 +33,21 @@ impl FakeServer {
         rows.filter(|row| takes(filter, row)).collect()
     }
 
+    /// The first push of a watch on the account: all of it.
+    pub(crate) fn start_account(&mut self, sub: u32) {
+        let watch = Watch {
+            session: String::new(),
+            follows: Follows::Account,
+            read: 0,
+        };
+        self.watches.insert(sub, watch);
+        let payload = json!({
+            "reset": true, "more": false, "orgs": self.orgs, "projects": self.projects, "removedOrgs": [],
+            "removedProjects": [],
+        });
+        self.send_to(sub, "accountChanged", payload, None);
+    }
+
     /// The first pushes of a list: every row, in pages. An empty list is one empty page.
     pub(crate) fn start_list(&mut self, sub: u32, filter: WatchSessionsArgs) {
         let rows = self.rows(&filter);

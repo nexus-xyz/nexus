@@ -330,24 +330,31 @@ fn read_at(root: &Path, path: &str, offset: Option<u64>, copy: bool) -> Result<P
 }
 
 fn media_type(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "avif" => "image/avif",
-        "svg" => "image/svg+xml",
-        "pdf" => "application/pdf",
-        "html" | "htm" => "text/html",
-        "md" | "markdown" => "text/markdown",
-        _ => "text/plain",
-    }
+    named_media_type(path).unwrap_or("text/plain")
+}
+
+/// What an image or a document is by its name.
+pub(crate) fn named_media_type(path: &Path) -> Option<&'static str> {
+    Some(
+        match path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "avif" => "image/avif",
+            "svg" => "image/svg+xml",
+            "pdf" => "application/pdf",
+            "html" | "htm" => "text/html",
+            "md" | "markdown" => "text/markdown",
+            _ => return None,
+        },
+    )
 }
 
 /// Document associations only. Selecting an output must not turn an executable into a launch button.

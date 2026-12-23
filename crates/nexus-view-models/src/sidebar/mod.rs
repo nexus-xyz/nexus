@@ -85,6 +85,8 @@ pub struct Row {
     pub name: Option<String>,
     /// The server keeps a name for it. False, on an older server: do not offer one.
     pub keeps_name: bool,
+    /// The coding agent that works in it, as the server names it ("claude"). None: a chat.
+    pub agent: Option<String>,
     /// How far it is indented: 0 at the top, one more under each parent.
     pub depth: usize,
     pub mark: Mark,
@@ -277,8 +279,11 @@ impl<'a> Reading<'a> {
             let pinned = |row: &&SessionRow| arrangement.pinned(row);
             lists::arrange(&mut rows, order, pinned, |row| &row.id);
         }
-        // An answer moves a chat, as in Desktop.
-        chats.sort_by_cached_key(|row| latest_first(&row.updated_at, row));
+        // A question moves a chat, and so does its answer. A new name or model does not: only `updated_at` tells of those.
+        chats.sort_by_cached_key(|row| {
+            let used = row.acted_at.iter().chain(&row.attention_at).max_by_key(|at| millis(at));
+            latest_first(used.unwrap_or(&row.updated_at), row)
+        });
         let tree = self.tree(&rows);
         let folded = !self.searching && arrangement.folded.contains(&key);
         let mark = folded
@@ -356,6 +361,7 @@ impl<'a> Reading<'a> {
             title: title.to_owned(),
             name: row.name.clone().filter(|name| !name.is_empty()),
             keeps_name: row.name.is_some(),
+            agent: row.agent.clone(),
             depth,
             mark,
             state: State::of(row, attention, mark),

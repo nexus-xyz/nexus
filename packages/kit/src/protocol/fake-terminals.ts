@@ -1,6 +1,6 @@
 // The fake engine's terminals, as the Rust fake's (crates/nexus-protocol-fake/src/terminals.rs). A terminal echoes what
 // the person writes to it, and a scenario writes the rest.
-import type { JsonObject } from "./conformance";
+import type { Json, JsonObject } from "./conformance";
 import { Refusal } from "./fake-refusal";
 import { encode } from "./fake-workspace";
 
@@ -9,6 +9,14 @@ export class FakeTerminal {
   private driver: "person" | "agent";
   private private = false;
   private exitCode?: number;
+  private command?: string;
+  private background = false;
+  /** The agent got the result of the last `share`. */
+  private shared = false;
+  private startedAt?: string;
+  private endedAt?: string;
+  /** Closed after it ended. `restore` brings it back. */
+  offTheList = false;
   private kept = new Uint8Array();
   /** The bytes before `kept` that are gone. */
   private dropped = 0;
@@ -22,7 +30,34 @@ export class FakeTerminal {
     private readonly createdAt: string,
   ) {
     this.title = kind;
-    this.driver = kind === "shell" ? "person" : "agent";
+    this.driver = kind === "shell" || state === "awaitingUser" ? "person" : "agent";
+    if (state === "running") this.startedAt = createdAt;
+  }
+
+  /** Sets the command it runs, which is its title too. */
+  runs(command: Json | undefined): this {
+    if (typeof command === "string") {
+      this.command = command;
+      this.title = command;
+    }
+    return this;
+  }
+
+  /** The person opened it. The agent waits for no command of theirs. */
+  opened(command: Json | undefined): this {
+    this.driver = "person";
+    this.background = this.kind === "command" && typeof command === "string";
+    return this.runs(command);
+  }
+
+  get isEndedCommand(): boolean {
+    return this.kind === "command" && !this.isOpen;
+  }
+
+  /** A new terminal that asks the person about a command they declined. */
+  askAgain(id: string, command: Json | undefined, at: string): FakeTerminal {
+    if (this.state !== "declined") throw this.wrongState();
+    return new FakeTerminal(id, this.kind, "awaitingUser", this.cols, this.rows, at).runs(command ?? this.command);
   }
 
   get head(): number {
@@ -52,6 +87,11 @@ export class FakeTerminal {
       createdAt: this.createdAt,
     };
     if (this.exitCode !== undefined) view.exitCode = this.exitCode;
+    if (this.command !== undefined) view.command = this.command;
+    if (this.startedAt !== undefined) view.startedAt = this.startedAt;
+    if (this.endedAt !== undefined) view.endedAt = this.endedAt;
+    if (this.background) view.background = true;
+    if (this.shared) view.shared = true;
     return view;
   }
 
@@ -76,9 +116,16 @@ export class FakeTerminal {
     return out;
   }
 
-  end(state: string, exitCode?: number): void {
+  end(state: string, at: string, exitCode?: number): void {
     this.state = state;
     this.exitCode = exitCode;
+    if (this.startedAt !== undefined) this.endedAt = at;
+  }
+
+  /** The server keeps nothing of what it printed so far. */
+  private forget(): void {
+    this.dropped = this.head;
+    this.kept = new Uint8Array();
   }
 
   /** Refuses what only a running terminal takes, such as keys. */
@@ -92,22 +139,33 @@ export class FakeTerminal {
     this.rows = rows;
   }
 
-  change(change: JsonObject): void {
+  change(change: JsonObject, at: string): void {
     const command = this.kind === "command";
     const waits = command && this.state === "awaitingUser";
     const runs = command && this.state === "running";
     if (change.kind === "rename") this.title = String(change.title);
-    else if (change.kind === "run" && waits) {
+    else if (change.kind === "run" && waits && (change.expected ?? this.command) === this.command) {
       this.state = "running";
-      if (typeof change.command === "string") this.title = change.command;
-    } else if (change.kind === "decline" && waits) this.end("declined");
-    else if (change.kind === "stop" && runs) this.end("interrupted");
+      this.startedAt = at;
+      this.private = change.private === true;
+      this.runs(change.command);
+    } else if (change.kind === "decline" && waits) this.end("declined", at);
+    else if (change.kind === "stop" && runs) this.end("interrupted", at);
     else if (change.kind === "take" && runs) this.driver = "person";
     else if (change.kind === "return" && runs && !this.private) this.driver = "agent";
     else if (change.kind === "hide" && runs) {
       this.private = true;
+      this.shared = false;
       this.driver = "person";
-    } else if (change.kind === "share" && command && this.private) this.private = false;
+      this.forget();
+    } else if (change.kind === "share" && command && this.private) {
+      this.shared = typeof change.result === "string";
+      if (!this.shared) {
+        this.private = false;
+        this.forget();
+      }
+    } else if (change.kind === "background" && runs && this.command !== undefined) this.background = change.on === true;
+    else if (change.kind === "restore" && this.offTheList) this.offTheList = false;
     else throw this.wrongState();
   }
 
