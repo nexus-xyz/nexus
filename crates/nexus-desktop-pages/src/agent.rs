@@ -75,7 +75,6 @@ pub fn build(
     })
 }
 
-mod brief;
 mod child_cards;
 mod composer;
 mod contact_card;
@@ -83,7 +82,6 @@ mod remembered;
 mod runs_on;
 mod sign_in;
 mod text_card;
-mod watch_card;
 #[cfg(any(test, feature = "test-support"))]
 pub use contact_card::{ACCOUNTS_PATH as CARD_ACCOUNTS, SETTINGS_WEB as CARD_SETTINGS};
 /// The rules, and the drawing the browser app shares, at the paths they had here.
@@ -94,11 +92,13 @@ pub use nexus_assistant::reactions::{Reactions, Tapback};
 pub use nexus_assistant::thread_layout::{Item, label as time_label};
 use nexus_assistant::{reactions, thread_layout};
 pub use nexus_desktop_assistant::thread::*;
+use nexus_desktop_assistant::thread_brief::{self, BriefState, Briefed};
 pub use nexus_desktop_assistant::thread_cards::{Decides, EditBoxes};
 use nexus_desktop_assistant::thread_cards::{first_open, starters};
 use nexus_desktop_assistant::thread_composer::{ComposerBox, Composes as _};
 use nexus_desktop_assistant::thread_links;
 use nexus_desktop_assistant::thread_message::{self, Thread};
+use nexus_desktop_assistant::thread_watch::{Watches, Watching};
 use nexus_desktop_core::agent_cards::Decision;
 
 /// Who the first open greets: the first word of their name, and whether this is their Personal account.
@@ -190,9 +190,8 @@ pub struct AgentPage {
     open_view: Option<crate::assistant_views::Open>,
     /// How a desktop session card's `nexus://new?` link opens: a New session draft, never sent (A1·5).
     open_draft: Option<OpenDraft>,
-    /// Where each watch proposal in the thread stands (A3·b, `watch_card.rs`), and the Keep calls in flight.
-    watch_stands: HashMap<(usize, usize), watch_card::Stand>,
-    _watch_keeps: Vec<Task<()>>,
+    /// Where each watch proposal in the thread stands (A3·b, `thread_watch.rs`), and the Keep calls in flight.
+    watches: Watches,
     /// The texts Nexus prepared, each a card that finds the contact and opens Messages (`text_card.rs`). The Mac only.
     texts: text_card::TextCards,
     /// The thread's quick replies and link cards, read when the thread changes (`thread_links.rs`).
@@ -206,8 +205,8 @@ pub struct AgentPage {
     step: Entity<thread_links::StepLine>,
     /// Voice mode's pane while a call is open, and until an answer still coming has landed.
     voice: Option<(Entity<crate::voice::VoicePane>, Subscription)>,
-    /// Today's morning brief (A1), at the top of the thread (`brief.rs`).
-    brief: brief::BriefState,
+    /// Today's morning brief (A1), at the top of the thread (`thread_brief.rs`).
+    brief: BriefState,
     /// A login Nexus asks to use waits over the chat for the person's answer (A8·b), as on Passwords and payments.
     vault: Entity<crate::assistant_views::VaultPage>,
     _subscriptions: Vec<Subscription>,
@@ -369,8 +368,7 @@ impl AgentPage {
             window_id: window.window_handle().window_id(),
             open_view: None,
             open_draft: None,
-            watch_stands: HashMap::new(),
-            _watch_keeps: Vec::new(),
+            watches: Watches::default(),
             texts: text_card::TextCards::default(),
             links: thread_links::Links::default(),
             arcs: HashMap::new(),
@@ -378,7 +376,7 @@ impl AgentPage {
             _forgetting: HashMap::new(),
             step: cx.new(|_| thread_links::StepLine::default()),
             voice: None,
-            brief: brief::BriefState::default(),
+            brief: BriefState::default(),
             _subscriptions: subscriptions,
         };
         page.read_brief(window, cx);
@@ -826,7 +824,7 @@ impl AgentPage {
         self._resend = None;
         self.arrivals = Arrivals::default();
         self.picking = None;
-        self.watch_stands.clear();
+        self.watches.clear();
         self.texts.clear();
         // The cards of the conversation left go, with their poll; this one's load beside its read-back.
         self.children = child_cards::ChildCards::default();
@@ -848,6 +846,11 @@ impl AgentPage {
     }
 
     /// Put the keys in the message box: the page shows again, ready for typing.
+    /// The person came back to the page: a brief an hour old is read again.
+    pub fn brief_on_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Briefed::brief_on_return(self, window, cx);
+    }
+
     pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |state, cx| state.focus(window, cx));
     }
@@ -1111,22 +1114,25 @@ impl Thread for AgentPage {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        // A watch Nexus proposes (A3·b): its line, then the card. Nothing is kept until Keep.
-        if let (Message::Notice { text, .. }, Some(proposal)) =
-            (message, nexus_desktop_core::agent_watches::notice_proposal(message))
-        {
-            let line = bubble(palette, false).child(text.clone());
-            let column = v_flex()
-                .w_full()
-                .items_start()
-                .gap(px(4.))
-                .child(self.nexus_bubble(key, line, palette, cx))
-                .child(self.watch_card(key, &proposal, palette, cx));
-            return Some(column.into_any_element());
+        // A watch Nexus proposes (A3·b): its line, then the card.
+        if let Some(proposal) = self.proposal(key, message, palette, cx) {
+            return Some(proposal);
         }
         // "Remembered" with its note: only the quiet row, with Undo.
         self.remembered_rows(key, palette, cx)
             .map(IntoElement::into_any_element)
+    }
+}
+
+impl Briefed for AgentPage {
+    fn brief_state(&mut self) -> &mut BriefState {
+        &mut self.brief
+    }
+}
+
+impl Watching for AgentPage {
+    fn watches(&mut self) -> &mut Watches {
+        &mut self.watches
     }
 }
 
@@ -1155,7 +1161,7 @@ impl Render for AgentPage {
         }
         // Nexus writes first (A1·A): today's brief opens the thread.
         if let Some(shown) = &self.brief.shown {
-            thread = thread.child(brief::row(shown, palette));
+            thread = thread.child(thread_brief::row(shown, palette));
         }
         // The sessions this conversation started: one live card each, above everything else in the thread.
         if !self.pane.loading {

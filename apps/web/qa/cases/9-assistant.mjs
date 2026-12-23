@@ -96,6 +96,20 @@ export default {
     await app.wait(500); await app.quiet(); await t.shot("approved");
   },
 
+  async "the morning brief, and a watch"(t) {
+    const day = new Date().toISOString().slice(0, 10);
+    t.gateway.serveAssistant().brief = { day, at: `${day}T07:58:00.000Z`, head: "Good morning, Sam.", lines: ["Two reviews wait for you.", "Grace is out until Monday."] };
+    const app = await t.open("/acme/agent");
+    t.check(has(await holds(app, "Good morning"), "Two reviews wait"), "the brief opens the thread");
+    await app.quiet(); await t.shot("brief");
+    await ask(app, "Tell me when it merges");
+    await holds(app, "I can watch it"); await app.quiet(); await t.shot("proposed");
+    t.check(t.gateway.assistant.kept.length === 0, "nothing is kept before Keep");
+    await app.click(...KEEP);
+    t.check(await until(app, () => t.gateway.assistant.kept.length === 1), "Keep goes to the server");
+    await app.wait(400); await app.quiet(); await t.shot("kept");
+  },
+
   async "a skill and something to read"(t) {
     const app = await open(t);
     await field(app); await app.page.keyboard.type("/we"); await app.wait(400); await app.quiet(); await t.shot("skills");
@@ -147,4 +161,5 @@ function stopButton(app) { const { width, height } = app.page.viewportSize(); re
 const MODEL = [460, 755];
 const FAST = [500, 576];
 
+const KEEP = [492, 600];
 const APPROVE = [840, 385];

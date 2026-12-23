@@ -246,3 +246,31 @@ fn a_skill_from_the_menu_goes_with_the_question(cx: &mut TestAppContext) {
     assert_eq!(asked[0]["skill"], "web");
     assert_eq!(said(&app, cx), ["/web What do they cost?"]);
 }
+
+#[gpui_kit::test]
+fn a_watch_nexus_proposes_is_kept_when_the_person_says_so(cx: &mut TestAppContext) {
+    let (app, _server, _, cx) = signed_in(None, cx);
+    let service = serve(&app, cx);
+    click("assistant", cx);
+    let brief = json!({"brief": {
+        "day": "2026-12-23", "at": "2026-12-23T07:58:00.000Z", "head": "Good morning.", "lines": ["Two reviews wait."],
+    }});
+    service.answer(|call| matches!(call, Call::Brief), 200, brief, cx);
+    assert_eq!(said(&app, cx), ["Good morning.", "Two reviews wait."]);
+
+    ask("Tell me when it merges", &service, cx);
+    let watch = json!({
+        "target": {"kind": "pull", "repo": "acme/web", "number": 12}, "every": false, "said": "Tell me when it merges",
+        "cadence": "hourly", "days": 7, "tells": ["push"],
+    });
+    let notice = json!({
+        "kind": "notice", "topic": "watches", "state": "proposed", "text": "I can watch it.", "watch": watch,
+    });
+    let reply = json!({"conversation": "c-1", "messages": [notice]});
+    let whole = vec![head(200, "text/event-stream"), event("done", reply), Chunk::End];
+    service.send(ASK, whole, cx);
+    let keeps = |call: &Call| matches!(call, Call::KeepWatch { .. });
+    assert_eq!(service.calls(keeps), 0, "nothing is kept before Keep");
+    click("agent-watch-keep", cx);
+    assert_eq!(service.calls(keeps), 1);
+}

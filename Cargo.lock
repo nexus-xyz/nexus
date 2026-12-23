@@ -6163,6 +6163,7 @@ dependencies = [
  "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "serde_json",
+ "web-time",
 ]
 
 [[package]]

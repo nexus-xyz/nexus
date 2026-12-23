@@ -20,10 +20,12 @@ use nexus_assistant::gather::{self, Reply};
 use nexus_assistant::pane::{Asks, Call, Chunk, Compaction, Draft, Entry, Pane, Sent, placeholder};
 use nexus_assistant::thread_layout::{self, Item};
 use nexus_desktop_assistant::thread::{self, ROW_GAP, header, notice_error, quiet_ink, time_line};
+use nexus_desktop_assistant::thread_brief::{self, BriefState, Briefed};
 use nexus_desktop_assistant::thread_cards::{Decides, EditBoxes, first_open, starters};
 use nexus_desktop_assistant::thread_composer::{ComposerBox, Composes};
 use nexus_desktop_assistant::thread_links::{Links, StepLine, TurningArc, quick_replies};
 use nexus_desktop_assistant::thread_message::{self, Key, Thread};
+use nexus_desktop_assistant::thread_watch::{Watches, Watching};
 use nexus_desktop_ui::buttons::{self, focusable};
 use nexus_desktop_ui::motion::TypingDots;
 use nexus_desktop_ui::palette::{self, Palette};
@@ -80,6 +82,10 @@ pub struct AssistantPage {
     composer: Entity<TextareaState>,
     /// The model's chip, the `@` and `/` menus and the chips they leave in the box.
     boxed: ComposerBox,
+    /// Today's morning brief, above the thread.
+    brief: BriefState,
+    /// Where each watch that Nexus proposed stands.
+    watches: Watches,
     scroll: ScrollHandle,
     asking: Option<Task<()>>,
     reading: Option<Task<()>>,
@@ -148,6 +154,8 @@ impl AssistantPage {
             typing: cx.new(|_| TypingDots),
             composer,
             boxed: ComposerBox::default(),
+            brief: BriefState::default(),
+            watches: Watches::default(),
             scroll: ScrollHandle::new(),
             asking: None,
             reading: None,
@@ -156,6 +164,7 @@ impl AssistantPage {
             resend: None,
             _composer: [events, keys],
         };
+        page.read_brief(window, cx);
         page.load_model(window, cx);
         if let Some(call) = intro {
             let task = page.run(call, Kind::Intro, window, cx);
@@ -198,6 +207,7 @@ impl AssistantPage {
         self.draft = None;
         self.asking = None;
         self.decisions.clear();
+        self.watches.clear();
         self.edit_boxes = EditBoxes::default();
         self.deciding.clear();
         self.resend = None;
@@ -384,6 +394,10 @@ impl AssistantPage {
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     pub fn spoken(&self) -> Vec<(bool, String)> {
         let mut said = Vec::new();
+        if let Some(brief) = &self.brief.shown {
+            said.push((false, brief.head.clone()));
+            said.extend(brief.lines.iter().map(|line| (false, line.clone())));
+        }
         for entry in &self.pane.entries {
             match entry {
                 Entry::User(text) => said.push((true, text.clone())),
@@ -672,6 +686,28 @@ impl Thread for AssistantPage {
     fn open_draft(&mut self, url: &str, _: &mut Window, cx: &mut Context<Self>) {
         cx.open_url(url);
     }
+
+    fn own_notice(
+        &mut self,
+        key: Key,
+        message: &Message,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.proposal(key, message, palette, cx)
+    }
+}
+
+impl Briefed for AssistantPage {
+    fn brief_state(&mut self) -> &mut BriefState {
+        &mut self.brief
+    }
+}
+
+impl Watching for AssistantPage {
+    fn watches(&mut self) -> &mut Watches {
+        &mut self.watches
+    }
 }
 
 impl Render for AssistantPage {
@@ -696,6 +732,7 @@ impl Render for AssistantPage {
             .when(loading, |thread| {
                 thread.child(nexus_desktop_ui::chat_message::loading(palette))
             })
+            .children(self.brief.shown.as_ref().map(|brief| thread_brief::row(brief, palette)))
             .children(self.opening(palette, cx).filter(|_| !loading))
             .children(rows);
         v_flex()

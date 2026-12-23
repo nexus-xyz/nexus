@@ -4,6 +4,8 @@
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
 #[cfg(any(test, feature = "test-support"))]
+use nexus_desktop_assistant::thread_brief::Briefed as _;
+#[cfg(any(test, feature = "test-support"))]
 use nexus_desktop_assistant::thread_composer::no_model_note;
 use nexus_desktop_assistant::thread_composer::{ComposerBox, Composes};
 #[cfg(any(test, feature = "test-support"))]
@@ -53,6 +55,16 @@ impl Composes for AgentPage {
 /// What the workspace's tests read and press (`workspace/assistant_thread_tests.rs`).
 #[cfg(any(test, feature = "test-support"))]
 impl AgentPage {
+    /// Read the brief now, as an hour away would.
+    pub fn read_brief_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.read_brief(window, cx);
+    }
+
+    /// Today's brief, as the test reads it.
+    pub fn brief(&self) -> Option<&nexus_assistant::agent_brief::Brief> {
+        self.brief.shown.as_ref()
+    }
+
     /// The Auto chip's word, or None while there is no chip.
     pub fn chip_label(&self) -> Option<String> {
         let view = self.boxed.model.as_ref()?;
