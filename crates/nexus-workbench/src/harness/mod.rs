@@ -141,6 +141,8 @@ pub enum AppTools {
     },
     CodexOverride,
     AcpHttp(&'static crate::acp::AppHttp),
+    #[cfg(feature = "muse")]
+    SessionHttp,
     NotOffered,
 }
 

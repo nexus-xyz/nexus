@@ -47,8 +47,9 @@ fn every_row_of_an_answer_hovers_its_turn() {
 
 #[test]
 fn an_edit_rewinds_then_sends_the_new_text() {
+    // Enter leaves its line break in the field.
     assert_eq!(
-        edit_calls("t-1", 7, "fix the bug, gently", 0),
+        edit_calls("t-1", 7, "fix the bug, gently\n", 0),
         Some([
             EditCall::Rewind {
                 thread: "t-1".into(),

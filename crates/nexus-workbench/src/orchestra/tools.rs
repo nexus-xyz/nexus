@@ -1062,6 +1062,8 @@ mod tests {
                 "Grok",
                 #[cfg(feature = "vibe")]
                 "Mistral Vibe",
+                #[cfg(feature = "muse")]
+                "Muse Code",
             ],
             "or",
         );

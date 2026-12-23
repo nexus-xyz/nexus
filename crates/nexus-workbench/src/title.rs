@@ -232,6 +232,11 @@ impl Protocol for Titled {
         self.inner.app_http_capability(probe);
     }
 
+    #[cfg(feature = "muse")]
+    fn project_trusted(&mut self, check: crate::muse::ProjectCheck) {
+        self.inner.project_trusted(check);
+    }
+
     fn app_http_discovery(&mut self, discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {
         self.inner.app_http_discovery(discovered);
     }
@@ -301,8 +306,8 @@ impl Protocol for Titled {
         self.inner.live_steering()
     }
 
-    fn quiet_after(&self) -> Option<std::time::Duration> {
-        self.inner.quiet_after()
+    fn wake_at(&self, last_line: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        self.inner.wake_at(last_line)
     }
 
     fn quiet(&mut self) -> Vec<Out> {

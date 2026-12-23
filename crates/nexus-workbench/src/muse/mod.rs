@@ -3,11 +3,17 @@
 mod account;
 mod driver;
 mod initialize;
+mod redact;
+mod session;
+mod trust;
 mod wire;
 
 pub use account::{Account, ApiKey, read_account};
 pub(crate) use driver::Driver;
 pub use initialize::initialize;
+pub(crate) use redact::Redactor;
+pub use trust::ProjectCheck;
+pub(crate) use trust::{ProjectTrust, hooks_refusal, scan, turned_on};
 pub use wire::{Connection, Id, Message, RpcError};
 
 use std::collections::HashMap;
