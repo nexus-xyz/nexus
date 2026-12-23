@@ -34,7 +34,9 @@ use crate::pages::ui;
 use crate::palette::Palette;
 use crate::ui::tooltip::Tip as _;
 pub(super) use nexus_desktop_settings::change::{RowStatus, SAVED_FOR};
-use nexus_desktop_settings::frame::{self, disc, icon16, nav_row, nav_sub_row, nav_sub_rows, nav_sub_rows_height};
+use nexus_desktop_settings::frame::{
+    self, dest_icon, disc, icon16, nav_row, nav_sub_row, nav_sub_rows, nav_sub_rows_height,
+};
 
 /// The shell's state, kept in `SettingsState` while the window lives.
 type AccountScope = (String, String, String);
@@ -1278,25 +1280,7 @@ impl Workspace {
                     shell.nav_scroll.scroll_to_item(list.len());
                 }
                 list.push(
-                    h_flex()
-                        .id(SharedString::from(format!("settings-hit-{ix}")))
-                        .min_h(px(40.))
-                        .px(px(8.))
-                        .py(px(4.))
-                        .gap(px(8.))
-                        .rounded(px(8.))
-                        .cursor_pointer()
-                        .when(ix == picked, |row| row.bg(palette.selected))
-                        .hover(|style| style.bg(palette.hover))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .child(div().text_size(px(13.)).text_color(palette.strong).child(hit.label))
-                                .child(div().text_size(px(11.)).text_color(palette.faint).child(crumbs)),
-                        )
-                        .when(locked, |row| row.child(ui::requires_sign_in(palette)))
-                        .when(web, |row| row.child(glyph(Lucide::ArrowUpRight, palette.faint)))
+                    frame::hit_row(ix, hit.label, crumbs, ix == picked, locked, web, palette)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.settings.shell.selected = ix;
                             this.open_hit(&chosen, window, cx);
@@ -1380,54 +1364,11 @@ impl Workspace {
                         .into_any_element(),
                     None => disc(initials, palette).into_any_element(),
                 };
-                let role = account.map(|account| role_label(&account.role)).unwrap_or("");
+                let role = account.map(|account| frame::role_label(&account.role)).unwrap_or("");
                 (lead, name, role.into())
             }
         };
         frame::part_label(lead, name, right, palette)
-    }
-}
-
-fn role_label(role: &str) -> &'static str {
-    match role {
-        "owner" => "Owner",
-        "admin" => "Admin",
-        "member" => "Member",
-        _ => "",
-    }
-}
-
-fn dest_icon(dest: Dest) -> Lucide {
-    match dest {
-        Dest::Account => Lucide::CircleUser,
-        Dest::Assistant => Lucide::BotMessageSquare,
-        Dest::Preferences => Lucide::SlidersHorizontal,
-        Dest::Computer => Lucide::Laptop,
-        Dest::CloudMachines | Dest::CloudPolicy => Lucide::Cloud,
-        Dest::Installed => Lucide::Blocks,
-        Dest::KeepAwake => Lucide::Clock,
-        Dest::Schedules => Lucide::AlarmClock,
-        Dest::Privacy => Lucide::Lock,
-        Dest::Subscriptions => Lucide::Bot,
-        Dest::ApiKeys => Lucide::KeyRound,
-        Dest::Developer => Lucide::Blocks,
-        Dest::LocalProviders => Lucide::KeyRound,
-        Dest::Devices => Lucide::Smartphone,
-        // Connections: the person's own accounts. Integrations: the organization's rules for them.
-        Dest::Integrations => Lucide::Plug,
-        Dest::ConnectorRules => Lucide::Blocks,
-        Dest::Referrals => Lucide::Gift,
-        Dest::General => Lucide::Building2,
-        Dest::Members | Dest::Teams => Lucide::Users,
-        Dest::Policy | Dest::Providers => Lucide::ShieldCheck,
-        Dest::Usage | Dest::Budgets => Lucide::ChartColumn,
-        Dest::Billing => Lucide::Wallet,
-        Dest::Repositories => Lucide::FolderGit2,
-        Dest::Audit => Lucide::ScrollText,
-        Dest::Skills => Lucide::Sparkles,
-        Dest::Slack => Lucide::MessageSquare,
-        Dest::Design => Lucide::Eye,
-        Dest::Data => Lucide::Archive,
     }
 }
 
