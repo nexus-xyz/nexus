@@ -131,6 +131,7 @@ const ACTIONS: Option<&str> = Some("actions");
 const WORKSPACE: Option<&str> = Some("workspace");
 const FULL_WORKSPACE: Option<&str> = Some("fullWorkspace");
 const TERMINALS: Option<&str> = Some("terminals");
+const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
 
 operations! {
     /// Answers `{now}`.
@@ -156,6 +157,10 @@ operations! {
     /// The projects the person can see.
     ListProjects = "listProjects" (ListProjectsArgs => ListProjectsAnswer) {
         scope: Some("projects.use"), level: Stable, servers: Both, feature: None, changes_state: false, pushes: []
+    }
+    /// Adds a folder on the engine's computer as a project. A folder that is one already gives that project.
+    AddProject = "addProject" (AddProjectArgs => ProjectAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: None, changes_state: true, pushes: []
     }
     /// Organizations and projects, then each change.
     WatchAccount = "watchAccount" (Empty => WatchAnswer) {
@@ -260,6 +265,11 @@ operations! {
     AnswerUiRequest = "answerUiRequest" (AnswerUiRequestArgs => Empty) {
         scope: None, level: Internal, servers: Both, feature: None, changes_state: false, pushes: []
     }
+    /// Signs the local engine in to an account.
+    // No idempotency key, as `refreshAuth`: signing in twice changes nothing more, and no token goes in the store.
+    SignInEngine = "signInEngine" (SignInEngineArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: None, changes_state: false, pushes: []
+    }
     /// A page of the entries in a folder.
     ListSessionFiles = "listSessionFiles" (ListSessionFilesArgs => ListSessionFilesAnswer) {
         scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
@@ -321,7 +331,7 @@ operations! {
         pushes: []
     }
     /// The session's terminals: the person's shells and the shared commands.
-    ListTerminals = "listTerminals" (SessionArgs => ListTerminalsAnswer) {
+    ListTerminals = "listTerminals" (ListTerminalsArgs => ListTerminalsAnswer) {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: false,
         pushes: []
     }
@@ -355,6 +365,11 @@ operations! {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
         pushes: []
     }
+    /// What the agent typed in a shared shell, as the engine recorded it.
+    ListAgentInputs = "listAgentInputs" (ListAgentInputsArgs => ListAgentInputsAnswer) {
+        scope: None, level: Internal, servers: Both, feature: COMMAND_HISTORY, changes_state: false,
+        pushes: []
+    }
 }
 
 /// Operations whose level is lower for now than the spec's, with the spec's level. Each has a shape that is not the
@@ -375,16 +390,8 @@ pub struct PlannedOp {
     pub feature: Option<&'static str>,
 }
 
-/// The operations the spec names that have no types yet.
-pub const PLANNED: &[PlannedOp] = &[PlannedOp {
-    name: "signInEngine",
-    after: "answerUiRequest",
-    summary: "Signs the local engine in to an account.",
-    scope: None,
-    level: Level::Internal,
-    servers: Servers::Engine,
-    feature: None,
-}];
+/// The operations the spec names that have no types yet. None now.
+pub const PLANNED: &[PlannedOp] = &[];
 
 /// The pushes, with their payload schemas.
 pub const PUSHES: &[(&str, SchemaFn)] = &[

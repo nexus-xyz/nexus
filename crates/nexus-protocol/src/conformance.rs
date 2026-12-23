@@ -71,6 +71,9 @@ pub enum Need {
     ConnectsOut,
     /// Gateway's side of a person's computer: a session whose `where` has `online`, and an `emit` with `computer`.
     Computer,
+    /// The server is the engine of a person's computer: an app signs it in, and adds its folders as projects.
+    /// `$var:folder` is a folder on it.
+    OwnComputer,
 }
 
 /// The fake server's state at the start.
@@ -239,6 +242,9 @@ pub struct SetupTerminal {
     /// What it wrote so far.
     #[serde(default)]
     pub output: String,
+    /// What the agent typed in it so far.
+    #[serde(default, rename = "agentInputs", skip_serializing_if = "Vec::is_empty")]
+    pub agent_inputs: Vec<String>,
 }
 
 /// One step. Each runs on the current connection.
@@ -592,6 +598,8 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "computer/03-waiting-message",
     "computer/04-switched-off",
     "computer/05-owner-only",
+    "engine/01-sign-in",
+    "engine/02-add-project",
     "start/01-resolve",
     "start/02-refused",
     "start/03-narrowed",
@@ -605,6 +613,8 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "terminals/07-share-a-result",
     "terminals/08-one-command",
     "terminals/09-ask-again",
+    "terminals/10-agent-inputs",
+    "terminals/11-history-pages",
     "tools/01-list",
     "tools/02-ui-prompt",
     "tools/03-ui-ends",

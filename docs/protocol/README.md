@@ -79,6 +79,9 @@ Calls about different resources do not wait for each other.
 
 - So `sendSessionMessage` followed by `interruptSession` does what it says.
   An interrupt never waits behind a slow `pull`.
+- An app that watches a session gets the answer to its command before the pushes that the command caused.
+  `answerUiRequest` keeps this order too. Three commands can wait for an agent, so their pushes can come first:
+  `sendSessionMessage`, `configureSession` and `rewindSession`.
 - A program that reads no keys can keep `writeTerminal` waiting. So `closeTerminal`, and `changeTerminal` with `stop`,
   can run before the calls sent before them. On the engine they wait 1 second first.
 - Reads have no order. A read sees every change that answered before the read was sent.
@@ -111,8 +114,8 @@ The server answers:
 - `features` names optional parts. A server sends a feature's messages only to an app that listed it.
   An app uses a server feature only when the server listed it.
 - A server lists `workspace` and `terminals` when it offers those operations.
-- `fullWorkspace` and `sharedCommands` name later additions to the two. A server without one ignores its arguments,
-  so an app sends them only to a server that lists it.
+- `fullWorkspace`, `sharedCommands` and `commandHistory` name later additions to the two. A server without one ignores
+  its arguments, so an app sends them only to a server that lists it.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -143,7 +146,12 @@ Local engine:
   The engine asks the person once, through an app that offers `consent`. The answer to the hello waits for the person.
   This guards against mistakes, not attacks.
 - Signing the engine in is the internal operation `signInEngine`.
+  It names Gateway, the person's token and the organization, and it changes no setting of the engine.
+  Only an app on the same computer can call it. It has no `idempotencyKey`, so no token goes in the engine's store.
   An engine with no sign-in answers `engine_signed_out` to calls that need the account.
+- A Nexus app adds a folder as a project with the internal operation `addProject`.
+  It sets `picked` only when the person chose the folder themselves. The engine then trusts the folder,
+  but only when the app is on the same computer. A folder from another device is added and waits for the person's yes.
 - An engine that starts with no app connected reads the sign-in and settings the Nexus app saved on that computer.
   It only reads them. A sign-in from a connected app replaces it.
 - A change of organization applies to new sessions only.
@@ -173,6 +181,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `whoami` | The person and their current organization. | Gateway | none | stable |
 | `listOrgs` | The person's organizations. | Gateway | `org.read` | stable |
 | `listProjects` | The projects the person can see. | both | `projects.use` | stable |
+| `addProject` | Adds a folder on the engine's computer as a project. A folder that is one already gives that project. | engine | none | internal |
 | `watchAccount` | Organizations and projects, then each change. | Gateway | `org.read` | beta |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
 | `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |
@@ -199,6 +208,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |
 | `answerUiRequest` | Answers a request that the server sent to this app. | both | none | internal |
 | `signInEngine` | Signs the local engine in to an account. | engine | none | internal |
+| `listAgentInputs` | What the agent typed in a shared shell, as the engine recorded it. | both | none | internal |
 
 <!-- /protocol.json -->
 
@@ -610,7 +620,10 @@ Shared commands:
 - `openTerminal` with `command` runs it once in the person's shell. With `shared: true` the agent can read it.
 - With `record: true` the terminal is only a record: the agent's own tools ran the command, or the engine restarted.
   It takes only `rename`, `restore` and `closeTerminal`.
-- An engine lists every open command, and the last 200 that ended.
+- `listTerminals` gives every open terminal, and the last 200 commands that ended. With `commandHistory`, `next` is the
+  cursor of the page with older ones.
+- With `commandHistory`, `agentInputs` counts how many times the agent typed in a shared shell.
+  `listAgentInputs` gives the last inputs, for the person to check. What the person types is not recorded.
 - No push says that the list changed. List again when the session's events move, and after your own calls.
 
 Access:

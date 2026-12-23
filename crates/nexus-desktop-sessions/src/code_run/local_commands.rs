@@ -6,22 +6,25 @@
 //! answer. That is so when the engine is away or too old, when the protocol has no word for the act, and when the
 //! engine refused. An act whose answer was lost never goes twice: it goes again with the same key.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use nexus_host::typed_input::Typed;
 use nexus_protocol::args::{
-    AnswerSessionPromptArgs, ChangeQueuedMessageArgs, QueueChange, SendSessionMessageArgs, SessionCommandArgs,
-    UploadAttachmentArgs,
+    AnswerSessionPromptArgs, ChangeQueuedMessageArgs, QueueChange, RewindSessionArgs, SendSessionMessageArgs,
+    SessionCommandArgs, UploadAttachmentArgs,
 };
 use nexus_protocol::error::ErrorObject;
+use nexus_protocol::hello::Feature;
 use nexus_protocol::ops::{
-    AnswerSessionPrompt, ChangeQueuedMessage, InterruptSession, Operation, SendSessionMessage, StopSession,
-    UploadAttachment,
+    AnswerSessionPrompt, ChangeQueuedMessage, InterruptSession, Operation, RewindSession, SendSessionMessage,
+    StopSession, UploadAttachment,
 };
 use nexus_protocol::prompt_events::{always_suggestion, session_suggestion};
 use nexus_protocol::turns::Decision as Asked;
+use nexus_protocol::wire::Seq;
 use nexus_protocol_client::{CallError, Client, Status};
 use nexus_workbench::event::{Decision, WbEvent};
 use nexus_workbench::turn_results::message_turn_id;
@@ -151,6 +154,7 @@ impl SessionLogs {
             "wb_interrupt",
             "wb_stop",
             "wb_approve",
+            "wb_rewind_message",
             "wb_queue_cancel",
             "wb_queue_edit",
             "wb_queue_move",
@@ -172,10 +176,18 @@ impl SessionLogs {
             }
             "wb_interrupt" => return self.interrupt(id, || true).await,
             "wb_stop" if !args.restart => return self.stop(id).await,
-            "wb_approve" if args.answers.is_none() => {
+            "wb_rewind_message" => return self.rewind(id, args.seq?).await,
+            "wb_approve" => {
                 let request = args.request_id?;
                 return self
-                    .answer(id, &request, args.decision?, args.message, args.suggestion)
+                    .answer(
+                        id,
+                        &request,
+                        args.decision?,
+                        args.message,
+                        args.suggestion,
+                        args.answers.as_ref(),
+                    )
                     .await;
             }
             "wb_queue_move" => return self.move_queued(id, args.seq?, args.before).await,
@@ -255,7 +267,21 @@ impl SessionLogs {
         did(change::<StopSession>(&client, &on(id), || true).await)
     }
 
-    /// The answer to a prompt. `suggestion`: the rule to keep, by its place in the prompt's event.
+    /// Takes the conversation back to before the person's message `seq`.
+    pub(super) async fn rewind(&self, id: &str, seq: i64) -> Did {
+        let client = self.client()?;
+        let args = RewindSessionArgs {
+            session: id.into(),
+            to: Seq(u64::try_from(seq).ok()?),
+            idempotency_key: Client::new_key(),
+        };
+        // The engine stops the agent first. Stop must not wait behind that.
+        let _on_its_way = self.on_its_way(id);
+        did(change::<RewindSession>(&client, &args, || true).await)
+    }
+
+    /// The answer to a prompt. `suggestion`: the rule to keep, by its place in the prompt's event. `answers`: the
+    /// answer to each question, when the agent asked some.
     pub(super) async fn answer(
         &self,
         id: &str,
@@ -263,21 +289,31 @@ impl SessionLogs {
         decision: Decision,
         message: Option<String>,
         suggestion: Option<usize>,
+        answers: Option<&Map<String, Value>>,
     ) -> Did {
+        let answers = match answers {
+            Some(answers) => Some(entries(answers)?),
+            None => None,
+        };
         let decision = match (decision, suggestion) {
             (Decision::Deny, None) => Asked::Deny,
             // With words, the engine takes an answer to a question for the answer of each of its questions.
-            (Decision::Allow, None) if message.is_none() => Asked::Allow,
+            (Decision::Allow, None) if message.is_none() || answers.is_some() => Asked::Allow,
             (Decision::AllowSession, Some(rule)) => self.rule(id, request, rule)?,
             _ => return None,
         };
         let client = self.client()?;
+        // An older engine drops `answers`, and takes the message for the answer to every question. One that has
+        // `fullWorkspace`, which came later, knows them.
+        if answers.is_some() && !client.hello()?.features.contains(&Feature::FullWorkspace) {
+            return None;
+        }
         let args = AnswerSessionPromptArgs {
             session: id.into(),
             request_id: request.into(),
             decision,
             message,
-            answers: None,
+            answers,
             idempotency_key: Client::new_key(),
         };
         did(change::<AnswerSessionPrompt>(&client, &args, || true).await)
@@ -323,6 +359,19 @@ impl SessionLogs {
     fn typed(&self, key: &str, authority: Option<String>) -> Option<Typed> {
         Some(self.news()?.typed(key, authority?))
     }
+}
+
+/// The answers of a form (`question_answers`) in the protocol's shape. None: one is neither words nor a list of them.
+fn entries(answers: &Map<String, Value>) -> Option<BTreeMap<String, Vec<String>>> {
+    let words = |value: &Value| value.as_str().map(str::to_owned);
+    let given = answers.iter().map(|(question, answer)| {
+        let entries = match answer {
+            Value::Array(entries) => entries.iter().map(words).collect::<Option<_>>()?,
+            answer => vec![words(answer)?],
+        };
+        Some((question.clone(), entries))
+    });
+    given.collect()
 }
 
 /// The number, from 1, that puts `message` just before `before`, or last. None: `before` does not wait any more.
