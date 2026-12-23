@@ -3,6 +3,8 @@
 use gpui_kit::{Modifiers, TestAppContext, VisualTestContext};
 
 use super::*;
+use crate::cloud::settings::Next;
+use crate::composer::Kept;
 use crate::model_menu::Offer;
 
 const OPUS: &str = "anthropic/claude-opus-5-5";
@@ -156,6 +158,33 @@ fn a_new_session_starts_with_what_the_person_picked(cx: &mut TestAppContext) {
         json!({"agent": "codex", "model": GPT, "effort": "high", "mode": "plan"})
     );
     assert!(server.calls("configureSession").is_empty());
+}
+
+/// A session must not start with more rights than the person picked before the page loaded again.
+#[gpui_kit::test]
+fn a_reload_keeps_the_picks_of_the_next_session(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = open(None, cx);
+    press("launch-project", &mut server, cx);
+    press("launch-opens-pr_1", &mut server, cx);
+    pick_model("codex", &mut server, cx);
+    press("model-chip", &mut server, cx);
+    press("mode-plan", &mut server, cx);
+    let kept = app
+        .read_with(cx, |app, cx| app.to_keep(cx).json())
+        .expect("something to keep");
+    // The page that comes next has nothing picked.
+    app.update(cx, |app, cx| {
+        app.cloud.update(cx, |cloud, _| cloud.pick_next(Next::default()));
+        app.start_from(Kept::read(&kept), cx);
+    });
+    settle(&mut server, cx);
+    assert_eq!(shown(&app, cx), says([GPT, "", "plan"]));
+    // Its sign-in ends, and the page keeps what it has once more.
+    app.update(cx, |app, cx| app.asked(Err(Failure::SignedOut), &Route::default(), cx));
+    cx.run_until_parked();
+    app.read_with(cx, |app, cx| {
+        assert_eq!(app.to_keep(cx).next.code.mode.as_deref(), Some("plan"))
+    });
 }
 
 #[gpui_kit::test]

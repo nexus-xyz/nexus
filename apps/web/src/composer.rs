@@ -8,6 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, Entity, KeyBinding, Window, actions, div};
 use serde::{Deserialize, Serialize};
 
+use crate::cloud::settings::Next;
 use crate::images::{Attached, Message};
 
 actions!(composer, [NextControl, PreviousControl, PageUp, PageDown, Stop]);
@@ -48,6 +49,8 @@ pub struct Kept {
     pub texts: HashMap<String, String>,
     /// The project the next new session starts in.
     pub project: Option<String>,
+    /// The model of the next chat, and the settings of the next Code session.
+    pub next: Next,
 }
 
 impl Kept {
@@ -217,6 +220,7 @@ mod tests {
         let kept = Kept {
             texts: drafts.save("typed since", sending),
             project: Some("pr_1".into()),
+            next: Next::default(),
         };
         let read = Kept::read(&kept.json().expect("some text"));
         assert_eq!(read, kept);

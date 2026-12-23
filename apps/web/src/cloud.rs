@@ -177,7 +177,10 @@ impl Cloud {
         if let Some(client) = self.client.take() {
             client.close();
         }
+        // The person comes back to what they picked, as to the message that waits.
+        let next = std::mem::take(&mut self.settings.next);
         *self = Cloud::new(cx);
+        self.settings.next = next;
         cx.notify();
     }
 
@@ -509,7 +512,7 @@ impl Cloud {
         if let Some(project) = project {
             return self.start_code(chat, client, project, cx);
         }
-        let made = make_chat(self.settings.chat_model.clone());
+        let made = make_chat(self.settings.next.model.clone());
         let web_search = self.web_search;
         let chat = chat.clone();
         cx.spawn(async move |this, cx| {

@@ -574,9 +574,7 @@ impl NexusWeb {
         self.phase = Phase::Ready;
         #[cfg(target_family = "wasm")]
         if let Some(kept) = self.org.as_deref().and_then(browser::drafts) {
-            let kept = Kept::read(&kept);
-            self.drafts = Drafts::restore(kept.texts);
-            self.start.project = kept.project;
+            self.start_from(Kept::read(&kept), cx);
         }
         self.new_chat_draft(cx);
         let same_org = route.org.is_none() || route.org == self.org;
@@ -595,6 +593,14 @@ impl NexusWeb {
             .then(|| crate::notice::explain(&Failure::SignedOut, online()).into());
     }
 
+    /// Takes over what the page before kept.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub(crate) fn start_from(&mut self, kept: Kept, cx: &mut Context<Self>) {
+        self.drafts = Drafts::restore(kept.texts);
+        self.start.project = kept.project;
+        self.cloud.update(cx, |cloud, _| cloud.pick_next(kept.next));
+    }
+
     /// What the next page of this tab needs of this one.
     pub(crate) fn to_keep(&self, cx: &App) -> Kept {
         Kept {
@@ -602,6 +608,7 @@ impl NexusWeb {
                 .drafts
                 .save(&self.composer.read(cx).value(), self.cloud.read(cx).sending(cx)),
             project: self.start.project.clone(),
+            next: self.cloud.read(cx).next().clone(),
         }
     }
 
