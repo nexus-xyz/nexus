@@ -505,7 +505,7 @@ fn category_and_provider_filters_keep_the_toolbar_aligned_and_scrollable(cx: &mu
     workspace.update_in(cx, |workspace, _, cx| {
         let max = workspace.models_page.makers_scroll.max_offset().x;
         assert!(max > px(0.), "maker strip must scroll instead of clipping: {max:?}");
-        workspace.models_page.makers_scroll.set_offset(point(max, px(0.)));
+        workspace.models_page.makers_scroll.set_offset(point(-max, px(0.)));
         cx.notify();
     });
     draw(cx);
