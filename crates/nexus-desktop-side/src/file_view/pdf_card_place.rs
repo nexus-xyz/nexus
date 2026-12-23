@@ -35,21 +35,22 @@ pub(super) struct Around<'a> {
 }
 
 /// The offset from `around.first`'s top left at which to put a card `card` big: the candidate (`CANDIDATES`) covering the
-/// fewest glyphs, the earlier on a tie, each kept inside the page.
+/// fewest glyphs, the earlier on a tie, each kept inside the page. A candidate that covers the passage's own lines (a
+/// margin spot pushed back onto the text by a narrow margin) loses to any that does not.
 pub(super) fn offset(around: &Around, card: [f32; 2]) -> [f32; 2] {
     let [left, top, ..] = around.first;
     let column = around.glyphs.iter().fold(None, |column: Option<(f32, f32)>, glyph| {
         Some(column.map_or((glyph[0], glyph[2]), |(l, r)| (l.min(glyph[0]), r.max(glyph[2]))))
     });
-    let mut best: Option<(usize, [f32; 2])> = None;
+    let mut best: Option<((bool, usize), [f32; 2])> = None;
     for spot in CANDIDATES {
         let Some(at) = at(spot, around, column, card) else {
             continue;
         };
         let at = keep_inside(at, card, around.page);
-        let covered = covered(at, card, around.glyphs);
-        if best.is_none_or(|(fewest, _)| covered < fewest) {
-            best = Some((covered, at));
+        let score = (on_passage(at, card, around, column), covered(at, card, around.glyphs));
+        if best.is_none_or(|(least, _)| score < least) {
+            best = Some((score, at));
         }
     }
     let at = best.map_or([left, around.bottom + GAP], |(_, at)| at);
@@ -73,6 +74,16 @@ fn at(spot: Spot, around: &Around, column: Option<(f32, f32)>, card: [f32; 2]) -
 
 fn keep_inside([x, y]: [f32; 2], card: [f32; 2], page: [f32; 2]) -> [f32; 2] {
     [x.min(page[0] - card[0]).max(0.), y.min(page[1] - card[1]).max(0.)]
+}
+
+/// Whether the card at `at` overlaps the passage's lines: its first line from where the passage starts, and every line
+/// under it down to `around.bottom` across the text's column.
+fn on_passage(at: [f32; 2], card: [f32; 2], around: &Around, column: Option<(f32, f32)>) -> bool {
+    let [left, top, right, first_bottom] = around.first;
+    let (column_left, column_right) = column.unwrap_or((left, right));
+    let overlaps = |[l, t, r, b]: [f32; 4]| l < at[0] + card[0] && r > at[0] && t < at[1] + card[1] && b > at[1];
+    overlaps([left, top, right, first_bottom])
+        || (around.bottom > first_bottom && overlaps([column_left, first_bottom, column_right, around.bottom]))
 }
 
 /// How many glyphs the card at `at` overlaps.
@@ -156,6 +167,25 @@ mod tests {
         );
         let below = keep_inside([0., 118.], card, page);
         assert_eq!(covered(below, card, &glyphs), 20, "below would have covered two lines");
+    }
+
+    #[test]
+    fn a_margin_too_narrow_never_pushes_the_card_onto_its_own_passage() {
+        // Text 60 points wide on a page 100 wide: a card 40 wide fits in neither margin. The passage is the last four
+        // glyphs of a line, so the outer (right) margin spot, pushed back inside the page, lands on it; every spot
+        // covers eight glyphs, and the tie would go to that one.
+        let glyphs = text(20., 100., 8);
+        let mut around = around(&glyphs, [100., 300.], 3);
+        around.first[0] = glyphs[36][0];
+        around.outer_right = true;
+        let card = [40., 20.];
+        let [x, y] = offset(&around, card);
+        let at = [around.first[0] + x, around.first[1] + y];
+        assert!(!on_passage(at, card, &around, Some((20., 80.))), "{at:?}");
+        assert_eq!(covered(at, card, &glyphs), 8, "and still the fewest glyphs");
+        let pushed = keep_inside([86., 148.], card, [100., 300.]);
+        assert!(on_passage(pushed, card, &around, Some((20., 80.))));
+        assert_eq!(covered(pushed, card, &glyphs), 8);
     }
 
     #[test]
