@@ -406,7 +406,7 @@ impl Cloud {
 
     /// Ends a session: its agent stops, and it stays here to read.
     pub fn end(&mut self, id: &str, cx: &mut Context<Self>) {
-        let args = SessionCommandArgs {
+        let args = nexus_protocol::args::SessionCommandArgs {
             session: id.to_owned(),
             idempotency_key: Client::new_key(),
         };
