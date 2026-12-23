@@ -10,6 +10,7 @@ use nexus_workbench::{
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
+use super::session_logs::SessionLogs;
 use super::{AcpRunner, CodeRunner, local_session_projection as project, upload};
 use crate::{attachments::Draft, services::browser_calls::Guard};
 
@@ -41,6 +42,8 @@ pub struct LocalSessions {
     engine: Engine,
     acp: Option<AcpRunner>,
     keep_running: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The engine over the core protocol, for what the person does. None: the older way only.
+    core: Option<Arc<SessionLogs>>,
 }
 
 impl CodeRunner {
@@ -49,7 +52,11 @@ impl CodeRunner {
     }
 
     pub fn local_sessions(&self) -> LocalSessions {
-        LocalSessions::new(self.api.clone(), self.acp_runner(), self.keep_running.clone())
+        let sessions = LocalSessions::new(self.api.clone(), self.acp_runner(), self.keep_running.clone());
+        LocalSessions {
+            core: Some(self.session_logs()),
+            ..sessions
+        }
     }
 }
 
@@ -64,6 +71,7 @@ impl LocalSessions {
             engine,
             acp,
             keep_running,
+            core: None,
         }
     }
 
@@ -274,6 +282,11 @@ impl LocalSessions {
             }
             return acp.prompt(id.to_owned(), text.trim_end().to_owned()).await;
         }
+        if let Some(core) = &self.core
+            && let Some(sent) = core.send(id, text, attachments, queued, authority.clone()).await
+        {
+            return sent;
+        }
         let files = upload(&self.engine, id, attachments).await?;
         let images = crate::attachments::session_images(attachments);
         let send = self.engine.send_files_as(id, text, images, files, queued);
@@ -284,12 +297,22 @@ impl LocalSessions {
         if let Some(acp) = self.custom_for(&id)? {
             return acp.interrupt(id).await;
         }
+        if let Some(core) = &self.core
+            && let Some(stopped) = core.interrupt(&id, || true).await
+        {
+            return stopped;
+        }
         self.engine.interrupt(&id).await
     }
 
     pub async fn stop(&self, id: String) -> Result<(), String> {
         if let Some(acp) = self.custom_for(&id)? {
             return acp.stop(id).await;
+        }
+        if let Some(core) = &self.core
+            && let Some(stopped) = core.stop(&id).await
+        {
+            return stopped;
         }
         self.engine.stop(&id).await
     }
@@ -300,6 +323,11 @@ impl LocalSessions {
             return acp
                 .interrupt_guarded(id, Arc::new(move || !keep_running() && valid()))
                 .await;
+        }
+        if let Some(core) = &self.core
+            && let Some(stopped) = core.interrupt(&id, || valid()).await
+        {
+            return stopped;
         }
         self.engine.interrupt_guarded(&id, valid.as_ref()).await
     }
@@ -330,9 +358,27 @@ impl LocalSessions {
             }
             return acp.decide(id, request, decision == Decision::Allow).await;
         }
+        if let Some(core) = &self.core
+            && answers.is_none()
+            && let Some(answered) = core.answer(&id, &request, decision, message.clone(), suggestion).await
+        {
+            return answered;
+        }
         self.engine
             .approve(id, request, decision, message, suggestion, answers)
             .await
+    }
+
+    /// What the person changes about a session, as [`LocalSessions::update`] and over the core protocol where it has
+    /// the words.
+    pub(super) async fn change(&self, args: UpdateArgs) -> Result<(), String> {
+        if !is_custom_thread_id(&args.thread_id)
+            && let Some(core) = &self.core
+            && let Some(changed) = core.change_session(&args).await
+        {
+            return changed;
+        }
+        self.update(args).await.map(drop)
     }
 
     pub async fn update(&self, args: UpdateArgs) -> Result<LocalSession, String> {

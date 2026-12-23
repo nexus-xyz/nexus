@@ -413,6 +413,11 @@ impl Cloud {
         }
     }
 
+    /// The engine's connection, for what only its sessions have.
+    pub(super) fn engine_link(&self) -> Option<&Link> {
+        self.link.get().and_then(Option::as_ref)
+    }
+
     /// Bounds every request by a wait's deadline and the time its last read may take.
     pub(crate) fn until(mut self, deadline: Instant) -> Cloud {
         self.until = Some(deadline + LAST_READ);
