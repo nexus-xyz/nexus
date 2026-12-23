@@ -4,6 +4,7 @@
 //! [`sidebar::Sidebar`] is the list of sessions. Its rules are plain functions that Desktop's own sidebar calls too:
 //! [`lists`] (order, drops and the first five), [`families`] (linked sessions), [`sections`] and [`find`].
 //! [`limit::LimitBar`] is the bar of a session that its plan's usage limit stopped.
+//! [`waiting::resume`] is what lets the messages go that wait for the person.
 //!
 //! [`session::SessionView`] is one session: its state in words and the replies that stream, held back by "Show replies".
 //! It follows a [`nexus_session_store::SessionStore`].
@@ -21,5 +22,6 @@ mod row;
 pub mod sections;
 pub mod session;
 pub mod sidebar;
+pub mod waiting;
 
 pub use row::millis;

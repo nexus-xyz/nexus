@@ -156,14 +156,19 @@ pub fn facts(agent: SessionAgent) -> AgentFacts {
         },
         #[cfg(feature = "copilot")]
         SessionAgent::Copilot => AgentFacts {
-            native_commands: false,
+            native_commands: true,
             skill_probe: None,
-            effort_selection: false,
+            effort_selection: true,
             persistent_effort: false,
             usual_efforts: &[],
-            offered_modes: &[PermissionMode::Default],
+            offered_modes: &[
+                PermissionMode::Default,
+                PermissionMode::Plan,
+                PermissionMode::Auto,
+                PermissionMode::BypassPermissions,
+            ],
             default_mode: PermissionMode::Default,
-            no_auto_reason: Some("GitHub Copilot has no Auto mode in this build."),
+            no_auto_reason: None,
             uses_simple_approvals: false,
             local_only: true,
         },
@@ -222,6 +227,9 @@ pub fn mode_change_requires_restart(agent: SessionAgent, started: PermissionMode
         // Its reviewer starts with the process.
         #[cfg(feature = "grok")]
         SessionAgent::Grok => (started == PermissionMode::Auto) != (next == PermissionMode::Auto),
+        // Plan runs without subagents.
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => (started == PermissionMode::Plan) != (next == PermissionMode::Plan),
         _ => {
             let _ = (started, next);
             false

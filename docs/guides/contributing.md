@@ -96,7 +96,7 @@ If many tests fail with "too many open files", raise the limit first: `ulimit -n
 
 Locally, run only the tests of the modules you changed: add the module path as a filter.
 For example, `cargo test --locked -p nexus-desktop-gpui workspace::sidebar::`.
-CI runs the full suites in the table on every pull request. Do not run them locally.
+CI runs the full suites in the table on every pull request that is ready for review. Do not run them locally.
 Look at a failure outside your change only when CI reports it.
 
 | Part | Full suite (CI) | CI workflow |
@@ -104,11 +104,12 @@ Look at a failure outside your change only when CI reports it.
 | One shared crate | `cargo test --locked -p nexus-agents` | `crates.yml` |
 | All shared crates | `cargo test --locked --workspace --exclude nexus-desktop-gpui --exclude nexus-cli` | `crates.yml` |
 | Desktop app | `cargo test --locked -p nexus-desktop-gpui` | `desktop.yml` |
-| CLI | `cargo test --locked -p nexus-cli --no-default-features` | `cli.yml` |
+| CLI | `cargo test --locked -p nexus-cli` | `cli.yml` |
 | Kit and phone app | `npm ci`, then `npm test` | `mobile.yml` |
 | Architecture check | `python3 apps/desktop/scripts/architecture_check.py` | `architecture.yml` |
 
 CI runs the Rust tests with `cargo nextest run`. Either runner works locally.
+The merge queue also runs the CLI suite with `--no-default-features`.
 
 How to write each kind of test:
 

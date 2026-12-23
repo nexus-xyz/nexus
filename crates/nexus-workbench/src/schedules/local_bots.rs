@@ -154,10 +154,11 @@ pub fn new_thread(claim: &Value, orchestration: bool) -> std::result::Result<New
         provider: None,
         text: claim["prompt"].as_str().unwrap_or_default().to_string(),
         images: vec![],
-        worktree: workbench["worktree"]
-            .as_bool()
-            .unwrap_or(false)
-            .then(NewWorktree::default),
+        // In a folder of repositories, the one a moved schedule names (`repo`), as its own runs take it.
+        worktree: workbench["worktree"].as_bool().unwrap_or(false).then(|| NewWorktree {
+            repo: workbench["repo"].as_str().map(str::to_string),
+            ..NewWorktree::default()
+        }),
         parent: None,
         orchestration,
         fast: false,

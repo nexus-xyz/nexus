@@ -20,6 +20,7 @@ import { Icon } from "@/icon";
 import { NavIcon, NavRow, SessionMark, SUBSESSION_INDENT } from "@/nav-row";
 import { PressScale } from "@/press-scale";
 import { ProviderMark } from "@/provider-mark";
+import { agentMaker } from "@/providers";
 import { sessionDetail, sessionHref, sessionKey, sessionTitle, useSessionHistory, type UnifiedSession } from "@/session-history";
 import { RowMenu, type RowAction } from "@/row-menu";
 import { SearchPanel } from "@/search-panel";
@@ -29,12 +30,6 @@ import { ACCESSIBILITY_FONT_SCALE } from "@/text-size";
 import { useToast } from "@/toast";
 import { useSessionPins } from "@/use-session-pins";
 import { font, text, useTheme } from "@/theme";
-
-/** The agents' marks in the filter, as their providers draw them. */
-const AGENT_MARKS = new Map<string, string>([
-  ["claude", "anthropic/claude"], ["claude-code", "anthropic/claude"],
-  ["codex", "openai/codex"], ["nexus", "nexus/auto"], ["gemini-cli", "google/gemini"],
-]);
 
 /** A row's action that opens a sheet waits for the long-press menu to close: iOS's context menu, Android's sheet. */
 const AFTER_ROW_MENU_MS = Platform.OS === "ios" ? 400 : 250;
@@ -298,11 +293,10 @@ export default function Sessions() {
         {agents.length ? <>
           <SheetTitle>Agent</SheetTitle>
           <SheetRow label="Every agent" tone={agent === null ? "primary" : "normal"} onPress={() => choose(() => setAgent(null))} />
-          {agents.map(({ id, label }) => {
-            const mark = AGENT_MARKS.get(id);
-            return <SheetRow key={id} label={label} tone={agent === label ? "primary" : "normal"} leading={mark ? <ProviderMark model={mark} /> : undefined}
-              onPress={() => choose(() => setAgent(label))} />;
-          })}
+          {agents.map(({ id, label }) => (
+            <SheetRow key={id} label={label} tone={agent === label ? "primary" : "normal"} leading={<ProviderMark model={agentMaker(id)} />}
+              onPress={() => choose(() => setAgent(label))} />
+          ))}
         </> : null}
         <SheetTitle>More</SheetTitle>
         <SheetRow label="Archived sessions" onPress={() => { haptic("tap"); setOptions(false); router.push("/archived"); }} />

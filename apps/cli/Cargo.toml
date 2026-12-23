@@ -89,6 +89,8 @@ tokio-tungstenite.workspace = true
 portable-pty = "=0.9.0"
 # `openable` parses links as browsers do.
 url.workspace = true
+# `nexus schedules` shows a schedule's times in this computer's zone, as nexus-workbench computes them (its version).
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 
 # Windows opens links with ShellExecuteW, never through cmd.exe, which reads `&`, `|`, `^` and `%NAME%` in a link.
 # The workspace forbids unsafe code, so the call is this crate's.
