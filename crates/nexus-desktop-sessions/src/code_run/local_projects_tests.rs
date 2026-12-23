@@ -104,6 +104,16 @@ async fn a_picked_folder_becomes_a_project_over_the_protocol() {
         .expect_err("no folder");
     assert_eq!(app.api().project_add(none, true).await.map(drop), Err(refused));
 
+    for path in [
+        app.folder().to_string_lossy().as_ref(),
+        "~",
+        "picked",
+        "/no/such/folder",
+    ] {
+        let listed = logs.folders(path).await.expect("the engine did it");
+        assert_eq!(listed, app.api().dirs(path.into()).await, "{path}");
+    }
+
     // The older way says why: this is no full path, and here the person went to another workspace.
     assert_eq!(logs.add_project("picked", &|| true).await, None);
     let late = folder("late");
@@ -132,4 +142,5 @@ async fn an_older_engine_leaves_it_to_the_older_way() {
             .await,
         None
     );
+    assert_eq!(logs.folders("~").await, None);
 }
