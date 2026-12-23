@@ -468,8 +468,10 @@ async fn a_save_never_writes_over_what_the_person_did_not_see() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_changes_are_the_same_as_in_gits_own_patch() {
     let rig = rig().await;
-    let head = git(&rig.folder, &["rev-parse", "HEAD"]);
-    let commit = json!({"kind": "commit", "id": head});
+    let first = git(&rig.folder, &["rev-parse", "HEAD"]);
+    let commit = json!({"kind": "commit", "id": first});
+    git(&rig.folder, &["switch", "--quiet", "--create", "work"]);
+    git(&rig.folder, &["commit", "--quiet", "-m", "New logo", "logo.png"]);
     for source in [json!({"kind": "uncommitted"}), json!({"kind": "branch"}), commit] {
         let ours = rig.get("wb_diff", json!({"threadId": "t1", "source": source})).await;
         let source: DiffSource = serde_json::from_value(source).expect("a source");
