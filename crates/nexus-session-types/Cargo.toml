@@ -12,13 +12,15 @@ license = "MIT"
 
 # Portable only: no tokio, no file system, no processes. The browser app's wasm32 lint (`web.yml`) keeps it so.
 [dependencies]
+# The pieces of an uploaded file (`attachment_upload.rs`).
+base64 = "0.22"
 # The words for a limit's reset time. No `clock`: the caller gives the time and the zone.
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 nexus-agents.workspace = true
 nexus-providers.workspace = true
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
-# The key of an agent's artwork (`profile_image.rs`).
+# The key of an agent's artwork (`profile_image.rs`), of a draft and of an uploaded file.
 sha2 = "0.11"
 
 [features]

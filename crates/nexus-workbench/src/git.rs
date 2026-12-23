@@ -10,6 +10,8 @@ use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+pub use nexus_session_types::source_host::PullRequestInfo;
+
 pub mod editor;
 mod force_remove;
 
@@ -561,24 +563,6 @@ pub fn has_branch(repo: &Path, name: &str) -> bool {
         &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")],
     )
     .is_ok()
-}
-
-/// An open pull request of the repository, as the GitHub CLI lists it (or a GitLab merge request, as `glab` does).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PullRequestInfo {
-    pub number: u64,
-    pub title: String,
-    pub url: String,
-    /// The author's GitHub (or GitLab) login.
-    pub author: String,
-    /// Its branch.
-    pub head: String,
-    /// The branch it targets.
-    pub base: String,
-    /// Where it lives; absent: GitHub.
-    #[serde(default, skip_serializing_if = "Host::is_github")]
-    pub host: Host,
 }
 
 /// How long a GitHub (or GitLab) CLI call may take before it is given up on (and killed with what it started).
