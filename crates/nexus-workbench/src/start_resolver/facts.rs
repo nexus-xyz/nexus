@@ -18,6 +18,9 @@ pub struct StartFacts {
     pub gateway_models: Vec<Model>,
     /// The organization lets sessions run on a person's own plan. False when that is not known.
     pub plans_allowed: bool,
+    /// Gateway did not say if it lets them. A plan that the caller asks for is not refused then: the launch checks it.
+    #[cfg_attr(test, serde(default))]
+    pub plans_unheard: bool,
     /// Gateway's answer to `GET /v1/agents/access`. None: it gave none.
     pub access: Option<Value>,
     /// The agents this computer is signed in to a plan of.

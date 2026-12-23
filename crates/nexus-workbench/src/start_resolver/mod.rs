@@ -56,6 +56,7 @@ pub fn resolve(intent: &StartIntent, facts: &StartFacts) -> Result<ResolveSessio
         name: name.into(),
     };
     Ok(ResolveSessionStartAnswer {
+        account: None,
         choices: StartChoices {
             place: places,
             agent: offered

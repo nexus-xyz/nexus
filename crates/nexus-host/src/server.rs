@@ -508,6 +508,10 @@ pub struct SignInBody {
     /// service keeps what it had. Settings' later saves come as `host_accounts` (`nexus_workbench::accounts::SERVICE_CALL`).
     #[serde(default)]
     pub accounts: Option<Vec<nexus_workbench::accounts::Choice>>,
+    /// Settings' prefix for the branches of new worktrees. Absent (an older app): the service keeps what it had.
+    /// Settings' later saves come with the worktree folders ([`WorktreeRoots`]).
+    #[serde(default, rename = "branchPrefix")]
+    pub branch_prefix: Option<String>,
 }
 
 /// Everything a connection needs.
@@ -551,6 +555,9 @@ impl Server {
 struct WorktreeRoots {
     worktrees: PathBuf,
     reviews: PathBuf,
+    /// The prefix of new worktrees' branches. An older app says none.
+    #[serde(default, rename = "branchPrefix")]
+    branch_prefix: Option<String>,
 }
 
 impl Server {
@@ -575,7 +582,10 @@ impl Server {
         self.api
             .workbench()
             .set_worktree_roots(Some(roots.worktrees), Some(roots.reviews));
-        Ok(())
+        match roots.branch_prefix {
+            Some(prefix) => self.api.workbench().set_branch_prefix(&prefix),
+            None => Ok(()),
+        }
     }
 }
 
@@ -921,6 +931,11 @@ impl Server {
         let workbench = self.api.workbench().clone();
         if let Some(choices) = &body.accounts {
             workbench.apply_account_choices(choices);
+        }
+        if let Some(prefix) = &body.branch_prefix
+            && let Err(error) = workbench.set_branch_prefix(prefix)
+        {
+            eprintln!("nexus-host: the branch prefix of the app's settings: {error}");
         }
         workbench.set_scope(&body.scope);
         // Once per run: the list of lost sessions is taken by the first call.
@@ -2082,6 +2097,7 @@ pub(crate) mod tests {
         let older: SignInBody = serde_json::from_value(json!({ "gateway": "https://gw", "token": "t", "scope": "s" }))
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(older.accounts, None);
+        assert_eq!(older.branch_prefix, None);
         assert!(parse_choices(json!({ "agent": "claude" })).is_err());
     }
 

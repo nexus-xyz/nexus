@@ -2,16 +2,17 @@
 //! picks and fields, the plan waiting for an answer, the tool requests, the secret card, a queued edit and the open
 //! menu. The app makes its fields and their subscriptions, draws it and answers (`workspace/code_dock.rs`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::*;
 use nexus_desktop_models::agent_questions::{PLAN_TOOL, QUESTION_TOOL, plan_of};
 use nexus_desktop_sessions::code::Block;
+use nexus_desktop_transcript::prompts::{plan::plan_body, question::QuestionDraft};
 
-/// How many questions one request carries at most (Claude Code's limit): one answer field each.
-pub const QUESTIONS: usize = 4;
+/// A plan's title, and how many questions one request carries, at their old path.
+pub use nexus_desktop_transcript::prompts::{plan::plan_title, question::QUESTIONS};
 
 /// The dock's menus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,14 +56,10 @@ pub struct Dock {
     pub hovered: Option<QueueRow>,
     /// Nexus commands typed during the turn, in order: they run when it ends (the app's `slash.rs`).
     pub commands: Vec<nexus_desktop_models::slash::QueuedCommand>,
-    /// The options picked, by question.
-    pub picked: HashMap<String, Vec<String>>,
-    /// The questions answered (also) with your own words.
-    pub custom: HashMap<String, bool>,
+    /// The answers picked to the agent's questions, and the question on the card.
+    pub question: QuestionDraft,
     /// The request the picks are for: another request starts them again.
     pub draft_for: Option<String>,
-    /// The question on the card when there are several; `questions.len()` is the review.
-    pub step: usize,
     /// The step changed: the keys go back to the card, off the field the last step hid.
     pub refocus: bool,
     pub permissions: crate::permission_queue::PermissionQueue,
@@ -101,10 +98,8 @@ impl Dock {
             acting: HashSet::new(),
             hovered: None,
             commands: Vec::new(),
-            picked: HashMap::new(),
-            custom: HashMap::new(),
+            question: QuestionDraft::default(),
             draft_for: None,
-            step: 0,
             refocus: false,
             permissions: Default::default(),
             plan: None,
@@ -143,9 +138,7 @@ impl Dock {
         };
         if self.draft_for.as_ref() != Some(request_id) {
             self.draft_for = Some(request_id.clone());
-            self.picked.clear();
-            self.custom.clear();
-            self.step = 0;
+            self.question = QuestionDraft::default();
             self.menu = None;
             // A question replaces the composer: the card takes the keys, so its number keys work at once.
             self.refocus = tool == QUESTION_TOOL;
@@ -165,51 +158,3 @@ impl Dock {
         }
     }
 }
-
-/// The plan's first heading, or its first line, without the Markdown (`planTitle`).
-pub fn plan_title(plan: &str) -> Option<String> {
-    let lines: Vec<&str> = plan.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    let line = lines.iter().find(|line| heading(line).is_some()).or(lines.first())?;
-    let mut title = heading(line).unwrap_or(line).trim();
-    for prefix in ["proposed plan", "plan"] {
-        if title.len() > prefix.len()
-            && title.is_char_boundary(prefix.len())
-            && title[..prefix.len()].eq_ignore_ascii_case(prefix)
-        {
-            let rest = title[prefix.len()..].trim_start();
-            if let Some(rest) = rest.strip_prefix([':', '-', '–', '—']) {
-                title = rest.trim();
-            }
-        }
-    }
-    let title: String = title.chars().filter(|c| !matches!(c, '*' | '_' | '`')).collect();
-    let title = title.trim().to_string();
-    (!title.is_empty()).then_some(title)
-}
-
-/// A Markdown heading's text (`# Title`), or None for another line.
-fn heading(line: &str) -> Option<&str> {
-    let hashes = line.chars().take_while(|c| *c == '#').count();
-    ((1..=6).contains(&hashes) && line[hashes..].starts_with(char::is_whitespace)).then(|| line[hashes..].trim())
-}
-
-/// The plan under its title: without the heading the title came from, when that heading leads (`planBody`).
-pub fn plan_body(plan: &str) -> String {
-    let lines: Vec<&str> = plan.lines().collect();
-    let Some(first) = lines.iter().position(|line| !line.trim().is_empty()) else {
-        return plan.to_string();
-    };
-    if heading(lines[first].trim()).is_none() {
-        return plan.to_string();
-    }
-    lines[first + 1..]
-        .iter()
-        .skip_while(|line| line.trim().is_empty())
-        .copied()
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-#[cfg(test)]
-#[path = "dock_tests.rs"]
-mod tests;
