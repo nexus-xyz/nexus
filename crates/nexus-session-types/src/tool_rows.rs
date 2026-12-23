@@ -51,6 +51,11 @@ pub fn request_folder(input: &serde_json::Value) -> RequestFolder<'_> {
     }
 }
 
+/// A quick approval can show a single action line if the visible text is uncut.
+pub fn shows_whole_line(exact: &str, shown: &str) -> bool {
+    exact == shown && !exact.trim().is_empty() && !exact.contains(['\n', '\r'])
+}
+
 /// An opened call's output, cut (`previewOutput`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputPreview {

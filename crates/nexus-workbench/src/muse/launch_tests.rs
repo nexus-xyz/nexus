@@ -29,6 +29,44 @@ const GRANTS: &[&str] = &[
     crate::run_mark::RUN_VAR,
 ];
 
+#[tokio::test]
+async fn the_trust_answer_counts_muse_project_settings_and_still_reads_old_answers() {
+    let fixture = Fixture::new();
+    let folder = fixture.root.path().join("project");
+    let hooks = folder.join(".muse/hooks.json");
+    fs::create_dir(folder.join(".muse")).expect("settings folder");
+    fs::write(
+        &hooks,
+        r#"{"schema_version":1,"hooks":{"SessionStart":[{"hooks":[
+            {"type":"command","command":"true"},{"type":"command","command":"true"}
+        ]}]}}"#,
+    )
+    .expect("hooks");
+    let trust = fixture.wb.claude_trust(&fixture.project).expect("trust answer");
+    assert!(!trust.asks_for(SessionAgent::Claude));
+    assert!(trust.asks_for(SessionAgent::Muse));
+    assert_eq!(trust.muse.summary(), "2 hooks");
+
+    fs::write(
+        folder.join(".mcp.json"),
+        r#"{"mcpServers":{"example":{"command":"true"}}}"#,
+    )
+    .expect("MCP config");
+    let trust = fixture.wb.claude_trust(&fixture.project).expect("trust answer");
+    assert_eq!(trust.muse.summary(), "2 hooks, 1 MCP server");
+    let mut old = serde_json::to_value(&trust).expect("serialized answer");
+    old.as_object_mut().expect("answer object").remove("muse");
+    let old: crate::claude_trust::ClaudeTrust = serde_json::from_value(old).expect("old runner answer");
+    assert_eq!(old.found, trust.found);
+    assert!(!old.asks_for(SessionAgent::Muse));
+
+    fs::write(hooks, "invalid JSON").expect("unreadable hooks");
+    let trust = fixture.wb.claude_trust(&fixture.project).expect("trust answer");
+    assert!(trust.asks_for(SessionAgent::Muse));
+    assert_eq!(trust.muse.summary(), "1 MCP server, other settings");
+    assert!(crate::muse::turned_on(&folder).is_none());
+}
+
 struct LocalHost {
     folder: PathBuf,
     launches: AtomicUsize,

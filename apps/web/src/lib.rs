@@ -46,6 +46,7 @@ pub mod saved;
 mod search;
 mod session_rows;
 mod settings;
+mod settings_pages;
 mod shell;
 mod skills;
 mod start;

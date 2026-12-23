@@ -17,6 +17,9 @@ pub(crate) fn project_instructions(place: Place<'_>, _: &[StoredEvent]) -> Launc
     let folder = if place.review { place.root } else { place.folder };
     Launch {
         instructions: crate::claude_trust::agents_md(folder),
+        limited_project: place
+            .limits_settings(|folder| super::trust::turned_on(place.root, folder))
+            .then(|| place.root.to_path_buf()),
         ..Launch::default()
     }
 }

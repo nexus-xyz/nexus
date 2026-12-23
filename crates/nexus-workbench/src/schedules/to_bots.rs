@@ -45,6 +45,9 @@ pub struct MoveReport {
     pub kept: Vec<(String, String)>,
 }
 
+#[cfg(feature = "muse")]
+pub(crate) const MUSE_BOT_REFUSAL: &str = "Muse Code cannot run bots in this version of Nexus.";
+
 /// The agent id Gateway names `agent` by.
 pub fn agent_id(agent: SessionAgent) -> Option<&'static str> {
     Some(match agent {
@@ -62,7 +65,7 @@ pub fn agent_id(agent: SessionAgent) -> Option<&'static str> {
         #[cfg(feature = "vibe")]
         SessionAgent::Vibe => "vibe",
         #[cfg(feature = "muse")]
-        SessionAgent::Muse => "muse",
+        SessionAgent::Muse => return None,
     })
 }
 
@@ -80,6 +83,14 @@ pub fn bot_body(schedule: &Schedule) -> Option<Value> {
         body["model"] = json!(model);
     }
     Some(body)
+}
+
+fn body_to_move(schedule: &Schedule) -> Result<Value, &'static str> {
+    bot_body(schedule).ok_or(match schedule.agent {
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => MUSE_BOT_REFUSAL,
+        _ => crate::local_acp::LOCAL_ONLY,
+    })
 }
 
 /// The trigger's body, in time zone `timezone` (an IANA name).
@@ -175,9 +186,12 @@ impl Workbench {
                     .push((schedule.id.clone(), "its webhook listens on this computer only".into()));
                 continue;
             }
-            let Some(body) = bot_body(&schedule) else {
-                report.kept.push((schedule.id, crate::local_acp::LOCAL_ONLY.into()));
-                continue;
+            let body = match body_to_move(&schedule) {
+                Ok(body) => body,
+                Err(reason) => {
+                    report.kept.push((schedule.id, reason.into()));
+                    continue;
+                }
             };
             let bot = match gateway.post(nexus_client::bots::BOTS, body).await {
                 Ok(answer) => id_of(&answer),
@@ -360,5 +374,17 @@ mod tests {
         nexus.model = None;
         assert_eq!(bot_body(&nexus).expect("built-in bot")["pays"], "credits");
         assert!(bot_body(&nexus).expect("built-in bot").get("model").is_none());
+    }
+
+    #[cfg(feature = "muse")]
+    #[test]
+    fn a_muse_schedule_stays_a_schedule() {
+        let mut schedule = schedule(When::Manual);
+        schedule.agent = SessionAgent::Muse;
+        schedule.permission_mode = PermissionMode::Auto;
+        assert_eq!(
+            body_to_move(&schedule),
+            Err("Muse Code cannot run bots in this version of Nexus.")
+        );
     }
 }
