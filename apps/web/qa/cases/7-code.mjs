@@ -121,6 +121,15 @@ const shell = both(async (t, scheme) => {
 });
 
 export default {
+  async "paste an image"(t) {
+    const app = await open(t, [...running, ENDED]);
+    await app.type("Look at "); await app.pasteImage(64, 64, "this");
+    const { alert, attached } = await app.until((text) => text.alert !== "", 5000); await app.quiet(); await t.shot("refused");
+    t.check(alert === "Code sessions can't take images in the browser yet.", `the app says why not, got "${alert}"`);
+    t.check((await app.text()).alert === alert, "and it stays when the words come");
+    t.check(attached === "" && (await app.draft()) === "Look at this", "the words copied with it stay");
+  },
+
   "files in light": files.light,
   "files in dark": files.dark,
   "a shell in light": shell.light,

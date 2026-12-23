@@ -18,7 +18,7 @@ use nexus_desktop_values::chat_width::STANDARD_PX as CHAT_WIDTH;
 
 use crate::app::{NexusWeb, narrow};
 use crate::composer::{PageDown, PageUp, Stop};
-use crate::lines::Kind;
+use crate::lines::{Kind, Line};
 use crate::transcript::Move;
 use crate::{direction, fonts};
 
@@ -166,7 +166,7 @@ impl NexusWeb {
             };
         };
         match message.kind {
-            Kind::Question => return self.render_question(index, &message.text, palette, cx),
+            Kind::Question => return self.render_question(index, message, palette, cx),
             Kind::Note | Kind::Error => return note(message.text.clone(), palette).into_any_element(),
             Kind::Answer => {}
         }
@@ -254,8 +254,9 @@ impl NexusWeb {
     }
 
     /// The person's message in its bubble on the right, with Copy under it on hover.
-    fn render_question(&self, index: usize, text: &str, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let text: SharedString = text.to_string().into();
+    fn render_question(&self, index: usize, line: &Line, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let text = line.text.clone();
+        let words = !text.trim().is_empty();
         // Right-to-left text (Arabic, Hebrew, ...) aligns right, as a browser's `dir="auto"` does (`direction`).
         let right = direction::right_to_left(&text);
         v_flex()
@@ -263,12 +264,15 @@ impl NexusWeb {
             .w_full()
             .items_end()
             .gap(px(4.))
-            .child(
-                chat_message::question_bubble(palette)
-                    .when(right, |bubble| bubble.text_right())
-                    .child(MessageText::new(("question-text", index), text)),
-            )
-            .child(self.render_actions(index, false, palette, cx))
+            .when(words, |row| {
+                row.child(
+                    chat_message::question_bubble(palette)
+                        .when(right, |bubble| bubble.text_right())
+                        .child(MessageText::new(("question-text", index), text)),
+                )
+            })
+            .children(line.files.clone().map(|files| note(files, palette).text_right()))
+            .when(words, |row| row.child(self.render_actions(index, false, palette, cx)))
             .into_any_element()
     }
 
@@ -336,11 +340,12 @@ impl NexusWeb {
             )
     }
 
-    /// Desktop's one-line composer. The browser attaches no files yet, so it has the text and Send.
+    /// Desktop's one-line composer: the pasted images, the text and Send.
     fn render_composer(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = self.composer.read(cx).value().trim().is_empty();
         let focused = self.composer.focus_handle(cx).is_focused(window);
-        let ready = !empty && !self.composer_waits();
+        let nothing = empty && self.drafts.images(&self.open().id).is_empty();
+        let ready = !nothing && !self.composer_waits();
         let send = composer::send_circle("send", ready, palette)
             .aria_label("Send")
             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
@@ -351,9 +356,11 @@ impl NexusWeb {
             stacked: self.composer_stacked.clone(),
             attach: None,
             chips: None,
-            tools: self.composer_buttons(send, empty, palette, cx),
+            tools: self.composer_buttons(send, nothing, palette, cx),
         };
-        let shell = composer::composer_shell(false, palette).children(composer::composer_body(true, body));
+        let shell = composer::composer_shell(false, palette)
+            .children(self.render_images(palette, cx))
+            .children(composer::composer_body(true, body));
         Self::takes_paste(crate::composer::keys(), cx)
             .children(self.paste_note.clone().map(|note| crate::paste::note(note, palette)))
             .child(composer::composer_frame(shell, focused, palette))

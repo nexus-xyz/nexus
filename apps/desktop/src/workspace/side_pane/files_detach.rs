@@ -243,7 +243,7 @@ impl Workspace {
             }
             let files = cx.new(|cx| {
                 Files::restore(
-                    crate::side::Place::Here(Ok(folder)),
+                    crate::side::Place::Here(Ok(folder.into())),
                     Default::default(),
                     guard,
                     window,

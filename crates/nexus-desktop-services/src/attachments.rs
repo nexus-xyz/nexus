@@ -1070,7 +1070,7 @@ mod tests {
         assert!(prepared.images.is_empty());
         assert_eq!(
             prepared.image_problem.as_deref(),
-            Some("not an image this browser can read")
+            Some("broken.png is not an image Nexus can read.")
         );
 
         // At most 8 in a message.

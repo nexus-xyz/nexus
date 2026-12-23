@@ -61,7 +61,45 @@ fn seconds(at: &str) -> i64 {
     chrono::DateTime::parse_from_rfc3339(at).map_or(0, |at| at.timestamp())
 }
 
+/// The branch and the commits that the picker offers.
+fn targets(git: SessionGit) -> DiffTargets {
+    let commits = git.commits.into_iter().take(COMMIT_LIMIT).map(|commit| Commit {
+        short: commit.id.chars().take(SHORT_ID).collect(),
+        id: commit.id,
+        subject: commit.subject,
+        author: commit.author,
+        time: seconds(&commit.at.0),
+    });
+    DiffTargets {
+        base: git.base_branch,
+        commits: commits.collect(),
+    }
+}
+
+/// What the Changes view shows beside a diff.
+#[derive(Debug)]
+pub struct GitFacts {
+    pub uncommitted: Option<git::Stat>,
+    /// The turns whose changes were recorded, by their end events' numbers.
+    pub turns: Vec<i64>,
+    pub targets: DiffTargets,
+}
+
 impl CoreWorkspace {
+    /// [`GitFacts`] from one read. None: the server gave none.
+    pub(crate) async fn git_facts(&self) -> Option<GitFacts> {
+        let mut git = self.git(None).await.ok()?;
+        let turns = std::mem::take(&mut git.recorded_turns);
+        Some(GitFacts {
+            uncommitted: git.uncommitted.map(stat),
+            turns: turns
+                .into_iter()
+                .filter_map(|turn| i64::try_from(turn.0).ok())
+                .collect(),
+            targets: targets(git),
+        })
+    }
+
     pub(super) async fn git(&self, repo: Option<&str>) -> Got<SessionGit> {
         let args = GetSessionGitArgs {
             session: self.session.clone(),
@@ -169,17 +207,6 @@ impl CoreWorkspace {
 
     /// `wb_diff_targets`: the branch and the commits that the picker offers.
     pub(super) async fn diff_targets(&self) -> Got<Value> {
-        let git = self.git(None).await?;
-        let commits = git.commits.into_iter().take(COMMIT_LIMIT).map(|commit| Commit {
-            short: commit.id.chars().take(SHORT_ID).collect(),
-            id: commit.id,
-            subject: commit.subject,
-            author: commit.author,
-            time: seconds(&commit.at.0),
-        });
-        json(DiffTargets {
-            base: git.base_branch,
-            commits: commits.collect(),
-        })
+        json(targets(self.git(None).await?))
     }
 }

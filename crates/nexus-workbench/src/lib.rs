@@ -154,6 +154,7 @@ mod provider_retry;
 pub mod provision;
 pub mod pty;
 pub mod pull_link;
+pub mod pull_owner;
 pub mod pushed_branches;
 mod queue_hold;
 mod queue_races;
@@ -6211,6 +6212,12 @@ impl Workbench {
                 }
             }
         };
+        if !first {
+            // It waits in line only now, after its event: an app that read the log in between saw no message wait.
+            self.inner
+                .host
+                .moved(session_feed::Moved::Session(thread_id.to_owned()));
+        }
         if let Some(seq) = parked
             && let Err(error) = self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: true })
         {
