@@ -18,6 +18,8 @@ nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
 # A message edited in place (`state.rs`).
 nexus-desktop-composer = { path = "../nexus-desktop-composer" }
+# The transcript's rows, shared with the browser app.
+nexus-desktop-transcript = { path = "../nexus-desktop-transcript" }
 # A turn's changed files (`answer_files.rs`).
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 # An agent's request for a secret (`secret_card.rs`).

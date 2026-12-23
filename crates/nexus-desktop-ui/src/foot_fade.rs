@@ -26,14 +26,14 @@ use crate::frost::Look;
 
 /// The fade's height, from clear to the dock's edge: about two lines of text, so a line eases out rather than going in
 /// one step.
-pub(super) const HEIGHT: f32 = 48.;
+pub const HEIGHT: f32 = 48.;
 
 /// The share of the strip, from its top, over which the fade rises; below it the text stays at its faintest.
 const RISE: f32 = 0.85;
 
 /// How the transcript's foot meets the dock.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Foot {
+pub enum Foot {
     /// Opaque: the ground's color over the text, from clear to solid.
     Fade(Hsla),
     /// See-through, over the window's wash and veil: they are cut out of the strip, and their color at the pane's whole
@@ -47,7 +47,7 @@ pub(super) enum Foot {
 
 /// How the foot fades in `look`. `ide`: the IDE layout, where the window paints no veil over the pane
 /// (`Workspace::render`).
-pub(super) fn foot(look: &Look, ide: bool) -> Foot {
+pub fn foot(look: &Look, ide: bool) -> Foot {
     if look.veil.a >= 1. {
         Foot::Fade(look.veil)
     } else if !ide && look.wash != look.veil {
@@ -74,7 +74,7 @@ fn rise(along: f32) -> f32 {
 /// The alphas of the layers under and over the text at `along` (0 at the strip's top, 1 at the dock's edge). Split, for
 /// a ground of `cover` alpha: the two let through what the ground alone does, `(1 - under) * (1 - over) = 1 - cover`,
 /// from the ground all under the text at the top to all over it where the fade has risen.
-pub(super) fn alphas(foot: Foot, along: f32) -> (f32, f32) {
+pub fn alphas(foot: Foot, along: f32) -> (f32, f32) {
     let rise = rise(along.clamp(0., 1.));
     match foot {
         Foot::Fade(_) => (0., rise),
@@ -88,7 +88,7 @@ pub(super) fn alphas(foot: Foot, along: f32) -> (f32, f32) {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Layer {
+pub enum Layer {
     /// Before the transcript's list: under its text.
     Under,
     /// After the list: over its text.
@@ -97,7 +97,7 @@ pub(super) enum Layer {
 
 /// One of the strip's layers, at the foot of the `relative` transcript box. It paints in rows of device pixels, so
 /// each row takes its exact alpha and no row's edge is antialiased into a seam.
-pub(super) fn layer(foot: Foot, which: Layer) -> impl IntoElement {
+pub fn layer(foot: Foot, which: Layer) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -130,11 +130,11 @@ thread_local! {
 }
 
 /// A row of the strip: the alphas of the quads under the text, then over it, each painted in turn (0 paints none).
-pub(super) type Row = ([f32; 2], [f32; 2]);
+pub type Row = ([f32; 2], [f32; 2]);
 
 /// The quads under and over the text of each of `count` rows, top to bottom. Opaque, the ideal fade ([`alphas`]).
 /// Split, each row's quads store what the wash and veil store around the strip ([`exact`]).
-pub(super) fn rows(foot: Foot, count: usize) -> Rc<[Row]> {
+pub fn rows(foot: Foot, count: usize) -> Rc<[Row]> {
     let ideal = move |row: usize| alphas(foot, (row as f32 + 0.5) / count as f32);
     let Foot::Split { ground, wash, veil } = foot else {
         return (0..count).map(|row| ([0.; 2], [ideal(row).1, 0.])).collect();
@@ -166,7 +166,7 @@ pub(super) fn rows(foot: Foot, count: usize) -> Rc<[Row]> {
 }
 
 /// A window's pixel where nothing is painted.
-pub(super) const CLEAR: [u8; 4] = [0; 4];
+pub const CLEAR: [u8; 4] = [0; 4];
 
 /// The row that stores `target` on a clear pixel and hides the text about as much as an `over` alpha would.
 ///
@@ -241,7 +241,7 @@ fn exact(rgb: [f32; 3], target: [u8; 4], (wash, veil): (f32, f32), over: f32) ->
 }
 
 /// The bytes a row's quads store on a clear pixel, and how near any rounding came to its edge.
-pub(super) fn layers(rgb: [f32; 3], (under, over): Row) -> ([u8; 4], f32) {
+pub fn layers(rgb: [f32; 3], (under, over): Row) -> ([u8; 4], f32) {
     let mut pixel = CLEAR;
     let mut room = f32::MAX;
     for alpha in under.into_iter().chain(over) {
@@ -257,7 +257,7 @@ pub(super) fn layers(rgb: [f32; 3], (under, over): Row) -> ([u8; 4], f32) {
 /// `rgb` at `alpha` blended onto `pixel` as the GPU does it: the premultiplied source is rounded to bytes, then laid
 /// over what keeps showing, and the sum rounded again. Also how near any rounding came to its edge (0.5 is the
 /// farthest).
-pub(super) fn land(pixel: [u8; 4], rgb: [f32; 3], alpha: f32) -> ([u8; 4], f32) {
+pub fn land(pixel: [u8; 4], rgb: [f32; 3], alpha: f32) -> ([u8; 4], f32) {
     let mut room = f32::MAX;
     let mut to_byte = |value: f32| {
         let scaled = value * 255.;
@@ -279,7 +279,7 @@ pub(super) fn land(pixel: [u8; 4], rgb: [f32; 3], alpha: f32) -> ([u8; 4], f32) 
 }
 
 /// `color`'s red, green and blue as gpui's shader computes them (`hsla_to_rgba` in `shaders.wgsl`).
-pub(super) fn shader_rgb(color: Hsla) -> [f32; 3] {
+pub fn shader_rgb(color: Hsla) -> [f32; 3] {
     let h = color.h * 6.;
     let c = (1. - (2. * color.l - 1.).abs()) * color.s;
     let x = c * (1. - ((h % 2.) - 1.).abs());
@@ -324,13 +324,13 @@ fn window_key(window: &Window) -> u64 {
 }
 
 /// Forget the window's strip: call it as the window renders, before anything is laid out.
-pub(super) fn clear(window: &Window) {
+pub fn clear(window: &Window) {
     STRIPS.with(|strips| strips.borrow_mut().remove(&window_key(window)));
 }
 
 /// Marks the strip above its box, as wide as it, for the window's wash and veil to leave out: put it first in the dock's
 /// `relative` row, as wide as the transcript over it. Marks nothing unless the foot is split.
-pub(super) fn mark(foot: Foot) -> impl IntoElement {
+pub fn mark(foot: Foot) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
             if matches!(foot, Foot::Split { .. }) {
@@ -352,7 +352,7 @@ pub(super) fn mark(foot: Foot) -> impl IntoElement {
 }
 
 /// Paint the window's wash or veil with `paint`, everywhere but this frame's strip.
-pub(super) fn paint_ground(window: &mut Window, paint: impl Fn(&mut Window)) {
+pub fn paint_ground(window: &mut Window, paint: impl Fn(&mut Window)) {
     let strip = STRIPS.with(|strips| strips.borrow().get(&window_key(window)).copied());
     let Some(strip) = strip else {
         return paint(window);

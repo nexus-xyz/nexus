@@ -7,6 +7,7 @@
 mod list;
 mod message;
 mod rows;
+mod session;
 mod tools;
 mod turn;
 
@@ -18,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::code_blocks::Block;
 use crate::code_folds::Key;
+use gpui_kit::base::text::{MarkdownNode, MarkdownParseContext, markdown_ast as mdast};
 use gpui_kit::component::text::{MarkdownPlugin, TextViewState};
 use gpui_kit::*;
 use nexus_desktop_ui::palette::Palette;
@@ -84,10 +86,16 @@ macro_rules! row_ids {
 pub struct RowState {
     pub folds: HashMap<Key, bool>,
     pub all_folds: HashSet<i64>,
-    /// The thoughts (`thought-<row>`) and tool calls (by call id) that are open.
+    /// The thoughts (`thought-<key>`) and tool calls (by call id) that are open.
     pub open: HashSet<String>,
     /// The tool calls whose whole output shows.
     pub all_output: HashSet<String>,
+    /// The sub-agents whose rows are open: what they did shows under them.
+    pub agents: HashSet<String>,
+    /// The folded diffs the person opened (`diff_fold.rs`).
+    pub shown_diffs: HashSet<String>,
+    /// The call under the pointer: its chevron shows.
+    hovered_tool: Option<String>,
     /// The turn under the pointer (the row it is over, and its end's seq) and the message: their actions show. The
     /// row tells a row's leave apart from the next row's enter in the same turn.
     hovered_turn: Option<(usize, i64)>,
@@ -108,6 +116,19 @@ impl RowState {
             .entry(key)
             .or_default()
             .update(shown, web_time::Instant::now(), cx.reduce_motion())
+    }
+}
+
+/// For a host with no computer's files to open ([`TranscriptHost::Files`]): the names in an answer stay text.
+pub struct NoFiles;
+
+impl MarkdownPlugin for NoFiles {
+    fn name(&self) -> &str {
+        "no-files"
+    }
+
+    fn parse(&self, _: &mdast::Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        None
     }
 }
 
@@ -142,6 +163,9 @@ pub trait TranscriptHost: Sized + 'static {
     /// The chips that open a file an answer names.
     type Files: MarkdownPlugin;
     const IDS: RowIds;
+    /// Whether calls, sub-agents, turns and linked messages draw as the session page draws them. The side chat and
+    /// bots draw them smaller.
+    const SESSION: bool = false;
 
     fn blocks(&self) -> &[Block];
     fn state(&self) -> &RowState;
@@ -159,6 +183,12 @@ pub trait TranscriptHost: Sized + 'static {
     fn state_mut(&mut self) -> &mut RowState {
         self.parts_mut().1
     }
+    /// What names row `ix` as blocks arrive, such as its event's number. Its folds and its thought open by it. The
+    /// default is its place, for a host whose blocks only arrive at the end: a sub-agent's step lands higher up, and
+    /// each fold under it would then take the state of the one before.
+    fn key(&self, ix: usize) -> i64 {
+        ix as i64
+    }
     /// What the host draws in row `ix` beyond its block, as a number that changes when that changes the row's height.
     fn extra(&self, _ix: usize, _cx: &App) -> u64 {
         0
@@ -169,6 +199,15 @@ pub trait TranscriptHost: Sized + 'static {
     /// The person's message as its files and bubble. A host whose messages carry more, such as artifacts, draws its own.
     fn sent(&self, text: &str, palette: Palette) -> AnyElement {
         user_message::sent_message(text, palette).into_any_element()
+    }
+    /// Whether another session of this list can open: its message then has Open session.
+    fn opens(&self, _session: &str) -> bool {
+        false
+    }
+    fn open_session(&mut self, _session: &str, _window: &mut Window, _cx: &mut Context<Self>) {}
+    /// Whether a turn's cost shows. On the person's own plan the figure is only an estimate.
+    fn shows_cost(&self) -> bool {
+        true
     }
     /// An action after Copy on the turn that ends at `ix`. The turn's footer stays while it has one.
     fn turn_action(&self, _ix: usize, _palette: Palette, _cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -196,3 +235,6 @@ fn copy<H: TranscriptHost>(host: &mut H, key: i64, text: String, cx: &mut Contex
     })
     .detach();
 }
+
+#[cfg(test)]
+mod session_tests;
