@@ -115,7 +115,7 @@ impl Channels {
         crate::platform::new_design() && self.unread.marks.paths.contains(path)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "native"))]
     pub(super) fn mark_unread_for_test(&mut self, path: &str) {
         self.unread.marks.paths.insert(path.into());
     }
