@@ -47,8 +47,8 @@ pub(crate) fn column(gutter: Pixels) -> Div {
         .px(gutter)
 }
 
-/// The height of the composer's dock with one line in it: the box, its strip and the room under them. The first frame of a chat
-/// leaves this much room, so its last message does not start under the composer and jump up a frame later.
+/// The height of the composer's dock with one line in it: the box, its strip and the room under them. The first frame
+/// of a chat leaves this much room, so its last message does not start under the composer and jump up a frame later.
 pub(crate) const RESTING_DOCK: f32 = 44. + STRIP + chat_message::FOOT;
 
 /// The height of the strip under the box, with its chips or before they are known, so nothing jumps when they come.
