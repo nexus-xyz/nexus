@@ -41,13 +41,17 @@ mod git;
 mod language;
 mod merge;
 mod pdf_canvas;
+mod pdf_cards;
 mod pdf_contents;
 mod pdf_find;
+mod pdf_ink;
 mod pdf_marks;
 mod pdf_memory;
 mod pdf_toolbar;
 use editor::{Draft, LocalDocument, Resolve};
+pub use pdf_cards::{DeletePdfNote, EditPdfNote, NOTE_EDITOR_CONTEXT, NOTE_KEYS_CONTEXT, NOTE_TOOL_KEYS, PdfNoteTool};
 pub use pdf_contents::CONTENTS_KEYS;
+pub use pdf_ink::{ERASER_KEYS, PEN_KEYS, PdfEraserTool, PdfPenTool, UNDO_INK_KEYS, UndoPdfInk};
 pub use pdf_toolbar::FOCUS_READING_KEYS;
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
@@ -1830,9 +1834,11 @@ impl FileView {
         // counted, and kept under the reader's cap (`pdf_memory.rs`).
         if pdf.mode != ReadMode::OnePage {
             self.prepare_canvas(window, cx);
+            self.prepare_pdf_ink(window, cx);
             self.hold_pdf_images(window, cx);
             return;
         }
+        self.prepare_pdf_ink(window, cx);
         self.hold_pdf_images(window, cx);
         let State::Ready {
             body: Body::Pdf(pdf), ..
@@ -2224,8 +2230,9 @@ impl FileView {
         }
     }
 
-    /// Whether Escape is the PDF's now: from the page, a link preview or a menu to close; from the page or the find
-    /// field, the find bar; from the go-to-page field, the field; from the contents' filter, text to clear or a
+    /// Whether Escape is the PDF's now: from the page, a link preview or a menu to close, a stroke being drawn to cancel
+    /// (`pdf_ink.rs`), or a note's drag, typing, menu, tool or selection to end (`pdf_cards.rs`); from the page or the
+    /// find field, the find bar; from the go-to-page field, the field; from the contents' filter, text to clear or a
     /// sidebar over the pages to close. The window's own Escape (leaving focus reading, putting a maximized Workbench
     /// back) waits for these.
     pub(super) fn pdf_takes_escape(&self, window: &Window, cx: &App) -> bool {
@@ -2245,6 +2252,7 @@ impl FileView {
         let find = has_keys(pdf.find.field.as_ref().map(|(input, _)| input));
         let contents = &pdf.contents;
         (page && (self.preview_shown() || pdf.view_menu || pdf.menu.is_some()))
+            || (page && (pdf.notes.takes_escape() || pdf.notes.ink.takes_escape()))
             || (pdf.find.open && (page || find))
             || has_keys(pdf.goto.as_ref().map(|(input, _)| input))
             || (has_keys(contents.filter.as_ref().map(|(input, _)| input))
@@ -2524,7 +2532,8 @@ fn selectable_page(
         .key_context("PdfPage");
     let palette = cx.global::<crate::pages::Theme>().0;
     let menu = pdf_menu(pdf, palette, cx);
-    pdf_find::with_find_keys(with_travel_keys(page, cx), cx)
+    let page = pdf_cards::with_note_keys(pdf_find::with_find_keys(with_travel_keys(page, cx), cx), cx);
+    pdf_ink::with_ink_keys(page, cx)
         .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
         .on_action(cx.listener(FileView::copy_selection))
         .on_action(cx.listener(FileView::copy_with_citation))
@@ -2535,12 +2544,17 @@ fn selectable_page(
         .children(menu)
         .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
         .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
-        // Escape closes a menu, else the find bar; with neither open it goes on.
+        // Escape cancels a stroke being drawn, ends a note's drag or typing, closes a menu, drops a note's tool or
+        // selection, else the find bar; with none of them it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key != "escape" {
                 return;
             }
-            if this.close_pdf_menus(cx) {
+            if this.cancel_ink(cx)
+                || this.escape_note_edit(window, cx)
+                || this.close_pdf_menus(cx)
+                || this.escape_note_tools(window, cx)
+            {
                 cx.stop_propagation();
             } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
                 this.close_find(window, cx);

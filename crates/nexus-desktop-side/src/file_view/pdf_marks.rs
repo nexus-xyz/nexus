@@ -6,8 +6,8 @@
 //! page at a time alike (`paint_sheets`), in three layers:
 //! paper, then highlights and underlines, then find's tints, then ink on the page, then the selection (a match or a
 //! selection always shows), then cards over the page and its links. The view's own marks, over the pages but not on any
-//! (flags at the view's edges, notes on the desk), come from another (`paint_view`). Each feature fills its own part;
-//! nothing is drawn yet.
+//! (flags at the view's edges, notes on the desk), come from another (`paint_view`). Each feature fills its own part
+//! (ink: `pdf_ink.rs`).
 //!
 //! Cards and a stroke being drawn are elements and paths. Finished ink on a page is one bitmap per page and zoom
 //! bucket, drawn on the render thread: the reader's memory cap counts it (`pdf_memory.rs`, `Holder::NoteInk`) through
@@ -46,6 +46,12 @@ pub(super) struct PdfNotes {
     pub(super) notes: Option<Notes>,
     #[allow(dead_code, reason = "the markup features read the tool")]
     pub(super) tool: MarkupTool,
+    /// The note selected (a card, or a highlight): Enter edits it, ⌫ deletes it, the colour keys recolour it.
+    pub(super) selected: Option<pdf_notes::NoteId>,
+    /// The card being typed in, dragged or showing its menu (`pdf_cards.rs`).
+    pub(super) cards: super::pdf_cards::Cards,
+    /// Ink: the stroke being drawn, what ⌘Z takes back, and each page's ink bitmaps (`pdf_ink.rs`).
+    pub(super) ink: super::pdf_ink::PdfInk,
     /// The revision last saved, or being saved: a change past it saves again.
     saved: Option<u64>,
     _load: Option<Task<()>>,
@@ -54,17 +60,15 @@ pub(super) struct PdfNotes {
 
 impl PdfNotes {
     /// The page ink bitmaps held, for the memory cap: one `Held` each, `Holder::NoteInk`, slot `Slot::NoteInk(key)`,
-    /// ranked as the canvas ranks its drawings (`Rank::Visible` on a page in view, never let go). None yet: the ink
-    /// feature keeps them, and frees them all with `free_image` when the document goes (`FileView::free_pdf_drawings`).
+    /// ranked as the canvas ranks its drawings (`Rank::Visible` on a page in view, never let go). The ink keeps them
+    /// (`pdf_ink.rs`), and frees them all with `free_image` when the document goes (`FileView::free_pdf_drawings`).
     pub(super) fn held_ink(&self) -> Vec<Held> {
-        Vec::new()
+        self.ink.held()
     }
 
-    /// Let go of the page ink bitmap at `key` for the cap, to be freed with `free_image`. None yet: the ink feature
-    /// keeps them.
+    /// Let go of the page ink bitmap at `key` for the cap, to be freed with `free_image`.
     pub(super) fn let_go_ink(&mut self, key: Key) -> Option<Arc<RenderImage>> {
-        let _ = key;
-        None
+        self.ink.let_go(key)
     }
 }
 
@@ -141,8 +145,9 @@ impl FileView {
 
 /// The markup tools, in the toolbar before Find (Note, Pen and Eraser in the mock), each choosing a `MarkupTool`.
 pub(super) fn markup_tools(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> Vec<AnyElement> {
-    let _ = (pdf, palette, cx);
-    Vec::new()
+    let mut tools = vec![super::pdf_cards::note_button(pdf, palette, cx).into_any_element()];
+    tools.extend(super::pdf_ink::ink_tools(pdf, palette, cx));
+    tools
 }
 
 /// A page shown, to paint its notes on: `page`, its index FROM 0 (as the canvas and the engine count pages), its top
@@ -187,17 +192,23 @@ pub(super) struct PageMarks {
 /// The hook for each page shown, on the canvas (Continuous, Book) and one page at a time (`paint_sheets`): its notes,
 /// at `place`. The notes on it: `notes.on_page(place.file_page())`.
 pub(super) fn paint_page(pdf: &PdfPages, place: PagePlace, cx: &mut Context<FileView>) -> PageMarks {
-    let marks = PageMarks::default();
+    let mut marks = PageMarks::default();
     let Some(notes) = pdf.notes.notes.as_ref() else {
         return marks;
     };
-    let _ = (notes, place, cx);
 
     // Highlights, and passage notes' underlines and line flags (`marks.under`).
 
     // Ink on the page: its bitmap, and the stroke being drawn (`marks.ink`).
+    let ink = super::pdf_ink::paint_page(pdf, notes, place, cx);
+    marks.ink.extend(ink.ink);
+
+    // With the Pen or the Eraser in hand, the surface that takes the pointer for them, over the page and its links but
+    // under the cards (a card typed in takes the pen itself, `pdf_ink::card_surface`).
+    marks.over.extend(ink.over);
 
     // Cards stuck on the page, and a lifted card's outline (`marks.over`).
+    marks.over.extend(super::pdf_cards::spot_cards(pdf, notes, place, cx));
 
     marks
 }
