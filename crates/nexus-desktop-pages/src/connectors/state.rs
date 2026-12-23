@@ -33,6 +33,7 @@ pub(super) struct ConnectorsPage {
     pub(super) side: Side,
     pub(super) gallery: gallery::Gallery,
     pub(super) columns: u16,
+    pub(super) drawer: drawer::Drawer,
     /// What each opened connector lets agents do, read when its row first opens.
     pub(super) abilities: HashMap<String, Load<Vec<Ability>>>,
     /// The connector whose abilities list is unfolded.
@@ -92,9 +93,8 @@ impl ConnectorsPage {
         self.access_review = None;
         self.inputs.retain(|key, _| !key.ends_with("|teams"));
         self.availability = None;
-        if self.side == Side::Org {
-            self.open = None;
-        }
+        self.abilities.clear();
+        self.abilities_open = None;
         self.me = Load::Loading;
         self.gallery.shelves = Default::default();
         self.refresh_errors.clear();
@@ -111,7 +111,7 @@ impl ConnectorsPage {
     pub(super) fn load_rest(&mut self, rights: Rights, cx: &mut Context<Self>) {
         self.catalog = Load::Loading;
         self.connections = Load::Loading;
-        self.read_current(wire::CATALOG, cx, |this, answer, _| {
+        self.read_current(wire::CATALOG, cx, |this, answer, cx| {
             refreshed(
                 &mut this.catalog,
                 answer
@@ -121,6 +121,12 @@ impl ConnectorsPage {
                 "catalog",
             );
             this.update_gallery();
+            if let Some(name) = this.open.clone()
+                && matches!(&this.catalog, Load::Ready(items) if items.iter().any(|item| item.name == name && (this.side == Side::Org || !item.operations.is_empty())))
+                && (this.side == Side::Mine || matches!(this.me, Load::Ready(rights) if rights.manage))
+            {
+                this.load_abilities(name, cx);
+            }
         });
         if rights.own {
             self.load_connections(cx);
@@ -172,14 +178,21 @@ impl ConnectorsPage {
     pub(super) fn toggle(&mut self, card: &Card, window: &mut Window, cx: &mut Context<Self>) {
         self.access_review = None;
         if self.open.as_deref() == Some(card.connector.name.as_str()) {
-            self.open = None;
-            cx.notify();
+            if self.side == Side::Mine {
+                self.dismiss(window, cx);
+            } else {
+                self.open = None;
+                cx.notify();
+            }
             return;
         }
         self.open = Some(card.connector.name.clone());
+        if self.side == Side::Mine {
+            self.drawer.open(window, cx);
+        }
         self.confirm = None;
         let name = &card.connector.name;
-        if !card.connector.operations.is_empty() && !self.abilities.contains_key(name) {
+        if (self.side == Side::Org || !card.connector.operations.is_empty()) && !self.abilities.contains_key(name) {
             self.load_abilities(name.clone(), cx);
         }
         for scope in ["user", "org"] {
@@ -206,6 +219,9 @@ impl ConnectorsPage {
                 Ok(answer) => {
                     this.abilities
                         .insert(name.clone(), Load::Ready(parse_abilities(&answer)));
+                    if this.side == Side::Org && answer["name"].as_str() == Some(name.as_str()) {
+                        this.chat_editor.details.insert(name.clone(), answer);
+                    }
                 }
                 // A saved read stays when its refresh fails.
                 Err(error) => {

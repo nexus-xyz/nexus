@@ -154,6 +154,8 @@ async fn a_schedule_never_uses_the_previous_version_model_on_timeout() {
         permission_mode: None,
         max_runs_per_day: None,
         catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
     };
     let schedule = || s.workbench.schedule_for(&lead.id, request.clone());
     let first = schedule().await.expect("initial schedule");

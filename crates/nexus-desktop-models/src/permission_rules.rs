@@ -262,6 +262,39 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&full).expect("shell request JSON"), other);
     }
 
+    #[cfg(feature = "copilot")]
+    #[test]
+    fn copilot_command_card_displays_the_arguments_from_the_approval() {
+        let mut driver = protocol(SessionAgent::Copilot, &start());
+        driver.open();
+        driver.read(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#);
+        let settings = json!({"sessionId":"fixture","configOptions":[
+            {"id":"mode","currentValue":"https://agentclientprotocol.com/protocol/session-modes#agent"},
+            {"id":"allow_all","currentValue":"off"}
+        ]});
+        for id in [2, 3] {
+            driver.read(&json!({"jsonrpc":"2.0","id":id,"result":settings}).to_string());
+        }
+        let raw = json!({"command":"make","args":["check"],"cwd":"/work/fixture"});
+        let results = driver.read(
+            &json!({"jsonrpc":"2.0","id":"approval","method":"session/request_permission",
+            "params":{"sessionId":"fixture","options":[],"toolCall":{
+                "kind":"execute","title":raw["command"],"toolCallId":"fixture","rawInput":raw
+            }}})
+            .to_string(),
+        );
+        let (tool, input) = results
+            .iter()
+            .find_map(|event| match event {
+                Out::Event(WbEvent::Approval { tool, input, .. }) => Some((tool, input)),
+                _ => None,
+            })
+            .expect("Copilot approval");
+        assert_eq!(tool, "Copilot tool");
+        let shown = payload(Some(SessionAgent::Copilot), tool, input);
+        assert_eq!(serde_json::from_str::<Value>(&shown).expect("card input JSON"), raw);
+    }
+
     #[test]
     fn command_cards_show_every_field_when_the_input_has_execution_options() {
         for (tool, input) in [

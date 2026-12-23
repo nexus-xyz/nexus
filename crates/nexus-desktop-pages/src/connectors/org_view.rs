@@ -169,6 +169,7 @@ impl ConnectorsPage {
         ) {
             details = details.child(abilities);
         }
+        details = details.children(self.render_chat_operations(card, palette, cx));
         if connector.offered {
             let open_web = self.ctx.clone();
             let path = format!("settings/connectors?open={}", segment(&name));
