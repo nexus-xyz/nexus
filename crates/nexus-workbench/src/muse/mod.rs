@@ -34,7 +34,7 @@ pub(crate) fn launch_refusal(via: Via, custom_provider: bool) -> Result<(), Stri
 }
 
 pub(crate) fn native_history_refusal(start: &crate::driver::Start<'_>) -> Option<&'static str> {
-    (start.fork || start.rewind.is_some() || start.rewind_required)
+    (start.fork || start.rewind.is_some())
         .then_some("Muse Code cannot fork or rewind its own conversation. Start a new session.")
 }
 

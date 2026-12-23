@@ -6829,20 +6829,19 @@ impl Workbench {
                 Some(Rewind::At(at)) => Some(at.as_str()),
                 _ => None,
             },
-            rewind_required: resumed
-                && events
-                    .iter()
-                    .rev()
-                    .find_map(|event| match event.event {
-                        WbEvent::Rewind { .. } => Some(true),
-                        WbEvent::Revert { .. }
-                        | WbEvent::Notice {
-                            kind: Some(event::NoticeKind::AgentContextReset),
-                            ..
-                        } => Some(false),
-                        _ => None,
-                    })
-                    .unwrap_or(false),
+            rewind_required: events
+                .iter()
+                .rev()
+                .find_map(|event| match event.event {
+                    WbEvent::Rewind { .. } => Some(true),
+                    WbEvent::Revert { .. }
+                    | WbEvent::Notice {
+                        kind: Some(event::NoticeKind::AgentContextReset),
+                        ..
+                    } => Some(false),
+                    _ => None,
+                })
+                .unwrap_or(false),
             instructions: instructions.as_deref(),
             prompt: prompt.as_deref(),
             name: record.summary.name.as_deref(),

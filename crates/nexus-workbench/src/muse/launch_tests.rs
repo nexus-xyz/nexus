@@ -629,6 +629,43 @@ async fn a_fork_from_an_earlier_turn_starts_with_a_seeded_prompt() {
 }
 
 #[tokio::test]
+async fn a_message_edit_can_resume_the_replacement_muse_conversation() {
+    let f = Fixture::new();
+    f.touch("complete-turns");
+    let thread =
+        f.wb.create_thread(NewThread {
+            text: "Original prompt".into(),
+            ..f.new_thread()
+        })
+        .await
+        .expect("source session")
+        .id;
+    f.completed_turns(&thread, 1).await;
+    let original = f
+        .events(&thread)
+        .into_iter()
+        .find(|row| matches!(&row.event, WbEvent::User { text, .. } if text == "Original prompt"))
+        .expect("original message");
+    f.wb.rewind_message(&thread, original.seq)
+        .await
+        .expect("rewind for edit");
+    assert!(f.events(&thread).iter().any(|row| matches!(
+        row.event,
+        WbEvent::Rewind { before, cursor: None } if before == original.seq
+    )));
+
+    f.wb.send(&thread, "Edited prompt").await.expect("send replacement");
+    f.completed_turns(&thread, 2).await;
+    assert!(f.prompt(1).starts_with("Edited prompt"));
+
+    f.settle(&thread).await;
+    f.wb.resume(&thread).await.expect("resume after edit");
+    f.completed_turns(&thread, 3).await;
+    assert_eq!(f.log("runs"), ["start", "start", "resume"]);
+    f.wb.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_replayed_rewind_starts_a_fresh_muse_conversation() {
     let f = Fixture::new();
     f.touch("complete-turns");
@@ -689,6 +726,11 @@ async fn a_replayed_rewind_starts_a_fresh_muse_conversation() {
         "{prompt}"
     );
     assert!(!prompt.contains("Discarded prompt"), "{prompt}");
+
+    f.settle(&thread).await;
+    f.wb.resume(&thread).await.expect("resume after replay");
+    f.completed_turns(&thread, 3).await;
+    assert_eq!(f.log("runs"), ["start", "start", "resume"]);
     f.wb.shutdown().await;
 }
 
