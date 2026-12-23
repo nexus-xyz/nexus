@@ -52,7 +52,7 @@ pub async fn run(
         }
         DO => Some(do_action(engine, args).await),
         ADD_PROJECT => Some(add_project(engine, args).await),
-        _ => None,
+        _ => super::schedules::run(engine, name, args).await,
     }
 }
 
@@ -88,6 +88,11 @@ async fn do_action(engine: &Engine, args: &Map<String, Value>) -> Result<Value, 
         .and_then(Value::as_str)
         .unwrap_or("An outside client");
     let action_args = args.get("args").cloned().unwrap_or(Value::Null);
+    // The same rule as `delete_schedule`: a session's process deletes only a schedule an agent added.
+    if id == "schedule.delete" {
+        let schedule = action_args["schedule_id"].as_str().unwrap_or_default();
+        super::schedules::refuse_session_delete(engine, schedule, args).await?;
+    }
     engine
         .call(
             "wb_app_action",
@@ -162,20 +167,20 @@ pub fn reject_custom_as_session(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether a call of `name` with `args` acts as the person: a start, a stop, or a message without `as_session`. A
-/// process that one of the app's sessions started may not make one ([`super::caller`]). A malformed `as_session` is
-/// the tool's own error.
+/// Whether a call of `name` with `args` acts as the person: a start, a stop, a message without `as_session`, or a
+/// schedule's run, resume or delete. A process that one of the app's sessions started may not make one
+/// ([`super::caller`]). A malformed `as_session` is the tool's own error.
 pub fn person_acts(name: &str, args: &Map<String, Value>) -> bool {
     match name {
         START | STOP | ANSWER_APPROVAL => true,
         SEND => matches!(as_session(args), Ok(None)),
-        _ => false,
+        _ => super::schedules::person_acts(name),
     }
 }
 
 /// Whether `name` changes something, and so needs a grant that may act.
 pub fn acts(name: &str) -> bool {
-    matches!(name, START | SEND | STOP | NAME | ADD_PROJECT | DO | ANSWER_APPROVAL)
+    matches!(name, START | SEND | STOP | NAME | ADD_PROJECT | DO | ANSWER_APPROVAL) || super::schedules::acts(name)
 }
 
 /// Whether a call of `name` with `args` changes something. An app action that only reads (its tier is Read) needs only
@@ -387,6 +392,7 @@ pub fn definitions(scope: Scope, custom_acp: bool) -> Vec<Value> {
             }),
         ]);
     }
+    tools.extend(super::schedules::definitions(scope));
     if custom_acp && scope == Scope::Act {
         if let Some(start) = tools.iter_mut().find(|tool| tool["name"] == START) {
             start["inputSchema"]["properties"]["profile_id"] = json!({
@@ -611,9 +617,9 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap_or_default().to_string())
             .collect();
-        assert_eq!(read, [LIST, SHOW, FIND, DO]);
+        assert_eq!(read, [LIST, SHOW, FIND, DO, super::super::schedules::LIST]);
         assert!(read.iter().filter(|name| *name != DO).all(|name| !acts(name)));
-        assert_eq!(definitions(Scope::Act, false).len(), 9);
+        assert_eq!(definitions(Scope::Act, false).len(), 13);
         assert!(acts(START) && acts(SEND) && acts(STOP) && acts(NAME) && acts(ADD_PROJECT) && acts(DO));
     }
 

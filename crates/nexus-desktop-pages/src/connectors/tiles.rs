@@ -41,28 +41,16 @@ impl ConnectorsPage {
 
     pub(super) fn render_grid(&self, cards: &[&Card], rights: Rights, palette: Palette, cx: &mut Context<Self>) -> Div {
         let mut grid = div().grid().grid_cols(self.columns).w_full().gap(px(13.));
-        for row in cards.chunks(self.columns as usize) {
-            for card in row {
-                let tile = self.tile(card, rights, palette, cx);
-                let block = match row_anchor(&card.connector.name) {
-                    Some(anchor) => self
-                        .ctx
-                        .settings_fields
-                        .card_block_field(anchor, tile, None, RADIUS, cx),
-                    None => div().min_w_0().child(tile),
-                };
-                grid = grid.child(block);
-            }
-            if let Some(card) = row.iter().find(|card| self.open.as_ref() == Some(&card.connector.name)) {
-                grid = grid.child(
-                    div()
-                        .col_span_full()
-                        .rounded(px(RADIUS))
-                        .bg(palette.raised)
-                        .pt(px(16.))
-                        .child(self.render_mine_details(card, rights, palette, cx)),
-                );
-            }
+        for card in cards {
+            let tile = self.tile(card, rights, palette, cx);
+            let block = match row_anchor(&card.connector.name) {
+                Some(anchor) => self
+                    .ctx
+                    .settings_fields
+                    .card_block_field(anchor, tile, None, RADIUS, cx),
+                None => div().min_w_0().child(tile),
+            };
+            grid = grid.child(block);
         }
         grid
     }
@@ -86,7 +74,9 @@ impl ConnectorsPage {
             .pb(px(15.))
             .gap(px(12.))
             .cursor_pointer()
-            .aria_label(card.name.clone())
+            .role(Role::Button)
+            .debug_selector(|| format!("connector-{}", card.connector.name))
+            .aria_label(format!("{} details", card.name))
             .on_click(cx.listener(move |page, _, window, cx| page.toggle(&toggle, window, cx)));
         let title = div()
             .min_w_0()
@@ -102,9 +92,10 @@ impl ConnectorsPage {
         {
             let ok = state.tone == Tone::On;
             let color = tone_color(state.tone, palette);
-            let subtitle = match card.mine.as_slice() {
-                [one] if ok => one.name.clone(),
-                _ => state.label,
+            let subtitle = if ok {
+                owners_label(card, &self.org_words())
+            } else {
+                state.label
             };
             return base.min_h(px(88.)).justify_center().child(
                 header
@@ -171,7 +162,7 @@ impl ConnectorsPage {
     }
 }
 
-fn mark(card: &Card, palette: Palette) -> AnyElement {
+pub(super) fn mark(card: &Card, palette: Palette) -> AnyElement {
     match view::service_mark(&card.connector.name) {
         Some((path, color)) => svg()
             .path(path)

@@ -89,8 +89,8 @@ fn the_export_is_what_every_customer_s_assistant_may_read() {
 }
 
 /// `tests/fixtures/knowledge.json` is [`export`] as committed. The Nexus Assistant keeps a pinned copy of it.
-/// The file is the shipped build's export, with its default Grok and Muse Code features.
-#[cfg(all(feature = "grok", feature = "muse", not(feature = "copilot")))]
+/// The file is the shipped build's export with its default agents.
+#[cfg(all(feature = "grok", feature = "muse", feature = "vibe", not(feature = "copilot")))]
 #[test]
 fn knowledge_json_is_fresh() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/knowledge.json");
@@ -259,8 +259,11 @@ fn the_index_and_the_tool_name_every_topic() {
 /// the topics' lists of agents come from the catalog.
 #[test]
 fn the_agent_lists_come_from_the_catalog() {
+    let names = topic_names();
     for agent in Agent::ALL {
-        let topic = if agent.entry().billing.gateway.is_some() {
+        let topic = if names.contains(&agent.as_str()) {
+            agent.as_str()
+        } else if agent.entry().billing.gateway.is_some() {
             "coding-agents"
         } else {
             "plan-agents"
@@ -276,6 +279,7 @@ fn the_agent_lists_come_from_the_catalog() {
         }
     }
     let grok = Agent::ALL.contains(&Agent::Grok);
+    let vibe = cfg!(feature = "vibe");
     let copilot = cfg!(feature = "copilot");
     let muse = cfg!(feature = "muse");
     let mut plan_names = vec!["Antigravity".into(), "OpenCode".into()];
@@ -295,6 +299,9 @@ fn the_agent_lists_come_from_the_catalog() {
             launcher_names.push("`nexus copilot`".into());
         }
     }
+    if vibe {
+        plan_names.push("Mistral Vibe".into());
+    }
     if muse {
         plan_names.push("Muse Code".into());
     }
@@ -304,12 +311,14 @@ fn the_agent_lists_come_from_the_catalog() {
         usize::from(grok)
     );
     let index = index();
+    let mut lines = index.lines();
     for line in [
         "- coding-agents: Claude Code and Codex through Nexus: their two routes, a run, `nexus agents` and `nexus mcp`"
             .to_string(),
         format!("- plan-agents: {plan_agents} without Gateway"),
+        "- opencode: OpenCode sessions, billing and tools".to_string(),
     ] {
-        assert!(index.contains(&line), "{index}");
+        assert!(lines.any(|candidate| candidate == line), "{index}");
     }
     assert!(
         read("coding-agents", &offline)
@@ -330,6 +339,7 @@ fn the_agent_lists_come_from_the_catalog() {
     let overview = format!("| Claude Code, Codex, {plan_agents} | Coding agents. For CLI sessions, use {launchers}. |");
     assert!(read("overview", &offline).1.contains(&overview));
     let plan = read("plan-agents", &offline).1;
+    assert_eq!(plan.contains("## Mistral Vibe"), vibe);
     assert_eq!(plan.contains("## GitHub Copilot"), copilot);
     assert_eq!(plan.contains("## Muse Code"), muse);
     assert_eq!(

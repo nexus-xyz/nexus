@@ -6,7 +6,7 @@
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use super::{DEFAULT_RUNS_PER_DAY, Schedule, When};
+use super::{DEFAULT_RUNS_PER_DAY, Overlap, Schedule, When};
 use crate::event::{PermissionMode, SessionAgent, Via};
 
 /// The title of a schedule whose JSON names none.
@@ -38,6 +38,7 @@ fn picked(id: &str, project_id: &str, body: &str) -> Schedule {
         effort: field(&raw, "effort"),
         via: field(&raw, "via").unwrap_or(Via::Nexus),
         worktree: field(&raw, "worktree").unwrap_or(true),
+        repo: field(&raw, "repo"),
         when: When::Manual,
         enabled: field(&raw, "enabled").unwrap_or(false),
         max_runs_per_day: field(&raw, "maxRunsPerDay").unwrap_or(DEFAULT_RUNS_PER_DAY),
@@ -52,6 +53,12 @@ fn picked(id: &str, project_id: &str, body: &str) -> Schedule {
         webhook: false,
         moved: field(&raw, "moved"),
         turned_on: field(&raw, "turnedOn"),
+        overlap: field(&raw, "overlap").unwrap_or_else(Overlap::saved_before),
+        timeout_minutes: field(&raw, "timeoutMinutes"),
+        // Never run here: no held run, no active run to settle, nothing to notify of.
+        queued: None,
+        active: Vec::new(),
+        alerted_at: None,
         newer: true,
         extra: Map::new(),
     }

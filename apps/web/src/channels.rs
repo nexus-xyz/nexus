@@ -229,7 +229,10 @@ impl NexusWeb {
 
     /// Opens Channels in the next frame, with no change to the address.
     pub(crate) fn want_channels(&mut self, cx: &mut Context<Self>) {
+        self.leave_inbox();
+        self.leave_assistant();
         self.leave_settings();
+        self.elsewhere = None;
         self.list_open = false;
         if self.channels.place != Place::Shown {
             self.channels.set(Place::Wanted);
@@ -247,7 +250,7 @@ impl NexusWeb {
     /// Makes Channels once Gateway has said who the person is, and shows them when they are asked for.
     pub(crate) fn follow_channels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // They draw with the palette of the window, as every view of Desktop's does.
-        let palette = crate::shell::palette(window);
+        let palette = crate::shell::palette(window, cx);
         if cx
             .try_global::<palette::Theme>()
             .is_none_or(|theme| theme.0.dark != palette.dark)

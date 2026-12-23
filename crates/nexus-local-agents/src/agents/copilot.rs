@@ -4,6 +4,8 @@ use std::time::SystemTime;
 
 use nexus_agents::{Agent, Copilot};
 use nexus_providers::{Credential, ProviderError};
+#[cfg(feature = "copilot")]
+use serde::Deserialize;
 
 use super::{CatalogFuture, LocalAgentT, ModelFuture};
 use crate::Login;
@@ -59,6 +61,45 @@ pub fn prepare_copilot_probe(env: &mut HashMap<String, String>) {
     env.insert("COPILOT_AUTO_UPDATE".into(), "false".into());
 }
 
+#[cfg(feature = "copilot")]
+#[derive(Deserialize)]
+struct User {
+    login: String,
+}
+
+#[cfg(feature = "copilot")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SignIn {
+    #[serde(default)]
+    logged_in_users: Vec<User>,
+    last_logged_in_user: Option<User>,
+}
+
+#[cfg(feature = "copilot")]
+pub(crate) fn login_in(home: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<Login> {
+    if ["GH_TOKEN", "GITHUB_TOKEN"]
+        .into_iter()
+        .any(|key| env(key).is_some_and(|value| !value.is_empty()))
+    {
+        return None;
+    }
+    let profile = env("COPILOT_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            home.filter(|home| !home.is_empty())
+                .map(|home| Path::new(home).join(".copilot"))
+        })?;
+    let sign_in: SignIn = serde_json::from_reader(std::fs::File::open(profile.join("config.json")).ok()?).ok()?;
+    sign_in
+        .logged_in_users
+        .into_iter()
+        .chain(sign_in.last_logged_in_user)
+        .any(|user| !user.login.trim().is_empty())
+        .then_some(Login::Plan)
+}
+
 impl LocalAgentT for Copilot {
     fn model_catalog<'a>(
         &self,
@@ -91,8 +132,16 @@ impl LocalAgentT for Copilot {
         false
     }
 
-    fn settled_login(&self, _home: Option<&str>) -> Option<Login> {
-        None
+    fn settled_login(&self, home: Option<&str>) -> Option<Login> {
+        #[cfg(feature = "copilot")]
+        {
+            login_in(home, &|_| None)
+        }
+        #[cfg(not(feature = "copilot"))]
+        {
+            let _ = home;
+            None
+        }
     }
 
     fn read_status(&self, _stdout: &str, _stderr: &str) -> (Login, Option<String>) {
@@ -104,6 +153,9 @@ impl LocalAgentT for Copilot {
     }
 
     fn launch(&self, mut options: LaunchOptions) -> (Vec<String>, HashMap<String, String>) {
+        #[cfg(feature = "copilot")]
+        subscription_env(&mut options.env);
+        #[cfg(not(feature = "copilot"))]
         for name in Agent::Copilot.entry().billing.plan_overrides {
             options.env.remove(*name);
         }
@@ -119,10 +171,13 @@ impl LocalAgentT for Copilot {
     }
 
     fn credential_env<'c>(&self, credential: &'c Credential) -> Result<CredentialEnv<'c>, ProviderError> {
+        let remove = Agent::Copilot.entry().billing.plan_overrides.to_vec();
+        #[cfg(feature = "copilot")]
+        let remove = remove.into_iter().chain(APPROVAL_ENV).collect();
         match credential {
             Credential::AgentLogin { account_dir: None, .. } => Ok(CredentialEnv {
                 set: Vec::new(),
-                remove: Agent::Copilot.entry().billing.plan_overrides.to_vec(),
+                remove,
                 args: Vec::new(),
             }),
             other => Err(ProviderError::NotOffered {
@@ -251,5 +306,35 @@ mod tests {
         subscription_env(&mut env);
         assert!(write_registry(dir.path(), &mut env).is_err());
         assert!(!env.contains_key(REGISTRY_VAR));
+    }
+
+    #[test]
+    fn the_sign_in_uses_the_selected_home_and_leaves_token_overrides_unchecked() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let home_string = home.path().to_str().expect("UTF-8 fixture home");
+        let profile = home.path().join("custom");
+        std::fs::create_dir(&profile).expect("fixture profile");
+        std::fs::write(
+            profile.join("config.json"),
+            r#"{"loggedInUsers":[{"host":"github.com","login":"fixture"}],"lastLoggedInUser":null}"#,
+        )
+        .expect("write fixture sign-in");
+        let lookup = |name: &str| (name == "COPILOT_HOME").then(|| profile.to_string_lossy().into_owned());
+        assert_eq!(login_in(Some(home_string), &|_| None), None);
+        assert_eq!(login_in(Some(home_string), &lookup), Some(Login::Plan));
+        for token in ["GH_TOKEN", "GITHUB_TOKEN"] {
+            assert_eq!(
+                login_in(Some(home_string), &|name| {
+                    (name == token).then(String::new).or_else(|| lookup(name))
+                }),
+                Some(Login::Plan)
+            );
+            assert_eq!(
+                login_in(Some(home_string), &|name| {
+                    (name == token).then(|| "fixture".into()).or_else(|| lookup(name))
+                }),
+                None
+            );
+        }
     }
 }

@@ -372,6 +372,17 @@ fn queued_messages_wait_over_the_composer_not_in_the_history(cx: &mut TestAppCon
     let queued = cx.debug_bounds("side-steer-7").expect("queued chip is drawn");
     let composer = cx.debug_bounds("side-chat-composer").expect("composer");
     assert!(queued.bottom() <= composer.top(), "the chip sits over the composer");
+    assert!(
+        cx.debug_bounds("side-queue-resume").is_none(),
+        "it goes by itself when the turn ends"
+    );
+    // A stop holds it for the person.
+    chat.update(cx, |chat, cx| {
+        chat.queue.hold(7);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("side-queue-resume").is_some(), "Resume lets it go");
 }
 
 #[gpui_kit::test]
@@ -480,6 +491,7 @@ fn command_permission_uses_a_card_and_keeps_the_draft(cx: &mut TestAppContext) {
                 input: serde_json::json!({"command":"cargo test\n--workspace"}),
                 suggestions: vec![],
                 answer: None,
+                review: Default::default(),
                 moved: false,
                 message: None,
             }];
@@ -728,6 +740,7 @@ fn remember_shows_its_rules_inside_the_side_tray(cx: &mut TestAppContext) {
                     "rules": [{"toolName": "Bash", "ruleContent": "git checkout:*"}]}),
             }],
             answer: None,
+            review: Default::default(),
             moved: false,
             message: None,
         }];

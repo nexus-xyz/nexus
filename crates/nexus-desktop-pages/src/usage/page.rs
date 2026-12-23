@@ -42,6 +42,7 @@ pub(super) struct UsagePage {
     pub(super) product_options: Vec<(String, String)>,
     pub(super) menu: Option<Menu>,
     pub(super) selected: Option<String>,
+    pub(super) call_opening: usize,
     pub(super) detail: Option<Load<Call>>,
     pub(super) pricing: HashMap<String, (f64, f64)>,
     pub(super) team_names: HashMap<String, String>,
@@ -136,6 +137,7 @@ impl UsagePage {
             product_options: Vec::new(),
             menu: None,
             selected: None,
+            call_opening: 0,
             detail: None,
             pricing: HashMap::new(),
             team_names: HashMap::new(),
@@ -490,6 +492,7 @@ impl UsagePage {
     pub(super) fn open_call(&mut self, id: String, cx: &mut Context<Self>) {
         self.tab = Tab::Calls;
         self.selected = Some(id.clone());
+        self.call_opening = self.call_opening.wrapping_add(1);
         self.all_fields = false;
         self.copied = false;
         let listed = match &self.calls {
@@ -860,7 +863,7 @@ pub(super) fn export_button(
 }
 
 impl Render for UsagePage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
         if !self.current() {
             return v_flex()
@@ -900,7 +903,7 @@ impl Render for UsagePage {
             Tab::Overview => self.render_overview(palette, cx).into_any_element(),
             Tab::Breakdown => self.render_breakdown(palette, cx).into_any_element(),
             Tab::Adoption => self.render_adoption(palette).into_any_element(),
-            Tab::Calls => self.render_calls(palette, cx).into_any_element(),
+            Tab::Calls => self.render_calls(palette, window, cx).into_any_element(),
             Tab::CodingAgents => self.render_coding_agents(palette).into_any_element(),
             Tab::Cloud => self.render_cloud(palette).into_any_element(),
             Tab::Artifacts => self.render_artifacts(palette).into_any_element(),

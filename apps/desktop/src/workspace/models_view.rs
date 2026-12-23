@@ -18,6 +18,10 @@ use crate::palette::Palette;
 
 const MAX_WIDTH: f32 = 1080.;
 
+#[cfg(test)]
+#[path = "models_view_tests.rs"]
+mod tests;
+
 /// The Models view's tabs: the Nexus app draws these two. Its other tabs read Nexus UI's server, in both apps.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(super) enum ModelsTab {
@@ -39,6 +43,7 @@ pub(super) struct ModelsState {
     pub show_older: bool,
     pub scroll: ScrollHandle,
     pub makers_scroll: ScrollHandle,
+    stacked_prices: bool,
     _subscription: Subscription,
 }
 
@@ -61,6 +66,7 @@ impl ModelsState {
             show_older: false,
             scroll: ScrollHandle::new(),
             makers_scroll: ScrollHandle::new(),
+            stacked_prices: false,
             _subscription: subscription,
         }
     }
@@ -86,6 +92,8 @@ impl Workspace {
 
     pub(super) fn render_models(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let state = &self.models_page;
+        let stacked = state.stacked_prices;
+        let view = cx.weak_entity();
         let models = state.models.as_deref().unwrap_or_default();
         let mut makers: Vec<&str> = Vec::new();
         for model in models {
@@ -186,6 +194,7 @@ impl Workspace {
         let search = h_flex()
             .flex_none()
             .w(px(220.))
+            .max_w_full()
             .h(px(32.))
             .px(px(10.))
             .gap(px(8.))
@@ -222,11 +231,11 @@ impl Workspace {
                 .text_size(px(11.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.faint)
-                .child(div().flex_1().min_w(px(0.)).child("Model"))
-                .child(cell(260., "ID"))
-                .child(number(64., "In/1M"))
-                .child(number(64., "Out/1M"))
-                .child(number(64., "Context"));
+                .child(identity(
+                    div().debug_selector(|| "models-heading".into()).child("Model"),
+                    div().child("ID"),
+                ))
+                .when(!stacked, |row| row.child(numbers(None, false, palette)));
             v_flex()
                 .gap(px(2.))
                 .child(head)
@@ -245,27 +254,39 @@ impl Workspace {
                     }
                     row_shape()
                         .id(SharedString::from(format!("models-row-{}", model.id)))
+                        .debug_selector(|| format!("models-row-{}", model.id))
                         .min_h(px(52.))
+                        .py(px(6.))
                         .rounded(px(8.))
                         .text_size(px(13.))
                         .hover(|style| style.bg(palette.hover))
                         .when(!model.allowed, |row| row.opacity(0.6))
-                        .child(
+                        .child(identity(
                             v_flex()
-                                .flex_1()
-                                .min_w(px(0.))
+                                .debug_selector(|| "models-identity".into())
                                 .child(
                                     h_flex()
                                         .min_w(px(0.))
-                                        .gap(px(8.))
+                                        .flex_wrap()
+                                        .gap_x(px(8.))
                                         .when_some(
                                             provider_model_maker(Some(&model.id), Some(&model.maker)),
                                             |row, maker| row.child(maker_mark(&maker, 14., palette)),
                                         )
-                                        .child(div().truncate().text_color(palette.strong).child(model.name.clone()))
+                                        .child(
+                                            div()
+                                                .flex_basis(px(130.))
+                                                .flex_grow(1.)
+                                                .min_w(px(0.))
+                                                .debug_selector(|| "models-name".into())
+                                                .text_color(palette.strong)
+                                                .child(model.name.clone()),
+                                        )
                                         .children(status.map(|status| {
                                             div()
+                                                .debug_selector(|| format!("models-status-{}", model.id))
                                                 .flex_none()
+                                                .max_w_full()
                                                 .px(px(6.))
                                                 .rounded(px(4.))
                                                 .bg(palette.hover)
@@ -275,21 +296,21 @@ impl Workspace {
                                                 .child(status)
                                         })),
                                 )
-                                .child(div().truncate().text_size(px(12.)).text_color(palette.faint).child(sub)),
-                        )
-                        .child(
+                                .child(
+                                    div()
+                                        .debug_selector(|| format!("models-sub-{}", model.id))
+                                        .text_size(px(12.))
+                                        .text_color(palette.faint)
+                                        .child(sub),
+                                ),
                             div()
-                                .w(px(260.))
-                                .flex_none()
-                                .truncate()
+                                .debug_selector(|| "models-id".into())
                                 .font_family("Geist Mono")
                                 .text_size(px(12.))
                                 .text_color(palette.muted)
                                 .child(model.id.clone()),
-                        )
-                        .child(number(64., &format::usd_per_million(model.input)))
-                        .child(number(64., &format::usd_per_million(model.output)))
-                        .child(number(64., &format::context_window(model.context)))
+                        ))
+                        .child(numbers(Some(model), stacked, palette))
                 }))
                 .when(folded > 0 || (state.show_older && !searching), |list| {
                     let label = if state.show_older {
@@ -317,6 +338,8 @@ impl Workspace {
         };
         let tabs = h_flex()
             .flex_none()
+            .max_w_full()
+            .flex_wrap()
             .p(px(2.))
             .gap(px(2.))
             .rounded(px(8.))
@@ -363,7 +386,25 @@ impl Workspace {
                 models.len()
             )
         };
-        div().size_full().child(
+        // Measure the scroll viewport, not its content. A tracked scroller keeps its child bounds for itself.
+        let pane = div()
+            .size_full()
+            .debug_selector(|| "models-pane".into())
+            .on_children_prepainted(move |bounds, _, cx| {
+                let Some(viewport) = bounds.first() else { return };
+                let width = viewport.size.width;
+                let next = width < px(328.) || (stacked && width < px(332.));
+                if next != stacked {
+                    let view = view.clone();
+                    cx.defer(move |cx| {
+                        let _ = view.update(cx, |workspace, cx| {
+                            workspace.models_page.stacked_prices = next;
+                            cx.notify();
+                        });
+                    });
+                }
+            });
+        pane.child(
             div()
                 .id("models")
                 .size_full()
@@ -375,18 +416,20 @@ impl Workspace {
                         .max_w(px(MAX_WIDTH))
                         // Centred in the main area, as every page there.
                         .mx_auto()
-                        .px(px(48.))
+                        .px(px(if stacked { 8. } else { 48. }))
                         .pt(px(28.))
                         .pb(px(40.))
-                        // The search sits on the title's line, so the header is three rows: title, makers, table head.
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(24.))
+                                .flex_wrap()
+                                .gap_x(px(24.))
+                                .gap_y(px(8.))
                                 .mb(px(18.))
                                 .child(
                                     v_flex()
-                                        .flex_1()
+                                        .flex_basis(px(200.))
+                                        .flex_grow(1.)
                                         .min_w(px(0.))
                                         .gap(px(4.))
                                         .child(
@@ -413,15 +456,76 @@ impl Workspace {
 
 /// A row of the table: no rules between rows, a hover fill instead.
 fn row_shape() -> Div {
-    h_flex().w_full().gap(px(12.)).px(px(8.))
+    h_flex().w_full().flex_wrap().gap_x(px(12.)).gap_y(px(4.)).px(px(8.))
 }
 
-fn cell(width: f32, text: &str) -> Div {
-    div().w(px(width)).flex_none().truncate().child(text.to_string())
+/// Stack the ID first. Move the numbers together below the name only when the name would get squeezed.
+fn identity(name: Div, id: Div) -> Div {
+    h_flex()
+        .flex_basis(px(220.))
+        .flex_grow(1.)
+        .min_w(px(0.))
+        .flex_wrap()
+        .gap_x(px(12.))
+        .child(name.flex_basis(px(220.)).flex_grow(1.).min_w(px(0.)))
+        .child(id.w(px(260.)).max_w_full().flex_none())
 }
 
-fn number(width: f32, text: &str) -> Div {
-    cell(width, text).text_right()
+fn numbers(model: Option<&CatalogModel>, stacked: bool, palette: Palette) -> Div {
+    let cell = |id: &'static str, label: &'static str, text: Option<String>| {
+        let heading = div()
+            .debug_selector(|| format!("models-{id}-heading"))
+            .text_size(px(11.))
+            .text_color(palette.faint)
+            .child(label);
+        if !stacked {
+            let Some(text) = text else {
+                return heading.w(px(64.)).text_right();
+            };
+            return div()
+                .debug_selector(|| format!("models-{id}"))
+                .w(px(64.))
+                .flex_none()
+                .text_right()
+                .child(text);
+        }
+        let heading = heading.max_w_full().min_w(px(0.));
+        let Some(text) = text else {
+            return heading;
+        };
+        let value = div()
+            .debug_selector(|| format!("models-{id}"))
+            .w(px(64.))
+            .max_w_full()
+            .min_w(px(0.))
+            .flex_none()
+            .text_right()
+            .child(text);
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap_x(px(4.))
+            .gap_y(px(2.))
+            .child(heading)
+            .child(value.ml_auto())
+    };
+    let group = if stacked {
+        v_flex().w_full()
+    } else {
+        h_flex().gap_x(px(12.)).flex_none()
+    };
+    group
+        .child(cell("input", "In/1M", model.map(|m| format::usd_per_million(m.input))))
+        .child(cell(
+            "output",
+            "Out/1M",
+            model.map(|m| format::usd_per_million(m.output)),
+        ))
+        .child(cell(
+            "context",
+            "Context",
+            model.map(|m| format::context_window(m.context)),
+        ))
 }
 
 fn message(title: &str, detail: &str, palette: Palette) -> Div {

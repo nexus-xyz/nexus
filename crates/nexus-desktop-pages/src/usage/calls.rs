@@ -1,24 +1,52 @@
 use super::*;
 
+const COST_W: f32 = 104.;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Columns {
+    Stacked,
+    Compact,
+    Full,
+}
+
 impl UsagePage {
     /* -------------------------------------------------------------- calls */
 
-    /// The calls, and one call's detail beside them while one is open.
-    pub(super) fn render_calls(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let open = self.selected.is_some() && self.can("spend.read_all");
-        let list = self.render_call_list(open, palette, cx);
-        if !open {
-            return list;
+    /// Keep detail next to its row, even at the end of a page. A search can also find an unlisted call.
+    pub(super) fn render_calls(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if let Some(state) = loading_or_failed(&self.me, 4, palette) {
+            return v_flex().child(state);
         }
-        h_flex()
-            .items_start()
-            .gap(px(16.))
-            .child(list.flex_1().min_w(px(0.)))
-            .child(self.render_call(palette, cx).w(px(360.)).flex_none())
+        let state = window.use_state(cx, |_, _| Columns::Compact);
+        let columns = *state.read(cx);
+        let unlisted = self.can("spend.read_all")
+            && self.selected.as_ref().is_some_and(
+                |id| !matches!(&self.calls, Load::Ready(page) if page.calls.iter().any(|call| &call.id == id)),
+            );
+        v_flex()
+            .w_full()
+            .on_children_prepainted(move |bounds, _, cx| {
+                // Both children fill the column. Leave four pixels between layout transitions.
+                let width = f32::from(bounds[0].size.width);
+                let next = if width >= 900. || (columns == Columns::Full && width >= 896.) {
+                    Columns::Full
+                } else if width < 396. || (columns == Columns::Stacked && width < 400.) {
+                    Columns::Stacked
+                } else {
+                    Columns::Compact
+                };
+                if next != columns {
+                    let state = state.clone();
+                    cx.defer(move |cx| state.write(cx, next));
+                }
+            })
+            .when(unlisted, |frame| {
+                frame.child(self.render_call(palette, window, cx).mb(px(16.)))
+            })
+            .child(self.render_call_list(columns, palette, window, cx))
     }
 
-    /// The filters and the calls; `narrow` drops the Source, Model and Tokens columns to make room for a call's detail.
-    fn render_call_list(&self, narrow: bool, palette: Palette, cx: &mut Context<Self>) -> Div {
+    fn render_call_list(&self, columns: Columns, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         if let Load::Ready(me) = &self.me {
             if !me.can("spend.read_all") {
                 return v_flex().child(ui::empty(
@@ -83,6 +111,7 @@ impl UsagePage {
                 )
             });
         let mut body = v_flex().gap(px(8.)).child(chips);
+        body = body.debug_selector(|| "usage-call-list".into());
         if let Some(menu) = self.menu {
             body = body.child(self.render_menu(menu, palette, cx));
         }
@@ -122,25 +151,33 @@ impl UsagePage {
                     ),
                 );
         }
-        let wide = !narrow;
-        // The open call's panel names its model, so a narrow list leaves the column out.
+        let wide = columns == Columns::Full;
+        let stacked = columns == Columns::Stacked;
         let model_col = self.filters.model.is_none() && wide;
         let single_day = self.filters.day.is_some();
+        let (time_w, status_w, gap) = match columns {
+            Columns::Full => (110., 150., 12.),
+            Columns::Compact => (92., 96., 8.),
+            Columns::Stacked => (96., 96., 8.),
+        };
+        let head = |id: &str, width: f32, text: &'static str| {
+            cell(width, text, palette.faint)
+                .text_size(px(11.))
+                .debug_selector(|| format!("usage-calls-head-{id}"))
+        };
+        let time_label = if stacked { "Time / Status" } else { "Time" };
+        let caller = div().flex_1().min_w_0();
+        let caller = caller.debug_selector(|| "usage-calls-head-person".into());
         let mut table = v_flex().child(
             ui::head_row(palette)
-                .child(cell(110., "Time", palette.faint).text_size(px(11.)))
-                .child(div().flex_1().child("Person"))
-                .when(wide, |r| {
-                    r.child(cell(100., "Source", palette.faint).text_size(px(11.)))
-                })
-                .when(model_col, |r| {
-                    r.child(cell(150., "Model", palette.faint).text_size(px(11.)))
-                })
-                .child(cell(150., "Status", palette.faint).text_size(px(11.)))
-                .when(wide, |r| {
-                    r.child(right(130., "Tokens in / out", palette.faint).text_size(px(11.)))
-                })
-                .child(right(80., "Cost", palette.faint).text_size(px(11.))),
+                .gap(px(gap))
+                .child(head("time", time_w, time_label))
+                .child(caller.child(if wide { "Person" } else { "Caller" }))
+                .when(wide, |r| r.child(head("source", 100., "Source")))
+                .when(model_col, |r| r.child(head("model", 150., "Model")))
+                .when(!stacked, |r| r.child(head("status", status_w, "Status")))
+                .when(wide, |r| r.child(head("tokens", 130., "Tokens in / out").text_right()))
+                .child(head("cost", COST_W, "Cost").text_right()),
         );
         for (ix, call) in page.calls.iter().enumerate() {
             let time = call
@@ -165,14 +202,36 @@ impl UsagePage {
             };
             let id = call.id.clone();
             let picked = self.selected.as_deref() == Some(call.id.as_str());
+            let field = |name: &str, value: Div| value.debug_selector(|| format!("usage-call-{name}-{ix}"));
+            let status = || {
+                h_flex()
+                    .w(px(status_w))
+                    .flex_none()
+                    .gap(px(6.))
+                    .debug_selector(move || format!("usage-call-status-{ix}"))
+                    .child(parts::dot(parts::call_color(&call.status, palette)))
+                    .text_size(px(13.))
+                    .text_color(palette.muted)
+                    .child(div().flex_1().min_w_0().child(call.state()))
+            };
             table = table.child(
-                ui::row(palette)
+                ui::focusable(ui::row(palette).id(("usage-call", ix)), palette)
+                    .gap(px(gap))
+                    .text_size(px(13.))
                     .min_h(px(40.))
-                    .id(("usage-call", ix))
+                    .debug_selector(move || format!("usage-call-{ix}"))
                     .cursor_pointer()
                     .when(picked, |row| row.bg(palette.selected))
                     .hover(|s| s.bg(palette.hover))
-                    .child(cell(110., when, palette.faint))
+                    .child(
+                        v_flex()
+                            .w(px(time_w))
+                            .flex_none()
+                            .text_color(palette.faint)
+                            .debug_selector(move || format!("usage-call-time-{ix}"))
+                            .child(when)
+                            .when(stacked, |time| time.child(status())),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -180,6 +239,7 @@ impl UsagePage {
                             .truncate()
                             .text_size(px(13.))
                             .text_color(palette.foreground)
+                            .debug_selector(move || format!("usage-call-person-{ix}"))
                             .child(
                                 call.user_id
                                     .as_ref()
@@ -187,32 +247,29 @@ impl UsagePage {
                                     .unwrap_or_else(|| "–".into()),
                             ),
                     )
-                    .when(wide, |r| r.child(cell(100., call.source(&self.agents), palette.muted)))
-                    .when(model_col, |r| {
-                        r.child(cell(
-                            150.,
-                            call.model.as_deref().map(short_model).unwrap_or("–").to_string(),
-                            palette.foreground,
-                        ))
+                    .when(wide, |r| {
+                        r.child(field("source", cell(100., call.source(&self.agents), palette.muted)))
                     })
+                    .when(model_col, |r| {
+                        let name = call.model.as_deref().map(short_model).unwrap_or("–");
+                        r.child(field("model", cell(150., name.to_string(), palette.foreground)))
+                    })
+                    .when(!stacked, |r| r.child(status()))
+                    .when(wide, |r| r.child(field("tokens", right(130., tokens, palette.faint))))
                     .child(
-                        h_flex()
-                            .w(px(150.))
+                        div()
+                            .w(px(COST_W))
                             .flex_none()
-                            .gap(px(6.))
-                            .child(parts::dot(parts::call_color(&call.status, palette)))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(13.))
-                                    .text_color(palette.muted)
-                                    .child(call.state()),
-                            ),
+                            .text_right()
+                            .text_color(palette.strong)
+                            .debug_selector(move || format!("usage-call-cost-{ix}"))
+                            .child(cost),
                     )
-                    .when(wide, |r| r.child(right(130., tokens, palette.faint)))
-                    .child(right(80., cost, palette.strong))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_call(id.clone(), cx))),
             );
+            if picked {
+                table = table.child(self.render_call(palette, window, cx).w_full().mb(px(8.)));
+            }
         }
         let start = self.cursors.len() * 50 + 1;
         let next = page.next_cursor.clone();
@@ -332,9 +389,18 @@ impl UsagePage {
         list
     }
 
-    /// One call's detail, in the panel beside the list.
-    pub(super) fn render_call(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+    /// One call's detail: under its row when listed, or above the list when the call is not listed.
+    fn render_call(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let id = self.selected.clone().unwrap_or_default();
+        let scroll = self.ctx.settings_fields.scroll();
+        let mut opening = false;
+        // A second search for the same ID must reveal the detail again.
+        let origin = window.use_keyed_state(("call-detail", self.call_opening), cx, |window, cx| {
+            opening = true;
+            (window.focused(cx), scroll.offset())
+        });
+        let (focus, offset) = origin.read(cx).clone();
+        let restore = scroll.clone();
         let copy_id = id.clone();
         let head = h_flex()
             .gap(px(4.))
@@ -360,10 +426,15 @@ impl UsagePage {
             )
             .child(
                 ui::ghost_button("usage-call-close", "✕", palette)
+                    .debug_selector(|| "usage-call-close".into())
                     .aria_label("Close")
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.selected = None;
                         this.detail = None;
+                        restore.set_offset(offset);
+                        if let Some(focus) = &focus {
+                            focus.focus(window, cx);
+                        }
                         cx.notify();
                     })),
             );
@@ -375,6 +446,20 @@ impl UsagePage {
                 .text_color(palette.faint)
                 .child(id.clone()),
         );
+        body = body.debug_selector(|| "usage-call-detail".into());
+        if opening {
+            // Reveal the heading and first facts once. Later draws must not undo the user's scroll.
+            body = body.on_children_prepainted(move |children, window, _| {
+                let top = children[0].top();
+                let viewport = scroll.bounds();
+                if top < viewport.top() || top + px(160.) > viewport.bottom() {
+                    let mut target = scroll.offset();
+                    target.y += viewport.top() + px(24.) - top;
+                    scroll.set_offset(target);
+                    window.request_animation_frame();
+                }
+            });
+        }
         let call = match &self.detail {
             Some(Load::Ready(call)) => call.clone(),
             Some(Load::Failed(error)) => return body.child(ui::failed(error.clone(), palette)),
@@ -591,3 +676,7 @@ impl UsagePage {
         body.child(foot)
     }
 }
+
+#[cfg(test)]
+#[path = "calls_tests.rs"]
+mod calls_tests;
