@@ -12,7 +12,7 @@ readme = "README.md"
 
 [features]
 copilot = []
-vibe = ["nexus-agents/vibe", "dep:nexus-process-tree"]
+vibe = ["nexus-agents/vibe", "dep:nexus-process-tree", "nix/dir"]
 
 [dependencies]
 nexus-task = { path = "../nexus-task" }

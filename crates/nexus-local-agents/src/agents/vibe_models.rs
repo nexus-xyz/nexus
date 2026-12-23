@@ -11,6 +11,10 @@ use super::{subscription_env, vibe_acp_program};
 use crate::agents::acp_probe::{self, Peer, setting};
 use crate::models::{Effort, Model};
 
+#[path = "vibe_probe_dir.rs"]
+mod probe_dir;
+use probe_dir::ProbeDir;
+
 const NO_CATALOG: &str = "Vibe did not list its models.";
 const SIGN_IN: &str = "Vibe did not list its models. It asks for a Mistral sign-in.";
 
@@ -32,14 +36,14 @@ pub(super) async fn discover(
         env.retain(|key, _| !key.eq_ignore_ascii_case(name));
         env.insert(name.into(), "false".into());
     }
-    #[cfg(unix)]
-    let tree = ProbeTree::mark(&mut env);
-    let dir = tempfile::tempdir()?;
+    let dir = ProbeDir::new()?;
     let root = dir.path().canonicalize()?;
     let cwd = root.join("work");
     let scratch = root.join("tmp");
     std::fs::create_dir(&cwd)?;
     std::fs::create_dir(&scratch)?;
+    #[cfg(unix)]
+    let tree = ProbeTree::mark(&mut env);
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut command = crate::command(&program);
     command.env_clear().envs(env).current_dir(&cwd);
