@@ -15,6 +15,8 @@ const REFUSED = {
   429: ["rate_limit_error", "rate_limited"],
   500: ["server_error", "test_500"],
   503: ["server_error", "test_503"],
+  // The session's machine is asleep or gone.
+  offline: ["server_error", "host_offline"],
 };
 
 /** A chat of the cases, `{ id, title, updatedAt, messages }`, as a stored session. `events` replaces the messages. */
@@ -56,7 +58,7 @@ export class Core {
     this.seeded = true;
     // A session on someone's computer. The web never shows one.
     const local = { id: "cs_local", title: "On my laptop", row: { where: { kind: "local", machine: "laptop" } } };
-    this.fake.setup({ sessions: [...this.gateway.chats, local].map(session) });
+    this.fake.setup({ sessions: [...this.gateway.chats, local].map(session), projects: this.gateway.projects });
     // The fake's clock starts on a fixed day. It goes on with the real one from here.
     this.engine = this.fake.open();
     const { hello } = this.ask({ hello: { protocol: 2, token: "engine" } });
@@ -89,7 +91,7 @@ export class Core {
     for (const { socket } of this.tabs) socket.terminate();
   }
 
-  /** Refuses the next `times` calls of `call`, as Gateway does where REST answers `status`. No status: only slower. */
+  /** Refuses the next `times` calls of `call`, as Gateway does where REST answers `status` (`REFUSED`). No status: only slower. */
   fail(call, status, { times = Infinity, retryAfterMs, delayMs = 0 } = {}) {
     this.faults.push({ call, status, times, retryAfterMs, delayMs });
   }
@@ -183,6 +185,7 @@ export class Core {
         if (end === "stall") return;
         if (end === "drop") { this.drop(); await sleep(300); }
         if (end === "unknown") emit({ kind: "hologram", beam: 3 });
+        if (end === "machine") emit({ kind: "error", text: 'API Error: 502 {"type":"error","message":"upstream"}', detail: "exit 1" });
         if (end === "error" || end === "early") {
           emit({ kind: "text", id: answer, text: said, parent: null });
           return emit(ended(turn, "error", end === "error" ? "The model stopped answering" : null));

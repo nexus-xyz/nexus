@@ -6,10 +6,6 @@ use super::{AgentUi, Mode, PlanUsageDetails, ServerSetup};
 pub(super) struct Copilot;
 
 impl AgentUi for Copilot {
-    fn brand_slug(&self) -> &'static str {
-        "copilot"
-    }
-
     fn settings_anchor(&self) -> &'static str {
         "agent-copilot"
     }

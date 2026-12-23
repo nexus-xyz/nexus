@@ -6,7 +6,7 @@ import { type Answer, Refusal } from "./fake-refusal";
 import { refused, resolveStart } from "./fake-start";
 import { changeQueue, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
 import { FakeTerminal } from "./fake-terminals";
-import { decode, FakeWorkspace, page, total } from "./fake-workspace";
+import { type Ask, askOf, decode, FakeWorkspace, page, repoOf, total } from "./fake-workspace";
 
 const START_MS = Date.UTC(2026, 11, 21, 7, 0, 0);
 const HELLO_WITHIN_MS = 10_000;
@@ -47,8 +47,10 @@ const WITHOUT_COMPUTER = new Set(["getSession", "listSessionEvents", "watchSessi
 const INTERNAL = new Set([
   "answerUiRequest",
   "deleteSession",
+  "readSessionOutput",
   "writeSessionFile",
   "runSessionGit",
+  "openSessionPullRequest",
   "listTerminals",
   "openTerminal",
   "watchTerminal",
@@ -75,6 +77,7 @@ const CHANGES_STATE = new Set([
   "undoAppAction",
   "writeSessionFile",
   "runSessionGit",
+  "openSessionPullRequest",
   "openTerminal",
   "writeTerminal",
   "resizeTerminal",
@@ -109,11 +112,14 @@ const REQUIRED: Record<string, string[]> = {
   searchSessionFiles: ["session", "query", "by"],
   readSessionFile: ["session", "path"],
   writeSessionFile: ["session", "path", "content", "encoding", "baseSha256"],
+  readSessionOutput: ["session", "path"],
   getSessionChanges: ["session", "against"],
   getSessionDiff: ["session", "path", "against"],
+  listSessionDiffs: ["session", "against"],
   watchSessionChanges: ["session", "against"],
   getSessionGit: ["session"],
   runSessionGit: ["session", "action"],
+  openSessionPullRequest: ["session", "title"],
   listTerminals: ["session"],
   openTerminal: ["session", "cols", "rows"],
   watchTerminal: ["session", "terminal"],
@@ -211,7 +217,7 @@ interface Watch {
   follows:
     | { kind: "events"; queue: string }
     | { kind: "account" }
-    | { kind: "changes"; sent: string }
+    | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
     | ({ kind: "sessions" } & ListWatch);
   /** The last seq the app has read on this subscription. */
@@ -315,8 +321,8 @@ export class FakeServer implements Target {
       workspace: new FakeWorkspace(workspace ?? {}, this.now()),
       tools,
       notIncluded,
-      terminals: terminals.map(({ id, kind, state = "running", output = "" }) => {
-        const terminal = new FakeTerminal(id, kind, state, 80, 24, this.now());
+      terminals: terminals.map(({ id, kind, command, state = "running", output = "" }) => {
+        const terminal = new FakeTerminal(id, kind, state, 80, 24, this.now()).runs(command);
         terminal.print(new TextEncoder().encode(output), this.limits.terminalKeptBytes);
         return terminal;
       }),
@@ -493,7 +499,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands"],
       limits: this.limits,
       now: this.now(),
     };
@@ -1048,40 +1054,51 @@ export class FakeServer implements Target {
     const { guest } = this.app;
     switch (name) {
       case "listSessionFiles": {
-        const { items, next } = page(workspace.list(String(args.path ?? ""), guest), args, limits.folderEntries);
+        const path = String(args.path ?? "");
+        const entries = args.recursive === true ? workspace.listAll(path, guest) : workspace.list(path, guest);
+        const { items, next } = page(entries, args, limits.folderEntries);
         return { entries: items, ...next };
       }
       case "searchSessionFiles": {
-        const found = workspace.search(String(args.query), String(args.by), String(args.path ?? ""), guest);
+        const { query, by, path = "", caseSensitive = false } = args;
+        const found = workspace.search(String(query), String(by), String(path), caseSensitive === true, guest);
         const { items, next } = page(found, args, limits.searchMatches);
         return { matches: items, ...next };
       }
-      case "readSessionFile": {
+      case "readSessionFile":
+      case "readSessionOutput": {
         const length = Math.min(Math.max(Number(args.length ?? limits.fileBytes), 1), limits.fileBytes);
-        return workspace.read(String(args.path), Number(args.offset ?? 0), length, guest);
+        const [path, offset] = [String(args.path), Number(args.offset ?? 0)];
+        if (name === "readSessionOutput") return workspace.readOutput(path, offset, length);
+        return workspace.read(path, offset, length, guest);
       }
       case "getSessionChanges": {
         this.knownTurn(sessionId, args.against);
-        const files = workspace.changes(guest);
+        const files = workspace.changes(askOf(args), guest);
         const { items, next } = page(files, args, limits.changedFiles);
         return { files: items, total: total(files), ...next };
       }
       case "getSessionDiff":
         this.knownTurn(sessionId, args.against);
-        return workspace.diff(String(args.path), guest, limits.diffBytes);
+        return workspace.diff(String(args.path), askOf(args), guest, limits.diffBytes);
+      case "listSessionDiffs":
+        this.knownTurn(sessionId, args.against);
+        return workspace.diffs(args, guest, { files: limits.changedFiles, bytes: limits.diffBytes });
       case "watchSessionChanges": {
         this.knownTurn(sessionId, args.against);
+        const ask = askOf(args);
+        workspace.changes(ask, guest);
         const sub = this.newSub();
         after.push(() => {
-          this.app.watches.set(sub, { session: sessionId, follows: { kind: "changes", sent: "" }, read: 0 });
+          this.app.watches.set(sub, { session: sessionId, follows: { kind: "changes", ask, sent: "" }, read: 0 });
           this.changed(sessionId);
         });
         return { sub };
       }
       case "getSessionGit":
-        return workspace.git();
+        return workspace.git(repoOf(args), guest);
       case "listTerminals":
-        return { terminals: session.terminals.map((terminal) => terminal.view()) };
+        return { terminals: session.terminals.filter(({ offTheList }) => !offTheList).map((terminal) => terminal.view()) };
       case "watchTerminal": {
         const terminal = this.terminal(session, args.terminal);
         const from = Number(args.after ?? 0);
@@ -1119,17 +1136,23 @@ export class FakeServer implements Target {
         return { sha256, size: bytes.length };
       }
       case "runSessionGit": {
-        session.workspace.runGit(args.action as JsonObject, this.now());
+        session.workspace.runGit(args.action as JsonObject, repoOf(args), this.now());
         after.push(() => this.changed(sessionId));
-        return session.workspace.git();
+        return session.workspace.git(repoOf(args), false);
+      }
+      // The fake's git has no remote.
+      case "openSessionPullRequest": {
+        const output = "Only a session with its own branch opens a pull request.";
+        throw new Refusal("git_failed", "Git refused the action.", undefined, { output });
       }
       case "openTerminal": {
         if (session.terminals.filter((terminal) => terminal.isOpen).length >= limits.terminals) {
           throw new Refusal("terminal_limit", "The session has too many open terminals.");
         }
         const id = `tm_${this.terminalCounter++}`;
-        const terminal = new FakeTerminal(id, "shell", "running", Number(args.cols), Number(args.rows), this.now());
-        session.terminals.push(terminal);
+        const kind = args.shared === true ? "command" : "shell";
+        const terminal = new FakeTerminal(id, kind, "running", Number(args.cols), Number(args.rows), this.now());
+        session.terminals.push(terminal.opened(args.command));
         return { terminal: terminal.view() };
       }
       case "writeTerminal": {
@@ -1146,14 +1169,24 @@ export class FakeServer implements Target {
         return {};
       case "closeTerminal": {
         const terminal = this.terminal(session, args.terminal);
-        terminal.end("interrupted");
+        if (terminal.isEndedCommand) {
+          terminal.offTheList = true;
+          return {};
+        }
+        terminal.end("interrupted", this.now());
         session.terminals = session.terminals.filter((other) => other !== terminal);
         after.push(() => this.exited(sessionId, terminal));
         return {};
       }
       case "changeTerminal": {
         const terminal = this.terminal(session, args.terminal);
-        terminal.change(args.change as JsonObject);
+        const change = args.change as JsonObject;
+        if (change.kind === "askAgain") {
+          const again = terminal.askAgain(`tm_${this.terminalCounter++}`, change.command, this.now());
+          session.terminals.push(again);
+          return { terminal: again.view() };
+        }
+        terminal.change(change, this.now());
         if (!terminal.isOpen) after.push(() => this.exited(sessionId, terminal));
         return { terminal: terminal.view() };
       }
@@ -1168,7 +1201,7 @@ export class FakeServer implements Target {
     return terminal;
   }
 
-  /** The fake compares with the last commit whatever `against` names, but the turn must exist. */
+  /** The fake compares with the last commit when `against` names a turn, but the turn must exist. */
   private knownTurn(sessionId: string, against: Json | undefined): void {
     const { kind, turn } = against as JsonObject;
     if (kind === "turn") this.turnPage(sessionId, turn, 0);
@@ -1189,7 +1222,7 @@ export class FakeServer implements Target {
     } else if (exit) {
       const terminal = this.terminal(session, exit.terminal);
       const code = typeof exit.exitCode === "number" ? exit.exitCode : undefined;
-      terminal.end(code === 0 ? "completed" : "failed", code);
+      terminal.end(code === 0 ? "completed" : "failed", this.now(), code);
       this.exited(sessionId, terminal);
     } else if (ui) this.askApp(sessionId, ui);
   }
@@ -1200,12 +1233,14 @@ export class FakeServer implements Target {
   }
 
   private changedHere(sessionId: string): void {
-    const files = this.session(sessionId).workspace.changes(this.app.guest);
-    const now = JSON.stringify(files);
+    const { workspace } = this.session(sessionId);
     const size = Math.max(this.limits.changedFiles, 1);
-    const pages = Math.max(Math.ceil(files.length / size), 1);
     for (const [sub, watch] of [...this.app.watches]) {
-      if (watch.session !== sessionId || watch.follows.kind !== "changes" || watch.follows.sent === now) continue;
+      if (watch.session !== sessionId || watch.follows.kind !== "changes") continue;
+      const files = workspace.changes(watch.follows.ask, this.app.guest);
+      const pages = Math.max(Math.ceil(files.length / size), 1);
+      const now = JSON.stringify(files);
+      if (watch.follows.sent === now) continue;
       watch.follows.sent = now;
       for (let index = 0; index < pages; index += 1) {
         const items = files.slice(index * size, (index + 1) * size);

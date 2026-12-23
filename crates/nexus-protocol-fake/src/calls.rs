@@ -10,6 +10,7 @@ use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Level};
 use nexus_protocol::prompt_events::unfit_answers;
 use nexus_protocol::turns::Decision;
+use nexus_protocol::workspace::WatchSessionChangesArgs;
 use nexus_session_types::limit_stop::CONTINUE;
 use nexus_session_types::session_name;
 use serde::de::DeserializeOwned;
@@ -45,11 +46,14 @@ const OFFERED: &[&str] = &[
     "searchSessionFiles",
     "readSessionFile",
     "writeSessionFile",
+    "readSessionOutput",
     "getSessionChanges",
     "getSessionDiff",
+    "listSessionDiffs",
     "watchSessionChanges",
     "getSessionGit",
     "runSessionGit",
+    "openSessionPullRequest",
     "listTerminals",
     "openTerminal",
     "watchTerminal",
@@ -83,7 +87,7 @@ pub(crate) enum Effect {
         turn: Option<String>,
     },
     /// The first pushes of a watch on a session's changes.
-    Changes { sub: u32, session: String },
+    Changes { sub: u32, args: WatchSessionChangesArgs },
     /// A file or the last commit changed: each watch on the changes looks again.
     Changed { session: String },
     /// The first pushes of a watch on a terminal: its output after `after`.
@@ -552,7 +556,7 @@ impl FakeServer {
             Effect::Store { session, event, turn } => {
                 let _ = self.store(&session, event, turn);
             }
-            Effect::Changes { sub, session } => self.start_changes(sub, session),
+            Effect::Changes { sub, args } => self.start_changes(sub, args),
             Effect::Changed { session } => self.changed(&session),
             Effect::Terminal {
                 sub,
