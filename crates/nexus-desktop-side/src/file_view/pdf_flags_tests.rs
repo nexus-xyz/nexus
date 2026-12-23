@@ -702,6 +702,135 @@ fn a_click_on_a_flag_jumps_to_its_note_a_little_above_its_height_and_back_return
     });
 }
 
+/// Switch to one page at a time and draw until page `page` is the one drawn, with nothing left over from a turn.
+fn one_page(view: &gpui_kit::Entity<FileView>, page: usize, cx: &mut VisualTestContext) {
+    if view.update(cx, |view, _| pdf_of(view).mode) != ReadMode::OnePage {
+        view.update(cx, |view, cx| view.set_mode(ReadMode::OnePage, cx));
+    }
+    view.update(cx, |view, cx| view.go_to(page, cx));
+    for _ in 0..400 {
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| {
+            view.width = 640.;
+            view.draw_pdf(window, cx);
+        });
+        cx.run_until_parked();
+        let drawn = view.update(cx, |view, _| {
+            let pdf = pdf_of(view);
+            pdf.drawn
+                .as_ref()
+                .is_some_and(|(sheets, _)| sheets.iter().any(|sheet| sheet.page == page))
+        });
+        if drawn {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("page {page} never drew");
+}
+
+#[gpui_kit::test]
+fn flags_show_behind_and_ahead_in_one_page_in_their_own_colour_and_none_for_the_page_shown(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let (view, _dir) = open(&host, crate::pdf::tests::pdf(40), cx);
+    wait_for_notes(&view, cx);
+    let behind = stick(&view, 3, 300., Hue::Mint, "Why does this hold?", cx);
+    let ahead = stick(&view, 30, 300., Hue::Ice, "Compare with chapter 7", cx);
+    let here = stick(&view, 10, 300., Hue::Orchid, "On the page shown", cx);
+    one_page(&view, 10, cx);
+    let placed = flags_now(&view, cx);
+    assert_eq!(placed.len(), 2, "the note on the page shown has no flag");
+    let left = placed.iter().find(|flag| flag.side == Side::Behind).expect("behind");
+    let right = placed.iter().find(|flag| flag.side == Side::Ahead).expect("ahead");
+    assert_eq!(left.notes, std::slice::from_ref(&behind));
+    assert_eq!(right.notes, std::slice::from_ref(&ahead));
+    assert!(placed.iter().all(|flag| !flag.notes.contains(&here)));
+    assert!(left.x >= 0. && left.x < 40., "on the left edge: {}", left.x);
+    assert!(
+        right.x + right.reach > 600. && right.x + right.reach <= 640.,
+        "on the right edge: {}",
+        right.x + right.reach
+    );
+    // Turning the page to 30 puts the note ahead behind and the note on page 3 stays behind.
+    one_page(&view, 30, cx);
+    let placed = flags_now(&view, cx);
+    // Both notes are behind and at one height, so they stand as one stack.
+    assert_eq!(placed.len(), 1, "behind: the notes on pages 3 and 10, stacked");
+    assert!(placed.iter().all(|flag| flag.side == Side::Behind));
+    assert_eq!(placed[0].notes.len(), 2);
+    // The flags are elements: the flag and one paper edge of its stack, no preview.
+    let elements = view.update(cx, |view, cx| {
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &view.state
+        else {
+            panic!("expected a PDF");
+        };
+        flags(pdf, (640., 800.), cx).len()
+    });
+    assert_eq!(elements, 2);
+}
+
+#[gpui_kit::test]
+fn a_flag_in_one_page_stands_at_the_notes_height_on_the_page_when_it_shows_whole_else_on_the_views(
+    cx: &mut TestAppContext,
+) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let (view, _dir) = open(&host, crate::pdf::tests::pdf(40), cx);
+    wait_for_notes(&view, cx);
+    // Halfway down page 30 (792 points tall).
+    stick(&view, 30, 396., Hue::Ice, "Half way", cx);
+    one_page(&view, 10, cx);
+    // The page fits the width of the pane, so it is taller than a view of 800 below the toolbar: the view's rail.
+    let tall = view.update(cx, |view, _| plan(pdf_of(view), (640., 800.)));
+    assert_eq!(tall.len(), 1);
+    assert!(
+        (tall[0].y - (TOOLBAR + 382. - FLAG_HEIGHT / 2.)).abs() < 1.,
+        "{}",
+        tall[0].y
+    );
+    // In a view tall enough to show the page whole, the flag stands at the height on the page itself.
+    let (top, high) = view.update(cx, |view, _| {
+        let (_, (_, high)) = pdf_of(view).drawn.clone().expect("drawn");
+        (TOOLBAR + INSET, high)
+    });
+    let whole = view.update(cx, |view, _| plan(pdf_of(view), (640., top + high + 40.)));
+    assert_eq!(whole.len(), 1);
+    assert!(
+        (whole[0].y - (top + high / 2. - FLAG_HEIGHT / 2.)).abs() < 1.,
+        "at the height on the page: {} against {}",
+        whole[0].y,
+        top + high / 2. - FLAG_HEIGHT / 2.
+    );
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_flag_in_one_page_jumps_to_its_notes_page_and_back_returns(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let (view, _dir) = open(&host, crate::pdf::tests::pdf(40), cx);
+    wait_for_notes(&view, cx);
+    let note = stick(&view, 30, 396., Hue::Ice, "Half way down page 30", cx);
+    one_page(&view, 10, cx);
+    let flag = flags_now(&view, cx).remove(0);
+    assert_eq!(flag.notes, std::slice::from_ref(&note));
+    view.update(cx, |view, cx| view.go_to_note(&flag.notes[0], cx));
+    one_page(&view, 30, cx);
+    view.update(cx, |view, cx| {
+        let pdf = pdf_of(view);
+        assert_eq!(pdf.page, 30);
+        assert_eq!(pdf.back_label(), Some("Back to page 10".to_string()));
+        assert!(view.travel(true, cx), "back goes where the jump left");
+    });
+    one_page(&view, 10, cx);
+    view.update(cx, |view, _| assert_eq!(pdf_of(view).page, 10));
+}
+
 #[gpui_kit::test]
 fn the_bracket_keys_step_through_the_notes_in_page_order_wrapping_at_the_ends_and_each_step_can_go_back(
     cx: &mut TestAppContext,
