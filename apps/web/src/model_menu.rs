@@ -414,7 +414,10 @@ impl ModelMenu {
             _ => (Lucide::Shield, false),
         });
         let look = ModelChipLook {
-            maker: maker(picked).map_or_else(|| run.agent().map_or("nexus", SessionAgent::maker), |maker| maker),
+            maker: picked
+                .and_then(marks::maker_of)
+                .or_else(|| run.agent().map(SessionAgent::maker))
+                .unwrap_or("nexus"),
             model,
             effort,
             shield,

@@ -71,7 +71,8 @@ fn open<'a>(
     }
     cx.update(|cx| cx.set_reduce_motion(true));
     let (app, mut server, _, cx) = signed_in_with(&setup, change.map(|_| "cs_c"), cx);
-    (server.models, server.starts) = (Some(models()), Some(start));
+    server.models = Some(models());
+    server.starts = Some(start);
     app.update(cx, |app, cx| app.cloud.update(cx, |cloud, cx| cloud.read_models(cx)));
     settle(&mut server, cx);
     (app, server, cx)

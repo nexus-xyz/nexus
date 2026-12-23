@@ -56,7 +56,7 @@ impl Settings {
 
     /// These without what is still as `change` made it.
     fn without(self, change: &Settings) -> Settings {
-        let left = |now: Option<String>, made: &Option<String>| now.filter(|_| made.is_none() || now != *made);
+        let left = |now: Option<String>, made: &Option<String>| if made.is_some() && now == *made { None } else { now };
         Settings {
             agent: left(self.agent, &change.agent),
             model: left(self.model, &change.model),

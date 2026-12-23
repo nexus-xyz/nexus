@@ -24,6 +24,7 @@ use nexus_protocol::wire::Time;
 use nexus_protocol_client::{CallError, Client, Status};
 use nexus_session_types::code_sessions::Aside;
 
+use crate::cloud::settings::Settings;
 use crate::conversation::{self, Conversation, Told};
 use crate::gateway::Failure;
 use crate::health::Health;
