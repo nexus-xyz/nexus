@@ -2,6 +2,7 @@
 //! them). No I/O, so the UI crate builds for WebAssembly too.
 
 pub mod chat_width;
+pub mod page_id;
 pub mod page_links;
 pub mod pane_resize;
 pub mod panel_motion;

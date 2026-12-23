@@ -5,6 +5,7 @@
 
 use nexus_desktop_ui::saved::Saved;
 use nexus_desktop_values::chat_width::ChatWidth;
+use nexus_session_types::reply_reveal::{ReplyStreaming, SETTING_KEY};
 use serde_json::{Map, Value};
 
 /// Where the object's text is kept: the page's `localStorage` in the browser, memory in a test.
@@ -34,6 +35,20 @@ impl<S: Shelf> Stored<S> {
         let mut object = self.object();
         change(&mut object);
         self.0.write(&Value::Object(object).to_string())
+    }
+
+    /// "Show replies", as Desktop keeps it.
+    pub fn replies(&self) -> ReplyStreaming {
+        self.get(SETTING_KEY)
+            .and_then(|mode| serde_json::from_value(mode).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_replies(&self, mode: ReplyStreaming) -> Result<(), String> {
+        let mode = serde_json::to_value(mode).map_err(|error| error.to_string())?;
+        self.edit(|object| {
+            object.insert(SETTING_KEY.into(), mode);
+        })
     }
 
     /// For a save the ui cannot report: the console says why it was lost.

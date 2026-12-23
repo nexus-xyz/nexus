@@ -274,3 +274,22 @@ fn a_watch_nexus_proposes_is_kept_when_the_person_says_so(cx: &mut TestAppContex
     click("agent-watch-keep", cx);
     assert_eq!(service.calls(keeps), 1);
 }
+
+#[gpui_kit::test]
+fn settings_over_the_assistant_lead_back_to_its_conversation(cx: &mut TestAppContext) {
+    let (app, _server, _, cx) = signed_in(None, cx);
+    let service = serve(&app, cx);
+    app.update(cx, |app, cx| app.show(Route::parse("", "/acme/agent?c=c-7"), cx));
+    draw(cx);
+    let turns = json!({"turns": [{"role": "user", "text": "Hi"}]});
+    service.answer(READ, 200, turns, cx);
+    app.update(cx, |app, cx| app.open_settings(cx));
+    draw(cx);
+    assert_eq!(address(&app, cx), "/acme/settings/preferences");
+    assert!(!drawn("agent-composer", cx));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(address(&app, cx), "/acme/agent?c=c-7");
+    assert!(drawn("agent-composer", cx));
+    assert_eq!(service.calls(READ), 1, "the conversation kept its place");
+}

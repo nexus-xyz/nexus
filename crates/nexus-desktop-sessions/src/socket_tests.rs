@@ -663,3 +663,37 @@ fn queued_browser_stop_rechecks_source_and_owner_before_workbench_mutation() {
     drop(runner);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Asked as the views ask: through [`crate::runs::Runs`].
+#[test]
+fn the_calls_that_views_name_go_over_the_core_protocol() {
+    let (runner, dir, _) = runner("named", Settings::default());
+    assert!(wait_for(|| runner.core().is_some()), "the engine");
+    // The engine itself has the turns of Fork's page. This folder has no repository, so none has recorded changes.
+    let turns = futures::executor::block_on(runner.workspace(SESSION).read("wb_changed_turns", json!({})));
+    assert_eq!(turns, Some(json!([])));
+    let store = Store::open(&dir.join("workbench.sqlite3")).expect("the store opens");
+    let project = store.projects().expect("projects")[0].id.clone();
+
+    let runs = crate::runs::Runs::Here(std::rc::Rc::new(runner));
+    let ask = |name, args| futures::executor::block_on(runs.call(name, args)).expect("an answer");
+    assert_eq!(ask("wb_changed_turns", json!({"threadId": SESSION})), Ok(json!([])));
+
+    // The session of a page's comments, with the choices that the page made.
+    let page = |project: &str| {
+        json!({
+            "projectId": project, "agent": "claude", "model": null, "permissionMode": "plan", "effort": null,
+            "via": "nexus", "text": "Answer the comments", "images": [], "worktree": null,
+        })
+    };
+    let started = ask("wb_thread_create", page(&project)).expect("a session");
+    assert_eq!(
+        (&started["projectId"], &started["permissionMode"]),
+        (&json!(project), &json!("plan"))
+    );
+    // A project that is gone: the older way's own words.
+    assert!(ask("wb_thread_create", page("p_gone")).is_err());
+
+    drop(runs);
+    let _ = std::fs::remove_dir_all(dir);
+}

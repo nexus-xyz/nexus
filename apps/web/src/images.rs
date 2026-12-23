@@ -240,7 +240,7 @@ impl NexusWeb {
         // A channel over the chat takes files with its own button only, as in Desktop.
         let shown = *self.phase() == Phase::Ready
             && !self.open().missing
-            && !self.chat_covered()
+            && !self.covered()
             && !(narrow(window) && self.sidebar_open(window));
         let dragged = shown && self.takes_files(cx) && matches!(files, Files::Dragged(true));
         if self.files_over != dragged {

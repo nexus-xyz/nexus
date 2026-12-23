@@ -50,6 +50,8 @@ export class Gateway {
     this.made = 0;
     /** What nexus.inc's page tells the app: where its session and sign-out are. */
     this.boot = { v: 1, session: "/app/api/session", signOut: "/app/sign-out" };
+    // The pages nexus.inc has handed over to the app.
+    this.boot.owns = [{ pattern: "" }, { pattern: "/sessions/:id", not: ["cloud"] }, { pattern: "/settings/preferences" }];
     /** The person's accounts (`GET /v1/orgs`), the one the last sign-in was for, and how often the list was read. */
     this.orgs = [
       { id: "t_acme", slug: "acme", name: "Acme", kind: "company", role: "member" },
