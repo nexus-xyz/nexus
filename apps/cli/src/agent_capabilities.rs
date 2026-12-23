@@ -154,6 +154,8 @@ mod tests {
         let agents: Vec<Value> = Agent::ALL
             .into_iter()
             .zip(access)
+            // The kit fixture describes the agents in the shipped CLI.
+            .filter(|(agent, _)| *agent != Agent::Copilot)
             .map(|(agent, access)| row(agent, access))
             .collect();
         let fixture = json!({
@@ -163,29 +165,44 @@ mod tests {
         serde_json::to_string_pretty(&fixture).expect("JSON") + "\n"
     }
 
+    #[cfg(not(feature = "muse"))]
+    #[test]
+    fn build_without_muse_cannot_offer_it() {
+        assert!(Agent::Muse.entry().session.platforms.is_empty());
+        assert!(Agent::parse("muse").is_none());
+        assert!(nexus_workbench::event::SessionAgent::parse("muse").is_none());
+    }
+
     /// `kit/fixtures/agent-capabilities.json` is what Rust computes. With `AGENT_CAPABILITIES_BLESS=1` the test
-    /// writes it; without, a difference fails and names that command. The fixture is the shared contract and lists
-    /// Grok; a build without nexus-agents' `grok` feature compares it without Grok's row, and does not bless it.
+    /// writes it; without, a difference fails and names that command. A build with fewer agents drops their rows.
     #[test]
     fn kit_fixture_matches_the_computed_capabilities() {
         let path = fixture_path();
         let computed = fixture();
-        let grok = Agent::ALL.contains(&Agent::Grok);
+        let shipped = [Agent::Grok, Agent::Muse];
+        let has = |agent| Agent::ALL.contains(&agent);
         if std::env::var(BLESS).is_ok_and(|value| value == "1") {
-            assert!(grok, "bless the fixture with the default CLI features");
+            assert!(
+                shipped.into_iter().all(has),
+                "bless the fixture with the default CLI features"
+            );
             std::fs::write(&path, &computed).expect("write the fixture");
             return;
         }
         // A missing file fails here by name, not as a stale one: CI's sparse checkout must list it.
         let stored = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        let stored = if grok {
+        let stored = if shipped.into_iter().all(has) {
             stored
         } else {
             let mut fixture: Value = serde_json::from_str(&stored).expect("the fixture is JSON");
             fixture["agents"]
                 .as_array_mut()
                 .expect("the fixture's agents")
-                .retain(|row| row["executable"] != Agent::Grok.command());
+                .retain(|row| {
+                    !shipped
+                        .into_iter()
+                        .any(|agent| row["executable"] == agent.command() && !has(agent))
+                });
             serde_json::to_string_pretty(&fixture).expect("JSON") + "\n"
         };
         assert!(

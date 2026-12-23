@@ -6,7 +6,7 @@ use nexus_desktop_sidebar::project_groups::Section;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 
 use crate::form::{CodeForm, LaunchRow};
-use crate::host::{ModelPanelHost, NewSessionHost};
+use crate::host::{LaunchMenuHost, ModelPanelHost, NewSessionHost};
 use crate::machine_menu::MachinePick;
 use crate::menu_side::MenuSide;
 use crate::menus::LaunchMenu;
@@ -77,15 +77,7 @@ impl ModelPanelHost for FakeHost {
     }
 }
 
-impl NewSessionHost for FakeHost {
-    fn form(&self) -> &CodeForm {
-        &self.form
-    }
-
-    fn form_mut(&mut self) -> &mut CodeForm {
-        &mut self.form
-    }
-
+impl LaunchMenuHost for FakeHost {
     fn launch_box(&self, id: &'static str, width: f32, _: Palette, _: &mut Context<Self>) -> Stateful<Div> {
         div().id(id).debug_selector(move || id.into()).w(px(width))
     }
@@ -105,6 +97,25 @@ impl NewSessionHost for FakeHost {
 
     fn menu_side(&self) -> &MenuSide {
         &self.side
+    }
+
+    fn launch_menu_body(&self, menu: LaunchMenu, _: bool, _: Palette, _: &mut Context<Self>) -> AnyElement {
+        let id = format!("body-{menu:?}");
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
+            .size(px(40.))
+            .into_any_element()
+    }
+}
+
+impl NewSessionHost for FakeHost {
+    fn form(&self) -> &CodeForm {
+        &self.form
+    }
+
+    fn form_mut(&mut self) -> &mut CodeForm {
+        &mut self.form
     }
 
     fn sections(&self) -> &[Section] {
@@ -144,14 +155,5 @@ impl NewSessionHost for FakeHost {
 
     fn browse_all_models(&mut self, _: &mut Context<Self>) {
         self.browsed += 1;
-    }
-
-    fn launch_menu_body(&self, menu: LaunchMenu, _: bool, _: Palette, _: &mut Context<Self>) -> AnyElement {
-        let id = format!("body-{menu:?}");
-        div()
-            .id(SharedString::from(id.clone()))
-            .debug_selector(move || id.clone())
-            .size(px(40.))
-            .into_any_element()
     }
 }

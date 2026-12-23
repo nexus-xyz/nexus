@@ -8,7 +8,8 @@ use nexus_client::commit_trailer;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
 use super::Execution;
-use crate::process::Shell;
+use crate::event::SessionAgent;
+use crate::process::{Shell, Spawn};
 
 pub(super) enum Control {
     Stop,
@@ -163,6 +164,51 @@ pub(super) fn session_environment(
     env
 }
 
+/// Turns a PTY command into a spawn spec, then reapplies the sandbox's program, arguments and environment.
+fn protect(
+    mut command: CommandBuilder,
+    cwd: &str,
+    env: HashMap<String, String>,
+    agent: SessionAgent,
+    thread: &str,
+) -> Result<(CommandBuilder, bool), String> {
+    if command.is_default_prog() {
+        command = CommandBuilder::new(command.get_shell());
+        #[cfg(unix)]
+        command.arg("-l");
+    }
+    let (program, args) = command.get_argv().split_first().expect("explicit shell");
+    let args = args
+        .iter()
+        .map(|arg| {
+            arg.to_str()
+                .map(str::to_owned)
+                .ok_or("Use shell arguments encoded as UTF-8.")
+        })
+        .collect::<Result<_, _>>()?;
+    let spec = Spawn {
+        program: program.into(),
+        args,
+        cwd: cwd.into(),
+        env,
+    };
+    let Some(launch) = crate::agent_sandbox::terminal(&spec, agent, thread).map_err(|error| error.to_string())? else {
+        return Ok((with_env(command, &spec.cwd, spec.env), false));
+    };
+    let mut wrapped = CommandBuilder::new(launch.program);
+    wrapped.args(launch.args);
+    Ok((with_env(wrapped, &launch.cwd, launch.env), true))
+}
+
+fn with_env(mut command: CommandBuilder, cwd: &std::path::Path, env: HashMap<String, String>) -> CommandBuilder {
+    command.env_clear();
+    command.cwd(cwd);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command
+}
+
 /// Starts the execution's process in `shell` ([`Shell::Login`] in the apps).
 pub(super) fn start(
     entry: &Arc<Execution>,
@@ -171,6 +217,7 @@ pub(super) fn start(
     expected: Option<&str>,
     marked: bool,
     send_token: Option<&str>,
+    sandbox_agent: Option<SessionAgent>,
 ) -> Result<(), String> {
     let mut state = entry.state();
     // A retry attaches to the existing process, including after it finished.
@@ -183,13 +230,19 @@ pub(super) fn start(
     if state.info.restored {
         return Err("terminal_execution_expired: Recovered commands cannot be replayed; submit a new request.".into());
     }
+    #[cfg(feature = "core-test-support")]
+    if entry.played {
+        return super::played::start(entry, &mut state, human);
+    }
     state.info.status = "starting".into();
     if let Err(error) = entry.persist(&state, "starting") {
         state.info.status = "unknown".into();
         return Err(error);
     }
     let launched = (|| -> Result<_, String> {
-        let pair = native_pty_system().openpty(size(100, 30)).map_err(|e| e.to_string())?;
+        let pair = native_pty_system()
+            .openpty(size(state.size.0, state.size.1))
+            .map_err(|e| e.to_string())?;
         if let Err(error) = crate::pty::utf8_line_editing(&*pair.master) {
             eprintln!(
                 "nexus-workbench: terminal {}: UTF-8 line editing: {error}",
@@ -211,7 +264,7 @@ pub(super) fn start(
             command
         };
         #[cfg(unix)]
-        let mut command = match (shell, state.info.interactive) {
+        let command = match (shell, state.info.interactive) {
             (Shell::Login, true) => CommandBuilder::new_default_prog(),
             (Shell::Login, false) => shell_command(
                 std::path::Path::new(&std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())),
@@ -223,7 +276,7 @@ pub(super) fn start(
         #[cfg(windows)]
         let _ = shell;
         #[cfg(windows)]
-        let mut command = {
+        let command = {
             if state.info.interactive {
                 CommandBuilder::new_default_prog()
             } else {
@@ -232,7 +285,8 @@ pub(super) fn start(
                 command
             }
         };
-        command.env_clear();
+        let sandbox_agent = sandbox_agent.filter(|_| state.info.agent_written || state.info.agent_opened);
+        let cwd = &state.info.cwd;
         let env = session_environment(
             std::env::vars(),
             marked,
@@ -240,17 +294,26 @@ pub(super) fn start(
             &entry.thread,
             send_token,
         );
-        for (key, value) in env {
-            command.env(key, value);
-        }
-        command.cwd(&state.info.cwd);
+        let (command, sandboxed) = match sandbox_agent {
+            Some(agent) => protect(command, cwd, env, agent, &entry.thread)?,
+            None => (with_env(command, std::path::Path::new(cwd), env), false),
+        };
         let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-        let child = pair.slave.spawn_command(command).map_err(|e| e.to_string())?;
-        drop(pair.slave);
-        Ok((pair.master, reader, writer, child))
+        let slave = pair.slave;
+        let spawn = move || slave.spawn_command(command).map_err(|e| e.to_string());
+        #[cfg(target_os = "linux")]
+        let spawn = || {
+            if sandboxed {
+                crate::tied_spawn::on_agent_spawner(spawn).ok_or("Nexus could not start the terminal. Try again.")?
+            } else {
+                spawn()
+            }
+        };
+        let child = spawn()?;
+        Ok((pair.master, reader, writer, child, sandboxed))
     })();
-    let (master, mut reader, mut writer, mut child) = match launched {
+    let (master, mut reader, mut writer, mut child, sandboxed) = match launched {
         Ok(launched) => launched,
         Err(error) => {
             state.info.status = "failed".into();
@@ -264,6 +327,7 @@ pub(super) fn start(
     state.input = Some(input);
     state.control = Some(control);
     state.pid = child.process_id();
+    state.sandboxed = sandboxed;
     state.info.status = "running".into();
     state.info.started_at = Some(crate::now_ms());
     state.last_output = Some(std::time::Instant::now());
@@ -291,6 +355,7 @@ pub(super) fn start(
                     let mut state = output.state();
                     state.output.push(&bytes[..n]);
                     state.last_output = Some(std::time::Instant::now());
+                    output.moves();
                     // A screen answers a cursor query only for a person's command (GPUI's `accepts_input`), so
                     // answer the agent's. Unanswered, ConPTY holds the command's output, and a tool that probes the
                     // terminal (`gh` asks for its colours, then the cursor) waits seconds for each query. The

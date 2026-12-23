@@ -215,7 +215,11 @@ impl Workbench {
     /// [`should_resume`] says so, with [`Config::resume_cut_turns`](crate::Config) on. The person's messages the agent
     /// was owed ([`crate::queued_turns`]) follow the resumed turn, or start one, under the same rule
     /// ([`requeues_owed`]). Otherwise they are dropped, and the session says so.
-    pub(crate) fn resume_cut_turns(&self) {
+    ///
+    /// It reads the sessions of the current scope, once per run for each scope. The app's background service starts with
+    /// no sign-in, so its host calls this again when the app hands one over. No session of a scope can start before that,
+    /// so every turn it finds cut there was cut by the restart.
+    pub fn resume_cut_turns(&self) {
         // A Gateway-owned session's cut turn that this start does not resume gets its input's last end
         // (`bot_turns`); one that resumes is taken over by the resumed turn.
         let mut unresumed: HashSet<String> = self.threads_with_cut_turns().into_iter().collect();
@@ -231,6 +235,15 @@ impl Workbench {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        let first = self
+            .inner
+            .resumed_scopes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(config.scope.clone());
+        if !first {
+            return;
+        }
         let now = now_ms();
         let mut owed: HashMap<String, Vec<(i64, i64)>> = match self.store().owed_turns() {
             Ok(owed) => owed.into_iter().collect(),

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
-    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
+    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, effort_under,
 };
 use crate::acp::{Driver, ModeMapping, Profile, ProfileKind, ThinkingLevels};
 use crate::driver::{Protocol, Start};
@@ -28,6 +28,7 @@ use crate::mcp_servers::{InheritedEnv, McpServer, Values, session_servers};
 use super::opencode_mcp;
 
 /// The variable OpenCode reads extra config from, over the person's own files.
+#[cfg(feature = "opencode")]
 pub(super) const CONFIG_VAR: &str = "OPENCODE_CONFIG_CONTENT";
 
 pub(crate) const CHILD_READS_NOTICE: &str = "Reports and waits in this OpenCode subsession follow its permission mode. To run them without asking, turn on Allow OpenCode to run read-only Nexus MCP tools without asking in Settings > Agents > OpenCode. Send a message between turns to apply the change.";
@@ -40,6 +41,9 @@ const MODES: [PermissionMode; 4] = [
 ];
 
 static APP_HTTP: crate::acp::AppHttp = crate::acp::AppHttp {
+    #[cfg(not(feature = "opencode"))]
+    prepare: None,
+    #[cfg(feature = "opencode")]
     prepare: Some(super::opencode_launch::check),
     tool_access: |_| crate::orchestra::AppToolAccess::Full,
     shell: "Bash",
@@ -71,14 +75,20 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         },
         requested: |mode, _| agent_of(mode),
         confirm_opening: false,
+        listed_only: false,
         accepts_unreported_opening: false,
         at_start: mode_requires_restart,
         opening_notice: |_| None,
     }),
     auto: None,
+    mode_option: None,
+    usage: crate::acp::UsageCounts::PER_TURN,
+    context_from_usage_update: false,
     reports_auto_offered: false,
     levels: Some(ThinkingLevels {
+        listed_only: false,
         option: "effort",
+        observed: None,
         value: |effort| match effort {
             Effort::Ultra | Effort::Persistent => None,
             effort => Some(effort.as_str()),
@@ -90,6 +100,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     mcp_tool_output: Some(opencode_mcp::tool_output),
     tool_session_failure: None,
     wait_for_tool_kind: false,
+    lists_every_change: false,
     mcp_result_wrapper: Some("execute"),
     own_turn_quiet: Duration::from_secs(30),
 };
@@ -246,13 +257,6 @@ impl Harness for Opencode {
             local_only: false,
             deny_reason_as_message: false,
             steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
-        }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        TaskControlHints {
-            update_to_stop: "OpenCode does not offer task stop in Nexus.",
-            cannot_background: "OpenCode does not offer background controls in Nexus.",
         }
     }
 

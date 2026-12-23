@@ -11,10 +11,14 @@ const COMMANDS_JSON: &str = include_str!("fixtures/interfaces/commands.json");
 #[test]
 fn the_catalog_is_commands_json() {
     let catalog = without_plans(command_catalog(nexus_cli::SEMVER));
+    #[cfg(feature = "copilot")]
+    let catalog = without_agent(catalog, "copilot", "NEXUS_COPILOT_AUTH");
     let fixture: serde_json::Value = serde_json::from_str(COMMANDS_JSON).expect("commands.json");
     assert_eq!(format!("{}\n", pretty(&fixture)), COMMANDS_JSON, "fixture formatting");
+    #[cfg(not(feature = "muse"))]
+    let fixture = without_agent(fixture, "muse", "NEXUS_MUSE_AUTH");
     #[cfg(not(feature = "grok"))]
-    let fixture = without_grok(fixture);
+    let fixture = without_agent(fixture, "grok", "NEXUS_GROK_AUTH");
     #[cfg(not(feature = "staff"))]
     let fixture = without_staff(fixture);
     assert_eq!(
@@ -44,22 +48,36 @@ fn without_plans(catalog: serde_json::Value) -> serde_json::Value {
     catalog
 }
 
-/// Remove Grok from the default catalog for a build without the feature.
-#[cfg(not(feature = "grok"))]
-fn without_grok(mut catalog: serde_json::Value) -> serde_json::Value {
+/// Compare the shipped fixture after removing a build-only difference.
+#[cfg(any(not(feature = "grok"), not(feature = "muse"), feature = "copilot"))]
+fn without_agent(mut catalog: serde_json::Value, agent: &str, route_env: &str) -> serde_json::Value {
     use serde_json::Value;
-    fn strip(value: &mut Value) {
+    fn strip(value: &mut Value, agent: &str, route_env: &str) {
         match value {
             Value::Array(items) => {
-                items.retain(|item| !matches!(item["name"].as_str(), Some("grok" | "NEXUS_GROK_AUTH")));
-                items.iter_mut().for_each(strip);
+                items.retain(|item| {
+                    !item["name"]
+                        .as_str()
+                        .is_some_and(|name| name == agent || name == route_env)
+                });
+                for item in items {
+                    strip(item, agent, route_env);
+                }
             }
-            Value::Object(fields) => fields.values_mut().for_each(strip),
-            Value::String(text) => *text = text.replace(" or grok", "").replace("|grok>", ">"),
+            Value::Object(fields) => {
+                for field in fields.values_mut() {
+                    strip(field, agent, route_env);
+                }
+            }
+            Value::String(text) => {
+                *text = text
+                    .replace(&format!(" or {agent}"), "")
+                    .replace(&format!("|{agent}>"), ">")
+            }
             _ => {}
         }
     }
-    strip(&mut catalog);
+    strip(&mut catalog, agent, route_env);
     catalog
 }
 

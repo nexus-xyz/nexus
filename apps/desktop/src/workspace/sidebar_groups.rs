@@ -129,6 +129,10 @@ pub(super) fn save_file(org: &str, groups: &Groups) -> Result<Groups, String> {
     if FAIL_NEXT_SAVE.with(|fail| fail.replace(false)) {
         return Err("refused by the test".into());
     }
+    #[cfg(test)]
+    if let Some(before) = BEFORE_NEXT_SAVE.with(|before| before.take()) {
+        before();
+    }
     project_groups::save(org, groups)
 }
 
@@ -136,6 +140,8 @@ pub(super) fn save_file(org: &str, groups: &Groups) -> Result<Groups, String> {
 thread_local! {
     /// The next `save_file` on this thread fails, once.
     pub(super) static FAIL_NEXT_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Runs once, just before the next `save_file` on this thread writes: another window's save in between.
+    pub(super) static BEFORE_NEXT_SAVE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 impl GroupsState {
@@ -885,6 +891,30 @@ impl Workspace {
         });
         self.groups.import_sheet = Some((sheet, subscription));
         cx.notify();
+    }
+
+    /// The Gateway list was read again: an open Import sheet plans again from it (#2069 item 2).
+    pub(super) fn refresh_import_sheet(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()) else {
+            return;
+        };
+        let inputs = self.import_inputs(true, cx);
+        sheet.update(cx, |sheet, cx| sheet.refresh(inputs, cx));
+    }
+
+    /// The projects model changed. A rename's answer or a made project changes the loaded list without `Listed`: an
+    /// open sheet in Review plans again when its list is not the loaded one.
+    pub(super) fn follow_list_for_import(&mut self, cx: &mut Context<Self>) {
+        let changed = self.groups.import_sheet.as_ref().is_some_and(|(sheet, _)| {
+            self.org_scope
+                .projects_mode
+                .read(cx)
+                .gateway_projects()
+                .is_some_and(|listed| sheet.read(cx).list_changed(&listed.projects))
+        });
+        if changed {
+            self.refresh_import_sheet(cx);
+        }
     }
 
     /// How many projects here the one-time offer says can join: online, not dismissed for this account and mode

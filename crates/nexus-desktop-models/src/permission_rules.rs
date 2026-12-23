@@ -1,108 +1,11 @@
-//! The approval card's rules: its answers' words, the line saying where the session runs, the rule "Allow for this
-//! session" keeps, which blocks are tool requests, a request's exact payload and folder, and the tray's title. The
-//! app's `workspace/permission_queue.rs` draws the card and keeps the queue.
+//! The approval card's rules that Desktop alone needs: the rule "Allow for this session" keeps and the ones behind
+//! "Allow always…". The card's words, its queue and its rows are `nexus_desktop_transcript::prompts`, shared with the
+//! browser app. The app's `workspace/permission_queue.rs` draws the card.
 
-use nexus_workbench::event::{PLAN_TOOL, PermissionSuggestion, QUESTION_TOOL};
+pub use nexus_desktop_transcript::prompts::words::*;
+use nexus_workbench::event::PermissionSuggestion;
+pub use nexus_workbench::open_prompts::session_suggestion;
 use serde_json::Value;
-
-use crate::code_blocks::Block;
-
-/// The card's answers, with the canon's words (`canon_transcript.py`, `parts/approval-card.html`).
-pub const ALLOW: &str = "Allow";
-pub const ALLOW_SESSION: &str = "Allow for this session";
-pub const DENY: &str = "Deny";
-/// The rules menu, behind its own quiet link: the canon's proposed "Allow always for a pattern" (TR-X1).
-pub const ALLOW_ALWAYS: &str = "Allow always…";
-/// Opens the reason sent with Deny.
-pub const DENY_WITH_REASON: &str = "Deny with a reason…";
-
-/// Where the session runs, for the card's location line.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RunsOn {
-    Here,
-    Cloud,
-    /// A server reached over SSH, by its saved name.
-    Server(String),
-}
-
-/// The card's location line: "On this computer", "On a cloud machine", or the server's name.
-pub fn place_line(place: &RunsOn) -> String {
-    match place {
-        RunsOn::Here => "On this computer".into(),
-        RunsOn::Cloud => "On a cloud machine".into(),
-        RunsOn::Server(name) => format!("On {name}"),
-    }
-}
-
-/// The rule "Allow for this session" keeps, as the phone's answer picks it (`session_sync/control/answer.rs`'s
-/// `session_rule`): Codex's and Nexus's `acceptForSession`, else a rule the agent already scoped to the session. A rule
-/// saved past the session never stands in for it, so with none the button does not show.
-pub fn session_suggestion(suggestions: &[PermissionSuggestion]) -> Option<usize> {
-    let raw = |ix: usize| &suggestions[ix].raw;
-    (0..suggestions.len())
-        .find(|&ix| raw(ix).as_str() == Some("acceptForSession"))
-        .or_else(|| {
-            (0..suggestions.len()).find(|&ix| {
-                let raw = raw(ix);
-                let field = |key: &str| raw.get(key).and_then(Value::as_str);
-                field("destination") == Some("session")
-                    && field("behavior") != Some("deny")
-                    && match field("type") {
-                        Some("setMode") => field("mode") == Some("acceptEdits"),
-                        Some("addRules" | "addDirectories") => true,
-                        _ => false,
-                    }
-            })
-        })
-}
-
-pub fn tool_request(block: &Block) -> Option<&str> {
-    match block {
-        Block::Approval {
-            request_id,
-            tool,
-            answer: None,
-            ..
-        } if tool != QUESTION_TOOL && tool != PLAN_TOOL => Some(request_id),
-        _ => None,
-    }
-}
-
-/// Exact command text, including compound and multiline commands. Generic tools retain their full input.
-pub fn payload(tool: &str, input: &Value) -> String {
-    for key in ["command", "cmd"] {
-        if let Some(command) = input.get(key).and_then(Value::as_str) {
-            return command.to_string();
-        }
-    }
-    if tool == "exec_command"
-        && let Some(command) = input.as_str()
-    {
-        return command.to_string();
-    }
-    serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string())
-}
-
-pub fn directory(input: &Value) -> Option<&str> {
-    ["cwd", "workdir", "working_directory"]
-        .into_iter()
-        .find_map(|key| input.get(key).and_then(Value::as_str))
-}
-
-/// The tray's title: "1 command needs permission", "3 requests need permission".
-pub fn needs_label(pending: &[&Block]) -> String {
-    let count = pending.len();
-    let commands = pending.iter().all(|block| {
-        matches!(block,
-        Block::Approval { input, .. } if input.get("command").is_some() || input.get("cmd").is_some())
-    });
-    match (commands, count) {
-        (true, 1) => "1 command needs permission".into(),
-        (true, _) => format!("{count} commands need permission"),
-        (false, 1) => "1 request needs permission".into(),
-        (false, _) => format!("{count} requests need permission"),
-    }
-}
 
 /// One "Always allow" rule in plain words (`suggestions.ts`'s `describe`): what it allows, and for how long.
 #[derive(Debug, Clone, PartialEq)]
@@ -278,38 +181,129 @@ fn tidy_path(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexus_workbench::driver::{Out, Start, protocol};
+    use nexus_workbench::event::SessionAgent;
+    use nexus_workbench::event::{PermissionMode, WbEvent};
     use serde_json::json;
 
-    #[test]
-    fn allow_for_this_session_keeps_only_a_rule_scoped_to_the_session() {
-        let suggestion = |raw: Value| PermissionSuggestion {
-            kind: String::new(),
-            label: String::new(),
-            raw,
-        };
-        let project = suggestion(
-            json!({"type":"addRules","destination":"localSettings","behavior":"allow",
-            "rules":[{"toolName":"Bash","ruleContent":"npm test:*"}]}),
-        );
-        let edits = suggestion(json!({"type":"setMode","mode":"acceptEdits","destination":"session"}));
-        let deny = suggestion(json!({"type":"addRules","destination":"session","behavior":"deny"}));
-        // A rule saved past the session never stands in: no button.
-        assert_eq!(session_suggestion(std::slice::from_ref(&project)), None);
-        assert_eq!(session_suggestion(&[project.clone(), deny.clone(), edits]), Some(2));
-        assert_eq!(
-            session_suggestion(&[deny, project, suggestion(json!("acceptForSession"))]),
-            Some(2)
-        );
+    fn start() -> Start<'static> {
+        Start {
+            on_subscription: true,
+            mode: PermissionMode::Default,
+            model: None,
+            effort: None,
+            fast: false,
+            native_id: "fixture",
+            resume: false,
+            fork: false,
+            cwd: "/work/session",
+            rewind: None,
+            rewind_required: false,
+            instructions: None,
+            prompt: None,
+            name: None,
+        }
     }
 
     #[test]
     fn compound_commands_keep_their_full_payload_and_directory() {
         let input = json!({"command":"echo first && echo second\nprintf third","workdir":"/work/other"});
-        assert_eq!(payload("Bash", &input), "echo first && echo second\nprintf third");
+        assert_eq!(payload(None, "Bash", &input), "echo first && echo second\nprintf third");
         assert_eq!(directory(&input), Some("/work/other"));
         assert_eq!(
-            payload("Edit", &json!({"new_string":"entire text"})),
+            payload(None, "Edit", &json!({"new_string":"entire text"})),
             "{\n  \"new_string\": \"entire text\"\n}"
+        );
+    }
+
+    #[test]
+    fn claude_shell_cards_keep_the_command_and_show_sandbox_settings() {
+        let mut input = json!({
+            "command":"printf fixture","description":"Print a fixture","timeout":5000,"run_in_background":true
+        });
+        assert_eq!(payload(Some(SessionAgent::Claude), "Bash", &input), "printf fixture");
+        input["dangerouslyDisableSandbox"] = json!(false);
+        let full = payload(Some(SessionAgent::Claude), "Bash", &input);
+        assert_eq!(serde_json::from_str::<Value>(&full).expect("shell request JSON"), input);
+    }
+
+    #[test]
+    fn codex_shell_cards_keep_the_command_and_use_the_supplied_folder() {
+        let mut input = json!({"cmd":"printf fixture","workdir":"/another/project","yield_time_ms":1000});
+        assert_eq!(
+            payload(Some(SessionAgent::Codex), "exec_command", &input),
+            "printf fixture"
+        );
+        assert_eq!(directory(&input), Some("/another/project"));
+        input["sandbox_permissions"] = json!("use_default");
+        let full = payload(Some(SessionAgent::Codex), "exec_command", &input);
+        assert_eq!(serde_json::from_str::<Value>(&full).expect("shell request JSON"), input);
+    }
+
+    #[test]
+    fn everyday_codex_shell_cards_keep_the_compact_command_from_a_recorded_request() {
+        let fixture = include_str!("../../nexus-workbench/tests/fixtures/codex-0.164.0-nested-spawn.jsonl")
+            .lines()
+            .find(|line| line.contains("\"method\":\"item/commandExecution/requestApproval\""))
+            .expect("recorded command approval");
+        let request: Value = serde_json::from_str(fixture).expect("recorded approval JSON");
+        let expected = request["params"]["command"].as_str().expect("recorded command");
+        let outputs = protocol(SessionAgent::Codex, &start()).read(fixture);
+        let Some(Out::Event(WbEvent::Approval { tool, input, .. })) = outputs.first() else {
+            panic!("expected a Codex approval");
+        };
+        assert_eq!(tool, "Bash");
+        assert_eq!(input["environmentId"], "local");
+        assert_eq!(payload(Some(SessionAgent::Codex), tool, input), expected);
+        assert_eq!(directory(input), request["params"]["cwd"].as_str());
+        let mut other = input.clone();
+        other["environmentId"] = json!("fixture");
+        let full = payload(Some(SessionAgent::Codex), tool, &other);
+        assert_eq!(serde_json::from_str::<Value>(&full).expect("shell request JSON"), other);
+    }
+
+    #[test]
+    fn command_cards_show_every_field_when_the_input_has_execution_options() {
+        for (tool, input) in [
+            (
+                "Bash",
+                json!({"command":"printf","args":["%s","fixture"],"cwd":"/fixture"}),
+            ),
+            ("exec_command", json!({"cmd":"printf","args":["%s","fixture"]})),
+            (
+                "mcp__fixture__query",
+                json!({"command":"SELECT 1","database":"fixture"}),
+            ),
+            (
+                "mcp__fixture__query",
+                json!({"command":"SELECT 1","description":"Fixture query","timeout":1000,"cwd":"/work"}),
+            ),
+            (
+                "Bash",
+                json!({"CommandLine":"printf fixture","command":"printf alternative"}),
+            ),
+        ] {
+            let text = payload(None, tool, &input);
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).expect("complete request JSON"),
+                input
+            );
+        }
+    }
+
+    #[test]
+    fn a_compact_command_requires_a_consistent_string_folder() {
+        for input in [
+            json!({"command":"make","cwd":["/work"]}),
+            json!({"command":"make","cwd":"/work","workdir":"/other"}),
+            json!({"command":"make","cwd":"/work","workdir":"/work","working_directory":"/work"}),
+        ] {
+            let text = payload(None, "Bash", &input);
+            assert_eq!(serde_json::from_str::<Value>(&text).expect("full input JSON"), input);
+        }
+        assert_eq!(
+            payload(None, "Bash", &json!({"command":"make","cwd":"/work","workdir":"/work"})),
+            "make"
         );
     }
 

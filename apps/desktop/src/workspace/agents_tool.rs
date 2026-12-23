@@ -305,7 +305,8 @@ impl Workspace {
         let reads = runs.as_ref().map(|runs| {
             (
                 runs.call("wb_thread_events", json!({"threadId": id, "afterSeq": after})),
-                runs.call("wb_overview", json!({})),
+                // Not `wb_overview`: that one waits until every agent has listed its models.
+                runs.call("wb_threads", json!({})),
             )
         });
         // A waiting subsession's own log, from where it was read up to: what its card answers in place.
@@ -347,12 +348,11 @@ impl Workspace {
         let outside = self.outside_children(&id);
         let read = cx.background_spawn(async move {
             let read = async {
-                let (new, summaries) = if let Some((events, overview)) = reads {
+                let (new, summaries) = if let Some((events, threads)) = reads {
                     let value = events.await.map_err(|_| "The event read was lost.".to_string())??;
                     let new: Vec<StoredEvent> = serde_json::from_value(value).map_err(|e| e.to_string())?;
-                    let overview = overview.await.map_err(|_| "The session read was lost.".to_string())??;
-                    let summaries: Vec<ThreadSummary> =
-                        serde_json::from_value(overview["threads"].clone()).map_err(|e| e.to_string())?;
+                    let threads = threads.await.map_err(|_| "The session read was lost.".to_string())??;
+                    let summaries: Vec<ThreadSummary> = serde_json::from_value(threads).map_err(|e| e.to_string())?;
                     (new, summaries)
                 } else {
                     let store = crate::code::CodeStore::open(scope)?.ok_or("No session store on this computer.")?;

@@ -30,6 +30,7 @@ use crate::motion;
 use crate::palette::Palette;
 use crate::snooze;
 use crate::ui::tooltip::Tip as _;
+use nexus_desktop_sidebar::rows::handoff_caption;
 
 /// One retained handle keeps the original More button focusable after its dialog closes.
 pub(super) struct SessionAnchor {
@@ -144,7 +145,10 @@ impl Workspace {
             return None;
         }
         let machine = self.cloud_machine_of_session(id)?;
-        super::session_menu_offer::cloud_stand_in(id, machine, &super::sidebar_machines::cloud_title(machine))
+        let title = super::sidebar_machines::cloud_title(machine);
+        let row = machine.info.session_id.as_deref();
+        let row = row.and_then(|session| self.machine_source.session_row(session));
+        super::session_menu_offer::cloud_stand_in(id, machine, &title, row.as_ref())
     }
 
     pub(super) fn remember_session_anchor(&mut self, id: &str, in_title: bool, cx: &mut Context<Self>) {
@@ -375,9 +379,14 @@ impl Workspace {
             .map(|(mark, machine)| super::sidebar_machines::machine_state_mark(machine, mark, palette));
         // In a Gateway project's group, cloud is the default: a cloud session shows no cloud, and a session on this
         // computer is tagged "local" (P-154).
-        let gateway_here = self
-            .gateway_view(cx)
-            .and_then(|gateway| gateway.session_here(&session.id));
+        let gateway = self.gateway_view(cx);
+        let gateway_here = gateway.as_ref().and_then(|gateway| gateway.session_here(&session.id));
+        // One on a server of the person's is tagged with the server's name (design `pag_CAq2QUD3PExg`).
+        let on_server = gateway
+            .as_ref()
+            .and_then(|gateway| gateway.session_machine(&session.id))
+            .and_then(|machine| self.servers.iter().find(|server| server.id == machine))
+            .map(|server| server.name.to_string());
         // In select mode the row's round check says whether it is picked (`sidebar_select.rs`); its state mark stays.
         let selecting = kind == RowKind::Listed && self.selecting(sb);
         let picked = selecting && sb.filter.picked.has(&session.id);
@@ -488,6 +497,7 @@ impl Workspace {
             })
             .children(pull)
             .when(local, |meta| meta.child(super::gateway_rows::local_tag(palette)))
+            .children(on_server.map(|name| super::gateway_rows::server_tag(&name, palette)))
             .children(machine_state);
         // Beside the pull request icon or a tag, an empty state slot and its gap would leave a blank at the row's end:
         // the slot folds away there and opens, at the hover pace, when a mark or the hover actions take it. A row with nothing else
@@ -601,15 +611,7 @@ impl Workspace {
         let row: AnyElement = match super::session_tree::handoff_line(session) {
             Some(line) => v_flex()
                 .child(row)
-                .child(
-                    div()
-                        .pl(px(indent + 24.))
-                        .h(px(super::session_tree::HANDOFF_CAPTION_HEIGHT))
-                        .line_height(px(super::session_tree::HANDOFF_CAPTION_HEIGHT))
-                        .text_size(px(11.))
-                        .text_color(palette.faint)
-                        .child(line),
-                )
+                .child(handoff_caption(line, indent, palette))
                 .into_any_element(),
             None => row.into_any_element(),
         };
@@ -667,7 +669,10 @@ impl Workspace {
         let groups = [Aside::Snoozed, Aside::Settled].map(|group| (group, self.aside_members(group, now)));
         let mut drawn: Vec<AnyElement> = groups
             .into_iter()
-            .map(|(group, sessions)| self.render_aside_slot(sb, group, sessions, palette, window, cx))
+            .map(|(group, sessions)| {
+                let sessions = sessions.iter().map(|session| &**session).collect();
+                self.render_aside_slot(sb, group, sessions, palette, window, cx)
+            })
             .collect();
         // During a drag that rests over "Snoozed", its presets open under it (`session_snooze_drops.rs`).
         drawn.insert(1, self.render_snooze_drops(sb, palette, cx));
@@ -1595,39 +1600,12 @@ impl Workspace {
                 }
             }
             MenuPage::RestartOrchestration => {
-                body = body
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .py(px(6.))
-                            .child("Restart the agent to add the subsession tools?"),
-                    )
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .pb(px(6.))
-                            .text_size(px(12.))
-                            .text_color(palette.muted)
-                            .child("Your next message resumes the conversation in the new process."),
-                    )
-                    .child(
-                        item("restart-later", None, "Later".into()).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.overlay.close_session_menu();
-                            cx.notify();
-                        })),
-                    )
-                    .child(item("restart-agent", None, "Restart agent".into()).on_click({
-                        let id = id.clone();
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.overlay.close_session_menu();
-                            if let Some(runs) = this.runs(&id) {
-                                runs.stop(id.clone());
-                            }
-                            cx.notify();
-                        })
-                    }));
+                body = body.children(super::session_menu_restart::rows(
+                    session,
+                    |key, label| item(key, None, label),
+                    palette,
+                    cx,
+                ));
             }
             MenuPage::MoveWorktree => {
                 let project = self

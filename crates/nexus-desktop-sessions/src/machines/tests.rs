@@ -50,8 +50,10 @@ pub struct Host {
     pub memory: Vec<(Value, usize)>,
     /// `host_memory` is refused by the host (as an older host, or a failed write), and its copy is not taken.
     pub refuse_memory: bool,
-    /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save` and `wb_schedule_delete` change them.
+    /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save`, `wb_schedule_pause` and `wb_schedule_delete` change them.
     pub schedules: Vec<Value>,
+    /// An older host, which does not know `wb_schedule_pause`.
+    pub no_schedule_pause: bool,
     events: Vec<Value>,
     events_reads: Vec<(String, i64)>,
     /// A durable event logged after catch-up and visible in the next reply refresh page.
@@ -383,6 +385,17 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
             if saved["enabled"] == false {
                 saved["nextRunAt"] = Value::Null;
             }
+            Ok(saved.clone())
+        }
+        "wb_schedule_pause" if host.no_schedule_pause => Err("Unknown command wb_schedule_pause.".into()),
+        "wb_schedule_pause" => {
+            let saved = host
+                .schedules
+                .iter_mut()
+                .find(|schedule| schedule["id"] == args["scheduleId"])
+                .ok_or("That schedule no longer exists.")?;
+            saved["enabled"] = json!(false);
+            saved["nextRunAt"] = Value::Null;
             Ok(saved.clone())
         }
         "wb_schedule_delete" => {
@@ -1320,4 +1333,32 @@ fn an_overview_entry_this_build_cannot_read_leaves_the_others_listed() {
         ["p1"]
     );
     assert!(each_readable::<Project>("m1", &Value::Null).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn machine_transcript_keeps_the_session_agents_compact_command_summary() {
+    let fake = Fake::new(PROTOCOL);
+    let mut summary = thread("t-summary", "running");
+    summary["agent"] = json!("codex");
+    fake.host.lock().unwrap().threads.push(summary);
+    let machines = machines(&fake);
+    machines.sync(&settings(&[("m-summary", "me@box")]));
+    until("Codex session", || machines.thread("m-summary", "t-summary").is_some()).await;
+    fake.push_event(
+        "t-summary",
+        json!({
+            "kind":"approval","requestId":"fixture","tool":"Bash",
+            "input":{"command":"make check","environmentId":"local"},"suggestions":[]
+        }),
+    );
+    until("approval", || {
+        machines
+            .transcript("m-summary", "t-summary", false)
+            .and_then(Result::ok)
+            .is_some_and(|log| log.last == 1)
+    })
+    .await;
+    let log = machines.transcript("m-summary", "t-summary", false).unwrap().unwrap();
+    assert!(matches!(&log.blocks[..], [crate::code::Block::Approval { summary, .. }] if summary == "make check"));
+    machines.shutdown();
 }

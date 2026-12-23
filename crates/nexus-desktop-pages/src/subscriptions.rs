@@ -32,6 +32,7 @@ use futures::channel::mpsc::UnboundedSender;
 use futures::future::LocalBoxFuture;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_client::local_agents::remove_env_var;
 use nexus_workbench::accounts;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plans::{self, Limit, PlanUsage};
@@ -220,7 +221,7 @@ fn plan_env(agent: SessionAgent) -> HashMap<String, String> {
         .coding()
         .map_or(&[][..], |client| client.entry().billing.plan_overrides)
     {
-        env.remove(*name);
+        remove_env_var(&mut env, name);
     }
     env
 }
@@ -696,13 +697,21 @@ fn sign_out_original(agent: SessionAgent) -> Result<(), String> {
         env: plan_env(agent),
         cwd: home(),
     };
-    finish_sign_out(&logout)
+    finish_sign_out(agent, &logout)
 }
 
-fn finish_sign_out(logout: &Spawn) -> Result<(), String> {
+fn finish_sign_out(agent: SessionAgent, logout: &Spawn) -> Result<(), String> {
     runtime()?.block_on(async {
-        let mut child = process::spawn(logout).map_err(|error| format!("Could not start sign-out: {error}"))?;
-        let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut child = nexus_workbench::agent_sandbox::spawn_probe(
+            logout,
+            agent,
+            deadline.into_std(),
+            nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
+        )
+        .await
+        .map_err(|error| format!("Could not start sign-out: {error}"))?;
+        let status = tokio::time::timeout_at(deadline, child.wait())
             .await
             .map_err(|_| "Sign-out timed out. Try again.".to_string())?
             .map_err(|error| format!("Could not finish sign-out: {error}"))?;
@@ -723,29 +732,38 @@ fn remove_account(agent: SessionAgent, id: Option<String>) -> Result<(), String>
         // sign-out. An agent without one keeps no login to sign out here.
         if let (Some(program), Some(args)) = (find(agent), nexus_desktop_agents::ui(agent).sign_out_args()) {
             let mut env = plan_env(agent);
-            if let Some(variable) = accounts::account_variable(agent) {
-                env.insert(variable.into(), dir.to_string_lossy().into_owned());
-            }
+            accounts::set_account_dir_env(&mut env, agent, dir);
             let logout = Spawn {
                 program,
                 args: args.iter().map(|arg| arg.to_string()).collect(),
                 env,
                 cwd: dir.to_path_buf(),
             };
-            // A sign-out that fails or hangs does not keep the folder.
             runtime()?.block_on(async {
-                match process::spawn(&logout) {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                let logout = nexus_workbench::agent_sandbox::prepare_probe(
+                    &logout,
+                    agent,
+                    deadline.into_std(),
+                    nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
+                )
+                .await
+                .map_err(|error| format!("Could not start sign-out: {error}"))?;
+                // A sign-out process that fails or hangs does not keep the folder.
+                match nexus_workbench::agent_sandbox::spawn_prepared_probe(
+                    &logout,
+                    deadline.into_std(),
+                    nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
+                ) {
                     Ok(mut child) => {
-                        if tokio::time::timeout(Duration::from_secs(10), child.wait())
-                            .await
-                            .is_err()
-                        {
+                        if tokio::time::timeout_at(deadline, child.wait()).await.is_err() {
                             log::warn!("signing {id} out did not end; removing it anyway");
                         }
                     }
                     Err(error) => log::warn!("could not sign {id} out: {error}; removing it anyway"),
                 }
-            });
+                Ok::<(), String>(())
+            })?;
         }
         Ok(())
     })
@@ -1542,7 +1560,7 @@ mod tests {
                 env: std::collections::HashMap::new(),
                 cwd: directory.clone(),
             };
-            assert_eq!(super::finish_sign_out(&request).is_ok(), succeeds);
+            assert_eq!(super::finish_sign_out(SessionAgent::Claude, &request).is_ok(), succeeds);
             assert_eq!(std::fs::read_to_string(&config).unwrap(), "keep this configuration");
         }
         std::fs::remove_dir_all(directory).unwrap();

@@ -487,6 +487,12 @@ async fn stopped() {
     }
 }
 
+/// Whether `cmd` only removes the login item, which needs no sign-in.
+pub(crate) fn only_uninstalls(cmd: &Cmd) -> bool {
+    let switch = |name: &str| cmd.has(name) || cmd.flag(name).is_some();
+    switch("uninstall") && !switch("install")
+}
+
 /// `nexus devices serve [--install|--uninstall]`.
 pub fn serve_command(cmd: &Cmd) -> Result<i32> {
     let switch = |name: &str| cmd.has(name) || cmd.flag(name).is_some();
@@ -735,7 +741,7 @@ fn install_command(cmd: &Cmd) -> Result<i32> {
     Ok(0)
 }
 
-/// Stops the login item and removes its file. It needs no sign-in, and works after the command itself was removed.
+/// Stops the login item and removes its file. It needs no sign-in.
 pub(crate) fn uninstall_command(cmd: &Cmd) -> Result<i32> {
     let ctx = cmd.ctx;
     let Some(manager) = install::Manager::here() else {

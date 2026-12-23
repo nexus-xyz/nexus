@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Whether a change touches a workflow's paths. A workflow's `changes` job runs it, and the checks run only when it
-says true.
+"""Whether a change touches a workflow's paths. The checks run only when it says true.
 
   ci_changed.py BASE   writes run=true or run=false to $GITHUB_OUTPUT (stdout without it)
 
-The patterns come from $CI_PATHS, one or more per line, as fnmatch globs: `*` also crosses `/`, so `apps/desktop/**`
-matches every file under apps/desktop. The diff is BASE against HEAD. BASE is fetched when the checkout lacks it.
+cli.yml and crates.yml run it as the first step of their one job, and desktop.yml in its `changes` job. It is the one
+place that decides, so a new rule goes here and every workflow gets it.
+
+A push (GITHUB_EVENT_NAME=push) runs, since push keeps its `paths:` filter and the workflow started only because a
+path matched. With CI_PUSH_DIFFS=true a push diffs BASE (the push's `before`) against HEAD instead, as every other
+event does. The patterns come from $CI_PATHS, one or more per line, as fnmatch globs: `*` also crosses `/`, so
+`apps/desktop/**` matches every file under apps/desktop. $CI_CARGO_CLOSURE names a Cargo package's folder: its folder
+and those of the local crates it builds (cargo_closure.py) join the patterns. BASE is fetched when the checkout lacks
+it.
 
 The required checks report on every pull request and every merge group, so a workflow cannot use `paths:` on those
-events: a check that never starts keeps the pull request waiting. This decides instead, and the skipped jobs count as
-passed. When git cannot say what changed, the checks run. Standard library only.
+events: a check that never starts keeps the pull request waiting. This decides instead, and the skipped steps or jobs
+count as passed. When git cannot say what changed, or the closure cannot be read, the checks run. Standard library only.
 """
 
 from __future__ import annotations
@@ -34,20 +40,47 @@ def changed_files(base: str) -> list[str] | None:
     return [line for line in diff.stdout.splitlines() if line]
 
 
+def closure_patterns(package_dir: str) -> list[str] | None:
+    """`<folder>/**` for each folder of the package's closure, [] with no package, None when it cannot be read."""
+    if not package_dir:
+        return []
+    try:
+        import cargo_closure  # here, so a workflow without a closure never needs tomllib
+
+        folders = cargo_closure.closure(package_dir)
+        print(f"the closure of {package_dir}: {' '.join(folders)}")
+        return [f"{folder}/**" for folder in folders]
+    except Exception as error:  # noqa: BLE001 - any failure runs the checks
+        print(f"the closure of {package_dir} cannot be read: {error!r}", file=sys.stderr)
+        return None
+
+
+def decide(event: str, patterns: list[str] | None, files: list[str] | None, push_diffs: bool = False) -> tuple[bool, str]:
+    """Whether the checks run, and why. `files` is None when git could not diff the change, `patterns` when the
+    closure could not be read. A push runs unless `push_diffs`."""
+    if event == "push" and not push_diffs:
+        return True, "a push runs the checks"
+    if files is None:
+        return True, "git could not diff the change, so the checks run"
+    if patterns is None:
+        return True, "the Cargo closure could not be read, so the checks run"
+    hits = [f for f in files if any(fnmatch.fnmatchcase(f, p) for p in patterns)]
+    if hits:
+        return True, f"{len(hits)} of {len(files)} changed files match: {', '.join(hits[:10])}"
+    if not patterns:
+        return True, "CI_PATHS is empty, so the checks run"
+    return False, f"none of {len(files)} changed files match, so the checks are skipped"
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2
-    patterns = os.environ.get("CI_PATHS", "").split()
     files = changed_files(sys.argv[1])
-    if files is None:
-        run, why = True, "git could not diff the change, so the checks run"
-    else:
-        hits = [f for f in files if any(fnmatch.fnmatchcase(f, p) for p in patterns)]
-        run = bool(hits) or not patterns
-        why = f"{len(hits)} of {len(files)} changed files match: {', '.join(hits[:10])}" if hits else (
-            f"none of {len(files)} changed files match, so the checks are skipped"
-        )
+    closure = closure_patterns(os.environ.get("CI_CARGO_CLOSURE", ""))
+    patterns = None if closure is None else os.environ.get("CI_PATHS", "").split() + closure
+    push_diffs = os.environ.get("CI_PUSH_DIFFS", "") == "true"
+    run, why = decide(os.environ.get("GITHUB_EVENT_NAME", ""), patterns, files, push_diffs)
     print(f"run={str(run).lower()}: {why}")
     out = os.environ.get("GITHUB_OUTPUT")
     if out:
