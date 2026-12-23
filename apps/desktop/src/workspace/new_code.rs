@@ -1838,7 +1838,7 @@ impl Workspace {
     }
 
     fn picker_agent_installed(&self, agent: SessionAgent) -> bool {
-        if self.cloud_ui.on && matches!(self.view, View::NewCode) {
+        if self.cloud_ui.on && matches!(self.view, View::NewCode) || self.picker_machine_away() {
             return super::harness::offers_agent_on(agent, true);
         }
         self.picker_harness_info(agent).is_some_and(|info| info.path.is_some())

@@ -216,13 +216,20 @@ impl Workspace {
         let told = match &self.view {
             View::Code(view) => self
                 .cloud_machine_of_session(&view.id)
-                .filter(|machine| self.machine_thread(machine) == Some(view.id.as_str()))
-                .and_then(|machine| self.machine_source.session_row(machine.info.session_id.as_deref()?))
-                .filter(|row| row.mode.is_some())
+                .filter(|machine| {
+                    self.machine_thread(machine) == Some(view.id.as_str()) && self.tells_settings(machine)
+                })
                 .and_then(|_| self.cloud_stand_in(&view.id)),
             _ => None,
         };
         self.code_state.told = told;
+    }
+
+    /// Whether the server says how the agent of `machine`'s session works, so it also takes a change of it.
+    pub(super) fn tells_settings(&self, machine: &crate::machines::CloudView) -> bool {
+        let session = machine.info.session_id.as_deref();
+        let row = session.and_then(|session| self.machine_source.session_row(session));
+        row.is_some_and(|row| row.mode.is_some())
     }
 
     /// Marks queued message `seq` as being sent now or taken back. False when a request for it is already on its way.

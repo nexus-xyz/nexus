@@ -110,6 +110,14 @@ impl Machines {
         self.core_sessions.lock().ok()?.known.get(session).cloned()
     }
 
+    /// For the app's tests: the server told this row.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tell_row(&self, row: SessionRow) {
+        if let Ok(mut rows) = self.core_sessions.lock() {
+            rows.known.insert(row.id.clone(), row);
+        }
+    }
+
     /// Moves when Gateway's list of sessions (`GET /v1/sessions`) has something new. None: nobody tells it now.
     pub fn rows_version(&self) -> Option<u64> {
         let client = (self.core.lock().ok()?.clone()?)()?;
