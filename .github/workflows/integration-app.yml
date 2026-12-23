@@ -1,0 +1,75 @@
+# Throwaway, on the integration draft only: debug builds of the desktop app to drive by hand, and the generated files.
+name: integration-app
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-app-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  generated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100 --profile minimal --no-self-update && rustup default 1.100
+      - run: NEXUS_WRITE_PROTOCOL=1 cargo test --locked -p nexus-protocol --test protocol_json
+      - run: npm ci --ignore-scripts && NEXUS_WRITE_PROTOCOL=1 npx vitest run packages/kit/src/protocol
+      - if: always()
+        run: git diff --stat && git diff > "$RUNNER_TEMP/generated.patch"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: generated
+          path: ${{ runner.temp }}/generated.patch
+          retention-days: 2
+
+  app:
+    name: app (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: integration, ref: "" }
+    runs-on: ${{ vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref }}
+      - run: rustup toolchain install 1.100 --profile minimal --no-self-update && rustup default 1.100
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential clang cmake ninja-build pkg-config zstd \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
+            libvulkan1 libasound2-dev libgtk-3-dev libayatana-appindicator3-dev dbus
+      - run: echo "CEF_PATH=${{ runner.temp }}/cef" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: false
+      # A debug build reads its icons from this machine's folders. This puts them into the app.
+      - run: cargo add -p nexus-desktop-gpui rust-embed@$(grep -A1 'name = "rust-embed"' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p') --features debug-embed && cargo build -p nexus-desktop-gpui --bins
+      - run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          strip --strip-debug -o "$RUNNER_TEMP/app" target/debug/nexus-desktop-gpui
+          zstd -T0 -10 -q "$RUNNER_TEMP/app" -o "$RUNNER_TEMP/out/nexus-desktop-gpui-${{ matrix.name }}.zst"
+          ls -la "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-${{ matrix.name }}
+          path: ${{ runner.temp }}/out
+          compression-level: 0
+          retention-days: 2
