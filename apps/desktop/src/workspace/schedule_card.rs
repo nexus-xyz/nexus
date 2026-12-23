@@ -39,6 +39,10 @@ pub(super) fn rows(card: &ScheduleCard) -> Vec<(&'static str, String)> {
         ),
         ("Webhook", pick(card.webhook, "On", "Off")),
     ];
+    // In a project that is a folder of repositories: the one each run works in, part of what the person approves.
+    if let Some(repo) = &card.repo {
+        rows.insert(4, ("Repository", repo.clone()));
+    }
     let overlap = match card.overlap {
         Overlap::Skip => None,
         Overlap::Queue => Some("One waits for the last run to end"),
@@ -138,6 +142,7 @@ mod tests {
             model: None,
             permission_mode: PermissionMode::AcceptEdits,
             worktree,
+            repo: None,
             when: When::Weekly {
                 days: vec![1],
                 minute: 9 * 60,
@@ -169,6 +174,12 @@ mod tests {
         let manual = rows(&card(false, None));
         assert_eq!(value(&manual, "Runs in"), "The project's folder");
         assert_eq!(value(&manual, "Next run"), "Only when started");
+        assert!(!shown.iter().any(|(label, _)| *label == "Repository"));
+        let in_repo = rows(&ScheduleCard {
+            repo: Some("api".into()),
+            ..card(true, None)
+        });
+        assert_eq!(value(&in_repo, "Repository"), "api");
     }
 
     #[test]

@@ -9,6 +9,7 @@
 //! - `<base>/<org>/notifications`: the Inbox.
 //! - `<base>/<org>/agent`: the Assistant, and `?c=<id>` one conversation with it.
 //! - `<base>/<org>/settings/preferences`: Settings.
+//! - Any other page of the organization is not in this app. It keeps its address.
 //!
 //! The base is empty when the app owns the origin's root (`nexus.inc/acme/sessions/cs_1`). The page sets it with
 //! `<meta name="nexus-base" content="/app/gpui">`, so the same bundle also works under a path. The preview with
@@ -30,6 +31,8 @@ const PREFERENCES: &str = "preferences";
 
 /// The Assistant's page, at nexus.inc's own address for it. The conversation is its one parameter, as there.
 const AGENT: &str = "agent";
+/// nexus.inc's list of cloud sessions, which is under the chats' address but is not a chat.
+const CLOUD: &str = "cloud";
 pub const CONVERSATION: &str = "c";
 
 /// Where the app is.
@@ -47,6 +50,8 @@ pub struct Route {
     pub agent: Option<Option<String>>,
     /// Settings are open, over whatever chat or channel.
     pub settings: bool,
+    /// A page this app does not have: its path below the organization, as the address spells it.
+    pub elsewhere: Option<String>,
 }
 
 impl Route {
@@ -67,7 +72,7 @@ impl Route {
             .collect();
         match segments.as_slice() {
             [] => Route::default(),
-            [org, sessions, id, ..] if sessions == "sessions" => Route {
+            [org, sessions, id] if sessions == "sessions" && id != CLOUD => Route {
                 org: Some(org.clone()),
                 chat: Some(id.clone()),
                 ..Route::default()
@@ -77,11 +82,23 @@ impl Route {
                 agent: Some(conversation(query)),
                 ..Route::default()
             },
-            [org, rest @ ..] => Route {
+            [org] => Route {
                 org: Some(org.clone()),
-                board: rest.first().is_some_and(|page| page == BOARD),
-                inbox: rest.first().is_some_and(|page| page == INBOX),
-                settings: rest.first().is_some_and(|page| page == SETTINGS),
+                ..Route::default()
+            },
+            [org, page, ..] if page == BOARD || page == INBOX || page == SETTINGS => Route {
+                org: Some(org.clone()),
+                board: page == BOARD,
+                inbox: page == INBOX,
+                settings: page == SETTINGS,
+                ..Route::default()
+            },
+            [org, ..] => Route {
+                org: Some(org.clone()),
+                elsewhere: rest
+                    .trim_start_matches('/')
+                    .split_once('/')
+                    .map(|(_, page)| page.to_string()),
                 ..Route::default()
             },
         }
@@ -102,8 +119,11 @@ impl Route {
                     None => page,
                 }
             }
-            (Some(org), None) => format!("{base}/{}", encode(org)),
-            (Some(org), Some(chat)) => format!("{base}/{}/sessions/{}", encode(org), encode(chat)),
+            (Some(org), chat) => match (&self.elsewhere, chat) {
+                (Some(page), _) => format!("{base}/{}/{page}", encode(org)),
+                (None, None) => format!("{base}/{}", encode(org)),
+                (None, Some(chat)) => format!("{base}/{}/sessions/{}", encode(org), encode(chat)),
+            },
         }
     }
 }
@@ -443,8 +463,33 @@ mod tests {
             Route::parse("", "/acme/sessions/cs_1"),
             route(Some("acme"), Some("cs_1"))
         );
-        // A workspace area GPUI does not have yet still names the org.
-        assert_eq!(Route::parse("", "/acme/artifacts"), route(Some("acme"), None));
+    }
+
+    #[test]
+    fn a_page_this_app_does_not_have_keeps_its_address() {
+        for path in [
+            "/acme/artifacts",
+            "/acme/usage",
+            "/acme/%75sage",
+            "/acme/sessions",
+            "/acme/sessions/cloud",
+            "/acme/sessions/cs_1/usage",
+            "/acme/agent/more",
+        ] {
+            let route = Route::parse("", path);
+            assert_eq!(route.org.as_deref(), Some("acme"), "{path}");
+            assert!(route.elsewhere.is_some() && route.chat.is_none(), "{path}");
+            assert_eq!(route.path(""), path);
+        }
+        let usage = Route::parse("/app/gpui", "/app/gpui/acme/usage");
+        assert_eq!(usage.path("/app/gpui"), "/app/gpui/acme/usage");
+        // The chat behind it is not in the address.
+        let over = Route {
+            chat: Some("cs_1".into()),
+            ..usage
+        };
+        assert_eq!(over.path(""), "/acme/usage");
+        assert_eq!(Route::parse("", "/acme/").elsewhere, None);
     }
 
     #[test]

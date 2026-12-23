@@ -53,7 +53,7 @@ pub mod project_repo_edit;
 pub mod project_store;
 pub mod project_writes;
 pub mod projects_mode;
-pub mod prompt_history;
+pub use nexus_desktop_transcript::prompt_history;
 pub use nexus_desktop_transcript::stacked_replies;
 pub use nexus_desktop_transcript::subagent_rows;
 pub use nexus_desktop_transcript::voice_summary;

@@ -18,6 +18,7 @@ fn schedule(id: &str, project: &str, enabled: bool, by: Option<&str>) -> Schedul
         effort: None,
         via: Via::Subscription,
         worktree: true,
+        repo: None,
         when: When::Interval { minutes: 60 },
         enabled,
         max_runs_per_day: None,
@@ -61,6 +62,29 @@ fn a_row_says_when_who_its_state_with_the_zone_and_the_last_run() {
     assert_eq!(state(&agents, next), "Off · waiting for you");
     assert!(detail(&agents, next).contains("Added by an agent"));
     assert_eq!(state(&schedule("s_off", "p", false, None), next), "Off");
+}
+
+/// In a folder of repositories, a row names the one its runs work in. With none named it says the runs start in the
+/// folder; with one that left the folder it says to pick another. A project that is a repository, a folder of one
+/// repository, or a run in the project's folder says nothing.
+#[test]
+fn a_row_in_a_folder_of_repositories_says_where_its_runs_work() {
+    let repos = vec!["api".to_string(), "web".to_string()];
+    let mut picked = schedule("s_api", "p", true, None);
+    picked.repo = Some("api".into());
+    let line = detail(&picked, |_| String::new());
+    assert!(
+        line.contains(&format!(" · {} · In api · On", mode_label(PermissionMode::Plan))),
+        "{line}"
+    );
+    assert_eq!(repo_note(picked.worktree, picked.repo.as_deref(), &repos), None);
+    assert_eq!(repo_note(true, None, &repos), Some(RepoNote::InFolder));
+    let gone = repo_note(true, Some("docs"), &repos);
+    assert_eq!(gone, Some(RepoNote::Gone("docs".into())));
+    assert!(gone.is_some_and(|note| note.text().starts_with("docs is no longer in the project folder")));
+    assert_eq!(repo_note(true, None, &["api".to_string()]), None);
+    assert_eq!(repo_note(true, None, &[]), None);
+    assert_eq!(repo_note(false, None, &repos), None);
 }
 
 /// An agent's schedule the person turned on from its card says so; once off, the row says nothing of it.

@@ -546,11 +546,13 @@ impl Workspace {
         let prompt = self.composer.text.read(cx).value().trim().to_string();
         let prompt = nexus_workbench::diff_comment::prompt_text(self.pending_diff_comments(), &prompt);
         let chat = matches!(self.view, View::Chat);
-        if (prompt.is_empty() && self.draft.is_empty())
-            || self.composer.state(cx).attaching > 0
-            || !chat
-            || !matches!(self.auth, Auth::SignedIn)
-        {
+        let empty = prompt.is_empty() && self.draft.is_empty();
+        // Enter in an empty box is Resume while messages wait for the person.
+        if empty && chat && self.chat_queue_held(cx) {
+            self.resume_chat_queue(window, cx);
+            return;
+        }
+        if empty || self.composer.state(cx).attaching > 0 || !chat || !matches!(self.auth, Auth::SignedIn) {
             return;
         }
         if let Some(problem) = crate::attachments::chat_problem(&self.draft) {
@@ -581,6 +583,7 @@ impl Workspace {
         self.composer.edit(cx, |composer, _| composer.empty = true);
         let attachments = std::mem::take(&mut self.draft);
         self.draft_submitted(submitted, window, cx);
+        self.release_chat_queue(cx);
         let accepted = if self.chat_busy() {
             self.try_enqueue_chat(prompt, attachments, now, window, cx)
         } else {

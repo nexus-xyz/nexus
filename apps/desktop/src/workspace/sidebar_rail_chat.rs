@@ -11,7 +11,7 @@ use super::Sidebar;
 use super::rail::{column, empty, list_head};
 use crate::i18n::tr;
 use crate::palette::Palette;
-use crate::ui::buttons::focusable;
+use crate::ui::buttons::{focusable, icon_slot};
 use crate::workspace::channels::ChannelsOpen;
 use crate::workspace::{View, Workspace, glyph};
 
@@ -84,7 +84,7 @@ fn chats_head(sb: &Sidebar, folded: bool, palette: Palette) -> impl IntoElement 
         .rounded(px(crate::tokens::radius::CONTROL))
         .cursor_pointer()
         .hover(move |style| style.bg(palette.hover))
-        .child(glyph(chevron, palette.secondary).size(px(14.)))
+        .child(icon_slot(glyph(chevron, palette.secondary)))
         .child(
             div()
                 .text_size(px(12.))
