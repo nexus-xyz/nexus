@@ -406,6 +406,7 @@ pub mod app_hooks;
 pub(crate) mod engine_start;
 mod local_commands;
 mod local_log;
+mod local_projects;
 mod local_rows;
 mod local_shells;
 mod mcp_setup;
@@ -1704,6 +1705,9 @@ impl CodeRunner {
             if let Some(answer) = logs.delete_call(name, &args).await {
                 return answer;
             }
+            if let Some(answer) = logs.project_call(name, &args).await {
+                return answer;
+            }
             if let Some(read) = logs.read_call(name, &args).await {
                 return Ok(read);
             }
@@ -2140,7 +2144,14 @@ impl CodeRunner {
 
     /// Pin or unpin a project, and archive it or bring it back; None leaves that one as it is.
     pub fn update_project(&self, project_id: String, pinned: Option<bool>, archived: Option<bool>) {
+        let logs = self.session_logs();
         self.run(move |api| async move {
+            let args = local_projects::update(project_id.clone(), |args| {
+                (args.pinned, args.archived) = (pinned, archived);
+            });
+            if let Some(done) = logs.update_project(args).await {
+                return done.map(|_| None);
+            }
             api.project_update(project_id, pinned, archived).await?;
             Ok(None)
         });
@@ -2148,7 +2159,12 @@ impl CodeRunner {
 
     /// Rename a project in the list; its folder keeps its name.
     pub fn rename_project(&self, project_id: String, name: String) {
+        let logs = self.session_logs();
         self.run(move |api| async move {
+            let args = local_projects::update(project_id.clone(), |args| args.name = Some(name.clone()));
+            if let Some(done) = logs.update_project(args).await {
+                return done.map(|_| None);
+            }
             api.project_rename(project_id, name).await?;
             Ok(None)
         });
