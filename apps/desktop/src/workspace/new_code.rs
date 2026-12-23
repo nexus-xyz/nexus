@@ -34,7 +34,6 @@ use super::model_menu::{harness_mark, maker_mark, provider_model_maker};
 use super::place_links::{LinkNote, MissingRepo};
 #[cfg(test)]
 pub(super) use super::project_menu::ProjectPick;
-use super::project_menu::{Badge, pick_row};
 use super::usage_meter::{PlanRead, composer_plan_source, unreported_plan_note};
 use super::{Auth, Place, View, Workspace, run_place};
 pub(super) use crate::agents::agent_maker;
@@ -52,7 +51,7 @@ pub(super) use nexus_desktop_new_session::form::{
     CodeForm, LaunchList, LaunchRow, LocalProviderChoice, PanelPick, PickerGroup, RowNames, SessionPick, SessionUpdate,
     default_name, listed_pick_in, project_pick, source_at,
 };
-use nexus_desktop_new_session::host::{ModelPanelHost, NewSessionHost};
+use nexus_desktop_new_session::host::{LaunchMenuHost, ModelPanelHost, NewSessionHost};
 use nexus_desktop_new_session::machine_menu::{
     DefaultPlace, MachineMenu, MachinePick, SetDefault, render_machine_menu,
 };
@@ -66,6 +65,8 @@ use nexus_desktop_new_session::model_rows::{
     render_auto_any_row, render_empty, render_gap, render_heading, render_more_models_row, render_pinned_note,
 };
 use nexus_desktop_new_session::panel_state::{self, PanelEffect, PanelEvent, PanelView, Place as PanelPlace};
+use nexus_desktop_new_session::project_row::{Badge, pick_row};
+use nexus_desktop_new_session::section_chip::render_section_chip;
 use nexus_desktop_new_session::where_line::{WhereLook, render_where_line};
 use nexus_desktop_new_session::workspace_menu::{WorkspacePick, render_workspace_menu};
 pub(super) use nexus_workbench::start_resolver::rules::plan_only;
@@ -1287,12 +1288,19 @@ impl Workspace {
                 .collect();
             fit.measure_names(machine_names, section_name).into_any_element()
         });
+        let section = shows_section.then(|| {
+            // An opening forgets the last menu's side before the chip reads it.
+            self.menu_side.track(self.overlay.launch_menu());
+            let side = self.menu_side.side();
+            render_section_chip(self, project_label.clone(), side, frosted, section_icon, palette, cx)
+        });
         let look = WhereLook {
             plain,
             project: project_label,
             short_project: tier.short_project,
+            project_by_tab: false,
             project_mark: (!plain).then(|| self.project_mark(cx)).flatten(),
-            section: shows_section.then_some(section_icon),
+            section,
             machine: shows_machine.then_some(place),
             default_label,
             machine_icon_only,
@@ -3199,15 +3207,7 @@ impl ModelPanelHost for Workspace {
     }
 }
 
-impl NewSessionHost for Workspace {
-    fn form(&self) -> &CodeForm {
-        &self.code_form
-    }
-
-    fn form_mut(&mut self) -> &mut CodeForm {
-        &mut self.code_form
-    }
-
+impl LaunchMenuHost for Workspace {
     fn launch_box(&self, id: &'static str, width: f32, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         Workspace::launch_box(self, id, width, palette, cx)
     }
@@ -3226,6 +3226,25 @@ impl NewSessionHost for Workspace {
 
     fn menu_side(&self) -> &super::menu_side::MenuSide {
         &self.menu_side
+    }
+
+    fn launch_menu_body(&self, menu: LaunchMenu, plain: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        match menu {
+            LaunchMenu::Project => self.render_project_menu(plain, palette, cx),
+            LaunchMenu::Machine => self.render_machine_menu(palette, cx),
+            LaunchMenu::Workspace => self.render_workspace_menu(palette, cx),
+            _ => div().into_any_element(),
+        }
+    }
+}
+
+impl NewSessionHost for Workspace {
+    fn form(&self) -> &CodeForm {
+        &self.code_form
+    }
+
+    fn form_mut(&mut self) -> &mut CodeForm {
+        &mut self.code_form
     }
 
     fn sections(&self) -> &[crate::project_groups::Section] {
@@ -3307,15 +3326,6 @@ impl NewSessionHost for Workspace {
 
     fn browse_all_models(&mut self, cx: &mut Context<Self>) {
         Workspace::browse_all_models(self, cx);
-    }
-
-    fn launch_menu_body(&self, menu: LaunchMenu, plain: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        match menu {
-            LaunchMenu::Project => self.render_project_menu(plain, palette, cx),
-            LaunchMenu::Machine => self.render_machine_menu(palette, cx),
-            LaunchMenu::Workspace => self.render_workspace_menu(palette, cx),
-            _ => div().into_any_element(),
-        }
     }
 
     fn new_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
