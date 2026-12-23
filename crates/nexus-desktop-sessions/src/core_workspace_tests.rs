@@ -140,12 +140,18 @@ struct Rig {
     _root: tempfile::TempDir,
 }
 
+/// `path` as a person writes it. Windows adds a prefix to a path it looked up, and git takes none of those.
+fn plain(path: impl AsRef<Path>) -> String {
+    let path = path.as_ref().to_string_lossy();
+    path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned()
+}
+
 /// A folder with files in each state that git knows, with a link out of it.
 async fn rig() -> Rig {
     let root = tempfile::tempdir().expect("a folder");
     let folder = root.path().join("project");
     std::fs::create_dir_all(&folder).expect("a folder");
-    let folder = folder.canonicalize().expect("the folder");
+    let folder = PathBuf::from(plain(folder.canonicalize().expect("the folder")));
     git(&folder, &["init", "--quiet", "--initial-branch=main"]);
     for (name, value) in [
         ("user.name", "Test"),
@@ -357,23 +363,20 @@ async fn a_file_opens_as_the_workbench_reads_it() {
                 None => output_files::read(&rig.folder, path),
                 Some(offset) => output_files::read_piece(&rig.folder, path, offset),
             };
+            let mut theirs = theirs.expect("read");
+            theirs.path = plain(theirs.path);
             assert_eq!(
                 rig.get("wb_file_preview", args).await,
-                value(theirs.expect("read")),
+                value(theirs),
                 "{path} {offset:?}"
             );
         }
     }
-    let copy = rig
-        .get(
-            "wb_file_preview",
-            json!({"threadId": "t1", "path": "sheet.xlsx", "copy": true}),
-        )
-        .await;
-    assert_eq!(
-        copy,
-        value(output_files::read_copy(&rig.folder, "sheet.xlsx", None).expect("a copy"))
-    );
+    let copy = json!({"threadId": "t1", "path": "sheet.xlsx", "copy": true});
+    let copy = rig.get("wb_file_preview", copy).await;
+    let mut theirs = output_files::read_copy(&rig.folder, "sheet.xlsx", None).expect("a copy");
+    theirs.path = plain(theirs.path);
+    assert_eq!(copy, value(theirs));
     let piece = json!({"threadId": "t1", "path": "big.png", "offset": 70_000});
     let piece = rig.get("wb_file_preview", piece).await;
     assert_eq!(piece["data"], STANDARD.encode(&picture[70_000..]));
