@@ -39,40 +39,7 @@ const CHANNELS: [(&str, &str, Lucide); 2] = [("email", "Email", Lucide::Mail), (
 /// The "This computer" column's head, after the channels'.
 const COMPUTER: (&str, Lucide) = ("This computer", Lucide::Laptop);
 
-/// A section of Settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SettingsSection {
-    Appearance,
-    Notifications,
-    ApiKeys,
-    Shortcuts,
-    Account,
-    LocalProviders,
-    GatewayLink(super::settings_registry::Dest),
-    /// A page drawn by `pages/`.
-    Page(PageId),
-    /// Account › Assistant's page: what the Assistant knows and does, and the pause (`settings_assistant.rs`).
-    Assistant,
-    /// One of the Assistant's views, inside Settings under "Nexus › <view>".
-    AssistantView(crate::pages::assistant_views::Part),
-}
-
-impl SettingsSection {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            SettingsSection::Appearance => "Appearance",
-            SettingsSection::Notifications => "Notifications",
-            SettingsSection::ApiKeys => "API keys",
-            SettingsSection::Shortcuts => "Keyboard shortcuts",
-            SettingsSection::Account => "Account",
-            SettingsSection::LocalProviders => "Local providers",
-            SettingsSection::GatewayLink(dest) => dest.title(),
-            SettingsSection::Page(id) => id.label(),
-            SettingsSection::Assistant => "Nexus",
-            SettingsSection::AssistantView(part) => part.title(),
-        }
-    }
-}
+pub(super) use nexus_desktop_settings::map::SettingsSection;
 
 /// What Settings shows.
 pub(super) struct SettingsState {

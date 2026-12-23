@@ -146,17 +146,6 @@ impl Shell {
     }
 }
 
-impl SettingsSection {
-    pub(super) fn needs_account(self) -> bool {
-        match self {
-            Self::Page(id) => !id.is_native() || id.builder().needs_account(),
-            Self::Account | Self::ApiKeys | Self::GatewayLink(_) | Self::AssistantView(_) => true,
-            // Without an account, the Assistant's page says why it is not here (`settings_assistant.rs`).
-            Self::Appearance | Self::Notifications | Self::Shortcuts | Self::LocalProviders | Self::Assistant => false,
-        }
-    }
-}
-
 impl Workspace {
     /// Which rows this account sees (`settingsNav`'s options).
     pub(super) fn settings_visibility(&self, cx: &App) -> Visibility {
@@ -165,7 +154,7 @@ impl Workspace {
             return Visibility::signed_out(managed);
         }
         let mut visibility =
-            Visibility::from_account(self.org_scope.account(cx), managed).with_assistant(self.assistant_available());
+            settings_registry::sees(self.org_scope.account(cx), managed).with_assistant(self.assistant_available());
         visibility.local_providers = self.byo_entry();
         visibility
     }
