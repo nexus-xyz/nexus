@@ -97,8 +97,9 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
   the open chat.
 - A long chat lays out only the messages on screen (`src/transcript.rs`). It follows a growing answer only while the
   end shows.
-- The gear at the sidebar's foot opens Settings, drawn with Desktop's pieces (`src/settings.rs`). They have one page so
-  far, Preferences: "Reduce motion" and "Show replies", kept in this browser. At nexus.inc's root the gear opens
+- The gear at the sidebar's foot opens Settings, drawn with Desktop's pieces (`src/settings.rs`). The app draws one page
+  so far, Preferences: "Reduce motion" and "Show replies", kept in this browser. The list has every other page of
+  Settings the person may see (`src/settings_pages.rs`), and those open nexus.inc's. At nexus.inc's root the gear opens
   nexus.inc's own Settings until nexus.inc hands `/settings/preferences` over in its boot data (`owns`), so no setting
   goes missing. The copy for screen readers names the page and the way in; it does not have the switches yet.
 - The browser keeps its shortcuts and its zoom (Ctrl + wheel, pinch, Ctrl + plus). The app takes Ctrl+A and Ctrl+Z only

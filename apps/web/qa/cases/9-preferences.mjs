@@ -64,6 +64,16 @@ export default {
     t.check(app.url === SETTINGS, `the gear loads nexus.inc's own page, got ${app.url}`);
   },
 
+  async "a page that nexus.inc draws"(t) {
+    const app = await t.open(SETTINGS);
+    await app.quiet();
+    const asked = app.page.waitForRequest((request) => request.isNavigationRequest(), { timeout: 8_000 });
+    // Integrations, the row under Preferences.
+    await app.click(100, 182);
+    const { pathname } = new URL((await asked).url());
+    t.check(pathname === "/app/acme/settings/connectors", `the row leads to nexus.inc's page, got ${pathname}`);
+  },
+
   async "on a phone"(t) {
     const app = await t.open(SETTINGS, { context: PHONE });
     await app.quiet(); await t.shot("page");

@@ -138,7 +138,7 @@ export class Gateway {
     }
     const bearer = req.headers.authorization?.replace("Bearer ", "");
     if (!bearer || this.expired.has(bearer) || this.withdrawn.has(bearer)) return json(401, { error: { message: "This sign-in has expired", code: "unauthorized" } });
-    if (route === "/v1/tenants/me") return json(200, { user: { id: "usr_ada", ...(this.board ? { name: "Ada Lovelace", email: "ada@example.com" } : { name: "Sam Rivera", email: "sam@example.com" }) }, tenant: { id: "ten_acme", name: "Acme", kind: "company" } });
+    if (route === "/v1/tenants/me") return json(200, { user: { id: "usr_ada", ...(this.board ? { name: "Ada Lovelace", email: "ada@example.com" } : { name: "Sam Rivera", email: "sam@example.com" }) }, tenant: { id: "ten_acme", name: "Acme", kind: "company" }, role: "owner", permissions: ["org.billing", "spend.read_all", "chat_apps.manage", "provider_keys.manage", "referrals.read"] });
     if (route === "/v1/presence") return json(200, { members: PEOPLE, showOnline: true });
     // The server searches the web with an engine of its own, and the organization allows it.
     if (route === "/v1/orgs/settings") return json(200, { "webSearch.engine": "borrowed" });
