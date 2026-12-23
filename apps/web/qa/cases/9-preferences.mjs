@@ -83,8 +83,8 @@ export default {
     await app.quiet(); await t.shot("standard");
     const before = await app.page.screenshot();
     await app.click(234, 974); await app.wait(300); await app.quiet();
-    // The theme's cards, Reduce motion, the three ways to show replies, then Standard, Wide and Fit window.
-    for (let i = 0; i < 8; i += 1) await app.page.keyboard.press("Tab");
+    // The theme's cards, Reduce motion, the three ways to show replies, then Standard and Wide.
+    for (let i = 0; i < 9; i += 1) await app.page.keyboard.press("Tab");
     await app.page.keyboard.press("Enter"); await app.wait(300); await app.quiet();
     await t.shot("picked");
     const picked = (await kept(app)).chatWidth;
