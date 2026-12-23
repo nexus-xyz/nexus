@@ -43,6 +43,10 @@ mod merge;
 mod pdf_canvas;
 mod pdf_contents;
 mod pdf_find;
+#[cfg(test)]
+mod pdf_notes_capture;
+mod pdf_notes_measure;
+mod pdf_notes_proto;
 mod pdf_toolbar;
 use editor::{Draft, LocalDocument, Resolve};
 pub use pdf_contents::CONTENTS_KEYS;
@@ -2211,7 +2215,12 @@ impl FileView {
             .is_some_and(|focus| focus.contains_focused(window, cx));
         let find = has_keys(pdf.find.field.as_ref().map(|(input, _)| input));
         let contents = &pdf.contents;
-        (page && (self.preview_shown() || pdf.view_menu || pdf.menu.is_some()))
+        // PROTOTYPE: a note being edited, then the pen, take Escape first.
+        let proto = pdf
+            .canvas
+            .as_ref()
+            .is_some_and(|canvas| canvas.proto.editing.is_some() || canvas.proto.pen);
+        (page && (proto || self.preview_shown() || pdf.view_menu || pdf.menu.is_some()))
             || (pdf.find.open && (page || find))
             || (has_keys(contents.filter.as_ref().map(|(input, _)| input))
                 && (contents.filtering() || contents.overlays(self.width)))

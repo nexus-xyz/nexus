@@ -63,6 +63,8 @@ nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test
 nexus-desktop-web = { path = "../nexus-desktop-web", features = ["test-support"] }
 nexus-desktop-gateway = { path = "../nexus-desktop-gateway", features = ["test-support"] }
 gpui = { version = "=0.3.0", features = ["test-support"] }
+# Prototype only: the headless Metal capture for the notes prototype's renders and timings.
+gpui-apple = { package = "gpui_platform_apple", version = "=0.3.0", features = ["font-kit", "test-support"] }
 # A server shell over an in-memory host (`terminal/server_shell_tests.rs`).
 nexus-remote = { path = "../nexus-remote" }
 

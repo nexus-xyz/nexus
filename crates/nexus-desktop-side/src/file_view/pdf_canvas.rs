@@ -97,9 +97,29 @@ pub(super) struct Canvas {
     /// While a drag selects: the window going inactive ends it, its release may never come.
     _activation: Option<Subscription>,
     _answers: Task<()>,
+    /// PROTOTYPE: the sticky notes laid over the pages (`pdf_notes_proto.rs`).
+    pub(super) proto: super::pdf_notes_proto::Proto,
 }
 
 impl Canvas {
+    /// PROTOTYPE: the page the view shows most (from 0), and whether the pages lie as a book.
+    pub(super) fn current_page(&self) -> usize {
+        self.current
+    }
+
+    pub(super) fn is_book(&self) -> bool {
+        self.book
+    }
+
+    /// PROTOTYPE: the pointer at `position` (window pixels) as a page (from 0) and a point on it.
+    pub(super) fn locate_pointer(&self, position: Point<Pixels>) -> Option<(usize, f32, f32)> {
+        self.locate(position)
+    }
+
+    pub(super) fn page_height(&self, page: usize) -> f32 {
+        self.sizes.get(page).map_or(1., |size| size.1)
+    }
+
     /// Lay out again as a book or a column, keeping `spot` on the reading line, its page across in view.
     pub(super) fn relayout(&mut self, book: bool, spot: Spot) {
         self.book = book;
@@ -461,7 +481,9 @@ impl FileView {
                         pdf.info = opened.info;
                         pdf.contents.set_outline(opened.outline);
                         pdf.page = page;
+                        let proto = super::pdf_notes_proto::Proto::new(&opened.sizes);
                         pdf.canvas = Some(Canvas {
+                            proto,
                             engine,
                             sizes: opened.sizes,
                             book: pdf.mode == ReadMode::Book,
@@ -1348,7 +1370,12 @@ pub(super) fn element(
         .on_action(cx.listener(|this, _: &PdfZoomOut, _, cx| this.zoom_step(false, cx)))
         .on_action(cx.listener(|this, _: &PdfActualSize, _, cx| this.zoom_canvas(Zoom::Scale(1.), None, cx)))
         // Escape closes a link's preview or a menu, else the find bar; with none showing it goes on.
+        .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| this.proto_modifiers(event, cx)))
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if this.proto_key(event, cx) {
+                cx.stop_propagation();
+                return;
+            }
             if event.keystroke.key != "escape" {
                 return;
             }
@@ -1367,6 +1394,7 @@ pub(super) fn element(
         .children(found)
         .children(tints)
         .children(links)
+        .children(super::pdf_notes_proto::page_layer(canvas, placed, cx))
         // ⌘ or Ctrl with the wheel zooms at the pointer instead of scrolling.
         .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
             let zooming = if cfg!(target_os = "macos") {
@@ -1455,6 +1483,7 @@ pub(super) fn element(
                 }))
                 .child(page_document),
         )
+        .children(super::pdf_notes_proto::view_layer(pdf, canvas, placed, palette, cx))
         .children(chip)
         .children(bar)
         .children(menu)

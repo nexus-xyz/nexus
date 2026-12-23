@@ -6692,6 +6692,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui-kit",
+ "gpui_platform_apple",
  "hayro",
  "image",
  "log",
