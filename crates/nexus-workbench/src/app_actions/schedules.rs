@@ -84,6 +84,7 @@ pub fn row(schedule: &Schedule) -> Value {
         "webhook": schedule.webhook,
         "moved_to_bot": schedule.moved.as_ref().map(|moved| moved.bot_id.clone()),
         "last_run": last_run(schedule.runs.first()),
+        "made_by_newer_nexus": schedule.newer,
     })
 }
 
@@ -212,6 +213,13 @@ fn delete_one(
         ));
     }
     workbench.delete_schedule(&schedule.id)?;
+    // This build holds only part of a schedule a newer Nexus wrote, so it cannot put it back whole.
+    if schedule.newer {
+        return Ok(Outcome {
+            result: json!({"deleted": schedule.id, "title": schedule.title}),
+            undo: Vec::new(),
+        });
+    }
     let token = format!("sd_{}", uuid::Uuid::new_v4().simple());
     {
         let mut kept = deleted();

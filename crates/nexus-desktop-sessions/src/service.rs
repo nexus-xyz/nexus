@@ -136,6 +136,7 @@ impl nexus_host::pull_watch::WatchSettings for WatchSettings {
 fn serve_desktop(args: &[String]) -> i32 {
     use nexus_workbench::app_actions::acp_setup::set_desktop_service_blocker;
 
+    crate::keychain::never_ask();
     set_desktop_service_blocker(crate::code_run::desktop_service_blocker());
     // Agy in the service runs with Settings' Sandbox switch, read each time it starts, as in the app.
     nexus_host::local::set_antigravity_sandbox(std::sync::Arc::new(|| {
