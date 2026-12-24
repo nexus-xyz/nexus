@@ -27,7 +27,7 @@ impl Workspace {
     ) {
         if !self.append_focused_ide_selection(window, cx) {
             self.show_notice(
-                "Select text to add to Chat.",
+                "Select text to add to the session.",
                 None,
                 nexus_desktop_core::notice::NOTICE,
                 cx,

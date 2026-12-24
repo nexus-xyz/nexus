@@ -236,6 +236,46 @@
       }
     },
     {
+      "name": "watchMachines",
+      "summary": "The person's cloud machines, then each change.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway"
+      ],
+      "feature": "machines",
+      "idempotencyKey": false,
+      "pushes": [
+        "machinesChanged",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
+      }
+    },
+    {
+      "name": "changeMachine",
+      "summary": "Wakes a cloud machine, puts it to sleep, or keeps it awake.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway"
+      ],
+      "feature": "machines",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ChangeMachineArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/MachineAnswer"
+      }
+    },
+    {
       "name": "listSessions",
       "summary": "A page of session rows.",
       "level": "stable",
@@ -1490,6 +1530,12 @@
       }
     },
     {
+      "name": "machinesChanged",
+      "payload": {
+        "$ref": "#/$defs/MachinesChanged"
+      }
+    },
+    {
       "name": "sessionChanges",
       "payload": {
         "$ref": "#/$defs/SessionChanges"
@@ -2458,6 +2504,25 @@
       ],
       "description": "One call. Missing `args` means `{}`."
     },
+    "ChangeMachineArgs": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": "string"
+        },
+        "change": {
+          "$ref": "#/$defs/MachineChange"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "machine",
+        "change",
+        "idempotencyKey"
+      ]
+    },
     "ChangeQueuedMessageArgs": {
       "type": "object",
       "properties": {
@@ -3204,7 +3269,8 @@
         "sessionDetails",
         "projectSettings",
         "folders",
-        "nestedSessions"
+        "nestedSessions",
+        "machines"
       ],
       "x-nexus-open": true
     },
@@ -4563,6 +4629,353 @@
       ],
       "description": "Where people put a session in their lists. It belongs to the session, so every person and device sees the same."
     },
+    "Machine": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "As in a session's `where.machine`."
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PlaceKind",
+          "description": "`cloud`, or `server` for one that the person brought."
+        },
+        "state": {
+          "$ref": "#/$defs/MachineState"
+        },
+        "online": {
+          "type": "boolean",
+          "description": "Nexus on the machine is connected to the server now."
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The session it was made for. Absent for a server."
+        },
+        "bot": {
+          "type": "boolean",
+          "description": "A bot uses it. Show it as the bot's: the person sends it nothing."
+        },
+        "queuedUntil": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When a machine that waits for a place stops waiting. While `queued`."
+        },
+        "sleepAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When it goes to sleep if nothing more happens. Absent while something keeps it awake with no end."
+        },
+        "sleepingSince": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sleepReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SleepReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it sleeps. Absent when the person put it to sleep."
+        },
+        "nextRunAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When its next scheduled run is due. It wakes for that by itself."
+        },
+        "work": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MachineWork"
+          },
+          "description": "What keeps it awake, as it last said. While it sleeps: what still ran, but did not count, when it went to sleep."
+        },
+        "hold": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachineHold"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The person asked to keep it awake. It is not in `work`."
+        },
+        "start": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StartStep"
+          },
+          "description": "The steps of its session's start so far, in order. At most the last one runs."
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachineFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it did not start or wake, or why its session did not start."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "state",
+        "online"
+      ],
+      "description": "A machine that sessions run on. A field that is absent does not apply, or the server does not know it."
+    },
+    "MachineAnswer": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/Machine"
+        }
+      },
+      "required": [
+        "machine"
+      ]
+    },
+    "MachineChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "wake"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Starts one that sleeps. One that runs stays as it is."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "sleep"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Puts it to sleep now, with what runs on it. Its files stay."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "hold"
+            },
+            "minutes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0,
+              "description": "From now. Absent: until the session is archived."
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Keeps one that runs awake, also with nothing to do. It never ends an earlier hold sooner."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "release"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Ends the person's hold. The machine sleeps when it has nothing to do."
+        }
+      ],
+      "description": "What to do with a machine."
+    },
+    "MachineFailure": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string",
+          "description": "The reason, for people."
+        },
+        "code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The same for a program, such as `out_of_capacity`. Show `message` for a code that you do not know."
+        },
+        "step": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartStepKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The step of the start that failed."
+        },
+        "retry": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the same again can work with nothing changed. Absent: the server does not know."
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "description": "Why a machine or its session did not start."
+    },
+    "MachineHold": {
+      "type": "object",
+      "properties": {
+        "until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent: until the session is archived."
+        }
+      },
+      "description": "Until when the person keeps a machine awake."
+    },
+    "MachineState": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "starting",
+        "ready",
+        "stopping",
+        "sleeping",
+        "failed"
+      ],
+      "x-nexus-open": true
+    },
+    "MachineWork": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/MachineWorkKind"
+        },
+        "label": {
+          "type": "string",
+          "description": "What it is, for people, such as the command."
+        },
+        "ignored": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkIgnored"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it does not keep the machine awake. Absent: it does."
+        }
+      },
+      "required": [
+        "kind",
+        "label"
+      ],
+      "description": "One thing that runs on a machine."
+    },
+    "MachineWorkKind": {
+      "type": "string",
+      "enum": [
+        "turn",
+        "question",
+        "command",
+        "preview",
+        "browser",
+        "mcp",
+        "subagent",
+        "agentRequest"
+      ],
+      "x-nexus-open": true
+    },
+    "MachinesChanged": {
+      "type": "object",
+      "properties": {
+        "reset": {
+          "type": "boolean",
+          "default": false
+        },
+        "more": {
+          "type": "boolean",
+          "default": false
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Machine"
+          },
+          "default": []
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The ids of the machines that are gone.",
+          "default": []
+        }
+      },
+      "description": "`machinesChanged`: the person's machines, in the same way as `sessionsChanged`."
+    },
     "Model": {
       "type": "object",
       "properties": {
@@ -5254,7 +5667,7 @@
         },
         "held": {
           "type": "boolean",
-          "description": "It waits until a person lets it go: a person held it, or in a chat the answer before it was\nstopped or failed."
+          "description": "It waits until a person lets it go: a person held it, or the turn before it was stopped or failed."
         },
         "error": {
           "anyOf": [
@@ -7330,6 +7743,17 @@
       ],
       "description": "Whose account the engine works for from now on."
     },
+    "SleepReason": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "budget",
+        "longestRun",
+        "notEnabled",
+        "resize"
+      ],
+      "x-nexus-open": true
+    },
     "SpendLimit": {
       "type": "object",
       "properties": {
@@ -7591,6 +8015,44 @@
         "person",
         "policy",
         "default"
+      ],
+      "x-nexus-open": true
+    },
+    "StartStep": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/StartStepKind"
+        },
+        "startedAt": {
+          "$ref": "#/$defs/Time"
+        },
+        "finishedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent while it runs, and on the step that failed."
+        }
+      },
+      "required": [
+        "kind",
+        "startedAt"
+      ],
+      "description": "One step of a start, on the server's clock."
+    },
+    "StartStepKind": {
+      "type": "string",
+      "enum": [
+        "machine",
+        "connect",
+        "code",
+        "setup",
+        "agent"
       ],
       "x-nexus-open": true
     },
@@ -8767,6 +9229,14 @@
       "required": [
         "person"
       ]
+    },
+    "WorkIgnored": {
+      "type": "string",
+      "enum": [
+        "off",
+        "limit"
+      ],
+      "x-nexus-open": true
     },
     "WorktreeChange": {
       "type": "string",

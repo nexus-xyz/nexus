@@ -25,6 +25,8 @@ const OFFERED: &[&str] = &[
     "ping",
     "unwatch",
     "watchAccount",
+    "watchMachines",
+    "changeMachine",
     "listProjects",
     "addProject",
     "listFolders",
@@ -98,6 +100,10 @@ pub(crate) enum Effect {
     CatchUp { sub: u32, session: String, after: u64 },
     /// The first push of a new watch on the person's organizations and projects.
     Account { sub: u32 },
+    /// The first push of a new watch on the person's cloud machines.
+    Machines { sub: u32 },
+    /// A machine changed: each watch on them hears of it.
+    MachineChanged(String),
     /// The first pushes of a new watch on the list.
     List { sub: u32, filter: WatchSessionsArgs },
     /// The session's turn stops.
@@ -201,6 +207,11 @@ impl FakeServer {
                 after.push(Effect::Account { sub });
                 Ok(json!({"sub": sub}))
             }
+            "watchMachines" => {
+                let sub = self.new_sub()?;
+                after.push(Effect::Machines { sub });
+                Ok(json!({"sub": sub}))
+            }
             "listSessions" => {
                 let args: ListSessionsArgs = parse(args)?;
                 self.has_within(&args.filter)?;
@@ -278,6 +289,7 @@ impl FakeServer {
                 session.row.insert("actedAt".into(), now.into());
                 session.row.remove("limited");
                 session.unsettle();
+                session.go_on();
                 let busy = session.running.is_some() || session.offline();
                 session.turns.insert(id.clone(), json!({"id": id, "state": "queued"}));
                 self.turn_counter += 1;
@@ -286,7 +298,7 @@ impl FakeServer {
                     session.queue.push(Message {
                         id: id.clone(),
                         text: args.text,
-                        held: false,
+                        by_person: false,
                         by_end: false,
                     });
                     return Ok(json!({"turn": id, "queued": true, "position": session.queue.len()}));
@@ -474,6 +486,7 @@ impl FakeServer {
             "startFromSession" => self.start_from(args, after),
             "finishSession" => self.finish(args, after),
             "addProject" => self.add_project(args),
+            "changeMachine" => self.change_machine(args, after),
             "updateProject" => self.update_project(args),
             "removeProject" => self.remove_project(args),
             "uploadAttachment" => self.upload(args),
@@ -633,6 +646,8 @@ impl FakeServer {
                 );
             }
             Effect::Account { sub } => self.start_account(sub),
+            Effect::Machines { sub } => self.start_machines(sub),
+            Effect::MachineChanged(machine) => self.tell_machine(&machine),
             Effect::List { sub, filter } => self.start_list(sub, filter),
             Effect::Interrupt(session) => self.interrupt(&session),
             Effect::RunQueue(session) => self.run_queue(&session),

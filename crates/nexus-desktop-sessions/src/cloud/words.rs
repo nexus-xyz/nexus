@@ -425,9 +425,10 @@ pub fn refused(error: &nexus_cloud::Error) -> String {
         nexus_cloud::Error::NotFound => start_refusal(404, None).into(),
         nexus_cloud::Error::Unauthorized(_) => start_refusal(401, None).into(),
         nexus_cloud::Error::RateLimited { .. } => start_refusal(429, None).into(),
-        nexus_cloud::Error::DataExpired | nexus_cloud::Error::StillStopping(_) | nexus_cloud::Error::LocalHost(_) => {
-            error.to_string()
-        }
+        nexus_cloud::Error::AgentModel { .. }
+        | nexus_cloud::Error::DataExpired
+        | nexus_cloud::Error::StillStopping(_)
+        | nexus_cloud::Error::LocalHost(_) => error.to_string(),
         nexus_cloud::Error::Other(line) if line == "Sign in to Nexus to use your cloud machine." => line.clone(),
         nexus_cloud::Error::Network(_) | nexus_cloud::Error::Other(_) => start_refusal(0, None).into(),
     }

@@ -2228,10 +2228,15 @@ impl Api {
         match done {
             Ok(project) => {
                 self.setup.ready(project.id);
-                source.done().await;
-                for sibling in &siblings {
-                    sibling.token.done().await;
-                }
+                // The grants end once the clones' history fetches have their new tokens, at most
+                // `clone::ASKS_WAIT` later: the project is ready meanwhile.
+                nexus_task::spawn(async move {
+                    clone::tokens_asked(clone::ASKS_WAIT).await;
+                    source.done().await;
+                    for sibling in &siblings {
+                        sibling.token.done().await;
+                    }
+                });
                 // The person's credentials may be on the machine already (the app connected during the setup).
                 self.resume_cloud();
             }

@@ -331,7 +331,7 @@ fn holds(engine: Option<&Engine>) -> Option<Vec<gate::Read>> {
         .map(remote)
         .collect();
     if REQUESTS.load(Ordering::SeqCst) > 0 {
-        holds.push(here(unattributed("A chat request")));
+        holds.push(here(unattributed("A request to Nexus")));
     }
     let Some(engine) = engine else { return Some(holds) };
     let Some(remote) = engine.remote() else {

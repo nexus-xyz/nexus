@@ -4,11 +4,12 @@
 import type { Json, JsonObject, Received, Setup, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { changeAgentWork, readAgentWork } from "./fake-agent-work";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
+import { FakeMachines } from "./fake-machines";
 import { FakeProjects } from "./fake-projects";
 import { type Answer, Refusal } from "./fake-refusal";
 import { FakeAsks } from "./fake-requests";
 import { refused, resolveStart } from "./fake-start";
-import { changeQueue, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
+import { changeQueue, goOn, isHeld, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
 import { FakeTerminal } from "./fake-terminals";
 import { type Ask, askOf, decode, FakeWorkspace, page, repoOf, total } from "./fake-workspace";
 
@@ -56,6 +57,8 @@ const INTERNAL = new Set([
   "updateProject",
   "removeProject",
   "signInEngine",
+  "watchMachines",
+  "changeMachine",
   "deleteSession",
   "startFromSession",
   "finishSession",
@@ -91,6 +94,7 @@ const INTERNAL = new Set([
 /** The operations that change state: each needs idempotencyKey. */
 const CHANGES_STATE = new Set([
   "addProject",
+  "changeMachine",
   "updateProject",
   "removeProject",
   "sendSessionMessage",
@@ -137,6 +141,8 @@ const REQUIRED: Record<string, string[]> = {
   ping: [],
   unwatch: ["sub"],
   watchAccount: [],
+  watchMachines: [],
+  changeMachine: ["machine", "change"],
   listProjects: [],
   addProject: ["folder"],
   listFolders: ["path"],
@@ -299,6 +305,7 @@ interface Watch {
   follows:
     | { kind: "events"; queue: string; asks: string }
     | { kind: "account" }
+    | { kind: "machines" }
     | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
     | ({ kind: "sessions" } & ListWatch);
@@ -317,7 +324,7 @@ function relist(session: Session, change: { pinned?: boolean; settled?: boolean;
 }
 
 /** A message that waits, as `sessionLive` and `sessionQueue` say it. */
-const said = ({ id, text, held }: QueuedMessage) => ({ turn: id, text, held });
+const said = (queued: QueuedMessage) => ({ turn: queued.id, text: queued.text, held: isHeld(queued) });
 
 /** One app's connection. */
 export interface Connection {
@@ -379,6 +386,7 @@ export class FakeServer implements Target {
   private start: SetupStart = {};
   private account: Pick<Setup, "orgs" | "projects"> = {};
   private projects = new FakeProjects([]);
+  private machines = new FakeMachines([]);
   private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
@@ -397,6 +405,7 @@ export class FakeServer implements Target {
     this.start = setup.start ?? {};
     this.account = { orgs: setup.orgs ?? [], projects: setup.projects ?? [] };
     this.projects = new FakeProjects(setup.projects ?? []);
+    this.machines = new FakeMachines(setup.machines ?? []);
     this.connectsOut = setup.connectsOut ?? false;
     for (const session of setup.sessions ?? []) this.add(session);
   }
@@ -544,9 +553,9 @@ export class FakeServer implements Target {
     const event = emit.event as JsonObject;
     if (event.kind === "turnEnd") {
       this.answerWaits((wait) => wait.session === sessionId && wait.turn === String(event.turnId));
-      // In a chat, a stopped or failed answer holds what waits: the person reads it first.
-      if (!session.now && event.status !== "completed" && session.row.kind === "chat") {
-        session.queue = session.queue.map((queued) => (queued.held ? queued : { ...queued, held: true, byEnd: true }));
+      // A turn that was stopped or failed holds what waits: the person reads it first.
+      if (!session.now && event.status !== "completed") {
+        session.queue = session.queue.map((queued) => ({ ...queued, byEnd: true }));
       }
       session.now = false;
       this.runQueue(sessionId);
@@ -589,7 +598,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines"],
       limits: this.limits,
       now: this.now(),
     };
@@ -722,6 +731,14 @@ export class FakeServer implements Target {
         });
         return { sub };
       }
+      case "watchMachines": {
+        const sub = this.newSub();
+        after.push(() => {
+          this.app.watches.set(sub, { session: "", follows: { kind: "machines" }, read: 0 });
+          this.sendTo(sub, "machinesChanged", this.machines.list());
+        });
+        return { sub };
+      }
       case "watchSessions": {
         if (args.within !== undefined) this.session(args.within);
         const sub = this.newSub();
@@ -788,6 +805,7 @@ export class FakeServer implements Target {
     if (name === "createSession") return this.createSession(args, after);
     if (name === "uploadAttachment") return this.upload(args);
     if (name === "addProject") return this.projects.add(args);
+    if (name === "changeMachine") return this.changeMachine(args, after);
     if (name === "updateProject") return this.projects.update(args);
     if (name === "removeProject") return this.projects.remove(args);
     if (name === "setProjectCommands") return this.commands.set(this.namedProject(args), args.commands);
@@ -819,9 +837,10 @@ export class FakeServer implements Target {
         session.row.actedAt = this.now();
         delete session.row.limited;
         relist(session, { settled: false });
+        session.queue = goOn(session.queue);
         if (session.running || isOffline(session)) {
           session.turns.set(id, { id, state: "queued" });
-          session.queue.push({ id, text: String(args.text), held: false });
+          session.queue.push({ id, text: String(args.text) });
           return { turn: id, queued: true, position: session.queue.length };
         }
         session.turns.set(id, { id, state: "queued" });
@@ -1203,7 +1222,7 @@ export class FakeServer implements Target {
   /** Starts the first message that waits and is not held, when no turn runs. */
   private runQueue(sessionId: string): void {
     const session = this.sessions.get(sessionId);
-    const next = session?.queue.find(({ held }) => !held);
+    const next = session?.queue.find((queued) => !isHeld(queued));
     if (!session || session.running || isOffline(session) || !next) return;
     session.queue = session.queue.filter((queued) => queued !== next);
     this.happen({ session: sessionId, event: { kind: "user", text: next.text } });
@@ -1274,6 +1293,22 @@ export class FakeServer implements Target {
         this.sendTo(sub, "sessionQueue", { session, queue });
       }
     });
+  }
+
+  private changeMachine(args: JsonObject, after: (() => void)[]): JsonObject {
+    const later = (ms: number) => new Date(START_MS + this.clock + ms).toISOString();
+    const { machine, changed } = this.machines.change(args, this.now(), later);
+    const payload = { reset: false, more: false, rows: [machine], removed: [] };
+    if (changed) {
+      after.push(() =>
+        this.each(() => {
+          for (const [sub, { follows }] of [...this.app.watches]) {
+            if (follows.kind === "machines") this.sendTo(sub, "machinesChanged", payload);
+          }
+        }),
+      );
+    }
+    return { machine };
   }
 
   private sendAsks(): void {

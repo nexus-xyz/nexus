@@ -554,8 +554,12 @@ fn detail_reports_direct_members_pending_and_child_counts() {
     );
 }
 
-fn tree_fixture(width: f32, tree: Value, cx: &mut TestAppContext) -> (Entity<TeamsPage>, &mut VisualTestContext) {
-    let (_, page, cx) = fixture(width, true, cx);
+fn tree_fixture(
+    width: f32,
+    tree: Value,
+    cx: &mut TestAppContext,
+) -> (Arc<BackendFixture>, Entity<TeamsPage>, &mut VisualTestContext) {
+    let (gateway, page, cx) = fixture(width, true, cx);
     page.update(cx, |page, cx| {
         page.open = None;
         page.tree = Load::Ready(parse_tree(&tree));
@@ -563,7 +567,7 @@ fn tree_fixture(width: f32, tree: Value, cx: &mut TestAppContext) -> (Entity<Tea
         cx.notify();
     });
     draw(cx);
-    (page, cx)
+    (gateway, page, cx)
 }
 
 fn a11y_nodes(cx: &mut VisualTestContext) -> Vec<Value> {
@@ -602,7 +606,7 @@ fn long_tree() -> Value {
 
 #[gpui_kit::test]
 fn tree_indents_and_folds_with_accessible_keyboard_controls(cx: &mut TestAppContext) {
-    let (page, cx) = tree_fixture(AT_860, tree(), cx);
+    let (_, page, cx) = tree_fixture(AT_860, tree(), cx);
     let parent = bounds(cx, "teams-fold-0");
     let child = bounds(cx, "teams-fold-1");
     assert!(child.left() > parent.left() + px(15.), "nested rows indent");
@@ -624,7 +628,7 @@ fn tree_indents_and_folds_with_accessible_keyboard_controls(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn long_names_keep_one_type_label_inside_the_row(cx: &mut TestAppContext) {
-    let (_, cx) = tree_fixture(540., long_tree(), cx);
+    let (_, _, cx) = tree_fixture(540., long_tree(), cx);
     for width in [540., 896.] {
         cx.simulate_resize(size(px(width), px(1600.)));
         draw(cx);
@@ -758,5 +762,96 @@ fn detail_absent_and_null_counts_are_unknown() {
     assert_eq!(
         counts_text(complete.children[0].members, complete.children[0].pending),
         "2 +3 pending"
+    );
+}
+
+fn set_create_fields(cx: &mut VisualTestContext, page: &Entity<TeamsPage>, name: &str, slug: &str) {
+    cx.update(|window, cx| {
+        page.update(cx, |page, cx| {
+            page.create
+                .name
+                .update(cx, |state, cx| state.set_value(name.to_string(), window, cx));
+            page.create
+                .slug
+                .update(cx, |state, cx| state.set_value(slug.to_string(), window, cx));
+            cx.notify();
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn team_form_reflows_and_keeps_the_parent_selection_at_860(cx: &mut TestAppContext) {
+    let (gateway, page, cx) = tree_fixture(AT_860, tree(), cx);
+    click(cx, "teams-create-open");
+    let form = bounds(cx, "teams-create-form");
+    let name = bounds(cx, "teams-create-name");
+    let slug = bounds(cx, "teams-create-slug");
+    let level = bounds(cx, "teams-create-level");
+    assert!(name.size.width >= px(200.), "long name field keeps room: {name:?}");
+    assert!(level.top() >= name.bottom(), "the fields wrap at 860");
+    for field in [name, slug, level] {
+        assert!(
+            field.left() >= form.left() && field.right() <= form.right(),
+            "field stays inside the form: {field:?}"
+        );
+    }
+    let long_name = "A very long platform engineering team name that keeps going across the row";
+    set_create_fields(cx, &page, long_name, "Bad Slug!");
+    draw(cx);
+    click(cx, "teams-create-parent-1");
+    assert_eq!(
+        page.read_with(cx, |page, _| page.create.parent.clone()),
+        Some("api".into())
+    );
+    click(cx, "teams-create-submit");
+    assert_eq!(count(&gateway, Verb::Post, nexus_client::org_teams::TEAMS), 0);
+    assert!(
+        page.read_with(cx, |page, _| page.creating
+            && page.create.parent == Some("api".into())
+            && page.create_outcome.as_ref().is_some_and(|outcome| outcome.error)),
+        "a bad slug stays in the form with its parent selected"
+    );
+    set_create_fields(cx, &page, long_name, "platform-team");
+    press(cx, "escape");
+    assert!(cx.debug_bounds("teams-create-form").is_none(), "Escape closes the form");
+    assert_eq!(count(&gateway, Verb::Post, nexus_client::org_teams::TEAMS), 0);
+    assert_eq!(
+        page.read_with(cx, |page, _| page.create.parent.clone()),
+        Some("api".into()),
+        "Escape keeps the parent selection"
+    );
+    click(cx, "teams-create-open");
+    click(cx, "teams-create-cancel");
+    assert!(cx.debug_bounds("teams-create-form").is_none(), "Cancel closes the form");
+    assert_eq!(count(&gateway, Verb::Post, nexus_client::org_teams::TEAMS), 0);
+}
+
+#[gpui_kit::test]
+fn corrected_team_form_submits_with_the_selected_parent_and_long_name(cx: &mut TestAppContext) {
+    let (gateway, page, cx) = tree_fixture(AT_860, tree(), cx);
+    click(cx, "teams-create-open");
+    let long_name = "A very long platform engineering team name that keeps going across the row";
+    set_create_fields(cx, &page, long_name, "Bad Slug!");
+    click(cx, "teams-create-parent-1");
+    click(cx, "teams-create-submit");
+    assert_eq!(count(&gateway, Verb::Post, nexus_client::org_teams::TEAMS), 0);
+    set_create_fields(cx, &page, long_name, "platform-team");
+    draw(cx);
+    click(cx, "teams-create-submit");
+    let request = gateway.take(nexus_client::org_teams::TEAMS);
+    assert_eq!(request.verb, Verb::Post);
+    assert_eq!(
+        request.body,
+        Some(json!({
+            "slug": "platform-team",
+            "name": long_name,
+            "parent": "api"
+        }))
+    );
+    support::answer(request, json!({"slug": "platform-team"}), cx);
+    draw(cx);
+    assert!(
+        !page.read_with(cx, |page, _| page.creating),
+        "the corrected form submits"
     );
 }

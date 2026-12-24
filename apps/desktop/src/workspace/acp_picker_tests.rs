@@ -230,6 +230,8 @@ async fn approved_profile_runs_the_composer_and_its_approval_card(cx: &mut TestA
         let button = cx.debug_bounds(selector).expect("approval action is visible");
         let always = Box::leak(format!("permission-always-{request}").into_boxed_str());
         assert!(cx.debug_bounds(always).is_none());
+        // A press on a card counts once it has been up a moment.
+        cx.executor().advance_clock(Duration::from_millis(400));
         cx.simulate_click(button.center(), Modifiers::none());
         wait_for_events(&runner, &id, |events| {
             events

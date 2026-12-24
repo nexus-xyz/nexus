@@ -140,12 +140,26 @@ pub fn output(token: &str) -> Option<String> {
 /// knows which repository git asks about.
 pub fn config_pairs(exe: &Path) -> [(&'static str, String); 2] {
     [
-        (
-            "credential.https://github.com.helper",
-            format!("!{} git-credential", shell_word(exe)),
-        ),
+        ("credential.https://github.com.helper", helper(exe)),
         ("credential.https://github.com.useHttpPath", "true".to_string()),
     ]
+}
+
+/// git's helper command for this binary (`!'<exe>' git-credential`).
+pub fn helper(exe: &Path) -> String {
+    format!("!{} git-credential", shell_word(exe))
+}
+
+/// A cloud clone's history fetch with no token of the setup's signs in through the push grant's helper, when this
+/// machine has a push grant ([`nexus_workbench::clone::push_grant_helper`]).
+pub fn offer_to_history(file: &CloudFile) {
+    if file.push.is_none() {
+        return;
+    }
+    match std::env::current_exe() {
+        Ok(exe) => nexus_workbench::clone::push_grant_helper(Some(helper(&exe))),
+        Err(error) => eprintln!("nexus-host: the history fetch cannot use the push grant: {error}"),
+    }
 }
 
 /// `path` as one word for git's `!` shell form, which runs through `sh`.
@@ -393,6 +407,7 @@ pub async fn begin(paths: Paths) {
     if file.push.is_none() {
         return;
     }
+    offer_to_history(&file);
     if paths.dir.join(GH_PENDING).is_file() {
         let home = nexus_client::config::home_dir(&|name| std::env::var(name).ok());
         if let Err(error) = install_gh(&paths, &home) {
