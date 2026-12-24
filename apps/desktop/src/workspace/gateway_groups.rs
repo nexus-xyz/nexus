@@ -146,6 +146,21 @@ impl<'a> GatewayGroups<'a> {
         own.machine.as_deref().or(project.machine.as_deref())
     }
 
+    /// The one shown Gateway project that lists repository `key` (`host/owner/name`, any case). None when none or
+    /// several do: a start then names no project rather than guess.
+    pub(super) fn only_owner(&self, key: &str) -> Option<InProject> {
+        let key = key.to_lowercase();
+        let mut owners = self
+            .shown()
+            .into_iter()
+            .filter(|project| project.repos.iter().any(|repo| repo.key.to_lowercase() == key));
+        let owner = owners.next()?;
+        if owners.next().is_some() {
+            return None;
+        }
+        self.in_project(None, Some(&owner.id))
+    }
+
     /// Whether a shown Gateway project, the only one to list it, has repository `key` (`host/owner/name`).
     pub(super) fn lists(&self, key: &str) -> bool {
         owner_of(&self.listed.projects, key).is_some_and(|owner| !self.groups.gateway_hidden(&owner.id))

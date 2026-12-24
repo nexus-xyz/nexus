@@ -3498,6 +3498,7 @@
         "sessionDetails",
         "projectSettings",
         "folders",
+        "nestedSessions",
         "agents",
         "agentAccounts"
       ],
@@ -4741,7 +4742,14 @@
         },
         "details": {
           "type": "boolean",
-          "description": "Each row has its `details`. Only for a server with the `sessionDetails` feature."
+          "description": "Each row has its `details`. Only for a server with the `sessionDetails` feature, or in a list with `within`."
+        },
+        "within": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only this session and every one below it, each with its `parent`. Only for a server with the `nestedSessions`\nfeature."
         },
         "cursor": {
           "type": [
@@ -6497,6 +6505,13 @@
     "SessionDetails": {
       "type": "object",
       "properties": {
+        "machineSession": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The id that its cloud machine itself gives it. Only in a list with `within`. `id` is its name in every call."
+        },
         "status": {
           "$ref": "#/$defs/SessionStatus"
         },
@@ -7470,6 +7485,13 @@
       "properties": {
         "id": {
           "type": "string"
+        },
+        "machineSession": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The id that its cloud machine itself gives it, as in the details of a session."
         },
         "status": {
           "$ref": "#/$defs/SessionStatus"
@@ -9034,7 +9056,14 @@
         },
         "details": {
           "type": "boolean",
-          "description": "Each row has its `details`. Only for a server with the `sessionDetails` feature."
+          "description": "Each row has its `details`. Only for a server with the `sessionDetails` feature, or in a list with `within`."
+        },
+        "within": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only this session and every one below it, each with its `parent`. Only for a server with the `nestedSessions`\nfeature."
         }
       },
       "description": "Which rows a list or a watch covers. Every filter is optional."

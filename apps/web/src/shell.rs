@@ -229,7 +229,7 @@ impl NexusWeb {
             div()
                 .h_full()
                 .map(|pane| match beside {
-                    // Its hairline is the divider, which meets the one under the head.
+                    // Its hairline is the divider, which runs on up through the head.
                     Some(width) => pane
                         .flex_none()
                         .w(px(width))
@@ -241,7 +241,7 @@ impl NexusWeb {
         });
         let main = main.filter(|_| side.is_none() || beside.is_some());
         let columns =
-            (main.is_some() || side.is_some()).then(|| window_head::under_head(palette).children(main).children(side));
+            (main.is_some() || side.is_some()).then(|| window_head::under_head().children(main).children(side));
         v_flex()
             .id("window")
             .relative()
@@ -381,7 +381,7 @@ impl NexusWeb {
                 .when(offers, |content| {
                     content.child(
                         focusable(bar_button("toggle-side-pane", Lucide::PanelRightOpen, palette), palette)
-                            .mr(px(8.))
+                            .mr(px(window_head::TRAIL))
                             .debug_selector(|| "toggle-side-pane".into())
                             .tip_icon("Show the Workbench")
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))),
@@ -453,7 +453,7 @@ impl NexusWeb {
             .h_full()
             // The first tab's icon sits over the pane's content.
             .pl(px(INSET - 8.))
-            .pr(px(8.))
+            .pr(px(window_head::TRAIL))
             .gap(px(4.))
             .map(|head| match side_width(window, sidebar) {
                 Some(width) => head.flex_none().w(px(width)),

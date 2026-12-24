@@ -5,12 +5,13 @@
 #[allow(dead_code)] // The shared fixture has fields this page does not read.
 mod support;
 
-use super::{Budgets, Load, Report, Spend, Tab, UsagePage};
+use super::{Budgets, Load, Report, Spend, Tab, UsagePage, next_month};
 use gpui_kit::{
     AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled, TestAppContext,
     VisualTestContext, Window, div, px,
 };
-use serde_json::json;
+use serde_json::{Value, json};
+use std::sync::Arc;
 
 struct Sized(Entity<UsagePage>, f32);
 impl Render for Sized {
@@ -74,12 +75,151 @@ fn with_spend(width: f32, spent: f64, cx: &mut TestAppContext) -> &mut VisualTes
     cx
 }
 
+fn sample_budgets() -> Budgets {
+    Budgets::parse(&json!({
+        "period": "2026-12", "periodStart": "2026-12-01T00:00:00Z", "resetsAt": "2027-01-01T00:00:00Z",
+        "scope": "org", "canManage": true, "canGrant": true,
+        "people": [
+            { "userId": "u1", "role": "owner", "limitUsd": 5, "source": "default", "spentUsd": 1,
+              "reservedUsd": 0, "remainingUsd": 4, "atLimit": false, "overspendsPrevented": 0 },
+            { "userId": "u2", "role": "member", "limitUsd": 5, "source": "default", "spentUsd": 0,
+              "reservedUsd": 0, "remainingUsd": 5, "atLimit": false, "overspendsPrevented": 0 }
+        ]
+    }))
+    .unwrap()
+}
+
+const LONG_TEAM: &str = "Factory Services Frontend Interfaces";
+const MOVER_SELECTORS: [(&str, &str, &str, &str); 3] = [
+    (
+        "usage-mover-0",
+        "usage-mover-label-0",
+        "usage-mover-delta-0",
+        "usage-mover-ratio-0",
+    ),
+    (
+        "usage-mover-1",
+        "usage-mover-label-1",
+        "usage-mover-delta-1",
+        "usage-mover-ratio-1",
+    ),
+    (
+        "usage-mover-2",
+        "usage-mover-label-2",
+        "usage-mover-delta-2",
+        "usage-mover-ratio-2",
+    ),
+];
+
+fn report_with(spent: f64, groups: Value) -> Report {
+    Report::parse(&json!({
+        "from": "2026-12-01", "to": "2026-12-09", "groupBy": "team", "scope": "org",
+        "totals": { "spentUsd": spent, "calls": 218, "inputTokens": 0, "outputTokens": 0,
+            "callsByStatus": { "settled": 214, "failed": 0, "refused": 4, "released": 0 }, "errorRate": 0 },
+        "groups": groups,
+        "series": [{"day": "2026-12-01", "spentUsd": spent, "groups": {}}]
+    }))
+    .unwrap()
+}
+
+fn with_teams_root(
+    width: f32,
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Sized>,
+    &mut VisualTestContext,
+    Arc<support::backend::BackendFixture>,
+) {
+    support::init(cx);
+    let gateway = support::backend::BackendFixture::new();
+    let team_now = report_with(
+        30.,
+        json!([
+            {"key": "eng", "label": LONG_TEAM, "share": 0.8, "slug": "eng", "hasChildren": true,
+             "spentUsd": 24, "calls": 180},
+            {"key": "design", "label": "Design", "share": 0.2, "slug": "design", "hasChildren": false,
+             "spentUsd": 6, "calls": 38}
+        ]),
+    );
+    let team_before = report_with(
+        16.,
+        json!([
+            {"key": "eng", "label": LONG_TEAM, "share": 0.75, "slug": "eng", "hasChildren": true,
+             "spentUsd": 12, "calls": 140},
+            {"key": "design", "label": "Design", "share": 0.25, "slug": "design", "hasChildren": false,
+             "spentUsd": 4, "calls": 42}
+        ]),
+    );
+    let model_now = report_with(
+        16.,
+        json!([
+            {"key": "gpt", "label": "openai/gpt-5.5", "share": 1.0, "spentUsd": 15, "calls": 120}
+        ]),
+    );
+    let model_before = report_with(
+        5.,
+        json!([
+            {"key": "gpt", "label": "openai/gpt-5.5", "share": 1.0, "spentUsd": 5, "calls": 80}
+        ]),
+    );
+    let caps = vec![crate::usage_caps::Read {
+        slug: "eng".into(),
+        name: LONG_TEAM.into(),
+        answer: Some(json!({"budget": {
+            "period": "month", "resetsAt": next_month(), "limitUsd": 1234567, "spentUsd": 1234567,
+            "reservedUsd": 0
+        }})),
+    }];
+    let for_page = gateway.clone();
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        let page = cx.new(|cx| {
+            let mut ctx = support::ctx(window, for_page.clone());
+            ctx.org_name = "Nexus Labs".into();
+            let mut page = UsagePage::new(ctx, window, cx);
+            page.tab = Tab::Overview;
+            page.spend = Load::Ready(Spend {
+                budget: Some(100.),
+                spent: 30.,
+                reserved: 0.,
+                remaining: 70.,
+                period: Some("month".into()),
+                resets_at: None,
+            });
+            page.budgets = Load::Ready(sample_budgets());
+            page.me = Load::Ready(super::Me {
+                permissions: Vec::new(),
+                personal: false,
+            });
+            page.now = Load::Ready(team_now);
+            page.before = Load::Ready(team_before);
+            page.now_other = Load::Ready(model_now);
+            page.before_other = Load::Ready(model_before);
+            page.caps = Load::Ready(caps);
+            page
+        });
+        Sized(page, width)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    (root, cx, gateway)
+}
+
 fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
     cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws"))
 }
 
 fn inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
     inner.left() >= outer.left() - px(0.5) && inner.right() <= outer.right() + px(0.5)
+}
+
+fn close(a: Pixels, b: Pixels) -> bool {
+    a >= b - px(0.5) && a <= b + px(0.5)
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
 }
 
 /// The budget column's text stays inside it and apart, and the three captions keep a gap between them.
@@ -143,6 +283,92 @@ fn exact_spend_fits_the_compact_budget_legend_and_team_cell(cx: &mut TestAppCont
         let cell = bounds(cx, selector);
         assert!(width <= cell.size.width + px(1.), "{selector} clips {label}: {cell:?}");
     }
+}
+
+#[gpui_kit::test]
+fn team_spend_and_top_movers_keep_separate_columns_or_stack(cx: &mut TestAppContext) {
+    let (root, cx, _gateway) = with_teams_root(588., cx);
+    let page = root.read_with(cx, |root, _| root.0.clone());
+    for caps in [false, true, false, true] {
+        page.update(cx, |page, cx| {
+            page.me = Load::Ready(super::Me {
+                permissions: if caps {
+                    vec!["budgets.manage".into()]
+                } else {
+                    Vec::new()
+                },
+                personal: false,
+            });
+            cx.notify();
+        });
+        for width in [588., 540., 400., 920., 896., 588.] {
+            root.update(cx, |root, cx| {
+                root.1 = width;
+                cx.notify();
+            });
+            draw(cx);
+            let team = bounds(cx, "usage-team-table");
+            let movers = bounds(cx, "usage-top-movers");
+            let identity = bounds(cx, "usage-team-name-0");
+            let spent = bounds(cx, "usage-team-spent-0");
+            assert!(identity.size.width >= px(140.), "{width} caps={caps}: {identity:?}");
+            assert!(inside(identity, team) && inside(spent, team) && !identity.intersects(&spent));
+            assert!(close(bounds(cx, "usage-team-heading").left(), identity.left()));
+            assert!(close(bounds(cx, "usage-team-spent-heading").right(), spent.right()));
+            assert_eq!(cx.debug_bounds("usage-team-cap-heading").is_some(), caps);
+            assert_eq!(cx.debug_bounds("usage-team-cap-0").is_some(), caps);
+            if caps {
+                let cap = bounds(cx, "usage-team-cap-0");
+                let meter = bounds(cx, "usage-team-cap-meter-0");
+                let text = bounds(cx, "usage-team-cap-text-0");
+                assert!(inside(cap, team) && !cap.intersects(&spent));
+                assert!(inside(meter, cap) && inside(text, cap));
+                assert!(!meter.intersects(&text) && meter.right() <= text.left() + px(0.5));
+                assert!(meter.size.width > px(0.) && text.size.width > px(0.));
+                assert!(close(bounds(cx, "usage-team-cap-heading").left(), cap.left()));
+            }
+            for &(mover_sel, label_sel, delta_sel, ratio_sel) in &MOVER_SELECTORS {
+                let mover = bounds(cx, mover_sel);
+                let label = bounds(cx, label_sel);
+                let delta = bounds(cx, delta_sel);
+                let ratio = bounds(cx, ratio_sel);
+                assert!(inside(mover, movers), "{width} caps={caps}: {mover_sel} leaves movers");
+                assert!(inside(label, mover) && inside(delta, mover) && inside(ratio, mover));
+                assert!(!label.intersects(&delta) && label.right() <= delta.left() + px(0.5));
+                assert!(delta.size.width > px(0.) && ratio.size.width > px(0.));
+            }
+            assert!(!team.intersects(&movers) && inside(movers, bounds(cx, "usage-column")));
+            if width <= 588. {
+                assert!(movers.top() >= team.bottom(), "{width}: movers must stack");
+            } else if !caps {
+                assert!(movers.left() >= team.right(), "{width}: use the spare width");
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn empty_team_and_mover_reports_leave_no_populated_rows(cx: &mut TestAppContext) {
+    let (root, cx, _gateway) = with_teams_root(588., cx);
+    let page = root.read_with(cx, |root, _| root.0.clone());
+    page.update(cx, |page, cx| {
+        page.me = Load::Ready(super::Me {
+            permissions: vec!["budgets.manage".into()],
+            personal: false,
+        });
+        let empty = report_with(0., json!([]));
+        page.now = Load::Ready(empty.clone());
+        page.before = Load::Ready(empty.clone());
+        page.now_other = Load::Ready(empty.clone());
+        page.before_other = Load::Ready(empty);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("usage-team-table").is_some());
+    assert!(cx.debug_bounds("usage-top-movers").is_some());
+    assert!(cx.debug_bounds("usage-team-name-0").is_none());
+    assert!(cx.debug_bounds("usage-team-cap-0").is_none());
+    assert!(cx.debug_bounds("usage-mover-0").is_none());
 }
 
 #[gpui_kit::test]

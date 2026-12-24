@@ -9,6 +9,8 @@
 //! [`session::SessionView`] is one session: its state in words and the replies that stream, held back by "Show replies".
 //! It follows a [`nexus_session_store::SessionStore`].
 //!
+//! [`tool_words`] is what a tool call is called in a transcript, and [`steps`] how its steps fold into cards.
+//!
 //! [`patch::text`] is one file's changes as a git patch, which diff views read.
 //!
 //! No UI toolkit and no I/O. `fixtures/` holds the rules as JSON: README.md there describes the format.
@@ -22,6 +24,8 @@ mod row;
 pub mod sections;
 pub mod session;
 pub mod sidebar;
+pub mod steps;
+pub mod tool_words;
 pub mod waiting;
 
 pub use row::millis;

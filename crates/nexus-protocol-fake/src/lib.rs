@@ -220,6 +220,7 @@ impl FakeServer {
                 Feature::AgentWork,
                 Feature::SessionDetails,
                 Feature::ProjectSettings,
+                Feature::NestedSessions,
                 Feature::Folders,
                 Feature::Agents,
                 Feature::AgentAccounts,

@@ -34,10 +34,13 @@ The option also allows subsession waits, subscriptions, and reports.
 Browser tools follow the mode.
 Send a message between turns to apply the change to a running OpenCode session.
 Nexus's OpenCode rules ask before edits in Plan only. With shared terminal tools on, Plan only runs no commands.
-In Full access, commands run directly in the Terminal tab.
+In Auto and Full access, commands run directly in the Terminal tab.
 Your own or a trusted project's config can allow `nexus_app` tools with a later wildcard or more specific rule.
 OpenCode can switch live between Ask first and Plan only.
-Restart the session to switch from Accept edits or Full access to Plan only.
+Restart the session to switch from Accept edits, Auto or Full access to Plan only.
 OpenCode sessions on cloud machines have no Nexus tools.
 
-OpenCode has no Auto mode. Pass `permission_mode default`, `acceptEdits` or `plan`, or `bypassPermissions` for Full access.
+Auto is OpenCode's default mode. OpenCode has no reviewer of its own, so Auto is a fixed rule set.
+Auto runs edits, commands, web fetches and read-only Nexus tools without asking.
+Auto asks before work outside the project folder and before other MCP tools.
+Pass `permission_mode auto`, `default`, `acceptEdits` or `plan`, or `bypassPermissions` for Full access.

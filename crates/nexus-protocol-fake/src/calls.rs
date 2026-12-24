@@ -215,10 +215,12 @@ impl FakeServer {
             "checkAgents" => self.check_agents(args, after),
             "listSessions" => {
                 let args: ListSessionsArgs = parse(args)?;
+                self.has_within(&args.filter)?;
                 Ok(json!({"rows": self.rows(&args.filter), "next": null}))
             }
             "watchSessions" => {
                 let filter: WatchSessionsArgs = parse(args)?;
+                self.has_within(&filter)?;
                 let sub = self.new_sub()?;
                 after.push(Effect::List { sub, filter });
                 Ok(json!({"sub": sub}))

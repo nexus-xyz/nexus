@@ -54,34 +54,33 @@ fn reads_a_team_s_spend() {
     assert_eq!(super::spent_text(spend.people[1].1), "$3.00");
 }
 
-/// Each block as text: a band's slug, or a card's lines as `kind:slug`, so a test reads the shape at a glance.
-fn shape(rows: &[TreeRow], blocks: &[Block]) -> Vec<String> {
-    blocks
+/// Each row as text: its indent, slug and fold state, so a test reads the shape at a glance.
+fn shape(rows: &[TreeRow], lines: &[Line]) -> Vec<String> {
+    lines
         .iter()
-        .map(|block| match block {
-            Block::Band(line) => format!("band {}", rows[line.row].slug),
-            Block::Card(lines) => lines
-                .iter()
-                .map(|line| format!("{:?}:{}", line.kind, rows[line.row].slug))
-                .collect::<Vec<_>>()
-                .join(" "),
+        .map(|line| {
+            let fold = match line.fold {
+                Some(true) => " open",
+                Some(false) => " folded",
+                None => "",
+            };
+            format!("{}{}{}", "  ".repeat(line.indent), rows[line.row].slug, fold)
         })
         .collect()
 }
 
 #[test]
-fn a_top_level_team_is_a_band_and_each_team_under_it_a_card() {
+fn nested_teams_are_indented_rows_that_fold() {
     let rows = parse_tree(&tree());
-    let blocks = layout(&rows, &HashSet::new());
+    let lines = layout(&rows, &HashSet::new());
     assert_eq!(
-        shape(&rows, &blocks),
-        ["band eng", "Head:api Area:edge", "Area:web", "Area:ops"],
-        "a team with nothing under it shares a card with its siblings; it opens no band of its own"
+        shape(&rows, &lines),
+        ["eng open", "  api open", "    edge", "  web", "ops"],
+        "each level indents under its parent and a team with nothing under it does not fold"
     );
-    let Block::Band(band) = &blocks[0] else {
-        panic!("a band first")
-    };
-    assert_eq!((band.below, band.fold), (3, Some(true)));
+    assert_eq!((lines[0].indent, lines[0].fold), (0, Some(true)));
+    assert_eq!((lines[1].row, lines[1].indent), (1, 1));
+    assert_eq!(lines[2].indent, 2);
 }
 
 #[test]
@@ -90,15 +89,12 @@ fn a_folded_team_hides_the_teams_under_it() {
     let folded = HashSet::from(["api".to_string()]);
     assert_eq!(
         shape(&rows, &layout(&rows, &folded)),
-        ["band eng", "Head:api", "Area:web", "Area:ops"]
+        ["eng open", "  api folded", "  web", "ops"]
     );
     let folded = HashSet::from(["eng".to_string()]);
-    let blocks = layout(&rows, &folded);
-    assert_eq!(shape(&rows, &blocks), ["band eng", "Area:ops"]);
-    let Block::Band(band) = &blocks[0] else {
-        panic!("a band first")
-    };
-    assert_eq!(band.fold, Some(false));
+    let lines = layout(&rows, &folded);
+    assert_eq!(shape(&rows, &lines), ["eng folded", "ops"]);
+    assert_eq!(lines[0].fold, Some(false));
 }
 
 #[test]
@@ -107,16 +103,20 @@ fn leaves_hang_off_a_guide_that_stops_at_the_last_one() {
     let rows = parse_tree(&json!({ "tree": [node("core", 1, json!([node("group", 2, json!([
         node("area", 3, json!([node("pod-a", 4, json!([])), node("pod-b", 4, json!([node("sub", 5, json!([]))]))])),
     ]))]))] }));
-    let blocks = layout(&rows, &HashSet::new());
+    let lines = layout(&rows, &HashSet::new());
     assert_eq!(
-        shape(&rows, &blocks),
-        ["band core", "Head:group Area:area Leaf:pod-a Leaf:pod-b Leaf:sub"]
+        shape(&rows, &lines),
+        [
+            "core open",
+            "  group open",
+            "    area open",
+            "      pod-a",
+            "      pod-b open",
+            "        sub"
+        ]
     );
-    let Block::Card(lines) = &blocks[1] else {
-        panic!("a card")
-    };
-    let leaves: Vec<(usize, bool)> = lines[2..].iter().map(|line| (line.indent, line.last)).collect();
-    assert_eq!(leaves, [(0, false), (0, true), (1, true)]);
+    let leaves: Vec<(usize, bool)> = lines[3..].iter().map(|line| (line.indent, line.last)).collect();
+    assert_eq!(leaves, [(3, false), (3, true), (4, true)]);
 }
 
 #[test]
@@ -349,12 +349,16 @@ fn only_authorized_rows_offer_default_and_destructive_actions(cx: &mut TestAppCo
     assert_eq!(request.body, Some(json!({"team":"web"})));
 }
 
-fn enter(cx: &mut VisualTestContext) {
-    cx.simulate_keystrokes("enter");
+fn press(cx: &mut VisualTestContext, key: &'static str) {
+    cx.simulate_keystrokes(key);
     cx.simulate_event(KeyUpEvent {
-        keystroke: Keystroke::parse("enter").unwrap(),
+        keystroke: Keystroke::parse(key).unwrap(),
     });
     draw(cx);
+}
+
+fn enter(cx: &mut VisualTestContext) {
+    press(cx, "enter");
 }
 
 #[gpui_kit::test]
@@ -548,6 +552,94 @@ fn detail_reports_direct_members_pending_and_child_counts() {
         counts_text(detail.children[0].members, detail.children[0].pending),
         "2 +3 pending"
     );
+}
+
+fn tree_fixture(width: f32, tree: Value, cx: &mut TestAppContext) -> (Entity<TeamsPage>, &mut VisualTestContext) {
+    let (_, page, cx) = fixture(width, true, cx);
+    page.update(cx, |page, cx| {
+        page.open = None;
+        page.tree = Load::Ready(parse_tree(&tree));
+        page.relayout();
+        cx.notify();
+    });
+    draw(cx);
+    (page, cx)
+}
+
+fn a11y_nodes(cx: &mut VisualTestContext) -> Vec<Value> {
+    cx.update(|window, cx| {
+        window.force_a11y_active();
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    let text = cx
+        .update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json()
+        })
+        .expect("an accessibility tree");
+    let tree: Value = serde_json::from_str(&text).expect("the tree is JSON");
+    tree["nodes"].as_object().expect("nodes").values().cloned().collect()
+}
+
+fn disclosure_expanded(nodes: &[Value], label: &str) -> Option<bool> {
+    nodes.iter().find_map(|node| {
+        let aria = &node["aria"];
+        (aria["role"].as_str()? == "Button" && aria["label"].as_str()? == label).then(|| aria["expanded"].as_bool())?
+    })
+}
+
+fn long_tree() -> Value {
+    json!({ "tree": [
+        { "id": "t_long", "slug": "eng", "name": "A very long platform engineering team name that keeps going across the row",
+          "level": "division", "depth": 1, "headcount": 1,
+          "children": [{ "id": "t_api", "slug": "api", "name": "API", "level": "squad", "depth": 2, "headcount": 1 }] },
+        { "id": "t_ops", "slug": "ops", "name": "Operations", "level": "department", "depth": 1, "headcount": 1 }
+    ] })
+}
+
+#[gpui_kit::test]
+fn tree_indents_and_folds_with_accessible_keyboard_controls(cx: &mut TestAppContext) {
+    let (page, cx) = tree_fixture(AT_860, tree(), cx);
+    let parent = bounds(cx, "teams-fold-0");
+    let child = bounds(cx, "teams-fold-1");
+    assert!(child.left() > parent.left() + px(15.), "nested rows indent");
+    let open = |cx: &mut VisualTestContext| disclosure_expanded(&a11y_nodes(cx), "Teams under Engineering");
+    assert_eq!(open(cx), Some(true), "open fold is expanded");
+    click(cx, "teams-fold-0");
+    assert!(cx.debug_bounds("teams-row-1").is_none(), "children hidden");
+    assert!(cx.debug_bounds("teams-row-4").is_some(), "Operations visible");
+    assert_eq!(open(cx), Some(false), "fold is collapsed");
+    let focused = cx.update(|window, cx| window.focused(cx));
+    assert!(focused.is_some(), "disclosure focused");
+    press(cx, "space");
+    assert!(cx.debug_bounds("teams-row-1").is_some(), "Space expands");
+    assert_eq!(cx.update(|window, cx| window.focused(cx)), focused, "focus kept");
+    press(cx, "enter");
+    assert!(cx.debug_bounds("teams-row-1").is_none(), "Enter collapses");
+    assert!(page.read_with(cx, |page, _| page.open.is_none()), "no open");
+}
+
+#[gpui_kit::test]
+fn long_names_keep_one_type_label_inside_the_row(cx: &mut TestAppContext) {
+    let (_, cx) = tree_fixture(540., long_tree(), cx);
+    for width in [540., 896.] {
+        cx.simulate_resize(size(px(width), px(1600.)));
+        draw(cx);
+        let row = bounds(cx, "teams-row-0");
+        let fold = bounds(cx, "teams-fold-0");
+        let level = bounds(cx, "teams-level-0");
+        let fits = |at: Bounds<Pixels>| at.left() >= row.left() && at.right() <= row.right();
+        assert!(fits(fold), "fold fits at {width}");
+        assert!(fits(level) && level.left() >= fold.right(), "level fits at {width}");
+    }
+    let nodes = a11y_nodes(cx);
+    for label in ["Division", "Squad", "Department"] {
+        let matches = |node: &&Value| node["aria"]["label"].as_str() == Some(label);
+        assert_eq!(nodes.iter().filter(matches).count(), 1, "{label} once");
+    }
 }
 
 #[test]
