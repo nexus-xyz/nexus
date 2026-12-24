@@ -10,15 +10,14 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
-use nexus_client::agent_setup::subscriptions_allowed;
 use nexus_client::agents;
 use nexus_client::commit_trailer::{self, Surface};
 use nexus_client::local_agents::remove_env_var;
 use nexus_client::{Client, ClientOptions};
 use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
 use nexus_workbench::agent_launch::{
-    AutoContext, Catalog, LocalLaunch, SessionKeyPolicy, admit_local_launch, agent_tools_key_for, refresh_catalog,
-    session_end,
+    AutoContext, Catalog, LocalLaunch, SessionKeyPolicy, admit_local_launch, agent_tools_key_for,
+    agent_tools_key_within, offline, reach, refresh_catalog, session_end,
 };
 use nexus_workbench::api::{AgentInfo, Machine};
 use nexus_workbench::driver::label;
@@ -27,7 +26,7 @@ use nexus_workbench::nexus_runtime;
 use nexus_workbench::process::{self, Shell};
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
-use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts, agent_cli_config};
+use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts, agent_cli_config, plan_rule};
 use serde_json::Value;
 
 use crate::agent_files::AgentFiles;
@@ -1151,6 +1150,25 @@ impl Host for HeadlessHost {
                 } else {
                     None
                 };
+            // On the person's own computer and plan, the agent starts without Nexus when Nexus cannot be reached.
+            let here = !on_server && !cloud;
+            let limit = reach::wait_for(request.via, here && offline::can_start_offline(&request));
+            let offline = here.then(|| offline::OfflineStart {
+                client: &client,
+                data: &data,
+                request: &request,
+                program: program.clone(),
+                env: agent_env(&shell),
+                configure: {
+                    let (tools, request) = (app_tools.clone(), request.clone());
+                    let sign_in = nexus_workbench::session_choice::sign_in_identity(&token);
+                    move |launch: &mut Launch| {
+                        if let Some(tools) = tools {
+                            tools.configure_without_nexus(launch, &request, &sign_in);
+                        }
+                    }
+                },
+            });
             let start = Start {
                 client: &client,
                 gateway: &gateway,
@@ -1162,6 +1180,7 @@ impl Host for HeadlessHost {
                 launch_home: launch_home.as_deref(),
                 auto,
                 prices: &known_prices,
+                limit,
             };
             // On a cloud machine, the agent's `nexus` CLI and the built-in tools run on the agent's tools key where Gateway
             // offers one: the machine's own key otherwise. The built-in server still makes the session's connector link
@@ -1170,13 +1189,17 @@ impl Host for HeadlessHost {
             // key makes its own connector link.
             let app_builtin = offers_tools && app_tools.as_ref().is_some_and(|tools| tools.relay.is_some());
             let tools = if cloud_tools.is_some() || app_builtin {
-                agent_tools_key_for(
+                let key = agent_tools_key_within(
                     &client,
                     request.agent,
                     cloud_session.as_deref(),
                     SessionKeyPolicy::Local,
-                )
-                .await?
+                    limit,
+                );
+                match key.await {
+                    Ok(key) => key,
+                    Err(error) => return offline::after(offline, error).await,
+                }
             } else {
                 None
             };
@@ -1303,14 +1326,16 @@ impl Host for HeadlessHost {
             } else {
                 Placement::Headless { configure }
             };
-            start
-                .run(placement, |agent_token, env| {
-                    if let Some(secrets) = history_secrets {
-                        secrets.remember(agent_token.session());
-                        secrets.remember_agent_env(env);
-                    }
-                })
-                .await
+            let started = start.run(placement, |agent_token, env| {
+                if let Some(secrets) = history_secrets {
+                    secrets.remember(agent_token.session());
+                    secrets.remember_agent_env(env);
+                }
+            });
+            match started.await {
+                Ok(launch) => Ok(launch),
+                Err(error) => offline::after(offline, error).await,
+            }
         };
         Box::pin(async move {
             let mut launch = launched.await?;
@@ -1418,20 +1443,16 @@ impl Machine for HeadlessMachine {
     }
 
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
-        let client = self.host.client();
-        Box::pin(async move {
-            match client {
-                Some(client) => subscriptions_allowed(&client).await.unwrap_or(false),
-                None => false,
-            }
-        })
+        let check = self.subscriptions_check();
+        Box::pin(async move { check.await.unwrap_or(false) })
     }
 
     fn subscriptions_check(&self) -> BoxFuture<'static, Result<bool, String>> {
-        let client = self.host.client();
+        let (sign_in, data) = (self.host.current(), self.host.data.clone());
         Box::pin(async move {
-            match client {
-                Some(client) => subscription_answer(client.get(nexus_client::team::ORG_SETTINGS).await),
+            match sign_in.client {
+                // While Nexus cannot be reached, its last answer stands.
+                Some(client) => subscription_answer(plan_rule::settings(&client, &data, sign_in.scope.as_str()).await),
                 None => Err(format!(
                     "This machine is not signed in to Nexus, so it can't check whether your organization allows \
                      subscription plans. Sign it in from Remote servers in the Nexus app's settings, or run `{} \

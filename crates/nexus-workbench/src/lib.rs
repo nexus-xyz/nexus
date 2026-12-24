@@ -136,6 +136,7 @@ pub mod personal_files;
 pub mod phone_push;
 pub use nexus_session_types::picker_values;
 pub mod plan_book;
+pub mod plan_rule;
 pub mod plan_steps;
 pub mod plan_tier;
 pub mod plans;
@@ -626,7 +627,7 @@ pub struct Launch {
     pub spawn: Spawn,
     pub nexus_session: Option<String>,
     pub subscription_usage: Option<subscription_usage::Reporter>,
-    /// The signed-out run's in-memory launcher ID.
+    /// The in-memory launcher ID of a run with no Gateway session: signed out, or with Nexus out of reach.
     pub local_run: Option<String>,
     pub local_provider: Option<local_provider::Run>,
     /// The model chosen by the launch owner, if any.
@@ -7418,6 +7419,11 @@ impl Workbench {
             self.end_unspawned(launch.nexus_session.clone()).await;
             return fail(self, steps.take(), error, None);
         }
+        if launch.session_mcp.nexus_off
+            && let Err(error) = self.append(&thread_id, WbEvent::notice(mcp_servers::nexus_off_notice(agent)))
+        {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
+        }
         // An agent that takes its servers in its session says which it skipped itself; for the others, the host lists
         // the servers it could not start (`mcp_servers::through_launcher_or_builtin`).
         if !mcp_servers::in_session(agent)
@@ -7585,7 +7591,7 @@ impl Workbench {
             // The run confirms the account after preparing the sandbox. The saved intent may have changed during launch.
             request.required_payer = required_payer;
             behavior.refuse_request(request)
-        } else if local_run.is_some() {
+        } else if local_run.is_some() && !launch.session_mcp.nexus_off {
             agent_launch::check_local_subscription(agent, required_payer, &launch.spawn).await
         } else {
             computer::settings::check_spawn_payer(
