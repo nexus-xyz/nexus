@@ -45,6 +45,11 @@ pub enum Error {
     /// The provider answered with an error: its HTTP status, its code (`billing_required`, `machine_not_running`), and
     /// its own message.
     Api { status: u16, code: String, message: String },
+    /// Gateway's 400 `agent_model_mismatch` that names the model's agent (`error.nexus.modelAgent`): the start asked
+    /// for a model that runs on `agent`, not on the agent picked.
+    AgentModel {
+        agent: nexus_workbench::event::SessionAgent,
+    },
     /// The provider's limit on machine starts: wait until `next_start_at` (an RFC 3339 time, when the provider says).
     RateLimited {
         message: String,
@@ -78,6 +83,9 @@ impl fmt::Display for Error {
                     .unwrap_or("Can't reach the cloud machine right now. Try again in a moment."),
             ),
             Error::Api { message, .. } => write!(f, "{message}"),
+            Error::AgentModel { agent } => {
+                f.write_str(&nexus_workbench::linked::cloud::words::model_agent_refusal(*agent))
+            }
             Error::RateLimited {
                 next_start_at: Some(at),
                 ..
@@ -151,6 +159,7 @@ impl Error {
             }
             Error::RateLimited { .. } | Error::Network(_) => true,
             Error::LocalHost(_)
+            | Error::AgentModel { .. }
             | Error::DataExpired
             | Error::OverBudget
             | Error::StillStopping(_)
@@ -186,10 +195,14 @@ impl Error {
         match self {
             Error::Api { code, .. } if !code.is_empty() => Some(code),
             Error::OverBudget => Some("budget_exceeded"),
+            Error::AgentModel { .. } => Some(AGENT_MODEL_MISMATCH),
             _ => None,
         }
     }
 }
+
+/// Gateway's code for a model that runs on another agent ([`Error::AgentModel`]).
+pub(crate) const AGENT_MODEL_MISMATCH: &str = "agent_model_mismatch";
 
 pub type Result<T> = std::result::Result<T, Error>;
 

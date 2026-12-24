@@ -5360,7 +5360,7 @@
         },
         "held": {
           "type": "boolean",
-          "description": "It waits until a person lets it go: a person held it, or in a chat the answer before it was\nstopped or failed."
+          "description": "It waits until a person lets it go: a person held it, or the turn before it was stopped or failed."
         },
         "error": {
           "anyOf": [

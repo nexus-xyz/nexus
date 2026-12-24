@@ -61,10 +61,7 @@ const SKIPPED: &[(&str, &str)] = &[
         "send now adds the message to the running turn, and does not stop it",
     ),
     ("queue-words", LOGS_AT_ONCE),
-    (
-        "stop-holds-queue",
-        "only a chat holds what waits, and this host runs coding sessions",
-    ),
+    ("stop-holds-queue", LOGS_AT_ONCE),
     (
         "session-list",
         "this test's sessions start with none archived, and list pushes wait a second on a clock that stands still",

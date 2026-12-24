@@ -190,6 +190,7 @@ fn from_boat(error: &Error) -> (u16, Value) {
         Error::OverBudget => refusal(402, "budget_exceeded", &error.to_string()),
         Error::RateLimited { .. } => refusal(429, "rate_limited", &error.to_string()),
         Error::Api { status, code, message } => refusal(*status, code, message),
+        Error::AgentModel { .. } => refusal(400, crate::AGENT_MODEL_MISMATCH, &error.to_string()),
         Error::Unauthorized(_) => refusal(502, "provider_error", "The cloud provider refused Nexus's key."),
         Error::LocalHost(cause) => refusal(502, "provider_error", cause.message()),
         Error::StillStopping(_) => refusal(409, "machine_stopping", &error.to_string()),

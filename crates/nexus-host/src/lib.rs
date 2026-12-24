@@ -538,6 +538,10 @@ pub async fn serve_locked(
     // On a cloud machine (`cloud.json`), clones are shallow and blobless. The app's own service clones whole.
     if local.is_none() {
         nexus_workbench::clone::blobless_when(Some(paths.cloud()));
+        // Before the resumed fetches below: with a push grant they sign in through it.
+        if let Some(file) = cloud::CloudFile::load(&paths.cloud()) {
+            git_push::offer_to_history(&file);
+        }
         // A host that closed mid-deepen left its projects shallow: each known one picks its history up again now.
         let tool_path = nexus_workbench::api::Machine::tool_path(machine.as_ref());
         for project in workbench.projects().unwrap_or_default() {

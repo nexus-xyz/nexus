@@ -109,7 +109,7 @@ impl Session {
 
     /// The messages that wait, as `sessionLive` and `sessionQueue` say them.
     pub fn queue(&self) -> Value {
-        let said = |message: &Message| json!({"turn": message.id, "text": message.text, "held": message.held});
+        let said = |message: &Message| json!({"turn": message.id, "text": message.text, "held": message.held()});
         Value::Array(self.queue.iter().map(said).collect())
     }
 

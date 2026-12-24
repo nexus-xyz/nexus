@@ -91,6 +91,7 @@ pub mod title_fade;
 pub mod tokens;
 pub mod tooltip;
 pub mod usage_donut;
+pub mod usage_summary;
 pub mod where_fit;
 pub mod window_head;
 pub mod zoom;
