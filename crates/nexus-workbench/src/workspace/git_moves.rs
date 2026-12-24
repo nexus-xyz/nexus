@@ -19,6 +19,10 @@ const FRESH: Duration = Duration::from_secs(2);
 
 fn mark(path: &Path) -> Mark {
     let found = path.metadata().ok()?;
+    // Every `git add` changes the time of a repository's own folder. Only whether it is there counts.
+    if found.is_dir() && path.ends_with(".git") {
+        return Some((SystemTime::UNIX_EPOCH, 0));
+    }
     Some((found.modified().ok()?, found.len()))
 }
 
