@@ -83,6 +83,36 @@ fn ends_marked_processes_in_any_group_and_spares_other_runs() {
     assert!(spared_runs, "another run's process was ended");
 }
 
+/// A marked process that starts another when it is told to end: the new one was not there at the first look.
+#[cfg(target_os = "linux")]
+#[test]
+fn ends_a_process_that_starts_after_the_first_look() {
+    let mine = RunMark::new();
+    let mut child = crate::process::command("sh")
+        .args([
+            "-c",
+            "trap 'sleep 30 >&- & echo $!; exit' TERM; echo ready; while :; do sleep 0.02; done",
+        ])
+        .env(RUN_VAR, mine.as_str())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("sh: {e}"));
+    let out = child.stdout.take().expect("its output");
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(out)).map(|line| line.expect("a line"));
+    assert_eq!(lines.next().as_deref(), Some("ready"));
+    end_marked(RUN_VAR, mine.as_str(), Some(LEFTOVER_GRACE));
+    let late: u32 = lines.next().expect("the late process").parse().expect("its pid");
+    let _ = child.wait();
+    let left = nexus_process_tree::has_env(late, RUN_VAR, mine.as_str());
+    if left {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(late as i32),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
+    assert!(!left, "a process that started after the first look still runs");
+}
+
 /// The launch sweep: a run whose owner ended is ended. A run of another owner that still runs (a release build beside
 /// this dev build), this process's own run, and a mark whose owner cannot be read all stay.
 #[cfg(target_os = "linux")]

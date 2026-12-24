@@ -42,9 +42,40 @@ fn pids() -> Vec<u32> {
         .collect()
 }
 
+/// How long a look waits for a process that is just starting its program.
+#[cfg(target_os = "linux")]
+const STARTING: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A process that starts a program reads as one with no environment until the kernel has put it in place. The parent
+/// can go on, and end, before that. So an empty read waits for such a process, or a look right after misses it.
 #[cfg(target_os = "linux")]
 fn environ(pid: u32) -> Option<Vec<u8>> {
-    std::fs::read(format!("/proc/{pid}/environ")).ok()
+    let deadline = std::time::Instant::now() + STARTING;
+    loop {
+        let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+        if !environ.is_empty() || !starting(pid) || std::time::Instant::now() >= deadline {
+            return Some(environ);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Whether `pid`, whose environment just read as empty, is not known to have none.
+#[cfg(target_os = "linux")]
+fn starting(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| parse_starting(&stat) == Some(true))
+}
+
+/// Reads a `/proc/<pid>/stat` line: the state is field 3, the size of its memory field 23, and the environment is
+/// between the addresses in fields 50 and 51. A zombie and a kernel thread have no memory. A process that runs with
+/// an empty environment has the same address twice.
+#[cfg(any(test, target_os = "linux"))]
+fn parse_starting(stat: &str) -> Option<bool> {
+    let fields: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
+    let number = |field: usize| fields.get(field - 3)?.parse::<u64>().ok();
+    let (memory, start, end) = (number(23)?, number(50)?, number(51)?);
+    let ended = matches!(*fields.first()?, "Z" | "X");
+    Some(!ended && memory > 0 && (start == 0 || start != end))
 }
 
 #[cfg(target_os = "macos")]
@@ -79,6 +110,42 @@ mod tests {
         assert_eq!(value_of(environ, "NEXUS"), None);
         assert_eq!(value_of(b"", "NEXUS_RUN"), None);
         assert_eq!(value_of(b"NEXUS_RUN=\0", "NEXUS_RUN").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn tells_a_process_that_starts_from_one_with_no_environment() {
+        let stat = |state: &str, memory: u64, start: u64, end: u64| {
+            let mut fields = vec!["0".to_owned(); 50];
+            (fields[0], fields[20]) = (state.to_owned(), memory.to_string());
+            (fields[47], fields[48]) = (start.to_string(), end.to_string());
+            format!("42 (a (b) c) {}", fields.join(" "))
+        };
+        assert_eq!(parse_starting(&stat("R", 4096, 0, 0)), Some(true));
+        assert_eq!(parse_starting(&stat("R", 4096, 700, 900)), Some(true));
+        assert_eq!(parse_starting(&stat("S", 4096, 700, 700)), Some(false));
+        assert_eq!(parse_starting(&stat("Z", 0, 0, 0)), Some(false));
+        assert_eq!(parse_starting(&stat("I", 0, 0, 0)), Some(false));
+        assert_eq!(parse_starting("42 (sh) R 1"), None);
+    }
+
+    /// The parent goes on while the child still starts its program. Without the wait, some of these looks find nothing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_shows_its_mark_from_the_moment_its_parent_goes_on() {
+        let missed = (0..400).filter(|_| {
+            // A test stand-in, never shipped: it needs no console rule.
+            #[allow(clippy::disallowed_methods)]
+            let mut child = std::process::Command::new("sleep")
+                .arg("30")
+                .env("NEXUS_PROCESS_TREE_TEST", "starts")
+                .spawn()
+                .unwrap_or_else(|e| panic!("sleep: {e}"));
+            let marked = has_env(child.id(), "NEXUS_PROCESS_TREE_TEST", "starts");
+            let _ = child.kill();
+            let _ = child.wait();
+            !marked
+        });
+        assert_eq!(missed.count(), 0, "looks that missed a child of 400");
     }
 
     /// A child started with a mark is found by it, and this process never is.
