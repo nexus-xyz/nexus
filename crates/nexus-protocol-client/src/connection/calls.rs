@@ -15,11 +15,12 @@ use super::{CallCommand, Connection, Link, Ping, WatchKey};
 use crate::client::CallError;
 
 /// Calls about the connection they go out on. On the next one they mean something else, or nothing.
-const OF_ONE_CONNECTION: [&str; 6] = [
+const OF_ONE_CONNECTION: &[&str] = &[
     "answerUiRequest",
     "refreshAuth",
     "unwatch",
     "watchAccount",
+    "watchMachines",
     "watchSession",
     "watchSessions",
 ];
@@ -191,6 +192,18 @@ impl Connection {
                 }
             }
             Reply::Nobody => {}
+        }
+    }
+
+    /// The server refused the token, so it did nothing for call `id`: the next connection asks again. False for a call
+    /// that belongs to this connection.
+    pub(super) fn ask_again(&mut self, id: CallId) -> bool {
+        match self.calls.get_mut(&id) {
+            Some(call) if matches!(call.reply, Reply::App(_) | Reply::Watch(_)) => {
+                call.sent = false;
+                true
+            }
+            _ => false,
         }
     }
 

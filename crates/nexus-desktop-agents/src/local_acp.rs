@@ -5,10 +5,6 @@ use super::{AgentUi, ServerSetup};
 use nexus_workbench::local_acp::Acp;
 
 impl AgentUi for Acp {
-    fn brand_slug(&self) -> &'static str {
-        "acp"
-    }
-
     fn settings_anchor(&self) -> &'static str {
         "agent-local-acp"
     }

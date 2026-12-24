@@ -103,7 +103,7 @@ impl GpuiHost {
             source: match source {
                 DraftSource::InProcess => LocalDraftSource::InProcess,
                 DraftSource::BackgroundService => LocalDraftSource::Service(self.service_draft_generation()),
-                DraftSource::Machine(_) => return None,
+                DraftSource::Engine | DraftSource::Machine(_) | DraftSource::Core(_) => return None,
             },
             scope_generation: self.draft_scope_generation(),
             thread: thread.to_owned(),
@@ -217,6 +217,7 @@ impl GpuiHost {
         }
         self.source_generation.fetch_add(1, Ordering::SeqCst);
         clear_acp_account();
+        let followed = self.session_logs.leave();
         let hidden = if let Ok(mut state) = self.draft_admission.state.lock()
             && let AdmissionState::Open(admission) = &mut *state
         {
@@ -229,7 +230,7 @@ impl GpuiHost {
             crate::stream::clear_store(&DraftStore::Local)
         };
         *active = SessionScope::from(scope);
-        Some(hidden)
+        Some(hidden | followed)
     }
 
     pub(super) fn stop_draft_admission(&self) {
@@ -239,7 +240,8 @@ impl GpuiHost {
         if let Ok(mut state) = self.draft_admission.state.lock() {
             *state = AdmissionState::Stopped;
         }
-        if crate::stream::clear_store(&DraftStore::Local) {
+        let followed = self.session_logs.leave();
+        if crate::stream::clear_store(&DraftStore::Local) | followed {
             self.stream_changed();
         }
     }
@@ -294,7 +296,7 @@ pub(super) fn read_thread_scope(data: &Path, thread: &str) -> Result<Option<Sess
 
 /// Serializes tests that clear the process-wide local draft store.
 #[cfg(test)]
-pub(super) static LOCAL_DRAFT_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static LOCAL_DRAFT_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]
 mod tests;

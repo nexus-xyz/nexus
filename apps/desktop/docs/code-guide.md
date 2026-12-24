@@ -70,6 +70,9 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - `src/workspace/org_scope.rs`: the organization shown, and what resets when it changes (`leave_org`).
 - `crates/nexus-desktop-pages` (`crate::pages` in the app): native Settings and account pages.
 - `crates/nexus-desktop-side` (`crate::side` in the app): the side pane tools (browser, terminals, files, changes).
+  Files and Changes ask the core protocol first and the older way when that gives no answer: `folder.rs` for a session
+  here (`crates/nexus-desktop-sessions/src/code_run/local_workspace.rs`), `machines/core_tabs.rs` in that crate for one
+  in the cloud. Both use its `core_workspace.rs`.
 - `src/web/`: the embedded browser (CEF).
 - `crates/nexus-desktop-services` (the crate `crate::services` names): code with no views. Config, HTTP, keychain, OS integrations.
   `services/config.rs` reads every `NEXUS_*` setting.

@@ -46,24 +46,35 @@ impl std::fmt::Display for RunMark {
 }
 
 /// This process's part of every mark it hands out, the same for its whole life: `i<pid>-<start time>`, which names
-/// this process and no other ([`nexus_process_tree::start_time`]). Where the start time cannot be read (Windows), a
+/// this process and no other ([`nexus_process_tree::start_time`]). On Linux `-<pid namespace>` follows, because a pid
+/// says nothing outside its namespace: a Nexus on the computer sees the agents of one in a container, but not their
+/// owner. Where the start time cannot be read (Windows), a
 /// random `u<pid>-<id>` that [`owner`] never reads, so no sweep ever takes it for a dead owner.
 pub fn instance() -> &'static str {
     static INSTANCE: OnceLock<String> = OnceLock::new();
     INSTANCE.get_or_init(|| {
         let pid = std::process::id();
         match nexus_process_tree::start_time(pid) {
-            Some(start) => format!("i{pid}-{start}"),
+            Some(start) => match nexus_process_tree::pid_namespace() {
+                Some(namespace) => format!("i{pid}-{start}-{namespace}"),
+                None => format!("i{pid}-{start}"),
+            },
             None => format!("u{pid}-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
         }
     })
 }
 
-/// The process that handed out `mark`, as its pid and start time. None for a mark it cannot read: another format, or
-/// an owner whose start time was unknown.
+/// The process that handed out `mark`, as its pid and start time. None for a mark it cannot read: another format, an
+/// owner whose start time was unknown, or one in another pid namespace. An older version's mark names no namespace.
 pub fn owner(mark: &str) -> Option<(u32, u64)> {
     let (instance, _run) = mark.split_once('.')?;
-    let (pid, start) = instance.strip_prefix('i')?.split_once('-')?;
+    let (pid, rest) = instance.strip_prefix('i')?.split_once('-')?;
+    let start = match rest.split_once('-') {
+        Some((start, namespace)) => {
+            (nexus_process_tree::pid_namespace()? == namespace.parse::<u64>().ok()?).then_some(start)?
+        }
+        None => rest,
+    };
     Some((pid.parse().ok()?, start.parse().ok()?))
 }
 
@@ -75,7 +86,8 @@ pub fn owner_ended(mark: &str) -> bool {
 
 /// Ends, on a thread of its own, every process of a run whose owner has ended: what an app, a service or a host that
 /// crashed, or was killed, left running. Runs of a living owner are never touched, so a dev build, a release build and
-/// a CLI host can run side by side. Call it once as a host starts.
+/// a CLI host can run side by side. Call it once as a host starts. Desktop does not call it when it runs the sessions
+/// itself, so processes that left their group can outlive a Desktop crash until a host next starts.
 pub fn end_orphaned_runs_in_background() {
     #[cfg(unix)]
     std::thread::spawn(|| {

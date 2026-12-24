@@ -125,6 +125,8 @@ fn desktop_state(desktop: Arc<Device>) -> State {
         backend: desktop,
         switch: true,
         enabled: true,
+        allows: true,
+        asks: false,
         untrusted: false,
     }
 }

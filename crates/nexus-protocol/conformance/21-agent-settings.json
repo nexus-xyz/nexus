@@ -1,0 +1,26 @@
+{
+  "name": "agent-settings",
+  "about": "The row says the effort and the mode in force. configureSession answers the row with them, and leaves what it does not name. An empty effort or model goes back to the default. A mode that the agent changes shows on the row too.",
+  "covers": ["rows"],
+  "needs": ["engine"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": "opus", "parent": null, "archived": false, "createdAt": "2026-12-20T06:30:00Z", "updatedAt": "2026-12-20T06:59:00Z", "mode": "default"}, "events": []}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2, "now": "$save:now"}}},
+    {"send": {"id": 1, "call": "getSession", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 1, "ok": {"row": {"mode": "default", "effort": "$absent"}}}},
+    {"send": {"id": 2, "call": "configureSession", "args": {"session": "cs_a", "effort": "high", "mode": "plan", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "ok": {"row": {"model": "opus", "effort": "high", "mode": "plan"}}}},
+    {"send": {"id": 3, "call": "configureSession", "args": {"session": "cs_a", "model": "sonnet", "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 3, "ok": {"row": {"model": "sonnet", "effort": "high", "mode": "plan"}}}},
+    {"send": {"id": 4, "call": "listSessions", "args": {}}},
+    {"expect": {"id": 4, "ok": {"rows": [{"id": "cs_a", "model": "sonnet", "effort": "high", "mode": "plan"}]}}},
+    {"emit": {"session": "cs_a", "event": {"kind": "modeChanged", "agent": "claude", "mode": "acceptEdits", "text": "Mode: Accept edits"}}},
+    {"send": {"id": 5, "call": "getSession", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 5, "ok": {"row": {"effort": "high", "mode": "acceptEdits"}}}},
+    {"send": {"id": 6, "call": "configureSession", "args": {"session": "cs_a", "effort": "", "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 6, "ok": {"row": {"model": "sonnet", "effort": "$absent", "mode": "acceptEdits"}}}},
+    {"send": {"id": 7, "call": "configureSession", "args": {"session": "cs_a", "model": "", "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 7, "ok": {"row": {"model": null, "mode": "acceptEdits"}}}}
+  ]
+}

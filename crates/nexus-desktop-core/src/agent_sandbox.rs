@@ -56,6 +56,7 @@
 //! On Linux and macOS, it also limits access to selected background service files and sockets.
 //! On those systems, it limits reads of secrets requested by other sessions.
 //! Files outside protected paths remain writable under the user's normal permissions.
+//! These include files that other programs run later, such as shell startup files, Git hooks and autostart entries.
 //! Desktop session history, transcripts, and the memory store outside protected paths remain readable and writable.
 //! With `NEXUS_DESKTOP_AGENT_EMPTY_CLI_CONFIG` on, Desktop keeps its Nexus agent config and model
 //! context under `~/.nexus/desktop-agent-state`. The sandbox closes this folder and its parent.
@@ -63,7 +64,8 @@
 //! The legacy files stay in place.
 //! With that setting off, a custom `NEXUS_CONFIG` outside the closed folders remains accessible.
 //! The agent's saved sessions beside that config also remain accessible.
-//! On Windows, the sandbox does not yet protect the parent folder of the agent state.
+//! On Windows, the sandbox does not protect the parent folder of the agent state.
+//! Protection of the parents of the other closed Windows folders is not verified.
 //!
 //! Desktop leaves the sandbox off by default.
 //! With the sandbox on, Nexus's agent uses the protected installation directory and skips CLI candidates on `PATH`.
@@ -107,6 +109,7 @@
 //! Shared terminals and orchestration for the macOS Codex exception run without the Desktop sandbox.
 //! On macOS, sandboxed sessions can reach exempt agents, which can reach Nexus.
 //! A computer can apply this policy to queued sessions only when it knows the local session that started the tree.
+//! On macOS, agent processes that left their group can outlive a Desktop crash while the background service is off.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

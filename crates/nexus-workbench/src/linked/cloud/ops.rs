@@ -69,6 +69,7 @@ impl CloudView {
             base: None,
             changes: None,
             tests: crate::branch_changes::tests_line(&text),
+            started_by_person: false,
             seq,
         };
         Some((result, turn.is_none()))

@@ -242,7 +242,9 @@ async fn the_person_sees_a_notice_naming_the_session_and_undoes_it() {
         ["App action session.pin: pinned 2 sessions (other, plan)."]
     );
     assert!(bench.notices("other").is_empty());
-    let undone = bench.workbench.undo_app_action(&token, None).expect("undone");
+    // `undoSessionAction` names the session that made the change. Another one's name undoes nothing.
+    assert!(bench.workbench.undo_session_action("other", &token).is_err());
+    let undone = bench.workbench.undo_session_action("lead", &token).expect("undone");
     assert_eq!(undone["undone"][0]["id"], "session.pin");
     assert!(!bench.workbench.record("other").expect("a session").summary.pinned);
     assert!(bench.workbench.undo_app_action(&token, None).is_err());
@@ -312,8 +314,9 @@ async fn a_delete_waits_for_the_person_and_approve_deletes_it() {
     let notices = bench.host.notices.lock().expect("notices").clone();
     assert_eq!(notices.last().map(|n| n.text.as_str()), Some("“lead” deleted “other”."));
     assert!(notices.last().is_some_and(|n| n.undo.is_none()));
-    // Answered once only.
-    assert!(bench.answer("lead", &request, true).await.is_err());
+    // Answered once only, with the words that `answerSessionRequest` knows a closed request by.
+    let again = bench.answer("lead", &request, true).await;
+    assert_eq!(again, Err(crate::app_actions::NOT_WAITING.into()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -553,7 +556,7 @@ async fn an_unlinked_folder_stops_being_its_projects_copy_and_the_undo_links_it_
     bench
         .workbench
         .store()
-        .set_project_links(SCOPE, std::slice::from_ref(&pick))
+        .set_project_links(SCOPE, std::slice::from_ref(&pick), &[])
         .expect("linked");
     let (failed, answer) = bench
         .call(
@@ -569,7 +572,7 @@ async fn an_unlinked_folder_stops_being_its_projects_copy_and_the_undo_links_it_
     bench
         .workbench
         .store()
-        .set_project_links(SCOPE, std::slice::from_ref(&pick))
+        .set_project_links(SCOPE, std::slice::from_ref(&pick), &[])
         .expect("written");
     assert!(links().is_empty(), "{:?}", links());
     let token = answer["undo"].as_str().expect("an undo token").to_string();
@@ -674,7 +677,7 @@ async fn a_link_write_carries_its_revision_so_a_retry_repairs_the_store_and_an_o
     bench
         .workbench
         .store()
-        .set_project_links(SCOPE, std::slice::from_ref(&pick))
+        .set_project_links(SCOPE, std::slice::from_ref(&pick), &[])
         .expect("linked");
     let answer = |value: Value| *bench.host.next_answer.lock().expect("the next answer") = Some(value);
     let unlink = json!({"id": "project.unlink_folder", "args": {"project": project}});

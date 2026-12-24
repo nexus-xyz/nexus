@@ -174,9 +174,10 @@ fn unread_dot(palette: Palette) -> impl IntoElement {
         .bg(palette.status_info)
 }
 
-/// A list's head: its name, and what the caller puts at its end.
+/// A list's head: its name over the rows' icons, and what the caller puts at its end. A 26px button there centers over
+/// the rows' state marks.
 pub(super) fn list_head(title: SharedString) -> Div {
-    h_flex().h(px(32.)).pl(px(10.)).pr(px(4.)).mb(px(6.)).gap(px(4.)).child(
+    h_flex().h(px(32.)).pl(px(8.)).pr(px(3.)).mb(px(6.)).gap(px(4.)).child(
         div()
             .flex_1()
             .min_w(px(0.))
@@ -190,7 +191,7 @@ pub(super) fn list_head(title: SharedString) -> Div {
 /// A list with nothing to show yet: one quiet line under its head.
 pub(super) fn empty(text: SharedString, palette: Palette) -> impl IntoElement {
     div()
-        .px(px(10.))
+        .px(px(8.))
         .py(px(6.))
         .text_size(px(12.5))
         .text_color(palette.faint)

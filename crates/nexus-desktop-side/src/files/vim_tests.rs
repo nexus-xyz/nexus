@@ -315,7 +315,8 @@ fn normal_mode_keys_edit_and_never_type_into_the_ide_editor(cx: &mut TestAppCont
         let place = Place::Here(Ok(crate::code::SessionFolder {
             path: dir.path().to_path_buf(),
             base: None,
-        }));
+        }
+        .into()));
         Files::new(place, window, cx)
     });
     files.update_in(cx, |files, window, cx| {

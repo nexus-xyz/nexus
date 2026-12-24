@@ -10,7 +10,7 @@
 use futures::StreamExt;
 use serde_json::Value;
 
-use super::usage::{amount, budget_text, cents, share};
+use super::usage::{amount, overview_limit, projected_text, share, spend_text};
 
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 24 * HOUR_MS;
@@ -72,6 +72,7 @@ pub(super) struct Pace {
     pub limit: f64,
     pub spent: f64,
     pub reserved: f64,
+    /// Keep the unrounded estimate for the tooltip. The verdict and meter still use whole cents.
     pub projected: f64,
     pub period: Period,
     pub resets_at: String,
@@ -103,9 +104,13 @@ impl Pace {
         (
             share(self.spent, self.limit).min(1.),
             share(self.reserved, self.limit),
-            share(self.projected, self.limit).min(1.),
+            share(rounded_projection(self.projected), self.limit).min(1.),
         )
     }
+}
+
+fn rounded_projection(value: f64) -> f64 {
+    (value * 100.).round() / 100.
 }
 
 fn parse_ms(at: &str) -> Option<i64> {
@@ -149,13 +154,14 @@ pub(super) fn pace(budget: &Value, now: i64) -> Option<Pace> {
     let length = (end - start).max(1) as f64;
     let least = if period == Period::Day { HOUR_MS } else { DAY_MS };
     let elapsed = ((now - start).max(least) as f64).min(length);
-    let projected = (spent / elapsed * length * 100.).round() / 100.;
+    let projected = spent / elapsed * length;
+    let rounded = rounded_projection(projected);
     let used = spent + reserved;
     let verdict = if used >= limit {
         Verdict::At
-    } else if projected > limit {
+    } else if rounded > limit {
         Verdict::Over
-    } else if projected.max(used) * 5. >= limit * 4. {
+    } else if rounded.max(used) * 5. >= limit * 4. {
         Verdict::Near
     } else {
         Verdict::Within
@@ -183,9 +189,9 @@ pub(super) fn note(pace: &Pace) -> String {
             format!("Its calls stop until the cap resets on {date}.")
         };
     }
-    let estimate = format!("Estimated {} by {date}.", cents(pace.projected));
+    let estimate = format!("Estimated {} by {date}.", projected_text(pace.projected));
     if pace.verdict == Verdict::Over {
-        format!("{estimate} Calls stop at the {} cap.", budget_text(pace.limit))
+        format!("{estimate} Calls stop at the {} cap.", overview_limit(pace.limit))
     } else {
         estimate
     }
@@ -298,12 +304,12 @@ pub(super) async fn read_all(gateway: crate::gateway::account::AccountGateway) -
 pub(super) fn figures(pace: &Pace) -> String {
     let mut text = format!(
         "{} of {} {}",
-        cents(pace.spent),
-        budget_text(pace.limit),
+        spend_text(pace.spent),
+        overview_limit(pace.limit),
         pace.period.window_word()
     );
     if pace.reserved > 0. {
-        text.push_str(&format!(" · {} held", cents(pace.reserved)));
+        text.push_str(&format!(" · {} held", spend_text(pace.reserved)));
     }
     text
 }
@@ -372,6 +378,37 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn small_spend_in_the_overview_tooltip_does_not_change_the_meter() {
+        let budget = json!({
+            "period": "month", "resetsAt": "2026-12-01T00:00:00Z", "limitUsd": 10,
+            "spentUsdDecimal": "0.002814", "reservedUsdDecimal": "0.000001"
+        });
+        let cap = pace(&budget, ms("2026-11-16T00:00:00Z")).unwrap();
+        assert_eq!(cap.verdict, Verdict::Within);
+        assert_eq!(cap.shares().2, 0.01 / 10.);
+        assert_eq!(figures(&cap), "$0.002814 of $10 this month · $0.000001 held");
+        assert_eq!(note(&cap), "Estimated <$0.01 by Dec 1.");
+    }
+
+    #[test]
+    fn small_limits_stay_distinct_from_zero_and_one_cent() {
+        for (limit, label) in [("0", "$0"), ("0.004", "$0.004"), ("0.006", "$0.006"), ("0.01", "$0.01")] {
+            let budget = json!({
+                "period": "month", "resetsAt": "2026-12-01T00:00:00Z",
+                "limitUsdDecimal": limit, "spentUsdDecimal": "0.002814"
+            });
+            let cap = pace(&budget, ms("2026-11-16T00:00:00Z")).unwrap();
+            assert_eq!(figures(&cap), format!("$0.002814 of {label} this month"));
+            if limit == "0.01" {
+                assert_eq!(cap.verdict, Verdict::Near);
+            } else if limit != "0" {
+                assert_eq!(cap.verdict, Verdict::Over);
+                assert!(note(&cap).ends_with(&format!("Calls stop at the {label} cap.")));
+            }
+        }
     }
 
     #[test]

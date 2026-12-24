@@ -15,7 +15,10 @@
 //! keeps its own one, with the person's instructions and skills, and gets the account's token in its environment.
 //! Its id starts with `c_`. [`list`] leaves it out, and no session moves to or from it on its own ([`crate::rotate`]).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+use nexus_local_agents::remove_env_var;
 
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +54,15 @@ pub fn account_variable(agent: SessionAgent) -> Option<&'static str> {
         SessionKind::Coding(coding) => coding.entry().profile.var,
         SessionKind::Nexus => Some("NEXUS_CONFIG_DIR"),
         SessionKind::Acp => None,
+    }
+}
+
+/// Sets the selected account's profile in a child's environment.
+/// On Windows, clear other spellings before inserting the selected path.
+pub fn set_account_dir_env(env: &mut HashMap<String, String>, agent: SessionAgent, dir: &Path) {
+    if let Some(name) = account_variable(agent) {
+        remove_env_var(env, name);
+        env.insert(name.into(), dir.to_string_lossy().into_owned());
     }
 }
 

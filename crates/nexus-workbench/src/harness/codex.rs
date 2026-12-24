@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{
     AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL, LinkedPolicy,
     McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts,
-    SessionFeatures, TaskControlHints, effort_under,
+    SessionFeatures, effort_under,
 };
 use crate::driver::{Protocol, Start, semver};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
@@ -105,13 +105,6 @@ impl Harness for Codex {
             local_only: false,
             deny_reason_as_message: false,
             steers_mid_turn: true,
-        }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        TaskControlHints {
-            update_to_stop: "Update Codex to 0.164.0 or later to stop one sub-agent.",
-            cannot_background: "Codex sub-agents always run beside the session.",
         }
     }
 

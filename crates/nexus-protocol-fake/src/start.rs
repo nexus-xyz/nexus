@@ -66,18 +66,20 @@ impl FakeServer {
         Ok(json!({"row": row, "start": start, "turn": turn}))
     }
 
-    /// The fake keeps no bytes: the last chunk gives the attachment its id.
+    /// The last chunk gives the attachment its id.
     pub(crate) fn upload(&mut self, args: &Value) -> Answer {
         let args: UploadAttachmentArgs = parse(args)?;
         if let Some(session) = &args.session {
             self.session(session)?;
         }
+        self.keep_chunk(&args)?;
         if !args.done {
             return Ok(json!({"attachment": null}));
         }
         let id = format!("at_{}", self.attachment_counter);
         self.attachment_counter += 1;
         self.attachments.insert(id.clone());
+        self.upload_ends(&args, &id);
         Ok(json!({"attachment": id}))
     }
 }

@@ -194,6 +194,17 @@ impl Store {
    on conflict(scope,owner) do update set generation=computer_generations.generation+case when ?4 or computer_generations.enabled!=excluded.enabled then 1 else 0 end,enabled=excluded.enabled",params![scope,owner,enabled,start]).map_err(sql)?;
         self.computer_info(scope, owner).map(|i| i.generation)
     }
+    /// Moves this computer's generation past `listed`, the one Gateway holds, and past its own: Gateway refuses a
+    /// presence older than the one it has (`409 computer_presence_stale`).
+    pub(crate) fn computer_generation_past(&self, scope: &str, owner: &str, listed: i64) -> Result<i64> {
+        self.db
+            .execute(
+                "update computer_generations set generation=max(generation,?3)+1 where scope=?1 and owner=?2",
+                params![scope, owner, listed],
+            )
+            .map_err(sql)?;
+        self.computer_info(scope, owner).map(|i| i.generation)
+    }
     pub(crate) fn computer_reserve(&self, scope: &str, owner: &str, target: &RequestTarget) -> Result<bool> {
         self.db.execute("insert into computer_requests(id,scope,owner,request_hash,target,stage) values(?1,?2,?3,?4,?5,'claimAttempted') on conflict(id) do nothing",params![target.id,scope,owner,target.hash,serde_json::to_string(target).map_err(sql)?]).map(|n|n==1).map_err(sql)
     }
@@ -392,6 +403,20 @@ mod tests {
             (after.computer_id.as_str(), after.name.as_str()),
             (id.as_str(), "Studio")
         );
+    }
+
+    #[test]
+    fn a_stale_generation_moves_past_gateways_and_its_own() {
+        let store = Store::in_memory().expect("a store");
+        assert_eq!(store.computer_generation("s", "u", true, true).expect("first"), 1);
+        // Gateway holds a later generation: the next one is past it.
+        assert_eq!(store.computer_generation_past("s", "u", 7).expect("past"), 8);
+        // It sticks, and a later presence keeps it.
+        assert_eq!(store.computer_generation("s", "u", true, false).expect("kept"), 8);
+        // Gateway's is behind or unknown (0): past this store's own.
+        assert_eq!(store.computer_generation_past("s", "u", 0).expect("own"), 9);
+        // Another account's generation does not move.
+        assert_eq!(store.computer_generation("s", "v", true, true).expect("other"), 1);
     }
 
     #[test]

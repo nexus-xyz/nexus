@@ -67,6 +67,31 @@ fn the_card_is_built_from_the_typed_event_as_it_was_sent() {
     assert_eq!(voice, [&summary()]);
 }
 
+#[test]
+fn voice_names_the_waiting_question_without_reading_its_input() {
+    let user = WbEvent::User {
+        text: "Choose the next step".into(),
+        images: Vec::new(),
+        from: None,
+        inbox_ids: vec![],
+    };
+    let question = WbEvent::Approval {
+        request_id: "question".into(),
+        tool_use_id: None,
+        tool: "AskUserQuestion".into(),
+        input: serde_json::json!({"questions":[{"question":"Which step?"}]}),
+        description: None,
+        suggestions: Vec::new(),
+        parent: None,
+        feature: None,
+    };
+    let transcript = Transcript::of(vec![(1, 1, user), (2, 2, question)]);
+    let answer = crate::voice::relay::Relay::new(1, 0)
+        .follow(&transcript.blocks, None)
+        .expect("a reply to the spoken turn");
+    assert_eq!(answer.waiting.as_deref(), Some("The agent needs you in the session."));
+}
+
 #[gpui_kit::test]
 fn a_session_draws_its_voice_calls_card(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);

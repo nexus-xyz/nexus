@@ -284,6 +284,8 @@ pub struct Card {
     pub changes: Option<Changes>,
     pub tests: Option<String>,
     pub actions: Vec<SubsessionCardAction>,
+    /// The approval its buttons answer.
+    pub request: Option<String>,
     /// Its approval is being answered.
     pub answering: bool,
     /// The person's current opening. Every block begins folded.

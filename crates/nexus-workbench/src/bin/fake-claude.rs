@@ -30,7 +30,8 @@
 //!   result, the sub-agent ends twice (`task_updated`, then `task_notification` with its usage), one late progress
 //!   report follows, and last an end of a task `last1`.
 //! - `lateagent`: as Claude Code 2.1.292 does with sub-agents that outlive the turn. In the turn, a background sub-agent
-//!   `agent2` asks for two approvals (`sub-ask-1`, `sub-ask-2`) and a foreground one, `agent3`, for one (`sub-ask-3`).
+//!   `agent2` asks for a permission (`sub-ask-1`) and a question (`sub-ask-2`). Foreground `agent3` asks for permission
+//!   (`sub-ask-3`).
 //!   After the result, `agent2` writes text and runs a tool. The answer to `sub-ask-1` runs its command; then `agent2`
 //!   ends, the main agent answers it in a turn of its own, and a result with no turn open follows, then an end of a
 //!   task `last2`. With `thenexit`, it exits with code 3 right after `agent2`'s late frames.
@@ -72,6 +73,7 @@
 //!   appears in `$FAKE_CLAUDE_DIR`, it is taken, and its text comes back as a `wait_sessions` call's result (an error
 //!   result when it starts with `ERROR `); `NEARLIMIT` reports the plan as `nearlimit` does, within the turn; `END`
 //!   ends the turn. An interrupt ends it too.
+//! - `relay-usage-only`: report model calls only when a relay file contains `USAGE`.
 //! - `bgagent`: leaves a background sub-agent running past the turn. Once a file `bgagent-end` appears in
 //!   `$FAKE_CLAUDE_DIR` the sub-agent ends (a `stop_task` on it ends it as stopped); once `bgagent-turn` does, the agent
 //!   answers it in a turn of its own, as Claude Code 2.1.292 does (`nested-agents`). With `FAKE_CLAUDE_OWN_TURN_MS`,
@@ -989,14 +991,32 @@ fn main() {
                         "description": "Work now", "subagent_type": "general-purpose", "is_backgrounded": false, "spawn_depth": 1,
                         "task_type": "local_agent"}),
                     );
-                    for (ask, agent, tool) in [
-                        ("sub-ask-1", "agent2", "toolu_la_cmd"),
-                        ("sub-ask-2", "agent2", "toolu_la_cmd2"),
-                        ("sub-ask-3", "agent3", "toolu_la_cmd3"),
+                    for (ask, agent, tool_id, tool, input) in [
+                        (
+                            "sub-ask-1",
+                            "agent2",
+                            "toolu_la_cmd",
+                            "Bash",
+                            json!({"command": "make"}),
+                        ),
+                        (
+                            "sub-ask-2",
+                            "agent2",
+                            "toolu_la_cmd2",
+                            "AskUserQuestion",
+                            json!({"questions": [{"question": "Where?"}]}),
+                        ),
+                        (
+                            "sub-ask-3",
+                            "agent3",
+                            "toolu_la_cmd3",
+                            "Bash",
+                            json!({"command": "make"}),
+                        ),
                     ] {
                         out(
-                            json!({"type": "control_request", "request_id": ask, "request": {"subtype": "can_use_tool", "tool_name": "Bash",
-                            "input": {"command": "make"}, "tool_use_id": tool, "agent_id": agent}}),
+                            json!({"type": "control_request", "request_id": ask, "request": {"subtype": "can_use_tool",
+                            "tool_name": tool, "input": input, "tool_use_id": tool_id, "agent_id": agent}}),
                         );
                     }
                     late_asks = vec!["sub-ask-1".into(), "sub-ask-2".into()];
@@ -1079,9 +1099,12 @@ fn main() {
                         );
                     }
                 }
-                out(
-                    json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_delta", "usage": {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 0}}}),
-                );
+                // A relay can wait for an explicit USAGE command before it reports a call.
+                if !text.contains("relay-usage-only") {
+                    out(
+                        json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_delta", "usage": {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 0}}}),
+                    );
+                }
                 let mut interrupted = false;
                 if text.contains("queue-probe") {
                     interrupted = queue_probe(&rx, &session, replays);

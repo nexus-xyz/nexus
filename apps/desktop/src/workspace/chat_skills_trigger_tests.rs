@@ -7,6 +7,7 @@ mod test_backend;
 use crate::gateway::Account;
 use crate::workspace::{Auth, View, Workspace, machine_source::MachineSource};
 use gpui_kit::{AppContext, Context, Entity, IntoElement, Render, Task, TestAppContext, Window, div};
+use nexus_client::skills as model;
 use serde_json::json;
 use test_backend::BackendFixture;
 
@@ -98,4 +99,31 @@ fn another_organization_forgets_the_old_list(cx: &mut TestAppContext) {
         assert!(workspace.chat_skills.scope.contains("org-b"));
         assert!(workspace.chat_skills.rows.is_none(), "org-a's list is gone");
     });
+}
+
+/// Esc closes the menu. With a word that no skill has, no menu shows, and Esc stays free to stop an answer.
+#[gpui_kit::test]
+fn escape_is_the_menus_only_while_it_shows(cx: &mut TestAppContext) {
+    let workspace = fixture(cx, View::Chat, true);
+    let window = cx.windows()[0];
+    let mut escape_after = |text: &'static str| {
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.chat_skills.loading = false;
+                workspace.chat_skills.rows = Some(
+                    model::catalog(&json!({"own": {"skills": [{"name": "review"}]}, "library": null})).expect("skills"),
+                );
+                workspace.composer.edit(cx, |composer, _| composer.focused = true);
+                workspace.composer.text.update(cx, |state, cx| {
+                    state.set_value(text, window, cx);
+                    let character = text.len() as u32;
+                    state.set_cursor_position(gpui_kit::component::input::Position { line: 0, character }, window, cx);
+                });
+                workspace.chat_skill_dismiss(cx)
+            })
+        })
+        .expect("the window is open")
+    };
+    assert!(escape_after("/re"), "the menu shows review");
+    assert!(!escape_after("/usr"), "no menu shows");
 }

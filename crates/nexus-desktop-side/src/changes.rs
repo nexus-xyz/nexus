@@ -36,7 +36,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::changes_source::{self, ChangesSource as Source};
 use nexus_workbench::diff_comment::{self, DiffComment, DiffLine};
-use nexus_workbench::diff_source::{self, COMMIT_LIMIT, DiffTargets};
+use nexus_workbench::diff_source::DiffTargets;
 use nexus_workbench::find::{ChangesMatch, changes_matches};
 use nexus_workbench::{GitState, Repo, git};
 
@@ -555,20 +555,15 @@ impl Changes {
                             path: folder.path.join(&name),
                             base: None,
                         };
-                        (inside, None, repo_source(source), Some((list, name)))
+                        (inside.into(), None, repo_source(source), Some((list, name)))
                     };
-                    let dir = &folder.path;
+                    let thread = thread_id.as_deref();
+                    let (diff, facts) = futures::join!(folder.diff(thread, &source), folder.git_facts(thread));
                     Some(Read {
-                        diff: read_diff(thread_id.as_deref(), &folder, &source),
-                        uncommitted: git::uncommitted(dir).ok(),
-                        turns: thread_id
-                            .as_deref()
-                            .map(|thread| changes_source::changed_turns(dir, thread))
-                            .unwrap_or_default(),
-                        targets: Some(DiffTargets {
-                            base: diff_source::base_branch(dir, folder.base.as_deref()),
-                            commits: diff_source::commits(dir, COMMIT_LIMIT).unwrap_or_default(),
-                        }),
+                        diff,
+                        uncommitted: facts.uncommitted,
+                        turns: facts.turns,
+                        targets: Some(facts.targets),
                         repos,
                         source,
                     })
@@ -1416,22 +1411,6 @@ fn repo_of<'a>(repos: &'a [Repo], path: &str) -> Option<&'a str> {
 /// `path`, relative to the folder, as a path in repository `repo` inside it; None for a path outside it.
 fn in_repo_path<'a>(path: &'a str, repo: &str) -> Option<&'a str> {
     path.strip_prefix(repo)?.strip_prefix(['/', '\\'])
-}
-
-/// The patch for `source` in the session's folder, and whether it was cut.
-fn read_diff(thread_id: Option<&str>, folder: &SessionFolder, source: &Source) -> Result<(String, bool), String> {
-    let (dir, base) = (&folder.path, folder.base.as_deref());
-    match (source, thread_id) {
-        (Source::Session, Some(thread)) => changes_source::session_diff(dir, thread, base, None),
-        (Source::Turn(seq), Some(thread)) => changes_source::session_diff(dir, thread, base, Some(*seq)),
-        (Source::Session | Source::Turn(_), None) => {
-            diff_source::diff(dir, &diff_source::DiffSource::Uncommitted, None)
-        }
-        (other, _) => match other.diff_source() {
-            Some(read) => diff_source::diff(dir, &read, base),
-            None => Err("Nothing to compare.".into()),
-        },
-    }
 }
 
 impl Render for Changes {

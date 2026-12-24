@@ -13,7 +13,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::project_files::{self, SearchMatch, SearchResult};
+use nexus_workbench::project_files::{SearchMatch, SearchResult};
 
 use super::project_files::{
     PICKER_LIMIT, group_matches, in_folder, in_name, match_ranges, match_span, offered, pick_files, picker_query,
@@ -148,10 +148,10 @@ impl FilePicker {
         let read: Task<Listed> = match &self.place {
             Place::Here(Err(error)) => Task::ready((Err(error.clone()), HashMap::new())),
             Place::Here(Ok(folder)) => {
-                let dir = folder.path.clone();
+                let folder = folder.clone();
                 cx.background_executor().spawn(async move {
-                    let list = nexus_workbench::files::list(&dir).map(|list| (list.files, list.truncated));
-                    (list, crate::side::files::git_status(&dir))
+                    let list = folder.files(nexus_workbench::files::list).await;
+                    (list, crate::side::files::git_status(&folder.path))
                 })
             }
             Place::Server(server) => {
@@ -241,7 +241,7 @@ impl FilePicker {
                 Place::Here(Err(error)) => Err(error),
                 Place::Here(Ok(folder)) => {
                     cx.background_executor()
-                        .spawn(async move { project_files::search(&folder.path, &query, case_sensitive) })
+                        .spawn(async move { folder.search(&query, case_sensitive).await })
                         .await
                 }
                 Place::Server(server) => server.search(&query, case_sensitive).await,

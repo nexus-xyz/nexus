@@ -39,6 +39,7 @@ impl ReadVersion {
 
 pub(super) struct Reply {
     pub answer: nexus_client::Result<Value>,
+    pub etag: Option<String>,
     pub version: (Arc<AtomicU64>, u64),
     pub cache_version: u64,
 }
@@ -70,6 +71,7 @@ impl Call {
     fn failed(&self, message: &str) -> Reply {
         Reply {
             answer: Err(nexus_client::Transport::Other(message.into()).into()),
+            etag: None,
             version: (self.version.epoch.clone(), self.version.epoch.load(Ordering::SeqCst)),
             cache_version: self.cache_version.load(Ordering::SeqCst),
         }
@@ -116,8 +118,12 @@ impl Call {
             return self.failed("The signed-in account changed.");
         }
         let body = self.body.clone().unwrap_or_else(|| json!({}));
+        let mut etag = None;
         let answer = match (&self.key, self.verb) {
-            (_, Verb::Get) => self.client.get(&self.path).await,
+            (_, Verb::Get) => self.client.get_with_etag(&self.path).await.map(|(answer, tag)| {
+                etag = tag;
+                answer
+            }),
             (Some(key), verb) => {
                 let method = match verb {
                     Verb::Post => nexus_client::Method::POST,
@@ -153,6 +159,7 @@ impl Call {
         }
         Reply {
             answer,
+            etag,
             version: (self.version.epoch.clone(), version),
             cache_version,
         }
@@ -411,6 +418,27 @@ mod tests {
             runtime.block_on(async { tokio::time::timeout(std::time::Duration::from_millis(50), &mut answer).await });
         assert!(waited.is_err(), "no answer, not even a failed one");
         assert_eq!(runtime.metrics().num_alive_tasks(), 0, "nothing was sent");
+    }
+
+    #[test]
+    fn a_queued_versioned_read_cannot_return_a_later_accounts_tag() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (gateway, _) = Gateway::at(
+            runtime.handle().clone(),
+            &format!("http://{}", listener.local_addr().unwrap()),
+        );
+        gateway.set_token(Some("first".into()));
+        let account = crate::account::AccountGateway::fixture(Arc::new(gateway.clone()));
+        let request = account.read_versioned(nexus_client::connectors::CHAT_WRITES.into());
+        gateway.set_token(Some("second".into()));
+        assert!(runtime.block_on(request).is_err());
+        assert!(!account.current());
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     }
 
     #[test]

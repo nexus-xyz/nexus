@@ -9,6 +9,7 @@ use gpui_kit::*;
 use nexus_desktop_ui::gauge_popover::{PayAdd, PayChoice, WhoPays, click};
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{SessionAgent, Via};
+use nexus_workbench::start_resolver::rules::{Paying, usual_payer};
 
 use super::{LaunchRow, auto_row_hint, payer_name, plan_only, plan_payer_label};
 use crate::agents::modes::local_plan_agent;
@@ -111,20 +112,16 @@ fn auto_via(workspace: &Workspace, agent: SessionAgent) -> Option<Via> {
     if agent == SessionAgent::Acp {
         return None;
     }
-    if workspace.cloud_ui.on && signs_in_on_machine(agent) {
-        return Some(match workspace.has_plan_account(agent) {
-            true => Via::Subscription,
-            false => Via::Nexus,
-        });
+    let on_cloud = workspace.cloud_ui.on && signs_in_on_machine(agent);
+    if !on_cloud && form.access.is_none() {
+        return None;
     }
-    let access = form.access.as_ref()?;
-    Some(if plan_only(agent) {
-        Via::Subscription
-    } else if agent == SessionAgent::Nexus || !form.plans_allowed() {
-        Via::Nexus
-    } else {
-        access.default_via(agent)
-    })
+    let paying = Paying {
+        on_cloud,
+        has_plan: workspace.has_plan_account(agent),
+        ..form.paying(None)
+    };
+    Some(usual_payer(agent, &paying).0)
 }
 
 fn line(text: impl Into<SharedString>, palette: Palette) -> AnyElement {

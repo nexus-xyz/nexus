@@ -1,0 +1,31 @@
+# A new Cloud session with no GitHub account: Connect GitHub opens GitHub's authorization in the in-app browser
+# (cloud-sessions/new.tsx). The fake Gateway serves that page on localhost, another host than the app's Gateway, as
+# GitHub is, and reports that a browser opened it. The flow stops there: the fake does not finish the authorization.
+appId: ${APP_ID}
+---
+- runFlow: ../common/sign-in-with-key.yaml
+
+# action: cloud.open-new-session
+- runFlow:
+    file: ../common/open-link.yaml
+    env:
+      LINK: nexus://cloud-sessions/new
+# iOS reads the row as one element, "GitHub account, Automatic", so the text match takes what follows.
+- extendedWaitUntil:
+    visible: "GitHub account.*"
+    timeout: 30000
+
+# action: cloud.connect-github
+- tapOn: "GitHub account.*"
+# The account choice opens under the prompt, below the fold.
+- scrollUntilVisible:
+    element: "Connect GitHub.*"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- tapOn: "Connect GitHub.*"
+- runFlow:
+    file: ../common/page-opened.yaml
+    env:
+      PAGE: /fake-github/authorize
+      SESSION: any

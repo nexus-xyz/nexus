@@ -255,6 +255,7 @@ impl Control {
             description,
             suggestions: vec![],
             parent: None,
+            feature: None,
         });
     }
 
