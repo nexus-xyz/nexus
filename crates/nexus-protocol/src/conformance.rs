@@ -678,6 +678,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "workspace/22-extras-owner-only",
     "workspace/23-git-init",
     "workspace/24-git-identity",
+    "workspace/25-commit-files",
 ];
 
 /// Every scenario, from the crate itself. For a server in another repository, whose tests have no checkout of this one.

@@ -728,6 +728,8 @@ struct PullRequestArgs {
     /// The Nexus footer, when the person turned it on; absent from an older app.
     #[serde(default)]
     footer: Option<crate::attribution::PrFooter>,
+    /// Commit only these ([`crate::commit_files::FEATURE`]).
+    files: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -744,6 +746,8 @@ struct CommitArgs {
     repo: Option<String>,
     message: String,
     push: bool,
+    /// Only these ([`crate::commit_files::FEATURE`]).
+    files: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -752,6 +756,8 @@ struct DraftArgs {
     thread_id: String,
     repo: Option<String>,
     kind: draft::Kind,
+    /// Only these ([`crate::commit_files::FEATURE`]).
+    files: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -1359,7 +1365,7 @@ impl Api {
             "wb_pull_request" => {
                 let a: PullRequestArgs = args_of(name, args)?;
                 json(
-                    self.pull_request(&a.thread_id, &a.title, &a.body, a.footer.as_ref())
+                    self.pull_request(&a.thread_id, &a.title, &a.body, a.footer.as_ref(), a.files)
                         .await,
                 )
             }
@@ -1369,11 +1375,17 @@ impl Api {
             }
             "wb_commit" => {
                 let a: CommitArgs = args_of(name, args)?;
-                json(self.commit(&a.thread_id, a.repo.as_deref(), &a.message, a.push).await)
+                let done = self
+                    .wb
+                    .commit_files(&a.thread_id, a.repo.as_deref(), &a.message, a.push, a.files);
+                json(done.await)
             }
             "wb_draft_context" => {
                 let a: DraftArgs = args_of(name, args)?;
-                json(self.draft_context(&a.thread_id, a.repo.as_deref(), a.kind).await)
+                let context = self
+                    .wb
+                    .draft_context_of(&a.thread_id, a.repo.as_deref(), a.kind, a.files);
+                json(context.await)
             }
             "wb_switch_branch" => {
                 let a: SwitchArgs = args_of(name, args)?;
@@ -2776,16 +2788,20 @@ impl Api {
         mentions::block(&entries)
     }
 
-    /// Commits, pushes and opens (or updates) the session's pull request with the GitHub CLI.
+    /// Commits, pushes and opens (or updates) the session's pull request with the GitHub CLI. `files`: as
+    /// [`Workbench::open_pull_request`].
     pub async fn pull_request(
         &self,
         thread_id: &str,
         title: &str,
         body: &str,
         footer: Option<&crate::attribution::PrFooter>,
+        files: Option<Vec<String>>,
     ) -> Result<ThreadSummary> {
         let path = self.machine.tool_path();
-        self.wb.open_pull_request(thread_id, title, body, &path, footer).await
+        self.wb
+            .open_pull_request(thread_id, title, body, &path, footer, files)
+            .await
     }
 
     /// The `PATH` that finds this computer's `git`, `gh` and `glab`.

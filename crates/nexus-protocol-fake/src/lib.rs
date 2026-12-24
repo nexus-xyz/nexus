@@ -251,6 +251,7 @@ impl FakeServer {
                 Feature::PullRequestWatch,
                 Feature::GitSetup,
                 Feature::TerminalList,
+                Feature::CommitFiles,
                 Feature::Folders,
                 Feature::Projects,
                 Feature::NoProject,

@@ -529,9 +529,16 @@ pub struct RunSessionGitArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum GitAction {
-    /// Commits every change, new files included.
+    /// Commits every change, new files included. With `files`, only these.
     Commit {
         message: String,
+        /// Paths in the folder that the action runs in, as `getSessionChanges` gives them, at least one. Each goes in
+        /// whole, also a new, deleted or renamed one (either path names it), and what is staged of other files stays
+        /// staged. A path outside the folder or with no change gets `git_failed`, which names it in `nexus.output`.
+        ///
+        /// Only for a server with the `commitFiles` feature. Another one ignores it and commits every change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<Vec<String>>,
     },
     Fetch,
     /// Takes the upstream's new commits. With both sides changed, only a pull with `rebase` works.
@@ -556,7 +563,7 @@ pub enum GitAction {
     },
 }
 
-/// Commits every change with `title`, pushes the branch, and opens its pull request. One that is open already gets the
+/// Commits every change, or `files`, with `title`, pushes the branch, and opens its pull request. One that is open already gets the
 /// new commits, and keeps its title and text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -569,6 +576,10 @@ pub struct OpenSessionPullRequestArgs {
     /// A line the person chose to put below every description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footer: Option<PullRequestFooter>,
+    /// Commit only these, as in the `commit` action, before the push. An empty list commits nothing: only what is
+    /// committed already goes out. Only for a server with the `commitFiles` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
     pub idempotency_key: String,
 }
 

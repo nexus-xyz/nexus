@@ -108,6 +108,7 @@ open_enum! {
         Machines = "machines",
         GitSetup = "gitSetup",
         TerminalList = "terminalList",
+        CommitFiles = "commitFiles",
     }
 }
 

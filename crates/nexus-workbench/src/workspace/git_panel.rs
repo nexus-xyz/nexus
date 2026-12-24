@@ -130,11 +130,12 @@ impl Workbench {
             return Err(git_failed("The session's folder has no git repository."));
         }
         let done = match action {
-            GitAction::Commit { message } => {
+            GitAction::Commit { message, files } => {
                 if message.trim().is_empty() {
                     return Err(git_failed("Write a commit message."));
                 }
-                self.commit(session, repo, &message, false).await.map(drop)
+                let done = self.commit_files(session, repo, &message, false, files);
+                done.await.map(drop)
             }
             // With no message this commits nothing.
             GitAction::Push => self.commit(session, repo, "", true).await.map(drop),
@@ -191,14 +192,19 @@ impl Workbench {
         client: &nexus_client::Client,
         args: DraftSessionTextArgs,
     ) -> Found<DraftSessionTextAnswer> {
-        let DraftSessionTextArgs { session, kind, repo } = args;
+        let DraftSessionTextArgs {
+            session,
+            kind,
+            repo,
+            files,
+        } = args;
         repo_folder(&self.session_folder(&session)?, repo.as_deref())?;
         let kind = match kind {
             DraftKind::Commit => draft::Kind::Commit,
             DraftKind::PullRequest => draft::Kind::PullRequest,
             DraftKind::Other(kind) => return Err(Problem::argument("kind", format!("There is no draft of {kind}."))),
         };
-        let context = self.draft_context(&session, repo.as_deref(), kind).await;
+        let context = self.draft_context_of(&session, repo.as_deref(), kind, files).await;
         let context = context.map_err(git_failed)?;
         let of = self.record(&session).map_err(Problem::failed)?.summary;
         let asked = draft_write::asked(of.via, of.model.as_deref());
@@ -210,7 +216,7 @@ impl Workbench {
         })
     }
 
-    /// Commits every change, pushes the session's own branch and opens its pull request. `path` finds the CLI of the
+    /// Commits every change, or only the named files, pushes the session's own branch and opens its pull request. `path` finds the CLI of the
     /// code's host.
     pub async fn open_session_pull_request(
         &self,
@@ -222,7 +228,8 @@ impl Workbench {
             text: footer.text,
             own_repos_only: footer.own_repos_only,
         });
-        let url = self.pull_request_url(&args.session, &args.title, &args.body, path, footer.as_ref());
+        let (title, body) = (&args.title, &args.body);
+        let url = self.pull_request_url(&args.session, title, body, path, footer.as_ref(), args.files);
         let url = url.await.map_err(git_failed)?;
         Ok(OpenSessionPullRequestAnswer {
             number: number(&url),
