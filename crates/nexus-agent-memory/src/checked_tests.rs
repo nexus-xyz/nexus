@@ -24,7 +24,7 @@ fn a_change_to_a_note_that_an_agent_rewrote_is_refused_with_what_is_there() {
         panic!("{refused:?}");
     };
     assert_eq!(now.text, "Use pnpm");
-    assert_eq!(store.all_entries().unwrap().entries, [now.clone()]);
+    assert_eq!(store.all_entries().unwrap().entries, std::slice::from_ref(&now));
 
     let done = store.change_note(seen.id, Some(&now.version()), &edit).unwrap();
     assert!(matches!(done, Changed::Done(entry) if entry.text == "Use yarn"));

@@ -451,6 +451,7 @@ pub(super) async fn watch(client: &Client, call: Call, pushes: &Pushes) -> Resul
     let Call { id, args: given, call } = call;
     let mut commands = client.running.note_commands();
     let opened = async {
+        client.reachable()?;
         let store = client.notes_here(&call)?;
         let Empty {} = args::<ops::WatchSharedMemory>(given)?;
         let first = looks(client, &store, None).await?;
