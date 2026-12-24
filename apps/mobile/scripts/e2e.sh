@@ -51,6 +51,40 @@ suite() {
   done
 }
 
+# THROWAWAY, not to merge: boots a fresh emulator again and again, until Maestro's driver dies before the first flow.
+[ "$platform" = ios ] && exit 0
+hunt() {
+  local end=$((SECONDS + 1700)) n=0 emu=/usr/local/lib/android/sdk/emulator/emulator dir
+  printf 'appId: com.android.settings\n---\n- pressKey: Home\n' > "$RUNNER_TEMP/first.yaml"
+  while [ $SECONDS -lt $end ]; do
+    n=$((n + 1)); dir="$out/hunt-$n"; mkdir -p "$dir"
+    if [ $n -gt 1 ]; then
+      adb emu kill; sleep 4
+      "$emu" -port 5554 -avd test -wipe-data -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none > /dev/null 2>&1 &
+      adb wait-for-device
+      until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do sleep 1; done
+      adb shell input keyevent 82
+      for s in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global $s 0.0; done
+      adb install -r "$RUNNER_TEMP/apk/app-debug.apk" > /dev/null
+      adb reverse tcp:8081 tcp:8081; adb reverse tcp:8787 tcp:8787
+      adb shell am set-debug-app --persistent com.android.chrome
+    fi
+    adb shell cat /proc/sys/net/ipv4/ip_local_port_range /proc/version > "$dir/device.txt"
+    adb logcat -b main,system,crash,events -v threadtime > "$dir/device.log" 2>&1 &
+    local log=$! began=$SECONDS
+    # Work on the runner, as Metro's first bundle is in a real run.
+    local burn=(); for _ in 1 2 3; do (while :; do :; done) & burn+=($!); done
+    if maestro test --format junit --output "$dir/report.xml" "$RUNNER_TEMP/first.yaml" > "$dir/maestro.txt" 2>&1; then
+      echo "hunt $n: up after $((SECONDS - began)) s"; kill "${burn[@]}" $log; rm -r "$dir"
+    else
+      kill "${burn[@]}" $log; echo "hunt $n: FAILED after $((SECONDS - began)) s"; grep -hE "DeviceServerDied|did not start|Caused by" "$dir/report.xml" "$dir/maestro.txt" | sort -u | head -5
+      cp -r ~/.maestro/tests "$dir/maestro-tests"; failed=1
+    fi
+  done
+}
+hunt
+exit "$failed"
+
 if [ "$platform" = android ]; then
   # The device's own log of the whole run. Maestro saves one per flow, so none when its driver dies before a flow starts.
   adb logcat -b main,system,crash,events -v threadtime > "$out/device.log" 2>&1 &
