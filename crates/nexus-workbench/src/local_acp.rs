@@ -143,13 +143,13 @@ mod runtime;
 mod summary;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use runtime::DispatchedApproval;
+pub(crate) use runtime::Processes;
 #[cfg(target_os = "linux")]
 pub use runtime::install_launch_setup;
 #[cfg(all(feature = "local-acp-test-support", any(target_os = "linux", target_os = "macos")))]
 #[doc(hidden)]
 pub use runtime::runtime_tests;
 pub use runtime::{Admitted, LocalEvent, LocalProcess, StartLocal, check_launch_policy, launch_configured};
-pub(crate) use runtime::Processes;
 pub use summary::summary;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod memory_tools;
