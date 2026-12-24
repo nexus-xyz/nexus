@@ -92,6 +92,7 @@ pub(super) async fn watch(
     let mut read_at = Instant::now();
     loop {
         changes(&mut moves, read_at).await?;
+        client.running.answered_on_projects().await;
         let now = match now(client).await {
             Ok(now) => now,
             Err(error) => return Err(pushes.end(error).await),

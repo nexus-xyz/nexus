@@ -113,6 +113,13 @@ pub(super) fn is_command(name: &str) -> bool {
     .any(|commands| commands.contains(&name))
 }
 
+/// Whether `name` changes the list of projects, or starts a clone.
+fn on_projects(name: &str) -> bool {
+    name == ops::AddProject::INFO.name
+        || project_settings::COMMANDS.contains(&name)
+        || projects::COMMANDS.contains(&name)
+}
+
 /// What the calls of one order share.
 fn lane(call: &Call) -> String {
     let field = |name: &str| call.args.get(name).and_then(Value::as_str).unwrap_or_default();
@@ -216,6 +223,8 @@ enum Held {
     Folder(String),
     /// Of one terminal.
     Terminal(String),
+    /// Of the list of projects.
+    Projects,
 }
 
 pub(super) struct Runs {
@@ -239,6 +248,8 @@ impl Running {
         } else if ON_TERMINAL.contains(&name) {
             let terminal = call.args.get("terminal").and_then(Value::as_str);
             terminal.map(|terminal| Held::Terminal(terminal.to_owned()))
+        } else if on_projects(name) {
+            Some(Held::Projects)
         } else if is_command(name) && !SLOW.contains(&name) && !agent_work::SLOW.contains(&name) {
             session.map(Held::Log)
         } else {
@@ -276,6 +287,11 @@ impl Running {
     /// Until every call to `terminal` has its answer.
     pub(super) async fn answered_in_terminal(&self, terminal: &str) {
         self.none(Held::Terminal(terminal.to_owned())).await;
+    }
+
+    /// Until every command on the projects has its answer.
+    pub(super) async fn answered_on_projects(&self) {
+        self.none(Held::Projects).await;
     }
 
     async fn none(&self, held: Held) {
