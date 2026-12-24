@@ -22,6 +22,7 @@ use crate::file_icons::FileIcon;
 use crate::palette::Palette;
 
 mod explorer_resize;
+mod pdf_quotes;
 pub mod recent;
 mod tabs;
 mod vim;
@@ -292,6 +293,13 @@ impl Files {
 
     pub fn selected_code(&self, window: &Window, cx: &App) -> Option<super::file_view::CodeSelection> {
         self.ide_source(cx)?.read(cx).selected_code(window, cx)
+    }
+
+    /// The selection of the PDF shown, for the window to ask the agent about (`file_view/pdf_ask.rs`).
+    pub fn ask_pdf(&self, cx: &mut Context<Self>) -> super::file_view::PdfAsk {
+        self.tabs.current().map_or(super::file_view::PdfAsk::Nothing, |view| {
+            view.update(cx, |view, _| view.ask_selection())
+        })
     }
 
     pub fn is_ide(&self) -> bool {

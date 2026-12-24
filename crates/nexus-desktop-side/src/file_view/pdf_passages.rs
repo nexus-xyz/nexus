@@ -19,7 +19,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::super::pdf::PageGlyph;
-use super::super::pdf_anchor::{self, DocText, Found, TextAnchor};
+use super::super::pdf_anchor::{self, DocText, Found, Lead, Leaf, TextAnchor};
 use super::super::pdf_engine::PageText;
 use super::super::pdf_find::PageIndex;
 use super::super::pdf_notes::{CARD_INK, CARD_SIZE, Card, Hue, Kind, Note, NoteId, Notes, PagePoint, Passage};
@@ -63,10 +63,10 @@ const STRIP_GAP: f32 = 6.;
 
 /// A passage's share of one page: the page (from 0), and the first and last glyph it covers there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Span {
-    pub(super) page: usize,
-    pub(super) first: usize,
-    pub(super) last: usize,
+pub(crate) struct Span {
+    pub(crate) page: usize,
+    pub(crate) first: usize,
+    pub(crate) last: usize,
 }
 
 /// A page's glyphs, held to anchor a passage off the UI thread: a page's text read for the canvas, or the page drawn
@@ -153,12 +153,20 @@ pub(super) fn spans_of(a: Mark, b: Mark, count: impl Fn(usize) -> usize) -> Vec<
         .collect()
 }
 
+/// A page as its document's text takes it: its text, and where a word the page before broke goes on.
+fn leaf(index: Option<&PageIndex>) -> Leaf<'_> {
+    Leaf {
+        text: index.map(PageIndex::folded),
+        lead: index.map_or(Lead::Unknown, PageIndex::lead),
+    }
+}
+
 /// The anchor of the passage over `spans`, from the indexes of its pages and of the pages around (by page, from 0),
 /// which give it its context. None for a passage without text.
-pub(super) fn anchor_of(spans: &[Span], indexes: &HashMap<usize, PageIndex>) -> Option<TextAnchor> {
+pub(crate) fn anchor_of(spans: &[Span], indexes: &HashMap<usize, PageIndex>) -> Option<TextAnchor> {
     let (first, last) = (spans.first()?, spans.last()?);
     let pages = indexes.keys().copied().max().unwrap_or(0).max(last.page) + 1;
-    let doc = DocText::new((0..pages).map(|page| indexes.get(&page).map(PageIndex::folded)));
+    let doc = DocText::joined((0..pages).map(|page| leaf(indexes.get(&page))));
     let start = indexes.get(&first.page)?.folded_start(first.first);
     let ends = indexes.get(&last.page)?;
     let mut end = ends.folded_start(last.last + 1);
@@ -207,7 +215,13 @@ pub(super) fn find_again(anchor: &TextAnchor, indexes: &[Option<Arc<PageIndex>>]
                 }
                 page += 1;
             }
-            partial = DocText::new((0..=page).map(|n| if n < first { None } else { folded(n) }));
+            partial = DocText::joined((0..=page).map(|n| {
+                if n < first {
+                    Leaf::default()
+                } else {
+                    leaf(indexes.get(n).and_then(|index| index.as_deref()))
+                }
+            }));
             match pdf_anchor::locate(anchor, &partial) {
                 Some(located) if located.found == Found::Position => (&partial, located),
                 _ => return Lookup::Moved,
@@ -240,7 +254,7 @@ fn look_again(
     indexes: Vec<Option<Arc<PageIndex>>>,
     complete: bool,
 ) -> Vec<(NoteId, Lookup)> {
-    let whole = complete.then(|| DocText::new(indexes.iter().map(|index| index.as_deref().map(PageIndex::folded))));
+    let whole = complete.then(|| DocText::joined(indexes.iter().map(|index| leaf(index.as_deref()))));
     pending
         .into_iter()
         .map(|(id, anchor)| {
@@ -296,7 +310,7 @@ fn note_id(prefix: &str, id: &NoteId) -> ElementId {
 
 /// The glyphs of page `page` (from 0) as the view has them: on the canvas in points, one page at a time in the drawn
 /// page's pixels (the page shown only). None while its text has not come.
-fn glyphs_of(pdf: &PdfPages, page: usize) -> Option<&[PageGlyph]> {
+pub(super) fn glyphs_of(pdf: &PdfPages, page: usize) -> Option<&[PageGlyph]> {
     if pdf.mode == ReadMode::OnePage {
         (page + 1 == pdf.page && !pdf.glyphs.is_empty()).then_some(pdf.glyphs.as_slice())
     } else {
@@ -306,7 +320,7 @@ fn glyphs_of(pdf: &PdfPages, page: usize) -> Option<&[PageGlyph]> {
 
 /// How many of `glyphs_of`'s units make a point on page `page` (from 0): 1 on the canvas, one page at a time the scale
 /// the page is drawn at.
-fn units_per_point(pdf: &PdfPages, page: usize) -> Option<f32> {
+pub(super) fn units_per_point(pdf: &PdfPages, page: usize) -> Option<f32> {
     if pdf.mode != ReadMode::OnePage {
         return Some(1.);
     }
@@ -316,7 +330,7 @@ fn units_per_point(pdf: &PdfPages, page: usize) -> Option<f32> {
 }
 
 /// The size in points of page `page` (from 0), as the view has it.
-fn page_size(pdf: &PdfPages, page: usize) -> Option<[f32; 2]> {
+pub(super) fn page_size(pdf: &PdfPages, page: usize) -> Option<[f32; 2]> {
     if pdf.mode == ReadMode::OnePage {
         let (sheets, _) = pdf.drawn.as_ref()?;
         let sheet = sheets.iter().find(|sheet| sheet.page == page + 1)?;

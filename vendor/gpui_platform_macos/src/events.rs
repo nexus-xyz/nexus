@@ -2,7 +2,7 @@ use gpui::{
     Capslock, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent,
     NavigationDirection, PinchEvent, Pixels, PlatformInput, PressureStage, ScrollDelta,
-    ScrollEvent, ScrollSource, TouchPhase, point, px,
+    ScrollEvent, ScrollSource, SmartZoomEvent, TouchPhase, point, px,
 };
 
 use crate::{
@@ -25,9 +25,54 @@ use objc2_app_kit::{
     NSModeSwitchFunctionKey, NSPageDownFunctionKey, NSPageUpFunctionKey, NSRightArrowFunctionKey,
     NSUpArrowFunctionKey,
 };
-use std::{borrow::Cow, ffi::c_void};
+use std::{
+    borrow::Cow,
+    ffi::c_void,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 pub(crate) const ESCAPE_KEY: u16 = 0x1b;
+
+// Nexus: a swipe within this many seconds of sideways scrolling is that scroll's tail (a zoomed
+// page panned sideways), not a request to go Back or Forward.
+const SWIPE_QUIET_AFTER_SIDEWAYS_SCROLL: f64 = 0.4;
+
+/// The event time (seconds, `NSEvent::timestamp`) of the last mostly sideways scroll, as `f64`
+/// bits. Events arrive on the main thread; the atomic only avoids `static mut`.
+static LAST_SIDEWAYS_SCROLL: AtomicU64 = AtomicU64::new(f64::NEG_INFINITY.to_bits());
+
+/// Remembers a scroll that moves more sideways than up or down.
+fn note_scroll(dx: f32, dy: f32, timestamp: f64) {
+    if dx.abs() > dy.abs() {
+        LAST_SIDEWAYS_SCROLL.store(timestamp.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// Seconds between `timestamp` and the last sideways scroll, if there was one.
+fn seconds_since_horizontal_scroll(timestamp: f64) -> Option<f64> {
+    let last = f64::from_bits(LAST_SIDEWAYS_SCROLL.load(Ordering::Relaxed));
+    last.is_finite().then(|| timestamp - last)
+}
+
+/// The Back or Forward a swipe event asks for. A trackpad's swipe carries no phase and a mouse's
+/// carries `Ended`; both count once. A swipe right after sideways scrolling does not count.
+fn swipe_direction(
+    phase: NSEventPhase,
+    delta_x: f64,
+    since_sideways_scroll: Option<f64>,
+) -> Option<NavigationDirection> {
+    if phase != NSEventPhase::None && phase != NSEventPhase::Ended {
+        return None;
+    }
+    if since_sideways_scroll.is_some_and(|s| s < SWIPE_QUIET_AFTER_SIDEWAYS_SCROLL) {
+        return None;
+    }
+    match delta_x {
+        x if x > 0.0 => Some(NavigationDirection::Back),
+        x if x < 0.0 => Some(NavigationDirection::Forward),
+        _ => None,
+    }
+}
 
 const BACKSPACE_KEY: u32 = 0x7f;
 const SPACE_KEY: u32 = b' ' as u32;
@@ -222,14 +267,15 @@ pub(crate) unsafe fn platform_input_from_native(
             }
             // Some mice (like Logitech MX Master) send navigation buttons as swipe events
             NSEventType::Swipe => {
-                let navigation_direction = match native_event.phase() {
-                    NSEventPhase::Ended => match native_event.deltaX() {
-                        x if x > 0.0 => Some(NavigationDirection::Back),
-                        x if x < 0.0 => Some(NavigationDirection::Forward),
-                        _ => return None,
-                    },
-                    _ => return None,
-                };
+                // Nexus: a trackpad's two- or three-finger swipe ("Swipe between pages") reaches
+                // `swipeWithEvent:` with no phase at all, so upstream's `Ended` check dropped it.
+                let since_horizontal_scroll =
+                    seconds_since_horizontal_scroll(native_event.timestamp());
+                let navigation_direction = swipe_direction(
+                    native_event.phase(),
+                    native_event.deltaX(),
+                    since_horizontal_scroll,
+                );
 
                 match navigation_direction {
                     Some(direction) => window_height.map(|window_height| {
@@ -247,6 +293,17 @@ pub(crate) unsafe fn platform_input_from_native(
                     _ => None,
                 }
             }
+            // Nexus: the two-finger double tap. AppKit detects it (when "Smart zoom" is on in
+            // the Trackpad settings) and sends no phase.
+            NSEventType::SmartMagnify => window_height.map(|window_height| {
+                PlatformInput::SmartZoom(SmartZoomEvent {
+                    position: point(
+                        px(native_event.locationInWindow().x as f32),
+                        window_height - px(native_event.locationInWindow().y as f32),
+                    ),
+                    modifiers: read_modifiers(native_event),
+                })
+            }),
             NSEventType::Magnify => window_height.map(|window_height| {
                 let phase = match native_event.phase() {
                     NSEventPhase::MayBegin | NSEventPhase::Began => TouchPhase::Started,
@@ -277,6 +334,8 @@ pub(crate) unsafe fn platform_input_from_native(
                     native_event.scrollingDeltaX() as f32,
                     native_event.scrollingDeltaY() as f32,
                 );
+                // Nexus: remember sideways scrolling, so a swipe that arrives with it is not Back.
+                note_scroll(raw_data.x, raw_data.y, native_event.timestamp());
 
                 let delta = if native_event.hasPreciseScrollingDeltas() {
                     ScrollDelta::Pixels(raw_data.map(px))
@@ -576,4 +635,55 @@ fn chars_for_modified_key(code: CGKeyCode, modifiers: u32) -> String {
         let _: () = msg_send![keyboard, release];
     }
     String::from_utf16(&buffer[..buffer_size]).unwrap_or_default()
+}
+
+// Nexus: tests for the swipe mapping.
+#[cfg(test)]
+mod swipe_tests {
+    use super::*;
+
+    #[test]
+    fn a_trackpad_swipe_with_no_phase_goes_back_or_forward() {
+        assert_eq!(
+            swipe_direction(NSEventPhase::None, 1.0, None),
+            Some(NavigationDirection::Back)
+        );
+        assert_eq!(
+            swipe_direction(NSEventPhase::None, -1.0, None),
+            Some(NavigationDirection::Forward)
+        );
+    }
+
+    #[test]
+    fn a_mouse_swipe_that_ended_still_goes_back_or_forward() {
+        assert_eq!(
+            swipe_direction(NSEventPhase::Ended, 1.0, None),
+            Some(NavigationDirection::Back)
+        );
+    }
+
+    #[test]
+    fn a_swipe_in_the_middle_of_a_gesture_or_with_no_direction_does_nothing() {
+        assert_eq!(swipe_direction(NSEventPhase::Changed, 1.0, None), None);
+        assert_eq!(swipe_direction(NSEventPhase::Cancelled, -1.0, None), None);
+        assert_eq!(swipe_direction(NSEventPhase::None, 0.0, None), None);
+    }
+
+    #[test]
+    fn a_swipe_right_after_sideways_scrolling_does_nothing() {
+        assert_eq!(swipe_direction(NSEventPhase::None, 1.0, Some(0.1)), None);
+        assert_eq!(
+            swipe_direction(NSEventPhase::None, 1.0, Some(1.0)),
+            Some(NavigationDirection::Back)
+        );
+    }
+
+    #[test]
+    fn only_mostly_sideways_scrolls_are_remembered() {
+        // The only test that writes the static.
+        note_scroll(1.0, 20.0, 5.0);
+        assert_eq!(seconds_since_horizontal_scroll(6.0), None);
+        note_scroll(30.0, 2.0, 10.0);
+        assert_eq!(seconds_since_horizontal_scroll(10.25), Some(0.25));
+    }
 }

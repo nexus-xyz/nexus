@@ -394,11 +394,40 @@ fn unicode(glyph: &hayro::hayro_interpret::font::Glyph<'_>) -> Option<String> {
     }
 }
 
+/// How far above the baseline, in ems, a line's band reaches at most: past the tallest letters (0.72 em) and brackets
+/// (0.75 em), short of an accent's own extent (a breve or acute reaches 0.75 to 0.95 em).
+const BAND_ABOVE: f64 = 0.74;
+
+/// How far below the baseline, in ems, a line's band reaches at most: a descender (0.2 em) and a bracket (0.25 em).
+const BAND_BELOW: f64 = 0.22;
+
+/// The band `(top, bottom)` of an upright glyph on `baseline`, from its run's ink band: the ink band cut to
+/// `BAND_ABOVE` and `BAND_BELOW`, so an accent on one letter does not lift the tints of the whole line. Rotated or
+/// mirrored text keeps its ink band.
+fn line_band(place: Affine, baseline: f64, em: f64, top: f64, bottom: f64) -> (f64, f64) {
+    let [a, b, c, d, _, _] = place.as_coeffs();
+    let upright = b.abs() <= a.abs() * 1e-3 && c.abs() <= d.abs() * 1e-3 && a > 0. && d < 0.;
+    if !upright {
+        return (top, bottom);
+    }
+    let (cut_top, cut_bottom) = (
+        top.max(baseline - BAND_ABOVE * em),
+        bottom.min(baseline + BAND_BELOW * em),
+    );
+    // A run wholly outside the band (a raised mark) keeps its ink.
+    if cut_top < cut_bottom {
+        (cut_top, cut_bottom)
+    } else {
+        (top, bottom)
+    }
+}
+
 /// The boxes of a run's glyphs, placed by `props.transform * glyph.transform()` as hayro draws them, and their font
 /// size. Across, a glyph runs from its origin to its ink's right edge, so the gap a word space leaves stays a gap
 /// (TeX writes no space glyphs: it moves the next word along). A glyph without ink (a space) runs to the next glyph's
-/// origin. Up and down, every glyph of the run spans the run's ink, from its highest to its lowest point, so a line
-/// is one even band. A run with no outline ink (Type3 glyphs) takes a band of the glyph's unit square.
+/// origin. Up and down, every glyph of the run spans the run's ink, from its highest to its lowest point, cut to
+/// `line_band`, so a line is one even band that an accent does not lift. A run with no outline ink (Type3 glyphs)
+/// takes a band of the glyph's unit square.
 fn boxes(run: &GlyphRun<'_, '_>, transform: Affine) -> Vec<([f32; 4], f32)> {
     use hayro::hayro_interpret::font::Glyph;
     use hayro::hayro_interpret::kurbo::Shape;
@@ -434,6 +463,10 @@ fn boxes(run: &GlyphRun<'_, '_>, transform: Affine) -> Vec<([f32; 4], f32)> {
             let left = placed[n] * Point::ZERO;
             // Outlines are in units of 1/1000 em (`hayro_font::UNITS_PER_EM`).
             let em = placed[n].determinant().abs().sqrt() * 1000.;
+            // The band is cut by the em upright: for upright text (the only text cut) the vertical scale alone, so
+            // horizontally squeezed text (`Tz`, a condensed matrix) keeps its capitals.
+            let em_up = placed[n].as_coeffs()[3].abs() * 1000.;
+            let (top, bottom) = line_band(placed[n], left.y, em_up, top, bottom);
             let right = match (inks[n], placed.get(n + 1)) {
                 (Some(ink), _) => ink.x1,
                 (None, Some(next)) => (*next * Point::ZERO).x,
@@ -539,7 +572,8 @@ pub(crate) mod tests {
         for (n, stream) in streams.iter().enumerate() {
             objects.push(format!(
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {} 0 R \
-                 /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> {} >>",
+                 /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> \
+                 /F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >> {} >>",
                 4 + 2 * n,
                 if n == 0 { first } else { "" }
             ));
@@ -648,6 +682,49 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn the_tints_of_a_line_with_accented_capitals_share_the_band_of_a_plain_line() {
+        use crate::reader;
+        // Helvetica in WinAnsi (`/F2`), 20 pt at half a pixel per point (10 px to the em): a plain line, and a line
+        // whose letters carry accents (É and Ã reach about 0.93 em, a plain capital 0.72).
+        let stream = "BT /F2 20 Tf 72 700 Td (HelloDad) Tj ET BT /F2 20 Tf 72 600 Td (Hello\\311\\303d) Tj ET";
+        let drawn = draw(Arc::new(pdf_of(1, stream)), 1, 306., 1.).expect("the page draws");
+        let texts: String = drawn.glyphs.iter().map(|glyph| glyph.text.as_str()).collect();
+        assert_eq!(texts, "HelloDadHello\u{c9}\u{c3}d", "the accents read as letters");
+        let (plain, accented) = (&drawn.glyphs[..8], &drawn.glyphs[8..]);
+        let em = accented[0].em;
+        let baseline = (792. - 600.) * 0.5;
+        for glyph in accented {
+            assert_eq!(
+                glyph.rect[1], accented[0].rect[1],
+                "one top on the line: {}",
+                glyph.text
+            );
+            assert_eq!(
+                glyph.rect[3], accented[0].rect[3],
+                "one bottom on the line: {}",
+                glyph.text
+            );
+        }
+        assert!(
+            accented[0].rect[1] >= baseline - 0.75 * em,
+            "the accents' extent is left out of the band: {:?}",
+            accented[0].rect
+        );
+        // The tints of the plain line and of the accented one are the same height, and the accented glyphs still
+        // count as hits where their letter is.
+        let height = |boxes: &[[f32; 4]]| boxes[0][3] - boxes[0][1];
+        let tint = reader::line_boxes(accented, 0, accented.len() - 1);
+        let plain_tint = reader::line_boxes(plain, 0, plain.len() - 1);
+        assert_eq!(tint.len(), 1);
+        assert!(
+            (height(&tint) - height(&plain_tint)).abs() < 0.5,
+            "{tint:?} vs {plain_tint:?}"
+        );
+        let hit = reader::glyph_at(accented, accented[6].rect[0] + 1., baseline - 0.3 * em);
+        assert_eq!(hit, Some(6), "the Ã still hits on its letter");
+    }
+
     /// A page of four stacked rows of plots, from 92 to 522 points down, and a caption under them.
     const TALL_FIGURE: &str = "0.8 g 100 600 400 100 re f 100 490 400 100 re f 100 380 400 100 re f \
                                100 270 400 100 re f \
@@ -725,6 +802,171 @@ pub(crate) mod tests {
             println!("  fixed {:?}", band((width, height), lands, &glyphs, &[]));
             println!("  whole {:?}", band((width, height), lands, &glyphs, &ink));
         }
+    }
+
+    /// Each page of `bytes`: its glyphs, the boxes it draws besides text, and its height.
+    fn read_pages(bytes: Vec<u8>) -> Vec<(Vec<PageGlyph>, Vec<[f32; 4]>, f32)> {
+        let pdf = Pdf::new(Arc::new(bytes)).expect("the PDF reads");
+        pdf.pages()
+            .iter()
+            .map(|sheet| {
+                let (_, glyphs, ink) = content_of(sheet, sheet.initial_transform(true).to_kurbo());
+                (glyphs, ink, sheet.render_dimensions().1)
+            })
+            .collect()
+    }
+
+    /// The text of a selection from the first glyph of page 1 to the last of page `pages`, as copying gives it.
+    fn copied(read: &[(Vec<PageGlyph>, Vec<[f32; 4]>, f32)]) -> String {
+        use crate::reader::{Mark, Page, text_across};
+        let first = Mark { page: 0, glyph: 0 };
+        let last = Mark {
+            page: read.len() - 1,
+            glyph: read[read.len() - 1].0.len() - 1,
+        };
+        text_across(first, last, |n| {
+            read.get(n).map_or(Page::default(), |(glyphs, ink, height)| Page {
+                glyphs,
+                height: *height,
+                ink,
+            })
+        })
+    }
+
+    /// The whole text of `read` as passages anchor to it (`DocText`).
+    fn anchored(read: &[(Vec<PageGlyph>, Vec<[f32; 4]>, f32)]) -> crate::pdf_anchor::DocText {
+        use crate::pdf_anchor::{DocText, Leaf};
+        let indexes: Vec<crate::pdf_find::PageIndex> = read
+            .iter()
+            .map(|(glyphs, _, _)| crate::pdf_find::PageIndex::of(glyphs))
+            .collect();
+        DocText::joined(indexes.iter().map(|index| Leaf {
+            text: Some(index.folded()),
+            lead: index.lead(),
+        }))
+    }
+
+    const BROKEN: &str = "BT /F1 12 Tf 72 700 Td (Deep networks learn a word hyphen-) Tj ET";
+
+    #[test]
+    fn a_word_hyphenated_over_a_page_break_copies_whole_when_the_next_page_opens_with_a_figure_and_its_caption() {
+        // A drawing with a label in it, then its caption in a smaller size, then the body that goes on.
+        let next = "0.9 g 72 500 300 150 re f 0 g BT /F1 12 Tf 90 560 Td (loss) Tj ET \
+                    BT /F1 9 Tf 72 480 Td (Figure 3.1 A shallow network of a few) Tj 0 -11 Td (layers.) Tj ET \
+                    BT /F1 12 Tf 72 440 Td (ated and read whole.) Tj 0 -16 Td (A second line.) Tj ET";
+        let read = read_pages(pdf_pages(&[BROKEN, next]));
+        assert_eq!(
+            copied(&read),
+            "Deep networks learn a word hyphenated loss Figure 3.1 A shallow network of a few layers. and read whole. A second line."
+        );
+    }
+
+    #[test]
+    fn a_page_that_opens_with_a_capital_after_a_hyphen_keeps_the_hyphen_and_a_new_sentence_is_not_joined() {
+        let next = "BT /F1 9 Tf 72 700 Td (Figure 3.1 A caption.) Tj ET BT /F1 12 Tf 72 660 Td (Bayesian methods start here.) Tj ET";
+        let read = read_pages(pdf_pages(&[BROKEN, next]));
+        assert_eq!(
+            copied(&read),
+            "Deep networks learn a word hyphen- Figure 3.1 A caption. Bayesian methods start here."
+        );
+    }
+
+    #[test]
+    fn the_documents_text_joins_a_hyphenated_word_over_a_page_break_past_a_header_and_a_caption() {
+        let next = "BT /F1 12 Tf 72 760 Td (40 3 Shallow neural networks) Tj ET \
+                    BT /F1 9 Tf 72 700 Td (Figure 3.1 A shallow network.) Tj ET \
+                    BT /F1 12 Tf 72 660 Td (ated and read whole.) Tj ET";
+        let doc = anchored(&read_pages(pdf_pages(&[BROKEN, next])));
+        assert!(
+            doc.whole()
+                .starts_with("deep networks learn a word hyphenated 40 3 shallow neural networks figure 3.1"),
+            "{:?}",
+            doc.whole()
+        );
+        assert_eq!(doc.page(1), "deep networks learn a word hyphenated");
+        assert!(doc.page(2).ends_with("ated and read whole."));
+    }
+
+    #[test]
+    fn the_documents_text_joins_a_hyphenated_word_whole_when_the_next_page_opens_with_its_end() {
+        let doc = anchored(&read_pages(pdf_pages(&[
+            BROKEN,
+            "BT /F1 12 Tf 72 700 Td (ated and read whole.) Tj ET",
+        ])));
+        assert_eq!(doc.whole(), "deep networks learn a word hyphenated and read whole.");
+        assert_eq!(doc.page(1), "deep networks learn a word hyphen");
+        assert_eq!(doc.page(2), "ated and read whole.");
+    }
+
+    /// Words hyphenated over a page break in a real book, and how many of them copying and the document's text join
+    /// whole: `PDF_BENCH=book.pdf cargo test -p nexus-desktop-side -- pdf::tests::real_book_hyphen_breaks --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_book_hyphen_breaks() {
+        use crate::reader::{self, Mark, Page, text_between};
+        let Ok(path) = std::env::var("PDF_BENCH") else {
+            return;
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let read = read_pages(bytes);
+        let leaf = |n: usize| {
+            read.get(n).map_or(Page::default(), |(glyphs, ink, height)| Page {
+                glyphs,
+                height: *height,
+                ink,
+            })
+        };
+        let (mut breaks, mut copy_whole, mut doc_whole) = (0, 0, 0);
+        let doc = anchored(&read);
+        for at in 0..read.len().saturating_sub(1) {
+            let glyphs = &read[at].0;
+            let running = reader::running_lines(at, leaf);
+            let last = reader::lines(glyphs)
+                .into_iter()
+                .filter(|line| !running.contains(line))
+                .max_by(|a, b| glyphs[a.0].rect[1].total_cmp(&glyphs[b.0].rect[1]));
+            let Some((first, end)) = last else { continue };
+            let line = text_between(glyphs, first, end);
+            if !reader::broken(&line) {
+                continue;
+            }
+            breaks += 1;
+            let tail = line.split(' ').next_back().unwrap_or_default().to_string();
+            let stem = tail.trim_end_matches(['-', '\u{2010}', '\u{ad}']).to_string();
+            let from = Mark { page: at, glyph: 0 };
+            // Up to two pages on: a page of nothing but a figure may part the word from its end.
+            let stop = (at + 2).min(read.len() - 1);
+            let to = Mark {
+                page: stop,
+                glyph: read[stop].0.len().saturating_sub(1),
+            };
+            let copy = reader::text_across(from, to, leaf);
+            // The word whole where the next page has its end; where only a later page has it (a page of a figure
+            // between), the hyphen gone and a space not after it. Other line breaks on the pages copy as they read.
+            let resume = reader::resumes(leaf(at + 1), &reader::running_lines(at + 1, leaf));
+            let copy_ok = match resume {
+                reader::Resume::Word(from, to) => {
+                    copy.contains(&format!("{stem}{}", text_between(&read[at + 1].0, from, to)))
+                }
+                _ => !copy.contains(&format!("{tail} ")),
+            };
+            let doc_ok = !reader::broken(doc.page(at + 1));
+            copy_whole += usize::from(copy_ok);
+            doc_whole += usize::from(doc_ok);
+            let resumed = match resume {
+                reader::Resume::Word(from, to) => text_between(&read[at + 1].0, from, to),
+                other => format!("{other:?}"),
+            };
+            println!(
+                "page {}: ends {tail:?}, continues {resumed:?}; copy {}, doc {}",
+                at + 1,
+                if copy_ok { "joined" } else { "NOT joined" },
+                if doc_ok { "joined" } else { "NOT joined" }
+            );
+        }
+        println!("{breaks} breaks: copy joins {copy_whole} of {breaks}, the document text {doc_whole} of {breaks}");
     }
 
     #[test]

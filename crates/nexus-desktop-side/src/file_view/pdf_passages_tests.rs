@@ -293,8 +293,8 @@ fn a_highlight_across_a_page_break_tints_its_share_of_each_page_and_flags_its_fi
             panic!("a passage");
         };
         assert_eq!(passage.text, "deep ones generalize better with fewer");
-        // The anchor reads the pages' folded texts joined by a space, as find indexes each page on its own.
-        assert_eq!(passage.anchor.quote.exact, "deep ones gener- alize better with fewer");
+        // The anchor reads the pages' folded texts joined by a space, a word broken over the break whole.
+        assert_eq!(passage.anchor.quote.exact, "deep ones generalize better with fewer");
         assert_eq!((passage.anchor.position.page, passage.at.page), (1, 1));
         let (first, second) = (drawn(view, 0), drawn(view, 1));
         assert!(

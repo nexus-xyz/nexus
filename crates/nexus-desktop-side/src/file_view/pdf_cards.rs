@@ -193,6 +193,17 @@ impl PdfNotes {
             || self.selected.is_some()
     }
 
+    /// The note `id` is gone without a delete (an import taken back): its typing, drag and menu go with it.
+    pub(super) fn forget_card(&mut self, id: &NoteId) {
+        if self.editing() == Some(id) {
+            self.cards.editing = None;
+        }
+        if self.cards.drag.as_ref().is_some_and(|drag| &drag.id == id) {
+            self.cards.drag = None;
+        }
+        self.cards.menu = None;
+    }
+
     /// The note being typed in.
     pub(super) fn editing(&self) -> Option<&NoteId> {
         self.cards.editing.as_ref().map(|editing| &editing.id)

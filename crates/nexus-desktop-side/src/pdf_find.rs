@@ -10,6 +10,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::pdf::PageGlyph;
+use super::pdf_anchor::Lead;
 use super::reader;
 
 /// Shorter queries find nothing: one letter matches nearly every line.
@@ -53,12 +54,39 @@ pub struct PageIndex {
     folded: String,
     /// Where each glyph starts, in `folded` and in `text`.
     starts: Vec<(u32, u32)>,
+    /// What the page says of a word the page before broke (`reader::resumes`): its first body line's first word, folded,
+    /// and whether it is the page's first text.
+    lead: Held,
+}
+
+/// `pdf_anchor::Lead` as a page index keeps it.
+#[derive(Debug, Default)]
+enum Held {
+    Word(String, bool),
+    New,
+    #[default]
+    Nothing,
 }
 
 impl PageIndex {
-    /// Index the page whose glyphs are `glyphs`, in the order it draws them.
+    /// Index the page whose glyphs are `glyphs`, in the order it draws them. Pages are indexed from their text alone,
+    /// in any drawing unit, so a passage anchors the same wherever the page was read.
     pub fn of(glyphs: &[PageGlyph]) -> Self {
         let mut index = Self::default();
+        index.lead = match reader::resumes(
+            reader::Page {
+                glyphs,
+                ..Default::default()
+            },
+            &[],
+        ) {
+            reader::Resume::Word(from, to) => {
+                let word: String = glyphs[from..=to].iter().map(|glyph| glyph.text.as_str()).collect();
+                Held::Word(fold(&word), from == 0)
+            }
+            reader::Resume::New => Held::New,
+            reader::Resume::Nothing => Held::Nothing,
+        };
         for (n, glyph) in glyphs.iter().enumerate() {
             if let Some(before) = n.checked_sub(1).map(|before| &glyphs[before]) {
                 if reader::new_line(before, glyph) && index.broken_word() && glyph.text.starts_with(char::is_lowercase)
@@ -91,9 +119,17 @@ impl PageIndex {
     /// Whether the text ends on a hyphen after a letter: a word broken at the line's end, if the next line goes on in
     /// lower case.
     fn broken_word(&self) -> bool {
-        let mut back = self.text.chars().rev();
-        let hyphen = back.next().is_some_and(|c| matches!(c, '-' | '\u{2010}' | '\u{ad}'));
-        hyphen && back.next().is_some_and(char::is_alphabetic) && self.folded.ends_with(['-', '\u{2010}', '\u{ad}'])
+        reader::broken(&self.text) && self.folded.ends_with(['-', '\u{2010}', '\u{ad}'])
+    }
+
+    /// What the page says of a word the page before broke at its end: where it goes on, if here. See
+    /// `DocText::joined`.
+    pub fn lead(&self) -> Lead<'_> {
+        match &self.lead {
+            Held::Word(word, first) => Lead::Word(word, *first),
+            Held::New => Lead::New,
+            Held::Nothing => Lead::Nothing,
+        }
     }
 
     /// Whether the page has text to search: a scan has none.

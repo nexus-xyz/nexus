@@ -99,8 +99,14 @@ pub fn line_boxes(glyphs: &[PageGlyph], a: usize, b: usize) -> Vec<[f32; 4]> {
     let mut boxes: Vec<[f32; 4]> = Vec::new();
     let mut last: Option<&PageGlyph> = None;
     for glyph in glyphs.iter().take(end + 1).skip(start) {
+        // A mark drawn as a glyph of its own (a comma below, a combining accent) sits inside the line it marks, though
+        // its box alone reads as a line of its own: it joins the line, rather than tinting over it a second time.
+        let within = |line: &[f32; 4]| {
+            let middle = (glyph.rect[1] + glyph.rect[3]) / 2.;
+            middle > line[1] && middle < line[3] && glyph.rect[0] < line[2]
+        };
         match (boxes.last_mut(), last) {
-            (Some(line), Some(before)) if !new_line(before, glyph) => {
+            (Some(line), Some(before)) if !new_line(before, glyph) || within(line) => {
                 line[0] = line[0].min(glyph.rect[0]);
                 line[1] = line[1].min(glyph.rect[1]);
                 line[2] = line[2].max(glyph.rect[2]);
@@ -132,6 +138,110 @@ pub fn span_on(a: Mark, b: Mark, page: usize, count: usize) -> Option<(usize, us
 pub struct Page<'a> {
     pub glyphs: &'a [PageGlyph],
     pub height: f32,
+    /// The boxes of what else the page draws (`PageText::ink`); empty when not known.
+    pub ink: &'a [[f32; 4]],
+}
+
+/// A figure's drawing is an ink box this many times a line's height, or taller; rules and underlines are not.
+const FIGURE: f32 = 3.;
+
+/// How far a caption's next line may differ in size from its first, as a share of it, and still be the caption's.
+const CAPTION_SIZE: f32 = 0.08;
+
+/// Whether `text` opens a caption: a label and a number ("Figure 3.1", "Fig. 3", "Table 2").
+fn captions(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let label = words.next().unwrap_or_default().trim_end_matches('.');
+    matches!(label, "Figure" | "Fig" | "Table" | "Algorithm")
+        && words
+            .next()
+            .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Whether a line that does not start in lower case reads as a running header or footer: it starts or ends with a
+/// number ("38 3 Shallow neural networks", "3.1 Universal approximation 39").
+fn numbered(text: &str) -> bool {
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    digit(text.chars().next()) || digit(text.chars().next_back())
+}
+
+/// What a page's first body text says of a word the page before broke with a hyphen (`resumes`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Resume {
+    /// The word goes on here: the first and last glyph of its end, the first word of the first body line.
+    Word(usize, usize),
+    /// The body opens with a capital or a symbol: a new sentence, so the hyphen stays.
+    New,
+    /// The page has no body text, only what is passed over (a figure and its caption, say), so the word goes on at the
+    /// next page that has some.
+    #[default]
+    Nothing,
+}
+
+/// Where the text of `page` that goes on from the page before begins: the first body line in reading order, when it
+/// starts in lower case, its first word. The lines before it that belong to something else are passed over: a running
+/// header or footer (`running`, each its first and last glyph, and any line that starts or ends with a number), the
+/// lines a figure's drawing holds (`Page::ink`, when known), and a caption ("Figure 3.1 …") with the lines after it
+/// of the same size.
+pub fn resumes(page: Page<'_>, running: &[(usize, usize)]) -> Resume {
+    let glyphs = page.glyphs;
+    let mut caption: Option<f32> = None;
+    for (first, last) in lines(glyphs) {
+        if running.iter().any(|&(from, to)| first >= from && last <= to) {
+            continue;
+        }
+        let ink = line_boxes(glyphs, first, last);
+        let (left, right) = (
+            ink.iter().map(|line| line[0]).fold(f32::MAX, f32::min),
+            ink.iter().map(|line| line[2]).fold(f32::MIN, f32::max),
+        );
+        let (top, bottom) = (
+            ink.iter().map(|line| line[1]).fold(f32::MAX, f32::min),
+            ink.iter().map(|line| line[3]).fold(f32::MIN, f32::max),
+        );
+        let tall = (bottom - top).max(1.);
+        let drawn = page
+            .ink
+            .iter()
+            .any(|b| b[3] - b[1] >= tall * FIGURE && b[0] <= left && b[2] >= right && b[1] <= top && b[3] >= bottom);
+        if drawn {
+            continue;
+        }
+        let text = text_between(glyphs, first, last);
+        let em = glyphs[first].em;
+        if captions(&text) {
+            caption = Some(em);
+            continue;
+        }
+        if let Some(size) = caption {
+            if (em - size).abs() <= size * CAPTION_SIZE {
+                continue;
+            }
+            caption = None;
+        }
+        if !text.starts_with(char::is_lowercase) {
+            if numbered(&text) {
+                continue;
+            }
+            return Resume::New;
+        }
+        let mut end = first;
+        while end < last
+            && !parted(&glyphs[end], &glyphs[end + 1])
+            && !glyphs[end + 1].text.starts_with(char::is_whitespace)
+        {
+            end += 1;
+        }
+        return Resume::Word(first, end);
+    }
+    Resume::Nothing
+}
+
+/// Whether `text` ends on a word broken by a hyphen after a letter, as a line's end or a page's.
+pub fn broken(text: &str) -> bool {
+    let mut back = text.chars().rev();
+    back.next().is_some_and(|c| matches!(c, '-' | '\u{2010}' | '\u{ad}'))
+        && back.next().is_some_and(char::is_alphabetic)
 }
 
 /// How far into a page from its top or bottom edge a running header or footer sits, as a share of the page's height.
@@ -143,7 +253,7 @@ const BAND: f32 = 0.15;
 pub const AROUND: usize = 2;
 
 /// The lines of `glyphs`, each its first and last glyph, in the order the page draws them.
-fn lines(glyphs: &[PageGlyph]) -> Vec<(usize, usize)> {
+pub(crate) fn lines(glyphs: &[PageGlyph]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut start = 0;
     for n in 1..=glyphs.len() {
@@ -253,6 +363,8 @@ fn text_without(glyphs: &[PageGlyph], first: usize, last: usize, dropped: &[(usi
 pub fn text_across<'a>(a: Mark, b: Mark, page: impl Fn(usize) -> Page<'a>) -> String {
     let (from, to) = (a.min(b), a.max(b));
     let mut out = String::new();
+    // Where in `out` a broken word's hyphen is, while the pages after it have no body text to go on at.
+    let mut open: Option<usize> = None;
     for at in from.page..=to.page {
         let on = page(at).glyphs;
         let Some((first, last)) = span_on(from, to, at, on.len()) else {
@@ -263,22 +375,41 @@ pub fn text_across<'a>(a: Mark, b: Mark, page: impl Fn(usize) -> Page<'a>) -> St
         } else {
             running_lines(at, &page)
         };
+        // A word broken at the end of what came before goes on at the first body line of the first page that has one,
+        // which a header, a figure or a caption may precede.
+        let hyphen = open.take().or_else(|| {
+            let end = out.chars().next_back().filter(|_| broken(&out))?;
+            Some(out.len() - end.len_utf8())
+        });
+        let resume = hyphen.map(|_| resumes(page(at), &dropped));
+        if let (Some(hyphen), Some(Resume::Word(word_first, word_last))) = (hyphen, resume)
+            && word_first >= first
+            && word_last <= last
+        {
+            let mut apart = dropped.clone();
+            apart.push((word_first, word_last));
+            apart.sort_unstable();
+            let text = text_without(on, first, last, &apart);
+            let end = hyphen + out[hyphen..].chars().next().map_or(0, char::len_utf8);
+            out.replace_range(hyphen..end, &text_between(on, word_first, word_last));
+            if !text.is_empty() {
+                out.push(' ');
+                out.push_str(&text);
+            }
+            continue;
+        }
         let text = text_without(on, first, last, &dropped);
         if text.is_empty() {
+            open = hyphen;
             continue;
         }
         if !out.is_empty() {
-            let mut back = out.chars().rev();
-            let hyphen = back.next().filter(|c| matches!(c, '-' | '\u{2010}' | '\u{ad}'));
-            let broken = back.next().is_some_and(char::is_alphabetic);
-            match hyphen {
-                Some(hyphen) if broken && text.starts_with(char::is_lowercase) => {
-                    out.truncate(out.len() - hyphen.len_utf8());
-                }
-                _ => out.push(' '),
-            }
+            out.push(' ');
         }
         out.push_str(&text);
+        if resume == Some(Resume::Nothing) {
+            open = hyphen;
+        }
     }
     out
 }
@@ -339,6 +470,20 @@ mod tests {
         assert_eq!(boxes[1], [0., 20., 80., 32.]);
     }
 
+    #[test]
+    fn a_comma_below_drawn_as_its_own_glyph_joins_its_line_and_is_tinted_once() {
+        // "Oneaţă": the comma under the t is a glyph of its own, low in the line, over the t.
+        let mut glyphs = line("Oneat", 0., 0.);
+        glyphs.push(PageGlyph {
+            text: "\u{326}".into(),
+            rect: [42., 8., 47., 14.],
+            em: 12.,
+        });
+        glyphs.extend(line("a", 50., 0.));
+        let boxes = line_boxes(&glyphs, 0, glyphs.len() - 1);
+        assert_eq!(boxes, vec![[0., 0., 60., 14.]]);
+    }
+
     /// How tall the test pages are: 800 px, so their top and bottom bands end 120 px in.
     const TALL: f32 = 800.;
 
@@ -369,6 +514,7 @@ mod tests {
         move |n| Page {
             glyphs: book.get(n).map_or(&[], Vec::as_slice),
             height: TALL,
+            ink: &[],
         }
     }
 

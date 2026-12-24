@@ -145,6 +145,17 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   `map_or_default` is unstable on the pinned Rust (1.97), so the macOS build failed without this.
 - `gpui_platform_macos/src/window.rs`: a window with no title bar gets `NSWindowStyleMask::Resizable` when
   `is_resizable` is set. Upstream drops it, so the panel did not resize from its edges on macOS.
+- Smart zoom, the trackpad's two-finger double tap. `gpui_platform_macos/src/window.rs` registers
+  `smartMagnifyWithEvent:` (without it AppKit never sends the gesture) and counts the event as pointer input.
+  `gpui_platform_macos/src/events.rs` turns `NSEventType::SmartMagnify` into the new `PlatformInput::SmartZoom`.
+  `gpui/src/interactive.rs` has `SmartZoomEvent { position, modifiers }` and the variant, and handles it in each
+  match. `gpui/src/window.rs` scales its position by the app's zoom and tracks the pointer from it.
+  `gpui/src/elements/div.rs` has `on_smart_zoom`, as `on_pinch`. The PDF reader uses it
+  (`crates/nexus-desktop-side/src/file_view/pdf_smart_zoom.rs`). Other platforms never send it.
+- `gpui_platform_macos/src/events.rs`: the trackpad's two- or three-finger swipe ("Swipe between pages") becomes
+  the Back or Forward mouse button. Upstream took a swipe only with phase `Ended`, which a trackpad's swipe never
+  has, so it was dropped. A swipe within 0.4 s of a mostly sideways scroll is dropped too (a zoomed page panned
+  sideways). Tests: `swipe_tests`.
 - `gpui_platform_apple/src/shaders.metal` and `metal_renderer.rs`: a surface can also be a one-plane BGRA pixel buffer
   (`kCVPixelFormatType_32BGRA`), a web page's frame. Its own pipeline (`surface_bgra_fragment`) samples it as
   `BGRA8Unorm`, as an image's bytes. A surface the renderer can't draw is skipped, logged once per format. Upstream

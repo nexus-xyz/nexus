@@ -666,6 +666,30 @@ impl SidePane {
         self.browsers.get(&self.browser_key())
     }
 
+    /// The selection of the PDF the Files tool shows, for Ask (`side_chat/pdf_ask.rs`); none without a Files tool.
+    pub(in crate::workspace) fn pdf_to_ask(&self, cx: &mut App) -> Option<crate::side::file_view::PdfAsk> {
+        let files = self.files.clone()?;
+        Some(files.update(cx, |files, cx| files.ask_pdf(cx)))
+    }
+
+    /// Check an answer's page citations against a PDF (`side_chat/pdf_follow.rs`): the one `named` (the path an Ask
+    /// draft carries), else the PDF the Files tool shows. None without either.
+    pub(in crate::workspace) fn cite_pdf_answer(
+        &self,
+        named: Option<String>,
+        answer: String,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Task<Option<(String, String)>>> {
+        let files = self.files.clone()?;
+        let path = match named {
+            Some(path) => path,
+            None => files.read(cx).open_pdf_path(cx)?,
+        };
+        let checked = files.update(cx, |files, cx| files.cite_answer(path, answer.clone(), window, cx));
+        Some(cx.spawn(async move |_| checked.await.map(|rendered| (answer, rendered))))
+    }
+
     /// Whether Changes and Files show: a session's or a project's folder.
     fn has_folder(&self) -> bool {
         matches!(self.scope, Some(Scope::Session(_) | Scope::Project(_)))
@@ -1012,6 +1036,30 @@ impl Workspace {
         self.sync_side(window, cx);
         if let Some(files) = &self.side.files {
             files.update(cx, |files, cx| files.open_at(path, line, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Show the quote a link in an answer names: the Files tool opens on its PDF (unless it is open) and goes to it
+    /// (`side_chat/pdf_follow.rs`).
+    pub(in crate::workspace) fn follow_pdf_quote(
+        &mut self,
+        link: &crate::side::file_view::QuoteLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self
+            .side
+            .files
+            .as_ref()
+            .is_some_and(|files| files.read(cx).has_view(&link.path, cx));
+        if open {
+            self.show_tool(Tool::Files, false, window, cx);
+        } else {
+            self.open_in_files(link.path.clone(), None, window, cx);
+        }
+        if let Some(files) = self.side.files.clone() {
+            files.update(cx, |files, cx| files.follow_quote(link, window, cx));
         }
         cx.notify();
     }
@@ -1554,9 +1602,14 @@ impl Workspace {
             let place = self.scope_place(&scope);
             let state = self.side.project_editor.restore().unwrap_or_default();
             let account = self.account_gateway();
-            self.side.files = Some(
-                cx.new(|cx| Files::for_workspace(place, state, std::sync::Arc::new(|| true), account, window, cx)),
-            );
+            let files =
+                cx.new(|cx| Files::for_workspace(place, state, std::sync::Arc::new(|| true), account, window, cx));
+            // An answer that found no PDF waits for one to open here (`side_chat/pdf_follow.rs`).
+            cx.observe_in(&files, window, |_, _, window, cx| {
+                super::side_chat::pdf_files_changed(window, cx)
+            })
+            .detach();
+            self.side.files = Some(files);
             if self.side.server.is_some() {
                 // A machine session's pane can move to a window from its first frame.
                 self.side.files_key = self.selected_files_key(cx);

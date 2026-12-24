@@ -1,8 +1,9 @@
 //! The PDF reader's page themes: Light (the page as drawn), Sepia (warm paper, dark brown ink) and Dark (near-black
 //! paper, light grey ink). A page is recoloured on the render thread right after it draws, before the view keeps it,
 //! so a theme never parses or draws the PDF again. Each pixel's lightness moves onto the theme's scale from paper to
-//! ink (white becomes the paper, black the ink) while its hue and chroma stay, in OKLab: on Dark a light colour turns
-//! dark and a dark one light, so a figure's colours stay recognisable instead of turning into a photo negative, and on
+//! ink (white becomes the paper, black the ink) while its hue and chroma stay, in OKLab: on Dark paper, text and greys
+//! turn their lightness over, but a colour fill (chroma above a small threshold) keeps its own lightness, gently
+//! lifted, so a pale cyan stays a cyan instead of turning dark teal and a figure is not a photo negative, and on
 //! Sepia a colour keeps its own hue over the warm paper. Grey pixels (most of a page: paper and text) map through a
 //! table of 256, coloured ones through a table over their colour at 6 bits a channel, each made once on first use
 //! (25 to 60 ms, on the render thread). Measured on a 541-page textbook (release build, Apple silicon), a page at the
@@ -166,7 +167,19 @@ struct Mapping {
     paper: [f32; 3],
     ink: [f32; 3],
     chroma: f32,
+    /// Whether coloured pixels keep their own lightness (gently lifted) instead of turning it over.
+    keeps_colour: bool,
 }
+
+/// Below this OKLab chroma a pixel is paper, text or grey and its lightness turns over with the theme; above
+/// `COLOUR_FULL` it is a colour fill and keeps its own lightness; in between the two blend smoothly.
+const COLOUR_FROM: f32 = 0.012;
+const COLOUR_FULL: f32 = 0.045;
+
+/// A colour fill's lightness on Dark: its own, squeezed into `LIFT_FLOOR..LIFT_FLOOR + LIFT_RANGE` so a deep colour
+/// still reads on the dark page and a pale one stays pale without glaring.
+const LIFT_FLOOR: f32 = 0.35;
+const LIFT_RANGE: f32 = 0.5;
 
 impl Mapping {
     fn of(theme: Theme) -> Self {
@@ -174,6 +187,7 @@ impl Mapping {
             paper: oklab(srgb_of(theme.paper())),
             ink: oklab(srgb_of(theme.ink())),
             chroma: if theme == Theme::Dark { 0.85 } else { 1. },
+            keeps_colour: theme == Theme::Dark,
         }
     }
 
@@ -182,11 +196,21 @@ impl Mapping {
         let [l, a, b] = oklab(rgb);
         let inked = (1. - l).clamp(0., 1.);
         let along = |paper: f32, ink: f32| paper + (ink - paper) * inked;
-        let out = rgb_of([
+        let mut out = [
             along(self.paper[0], self.ink[0]),
             along(self.paper[1], self.ink[1]) + a * self.chroma,
             along(self.paper[2], self.ink[2]) + b * self.chroma,
-        ]);
+        ];
+        if self.keeps_colour {
+            let t = ((a.hypot(b) - COLOUR_FROM) / (COLOUR_FULL - COLOUR_FROM)).clamp(0., 1.);
+            let weight = t * t * (3. - 2. * t);
+            let lifted = LIFT_FLOOR + LIFT_RANGE * l.clamp(0., 1.);
+            out[0] += (lifted - out[0]) * weight;
+            // The paper's and ink's own slight tint would pull a pale colour's hue; a fill keeps just its own.
+            out[1] = a * self.chroma + (out[1] - a * self.chroma) * (1. - weight);
+            out[2] = b * self.chroma + (out[2] - b * self.chroma) * (1. - weight);
+        }
+        let out = rgb_of(out);
         out.map(|channel| (channel.clamp(0., 1.) * 255. + 0.5) as u8)
     }
 }
@@ -330,10 +354,64 @@ mod tests {
                 "{theme:?} blue: {r} {g} {b}"
             );
         }
-        // Dark turns lightness over, not the colour: a pale yellow becomes a dark one, not a negative's blue.
+        // Dark turns lightness over for paper and text, not the colour: a pale yellow fill stays a yellow, not a
+        // negative's blue, and keeps reading on the dark page.
         let [r, g, b] = recoloured(Theme::Dark, [250, 240, 150]);
         assert!(r > b && g > b, "{r} {g} {b}");
-        assert!(luminance(unit([r, g, b])) < 0.2);
+    }
+
+    /// A mixed page of 2.7 MP: paper, text, greys and colour fills.
+    fn sample_page() -> Vec<u8> {
+        let mut page = Vec::with_capacity(2_700_000 * 4);
+        for n in 0..2_700_000u32 {
+            let rgb = match n % 16 {
+                0..=9 => [255; 3],
+                10..=11 => [(n % 251) as u8; 3],
+                12 => [190, 240, 245],
+                13 => [250, 240, 150],
+                14 => [(n % 200) as u8, 60, 220],
+                _ => [0; 3],
+            };
+            page.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        }
+        page
+    }
+
+    #[test]
+    fn recolouring_a_full_page_stays_cheap() {
+        let page = sample_page();
+        let mut best = f32::MAX;
+        for _ in 0..7 {
+            let mut copy = page.clone();
+            let start = std::time::Instant::now();
+            Theme::Dark.recolour(&mut copy, true);
+            best = best.min(start.elapsed().as_secs_f32() * 1000.);
+        }
+        eprintln!("dark recolour of 2.7 MP: {best:.1} ms");
+        // Debug builds are far slower than release; this only catches a table that stopped being a lookup.
+        assert!(best < 400., "{best:.1} ms");
+    }
+
+    fn hue_degrees(rgb: [u8; 3]) -> f32 {
+        let [_, a, b] = oklab(unit(rgb));
+        b.atan2(a).to_degrees()
+    }
+
+    #[test]
+    fn on_dark_a_pale_colour_keeps_its_hue_and_is_not_darker_than_mid_while_greys_map_as_before() {
+        // Colours on the table's 6-bit grid, so the table's rounding does not add to the hue the mapping keeps.
+        for pale in [[194, 243, 247], [251, 243, 151], [247, 202, 206], [202, 247, 206]] {
+            let out = recoloured(Theme::Dark, pale);
+            let turn = (hue_degrees(out) - hue_degrees(pale) + 540.) % 360. - 180.;
+            assert!(turn.abs() < 4., "{pale:?} -> {out:?}: hue turned {turn:.1} degrees");
+            assert!(oklab(unit(out))[0] >= 0.5, "{pale:?} -> {out:?} is darker than mid");
+        }
+        // Greys keep the lightness-turning map: a light grey is dark, a dark one light.
+        let map = Mapping::of(Theme::Dark);
+        for value in [0u8, 30, 128, 220, 255] {
+            let want = map.colour([f32::from(value) / 255.; 3]);
+            assert_eq!(recoloured(Theme::Dark, [value; 3]), want, "grey {value}");
+        }
     }
 
     #[test]
