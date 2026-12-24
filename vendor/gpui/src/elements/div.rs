@@ -830,6 +830,7 @@ impl Interactivity {
     }
 
     fn has_pinch_listeners(&self) -> bool {
+        // Nexus: an element with only a smart zoom listener needs a hitbox too.
         !self.pinch_listeners.is_empty() || !self.smart_zoom_listeners.is_empty()
     }
 }
@@ -2349,6 +2350,7 @@ pub struct Interactivity {
     pub(crate) file_drop_exit_listeners: Vec<FileDropExitListener>,
     pub(crate) scroll_listeners: Vec<ScrollListener>,
     pub(crate) pinch_listeners: Vec<PinchListener>,
+    // Nexus: smart zoom.
     pub(crate) smart_zoom_listeners: Vec<SmartZoomListener>,
     pub(crate) back_gesture_listeners: Vec<BackGestureListener>,
     pub(crate) key_down_listeners: Vec<KeyDownListener>,
@@ -3063,6 +3065,8 @@ impl Interactivity {
                 listener(event, phase, &hitbox, window, cx);
             })
         }
+
+        // Nexus: smart zoom.
 
         for listener in self.smart_zoom_listeners.drain(..) {
             let hitbox = hitbox.clone();

@@ -232,12 +232,11 @@ fn target(here: Pose, glyphs: Option<&[PageGlyph]>, view: (f32, f32)) -> Pose {
     }
 }
 
-/// What a double tap at `here` does. A second one, while the scale is still the one the first landed on and the pointer
-/// is on the same page, goes back; any other zooms to the block and remembers where it came from. `zoom` is the zoom
-/// now; `glyphs` the pointer's page's.
+/// What a double tap at `here` does. A second one, while the scale is still the one the first landed on, goes back
+/// (wherever the pointer is: landing centres the block, so the pointer may now be over another page or the gap); any
+/// other zooms to the block and remembers where it came from. `zoom` is the zoom now; `glyphs` the pointer's page's.
 fn plan(back: Option<Back>, here: Pose, zoom: Zoom, glyphs: Option<&[PageGlyph]>, view: (f32, f32)) -> Plan {
     if let Some(back) = back
-        && back.pose.page == here.page
         && (here.scale / back.landed - 1.).abs() <= SAME_SCALE
     {
         return Plan {
@@ -526,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn a_double_tap_after_zooming_by_hand_or_on_another_page_zooms_in_again() {
+    fn a_double_tap_after_zooming_by_hand_zooms_in_again() {
         let first = plan(None, here(1.), Zoom::FitWidth, Some(&page()), VIEW);
         let by_hand = Pose {
             scale: first.to.scale * 1.5,
@@ -535,15 +534,20 @@ mod tests {
         let again = plan(first.back, by_hand, Zoom::Scale(by_hand.scale), Some(&page()), VIEW);
         assert_eq!(again.finish, None);
         assert_eq!(again.back.map(|back| back.pose), Some(by_hand));
+    }
 
+    #[test]
+    fn a_second_double_tap_goes_back_even_with_the_pointer_over_another_page() {
+        // Landing centres the block, so the pointer can end up over the page before it or the gap.
+        let first = plan(None, here(1.), Zoom::FitWidth, Some(&page()), VIEW);
         let elsewhere = Pose {
             scale: first.to.scale,
             page: 3,
             ..here(1.)
         };
-        let moved = plan(first.back, elsewhere, Zoom::Scale(elsewhere.scale), None, VIEW);
-        assert_eq!(moved.finish, None);
-        assert_eq!(moved.to.scale, FALLBACK_SCALE);
+        let back = plan(first.back, elsewhere, Zoom::Scale(elsewhere.scale), None, VIEW);
+        assert_eq!(back.finish, Some(Zoom::FitWidth));
+        assert_eq!(back.to, here(1.));
     }
 
     #[test]
