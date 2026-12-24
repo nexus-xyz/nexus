@@ -47,14 +47,19 @@ fn commit_in(dir: &Path, name: &str, text: &str) {
     git(dir, &["commit", "--quiet", "-m", name]);
 }
 
-fn head_subject(dir: &Path) -> String {
+/// What `format` says of the commit checked out in `dir`.
+fn head(dir: &Path, format: &str) -> String {
     let out = nexus_workbench::process::command("git")
         .arg("-C")
         .arg(dir)
-        .args(["log", "-1", "--format=%s"])
+        .args(["log", "-1", &format!("--format={format}")])
         .output()
         .unwrap_or_else(|e| panic!("{e}"));
     String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn head_subject(dir: &Path) -> String {
+    head(dir, "%s")
 }
 
 /// Ends the lead's `relay` turn, and waits until nothing runs in it.
@@ -280,8 +285,7 @@ async fn a_merge_back_that_cannot_happen_changes_nothing() {
     let dir = Path::new(&worktree.path);
     commit_in(dir, "totals.rs", "theirs\n");
     commit_in(&repo, "totals.rs", "ours\n");
-    let head = |dir: &Path| nexus_workbench::git::git(dir, &["rev-parse", "HEAD"]).unwrap_or_else(|e| panic!("{e}"));
-    let before = (head(&repo), head(dir));
+    let before = (head(&repo, "%H"), head(dir, "%H"));
     let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap_or_default();
 
     std::fs::write(dir.join("left.txt"), "not committed\n").unwrap_or_else(|e| panic!("{e}"));
@@ -325,7 +329,7 @@ async fn a_merge_back_that_cannot_happen_changes_nothing() {
         (read(repo.join("totals.rs")), read(dir.join("totals.rs"))),
         ("ours\n".into(), "theirs\n".into())
     );
-    assert_eq!((head(&repo), head(dir)), before);
+    assert_eq!((head(&repo, "%H"), head(dir, "%H")), before);
     support::cross::done(s).await;
 }
 
