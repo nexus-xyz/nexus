@@ -16,7 +16,7 @@ const SERVER_AGENTS: [SessionAgent; 5] = [
 /// Whether a host lists `agent`. Antigravity is in a server's list, and its sessions start on the person's computer
 /// only (`SessionFeatures::local_only`).
 pub(crate) fn offers(on_server: bool, agent: SessionAgent) -> bool {
-    true
+    !on_server || SERVER_AGENTS.contains(&agent)
 }
 
 /// `agents` with the ones that a server does not offer turned off.
@@ -63,7 +63,7 @@ mod tests {
                 .collect();
             let runs = |agent: &str| host.runs(SessionAgent::parse(agent).expect("an agent of this build"));
             if on_server {
-                assert_eq!(listed, ["claude", "codex", "antigravity", "opencode", "nexus"]);
+                assert_eq!(listed, ["claude", "codex", "nexus", "antigravity", "opencode"]);
                 assert!(runs("claude") && !runs("antigravity"));
             } else {
                 assert_eq!(listed.len(), SessionAgent::ALL.len());
