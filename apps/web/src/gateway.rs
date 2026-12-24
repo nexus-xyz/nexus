@@ -74,6 +74,17 @@ impl Http for Caller {
     }
 }
 
+/// Reads this UTC month's usage of the organization it is given (`nexus_client_core::usage`).
+pub type ReadUsage = Rc<dyn Fn(String) -> LocalBoxFuture<'static, Result<nexus_client_core::usage::Month, Unread>>>;
+
+/// Why there is no usage to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unread {
+    /// The person may not see it.
+    Denied,
+    Failed,
+}
+
 /// Why a call failed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Failure {
@@ -444,6 +455,34 @@ mod browser {
                         return Ok(answer);
                     }
                     send(&sign_in.token(true).await.map_err(refused)?).await
+                })
+            })
+        }
+
+        /// Reads the organization's usage, with a new token when the last one ended.
+        pub fn read_usage(&self) -> crate::gateway::ReadUsage {
+            use nexus_client_core::usage;
+            let sign_in = self.clone();
+            Rc::new(move |org| {
+                let sign_in = sign_in.clone();
+                Box::pin(async move {
+                    let now = js_sys::Date::new_0();
+                    let (year, month, day) = (now.get_utc_full_year(), now.get_utc_month() + 1, now.get_utc_date());
+                    let today = format!("{year:04}-{month:02}-{day:02}");
+                    for fresh in [false, true] {
+                        let token = sign_in.token(fresh).await.map_err(|_| Unread::Failed)?;
+                        match usage::month(&Fetch::signed_in(&token), &org, &today).await {
+                            Ok(month) => return Ok(month),
+                            Err(usage::Failure::Denied) => return Err(Unread::Denied),
+                            Err(usage::Failure::Gateway(error))
+                                if Failure::from(error.clone()) == Failure::SignedOut => {}
+                            Err(failure) => {
+                                log::warn!("usage: {failure:?}");
+                                return Err(Unread::Failed);
+                            }
+                        }
+                    }
+                    Err(Unread::Failed)
                 })
             })
         }

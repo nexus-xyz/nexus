@@ -117,6 +117,8 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
   in the composer, and Ctrl or Cmd + K everywhere.
 - Under 640 px wide the window shows one column: the chat list, or the open chat with a way back. A home address
   opens on the list's column from the first frame; a chat's address on the chat.
+- `/<org>/usage` shows the organization's totals for this UTC month, to a person who may see them (`src/usage.rs`). Any
+  other page of the organization keeps its address and says that it is not here (`src/elsewhere.rs`).
 - An address that names someone else's organization says "You don't have access to <org>", with links to the
   person's own workspace, the account picker and Sign out. A chat that is not there says "Chat not found" at the
   same address.

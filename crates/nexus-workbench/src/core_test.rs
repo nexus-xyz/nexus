@@ -244,6 +244,14 @@ impl PlayedSession {
         tokens
     }
 
+    /// The agent runs an app action with its own tool. Answers what the tool says.
+    pub async fn runs_action(&self, action: &str, args: &Value) -> Value {
+        let call = Map::from_iter([("id".to_owned(), action.into()), ("args".to_owned(), args.clone())]);
+        crate::orchestra::actions::call(&self.workbench, &self.id, None, "do_app_action", &call)
+            .await
+            .unwrap_or_default()
+    }
+
     /// The agent takes back what it asked in `request_id`.
     pub fn withdraws(&self, request_id: &str) -> Result<()> {
         let request_id = request_id.to_owned();
@@ -268,6 +276,7 @@ impl Turn {
             phase: TurnPhase::Active,
             started: std::time::Instant::now(),
             stopping: false,
+            stopped_by_person: false,
             held: None,
             editing: false,
             seq: None,
@@ -278,7 +287,8 @@ impl Turn {
             watch_turn: false,
             started_by_agent: false,
             spontaneous: false,
-            parked_for_notice: false,
+            parked: false,
+            after_stop: false,
             waited: false,
         }
     }

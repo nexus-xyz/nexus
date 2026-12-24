@@ -6,6 +6,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use nexus_protocol::conformance::{AsyncTarget, Received};
+use nexus_protocol::wire::Time;
 use nexus_workbench::process::Shell;
 use nexus_workbench::shell_pty::{Limits, Shells};
 use serde_json::{Value, json};
@@ -16,6 +17,25 @@ use super::watch_tests::{call, frame, host, made};
 async fn open(host: &mut Host, session: &str) -> Value {
     let args = json!({"session": session, "cols": 80, "rows": 24, "idempotencyKey": format!("open-{session}")});
     call(host, "openTerminal", args).await["ok"]["terminal"]["id"].clone()
+}
+
+#[test]
+fn a_whole_second_comes_before_its_fractions() {
+    let mut times = [
+        "2026-12-23T18:50:05.001Z",
+        "2026-12-23T18:50:05Z",
+        "2026-12-23T18:50:04.999Z",
+    ]
+    .map(|time| Time(time.into()));
+    times.sort_by_cached_key(super::terminals::moment);
+    assert_eq!(
+        times.map(|time| time.0),
+        [
+            "2026-12-23T18:50:04.999Z",
+            "2026-12-23T18:50:05Z",
+            "2026-12-23T18:50:05.001Z"
+        ]
+    );
 }
 
 #[test]

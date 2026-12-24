@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent / "ci_changed.py"
 sys.path.insert(0, str(SCRIPT.parent))
@@ -89,6 +90,16 @@ class CiChangedTest(Repo):
     def test_empty_patterns_run(self) -> None:
         self.commit("docs/guide.md")
         self.assertEqual(self.run_script("pull_request", patterns="")[0], "run=true\n")
+
+
+class TouchesTest(unittest.TestCase):
+    def test_a_commit_git_cannot_diff_touches(self) -> None:
+        failed = subprocess.CompletedProcess([], 128, "", "bad revision")
+        not_utf8 = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        for answer in ({"return_value": failed}, {"side_effect": subprocess.TimeoutExpired("git", 120)},
+                       {"side_effect": not_utf8}):
+            with mock.patch.object(ci_changed, "git", **answer):
+                self.assertTrue(ci_changed.touches("a" * 40, ["crates/**"]))
 
 
 # A workspace where the CLI builds `used` (and `shared` through it), not `unused`.

@@ -167,6 +167,16 @@ fn user_input(text: &str) -> Say {
     }
 }
 
+/// The messages the log says wait for the person.
+fn kept(workbench: &Workbench) -> Vec<i64> {
+    let events = workbench.events("t", 0).expect("events");
+    let holds = events.into_iter().filter_map(|stored| match stored.event {
+        WbEvent::QueueNoticeHold { seq, held: true } => Some(seq),
+        _ => None,
+    });
+    holds.collect()
+}
+
 fn result() -> Out {
     Out::Result {
         total_cost_usd: Some(0.01),
@@ -249,14 +259,8 @@ async fn a_reaped_run_drains_its_result_without_opening_the_queued_turn() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        lifecycle,
-        [
-            "start",
-            "completed",
-            "The agent stopped before it read your last message. Send it again to continue."
-        ]
-    );
+    assert_eq!(lifecycle, ["start", "completed"]);
+    assert_eq!(kept(&workbench), [seq]);
     assert_eq!(
         workbench.record("t").expect("session").summary.status,
         ThreadStatus::Idle
@@ -286,9 +290,9 @@ async fn stopping_before_the_launch_opens_a_turn_keeps_the_prompt_unread() {
             &events[..],
             [
                 crate::event::StoredEvent { event: WbEvent::TurnStart { turn_id: start }, .. },
+                crate::event::StoredEvent { event: WbEvent::QueueNoticeHold { seq: 1, held: true }, .. },
                 crate::event::StoredEvent { event: WbEvent::TurnEnd { turn_id: end, status: TurnStatus::Interrupted, .. }, .. },
-                crate::event::StoredEvent { event: WbEvent::Notice { text, .. }, .. }
-            ] if start == end && text == "The agent stopped before it read your last message. Send it again to continue."
+            ] if start == end
         ),
         "{events:#?}"
     );
@@ -327,7 +331,7 @@ async fn a_linked_message_waits_for_a_retiring_run_and_attempts_a_fresh_launch()
 }
 
 #[tokio::test]
-async fn a_retry_that_cannot_launch_reports_the_original_prompt_unread() {
+async fn a_retry_that_cannot_launch_keeps_the_original_prompt() {
     let (workbench, live) = fixture();
     let say = user_input("the unread prompt");
     live.state().resend = crate::resume_recovery::Resend::keep(
@@ -364,11 +368,7 @@ async fn a_retry_that_cannot_launch_reports_the_original_prompt_unread() {
 
     // The failed resume consumed the line but exited before initialization.
     workbench.finish("t", &live, (1, None), Instant::now()).await;
-    let events = workbench.events("t", 0).expect("events");
-    assert!(events.iter().any(|event| matches!(
-        &event.event,
-        WbEvent::Notice { text, .. } if text == "The agent could not start, so it did not read your last message. Send it again to continue."
-    )), "{events:#?}");
+    assert_eq!(kept(&workbench), [1]);
 }
 
 fn queue_inbox_message(workbench: &Workbench) -> i64 {
@@ -437,7 +437,7 @@ async fn quitting_before_checkpoint_delivery_restores_the_inbox_message() {
 }
 
 #[tokio::test]
-async fn quitting_counts_only_the_persons_steer_on_a_waiting_linked_turn() {
+async fn quitting_keeps_only_the_persons_steer_on_a_waiting_linked_turn() {
     let (workbench, live, _hold, _, _) = checkpoint_held_inbox().await;
     workbench
         .send("t", "my follow-up")
@@ -447,19 +447,9 @@ async fn quitting_counts_only_the_persons_steer_on_a_waiting_linked_turn() {
     live.state().stop = Some(StopReason::Quit);
     workbench.finish("t", &live, (0, None), Instant::now()).await;
 
-    let notices: Vec<_> = workbench
-        .events("t", 0)
-        .expect("events")
-        .into_iter()
-        .filter_map(|stored| match stored.event {
-            WbEvent::Notice { text, .. } => Some(text),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        notices,
-        ["The agent stopped before it read your last message. Send it again to continue."]
-    );
+    let events = workbench.events("t", 0).expect("events");
+    let mine = |stored: &&crate::event::StoredEvent| matches!(&stored.event, WbEvent::User { text, .. } if text == "my follow-up");
+    assert_eq!(kept(&workbench), [events.iter().find(mine).expect("follow-up").seq]);
 }
 
 #[tokio::test]

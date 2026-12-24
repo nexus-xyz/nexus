@@ -15,7 +15,9 @@ use std::io;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Entry, Repository, Scope, Sharing, Source, Store, remove, remove_dir, tools, write_atomic};
+use crate::{Entry, Repository, Scope, Sharing, Source, Store, tools, write_atomic};
+#[cfg(not(unix))]
+use crate::{remove, remove_dir};
 
 /// At most this many notes go to a cloud session: the repository's first, then the shared ones, newest first in each.
 pub const COPY_NOTES: usize = 100;
@@ -93,33 +95,64 @@ impl Store {
         if copy.notes.is_empty() {
             return self.remove_copy();
         }
-        let _lock = self.lock()?;
-        self.clear_notes()?;
-        // Startup prompts written from the old copy may name notes the new one no longer has.
-        remove_dir(&self.root.join("prompts"))?;
-        for note in copy.notes.iter().filter(|note| note.scope != Scope::Personal) {
-            self.write_entry(note)?;
-        }
-        // The mark goes before `enabled`: a reader that finds the store on also finds it read-only.
         let mark = CopyMark {
             left_out: copy.left_out,
             generation,
             app_only,
         };
+        // A new folder, so no startup prompt written from the old copy stays: it may name notes the new one lacks.
+        #[cfg(unix)]
+        return crate::cloud_publish::publish(&self.root, |folder| {
+            Store::new(folder.to_path_buf()).write_copy(copy, mark)
+        });
+        #[cfg(not(unix))]
+        {
+            let _lock = self.lock()?;
+            self.clear_notes()?;
+            remove_dir(&self.root.join("prompts"))?;
+            self.write_copy(copy, mark)
+        }
+    }
+
+    /// Writes `copy` with `mark` into this store's folder.
+    fn write_copy(&self, copy: &CloudNotes, mark: CopyMark) -> io::Result<()> {
+        for note in copy.notes.iter().filter(|note| note.scope != Scope::Personal) {
+            self.write_entry(note)?;
+        }
+        // The mark goes before `enabled`: a reader that finds the store on also finds it read-only.
         write_atomic(&self.root.join(COPY_FILE), &serde_json::to_vec(&mark)?)?;
         write_atomic(&self.root.join("enabled"), b"")
     }
 
-    /// Remove the copy: no note stays, and the store reads as off.
+    /// Remove the copy: no note stays, and the store reads as off. On Unix it is on disk once this returns Ok, and
+    /// every reader finds the store off from the start of the removal.
     pub fn remove_copy(&self) -> io::Result<()> {
-        if !self.root.exists() {
-            return Ok(());
+        #[cfg(unix)]
+        return crate::cloud_publish::remove(&self.root);
+        #[cfg(not(unix))]
+        {
+            if !self.root.exists() {
+                return Ok(());
+            }
+            let _lock = self.lock()?;
+            remove(&self.root.join("enabled"))?;
+            remove(&self.root.join(COPY_FILE))?;
+            self.clear_notes()?;
+            remove_dir(&self.root.join("prompts"))
         }
-        let _lock = self.lock()?;
-        remove(&self.root.join("enabled"))?;
-        remove(&self.root.join(COPY_FILE))?;
-        self.clear_notes()?;
-        remove_dir(&self.root.join("prompts"))
+    }
+
+    /// This copy as the one version it links to now, for a reader that reads it for a whole call: a publish during
+    /// the call never mixes two copies in what it reads. None when the store is not a published copy.
+    pub(crate) fn pinned(&self) -> Option<Store> {
+        #[cfg(unix)]
+        return crate::cloud_publish::version(&self.root).map(|version| Store {
+            root: version,
+            public: Some(self.root.clone()),
+            ..self.clone()
+        });
+        #[cfg(not(unix))]
+        None
     }
 
     /// The copy's mark, when this store is a cloud session's read-only copy.
@@ -148,6 +181,7 @@ impl Store {
         }
     }
 
+    #[cfg(not(unix))]
     fn clear_notes(&self) -> io::Result<()> {
         for folder in ["personal", "shared", "repositories"] {
             remove_dir(&self.root.join(folder))?;

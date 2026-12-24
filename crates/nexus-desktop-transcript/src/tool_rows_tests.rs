@@ -1,5 +1,7 @@
 use super::*;
+use crate::agent_questions::{PLAN_TOOL, QUESTION_TOOL};
 use core::prelude::v1::test;
+use nexus_session_types::event::Decision;
 
 #[test]
 fn mcp_tools_read_in_words() {

@@ -10,6 +10,8 @@
 pub struct Snapshot {
     /// The open chat's title.
     pub title: String,
+    /// The organization's Usage, where the chat is not on screen.
+    pub usage: Option<crate::usage::Usage>,
     /// The address of an empty chat. None while there is nowhere to write.
     pub new_chat: Option<String>,
     pub chats: Vec<Link>,
@@ -117,6 +119,7 @@ mod dom {
     use web_sys::{Document, Element};
 
     use super::{Line, Link, LogChange, Snapshot, log_change, plain};
+    use crate::usage::Usage;
 
     /// The copy in the page.
     pub struct Mirror {
@@ -125,6 +128,7 @@ mod dom {
         chats: Element,
         pages: Element,
         heading: Element,
+        usage: Element,
         log: Element,
         /// Says what is attached.
         attached: Element,
@@ -160,6 +164,7 @@ mod dom {
             account.append_child(&pages).ok()?;
             let main = element(&document, "main", &[])?;
             let heading = element(&document, "h1", &[])?;
+            let usage = element(&document, "div", &[])?;
             let log = element(
                 &document,
                 "div",
@@ -167,7 +172,7 @@ mod dom {
             )?;
             let alert = element(&document, "div", &[("role", "alert")])?;
             let attached = element(&document, "div", &[("role", "status")])?;
-            for child in [&heading, &log, &attached, &alert] {
+            for child in [&heading, &usage, &log, &attached, &alert] {
                 main.append_child(child).ok()?;
             }
             root.append_child(&nav).ok()?;
@@ -181,6 +186,7 @@ mod dom {
                 chats,
                 pages,
                 heading,
+                usage,
                 log,
                 attached,
                 alert,
@@ -194,6 +200,9 @@ mod dom {
             }
             if next.title != self.last.title {
                 self.heading.set_text_content(Some(&next.title));
+            }
+            if next.usage != self.last.usage {
+                self.totals(next.usage.as_ref());
             }
             if next.chats != self.last.chats {
                 self.list(&self.chats, &next.chats);
@@ -230,6 +239,35 @@ mod dom {
             }
             self.label_composer(next.field);
             self.last = next;
+        }
+
+        /// Usage as a list of names and figures. It is marked busy until the figures come.
+        fn totals(&self, usage: Option<&Usage>) -> Option<()> {
+            self.usage.set_text_content(None);
+            let busy = if usage? == &Usage::Loading { "true" } else { "false" };
+            let section = element(
+                &self.document,
+                "section",
+                &[("aria-label", "Usage summary"), ("aria-busy", busy)],
+            )?;
+            self.usage.append_child(&section).ok()?;
+            let Usage::Ready(totals) = usage? else {
+                return None;
+            };
+            let month = element(&self.document, "p", &[("aria-label", "Usage month")])?;
+            month.set_text_content(Some(&totals.month));
+            section.append_child(&month).ok()?;
+            let list = element(&self.document, "dl", &[])?;
+            section.append_child(&list).ok()?;
+            let metrics = totals.metrics.iter().map(|metric| (&*metric.label, &*metric.value));
+            for (label, value) in std::iter::once(("Spent", &*totals.spent)).chain(metrics) {
+                for (tag, text) in [("dt", label), ("dd", value)] {
+                    let node = element(&self.document, tag, &[])?;
+                    node.set_text_content(Some(text));
+                    list.append_child(&node).ok()?;
+                }
+            }
+            Some(())
         }
 
         fn list(&self, list: &Element, links: &[Link]) {

@@ -29,42 +29,6 @@ export type AddProjectArgs = {
   idempotencyKey: string;
 };
 
-/**
- * `agent`, `model`, `effort`, `mode` and `provider` are as in `StartIntent`: the same rules fill in the agent, the mode
- * and the provider, and refuse what the caller may not use with `start_refused`. A provider saved on the computer is
- * refused too.
- */
-export type AddScheduleArgs = {
-  project: string;
-  /** The first message of each run's session. */
-  prompt: string;
-  when: ScheduleTimes;
-  /** Absent or blank: the prompt's first line. */
-  title?: string | null;
-  agent?: string | null;
-  /** Absent or `default`: the agent's own at each run. */
-  model?: string | null;
-  /** Absent or `default`: the model's own at each run. */
-  effort?: string | null;
-  mode?: string | null;
-  provider?: string | null;
-  /** Each run in a new git worktree, where the project has a repository. Absent: yes. */
-  worktree?: boolean | null;
-  /** As in [`Schedule::repo`]. */
-  repo?: string | null;
-  /** Absent: on. */
-  enabled?: boolean | null;
-  /** The most runs in one day, 1 to 48. Absent: 12. */
-  runsPerDay?: number | null;
-  /** Run once after a time that Nexus missed because it was closed. Absent: yes. */
-  catchUp?: boolean | null;
-  /** Absent: `skip`. */
-  overlap?: ScheduleOverlap | null;
-  /** A run that still works after so many minutes is stopped, 1 to 1440. Absent or `0`: no limit. */
-  timeoutMinutes?: number | null;
-  idempotencyKey: string;
-};
-
 export type AddSessionCardArgs = {
   session: string;
   /** The event to add: a `voiceCall`, or the `receipt` of a purchase. */
@@ -142,6 +106,90 @@ export type AppAction = {
     [key: string]: unknown;
   };
 };
+
+/** The app action that an agent wants to run. */
+export type AskedAction = {
+  /** The action's id, such as `session.delete`. */
+  action: string;
+  /** What the app asks, such as "Delete “Fix the build”?". */
+  question: string;
+  /** What the action does, in one line. */
+  detail: string;
+  /** With `schedule.enable`: the schedule that `approve` turns on. Show all of it: it is what the person agrees to. */
+  schedule?: AskedSchedule | null;
+};
+
+export type AskedOverlap = "skip" | "queue" | "allow" | (string & {});
+
+/** A schedule that an agent wants to turn on, as it would run. */
+export type AskedSchedule = {
+  id: string;
+  title: string;
+  /** The message that each run starts with. */
+  prompt: string;
+  agent: string;
+  /** `null`: the agent's default model. */
+  model?: string | null;
+  mode: string;
+  /** Who pays, by the id that a start takes as `provider`. */
+  provider: string;
+  /** Each run works in a new git worktree. */
+  worktree: boolean;
+  /** The repository of that worktree, in a project that holds many. */
+  repo?: string | null;
+  when: AskedTimes;
+  /** The first run once it is on. Absent: no time starts it. */
+  nextRunAt?: Time | null;
+  /** That run in the time zone of the schedule, in words. */
+  nextRun?: string | null;
+  maxRunsPerDay: number;
+  /** A run that was missed starts later. */
+  catchUp: boolean;
+  /** A call to its web address starts it too. */
+  webhook: boolean;
+  overlap: AskedOverlap;
+  /** A run stops after so many minutes. Absent: no limit. */
+  timeoutMinutes?: number | null;
+};
+
+/** The session that an agent wants to start. */
+export type AskedStart = {
+  title: string;
+  /** The new session's first message. */
+  prompt: string;
+  agent: string;
+  /** `null`: the agent's default model. */
+  model?: string | null;
+  /** What the new agent may do on its own, such as `plan`. */
+  mode: string;
+  /** Who pays, by the id that a start takes as `provider`: `nexus` or `subscription:claude:own`. */
+  provider?: string | null;
+  /** The name of the project that it starts in. */
+  project: string;
+  /** It starts in another project than the session that asks. */
+  crossProject?: boolean;
+  /** Where it starts when `new` names no `place`. Absent: on this computer, and the answer may name no place. */
+  place?: StartPlace | null;
+  /** `new` may name `cloud`. */
+  cloud?: boolean;
+  /** The answer may have `remember`. */
+  canRemember?: boolean;
+  /** The number of the pull request that the new session reviews. */
+  review?: number | null;
+};
+
+/** When a schedule runs. */
+export type AskedTimes = {
+  kind: AskedTimesKind;
+  /** With `interval`: the minutes from one run to the next. */
+  minutes?: number | null;
+  /** With `weekly`: the days, from 0 for Sunday to 6 for Saturday. */
+  days?: number[];
+  /** With `weekly`: the minute of the day. */
+  minute?: number | null;
+};
+
+export type AskedTimesKind = "interval" | "weekly" | "manual" | (string & {});
 
 /** Who the connection acts for, and when its token ends. */
 export type Auth = {
@@ -442,7 +490,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -515,19 +563,14 @@ export type GetProjectSettingsArgs = {
   project: string;
 };
 
-export type GetScheduleAnswer = {
-  schedule: Schedule;
-  prompt: string;
-};
-
-export type GetScheduleArgs = {
-  schedule: string;
-};
-
 export type GetSessionAnswer = {
   row: SessionRow;
   prompts: OpenPrompt[];
   turn?: Turn | null;
+  /** What the agent asks the person for beside its prompts, as in `sessionLive`. Absent: the server does not say. */
+  requests?: SessionRequest[] | null;
+  /** What the agent changed in the app that can still be undone, as in `sessionLive`. */
+  actions?: SessionAction[] | null;
 };
 
 export type GetSessionChangesAnswer = {
@@ -754,11 +797,6 @@ export type ListProjectsArgs = {
   org?: string | null;
 };
 
-export type ListSchedulesAnswer = {
-  /** The oldest first. */
-  schedules: Schedule[];
-};
-
 /** The changed files with their hunks. `getSessionChanges` gives the totals. */
 export type ListSessionDiffsAnswer = {
   /** By path. */
@@ -841,8 +879,13 @@ export type ListSessionsArgs = {
   state?: SessionState[];
   /** `true`: only archived rows. `false`: only rows not archived. Absent: both. */
   archived?: boolean | null;
-  /** Each row has its `details`. Only for a server with the `sessionDetails` feature. */
+  /** Each row has its `details`. Only for a server with the `sessionDetails` feature, or in a list with `within`. */
   details?: boolean;
+  /**
+   * Only this session and every one below it, each with its `parent`. Only for a server with the `nestedSessions`
+   * feature.
+   */
+  within?: string | null;
   /** The `next` of the page before. */
   cursor?: string | null;
   /** At most 200. */
@@ -883,12 +926,6 @@ export type Model = {
   name: string;
   /** The agent's default model. */
   default?: boolean;
-};
-
-/** A webhook with its token. Only this answer has the token, so show it to the person now. */
-export type NewScheduleWebhook = {
-  url: string;
-  token: string;
 };
 
 /**
@@ -1108,10 +1145,7 @@ export type QueuedMessage = {
   /** The id its turn will have. `changeQueuedMessage` takes it as `message`. */
   turn: string;
   text: string;
-  /**
-   * It waits until a person lets it go: a person held it, or in a chat the answer before it was
-   * stopped or failed.
-   */
+  /** It waits until a person lets it go: a person held it, or the turn before it was stopped or failed. */
   held: boolean;
   /** Why the server could not start it, such as a limit that was reached. It is `held` then. */
   error?: ErrorObject | null;
@@ -1284,102 +1318,6 @@ export type RunSessionGitArgs = {
   idempotencyKey: string;
 };
 
-/** A schedule, without its prompt: a prompt can be long, and `getSchedule` has it. */
-export type Schedule = {
-  id: string;
-  project: string;
-  /** Absent: the project is closed. */
-  projectName?: string | null;
-  title: string;
-  agent: string;
-  /** Absent: the agent's own. */
-  model?: string | null;
-  /** Absent: the model's own. */
-  effort?: string | null;
-  mode: string;
-  provider: string;
-  worktree: boolean;
-  /** In a project that is a folder of repositories: the one that each run's worktree comes from, by its folder's name. */
-  repo?: string | null;
-  /** Absent: this version of the engine cannot read it. See `newer`. */
-  when?: ScheduleTimes | null;
-  enabled: boolean;
-  runsPerDay: number;
-  catchUp: boolean;
-  overlap: ScheduleOverlap;
-  timeoutMinutes?: number | null;
-  /** Absent: it is off, or it runs only when started. */
-  nextRunAt?: Time | null;
-  /** The last runs, the newest first. */
-  runs: ScheduleRun[];
-  /** Absent: its webhook is off. */
-  webhook?: ScheduleWebhook | null;
-  createdAt: Time;
-  /** The session whose agent added it. Absent: the person did. */
-  createdBy?: string | null;
-  /** An agent added it, and it does not run before the person turns it on. */
-  waitsForPerson?: boolean;
-  /** A newer Nexus wrote it. This one can only turn it off or delete it, and some of its facts can be missing. */
-  newer?: boolean;
-  /** The bot that runs it now. It is off here, and stays in the list so the person can find that bot. */
-  movedToBot?: string | null;
-};
-
-export type ScheduleAnswer = {
-  schedule: Schedule;
-};
-
-/** The arguments of `deleteSchedule` and `runSchedule`. */
-export type ScheduleCommandArgs = {
-  schedule: string;
-  idempotencyKey: string;
-};
-
-export type ScheduleOverlap = "skip" | "queue" | "allow" | (string & {});
-
-/** One run, or one that did not start. */
-export type ScheduleRun = {
-  at: Time;
-  trigger: ScheduleTrigger;
-  status: ScheduleRunStatus;
-  /** The session it started. */
-  session?: string | null;
-  /** Why it was skipped or failed, for the person. */
-  note?: string | null;
-};
-
-export type ScheduleRunStatus = "started" | "skipped" | "failed" | (string & {});
-
-/** When a schedule runs. Its days and its clock are those of the engine's computer. */
-export type ScheduleTimes = {
-  kind: "interval";
-  minutes: number;
-} | {
-  kind: "weekly";
-  /** `0` is Sunday and `6` is Saturday. At least one. */
-  days: number[];
-  /** Minutes after midnight: `540` is 09:00. */
-  minute: number;
-} | {
-  kind: "manual";
-};
-
-export type ScheduleTrigger = "time" | "webhook" | "now" | (string & {});
-
-/** A webhook that is on. A `POST` to its address with `Authorization: Bearer <token>` starts a run. */
-export type ScheduleWebhook = {
-  /** An address on the engine's computer, which only a program there can call. Absent: the engine does not listen yet. */
-  url?: string | null;
-};
-
-/** `schedulesChanged`: schedules in the same way as `sessionsChanged`, in one push. */
-export type SchedulesChanged = {
-  reset?: boolean;
-  schedules?: Schedule[];
-  /** The ids of schedules that are gone. */
-  removed?: string[];
-};
-
 export type SearchBy = "name" | "text" | (string & {});
 
 export type SearchSessionFilesAnswer = {
@@ -1474,6 +1412,19 @@ export type ServerInfo = {
 
 export type ServerKind = "gateway" | "engine" | (string & {});
 
+/** A change that a session's agent made in the app and that can still be undone. */
+export type SessionAction = {
+  /** `undoSessionAction` takes it. */
+  run: string;
+  /** The action's id, such as `session.archive`. */
+  action: string;
+  /** What the agent did, such as "archived 2 sessions". */
+  text: string;
+  at: Time;
+  /** The undo is gone after this time. */
+  until: Time;
+};
+
 export type SessionArgs = {
   session: string;
 };
@@ -1505,6 +1456,8 @@ export type SessionDelta = {
 
 /** More facts about a session. A field that is absent, false or 0 does not apply. */
 export type SessionDetails = {
+  /** The id that its cloud machine itself gives it. Only in a list with `within`. `id` is its name in every call. */
+  machineSession?: string | null;
   status: SessionStatus;
   /** Who pays, by the id that a start takes as `provider`: `nexus`, `subscription:claude:own` or a saved provider. */
   provider: string;
@@ -1609,6 +1562,13 @@ export type SessionLive = {
    * it changes. Absent: the server does not say, and the row's `queued` only counts them.
    */
   queue?: QueuedMessage[] | null;
+  /**
+   * What the agent asks the person for beside its prompts, the oldest first. A server that sends it also sends
+   * `sessionRequests` when it changes. Absent: the server does not say.
+   */
+  requests?: SessionRequest[] | null;
+  /** What the agent changed in the app that can still be undone. It comes with `requests`. */
+  actions?: SessionAction[] | null;
 };
 
 export type SessionMerge = {
@@ -1639,15 +1599,25 @@ export type SessionQueue = {
   queue: QueuedMessage[];
 };
 
+/** One request to the person. `answerSessionRequest` answers it by its `id`. */
+export type SessionRequest = {
+  id: string;
+  kind: SessionRequestKind;
+  /** With `startSession`: the session that the agent wants to start. */
+  start?: AskedStart | null;
+  /** With `runAction`: the action that the agent wants to run. */
+  action?: AskedAction | null;
+};
+
 /** The person's answer. The first three answer a request to start a session, the last two a request to run an action. */
 export type SessionRequestAnswer = {
   kind: "new";
   /** Where: `computer` or `cloud`. Absent: the place that the request names. */
-  place?: StartPlace2 | null;
+  place?: StartPlace | null;
   /** Do the same for each later request in this project. */
   remember?: boolean;
   /** With `remember`: where those start. */
-  later?: StartPlace2 | null;
+  later?: StartPlace | null;
 } | {
   kind: "here";
   /** Do the same for each later request in this project. */
@@ -1658,6 +1628,20 @@ export type SessionRequestAnswer = {
   kind: "approve";
 } | {
   kind: "decline";
+};
+
+export type SessionRequestKind = "startSession" | "runAction" | (string & {});
+
+/**
+ * What a session's agent waits for the person to answer, and what it changed in the app that can still be undone.
+ * Whoever may read the session may read it. Only the person's app may answer or undo.
+ */
+export type SessionRequests = {
+  session: string;
+  /** The requests that wait, the oldest first. */
+  requests: SessionRequest[];
+  /** The changes that `undoSessionAction` can take back, the oldest first. */
+  actions: SessionAction[];
 };
 
 /** One session, as lists and `getSession` give it. */
@@ -1727,7 +1711,7 @@ export type SessionRow = {
  * caller's own. To start exactly what a preview showed, send its values as the intent.
  */
 export type SessionStart = {
-  where: StartPlace;
+  where: StartPlace2;
   agent: StartText;
   /** `null`: the agent's default model. */
   model: StartText;
@@ -1793,20 +1777,11 @@ export type SetProjectCommandsArgs = {
   idempotencyKey: string;
 };
 
-export type SetScheduleWebhookAnswer = {
-  /** Absent: the webhook is off now. */
-  webhook?: NewScheduleWebhook | null;
-};
-
-export type SetScheduleWebhookArgs = {
-  schedule: string;
-  /** `true` makes a new token each time, and the token before it stops working. */
-  on: boolean;
-};
-
 /** A chat beside a session. */
 export type SideChat = {
   id: string;
+  /** The id that its cloud machine itself gives it, as in the details of a session. */
+  machineSession?: string | null;
   status: SessionStatus;
   updatedAt: Time;
   /** As on a row. */
@@ -1897,13 +1872,13 @@ export type StartIntent = {
   attachments?: string[];
 };
 
+export type StartPlace = "computer" | "cloud" | "agent" | (string & {});
+
 /** Where the session runs, and where that value came from. */
-export type StartPlace = {
+export type StartPlace2 = {
   value: Place;
   from: StartSource;
 };
-
-export type StartPlace2 = "computer" | "cloud" | "agent" | (string & {});
 
 export type StartSource = "asked" | "project" | "person" | "policy" | "default" | (string & {});
 
@@ -2162,35 +2137,6 @@ export type UpdateProjectArgs = {
   idempotencyKey: string;
 };
 
-/** Each absent field keeps what it has. The engine refuses the whole change or makes all of it. */
-export type UpdateScheduleArgs = {
-  schedule: string;
-  /** `false` alone always works, also with a closed project and for a schedule that a newer Nexus wrote. */
-  enabled?: boolean | null;
-  project?: string | null;
-  prompt?: string | null;
-  when?: ScheduleTimes | null;
-  /** A blank one gives the prompt's first line. */
-  title?: string | null;
-  /** Another agent does not keep the model and the effort: those were for the agent before it. */
-  agent?: string | null;
-  /** `default` gives the agent's own. */
-  model?: string | null;
-  /** `default` gives the model's own. */
-  effort?: string | null;
-  mode?: string | null;
-  provider?: string | null;
-  worktree?: boolean | null;
-  /** A blank one takes it away. */
-  repo?: string | null;
-  runsPerDay?: number | null;
-  catchUp?: boolean | null;
-  overlap?: ScheduleOverlap | null;
-  /** `0` takes the limit away. */
-  timeoutMinutes?: number | null;
-  idempotencyKey: string;
-};
-
 export type UpdateSessionArgs = {
   session: string;
   title?: string | null;
@@ -2274,8 +2220,13 @@ export type WatchSessionsArgs = {
   state?: SessionState[];
   /** `true`: only archived rows. `false`: only rows not archived. Absent: both. */
   archived?: boolean | null;
-  /** Each row has its `details`. Only for a server with the `sessionDetails` feature. */
+  /** Each row has its `details`. Only for a server with the `sessionDetails` feature, or in a list with `within`. */
   details?: boolean;
+  /**
+   * Only this session and every one below it, each with its `parent`. Only for a server with the `nestedSessions`
+   * feature.
+   */
+  within?: string | null;
 };
 
 export type WatchTerminalAnswer = {
@@ -2359,22 +2310,6 @@ export interface Operations {
   updateProject: { args: UpdateProjectArgs; answer: ProjectSettings };
 
   removeProject: { args: RemoveProjectArgs; answer: Empty };
-
-  listSchedules: { args: Empty; answer: ListSchedulesAnswer };
-
-  watchSchedules: { args: Empty; answer: WatchAnswer };
-
-  getSchedule: { args: GetScheduleArgs; answer: GetScheduleAnswer };
-
-  addSchedule: { args: AddScheduleArgs; answer: ScheduleAnswer };
-
-  updateSchedule: { args: UpdateScheduleArgs; answer: ScheduleAnswer };
-
-  deleteSchedule: { args: ScheduleCommandArgs; answer: Empty };
-
-  runSchedule: { args: ScheduleCommandArgs; answer: RowAnswer };
-
-  setScheduleWebhook: { args: SetScheduleWebhookArgs; answer: SetScheduleWebhookAnswer };
 
   watchAccount: { args: Empty; answer: WatchAnswer };
 
@@ -2633,98 +2568,6 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
-    "name": "listSchedules",
-    "level": "internal",
-    "scope": null,
-    "servers": [
-      "engine"
-    ],
-    "feature": "schedules",
-    "idempotencyKey": false,
-    "pushes": []
-  },
-  {
-    "name": "watchSchedules",
-    "level": "internal",
-    "scope": null,
-    "servers": [
-      "engine"
-    ],
-    "feature": "schedules",
-    "idempotencyKey": false,
-    "pushes": [
-      "schedulesChanged",
-      "lagged",
-      "subscriptionEnded"
-    ]
-  },
-  {
-    "name": "getSchedule",
-    "level": "internal",
-    "scope": null,
-    "servers": [
-      "engine"
-    ],
-    "feature": "schedules",
-    "idempotencyKey": false,
-    "pushes": []
-  },
-  {
-    "name": "addSchedule",
-    "level": "internal",
-    "scope": null,
-    "servers": [
-      "engine"
-    ],
-    "feature": "schedules",
-    "idempotencyKey": true,
-    "pushes": []
-  },
-  {
-    "name": "updateSchedule",
-    "level": "internal",
-    "scope": null,
-    "servers": [
-      "engine"
-    ],
-    "feature": "schedules",
-    "idempotencyKey": true,
-    "pushes": []
-  },
-  {
-    "name": "deleteSchedule",
-    "level": "internal",
-    "scope": null,
-    "servers": [
-      "engine"
-    ],
-    "feature": "schedules",
-    "idempotencyKey": true,
-    "pushes": []
-  },
-  {
-    "name": "runSchedule",
-    "level": "internal",
-    "scope": null,
-    "servers": [
-      "engine"
-    ],
-    "feature": "schedules",
-    "idempotencyKey": true,
-    "pushes": []
-  },
-  {
-    "name": "setScheduleWebhook",
-    "level": "internal",
-    "scope": null,
-    "servers": [
-      "engine"
-    ],
-    "feature": "schedules",
-    "idempotencyKey": false,
-    "pushes": []
-  },
-  {
     "name": "watchAccount",
     "level": "beta",
     "scope": "org.read",
@@ -2806,6 +2649,7 @@ export const OPERATIONS = [
       "sessionLive",
       "sessionDelta",
       "sessionQueue",
+      "sessionRequests",
       "lagged",
       "subscriptionEnded"
     ]
@@ -3514,13 +3358,13 @@ export interface Pushes {
 
   sessionQueue: SessionQueue;
 
+  sessionRequests: SessionRequests;
+
   lagged: Lagged;
 
   subscriptionEnded: SubscriptionEnded;
 
   sessionsChanged: SessionsChanged;
-
-  schedulesChanged: SchedulesChanged;
 
   accountChanged: AccountChanged;
 

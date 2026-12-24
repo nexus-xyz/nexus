@@ -3,7 +3,7 @@
 These files hold the rules of Nexus's view models as JSON.
 They are for anyone who writes the same view models in another language.
 The Rust tests in `../tests/` play every case.
-The TypeScript copy in `packages/kit/src/protocol/session.ts` plays `session/`.
+The TypeScript copies in `packages/kit/src/protocol/` play `session/`, `transcript/`, `limit.json` and `waiting.json`.
 
 ## `sidebar/`
 
@@ -59,6 +59,41 @@ The rules for one reply are in `crates/nexus-session-types/fixtures/reply-reveal
 
 `settings.json` holds the agent's settings that a session's row says are in force.
 `null` in `expect` is the default. A field left out of `expect` is not known, so an app shows no choice as current.
+
+## `transcript/`
+
+How a transcript reads.
+
+### `tools.json`
+
+`tools` has the words of a tool call. A case gives the `tool`'s name and sometimes its `input`.
+
+| Field of `expect` | Meaning |
+| --- | --- |
+| `kind` | What the call does, for its icon. |
+| `verb`, `done`, `now` | Its verb before it ran, after it ran, and in the line that says what the agent does now. |
+| `target` | What it was called on, in one line. |
+| `ask`, `askLine` | What a request for permission says, after "wants to" and in the transcript. |
+| `app` | The app of an MCP tool's server, for its icon only. A lookalike's points there too. |
+
+`answers` has what a request's line says once it is answered. No `answer`: it still waits.
+`moved` says that the person took the plan to a new session.
+
+### `steps.json`
+
+`cases` has how the steps between two answers fold into cards. `rows` is the transcript, and a row is one of:
+
+- a tool's name, or `{ "tool", "failed", "marked" }`. A `marked` call stays in view: it waits, was denied or has images;
+- `thought`;
+- `message`, from the person or another session. It ends a run of steps, but not the agent's work;
+- `other`: an answer, a turn's end, or anything else.
+
+`expect` has the transcript in order. A number is a row's place in `rows`, and a call that shows nothing is left out.
+A card has its rows in `card`, its `label`, how many `failed` when any did, and its `parts`: a row, or a `fold` of rows.
+`earlier` says how many first `parts` an open card leaves out until asked, and the `steps` in them.
+Cards and folds start closed. Which ones are open is the view's own.
+
+`thoughts` has a thought's words by its time, and `earlier` the words of the button for the parts left out.
 
 ## `limit.json`
 
