@@ -22,7 +22,7 @@ use nexus_protocol::error::ErrorObject;
 use nexus_workbench::project_links::{CloudChange, CloudInstructions};
 use serde_json::Value;
 
-/// How long a start waits for the project's instructions before it uses the last ones.
+/// How long a start waits for the project's instructions, and an answer for its secrets' names.
 const ASK_LIMIT: Duration = Duration::from_secs(5);
 
 /// The sign-in that one call or start uses.
@@ -76,6 +76,22 @@ pub(crate) async fn change(signed: Signed, cloud: &str) -> Result<CloudChange, E
         person,
         project: cloud.to_owned(),
     })
+}
+
+/// The names of project `cloud`'s own secrets, which every member may read. No route gives a person a value. None:
+/// Gateway did not say.
+pub(crate) async fn secret_names(signed: Signed, cloud: &str) -> Option<Vec<String>> {
+    let path = nexus_client::projects::secrets(cloud);
+    let answer = tokio::time::timeout(ASK_LIMIT, signed.client.get(&path))
+        .await
+        .ok()?
+        .ok()?;
+    let secrets = answer["data"].as_array()?.iter();
+    Some(
+        secrets
+            .filter_map(|secret| secret["name"].as_str().map(String::from))
+            .collect(),
+    )
 }
 
 /// Whose instructions a text is: the sign-in, the scope and the project.

@@ -9,7 +9,7 @@
     {"send": {"id": 1, "call": "addProject", "args": {"folder": "$var:folder", "picked": true, "idempotencyKey": "k-1"}}},
     {"expect": {"id": 1, "ok": {"project": {"id": "$save:project", "name": "$save:name", "cloud": "$absent"}}}},
     {"send": {"id": 2, "call": "updateProject", "args": {"project": "$var:project", "cloud": "prj_website", "idempotencyKey": "k-2"}}},
-    {"expect": {"id": 2, "ok": {"project": {"id": "$var:project", "name": "$var:name", "org": null, "cloud": "prj_website"}}}},
+    {"expect": {"id": 2, "ok": {"project": {"id": "$var:project", "name": "$var:name", "org": null, "cloud": "prj_website"}, "missingSecrets": ["DATABASE_URL"]}}},
     {"send": {"id": 3, "call": "updateProject", "args": {"project": "$var:project", "name": "Other", "cloud": "prj_elsewhere", "idempotencyKey": "k-3"}}},
     {"expect": {"id": 3, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "cloud"}}},
     {"send": {"id": 4, "call": "updateProject", "args": {"project": "$var:project", "pinned": true, "idempotencyKey": "k-4"}}},
@@ -19,6 +19,6 @@
     {"send": {"id": 6, "call": "updateProject", "args": {"project": "$var:project", "cloud": " ", "idempotencyKey": "k-5"}}},
     {"expect": {"id": 6, "ok": {"project": {"id": "$var:project", "cloud": "$absent"}, "pinned": true}}},
     {"send": {"id": 7, "call": "getProjectSettings", "args": {"project": "$var:project"}}},
-    {"expect": {"id": 7, "ok": {"project": {"id": "$var:project", "cloud": "$absent"}}}}
+    {"expect": {"id": 7, "ok": {"project": {"id": "$var:project", "cloud": "$absent"}, "missingSecrets": "$absent"}}}
   ]
 }

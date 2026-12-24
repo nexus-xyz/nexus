@@ -35,6 +35,9 @@ impl FakeServer {
         if let Some(setup) = &kept.setup {
             settings["setup"] = setup.as_str().into();
         }
+        if project.cloud.is_some() {
+            settings["missingSecrets"] = json!(["DATABASE_URL"]);
+        }
         Ok(settings)
     }
 

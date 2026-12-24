@@ -42,6 +42,7 @@ pub struct RemoveProjectArgs {
 
 /// A project as the engine keeps it, with no space around the name and the script.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ProjectSettings {
     pub project: Project,
     pub pinned: bool,
@@ -50,4 +51,8 @@ pub struct ProjectSettings {
     /// The shell script that runs in each new worktree of the project before the agent's first turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<String>,
+    /// The names of the secrets that [`Project::cloud`] has. A cloud session gets them, and a session here does not.
+    /// Empty: that project has none of its own. Absent: the folder has no `cloud`, or the engine could not ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_secrets: Option<Vec<String>>,
 }

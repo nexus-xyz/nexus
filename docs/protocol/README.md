@@ -194,7 +194,9 @@ Local engine:
   - A project has `cloud` only while the engine is signed in to the organization that the project belongs to.
   - A new agent in the folder gets the project's instructions from Gateway. A session that runs keeps what it has.
     With no connection, the agent gets the last instructions that this engine read, and the session says so.
-  - The link gives no secrets: Gateway sends no secret's value to a person's computer.
+  - The link gives no secrets: Gateway sends no secret's value to a person's computer. `missingSecrets` in
+    `getProjectSettings` and `updateProject` names the project's own secrets, so an app can say what a session lacks.
+    It leaves out the secrets that the whole organization shares: only a manager can list those.
   - The link runs no setup script of the organization on the person's computer.
 - With `folders`, that app also shows the folders of the engine's computer with `listFolders`, for the person who looks
   for one to add. It reads names, branches and projects, and no file's content.

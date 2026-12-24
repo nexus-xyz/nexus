@@ -14,6 +14,7 @@ async fn gateway() -> String {
         "GET /v1/tenants/me" => (200, json!({"user": {"id": "user_1", "email": "a@example.com"}})),
         "GET /v1/projects/prj_1" => (200, json!({"id": "prj_1", "archivedAt": null})),
         "GET /v1/projects/prj_old" => (200, json!({"id": "prj_old", "archivedAt": "2026-12-01T00:00:00Z"})),
+        "GET /v1/projects/prj_1/secrets" => (200, json!({"data": [{"name": "DATABASE_URL", "updatedBy": "user_2"}]})),
         _ => (
             404,
             json!({"error": {"code": "project_not_found", "message": "No such project."}}),
@@ -87,8 +88,9 @@ fn a_link_that_gateway_allows_shows_wherever_the_project_does() {
         )
         .await;
         assert_eq!(linked["ok"]["project"]["cloud"], "prj_1", "{linked}");
-        let read = call(&mut host, "getProjectSettings", json!({"project": project})).await;
+        let read = asks(&mut host, "getProjectSettings", json!({"project": project})).await;
         assert_eq!(read["ok"]["project"]["cloud"], "prj_1");
+        assert_eq!(read["ok"]["missingSecrets"], json!(["DATABASE_URL"]), "names alone");
         let listed = call(&mut host, "listProjects", json!({})).await;
         let listed = listed["ok"]["projects"].as_array().expect("projects").clone();
         let ours = listed.iter().find(|row| row["id"] == *project).expect("the project");
@@ -104,6 +106,7 @@ fn a_link_that_gateway_allows_shows_wherever_the_project_does() {
         let gone = asks(&mut host, "updateProject", args).await;
         assert!(gone["ok"].is_object(), "{gone}");
         assert_eq!(gone["ok"]["project"].get("cloud"), None);
+        assert_eq!(gone["ok"].get("missingSecrets"), None);
     });
 }
 
