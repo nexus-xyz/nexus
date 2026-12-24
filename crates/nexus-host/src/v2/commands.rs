@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, read};
-use super::{agent_work, agents, custom_agents, extras, project_settings, projects, pull_requests};
+use super::{agent_work, agents, custom_agents, extras, project_settings, projects, pull_requests, schedules};
 use crate::server::Peer;
 
 /// The operations this host offers that change something.
@@ -116,6 +116,7 @@ pub(super) fn is_command(name: &str) -> bool {
         agent_work::COMMANDS,
         pull_requests::COMMANDS,
         project_settings::COMMANDS,
+        schedules::COMMANDS,
         agents::COMMANDS,
         custom_agents::COMMANDS,
         projects::COMMANDS,
@@ -141,6 +142,11 @@ fn lane(call: &Call) -> String {
         format!("new\n{}", field("idempotencyKey"))
     } else if call.call == ops::AddProject::INFO.name || project_settings::COMMANDS.contains(&call.call.as_str()) {
         "projects".to_owned()
+    } else if call.call == ops::RunSchedule::INFO.name {
+        // It waits for a session to start, and a change that stops a schedule never waits behind it.
+        format!("new\n{}", field("idempotencyKey"))
+    } else if schedules::COMMANDS.contains(&call.call.as_str()) {
+        "schedules".to_owned()
     } else if projects::COMMANDS.contains(&call.call.as_str()) {
         "clones".to_owned()
     } else if call.call == ops::SetProjectCommands::INFO.name {
@@ -633,6 +639,7 @@ impl Client {
             name if projects::COMMANDS.contains(&name) => self.clone_project(call).await,
             name if project_settings::COMMANDS.contains(&name) => self.change_project(call).await,
             name if custom_agents::COMMANDS.contains(&name) => self.change_custom_agents(call).await,
+            name if schedules::COMMANDS.contains(&name) => self.change_schedules(call).await,
             name if agents::COMMANDS.contains(&name) => self.change_agents(call).await,
             name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
             name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,

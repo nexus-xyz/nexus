@@ -32,9 +32,9 @@ use std::sync::OnceLock;
 #[cfg(not(target_os = "linux"))]
 use nexus_desktop_core::agent_sandbox::folders::check_reopened;
 use nexus_desktop_core::agent_sandbox::folders::ensure_directory;
-use nexus_desktop_core::agent_sandbox::{self as policy, Os, Plan};
+use nexus_desktop_core::agent_sandbox::{self as policy, Os, Plan, this_policy as classify};
 use nexus_desktop_mcp::secret_request::FOLDER;
-use nexus_workbench::agent_sandbox::{Policy, Use};
+use nexus_workbench::agent_sandbox::{Policy, Unavailable, Use};
 use nexus_workbench::event::{SessionAgent, SessionKind};
 use nexus_workbench::process::Spawn;
 
@@ -230,18 +230,6 @@ fn check_install_folders(dir: &Path) -> io::Result<()> {
     ensure_directory(&dir.join("lib"), false)
 }
 
-fn classify(agent: SessionAgent) -> Policy {
-    sandbox_policy(policy::enabled(), Os::this(), agent)
-}
-
-fn sandbox_policy(enabled: bool, os: Os, agent: SessionAgent) -> Policy {
-    if !enabled || agent.kind() == SessionKind::Nexus || policy::left_out(os, agent) {
-        Policy::Exempt
-    } else {
-        Policy::Desktop
-    }
-}
-
 /// The workbench's hook for agent launches, probes and shared terminals.
 fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use<'_>) -> io::Result<Option<Spawn>> {
     let configure_agent = !matches!(&purpose, Use::Terminal);
@@ -310,9 +298,9 @@ fn sandbox_home(home: Option<&Path>) -> io::Result<&Path> {
 }
 
 fn sandbox_start_error(reason: &str) -> io::Error {
-    io::Error::other(format!(
+    io::Error::other(Unavailable(format!(
         "The agent sandbox could not start. {reason} Unset NEXUS_DESKTOP_AGENT_SANDBOX to run agents without the sandbox."
-    ))
+    )))
 }
 
 #[cfg(any(target_os = "linux", windows))]

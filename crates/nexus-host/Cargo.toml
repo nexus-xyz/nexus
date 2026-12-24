@@ -30,6 +30,12 @@ path = "../nexus-workbench/src/bin/fake-codex.rs"
 test = false
 
 [features]
+# The agents of the local engine beyond a server's (src/server_agents.rs), the same as the desktop app's. An app that
+# has this crate as a library turns them on with its own features.
+default = ["grok", "muse", "vibe"]
+grok = ["nexus-workbench/grok"]
+muse = ["nexus-workbench/muse"]
+vibe = ["nexus-workbench/vibe"]
 # What the tests of a program that uses this crate wait for and read (src/custom_agents/).
 test-support = []
 

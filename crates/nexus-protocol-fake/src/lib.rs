@@ -38,6 +38,7 @@ mod pull_requests;
 mod queue;
 mod related;
 mod requests;
+mod schedules;
 #[cfg(not(target_family = "wasm"))]
 pub mod serve;
 mod start;
@@ -50,13 +51,14 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use nexus_protocol::agents::AgentStatus;
 use nexus_protocol::args::WatchSessionsArgs;
-use nexus_protocol::conformance::{Received, Setup, SetupStart, SetupWorkspace, Target};
+use nexus_protocol::conformance::{Received, Setup, SetupSchedule, SetupStart, SetupWorkspace, Target};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::extras::ProjectCommand;
 use nexus_protocol::hello::{Auth, Feature, Limits, PROTOCOL_VERSION, ServerHello, ServerInfo, ServerKind};
 use nexus_protocol::machines::Machine;
 use nexus_protocol::projects::ProjectClone;
 use nexus_protocol::rows::{Org, Project};
+use nexus_protocol::schedules::Schedule;
 use nexus_protocol::wire::Time;
 use nexus_protocol::workspace::{ChangedFile, WatchSessionChangesArgs};
 use serde_json::{Map, Value, json};
@@ -115,6 +117,8 @@ enum Follows {
     Projects(projects::Told),
     /// The person's cloud machines.
     Machines,
+    /// The schedules it sent last.
+    Schedules(Vec<Schedule>),
     /// The agents of the server.
     Agents,
     /// The rows a filter takes, and each row it sent last, by id.
@@ -177,6 +181,8 @@ pub struct FakeServer {
     kept_projects: BTreeMap<String, project_settings::Kept>,
     /// By id.
     clones: BTreeMap<String, ProjectClone>,
+    schedules: Vec<SetupSchedule>,
+    schedule_counter: u64,
     /// The tools that wait for an app.
     ui_waits: Vec<UiWait>,
     limits: Limits,
@@ -208,6 +214,7 @@ impl FakeServer {
             terminal_counter: 100,
             session_counter: 100,
             attachment_counter: 100,
+            schedule_counter: 100,
             next_sub: 1,
             ..FakeServer::default()
         }
@@ -250,6 +257,7 @@ impl FakeServer {
                 Feature::NoProject,
                 Feature::DeleteFile,
                 Feature::Machines,
+                Feature::Schedules,
                 Feature::Agents,
                 Feature::AgentAccounts,
                 Feature::CustomAgents,
@@ -335,6 +343,7 @@ impl FakeServer {
                 | Follows::Machines
                 | Follows::Agents
                 | Follows::Projects(_)
+                | Follows::Schedules(_)
                 | Follows::Sessions { .. } => json!({}),
             };
             self.push(json!({"event": "lagged", "sub": sub, "payload": payload}), None, None);
@@ -416,6 +425,7 @@ impl Target for FakeServer {
         self.orgs.clone_from(&setup.orgs);
         self.projects.clone_from(&setup.projects);
         self.machines.clone_from(&setup.machines);
+        self.schedules.clone_from(&setup.schedules);
         self.agents.clone_from(&setup.agents);
         self.connects_out = setup.connects_out;
         for start in &setup.sessions {
