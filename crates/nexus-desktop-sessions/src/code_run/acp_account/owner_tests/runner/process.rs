@@ -81,23 +81,23 @@ impl RunnerFixture {
         .expect("parse the offline peer profile");
 
         let adapter = self.adapter();
-        let admitted = adapter
-            .admission(adapter.checked_installation().expect("read installation"))
-            .expect("read the admitted owner");
-        let path = local_acp::profile_database().expect("resolve the validated registry");
-        let mut profiles = Profiles::open(&path, &admitted.scope, admitted.owner, |_, _| values.clone())
-            .expect("open the owner's profiles");
+        let (_, scope, owner) = adapter.test_admitted().expect("read the admitted owner");
+        let path = local_acp::registry()
+            .profile_database()
+            .expect("resolve the validated registry");
+        let mut profiles =
+            Profiles::open(&path, &scope, owner, |_, _| values.clone()).expect("open the owner's profiles");
         let id = ProfileId::generate();
         profiles
             .insert(
                 id,
-                admitted.owner,
+                owner,
                 LocalProfile::new(profile, values).expect("set the trace value"),
             )
             .expect("save the offline profile");
-        let review = profiles.review(id, admitted.owner).expect("review the offline profile");
+        let review = profiles.review(id, owner).expect("review the offline profile");
         profiles
-            .approve(id, admitted.owner, review)
+            .approve(id, owner, review)
             .expect("approve the offline profile");
 
         let wb = self.runner.api.workbench();
@@ -185,7 +185,7 @@ async fn an_update_deadline_kills_the_peer_and_cancelling_reopens_admission() {
     let fixture = RunnerFixture::new();
     fixture.bind().await;
     let peer = fixture.launch_peer(true).await;
-    let held_drain = fixture.adapter().runtime_owner.drain.lock().await;
+    let held_drain = fixture.adapter().test_hold_transitions().await;
     tokio::task::block_in_place(|| fixture.runner.shutdown_runner(true, Duration::ZERO));
     fixture.assert_unbound();
     drop(held_drain);

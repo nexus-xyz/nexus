@@ -1,4 +1,4 @@
-//! Run approved local ACP profiles under the Desktop account binding.
+//! Run approved local ACP profiles under the account binding.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -18,10 +18,15 @@ use nexus_workbench::{
 use tokio::{runtime::Handle, sync::broadcast::error::RecvError};
 use uuid::Uuid;
 
-use super::{CodeRunner, acp_proposals::Adapter, local_sessions::EXPIRED};
-use crate::services::{browser_calls::Guard, model::title_from};
+use nexus_session_types::profile_image::ProfileImage;
 
-pub(super) type Runs = HashMap<String, LocalProcess>;
+use super::{Access, Guard, acp_proposals::Adapter};
+
+/// The live processes by session id.
+pub type Runs = HashMap<String, LocalProcess>;
+
+/// What a caller gets when what allowed it to start or stop an agent ended meanwhile.
+pub const EXPIRED: &str = "This command's original source authority expired.";
 
 const NO_PROCESS: &str = "This custom session has no live process.";
 const ENV_UNAVAILABLE: &str = "Desktop cannot supply this profile's environment variables.";
@@ -32,7 +37,7 @@ pub struct AcpProfileStatus {
     pub name: String,
     pub command_label: String,
     pub reason: Option<&'static str>,
-    pub icon: Option<nexus_desktop_ui::profile_mark::ProfileImage>,
+    pub icon: Option<ProfileImage>,
 }
 
 impl AcpProfileStatus {
@@ -41,33 +46,51 @@ impl AcpProfileStatus {
     }
 }
 
-#[derive(Clone)]
-pub struct AcpRunner {
-    adapter: Arc<Adapter>,
+/// A session on an agent of the person's own to start.
+pub struct NewSession {
+    pub profile: ProfileId,
+    /// The project's id.
+    pub project: String,
+    pub title: String,
+    pub prompt: String,
+}
+
+/// A session on an agent of the person's own, as a list shows it.
+#[derive(Clone, Debug)]
+pub struct CustomSession {
+    pub thread: CustomThread,
+    /// The agent's name in the approved list, or None when a list may not show one.
+    pub profile_name: Option<String>,
+    pub profile_icon: Option<ProfileImage>,
+}
+
+pub struct AcpRunner<A> {
+    adapter: Arc<Adapter<A>>,
     wb: Workbench,
     runtime: Handle,
 }
 
-impl CodeRunner {
-    pub fn acp_runner(&self) -> Option<AcpRunner> {
-        AcpRunner::for_host(&self.host, &self.api, &self.runtime)
+impl<A> Clone for AcpRunner<A> {
+    fn clone(&self) -> Self {
+        Self {
+            adapter: self.adapter.clone(),
+            wb: self.wb.clone(),
+            runtime: self.runtime.clone(),
+        }
     }
 }
 
-impl super::GpuiHost {
-    pub(super) fn approved_acp_profiles(&self) -> Result<serde_json::Value, String> {
-        let adapter = self
-            .acp_proposals
-            .as_ref()
-            .map_err(|_| nexus_workbench::local_acp::LOCAL_ONLY)?;
-        let entries = adapter.with_profile_read(|owner, profiles| profile_status(owner, profiles, false))?;
-        Ok(serde_json::json!({"profiles": entries.into_iter().map(|entry| {
-            serde_json::json!({
-                "id": entry.id.to_string(), "name": entry.name,
-                "launchable": entry.launchable(), "reason": entry.reason,
-            })
-        }).collect::<Vec<_>>() }))
+impl<A: Access> Adapter<A> {
+    /// The approved agents, without their icons.
+    pub fn approved(&self) -> Result<Vec<AcpProfileStatus>, String> {
+        self.with_profile_read(|owner, profiles| profile_status(owner, profiles, false))
     }
+}
+
+/// An approved agent's icon.
+fn icon(id: ProfileId, owner: LocalScope, profiles: &Profiles) -> Option<ProfileImage> {
+    let pixels = profiles.icon(id, owner)?;
+    Some(ProfileImage::new(pixels.width(), pixels.height(), pixels.into_raw()))
 }
 
 fn profile_status(owner: LocalScope, profiles: &Profiles, with_icons: bool) -> Vec<AcpProfileStatus> {
@@ -88,7 +111,7 @@ fn profile_status(owner: LocalScope, profiles: &Profiles, with_icons: bool) -> V
                 command_label: command_label(profile.command(), profile.args()),
                 reason,
                 icon: (with_icons && reason.is_none())
-                    .then(|| profiles.icon(id, owner).map(nexus_desktop_ui::profile_mark::image))
+                    .then(|| icon(id, owner, profiles))
                     .flatten(),
             }
         })
@@ -119,24 +142,24 @@ fn command_label_shows_the_file_name_and_keeps_literal_arguments_distinct() {
     );
 }
 
-impl AcpRunner {
-    pub(super) fn for_host(
-        host: &super::GpuiHost,
-        api: &nexus_remote::engine::Engine,
-        runtime: &Handle,
-    ) -> Option<Self> {
-        Some(Self {
-            adapter: host.acp_proposals.as_ref().ok()?.clone(),
-            wb: api.workbench().clone(),
-            runtime: runtime.clone(),
-        })
+impl<A: Access> AcpRunner<A> {
+    pub fn new(adapter: Arc<Adapter<A>>, wb: Workbench, runtime: Handle) -> Self {
+        Self { adapter, wb, runtime }
+    }
+
+    pub fn adapter(&self) -> &Arc<Adapter<A>> {
+        &self.adapter
+    }
+
+    pub fn workbench(&self) -> &Workbench {
+        &self.wb
     }
 
     pub async fn profiles(&self) -> Result<Vec<AcpProfileStatus>, String> {
         self.profiles_guarded(Arc::new(|| true)).await
     }
 
-    pub(super) async fn profiles_guarded(&self, current: Guard) -> Result<Vec<AcpProfileStatus>, String> {
+    pub async fn profiles_guarded(&self, current: Guard) -> Result<Vec<AcpProfileStatus>, String> {
         let adapter = self.adapter.clone();
         self.runtime
             .spawn_blocking_boxed(move || {
@@ -151,20 +174,19 @@ impl AcpRunner {
             .map_err(|_| UNAVAILABLE)?
     }
 
-    pub async fn start(&self, profile: ProfileId, project: String, prompt: String) -> Result<String, String> {
-        self.start_thread(profile, project, prompt, None, None)
-            .await
-            .map(|thread| thread.id)
-    }
-
-    pub(super) async fn start_thread(
+    /// Start an approved agent. `source` and `current` are what the caller was allowed to do, checked again here.
+    pub async fn start(
         &self,
-        profile: ProfileId,
-        project: String,
-        prompt: String,
+        new: NewSession,
         source: Option<StartAuthority>,
         current: Option<Guard>,
     ) -> Result<CustomThread, String> {
+        let NewSession {
+            profile,
+            project,
+            title,
+            prompt,
+        } = new;
         let runner = self.clone();
         self.adapter
             .use_profiles(
@@ -186,7 +208,6 @@ impl AcpRunner {
                         .wb
                         .custom_acp_history()
                         .select(SessionIdentity::Acp(profile), profiles)?;
-                    let title = title_from(&prompt);
                     let id = runner.launch(
                         epoch,
                         StartLocal::Fresh {
@@ -250,35 +271,35 @@ impl AcpRunner {
         self.read_history(|history| history.threads()).await
     }
 
-    #[cfg(all(test, target_os = "linux"))]
-    pub(super) fn check_sidebar_admission(&self, keep_running: &dyn Fn() -> bool) -> bool {
-        self.adapter.check_sidebar_admission(keep_running)
-    }
-
-    pub(super) fn sidebar_epoch(&self, scope: &str) -> Option<Uuid> {
+    pub fn sidebar_epoch(&self, scope: &str) -> Option<Uuid> {
         self.adapter.sidebar_epoch(scope)
     }
 
-    pub(super) async fn session_rows(&self, sidebar_epoch: Option<Uuid>) -> Result<Vec<super::LocalSession>, String> {
+    /// The account's sessions. With `sidebar_epoch` they come from the last read while no session changed, and each
+    /// carries the name and icon of an agent that is still approved. Without it, a revoked agent keeps its saved name.
+    pub async fn session_rows(&self, sidebar_epoch: Option<Uuid>) -> Result<Vec<CustomSession>, String> {
         let history_revision = *self.wb.local_acp_history_changes().borrow();
         let wb = self.wb.clone();
         self.adapter
             .run_operation(&self.runtime, move |adapter, epoch, installation| {
-                let mut rows =
+                let threads =
                     if let Some(rows) = sidebar_epoch.and_then(|epoch| adapter.sidebar_rows(epoch, history_revision)) {
                         rows
                     } else {
-                        let rows: Vec<_> = wb
-                            .custom_acp_history()
-                            .threads()?
-                            .into_iter()
-                            .map(super::local_session_projection::session)
-                            .collect();
+                        let rows = wb.custom_acp_history().threads()?;
                         if let Some(epoch) = sidebar_epoch {
                             adapter.remember_sidebar_rows(epoch, history_revision, &rows);
                         }
                         rows
                     };
+                let mut rows: Vec<_> = threads
+                    .into_iter()
+                    .map(|thread| CustomSession {
+                        thread,
+                        profile_name: None,
+                        profile_icon: None,
+                    })
+                    .collect();
                 if rows.is_empty() {
                     return Ok(rows);
                 }
@@ -289,42 +310,31 @@ impl AcpRunner {
                 } else {
                     adapter.open_profiles(epoch, installation, |_, _| BTreeMap::new())
                 };
-                if let Err(error) = &profiles {
-                    log::warn!("Could not read local ACP profile names: {error}");
-                }
-                if sidebar_epoch.is_some() {
-                    let approved = profiles.as_ref().ok().map(|(owner, profiles)| {
-                        (
-                            *owner,
-                            profiles,
-                            profiles.approved_profiles(*owner).collect::<BTreeMap<_, _>>(),
-                        )
-                    });
-                    let mut icons = BTreeMap::new();
-                    for session in &mut rows {
-                        let name = match (session.identity, &approved) {
-                            (Some(SessionIdentity::Acp(id)), Some((owner, profiles, approved)))
-                                if let Some(profile) = approved.get(&id) =>
-                            {
-                                session.profile_icon = icons
-                                    .entry(id)
-                                    .or_insert_with(|| {
-                                        profiles.icon(id, *owner).map(nexus_desktop_ui::profile_mark::image)
-                                    })
-                                    .clone();
-                                Some(profile.name())
-                            }
-                            _ => None,
-                        };
-                        session.profile_name = Some(name.unwrap_or(crate::code::CUSTOM_AGENT_LABEL).to_owned());
+                let (owner, profiles) = match profiles {
+                    Ok(read) => read,
+                    Err(error) => {
+                        log::warn!("Could not read local ACP profile names: {error}");
+                        return Ok(rows);
                     }
-                } else if let Ok((owner, profiles)) = profiles {
+                };
+                if sidebar_epoch.is_some() {
+                    let approved = profiles.approved_profiles(owner).collect::<BTreeMap<_, _>>();
+                    let mut icons = BTreeMap::new();
+                    for row in &mut rows {
+                        if let Some(id) = ProfileId::parse(&row.thread.profile)
+                            && let Some(profile) = approved.get(&id)
+                        {
+                            row.profile_name = Some(profile.name().to_owned());
+                            row.profile_icon = icons.entry(id).or_insert_with(|| icon(id, owner, &profiles)).clone();
+                        }
+                    }
+                } else {
                     // Outside access still lists the saved profile name after revocation.
-                    for session in &mut rows {
-                        if let Some(SessionIdentity::Acp(id)) = session.identity
+                    for row in &mut rows {
+                        if let Some(id) = ProfileId::parse(&row.thread.profile)
                             && let Some(profile) = profiles.get(id, owner)
                         {
-                            session.profile_name = Some(profile.profile().name().to_owned());
+                            row.profile_name = Some(profile.profile().name().to_owned());
                         }
                     }
                 }
@@ -333,7 +343,7 @@ impl AcpRunner {
             .await
     }
 
-    pub(super) async fn delete(&self, id: String) -> Result<(), String> {
+    pub async fn delete(&self, id: String) -> Result<(), String> {
         let runner = self.clone();
         self.adapter
             .run_operation(&self.runtime, move |adapter, epoch, _| {
@@ -353,7 +363,7 @@ impl AcpRunner {
             .await
     }
 
-    pub(super) async fn read_history<T: Send + 'static>(
+    pub async fn read_history<T: Send + 'static>(
         &self,
         read: impl FnOnce(History<'_>) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
@@ -363,7 +373,7 @@ impl AcpRunner {
             .await
     }
 
-    pub(super) async fn update_details(
+    pub async fn update_details(
         &self,
         id: String,
         archived: Option<bool>,
@@ -395,7 +405,7 @@ impl AcpRunner {
             .await
     }
 
-    pub(super) async fn stop(&self, id: String) -> Result<(), String> {
+    pub async fn stop(&self, id: String) -> Result<(), String> {
         let runner = self.clone();
         self.adapter
             .run_operation(&self.runtime, move |adapter, epoch, _| {
@@ -408,7 +418,7 @@ impl AcpRunner {
             .await
     }
 
-    pub(super) async fn pending_approvals(&self, id: String) -> Result<Vec<String>, String> {
+    pub async fn pending_approvals(&self, id: String) -> Result<Vec<String>, String> {
         self.adapter
             .run_operation(&self.runtime, move |adapter, epoch, _| {
                 adapter.with_runs(epoch, |runs| {
@@ -430,7 +440,7 @@ impl AcpRunner {
         self.interrupt_guarded(id, Arc::new(|| true)).await
     }
 
-    pub(super) async fn interrupt_guarded(&self, id: String, valid: Guard) -> Result<(), String> {
+    pub async fn interrupt_guarded(&self, id: String, valid: Guard) -> Result<(), String> {
         let wb = self.wb.clone();
         self.adapter
             .run_operation(&self.runtime, move |adapter, epoch, _| {
@@ -526,7 +536,3 @@ async fn wait_ready(process: &mut LocalProcess) -> Result<(), String> {
         }
     }
 }
-
-#[cfg(all(test, target_os = "linux"))]
-#[path = "acp_runs_tests.rs"]
-pub(super) mod tests;

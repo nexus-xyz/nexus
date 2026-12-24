@@ -8,11 +8,12 @@ use nexus_workbench::{
     acp_profile::LocalScope,
     app_actions::acp_setup::{Authority, RevokeTarget},
     local_acp::{LOCAL_ONLY, UNAVAILABLE},
+    store::custom::CustomThread,
 };
 use uuid::Uuid;
 
-use super::{AccountBinding, Adapter, Control, SESSION_AUTH_TRANSITION, local_acp};
-use crate::code_run::{CodeEvent, CodeRunner, GpuiHost};
+use super::{Access, AccountBinding, Adapter, Control};
+use crate::custom_agents::acp_runs::Runs;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Admission {
@@ -26,15 +27,13 @@ pub(super) enum Admission {
 pub(super) struct Owner {
     in_flight: RwLock<()>,
     profile_work: RwLock<()>,
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(feature = "test-support")]
     draining: tokio::sync::Notify,
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(feature = "test-support")]
     activated: tokio::sync::Notify,
     drain: tokio::sync::Mutex<()>,
     sidebar: std::sync::Mutex<SidebarAdmission>,
     sidebar_check: std::sync::Mutex<()>,
-    #[cfg(any(test, all(feature = "test-support", target_os = "linux")))]
-    test_policy: Option<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Default)]
@@ -47,7 +46,7 @@ struct SidebarAdmission {
 struct SidebarRows {
     epoch: Uuid,
     revision: u64,
-    rows: Vec<crate::code_run::LocalSession>,
+    rows: Vec<CustomThread>,
 }
 
 struct Admitted {
@@ -57,14 +56,6 @@ struct Admitted {
 }
 
 impl Owner {
-    pub(super) fn allowed_policy(&self) -> bool {
-        #[cfg(any(test, all(feature = "test-support", target_os = "linux")))]
-        if let Some(policy) = &self.test_policy {
-            return policy.load(std::sync::atomic::Ordering::SeqCst);
-        }
-        local_acp::allowed_policy()
-    }
-
     fn wait_for_admissions(&self) {
         // Profile callbacks can enter Workbench launch and history.
         let _profiles = self
@@ -75,7 +66,7 @@ impl Owner {
     }
 }
 
-impl Control {
+impl<A: Access> Control<A> {
     fn check_revocation_authority(&self, authority: &Authority) -> Result<(), &'static str> {
         self.current()
             .is_some_and(|(current, _)| current.same_epoch(authority))
@@ -83,7 +74,7 @@ impl Control {
             .ok_or(LOCAL_ONLY)
     }
 
-    fn account_at(&self, epoch: Uuid) -> Result<&AccountBinding, String> {
+    fn account_at(&self, epoch: Uuid) -> Result<&AccountBinding<A>, String> {
         self.account
             .as_ref()
             .filter(|account| self.epoch == epoch && account.current())
@@ -99,9 +90,9 @@ impl Control {
     }
 }
 
-impl Adapter {
+impl<A: Access> Adapter<A> {
     async fn drain_runs(self: &Arc<Self>, wb: &Workbench) -> Result<(), String> {
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(feature = "test-support")]
         self.runtime_owner.draining.notify_one();
         let adapter = self.clone();
         nexus_task::spawn_blocking(move || adapter.runtime_owner.wait_for_admissions())
@@ -116,7 +107,8 @@ impl Adapter {
         Ok(())
     }
 
-    async fn transition(self: Arc<Self>, wb: Workbench, epoch: Uuid) -> Result<(), String> {
+    /// End the agents of the account before, then let the one that `epoch` binds run its own.
+    pub async fn transition(self: Arc<Self>, wb: Workbench, epoch: Uuid) -> Result<(), String> {
         let _transition = self.runtime_owner.drain.lock().await;
         {
             let control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
@@ -164,7 +156,7 @@ impl Adapter {
             self.prepare_installation(epoch)?;
         }
         let (scope, organization, owner) = {
-            let _authority = SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
+            let _authority = self.setup.account_switch.read().map_err(|_| LOCAL_ONLY)?;
             let control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
             let account = control.account_at(epoch)?;
             (
@@ -176,26 +168,26 @@ impl Adapter {
         if self.checked_installation()? != owner.installation {
             return Err(LOCAL_ONLY.into());
         }
-        let path = local_acp::profile_database()?;
+        let path = self.setup.registry.profile_database()?;
         wb.restore_local_acp_scope(&path, &scope, owner, &organization)?;
         let installation = self.checked_installation()?;
-        let _authority = SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
+        let _authority = self.setup.account_switch.read().map_err(|_| LOCAL_ONLY)?;
         let mut control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
         let account = control.account_at(epoch)?;
         if account.local_scope() != Some(owner) || installation != owner.installation {
             return Err(LOCAL_ONLY.into());
         }
         control.runtime = Admission::Ready;
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(feature = "test-support")]
         self.runtime_owner.activated.notify_one();
         Ok(())
     }
 
     pub(super) fn checked_installation(&self) -> Result<Uuid, String> {
-        if !self.runtime_owner.allowed_policy() {
+        if !(self.setup.allowed)() {
             return Err(LOCAL_ONLY.into());
         }
-        local_acp::current_installation(&self.dir)
+        self.setup.registry.current_installation(&self.setup.data)
     }
 
     fn admission(&self, installation: Uuid) -> Result<Admitted, String> {
@@ -218,7 +210,8 @@ impl Adapter {
             .ok_or_else(|| LOCAL_ONLY.into())
     }
 
-    pub(in crate::code_run) async fn use_profiles<T: Send + 'static>(
+    /// Open the current account's list for one operation. A switch of accounts waits for it, and refuses its answer.
+    pub async fn use_profiles<T: Send + 'static>(
         self: &Arc<Self>,
         runtime: &tokio::runtime::Handle,
         values: impl FnMut(ProfileId, &Profile) -> BTreeMap<String, String> + Send + 'static,
@@ -231,35 +224,26 @@ impl Adapter {
         .await
     }
 
-    pub(in crate::code_run) fn open_profiles(
+    pub(in crate::custom_agents) fn open_profiles(
         &self,
         epoch: Uuid,
         installation: Uuid,
         values: impl FnMut(ProfileId, &Profile) -> BTreeMap<String, String>,
     ) -> Result<(LocalScope, Profiles), String> {
         let ready = self.require_epoch(epoch, installation)?;
-        let path = local_acp::profile_database()?;
+        let path = self.setup.registry.profile_database()?;
         let profiles = Profiles::open(&path, &ready.scope, ready.owner, values)?;
         self.require_epoch(epoch, installation)?;
         Ok((ready.owner, profiles))
     }
 
-    pub(in crate::code_run) fn sidebar_rows(
-        &self,
-        epoch: Uuid,
-        revision: u64,
-    ) -> Option<Vec<crate::code_run::LocalSession>> {
+    pub(in crate::custom_agents) fn sidebar_rows(&self, epoch: Uuid, revision: u64) -> Option<Vec<CustomThread>> {
         let sidebar = self.runtime_owner.sidebar.lock().ok()?;
         let cached = sidebar.rows.as_ref()?;
         (cached.epoch == epoch && cached.revision == revision).then(|| cached.rows.clone())
     }
 
-    pub(in crate::code_run) fn remember_sidebar_rows(
-        &self,
-        epoch: Uuid,
-        revision: u64,
-        rows: &[crate::code_run::LocalSession],
-    ) {
+    pub(in crate::custom_agents) fn remember_sidebar_rows(&self, epoch: Uuid, revision: u64, rows: &[CustomThread]) {
         if let Ok(mut sidebar) = self.runtime_owner.sidebar.lock()
             && sidebar.epoch == Some(epoch)
         {
@@ -271,14 +255,16 @@ impl Adapter {
         }
     }
 
-    pub(in crate::code_run) fn sidebar_epoch(&self, scope: &str) -> Option<Uuid> {
+    /// The account that a sidebar of `scope` may show the sessions of, or None.
+    pub fn sidebar_epoch(&self, scope: &str) -> Option<Uuid> {
         let control = self.control.lock().ok()?;
         let (active, _) = control.ready().ok()?;
         let checked = self.runtime_owner.sidebar.lock().ok()?.epoch;
         checked.filter(|epoch| active == scope && *epoch == control.epoch)
     }
 
-    pub(in crate::code_run) fn check_sidebar_admission(&self, keep_running: &dyn Fn() -> bool) -> bool {
+    /// Read again whether a sidebar may show these sessions. True when the answer changed.
+    pub fn check_sidebar_admission(&self, keep_running: &dyn Fn() -> bool) -> bool {
         let _check = self
             .runtime_owner
             .sidebar_check
@@ -304,7 +290,8 @@ impl Adapter {
         Ok(control.epoch)
     }
 
-    pub(in crate::code_run) async fn run_operation<T: Send + 'static>(
+    /// Run one operation under the current account. A switch of accounts waits for it, and refuses its answer.
+    pub async fn run_operation<T: Send + 'static>(
         self: &Arc<Self>,
         runtime: &tokio::runtime::Handle,
         operation: impl FnOnce(&Self, Uuid, Uuid) -> Result<T, String> + Send + 'static,
@@ -321,7 +308,7 @@ impl Adapter {
         result
     }
 
-    pub(in crate::code_run) fn with_profile_read<T>(
+    pub(in crate::custom_agents) fn with_profile_read<T>(
         &self,
         read: impl FnOnce(LocalScope, &Profiles) -> T,
     ) -> Result<T, String> {
@@ -331,13 +318,13 @@ impl Adapter {
         })
     }
 
-    pub(in crate::code_run) fn read_profiles(
+    pub(in crate::custom_agents) fn read_profiles(
         &self,
         epoch: Uuid,
         installation: Uuid,
     ) -> Result<(LocalScope, Profiles), String> {
         let ready = self.require_epoch(epoch, installation)?;
-        let path = local_acp::existing_profile_database()?;
+        let path = self.setup.registry.existing_profile_database()?;
         let profiles = Profiles::open_read_only(&path, &ready.scope, ready.owner)?;
         Ok((ready.owner, profiles))
     }
@@ -379,7 +366,7 @@ impl Adapter {
         }
 
         let processes = {
-            let _authority = SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
+            let _authority = self.setup.account_switch.read().map_err(|_| LOCAL_ONLY)?;
             let mut control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
             control.check_revocation_authority(authority)?;
             target.revoke(&mut profiles, owner)?;
@@ -416,11 +403,8 @@ impl Adapter {
         result
     }
 
-    pub(in crate::code_run) fn with_runs<T>(
-        &self,
-        epoch: Uuid,
-        action: impl FnOnce(&mut crate::code_run::acp_runs::Runs) -> Result<T, String>,
-    ) -> Result<T, String> {
+    /// The live processes of the account at `epoch`.
+    pub fn with_runs<T>(&self, epoch: Uuid, action: impl FnOnce(&mut Runs) -> Result<T, String>) -> Result<T, String> {
         self.with_owner(|_, _| {
             let mut control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
             control.ready()?;
@@ -432,16 +416,18 @@ impl Adapter {
         })?
     }
 
-    fn with_owner<T>(&self, action: impl FnOnce(&str, LocalScope) -> T) -> Result<T, String> {
+    /// The owner a launch belongs to ([`nexus_workbench::Host::with_local_acp_owner`]).
+    pub fn with_owner<T>(&self, action: impl FnOnce(&str, LocalScope) -> T) -> Result<T, String> {
         let installation = self.checked_installation()?;
         let _in_flight = self.runtime_owner.in_flight.try_read().map_err(|_| LOCAL_ONLY)?;
-        let _authority = SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
+        let _authority = self.setup.account_switch.read().map_err(|_| LOCAL_ONLY)?;
         let admitted = self.admission(installation)?;
         Ok(action(&admitted.scope, admitted.owner))
     }
 
-    fn with_publication(&self, publish: impl FnOnce(&str, LocalScope)) -> Result<(), String> {
-        let _authority = SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
+    /// Publish an event while its owner is still signed in ([`nexus_workbench::Host::with_local_acp_publication`]).
+    pub fn with_publication(&self, publish: impl FnOnce(&str, LocalScope)) -> Result<(), String> {
+        let _authority = self.setup.account_switch.read().map_err(|_| LOCAL_ONLY)?;
         // Keep the final account check and broadcast in the same epoch.
         let control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
         let (scope, owner) = control.ready()?;
@@ -463,177 +449,59 @@ impl Adapter {
         self.control.clear_poison();
         wb.request_stop_local_acp();
     }
-}
 
-impl CodeRunner {
-    fn watch_acp_sidebar(&self, adapter: &Arc<Adapter>) {
-        {
-            let mut sidebar = adapter
-                .runtime_owner
-                .sidebar
-                .lock()
-                .unwrap_or_else(|err| err.into_inner());
-            if std::mem::replace(&mut sidebar.watching, true) {
-                return;
-            }
-        }
-        let adapter = Arc::downgrade(adapter);
-        let keep_running = self.keep_running.clone();
-        let events = self.host.events();
-        let mut history = self.api.workbench().local_acp_history_changes();
-        self.runtime.spawn_boxed(async move {
-            use futures::StreamExt as _;
-
-            let watch = nexus_task::spawn_blocking(crate::services::wakeups::local_acp_admission_changes)
-                .await
-                .ok()
-                .flatten();
-            let (_watcher, mut settings) = watch.unzip();
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
-            let mut profile_watcher = None;
-            let mut profile_changes = None;
-            loop {
-                tokio::select! {
-                    changed = history.changed() => {
-                        if changed.is_err() || events.unbounded_send(CodeEvent::LocalAcpHistoryChanged).is_err() {
-                            break;
-                        }
-                        continue;
-                    }
-                    _ = interval.tick() => {}
-                    change = async {
-                        match profile_changes.as_mut() {
-                            Some(changes) => futures::StreamExt::next(changes).await,
-                            None => std::future::pending().await,
-                        }
-                    } => {
-                        if change.is_none() {
-                            profile_changes = None;
-                            profile_watcher = None;
-                        } else if events.unbounded_send(CodeEvent::LocalAcpHistoryChanged).is_err() {
-                            break;
-                        }
-                        continue;
-                    }
-                    change = async {
-                        match settings.as_mut() {
-                            Some(settings) => settings.next().await,
-                            None => std::future::pending().await,
-                        }
-                    } => {
-                        if change.is_none() {
-                            settings = None;
-                        }
-                    }
-                }
-                let Some(adapter) = adapter.upgrade() else { break };
-                let keep_running = keep_running.clone();
-                let needs_profile_watch = profile_watcher.is_none();
-                if let Ok((admission_changed, watch)) = nexus_task::spawn_blocking(move || {
-                    let changed = adapter.check_sidebar_admission(keep_running.as_ref());
-                    let watch = needs_profile_watch
-                        .then(crate::services::wakeups::local_acp_profile_changes)
-                        .flatten();
-                    (changed, watch)
-                })
-                .await
-                {
-                    let watch_started = watch.is_some();
-                    if let Some((watcher, changes)) = watch {
-                        profile_watcher = Some(watcher);
-                        profile_changes = Some(changes);
-                    }
-                    let event = if admission_changed {
-                        Some(CodeEvent::LocalAcpAdmissionChanged)
-                    } else {
-                        watch_started.then_some(CodeEvent::LocalAcpHistoryChanged)
-                    };
-                    if let Some(event) = event
-                        && events.unbounded_send(event).is_err()
-                    {
-                        break;
-                    }
-                }
-            }
-        });
+    /// Whether the caller is the first to watch these sessions for a sidebar, so it starts the watch.
+    pub fn claims_sidebar_watch(&self) -> bool {
+        let mut sidebar = self.runtime_owner.sidebar.lock().unwrap_or_else(|err| err.into_inner());
+        !std::mem::replace(&mut sidebar.watching, true)
     }
 
-    pub fn refresh_acp_sidebar_admission(&self) {
-        let Ok(adapter) = self.host.acp_proposals.clone() else {
-            return;
-        };
-        let keep_running = self.keep_running.clone();
-        let events = self.host.events();
-        self.runtime.spawn_blocking_boxed(move || {
-            if adapter.check_sidebar_admission(keep_running.as_ref()) {
-                let _ = events.unbounded_send(CodeEvent::LocalAcpAdmissionChanged);
-            }
-        });
-    }
-
-    pub(super) fn update_acp_account(&self, adapter: &Arc<Adapter>, account: Option<AccountBinding>) {
-        let wb = self.api.workbench();
-        let Some(epoch) = adapter.set_account(account, || wb.request_stop_local_acp()) else {
-            return;
-        };
-        self.watch_acp_sidebar(adapter);
-        let (wb, adapter, events) = (wb.clone(), adapter.clone(), self.host.events());
-        let keep_running = self.keep_running.clone();
-        let _ = events.unbounded_send(CodeEvent::LocalAcpAdmissionChanged);
-        self.runtime.spawn_boxed(async move {
-            if let Err(error) = adapter.clone().transition(wb, epoch).await {
-                log::debug!("local ACP account transition: {error}");
-            }
-            if nexus_task::spawn_blocking(move || adapter.check_sidebar_admission(keep_running.as_ref()))
-                .await
-                .is_ok_and(|changed| changed)
-            {
-                let _ = events.unbounded_send(CodeEvent::LocalAcpAdmissionChanged);
-            }
-        });
-    }
-
-    pub(in crate::code_run) fn reopen_local_acp_after_cancelled_update(&self) {
-        if let Ok(adapter) = &self.host.acp_proposals
-            && let Ok(mut control) = adapter.control.lock()
+    /// An update that did not happen: the next account that binds may run its agents again.
+    pub fn reopen_after_cancelled_update(&self) {
+        if let Ok(mut control) = self.control.lock()
             && control.runtime == Admission::Updating
         {
             control.runtime = Admission::Pending;
         }
     }
 
-    pub(in crate::code_run) async fn drain_local_acp_at_shutdown(&self, wb: &Workbench, update: bool) {
-        if let Ok(adapter) = &self.host.acp_proposals {
-            adapter.close(wb, update);
-            let _transition = adapter.runtime_owner.drain.lock().await;
-            if let Err(error) = adapter.drain_runs(wb).await {
-                log::warn!("local ACP shutdown: {error}");
-            }
+    /// End every agent and take no more. With `update`, [`Adapter::reopen_after_cancelled_update`] undoes it.
+    pub async fn shutdown(self: &Arc<Self>, wb: &Workbench, update: bool) {
+        self.close(wb, update);
+        let _transition = self.runtime_owner.drain.lock().await;
+        if let Err(error) = self.drain_runs(wb).await {
+            log::warn!("local ACP shutdown: {error}");
         }
     }
 }
 
-impl GpuiHost {
-    pub(in crate::code_run) fn local_acp_owner<T>(
-        &self,
-        action: impl FnOnce(&str, LocalScope) -> T,
-    ) -> Result<T, String> {
-        self.acp_proposals.as_ref().map_err(|_| UNAVAILABLE)?.with_owner(action)
+/// What a test of a program that uses this waits for and reads.
+#[cfg(feature = "test-support")]
+impl<A: Access> Adapter<A> {
+    /// Wait until an account's agents start to end.
+    pub async fn test_draining(&self) {
+        self.runtime_owner.draining.notified().await;
     }
 
-    pub(in crate::code_run) fn local_acp_publication(
-        &self,
-        publish: impl FnOnce(&str, LocalScope),
-    ) -> Result<(), String> {
-        self.acp_proposals
-            .as_ref()
-            .map_err(|_| UNAVAILABLE)?
-            .with_publication(publish)
+    /// Wait until an account may run its agents.
+    pub async fn test_activated(&self) {
+        self.runtime_owner.activated.notified().await;
+    }
+
+    /// Hold back every switch of accounts.
+    pub async fn test_hold_transitions(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.runtime_owner.drain.lock().await
+    }
+
+    /// The admitted account: its epoch, scope and owner.
+    pub fn test_admitted(&self) -> Result<(Uuid, String, LocalScope), String> {
+        let admitted = self.admission(self.checked_installation()?)?;
+        Ok((admitted.epoch, admitted.scope, admitted.owner))
+    }
+
+    /// The bound account's epoch, or None with no account.
+    pub fn test_epoch(&self) -> Option<Uuid> {
+        let control = self.control.lock().expect("read the binding");
+        control.account.is_some().then_some(control.epoch)
     }
 }
-
-#[cfg(all(test, target_os = "linux"))]
-pub(in crate::code_run) mod tests;
-
-#[cfg(all(feature = "test-support", target_os = "linux"))]
-pub(in crate::code_run) mod picker_fixture;
