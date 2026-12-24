@@ -323,8 +323,8 @@ async fn refused_native_rewind_never_sends_into_discarded_history() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// A session in a repository with three turns. After the second one `edited.txt` said "then". Since then it says "now",
-/// and the agent made `notes.txt`. The answer has the third message and the end of the second turn.
+/// A session in a repository with three turns. `edited.txt` said "then" in all of them, and the person made it "now"
+/// after the last one. The agent made `notes.txt` in the third. The answer has the third message and the end of the second turn.
 async fn with_files(name: &str) -> (Setup, String, i64, i64) {
     let (s, id) = fixture_in(name, true).await;
     let repo = s.root.join("repo");
@@ -353,8 +353,8 @@ async fn with_files(name: &str) -> (Setup, String, i64, i64) {
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        write("edited.txt", "now");
     }
+    write("edited.txt", "now");
     let events = s.workbench.events(&id, 0).expect("rewind fixture");
     let user = |e: &&StoredEvent| matches!(e.event, WbEvent::User { .. });
     let to = events.iter().rfind(user).expect("rewind fixture").seq;
