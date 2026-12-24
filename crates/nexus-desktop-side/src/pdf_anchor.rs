@@ -95,20 +95,93 @@ pub struct DocText {
     text: String,
     /// Where each page (from 0) starts in `text`.
     starts: Vec<usize>,
+    /// Where each page ends in `text`, before whatever parts it from the next.
+    ends: Vec<usize>,
+    /// How long each page's own folded text is, whatever joining a broken word made of its end.
+    lens: Vec<usize>,
+}
+
+/// What a page says of a word the page before broke with a hyphen (`reader::Resume`, folded).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lead<'a> {
+    /// Not known: the page is not read yet.
+    #[default]
+    Unknown,
+    /// The word goes on here: the first word of the page's first body line, and whether it opens the page's text.
+    Word(&'a str, bool),
+    /// The body opens with a new sentence: the hyphen stays.
+    New,
+    /// The page has no body text: the word goes on at the next page that has some.
+    Nothing,
+}
+
+/// One page of a document's text, folded, and what it says of a word the page before broke (`PageIndex::lead`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Leaf<'a> {
+    pub text: Option<&'a str>,
+    pub lead: Lead<'a>,
 }
 
 impl DocText {
     /// The document whose pages' folded texts are `pages`, in order.
     pub fn new<'a>(pages: impl IntoIterator<Item = Option<&'a str>>) -> Self {
+        Self::joined(pages.into_iter().map(|text| Leaf {
+            text,
+            lead: Lead::Unknown,
+        }))
+    }
+
+    /// As `new`, and a word broken by a hyphen at a page's end reads whole. When the next page opens with its end, the
+    /// hyphen goes and the two pages join with no space ("gener" "alize"). When something else opens it (a header, a
+    /// figure's caption), or the pages between have only figures, the word is the earlier page's own: the hyphen gives
+    /// way to the rest of the word ("generalize") and the pages part with a space as before; the rest of the word stays
+    /// where the later page has it too.
+    pub fn joined<'a>(pages: impl IntoIterator<Item = Leaf<'a>>) -> Self {
         let mut doc = Self::default();
+        // The page (from 0) whose text ends on a broken word that no page has gone on with yet.
+        let mut open: Option<usize> = None;
         for (n, page) in pages.into_iter().enumerate() {
             if n > 0 {
-                doc.text.push(' ');
+                let broken = open
+                    .take()
+                    .or_else(|| crate::reader::broken(&doc.text).then_some(n - 1));
+                match (broken, page.lead) {
+                    (Some(from), Lead::Word(word, first)) if word.starts_with(char::is_lowercase) => {
+                        let at =
+                            doc.ends[from] - doc.text[..doc.ends[from]].chars().next_back().map_or(0, char::len_utf8);
+                        if first && from + 1 == n {
+                            doc.text.truncate(at);
+                            doc.ends[from] = at;
+                        } else {
+                            let gone = doc.ends[from] - at;
+                            doc.text.replace_range(at..doc.ends[from], word);
+                            doc.ends[from] = at + word.len();
+                            for later in from + 1..n {
+                                doc.starts[later] = doc.starts[later] + word.len() - gone;
+                                doc.ends[later] = doc.ends[later] + word.len() - gone;
+                            }
+                            doc.text.push(' ');
+                        }
+                    }
+                    (Some(from), Lead::Nothing) => {
+                        open = Some(from);
+                        doc.text.push(' ');
+                    }
+                    _ => doc.text.push(' '),
+                }
             }
             doc.starts.push(doc.text.len());
-            doc.text.push_str(page.unwrap_or_default());
+            doc.text.push_str(page.text.unwrap_or_default());
+            doc.ends.push(doc.text.len());
+            doc.lens.push(page.text.map_or(0, str::len));
         }
         doc
+    }
+
+    /// The whole text, as passages anchor to it.
+    #[cfg(test)]
+    pub(crate) fn whole(&self) -> &str {
+        &self.text
     }
 
     pub fn pages(&self) -> usize {
@@ -125,8 +198,7 @@ impl DocText {
         let Some(&start) = page.checked_sub(1).and_then(|n| self.starts.get(n)) else {
             return "";
         };
-        let end = self.starts.get(page).map_or(self.text.len(), |next| next - 1);
-        &self.text[start..end]
+        &self.text[start..self.ends[page - 1]]
     }
 
     /// The byte in the document's text of byte `at` of page `page` (from 1).
@@ -178,7 +250,8 @@ impl DocText {
                 let to = if page == located.end.0 {
                     located.end.1
                 } else {
-                    self.page(page).len()
+                    // The page's own text to its end, the hyphen of a broken word included.
+                    self.lens[page - 1]
                 };
                 (page, from..to)
             })

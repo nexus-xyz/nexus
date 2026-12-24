@@ -19,7 +19,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::super::pdf::PageGlyph;
-use super::super::pdf_anchor::{self, DocText, Found, TextAnchor};
+use super::super::pdf_anchor::{self, DocText, Found, Lead, Leaf, TextAnchor};
 use super::super::pdf_engine::PageText;
 use super::super::pdf_find::PageIndex;
 use super::super::pdf_notes::{CARD_INK, CARD_SIZE, Card, Hue, Kind, Note, NoteId, Notes, PagePoint, Passage};
@@ -153,12 +153,20 @@ pub(super) fn spans_of(a: Mark, b: Mark, count: impl Fn(usize) -> usize) -> Vec<
         .collect()
 }
 
+/// A page as its document's text takes it: its text, and where a word the page before broke goes on.
+fn leaf(index: Option<&PageIndex>) -> Leaf<'_> {
+    Leaf {
+        text: index.map(PageIndex::folded),
+        lead: index.map_or(Lead::Unknown, PageIndex::lead),
+    }
+}
+
 /// The anchor of the passage over `spans`, from the indexes of its pages and of the pages around (by page, from 0),
 /// which give it its context. None for a passage without text.
 pub(super) fn anchor_of(spans: &[Span], indexes: &HashMap<usize, PageIndex>) -> Option<TextAnchor> {
     let (first, last) = (spans.first()?, spans.last()?);
     let pages = indexes.keys().copied().max().unwrap_or(0).max(last.page) + 1;
-    let doc = DocText::new((0..pages).map(|page| indexes.get(&page).map(PageIndex::folded)));
+    let doc = DocText::joined((0..pages).map(|page| leaf(indexes.get(&page))));
     let start = indexes.get(&first.page)?.folded_start(first.first);
     let ends = indexes.get(&last.page)?;
     let mut end = ends.folded_start(last.last + 1);
@@ -207,7 +215,13 @@ pub(super) fn find_again(anchor: &TextAnchor, indexes: &[Option<Arc<PageIndex>>]
                 }
                 page += 1;
             }
-            partial = DocText::new((0..=page).map(|n| if n < first { None } else { folded(n) }));
+            partial = DocText::joined((0..=page).map(|n| {
+                if n < first {
+                    Leaf::default()
+                } else {
+                    leaf(indexes.get(n).and_then(|index| index.as_deref()))
+                }
+            }));
             match pdf_anchor::locate(anchor, &partial) {
                 Some(located) if located.found == Found::Position => (&partial, located),
                 _ => return Lookup::Moved,
@@ -240,7 +254,7 @@ fn look_again(
     indexes: Vec<Option<Arc<PageIndex>>>,
     complete: bool,
 ) -> Vec<(NoteId, Lookup)> {
-    let whole = complete.then(|| DocText::new(indexes.iter().map(|index| index.as_deref().map(PageIndex::folded))));
+    let whole = complete.then(|| DocText::joined(indexes.iter().map(|index| leaf(index.as_deref()))));
     pending
         .into_iter()
         .map(|(id, anchor)| {
