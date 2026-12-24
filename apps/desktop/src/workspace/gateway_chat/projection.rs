@@ -461,6 +461,10 @@ impl Workspace {
                 // The count covers the frame that draws the answer.
                 window.on_next_frame(|window, _| window.on_next_frame(|_, _| crate::measure::renders::reply_ended()));
                 self.measure_answered(turn, success, window, cx);
+                // Its page citations are checked against the open PDF (`side_chat/pdf_follow.rs`).
+                if success {
+                    super::super::side_chat::pdf_answer_finished(self, window, cx);
+                }
                 // A spoken turn waiting on this answer hears it (`chat_voice.rs`).
                 super::super::chat_voice::answer_ended(self, turn, cx);
             }

@@ -22,6 +22,7 @@ use crate::file_icons::FileIcon;
 use crate::palette::Palette;
 
 mod explorer_resize;
+mod pdf_quotes;
 pub mod recent;
 mod tabs;
 mod vim;

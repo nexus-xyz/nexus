@@ -672,6 +672,24 @@ impl SidePane {
         Some(files.update(cx, |files, cx| files.ask_pdf(cx)))
     }
 
+    /// Check an answer's page citations against a PDF (`side_chat/pdf_follow.rs`): the one `named` (the path an Ask
+    /// draft carries), else the PDF the Files tool shows. None without either.
+    pub(in crate::workspace) fn cite_pdf_answer(
+        &self,
+        named: Option<String>,
+        answer: String,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Task<Option<(String, String)>>> {
+        let files = self.files.clone()?;
+        let path = match named {
+            Some(path) => path,
+            None => files.read(cx).open_pdf_path(cx)?,
+        };
+        let checked = files.update(cx, |files, cx| files.cite_answer(path, answer.clone(), window, cx));
+        Some(cx.spawn(async move |_| checked.await.map(|rendered| (answer, rendered))))
+    }
+
     /// Whether Changes and Files show: a session's or a project's folder.
     fn has_folder(&self) -> bool {
         matches!(self.scope, Some(Scope::Session(_) | Scope::Project(_)))
@@ -1018,6 +1036,30 @@ impl Workspace {
         self.sync_side(window, cx);
         if let Some(files) = &self.side.files {
             files.update(cx, |files, cx| files.open_at(path, line, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Show the quote a link in an answer names: the Files tool opens on its PDF (unless it is open) and goes to it
+    /// (`side_chat/pdf_follow.rs`).
+    pub(in crate::workspace) fn follow_pdf_quote(
+        &mut self,
+        link: &crate::side::file_view::QuoteLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self
+            .side
+            .files
+            .as_ref()
+            .is_some_and(|files| files.read(cx).has_view(&link.path, cx));
+        if open {
+            self.show_tool(Tool::Files, false, window, cx);
+        } else {
+            self.open_in_files(link.path.clone(), None, window, cx);
+        }
+        if let Some(files) = self.side.files.clone() {
+            files.update(cx, |files, cx| files.follow_quote(link, window, cx));
         }
         cx.notify();
     }

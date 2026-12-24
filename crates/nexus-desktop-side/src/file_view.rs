@@ -57,6 +57,7 @@ mod pdf_notes_list;
 mod pdf_outline;
 mod pdf_passages;
 mod pdf_peek;
+mod pdf_quotes;
 mod pdf_toolbar;
 mod pdf_undo;
 use editor::{Draft, LocalDocument, Resolve};
@@ -71,6 +72,8 @@ pub use pdf_passages::{
     HUE_KEYS, HighlightPdf, HighlightPdfApricot, HighlightPdfIce, HighlightPdfIris, HighlightPdfMint,
     HighlightPdfOrchid, LAST_HUE_KEYS,
 };
+pub(crate) use pdf_quotes::{Cited, MOST_WAIT, POLL};
+pub use pdf_quotes::{QuoteLink, ask_path, is_quote_link};
 pub use pdf_toolbar::FOCUS_READING_KEYS;
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
@@ -625,6 +628,8 @@ pub struct FileView {
     discard: Option<Discard>,
     /// Focus reading, shared with the Files tool that holds this view, which its window sets.
     pdf_focus: Rc<Cell<PdfFocus>>,
+    /// A quote of this PDF an answer's link asked to show (`pdf_quotes.rs`).
+    quotes: pdf_quotes::Quotes,
 }
 
 impl EventEmitter<FileViewEvent> for FileView {}
@@ -711,6 +716,7 @@ impl FileView {
             focus_on_load: false,
             discard: None,
             pdf_focus: Rc::default(),
+            quotes: Default::default(),
         }
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -2691,6 +2697,7 @@ impl Render for FileView {
         self.draw_pdf(window, cx);
         self.keep_find_indexing(cx);
         self.keep_passages_found(cx);
+        self.keep_quote_followed(cx);
         self.keep_contents_current();
         self.keep_pdf_reading(cx);
         let remote = self.remote();

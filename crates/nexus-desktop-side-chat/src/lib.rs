@@ -441,12 +441,22 @@ impl SideChat {
             };
             self.input
                 .update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+            // A finished answer's page citations are checked against the PDF an Ask draft named (`PDF: <path>` in the
+            // chat's own message), and draw as links once they are; the stored text stays (`ui::cited_answers`).
+            let named = self.blocks.iter().find_map(|block| match block.inner() {
+                Block::User { text, .. } if nexus_desktop_side::file_view::ask_path(text).is_some() => {
+                    Some(text.clone())
+                }
+                _ => None,
+            });
             for (ix, block) in self.blocks.iter().enumerate() {
                 if let Block::Text(text) = block {
+                    nexus_desktop_ui::cited_answers::want(named.clone(), text, window, cx);
+                    let shown = nexus_desktop_ui::cited_answers::show(text, cx);
                     match self.texts.get(&ix) {
-                        Some(view) => view.update(cx, |view, cx| view.set_text(text, cx)),
+                        Some(view) => view.update(cx, |view, cx| view.set_text(&shown, cx)),
                         None => {
-                            self.texts.insert(ix, cx.new(|cx| TextViewState::markdown(text, cx)));
+                            self.texts.insert(ix, cx.new(|cx| TextViewState::markdown(&shown, cx)));
                         }
                     }
                 }
@@ -564,6 +574,19 @@ impl SideChat {
             self.follow_voice(cx);
         }
         changed
+    }
+
+    /// The citations of the answer `raw` were checked: the text views that show it draw its links.
+    pub fn show_cited(&mut self, raw: &str, cx: &mut Context<Self>) {
+        for (ix, block) in self.blocks.iter().enumerate() {
+            if let Block::Text(text) = block
+                && text == raw
+                && let Some(view) = self.texts.get(&ix)
+            {
+                let shown = nexus_desktop_ui::cited_answers::show(text, cx).to_string();
+                view.update(cx, |view, cx| view.set_text(&shown, cx));
+            }
+        }
     }
 
     fn take_stream(&mut self, text: Option<String>, cx: &mut Context<Self>) -> bool {
