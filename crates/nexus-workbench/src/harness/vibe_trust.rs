@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     acp::admission::{Checks, Probe},
-    claude_trust::things::{Kind, Source, Thing},
+    claude_trust::things::{Kind, Source, Thing, file_name},
     process::Spawn,
 };
 
@@ -330,7 +330,7 @@ pub(crate) fn things(root: &Path, folder: &Path) -> Vec<Thing> {
 
 fn thing(cwd: &Path, path: &Path) -> Thing {
     let source = |folder| Source {
-        file: path.strip_prefix(cwd).unwrap_or(path).display().to_string(),
+        file: file_name(path, cwd),
         folder,
     };
     let read = || {
@@ -342,14 +342,17 @@ fn thing(cwd: &Path, path: &Path) -> Thing {
         let level = cwd.strip_prefix(base).ok()?.components().count();
         let name = path.strip_prefix(base).ok()?;
         let mut bytes = format!("{level} {name:?} ").into_bytes();
+        let start = bytes.len();
         open_setting(base, name).ok()?.read_to_end(&mut bytes).ok()?;
+        let says = String::from_utf8_lossy(bytes.get(start..)?).into_owned();
         let part = |text| name.iter().any(|part| part == text);
-        let (kind, text) = match () {
-            () if part(HOOKS) => (Kind::Hook, "Hooks for Mistral Vibe"),
-            () if part("plugins") || part("tools") => (Kind::Plugin, "Code that runs inside Mistral Vibe"),
-            () => (Kind::Setting, "Settings for Mistral Vibe"),
+        let kind = match () {
+            () if part(HOOKS) => Kind::Hook,
+            () if part("plugins") || part("tools") => Kind::Plugin,
+            () => Kind::Setting,
         };
-        Some(source(base).whole(kind, text, &bytes))
+        // The person reads the whole file, as nothing here can say which line of it runs.
+        Some(source(base).whole(kind, &says, &bytes))
     };
     read().unwrap_or_else(|| source(cwd).unread())
 }
@@ -443,6 +446,10 @@ mod tests {
         };
         assert!(!place.limits_settings(&things(&root, &worktree)));
         config(&worktree, "different");
+        assert!(
+            things(&root, &worktree)[0].text.contains("different"),
+            "the person reads what the file says"
+        );
         assert!(place.limits_settings(&things(&root, &worktree)));
     }
 
