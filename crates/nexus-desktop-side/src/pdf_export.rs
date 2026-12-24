@@ -23,6 +23,7 @@ use hayro::hayro_interpret::kurbo::{Affine, Point};
 use hayro::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object};
 use hayro::hayro_syntax::{LoadPdfError, Pdf};
 
+use crate::pdf_export_fonts::{Fonts, card_text, needs_outlines};
 use crate::pdf_export_syntax::{LayoutError, read_layout};
 use crate::pdf_notes::{Annotation, PRIVATE_KEY, Private, Subtype, key_of};
 
@@ -63,7 +64,11 @@ impl std::fmt::Display for CopyError {
 
 impl std::error::Error for CopyError {}
 
-fn number(value: f64) -> String {
+/// The font resources of a card's Latin-1 words.
+const HELVETICA: &str =
+    "<< /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >>";
+
+pub(crate) fn number(value: f64) -> String {
     let value = if value.abs() < 1e-6 { 0. } else { value };
     let text = format!("{:.4}", value);
     let text = text.trim_end_matches('0').trim_end_matches('.');
@@ -104,7 +109,7 @@ fn decode_text(bytes: &[u8]) -> String {
 }
 
 /// A literal string for a content stream's `Tj`, in WinAnsi: what Helvetica cannot show becomes "?".
-fn ansi_literal(text: &str) -> String {
+pub(crate) fn ansi_literal(text: &str) -> String {
     let mut out = String::from("(");
     for c in text.chars() {
         match c {
@@ -220,7 +225,7 @@ fn array(values: impl IntoIterator<Item = f64>) -> String {
 }
 
 /// The appearance of `annotation` in user space, over the box `bbox`: its content stream and resources.
-fn appearance(annotation: &Annotation, at: Affine) -> Option<(String, String)> {
+fn appearance(annotation: &Annotation, at: Affine, fonts: &Fonts) -> Option<(String, String)> {
     let [r, g, b] = annotation.colour.unwrap_or([0.; 3]).map(f64::from);
     let mut content = String::new();
     let mut resources = String::new();
@@ -240,6 +245,17 @@ fn appearance(annotation: &Annotation, at: Affine) -> Option<(String, String)> {
             );
             // Its words, wrapped at the card's width, in near-black Helvetica.
             let size = 10.;
+            let words = annotation.contents.as_deref().unwrap_or_default();
+            if needs_outlines(words) {
+                // Beyond Latin-1: the Latin-1 words stay text, the rest is drawn as glyph outlines.
+                let fit = ((y1 - y0 - 12.) / (size * 1.25)).max(1.) as usize;
+                let (text, helv) = card_text(words, (x0 + 8., y1 - 8. - size), x1 - x0 - 16., fit, size, fonts);
+                content.push_str(&text);
+                if helv {
+                    resources = HELVETICA.into();
+                }
+                return Some((content, resources));
+            }
             let room = ((x1 - x0 - 16.) / (size * 0.5)).max(8.) as usize;
             let mut lines: Vec<String> = Vec::new();
             for paragraph in annotation.contents.as_deref().unwrap_or_default().split('\n') {
@@ -266,7 +282,7 @@ fn appearance(annotation: &Annotation, at: Affine) -> Option<(String, String)> {
                 let _ = writeln!(content, "{} Tj T*", ansi_literal(line));
             }
             content.push_str("ET\n");
-            resources = "<< /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >>".into();
+            resources = HELVETICA.into();
         }
         Subtype::Highlight => {
             resources = "<< /ExtGState << /M << /BM /Multiply /ca 1 /CA 1 >> >> >>".into();
@@ -440,6 +456,7 @@ fn update(original: &[u8], annotations: &[Annotation]) -> Result<Vec<u8>, CopyEr
         }
     }
 
+    let fonts = Fonts::system();
     let mut next = layout.size;
     let mut ids: HashMap<&str, (u32, u16)> = HashMap::new();
     for annotation in annotations {
@@ -522,7 +539,7 @@ fn update(original: &[u8], annotations: &[Annotation]) -> Result<Vec<u8>, CopyEr
             let json = serde_json::to_string(private).map_err(|error| CopyError::Rejected(error.to_string()))?;
             let _ = write!(dict, " /{PRIVATE_KEY} {}", text_string(&json));
         }
-        if let Some((content, resources)) = appearance(annotation, at) {
+        if let Some((content, resources)) = appearance(annotation, at, &fonts) {
             let form = next;
             next += 1;
             let bytes = content.into_bytes();
