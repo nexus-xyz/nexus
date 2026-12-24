@@ -446,6 +446,20 @@ impl Canvas {
         Some(Ok((text, (first + 1, last + 1))))
     }
 
+    /// The selected passage and its pages for Ask (`pdf_ask.rs`); `Err` while a page it needs has no text yet, which is
+    /// asked of the render thread, so asking again once it has come answers.
+    pub(super) fn ask(&mut self) -> Option<Result<(String, (usize, usize)), ()>> {
+        match self.selected_text()? {
+            Ok(found) => Some(Ok(found)),
+            Err(missing) => {
+                for page in missing {
+                    self.engine.text(page);
+                }
+                Some(Err(()))
+            }
+        }
+    }
+
     /// The selected passage to copy, with its citation when `cite`. While a page it needs has no text yet, ask the
     /// render thread for it and answer none: the copy comes once the text has (`FileView::answered`), so it is never
     /// short.

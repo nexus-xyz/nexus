@@ -4,6 +4,7 @@
 mod budget;
 mod creation;
 mod host;
+mod pdf_ask;
 mod retention;
 mod workspace;
 use super::{View, Workspace};
@@ -15,6 +16,7 @@ use nexus_desktop_side_chat::host::SideHost;
 use nexus_desktop_side_chat::operations;
 pub(in crate::workspace) use nexus_desktop_side_chat::{RetainedChat, SideChat, SideEvent, side_question};
 use nexus_workbench::event::ThreadSummary;
+pub(in crate::workspace) use pdf_ask::on_ask_pdf_agent;
 pub(in crate::workspace) use retention::RetainedSides;
 use serde_json::json;
 use std::collections::HashMap;

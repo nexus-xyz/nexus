@@ -666,6 +666,12 @@ impl SidePane {
         self.browsers.get(&self.browser_key())
     }
 
+    /// The selection of the PDF the Files tool shows, for Ask (`side_chat/pdf_ask.rs`); none without a Files tool.
+    pub(in crate::workspace) fn pdf_to_ask(&self, cx: &mut App) -> Option<crate::side::file_view::PdfAsk> {
+        let files = self.files.clone()?;
+        Some(files.update(cx, |files, cx| files.ask_pdf(cx)))
+    }
+
     /// Whether Changes and Files show: a session's or a project's folder.
     fn has_folder(&self) -> bool {
         matches!(self.scope, Some(Scope::Session(_) | Scope::Project(_)))
