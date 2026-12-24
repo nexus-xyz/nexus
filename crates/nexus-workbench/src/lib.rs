@@ -917,6 +917,10 @@ pub struct NewThread {
     pub name: Option<String>,
 }
 
+/// The plan account that a start names. The session stays on it, as a subsession on one that its agent named does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NamedAccount(pub Option<String>);
+
 /// A new session's worktree: its branch (None: named from the first message) and what it starts from (None: the
 /// repository's default branch). With `review`, it is that pull request instead, checked out under the reviews folder.
 #[derive(Debug, Clone, Default)]
@@ -3469,14 +3473,18 @@ impl Workbench {
         account.map(|id| self.account_dir(agent, &id)).transpose()
     }
 
-    /// The profile New Session would choose from the current rotation readings.
-    fn active_choice_profile(&self, agent: SessionAgent) -> Option<PathBuf> {
+    /// The account that a new session on the plan starts on, by the current rotation readings. None: the agent's own.
+    pub(crate) fn starting_account(&self, agent: SessionAgent) -> Option<String> {
         let preferred = self.rotation_of(agent)?.active.clone();
         let gone = preferred
             .as_deref()
             .is_some_and(|id| self.account_dir(agent, id).is_err());
-        let account = self.rotation_of(agent)?.choose(&preferred, gone);
-        self.choice_profile(agent, account).ok().flatten()
+        self.rotation_of(agent)?.choose(&preferred, gone)
+    }
+
+    /// The profile New Session would choose from the current rotation readings.
+    fn active_choice_profile(&self, agent: SessionAgent) -> Option<PathBuf> {
+        self.choice_profile(agent, self.starting_account(agent)).ok().flatten()
     }
 
     /// Available profiles for discovery of new sessions. One removed profile must not block the others.
@@ -3696,7 +3704,11 @@ impl Workbench {
         let record = self.record(&summary.id)?;
         let settled = record.native_started || summary.parent_thread_id.is_some() || summary.source_thread_id.is_some();
         if !settled {
-            return Err("This session has not started yet: it starts on the account picked for new sessions.".into());
+            let on = match self.reader().account_is_pinned(&summary.id)? {
+                true => "the account that its start named",
+                false => "the account picked for new sessions",
+            };
+            return Err(format!("This session has not started yet: it starts on {on}."));
         }
         if let Some(id) = account {
             self.account_dir(summary.agent, id)
@@ -3907,13 +3919,13 @@ impl Workbench {
 
     /// Creates a session and starts its agent with the first message.
     pub async fn create_thread(&self, new: NewThread) -> Result<ThreadSummary> {
-        self.create_thread_id(new, None, String::new(), None, None).await
+        self.create_thread_id(new, None, String::new(), None, None, None).await
     }
 
     /// [`Workbench::create_thread`] with `context` said to the agent after the first message, but not logged: what
     /// the sessions and pull requests it mentions are ([`mentions::block`]).
     pub async fn create_thread_mentioning(&self, new: NewThread, context: String) -> Result<ThreadSummary> {
-        self.create_thread_in_scope(new, context, None).await
+        self.create_thread_in_scope(new, context, None, None).await
     }
 
     pub(crate) async fn create_thread_in_scope(
@@ -3921,8 +3933,10 @@ impl Workbench {
         new: NewThread,
         context: String,
         expected_scope: Option<&api::StartAuthority>,
+        account: Option<&NamedAccount>,
     ) -> Result<ThreadSummary> {
-        self.create_thread_id(new, None, context, None, expected_scope).await
+        self.create_thread_id(new, None, context, None, expected_scope, account)
+            .await
     }
 
     /// One session per renderer request, including retries after a lost command response.
@@ -3948,7 +3962,7 @@ impl Workbench {
         context: String,
         guard: Option<CreationGuard>,
     ) -> Result<ThreadSummary> {
-        self.create_thread_once_in_scope(new, request_id, context, guard, None)
+        self.create_thread_once_in_scope(new, request_id, context, guard, None, None)
             .await
     }
 
@@ -3959,6 +3973,7 @@ impl Workbench {
         context: String,
         guard: Option<CreationGuard>,
         expected_scope: Option<&api::StartAuthority>,
+        account: Option<&NamedAccount>,
     ) -> Result<ThreadSummary> {
         local_acp::require_builtin(new.agent)?;
         if let Some(scope) = expected_scope {
@@ -3999,7 +4014,7 @@ impl Workbench {
             }
             return Ok(record.summary);
         }
-        self.create_thread_id(new, Some(id), context, guard, expected_scope)
+        self.create_thread_id(new, Some(id), context, guard, expected_scope, account)
             .await
     }
 
@@ -4166,6 +4181,7 @@ impl Workbench {
         context: String,
         guard: Option<CreationGuard>,
         expected_scope: Option<&api::StartAuthority>,
+        account: Option<&NamedAccount>,
     ) -> Result<ThreadSummary> {
         local_acp::require_builtin(new.agent)?;
         if new.provider.is_some() {
@@ -4237,7 +4253,7 @@ impl Workbench {
                 fast: new.fast && driver::fast_allowed(new.agent, new.via),
                 via: new.via,
                 provider: new.provider,
-                account: None,
+                account: account.and_then(|named| named.0.clone()),
                 status: ThreadStatus::Idle,
                 cost_usd: 0.0,
                 nexus_sessions: vec![],
@@ -4302,7 +4318,8 @@ impl Workbench {
         self.check_saved_provider_record(&record)?;
         let saved_provider_start =
             (is_local_provider && expected_scope.is_some()).then(|| SavedProviderStart::hold(self, &id));
-        self.store().insert_thread(&record)?;
+        self.store()
+            .insert_thread_with_account_pin(&record, account.is_some())?;
         if let Some(parent) = record.summary.parent_thread_id.as_deref()
             && let Some(live) = self.live(parent)
         {
@@ -7241,7 +7258,7 @@ impl Workbench {
         // A stop that came in while the launch was being prepared wins over the launch failing: the session reads as
         // stopped either way, not as an error the person did not cause.
         let stopped = |live: &Live| live.state().stop.is_some();
-        let pinned = if record.summary.parent_thread_id.is_some() && Self::plan_accounts(&record.summary).is_some() {
+        let pinned = if Self::plan_accounts(&record.summary).is_some() {
             match self.reader().account_is_pinned(&thread_id) {
                 Ok(pinned) => pinned,
                 Err(error) => return fail(self, steps.take(), UNSAVED.into(), Some(error)),
@@ -7266,7 +7283,9 @@ impl Workbench {
         } else {
             record.summary.account.clone()
         };
-        let _account_lock = if let Some(id) = account.as_deref().filter(|_| pinned) {
+        // A token account has no folder that a removal could take away during the launch.
+        let held = |id: &&str| pinned && !accounts::token_id(id);
+        let _account_lock = if let Some(id) = account.as_deref().filter(held) {
             match self.hold_start_account(agent, id) {
                 Ok(lock) => Some(lock),
                 Err(_) if stopped(&live) => {

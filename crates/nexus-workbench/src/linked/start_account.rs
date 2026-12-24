@@ -67,7 +67,8 @@ impl Workbench {
     fn check_start_account(&self, agent: SessionAgent, account: &Option<String>) -> Result<(), OrchError> {
         if let Some(id) = account {
             let dir = self.account_dir(agent, id).map_err(|_| unavailable(agent))?;
-            if accounts::missing_login(agent, &dir) {
+            // A token account's sign-in is in the file that makes it one.
+            if !accounts::token_id(id) && accounts::missing_login(agent, &dir) {
                 return Err(unavailable(agent));
             }
         }
@@ -78,6 +79,11 @@ impl Workbench {
             return Err(unavailable(agent));
         }
         Ok(())
+    }
+
+    /// Whether a session can start on `account`: it is here, and nothing says that it is signed out.
+    pub(crate) fn may_start_on(&self, agent: SessionAgent, account: &Option<String>) -> bool {
+        self.check_start_account(agent, account).is_ok()
     }
 
     pub(super) fn reserve_start_account(

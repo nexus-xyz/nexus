@@ -186,6 +186,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::Folders,
         Feature::Projects,
         Feature::NoProject,
+        Feature::PlanAccount,
         Feature::Agents,
         Feature::DeleteFile,
     ];

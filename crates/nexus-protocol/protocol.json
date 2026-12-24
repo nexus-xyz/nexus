@@ -3831,6 +3831,13 @@
           ],
           "description": "The account or service that runs the model."
         },
+        "planAccount": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The plan account that pays: an `id` from the agent's `accounts`, or as Gateway names it. It needs `agent`. Empty:\nthe agent's own sign-in. The session stays on it: the server refuses the start, or lets a turn fail, before it\ntakes another account or payer. What new sessions start on does not change. Only for a server with the\n`planAccount` feature: another one ignores it."
+        },
         "worktree": {
           "type": [
             "boolean",
@@ -4145,7 +4152,8 @@
         "deleteFile",
         "machines",
         "agents",
-        "agentAccounts"
+        "agentAccounts",
+        "planAccount"
       ],
       "x-nexus-open": true
     },
@@ -9188,6 +9196,17 @@
           "$ref": "#/$defs/StartText",
           "description": "`null`: the agent's own sign-in."
         },
+        "planAccount": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The plan account that pays, as in the intent. In a preview without one: where new sessions start now. `null`: no\nplan pays, or the server picks the account only as the agent starts. Absent: no `planAccount` feature."
+        },
         "worktree": {
           "$ref": "#/$defs/StartFlag"
         },
@@ -9761,6 +9780,13 @@
             "null"
           ],
           "description": "The account or service that runs the model."
+        },
+        "planAccount": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The plan account that pays: an `id` from the agent's `accounts`, or as Gateway names it. It needs `agent`. Empty:\nthe agent's own sign-in. The session stays on it: the server refuses the start, or lets a turn fail, before it\ntakes another account or payer. What new sessions start on does not change. Only for a server with the\n`planAccount` feature: another one ignores it."
         },
         "worktree": {
           "type": [

@@ -249,6 +249,7 @@ impl FakeServer {
                 Feature::Machines,
                 Feature::Agents,
                 Feature::AgentAccounts,
+                Feature::PlanAccount,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
