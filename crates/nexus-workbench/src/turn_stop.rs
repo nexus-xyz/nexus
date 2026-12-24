@@ -16,30 +16,11 @@ impl Workbench {
         let Some(live) = self.live(thread_id) else {
             return Ok(only.is_none());
         };
-        // The person's message queued behind the last turn is held for that turn's checkpoint: the turn the person meant
-        // to stop has ended. Their message runs, its stream untouched, and its turn lifts the halt as it begins, as it
-        // does at the turn's end (`Out::Result`). Any other interrupt, and the person's on a message sent after that turn
-        // ended, goes out right after the message (below), so it still stops the turn the message starts.
         let turn = {
             let state = live.state();
             let front = state.turns.front().map(|turn| turn.id.as_str());
             if !can_stop(&state, &source) || only.is_some_and(|only| front != Some(only)) {
                 return Ok(false);
-            }
-            // Not when the run is stopping: that message never runs, and a Stop's halt must hold.
-            if only.is_none()
-                && matches!(source, InterruptSource::Person)
-                && state.spawned
-                && state.releasing
-                && state.release_queued
-                && state.turns.front().is_some_and(|turn| turn.person)
-            {
-                let cleared_halt = self.person_turn_begins(thread_id);
-                drop(state);
-                if cleared_halt {
-                    self.arm_live_result_resume(thread_id, &live);
-                }
-                return Ok(true);
             }
             front.map(str::to_owned)
         };
@@ -109,6 +90,11 @@ impl Workbench {
                     turn_id: id.to_owned(),
                     source: source.clone(),
                 });
+            }
+            if matches!(source, InterruptSource::Person)
+                && let Some(turn) = state.turns.front_mut()
+            {
+                turn.stopped_by_person = true;
             }
             state.spend_notice_pending |= matches!(source, InterruptSource::Spend(_));
             self.stop_reply_input(thread_id, producer, state, ReplyStop::Lead);

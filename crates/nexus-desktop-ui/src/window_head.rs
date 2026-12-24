@@ -4,6 +4,7 @@
 //! Workbench's toggles). Moved from the app's `workspace/mod.rs`.
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::Button;
 use gpui_kit::component::{TitleBar, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -20,10 +21,26 @@ pub const KIT_INSET: f32 = if cfg!(target_os = "macos") { 80. } else { 12. };
 pub fn lead(in_card: bool) -> f32 {
     10. + if in_card { frost::INSET } else { 0. }
         + if cfg!(target_os = "macos") {
-            tokens::TRAFFIC_LIGHTS + 2.
+            lights_slot(ui_zoom())
         } else {
             0.
         }
+}
+
+/// The macOS traffic lights' slot in a head, in the app's pixels: the lights, whose size the app's zoom does not
+/// change, and the room on both sides, which it does.
+pub fn lights_slot(zoom: f32) -> f32 {
+    30. + tokens::TRAFFIC_LIGHTS_SPAN / zoom
+}
+
+/// The traffic lights' top-left in the window, in macOS points, for a 44 head that starts `inset` below the window's
+/// top. The app's zoom moves the head's middle and macOS keeps the lights' size, so the middle is zoomed and half a
+/// light is not. A main window sets it again when the zoom changes; GPUI reapplies it after a resize and fullscreen.
+pub fn traffic_lights(inset: f32, zoom: f32) -> Point<Pixels> {
+    point(
+        px(tokens::TRAFFIC_LIGHT_X * zoom),
+        px((inset + tokens::HEAD / 2.) * zoom - tokens::TRAFFIC_LIGHT_SIZE / 2.),
+    )
 }
 
 /// The sidebar's end of the head, empty. Over the open sidebar (`open`, with `navigation` shown) it spans the sidebar's
@@ -77,10 +94,16 @@ pub fn chat_title() -> Div {
         .text_size(px(13.))
 }
 
+/// The room after the head's last button, so its icon is as far in from the window's right edge as from its top.
+pub const TRAIL: f32 = 8. + frost::INSET;
+
 /// A 28px icon button in the title bar.
 pub fn bar_button(id: &'static str, icon: Lucide, palette: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
+    bar_icon(div().id(id), icon, palette)
+}
+
+fn bar_icon<E: Styled + StatefulInteractiveElement + ParentElement>(button: E, icon: Lucide, palette: Palette) -> E {
+    button
         .size(px(28.))
         .flex()
         .flex_none()
@@ -99,19 +122,27 @@ pub fn bar_button(id: &'static str, icon: Lucide, palette: Palette) -> Stateful<
 }
 
 /// Back or forward: faint, and inert, when there is nowhere to go.
-pub fn nav_button(id: &'static str, icon: Lucide, enabled: bool, palette: Palette) -> Stateful<Div> {
-    if enabled {
-        bar_button(id, icon, palette)
+pub fn nav_button(id: &'static str, icon: Lucide, enabled: bool, palette: Palette) -> Button {
+    // The Base button keeps its position in the Tab order if navigation disables it while it has focus.
+    let button = Button::new(id).disabled(!enabled).debug_selector(move || id.into());
+    let button = if enabled {
+        bar_icon(button, icon, palette).focus_visible(move |style| {
+            style.shadow(vec![BoxShadow {
+                color: palette.muted,
+                ..palette.focus_ring_inside()
+            }])
+        })
     } else {
-        div()
-            .id(id)
+        button
             .size(px(28.))
-            .flex()
-            .items_center()
-            .justify_center()
             .child(glyph(icon, palette.icon).size(px(16.)).opacity(0.4))
-    }
-    .debug_selector(move || id.into())
+    };
+    // GPUI normally transfers focus on any press. Leave it on the composer for auxiliary buttons too.
+    button.on_any_mouse_down(|event, window, _| {
+        if event.button != MouseButton::Left {
+            window.prevent_default();
+        }
+    })
 }
 
 /// A press on `element` starts no window text selection, and still bubbles to what is under it. For space that moves
@@ -123,15 +154,17 @@ pub fn without_text_selection<E: InteractiveElement>(element: E) -> E {
     })
 }
 
-/// The columns under the window's head, beside the sidebar card: the session and the Workbench. One hairline runs along
-/// their top, under both column heads, and meets the divider between them, which starts under it.
-pub fn under_head(palette: Palette) -> Div {
+/// The columns under the window's head, beside the sidebar card: the session and the Workbench. No line parts them from
+/// the head: the divider between them runs up through it.
+pub fn under_head() -> Div {
     h_flex()
         .relative()
         .flex_1()
         .min_w(px(0.))
         .h_full()
         .debug_selector(|| "under-head".into())
-        .border_t(px(tokens::HAIRLINE))
-        .border_color(palette.border)
 }
+
+#[cfg(test)]
+#[path = "window_head_tests.rs"]
+mod tests;

@@ -39,6 +39,8 @@ use crate::{Error, Machine, Provider, Result, State, wait_ready, wait_stopped};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Progress {
+    /// The machine is going to sleep: a wake waits for that to end.
+    Stopping,
     /// Asked the provider to wake the machine.
     Waking,
     /// The machine is booting.
@@ -50,6 +52,7 @@ pub enum Progress {
 impl Progress {
     pub fn label(&self) -> &'static str {
         match self {
+            Progress::Stopping => "Going to sleep",
             Progress::Waking => "Waking",
             Progress::Starting => "Starting",
             Progress::Preparing => "Preparing",
@@ -265,7 +268,7 @@ pub async fn wake_up(
 ) -> Result<Machine> {
     let mut machine = provider.get(id).await?;
     if machine.state == State::Stopping {
-        progress(Progress::Waking);
+        progress(Progress::Stopping);
         machine = wait_stopped(provider, id, deadline).await?;
     }
     let mut said_starting = false;
@@ -284,7 +287,7 @@ pub async fn wake_up(
             wait_ready(provider, id, deadline, &mut starting).await
         }
         State::Creating | State::Starting => wait_ready(provider, id, deadline, &mut starting).await,
-        State::Stopping => Err(Error::Other("The cloud machine is still going to sleep.".into())),
+        State::Stopping => Err(Error::StillStopping(deadline.as_secs())),
         State::Failed { message } => Err(Error::Other(format!("The cloud machine failed: {message}"))),
         State::Gone => Err(Error::NotFound),
     }

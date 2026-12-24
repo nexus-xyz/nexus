@@ -1,13 +1,17 @@
 //! Plain values shared by `nexus-desktop-core` (which reads and saves them) and `nexus-desktop-ui` (which draws with
-//! them). No I/O, so the UI crate builds for WebAssembly too.
+//! them). No I/O but the clock, so the UI crate builds for WebAssembly too.
 
+pub mod ago;
+pub mod chat_rewind;
 pub mod chat_width;
+pub mod clock;
 pub mod page_id;
 pub mod page_links;
 pub mod pane_resize;
 pub mod panel_motion;
 pub mod presence;
 mod title_bar;
+pub mod web_url;
 
 pub use title_bar::DoubleClick;
 

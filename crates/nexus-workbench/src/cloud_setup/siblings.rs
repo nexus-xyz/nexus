@@ -102,6 +102,10 @@ fn clone_one(
     let report = |progress: Progress| running.report(job.repo, progress);
     let result = fetch(&job.plan, &dest, path, job.auth, &report);
     running.stop(job.repo);
+    if result.is_ok() {
+        // Only the clone that took the folder: a sibling that found it taken never names it.
+        setup.cloned_into(&dest, job.repo);
+    }
     result
 }
 

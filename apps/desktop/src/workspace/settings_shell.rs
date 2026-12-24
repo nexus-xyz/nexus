@@ -583,6 +583,20 @@ impl Workspace {
             cx.stop_propagation();
             return true;
         }
+        // Let the focused menu disarm its confirmation and return focus before Escape can leave Settings.
+        if key.key == "escape"
+            && matches!(
+                self.view,
+                View::Settings(SettingsSection::Page(crate::pages::PageId::Teams))
+            )
+            && window.is_window_active()
+            && window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains("TeamRowMenu"))
+        {
+            return true;
+        }
         if key.key == "escape" && self.assistant_settings_escape(window, cx) {
             return true;
         }
@@ -783,7 +797,10 @@ impl Workspace {
         let width_cap = px(section.content_width());
         let locked = self.settings_account_status(section).is_some();
         let account_loading = !locked && section.needs_account() && shell.account_ctx.is_none();
-        let gallery = !locked && !account_loading && section == SettingsSection::Page(crate::pages::PageId::Connectors);
+        let connectors = section == SettingsSection::Page(crate::pages::PageId::Connectors);
+        let gallery = !locked
+            && !account_loading
+            && (connectors || section == SettingsSection::Page(crate::pages::PageId::ConnectorRules));
         let mut header = v_flex()
             .w_full()
             // Settings that a setup fix opened: the way back to the session (`setup_fix.rs`).
@@ -795,7 +812,7 @@ impl Workspace {
                     .child(
                         page_title(title, palette).when(gallery, |title| title.text_size(px(26.)).line_height(px(34.))),
                     )
-                    .when(gallery, |row| {
+                    .when(gallery && connectors, |row| {
                         row.child(
                             ui::button("connectors-mcp", "+ Custom MCP", palette)
                                 .h(px(40.))

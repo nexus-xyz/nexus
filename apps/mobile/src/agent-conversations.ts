@@ -11,7 +11,7 @@ import { ago, spokenAgo } from "./ago";
 export const PAGE = 20;
 
 /** The one line when the list cannot be read (a 503 or the network). The chat still works. */
-export const HISTORY_UNAVAILABLE = "Your history could not be read. Chat still works.";
+export const HISTORY_UNAVAILABLE = "Your history could not be read. You can still talk to Nexus.";
 
 const LABELS: Partial<Record<AgentSurface, string>> = { slack: "Slack", web: "Web", desktop: "Desktop", mobile: "Phone", cli: "Terminal" };
 

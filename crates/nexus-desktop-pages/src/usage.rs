@@ -88,8 +88,8 @@ use self::format::{
     long_date, members_of, number, pricing_of, refusal_text, right, sparkline, text_of,
 };
 pub(super) use self::format::{
-    amount, budget_text, card_head, cents, encode, hue, iso_day, kpi, load_of, meter, month_name, next_month, query,
-    share, short_date, today,
+    amount, budget_text, card_head, cents, encode, hue, iso_day, kpi, load_of, meter, month_name, next_month,
+    overview_limit, projected_text, query, share, short_date, spend_text, today,
 };
 #[cfg(test)]
 use self::model::span;

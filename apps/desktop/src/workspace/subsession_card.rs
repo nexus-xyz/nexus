@@ -30,7 +30,6 @@ use nexus_workbench::event::{Decision, StoredEvent};
 use nexus_workbench::session_results::{ReadResult, session_results};
 use serde_json::json;
 
-use super::code_dock::{PLAN_TOOL, QUESTION_TOOL};
 use super::{View, Workspace};
 use crate::code::Status;
 use rules::{CardState, Changes, Reach};
@@ -116,6 +115,7 @@ fn card(ws: &Workspace, cards: &Cards, child: &str, now: i64) -> Card {
         changes: shown,
         tests: result.filter(|_| finished).and_then(|result| result.tests.clone()),
         actions: rules::actions(state, reach, shown.is_some()),
+        request: ask.map(|ask| ask.request_id.clone()),
         answering: ask.is_some_and(|ask| cards.answering.contains(&ask.request_id)),
         open: cards.open_fold(child),
         finished_now: finished && updated > 0 && (0..FINISHED_WINDOW).contains(&(now - updated)),
@@ -267,7 +267,7 @@ fn live_of(log: Arc<Mutex<ChildLog>>, lead: &AgentNode, for_session: Option<usiz
         .map(|need| Ask {
             request_id: need.request_id.clone(),
             line: super::agents_tool::model::need_line(lead),
-            inline: need.tool != QUESTION_TOOL && need.tool != PLAN_TOOL,
+            inline: nexus_workbench::crew_fold::answers_in_place(need),
             for_session,
         });
     Live {

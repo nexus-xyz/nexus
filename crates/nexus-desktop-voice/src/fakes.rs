@@ -161,6 +161,7 @@ pub fn approval(
         input: serde_json::Value::Null,
         suggestions: Vec::new(),
         answer,
+        review: Default::default(),
         moved: false,
         message: None,
     }

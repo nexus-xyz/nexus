@@ -45,7 +45,7 @@ Object.assign(cases, {
     const app = await t.open("/acme", { ctx, ready: false });
     await app.drawn();
     const text = await app.until((x) => x.alert !== "", 15_000);
-    t.check(text?.alert.startsWith("Your chats are taking a while"), `it still says that the chats take a while, got "${text?.alert}"`);
+    t.check(text?.alert.startsWith("Your sessions are taking a while"), `it still says that the sessions take a while, got "${text?.alert}"`);
   },
 
   async "500 on opening a chat"(t) {
@@ -225,7 +225,7 @@ Object.assign(cases, {
   async "an account with no chats"(t) {
     t.gateway.chats = [];
     const app = await t.open("/acme", { ready: false });
-    await app.drawn(); await app.until((x) => x.title === "New chat"); await app.quiet(500); await t.shot("empty");
+    await app.drawn(); await app.until((x) => x.title === "New session"); await app.quiet(500); await t.shot("empty");
     await app.send("my first message");
     const text = await app.until(answered(2), 12_000);
     t.check(text.messages.length === 2 && text.chats.length === 1, "the first message makes the first chat");

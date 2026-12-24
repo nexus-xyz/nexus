@@ -30,10 +30,13 @@ fn saved(owner: &Store, enabled: bool) -> Schedule {
         effort: None,
         via: Via::Subscription,
         worktree: true,
+        repo: None,
         when: When::Interval { minutes: 60 },
         enabled,
         max_runs_per_day: None,
         catch_up: true,
+        overlap: Default::default(),
+        timeout_minutes: None,
     };
     let schedule = Schedule::build(input, "s_1".into(), None, Some("t_agent".into()), 0, &Utc).expect("valid");
     owner.save_schedule(SCOPE, &schedule).expect("saved");
