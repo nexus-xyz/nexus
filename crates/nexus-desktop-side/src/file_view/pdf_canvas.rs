@@ -668,7 +668,7 @@ impl FileView {
         if let Some(canvas) = pdf.canvas.as_mut() {
             canvas.shown.clear();
             canvas.preview = None;
-            gone.append(&mut canvas.tiles.take_images());
+            gone.append(&mut canvas.tiles.take_images(&mut canvas.engine));
             gone.append(&mut canvas.retired);
             for (key, (image, _)) in canvas.drawings.drain() {
                 canvas.engine.settle(key);
@@ -896,7 +896,12 @@ impl FileView {
         canvas.engine.want(&missing);
         // The pages in view past the size cap also draw as tiles at the true zoom, over their capped drawing, in the
         // room the pages leave under the cap; only in a column, and only while the pages in view fit as asked.
-        let tiled = if canvas.book || down > 0 { 0..0 } else { in_view.clone() };
+        // Pages within `KEEP` of the view too, so a tile near a page break is kept and the next page's are asked ahead.
+        let tiled = if canvas.book || down > 0 {
+            0..0
+        } else {
+            placed.visible(top - pdf_tiles::KEEP, bottom + pdf_tiles::KEEP)
+        };
         let gone = canvas.tiles.prepare(
             &mut canvas.engine,
             &pdf_tiles::Frame {
@@ -910,7 +915,10 @@ impl FileView {
                 room: room.saturating_sub(taken),
             },
         );
-        canvas.retired.extend(gone);
+        // Freed now, with the window: kept to the next frame they would count twice beside the tiles asked instead.
+        for image in gone {
+            free_image(image, Some(&mut *window), cx);
+        }
         for page in in_view.clone() {
             canvas.engine.text(page);
         }

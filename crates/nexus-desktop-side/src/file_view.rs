@@ -2074,6 +2074,11 @@ impl FileView {
                 canvas.relayout(mode == ReadMode::Book, spot);
                 pdf.page = spot.page;
             }
+            // One page at a time draws no tiles: the canvas's go (freed at the next frame) and stop being drawn.
+            if let Some(canvas) = pdf.canvas.as_mut().filter(|_| mode == ReadMode::OnePage) {
+                let tiles = canvas.tiles.take_images(&mut canvas.engine);
+                canvas.retired.extend(tiles);
+            }
             cx.notify();
         }
     }
