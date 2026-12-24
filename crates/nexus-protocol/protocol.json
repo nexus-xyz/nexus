@@ -5327,8 +5327,7 @@
         },
         "countTurns": {
           "type": "boolean",
-          "description": "Count the turns before the part too. The server then reads the whole history, so ask once, after the session shows.",
-          "default": false
+          "description": "Count the turns before the part too. The server then reads the whole history, so ask once, after the session shows."
         }
       },
       "required": [
@@ -6247,7 +6246,6 @@
       "description": "An organization."
     },
     "Part": {
-      "description": "Where a part starts, and so what the app does not have.",
       "type": "object",
       "properties": {
         "first": {
@@ -6256,8 +6254,7 @@
         },
         "cut": {
           "type": "boolean",
-          "description": "A turn is larger than a part, so this one starts inside it.",
-          "default": false
+          "description": "A turn is larger than a part, so this one starts inside it."
         },
         "turnsBefore": {
           "type": [
@@ -6271,7 +6268,8 @@
       },
       "required": [
         "first"
-      ]
+      ],
+      "description": "Where a part starts, and so what the app does not have."
     },
     "Person": {
       "type": "object",
