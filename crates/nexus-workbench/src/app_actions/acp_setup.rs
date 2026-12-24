@@ -18,7 +18,7 @@ pub const LIST_PROFILES: &str = "acp.profiles.list";
 
 mod revoke;
 pub(super) use revoke::Revocation;
-pub use revoke::{REVOKE_PROFILE, RevokeTarget};
+pub use revoke::{NOT_APPROVED, REVOKE_PROFILE, RevokeTarget};
 
 pub(super) fn list_profiles(
     workbench: &crate::Workbench,
