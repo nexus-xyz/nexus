@@ -918,9 +918,13 @@ them.
   Until then the values are those of the last read. Without `checkedAt` there was none.
 - The server reads the agents again now and then while an app watches. `checkAgents` reads them at once.
 - An account's `id` goes in the `account` of `configureSession`. The empty id is the agent's own sign-in.
+- Only some agents move a session that has started. They have `moveSession` in `can`.
+  Any other agent keeps one account for the whole session, and `configureSession` refuses another.
+  An older server never lists it, so offer no such control there.
 - `limits` is empty when the plan reports none, or when `problem` says why the server could not read it.
 
 Under the `agentAccounts` feature, the app also changes them. `can` says what works for each agent.
+Without the feature, `can` has `moveSession` at most.
 The engine of a person's own computer offers it only to an app on that computer, not to one that comes through Gateway.
 
 `signInAgent` starts the agent's own sign-in, and answers its id. The rest comes in the agent's `signIn`:
