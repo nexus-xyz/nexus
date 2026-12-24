@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use nexus_protocol::conformance::AsyncTarget;
 use serde_json::{Value, json};
 
 use super::conformance_tests::Host;
