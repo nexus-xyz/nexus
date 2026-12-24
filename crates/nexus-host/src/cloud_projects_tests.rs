@@ -68,3 +68,18 @@ async fn a_gateway_with_no_instructions_route_says_nothing() {
     let answer = Instructions::default().of(signed(&url, "ada"), "prj_1").await;
     assert_eq!(answer, CloudInstructions::default());
 }
+
+#[tokio::test]
+async fn a_gateway_that_does_not_say_is_not_a_project_with_no_secrets() {
+    let replies = [(200, json!({"data": []})), (404, refusal("not_found"))];
+    let next = AtomicUsize::new(0);
+    let (url, _requests) = gateway_replies(2, move |route, _| {
+        assert_eq!(route, "GET /v1/projects/prj_1/secrets");
+        replies[next.fetch_add(1, Ordering::Relaxed)].clone()
+    })
+    .await;
+    assert_eq!(secret_names(signed(&url, "ada"), "prj_1").await, Some(Vec::new()));
+    assert_eq!(secret_names(signed(&url, "ada"), "prj_1").await, None);
+    // The stand-in is gone.
+    assert_eq!(secret_names(signed(&url, "ada"), "prj_1").await, None);
+}

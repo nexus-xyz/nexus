@@ -29,7 +29,16 @@ impl Client {
 
     async fn settings(&self, settings: ProjectSettings) -> Answer<ProjectSettings> {
         let project = self.linked(settings.project).await?;
-        Ok(ProjectSettings { project, ..settings })
+        let signed = self.server.local.as_ref().and_then(|host| host.signed());
+        let missing_secrets = match (&project.cloud, signed) {
+            (Some(cloud), Some(signed)) => crate::cloud_projects::secret_names(signed, cloud).await,
+            _ => None,
+        };
+        Ok(ProjectSettings {
+            project,
+            missing_secrets,
+            ..settings
+        })
     }
 
     async fn cloud_change(&self, cloud: &str) -> Answer<CloudChange> {

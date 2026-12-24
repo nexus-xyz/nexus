@@ -20,6 +20,7 @@ impl Workbench {
             pinned: project.pinned,
             archived: project.archived,
             project: crate::project_rows::project_row(project),
+            missing_secrets: None,
         })
     }
 

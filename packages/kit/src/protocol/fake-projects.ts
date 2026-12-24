@@ -138,7 +138,7 @@ export class FakeProjects {
   settings(id: unknown): JsonObject {
     const kept = this.kept(id);
     const { pinned, archived, setup } = kept;
-    return { project: this.told(kept), pinned, archived, ...(setup && { setup }) };
+    return { project: this.told(kept), pinned, archived, ...(setup && { setup }), ...(kept.project.cloud !== undefined && { missingSecrets: ["DATABASE_URL"] }) };
   }
 
   update({ project: id, name, pinned, archived, setup, cloud }: JsonObject): JsonObject {

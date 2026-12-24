@@ -7475,6 +7475,16 @@
             "null"
           ],
           "description": "The shell script that runs in each new worktree of the project before the agent's first turn."
+        },
+        "missingSecrets": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "The names of the secrets that [`Project::cloud`] has. A cloud session gets them, and a session here does not.\nEmpty: that project has none of its own. Absent: the folder has no `cloud`, or the engine could not ask."
         }
       },
       "required": [
