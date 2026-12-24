@@ -326,13 +326,22 @@ pub(crate) fn settings() -> Option<&'static SettingsFile> {
     std::sync::OnceLock::get(&SETTINGS)
 }
 
-/// Runs the service with the settings at `path`, for an app whose binary set nothing: subsessions, hooks and the agents'
-/// switches come from there, as with the Nexus app's own.
+/// Where the values of the person's MCP servers are, when the service keeps their list itself ([`crate::own_mcp`]).
+static SECRETS: std::sync::OnceLock<nexus_desktop_core::secrets::Vault> = std::sync::OnceLock::new();
+
+pub(crate) fn secrets() -> Option<&'static nexus_desktop_core::secrets::Vault> {
+    // Called as OnceLock::get: the desktop API inventory reads a method named get as a Gateway call.
+    std::sync::OnceLock::get(&SECRETS)
+}
+
+/// Runs the service with the settings at `path`, for an app whose binary set nothing: subsessions, hooks, MCP
+/// servers and the agents' switches come from there, as with the Nexus app's own.
 fn follow_settings(path: PathBuf) {
     set_hooks(Arc::new(nexus_desktop_core::hooks::FromSettings {
         path: path.clone(),
         notifier: None,
     }));
+    let _ = SECRETS.set(crate::own_mcp::vault(&path));
     let file = SettingsFile { path };
     set_antigravity_sandbox(Arc::new({
         let file = file.clone();

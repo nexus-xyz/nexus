@@ -105,6 +105,7 @@ open_enum! {
         NoProject = "noProject",
         Machines = "machines",
         EngineSettings = "engineSettings",
+        McpServers = "mcpServers",
     }
 }
 

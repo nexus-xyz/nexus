@@ -18,6 +18,7 @@
 //! - [`extras`]: large saves, a session's pull requests and its project's commands.
 //! - [`facts`]: small facts of rows, prompts and streamed text.
 //! - [`engine_settings`]: what the person set for the engine of their computer.
+//! - [`mcp_servers`]: the person's own MCP servers on their computer.
 //! - [`folders`]: the folders of the engine's computer.
 //! - [`machines`]: the cloud machines that sessions run on.
 //! - [`project_settings`]: a project's name, its place in the list and its setup script.
@@ -43,6 +44,7 @@ pub mod fuzz;
 pub mod hello;
 pub mod lint;
 pub mod machines;
+pub mod mcp_servers;
 pub mod ops;
 pub mod project_settings;
 pub mod projects;

@@ -138,6 +138,7 @@ The server answers:
 - A server lists `machines` when it offers `watchMachines` and `changeMachine`.
 - An engine lists `engineSettings` when it offers `getEngineSettings` and `updateEngineSettings`. It lists it only to an
   app on the same computer, and only when it knows where the person's settings are.
+- An engine lists `mcpServers` when it offers `listMcpServers` and `changeMcpServer`, to the same app.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -190,6 +191,12 @@ Local engine:
     `worktrees.branchPrefix`. The change applies to new sessions at once.
   - A hook is a shell command that runs as the person. So Gateway relays neither call, and an engine on a server or a
     cloud machine offers neither.
+- With `mcpServers`, that app also shows the person's own MCP servers with `listMcpServers`, and changes one at a time
+  with `changeMcpServer`.
+  - The value of a secret goes to the computer's credential store. No answer has it: `saved` says that there is one. A
+    `replace` with no value keeps the saved one, unless the server gets another name.
+  - An agent gets the servers when it starts. A session that runs keeps the ones it has.
+  - The list is in the same shared settings, with the same rules for other apps, for pushes and for who has these calls.
 - An engine that starts with no app connected reads the sign-in and settings the Nexus app saved on that computer.
   It only reads them. A sign-in from a connected app replaces it.
 - A change of organization applies to new sessions only.
@@ -228,6 +235,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
 | `getEngineSettings` | What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools. | engine | none | internal |
 | `updateEngineSettings` | Changes some of these settings. It keeps every setting that the call leaves out. | engine | none | internal |
+| `listMcpServers` | The person's own MCP servers on this computer. | engine | none | internal |
+| `changeMcpServer` | Adds, changes, turns on or off, or removes one MCP server. Answers the whole list. | engine | none | internal |
 | `watchAccount` | Organizations and projects, then each change. | Gateway | `org.read` | beta |
 | `watchMachines` | The person's cloud machines, then each change. | Gateway | none | internal |
 | `changeMachine` | Wakes a cloud machine, puts it to sleep, or keeps it awake. | Gateway | none | internal |

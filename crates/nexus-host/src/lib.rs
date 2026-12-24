@@ -44,6 +44,7 @@ pub mod memory_queue;
 pub mod one_host;
 pub mod outputs;
 pub mod own_account;
+mod own_mcp;
 mod owner_key;
 pub mod personal_files;
 mod plan_accounts;
@@ -481,6 +482,9 @@ pub async fn serve_locked(
         let settings = engine_settings::EngineSettings::new(file.clone(), home.clone());
         settings.start(&workbench, options);
         host.set_settings(settings);
+        if let Some(vault) = local::secrets() {
+            host.set_own_servers(own_mcp::OwnServers::new(file.clone(), vault.clone()));
+        }
     }
     // The person's own shells, which no agent sees.
     let shells = {
@@ -616,7 +620,8 @@ pub async fn serve_locked(
                         .with_local_memory(local.is_some())
                         .with_memory_copy(on_cloud.then(|| paths.memory_copy()))
                         // A server or a cloud machine keeps Settings' MCP servers across a restart or a wake.
-                        .with_saved_servers(local.is_none().then(|| paths.mcp_servers())),
+                        .with_saved_servers(local.is_none().then(|| paths.mcp_servers()))
+                        .with_own_servers(host.own_servers().cloned()),
                 );
             }
             relay

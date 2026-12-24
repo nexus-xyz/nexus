@@ -7,6 +7,7 @@ import { FakeEngineSettings } from "./fake-engine-settings";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { FakeMachines } from "./fake-machines";
 import { FakeProjects, projectsChange, type Told } from "./fake-projects";
+import { FakeMcpServers } from "./fake-mcp-servers";
 import { type Answer, Refusal } from "./fake-refusal";
 import { FakeAsks } from "./fake-requests";
 import { refused, resolveStart } from "./fake-start";
@@ -62,6 +63,8 @@ const INTERNAL = new Set([
   "removeProject",
   "getEngineSettings",
   "updateEngineSettings",
+  "listMcpServers",
+  "changeMcpServer",
   "signInEngine",
   "watchMachines",
   "changeMachine",
@@ -105,6 +108,7 @@ const CHANGES_STATE = new Set([
   "updateProject",
   "removeProject",
   "updateEngineSettings",
+  "changeMcpServer",
   "sendSessionMessage",
   "changeQueuedMessage",
   "answerSessionPrompt",
@@ -161,6 +165,8 @@ const REQUIRED: Record<string, string[]> = {
   removeProject: ["project"],
   getEngineSettings: [],
   updateEngineSettings: [],
+  listMcpServers: [],
+  changeMcpServer: [],
   signInEngine: ["gateway", "token", "org"],
   listSessions: [],
   watchSessions: [],
@@ -435,6 +441,7 @@ export class FakeServer implements Target {
   private projects = new FakeProjects([]);
   private machines = new FakeMachines([]);
   private settings = new FakeEngineSettings();
+  private mcp = new FakeMcpServers();
   private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
@@ -455,6 +462,7 @@ export class FakeServer implements Target {
     this.projects = new FakeProjects(setup.projects ?? []);
     this.machines = new FakeMachines(setup.machines ?? []);
     this.settings = new FakeEngineSettings();
+    this.mcp = new FakeMcpServers();
     this.connectsOut = setup.connectsOut ?? false;
     for (const session of setup.sessions ?? []) this.add(session);
   }
@@ -649,7 +657,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers"],
       limits: this.limits,
       now: this.now(),
     };
@@ -854,6 +862,8 @@ export class FakeServer implements Target {
         return this.projects.settings(args.project);
       case "getEngineSettings":
         return this.settings.now();
+      case "listMcpServers":
+        return this.mcp.now();
       case "getProjectCommands":
         return this.commands.of(this.namedProject(args));
       case "readTaskOutput":
@@ -880,6 +890,7 @@ export class FakeServer implements Target {
     if (name === "updateProject") return this.projects.update(args);
     if (name === "removeProject") return this.projects.remove(args);
     if (name === "updateEngineSettings") return this.settings.update(args);
+    if (name === "changeMcpServer") return this.mcp.change(args);
     if (name === "setProjectCommands") return this.commands.set(this.namedProject(args), args.commands);
     const session = this.session(args.session);
     const sessionId = String(args.session);
