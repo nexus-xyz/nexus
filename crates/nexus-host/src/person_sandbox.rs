@@ -2,13 +2,15 @@
 //! sets both before it runs the service, and then nothing here applies. A server's host has neither setting.
 //!
 //! - The agent sandbox (`NEXUS_DESKTOP_AGENT_SANDBOX`), the one Desktop uses ([`crate::agent_sandbox`]). It closes this
-//!   engine's token and socket, Desktop's own, and the folders that the app named (`--close`). An agent that cannot
-//!   start in the sandbox does not start, and its session says why. The saved sessions stay readable.
+//!   engine's token and socket, Desktop's own, and the folders that the app named (`--close`). On Linux it also closes
+//!   the folder of the named settings (`--settings`). An agent that cannot start in the sandbox does not start, and its
+//!   session says why. The saved sessions stay readable.
 //! - Antigravity's Sandbox switch (Settings, Agents), read from the shared `settings.json` each time agy starts.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use nexus_desktop_core::secrets::Vault;
 use nexus_desktop_core::{agent_sandbox as policy, settings};
 use nexus_workbench::{accounts, secret_files};
 
@@ -30,8 +32,14 @@ pub(crate) fn apply(options: &Options) {
         }
     }
     crate::local::set_antigravity_sandbox(Arc::new(|| {
-        settings::config_dir().is_some_and(|dir| antigravity_sandboxed(&settings::path(&dir)))
+        shared_settings().is_some_and(|path| antigravity_sandboxed(&path))
     }));
+}
+
+/// The settings that this engine was started with (`--settings`), else those of the Nexus app on this computer.
+fn shared_settings() -> Option<PathBuf> {
+    let named = crate::local::settings().map(|file| file.path.clone());
+    named.or_else(|| settings::config_dir().map(|dir| settings::path(&dir)))
 }
 
 fn home() -> Option<PathBuf> {
@@ -49,13 +57,15 @@ fn places(options: &Options, home: Option<PathBuf>) -> Places {
             files.extend(desktop_service_files(&data));
         }
     }
+    let mut closed = options.closed.clone();
+    closed.extend(options.settings_folder().map(Path::to_path_buf));
     Places {
         home,
         data: Some(options.data.clone()),
         config: cfg!(target_os = "linux").then(settings::config_dir).flatten(),
         sealed: None,
-        keyring: options.secret_service,
-        closed: options.closed.clone(),
+        keyring: options.secret_service || crate::local::secrets().is_some_and(Vault::in_linux_keyring),
+        closed,
         files,
     }
 }
@@ -85,6 +95,7 @@ mod tests {
             ("--socket", at("s.sock")),
             ("--close", at("sign-in")),
             ("--close", at("browser")),
+            ("--settings", at("config/settings.json")),
         ];
         let args: Vec<String> = args
             .into_iter()
@@ -94,7 +105,10 @@ mod tests {
 
         let places = places(&options, Some(at("home")));
 
-        assert_eq!(places.closed, [at("sign-in"), at("browser")]);
+        let mut closed = vec![at("sign-in"), at("browser")];
+        // Linux keeps the values of the person's MCP servers beside the settings.
+        closed.extend(cfg!(target_os = "linux").then(|| at("config")));
+        assert_eq!(places.closed, closed);
         for file in [options.paths().token(), at("s.sock")] {
             assert_eq!(places.files.contains(&file), cfg!(unix), "{}", file.display());
         }

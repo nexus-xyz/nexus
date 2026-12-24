@@ -23,10 +23,11 @@
 //! whole process groups, so their MCP servers and shells end with them. A hangup is ignored: the service has no
 //! terminal.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use nexus_desktop_core::settings_file::SettingsFile;
 use tokio::sync::watch;
 
 use crate::files::Paths;
@@ -72,7 +73,10 @@ pub fn set_subsessions_source(source: fn() -> nexus_workbench::Subsessions) {
 }
 
 pub(crate) fn subsessions() -> Option<nexus_workbench::Subsessions> {
-    std::sync::OnceLock::get(&SUBSESSIONS).map(|read| read())
+    match std::sync::OnceLock::get(&SUBSESSIONS) {
+        Some(read) => Some(read()),
+        None => settings().map(|settings| settings.load().subsessions()),
+    }
 }
 
 static DESKTOP_SECRETS: std::sync::OnceLock<fn(&std::path::Path) -> PathBuf> = std::sync::OnceLock::new();
@@ -124,6 +128,8 @@ pub struct Options {
     /// The app's own binary, which serves the built-in Nexus server with `--mcp` ([`crate::app_relay`]). None: the
     /// agents get no built-in server.
     pub app_program: Option<PathBuf>,
+    /// The settings that the apps on this computer share (`settings.json`). None: those the binary set, if any.
+    pub settings: Option<PathBuf>,
     /// More folders the agent sandbox closes, with everything in them: where the app that starts this engine keeps its
     /// own sign-in ([`crate::person_sandbox`]).
     pub closed: Vec<PathBuf>,
@@ -147,6 +153,7 @@ impl Options {
             ("--worktrees", &self.worktrees),
             ("--reviews", &self.reviews),
             ("--app-program", &self.app_program),
+            ("--settings", &self.settings),
         ] {
             if let Some(dir) = dir {
                 args.push(flag.to_string());
@@ -183,6 +190,7 @@ impl Options {
             reviews: flag("--reviews").map(PathBuf::from),
             idle_exit,
             app_program: flag("--app-program").map(PathBuf::from),
+            settings: flag("--settings").map(PathBuf::from),
             closed: args
                 .windows(2)
                 .filter(|pair| pair[0] == "--close")
@@ -190,20 +198,32 @@ impl Options {
                 .collect(),
             secret_service: args.iter().any(|arg| arg == "--secret-service"),
         };
-        options.check_closed()?;
+        options.check_closed(nexus_desktop_core::agent_sandbox::enabled())?;
         Ok(options)
     }
 
+    /// The folder that a Linux engine closes because of `--settings`: the values of the person's MCP servers are in a
+    /// file beside the settings ([`crate::own_mcp::vault`]). A Mac and Windows keep them in the system's own store.
+    pub(crate) fn settings_folder(&self) -> Option<&Path> {
+        let folder = self.settings.as_deref().and_then(Path::parent);
+        folder.filter(|_| cfg!(target_os = "linux"))
+    }
+
     /// A closed folder must not hold a folder that the agents work in: its worktrees and attachments would be gone.
-    fn check_closed(&self) -> Result<(), String> {
-        for closed in &self.closed {
+    /// Without the agent sandbox, the settings can be anywhere.
+    fn check_closed(&self, sandbox: bool) -> Result<(), String> {
+        let settings = self.settings_folder().filter(|_| sandbox);
+        for closed in self.closed.iter().map(PathBuf::as_path).chain(settings) {
             if !closed.is_absolute() {
-                return Err("Name each folder to close in full: --close <absolute folder>.".into());
+                return Err(format!(
+                    "Name this folder in full, from the root: {}.",
+                    closed.display()
+                ));
             }
             let used = [Some(&self.data), self.worktrees.as_ref(), self.reviews.as_ref()];
             if let Some(used) = used.into_iter().flatten().find(|used| used.starts_with(closed)) {
                 return Err(format!(
-                    "Agents use {}, so {} cannot be closed. Keep the sign-in in a folder of its own.",
+                    "Agents use {}, so {} cannot be closed. Keep the sign-in and the settings in a folder of their own.",
                     used.display(),
                     closed.display()
                 ));
@@ -266,6 +286,9 @@ pub fn main(args: &[String]) -> i32 {
             return 2;
         }
     };
+    if let Some(path) = options.settings.clone() {
+        follow_settings(path);
+    }
     crate::person_sandbox::apply(&options);
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
@@ -340,17 +363,37 @@ pub(crate) fn own_account() -> Option<Arc<dyn crate::own_account::Source>> {
     OWN_ACCOUNT.get().cloned()
 }
 
-/// The app's settings for the pull request watch: the app's binary sets them before [`main`]. Without them the service
-/// watches none.
-static WATCH_SETTINGS: std::sync::OnceLock<Arc<dyn crate::pull_watch::WatchSettings>> = std::sync::OnceLock::new();
+/// The settings that the service shares with the app: the app's binary sets them before [`main`], and any other app
+/// names them with `--settings`. Without them the service watches no pull request, and offers no `engineSettings`.
+static SETTINGS: std::sync::OnceLock<SettingsFile> = std::sync::OnceLock::new();
 
-/// Sets how the service reads and changes the pull request watch's settings, once, before [`main`].
-pub fn set_watch_settings(settings: Arc<dyn crate::pull_watch::WatchSettings>) {
-    let _ = WATCH_SETTINGS.set(settings);
+/// Sets the settings that the service reads and changes, once, before [`main`].
+pub fn set_settings(settings: SettingsFile) {
+    let _ = SETTINGS.set(settings);
 }
 
-pub(crate) fn watch_settings() -> Option<Arc<dyn crate::pull_watch::WatchSettings>> {
-    WATCH_SETTINGS.get().cloned()
+pub(crate) fn settings() -> Option<&'static SettingsFile> {
+    // Called as OnceLock::get: the desktop API inventory reads a method named get as a Gateway call.
+    std::sync::OnceLock::get(&SETTINGS)
+}
+
+/// Where the values of the person's MCP servers are, when the service keeps their list itself ([`crate::own_mcp`]).
+static SECRETS: std::sync::OnceLock<nexus_desktop_core::secrets::Vault> = std::sync::OnceLock::new();
+
+pub(crate) fn secrets() -> Option<&'static nexus_desktop_core::secrets::Vault> {
+    // Called as OnceLock::get: the desktop API inventory reads a method named get as a Gateway call.
+    std::sync::OnceLock::get(&SECRETS)
+}
+
+/// Runs the service with the settings at `path`, for an app whose binary set nothing: subsessions, hooks and MCP servers
+/// come from there, as with the Nexus app's own, and so does Antigravity's switch ([`crate::person_sandbox`]).
+fn follow_settings(path: PathBuf) {
+    set_hooks(Arc::new(nexus_desktop_core::hooks::FromSettings {
+        path: path.clone(),
+        notifier: None,
+    }));
+    let _ = SECRETS.set(crate::own_mcp::vault(&path));
+    set_settings(SettingsFile { path });
 }
 
 /// Settings › Agents › Antigravity's Sandbox switch, from the shared settings.json. The app's binary sets
@@ -382,6 +425,7 @@ mod tests {
             reviews: None,
             idle_exit: Duration::from_secs(90),
             app_program: Some("/Applications/Nexus.app/Contents/MacOS/nexus-desktop".into()),
+            settings: Some("/c/settings.json".into()),
             closed: vec![
                 std::env::temp_dir().join("sign-in"),
                 std::env::temp_dir().join("browser"),
@@ -410,5 +454,12 @@ mod tests {
         assert!(with(text(app.join("sign-in"))).is_ok());
         assert!(with(text(app.clone())).is_err(), "it holds the data folder");
         assert!(with("sign-in".into()).is_err(), "not a full path");
+        let mut options = with(text(app.join("sign-in"))).expect("options");
+        options.settings = Some(app.join("config/settings.json"));
+        assert_eq!(options.check_closed(true), Ok(()));
+        // Only Linux keeps secrets beside the settings, and only the sandbox closes them.
+        options.settings = Some(app.join("settings.json"));
+        assert_eq!(options.check_closed(true).is_err(), cfg!(target_os = "linux"));
+        assert_eq!(options.check_closed(false), Ok(()));
     }
 }

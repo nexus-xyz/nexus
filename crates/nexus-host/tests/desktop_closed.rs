@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nexus_desktop_core::settings::Settings;
+use nexus_desktop_core::settings_file::SettingsFile;
 use nexus_host::own_account::{Org, Saved, Source};
 use nexus_host::server::SignInBody;
 use nexus_remote::client::{self, Connection};
@@ -67,24 +67,6 @@ impl Source for SavedByApp {
     }
 }
 
-/// The app's settings file, for the pull request watch.
-struct SettingsFile(PathBuf);
-
-impl nexus_host::pull_watch::WatchSettings for SettingsFile {
-    fn load(&self) -> Settings {
-        nexus_desktop_core::settings::load(&self.0)
-    }
-
-    fn update(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<Settings, String> {
-        use nexus_desktop_core::settings_file::{self, Lock};
-        let saved = settings_file::change(&self.0, Lock::Needed, |settings| {
-            change(settings);
-            Ok(())
-        });
-        saved.map(|(settings, ())| settings)
-    }
-}
-
 /// Not a test of its own: [`service`] starts this binary with it, as the service's process.
 #[test]
 fn the_service_process() {
@@ -97,7 +79,7 @@ fn the_service_process() {
         gateway,
         folder: folder.into(),
     }));
-    nexus_host::local::set_watch_settings(Arc::new(SettingsFile(settings)));
+    nexus_host::local::set_settings(SettingsFile { path: settings });
     nexus_host::lifetime::set_keep_running(Arc::new(|| true));
     let flags: Vec<String> = flags.split_whitespace().map(String::from).collect();
     std::process::exit(nexus_host::local::main(&flags));

@@ -3,11 +3,13 @@
 // limit and does not merge waiting deltas: a queue fills by message count only.
 import type { Json, JsonObject, Received, Setup, SetupSchedule, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { changeAgentWork, readAgentWork } from "./fake-agent-work";
+import { FakeEngineSettings } from "./fake-engine-settings";
 import { FakeAgents, ownComputer } from "./fake-agents";
 import { FakeCodeHost } from "./fake-pull-requests";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { FakeMachines } from "./fake-machines";
 import { FakeProjects, projectsChange, type Told } from "./fake-projects";
+import { FakeMcpServers } from "./fake-mcp-servers";
 import { type Answer, Refusal } from "./fake-refusal";
 import { FakeAsks } from "./fake-requests";
 import { FakeSchedules, schedulesChange } from "./fake-schedules";
@@ -62,6 +64,10 @@ const INTERNAL = new Set([
   "getProjectSettings",
   "updateProject",
   "removeProject",
+  "getEngineSettings",
+  "updateEngineSettings",
+  "listMcpServers",
+  "changeMcpServer",
   "listSchedules",
   "watchSchedules",
   "getSchedule",
@@ -121,6 +127,8 @@ const CHANGES_STATE = new Set([
   "changeMachine",
   "updateProject",
   "removeProject",
+  "updateEngineSettings",
+  "changeMcpServer",
   "addSchedule",
   "updateSchedule",
   "deleteSchedule",
@@ -190,6 +198,10 @@ const REQUIRED: Record<string, string[]> = {
   getProjectSettings: ["project"],
   updateProject: ["project"],
   removeProject: ["project"],
+  getEngineSettings: [],
+  updateEngineSettings: [],
+  listMcpServers: [],
+  changeMcpServer: [],
   listSchedules: [],
   watchSchedules: [],
   getSchedule: ["schedule"],
@@ -478,6 +490,8 @@ export class FakeServer implements Target {
   private account: Pick<Setup, "orgs" | "projects"> = {};
   private projects = new FakeProjects([]);
   private machines = new FakeMachines([]);
+  private settings = new FakeEngineSettings();
+  private mcp = new FakeMcpServers();
   private schedules = this.schedulesOf([]);
   private agents = new FakeAgents([]);
   private uiWaits: UiWait[] = [];
@@ -499,6 +513,8 @@ export class FakeServer implements Target {
     this.account = { orgs: setup.orgs ?? [], projects: setup.projects ?? [] };
     this.projects = new FakeProjects(setup.projects ?? []);
     this.machines = new FakeMachines(setup.machines ?? []);
+    this.settings = new FakeEngineSettings();
+    this.mcp = new FakeMcpServers();
     this.schedules = this.schedulesOf(setup.schedules ?? []);
     this.agents = new FakeAgents(setup.agents ?? []);
     this.connectsOut = setup.connectsOut ?? false;
@@ -699,7 +715,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "schedules", "mergeBack", "agents", "agentAccounts", "pullRequests", "deleteFile"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "pullRequests", "deleteFile"],
       limits: this.limits,
       now: this.now(),
     };
@@ -934,6 +950,10 @@ export class FakeServer implements Target {
         return this.projects.folders(args);
       case "getProjectSettings":
         return this.projects.settings(args.project);
+      case "getEngineSettings":
+        return this.settings.now();
+      case "listMcpServers":
+        return this.mcp.now();
       case "getProjectCommands":
         return this.commands.of(this.namedProject(args));
       case "readTaskOutput":
@@ -965,6 +985,8 @@ export class FakeServer implements Target {
       return answer;
     }
     if (name === "updateProject") return this.projects.update(args);
+    if (name === "updateEngineSettings") return this.settings.update(args);
+    if (name === "changeMcpServer") return this.mcp.change(args);
     if (name === "removeProject") {
       const removed = this.projects.remove(args);
       this.schedules.without(args.project);

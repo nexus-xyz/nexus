@@ -93,21 +93,11 @@ fn places() -> Places {
             })
             .flatten(),
         sealed: sealed_dir(),
-        keyring: uses_keyring(),
+        keyring: cfg!(target_os = "linux") && crate::keychain::vault().in_linux_keyring(),
         closed: Vec::new(),
         files: data.as_deref().map(desktop_service_files).unwrap_or_default(),
         data,
     }
-}
-
-#[cfg(target_os = "linux")]
-fn uses_keyring() -> bool {
-    crate::keychain::uses_linux_keyring(&crate::keychain::vault())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn uses_keyring() -> bool {
-    false
 }
 
 /// First in `main` after the web helpers: installs local launch setup, and with sandboxing on, the shared sandbox.

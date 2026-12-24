@@ -1302,9 +1302,19 @@ fn refusal(view: &View) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agy_starts_as_its_sandbox_switch_says() {
+    agy_follows_its_switch("svc-agy", false).await;
+}
+
+/// The settings that an app names with `--settings` count, and not those of the Nexus app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agy_starts_as_the_switch_in_the_named_settings_says() {
+    agy_follows_its_switch("svc-agy-named", true).await;
+}
+
+async fn agy_follows_its_switch(name: &str, named: bool) {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let root = common::root("svc-agy");
+    let root = common::root(name);
     let gateway = Gateway::start().await;
     // An `agy` that writes its arguments and ends.
     let agy = root.join("agy");
@@ -1328,6 +1338,17 @@ async fn agy_starts_as_its_sandbox_switch_says() {
             home.join(".config").to_string_lossy().into_owned(),
         ),
     ]);
+    let settings = if named {
+        root.join("named").join("settings.json")
+    } else {
+        config.join("settings.json")
+    };
+    if named {
+        let _ = std::fs::create_dir_all(root.join("named"));
+        local
+            .command
+            .extend(["--settings".into(), settings.to_string_lossy().into_owned()]);
+    }
     let _stop = StopService(local.clone());
     let (app, _heard, _view) = connected(&local).await;
     let repo = root.join("repo");
@@ -1336,11 +1357,11 @@ async fn agy_starts_as_its_sandbox_switch_says() {
 
     // Read at each start, so the same service follows a change.
     for on in [true, false] {
-        std::fs::write(
-            config.join("settings.json"),
-            json!({ "antigravitySandbox": on }).to_string(),
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
+        let switch = |on: bool| json!({ "antigravitySandbox": on }).to_string();
+        if named {
+            std::fs::write(config.join("settings.json"), switch(!on)).unwrap_or_else(|e| panic!("{e}"));
+        }
+        std::fs::write(&settings, switch(on)).unwrap_or_else(|e| panic!("{e}"));
         let _ = std::fs::remove_file(&record);
         call(
             &app,

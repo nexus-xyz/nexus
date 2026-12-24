@@ -406,6 +406,11 @@ export type ChangeMachineArgs = {
   idempotencyKey: string;
 };
 
+export type ChangeMcpServerArgs = {
+  change: McpServerChange;
+  idempotencyKey: string;
+};
+
 export type ChangePullRequestArgs = {
   session: string;
   url: string;
@@ -479,6 +484,14 @@ export type CheckState = "pending" | "passed" | "failed" | "skipped" | (string &
 export type Choice = {
   value: string;
   name: string;
+};
+
+/** As in [`WorktreeCleanup`]. */
+export type CleanupChange = {
+  merged?: boolean | null;
+  archived?: boolean | null;
+  /** From 1 to 365. 0: never. */
+  idleDays?: number | null;
 };
 
 /** A frame from an app to a server. */
@@ -685,6 +698,18 @@ export type Empty = Record<string, unknown>;
 
 export type Encoding = "utf8" | "base64" | (string & {});
 
+/** The settings as they apply now: a setting that the person never changed has its default. */
+export type EngineSettings = {
+  subsessions: SubsessionSettings;
+  worktrees: WorktreeSettings;
+  hooks: HookSettings;
+  /**
+   * The person lets the apps on this computer show conversations from other coding tools. An organization can lock
+   * this: the app that shows them applies the lock.
+   */
+  localHistory: boolean;
+};
+
 export type EntryKind = "file" | "folder" | "link" | (string & {});
 
 /** One error, as both servers and the REST API send it. */
@@ -711,7 +736,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "mergeBack" | "agents" | "agentAccounts" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -901,6 +926,44 @@ export type HandoffFrom = {
   session: string;
   title: string;
   agent: string;
+};
+
+export type Hook = {
+  /** It changes with the hook's event or command. */
+  id: string;
+  event: HookEvent;
+  /** A shell command. It runs as the person. */
+  command: string;
+  /** The engine ends a command that runs longer. */
+  timeoutSecs: number;
+};
+
+/** A change of one hook. The other hooks stay. */
+export type HookChange = {
+  kind: "add";
+  event: HookEvent;
+  command: string;
+  /** From 1 to 600. Absent: the default. */
+  timeoutSecs?: number | null;
+} | {
+  kind: "replace";
+  hook: string;
+  event: HookEvent;
+  command: string;
+  /** From 1 to 600. Absent: the default. */
+  timeoutSecs?: number | null;
+} | {
+  kind: "remove";
+  hook: string;
+};
+
+export type HookEvent = "turnFinished" | "needsYou" | "settled" | "snoozed" | "archived" | "checkFailed" | (string & {});
+
+/** The commands that run on this computer when something happens in a session. */
+export type HookSettings = {
+  hooks: Hook[];
+  /** The organization turned hooks off: none runs, and no app can change them. */
+  locked: boolean;
 };
 
 /** One run of changed lines, with the lines around it. Line numbers start at 1. */
@@ -1264,6 +1327,70 @@ export type MachinesChanged = {
   rows?: Machine[];
   /** The ids of the machines that are gone. */
   removed?: string[];
+};
+
+export type McpProblem = "name" | "plugin" | (string & {});
+
+export type McpRun = {
+  kind: "command";
+  command: string;
+  args?: string[];
+} | {
+  kind: "url";
+  url: string;
+};
+
+/** An environment variable of a command, or a header of a URL. No answer has its value. */
+export type McpSecret = {
+  name: string;
+  /** A value is saved. Without one the server starts, and this variable or header is missing. */
+  saved: boolean;
+};
+
+export type McpSecretInput = {
+  name: string;
+  /** It goes to the computer's credential store. Absent or empty: the saved one stays. */
+  value?: string | null;
+};
+
+export type McpServer = {
+  /** Its id too: no other server has it, in any case. */
+  name: string;
+  /** The person's switch. An agent starts without the servers that are off. */
+  on: boolean;
+  runs: McpRun;
+  secrets: McpSecret[];
+  /** Agents do not get this server, whatever `on` says. Absent: nothing is wrong. */
+  problem?: McpProblem | null;
+};
+
+/** A change of one server, by its name. The other servers stay. */
+export type McpServerChange = {
+  kind: "add";
+  server: McpServerInput;
+} | {
+  kind: "replace";
+  name: string;
+  server: McpServerInput;
+} | {
+  kind: "turn";
+  name: string;
+  on: boolean;
+} | {
+  kind: "remove";
+  name: string;
+};
+
+export type McpServerInput = {
+  /** From 1 to 64 letters, digits, `-` and `_`. */
+  name: string;
+  runs: McpRun;
+  /** All of them: a secret that is not here goes, with its value. */
+  secrets?: McpSecretInput[];
+};
+
+export type McpServers = {
+  servers: McpServer[];
 };
 
 export type MergeHow = "now" | "automatic" | "queue" | (string & {});
@@ -2662,6 +2789,42 @@ export type SubscriptionEnded = {
   error: ErrorObject;
 };
 
+/** The sessions that an agent starts. */
+export type SubsessionSettings = {
+  /** The agent of a new session can start others. A session that runs keeps what it has. */
+  on: boolean;
+  firstStart: SubsessionStart;
+  /** Where a subsession runs when its project says nothing else. */
+  runsOn: StartPlace;
+  /** A subsession can run another agent than its parent. */
+  otherAgents: boolean;
+  /** A subsession can run in another project. */
+  otherProjects: boolean;
+  /** Each agent, and whether a session can start it. */
+  agents: {
+    [key: string]: boolean;
+  };
+  /** The times that watched commands can wake a session before the person writes again. Absent: no limit. */
+  commandWakes?: number | null;
+};
+
+export type SubsessionStart = "ask" | "new" | "here" | (string & {});
+
+/** As in [`SubsessionSettings`]. */
+export type SubsessionsChange = {
+  on?: boolean | null;
+  firstStart?: SubsessionStart | null;
+  runsOn?: StartPlace | null;
+  otherAgents?: boolean | null;
+  otherProjects?: boolean | null;
+  /** Only the agents to change. */
+  agents?: {
+    [key: string]: boolean;
+  };
+  /** From 1 to 1000. 0: no limit. */
+  commandWakes?: number | null;
+};
+
 /** What happens to a task of the agent: a sub-agent, or a command it runs. */
 export type TaskChange = {
   kind: "stop";
@@ -2864,6 +3027,15 @@ export type UnwatchArgs = {
 };
 
 /** Each absent field keeps what it has. The engine refuses the whole change or makes all of it. */
+export type UpdateEngineSettingsArgs = {
+  subsessions?: SubsessionsChange | null;
+  worktrees?: WorktreesChange | null;
+  hooks?: HookChange | null;
+  localHistory?: boolean | null;
+  idempotencyKey: string;
+};
+
+/** Each absent field keeps what it has. The engine refuses the whole change or makes all of it. */
 export type UpdateProjectArgs = {
   project: string;
   /** Its name in the list. Its folder keeps its own. */
@@ -3026,6 +3198,42 @@ export type WorkIgnored = "off" | "limit" | (string & {});
 
 export type WorktreeChange = "move" | "remove" | (string & {});
 
+/** The worktrees that go away by themselves. One with work that is nowhere else always stays. */
+export type WorktreeCleanup = {
+  /** After the session's pull request merged. */
+  merged: boolean;
+  /** After the session was archived. */
+  archived: boolean;
+  /** After this many days with no activity. Absent: never. */
+  idleDays?: number | null;
+};
+
+export type WorktreeFolder = {
+  path: string;
+  /** The person chose it. False: it is the default. */
+  chosen: boolean;
+};
+
+export type WorktreeSettings = {
+  /** Where the worktrees of new sessions go. Older worktrees stay where they are. */
+  folder: WorktreeFolder;
+  /** The same, for a session that reviews a pull request. */
+  reviews: WorktreeFolder;
+  /** What the names of new branches start with. It can be empty. */
+  branchPrefix: string;
+  cleanup: WorktreeCleanup;
+};
+
+/** As in [`WorktreeSettings`]. */
+export type WorktreesChange = {
+  /** A full path. A blank one is the default folder. */
+  folder?: string | null;
+  /** A full path. A blank one is the default folder. */
+  reviews?: string | null;
+  branchPrefix?: string | null;
+  cleanup?: CleanupChange | null;
+};
+
 export type WriteSessionFileAnswer = {
   /** The new content's hash: the next write's `baseSha256`. */
   sha256: string;
@@ -3091,6 +3299,14 @@ export interface Operations {
   updateProject: { args: UpdateProjectArgs; answer: ProjectSettings };
 
   removeProject: { args: RemoveProjectArgs; answer: Empty };
+
+  getEngineSettings: { args: Empty; answer: EngineSettings };
+
+  updateEngineSettings: { args: UpdateEngineSettingsArgs; answer: EngineSettings };
+
+  listMcpServers: { args: Empty; answer: McpServers };
+
+  changeMcpServer: { args: ChangeMcpServerArgs; answer: McpServers };
 
   listSchedules: { args: Empty; answer: ListSchedulesAnswer };
 
@@ -3410,6 +3626,50 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "projectSettings",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "getEngineSettings",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "engineSettings",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "updateEngineSettings",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "engineSettings",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "listMcpServers",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "mcpServers",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "changeMcpServer",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "mcpServers",
     "idempotencyKey": true,
     "pushes": []
   },
