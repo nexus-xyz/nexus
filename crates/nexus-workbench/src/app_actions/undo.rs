@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::{Action, Owned, Runs, Step, action, args_object, run_store};
 use crate::Workbench;
+use crate::event::{AppActionNotice, AppActionTarget, NoticeKind, WbEvent};
 use crate::linked::{OrchCode, OrchError};
 use crate::turn_results::wire_time;
 
@@ -145,16 +146,22 @@ pub fn done_text(id: &str, result: &Value) -> String {
     }
 }
 
-/// The row an app action leaves in the transcript of the session that ran it: "App action session.archive: archived
-/// 2 sessions (a, b)." The ids name what it touched, since titles change.
-pub fn audit_text(id: &str, result: &Value) -> String {
-    let touched: Vec<&str> = ["archived", "restored", "changed"]
+/// The ids of what an action's `result` says it touched, in its order.
+fn touched(result: &Value) -> Vec<&str> {
+    ["archived", "restored", "changed"]
         .iter()
         .filter_map(|key| result[*key].as_array())
         .flatten()
         .filter_map(Value::as_str)
         .chain(result["deleted"].as_str())
-        .collect();
+        .collect()
+}
+
+/// The text of the row an app action leaves in the transcript of the session that ran it: "App action
+/// session.archive: archived 2 sessions (a, b)." The agent reads it, so the ids name what it touched, since titles
+/// change. The person's row is drawn from the row's kind instead ([`Workbench::action_row`]).
+pub fn audit_text(id: &str, result: &Value) -> String {
+    let touched = touched(result);
     let what = done_text(id, result);
     match touched.is_empty() {
         true => format!("App action {id}: {what}."),
@@ -178,7 +185,8 @@ impl Workbench {
     }
 
     /// Shows the person what session `caller` (titled `title`) did with `action`, with Undo when `undo` is given, and
-    /// records it in that session's transcript: the notice goes, the record stays.
+    /// records it in that session's transcript: the notice goes, the record stays. `undoes` is the token of the change
+    /// an `app.undo` took back.
     pub(crate) fn tell_app_action(
         &self,
         caller: &str,
@@ -186,17 +194,51 @@ impl Workbench {
         action: &Action,
         result: &Value,
         undo: Option<String>,
+        undoes: Option<&str>,
     ) {
-        let text = audit_text(action.id, result);
-        if let Err(error) = self.append(caller, crate::event::WbEvent::notice(text)) {
-            eprintln!("nexus-workbench: {caller}: {error}");
-        }
+        let row = self.action_row(action.id, result, undo.clone(), undoes);
+        self.append_action_row(caller, row);
         self.inner.host.emit(crate::Emit::AppAction(Notice {
             thread_id: caller.into(),
             action: action.id.into(),
             text: format!("“{title}” {}.", done_text(action.id, result)),
             undo,
         }));
+    }
+
+    /// The transcript row of what `action` did: its text for the agent ([`audit_text`]), its kind for the person's row,
+    /// with the titles of the sessions it touched as they are now.
+    fn action_row(&self, action: &str, result: &Value, undo: Option<String>, undoes: Option<&str>) -> WbEvent {
+        let ids = touched(result);
+        let named = (ids.len() == 1).then(|| result["title"].as_str()).flatten();
+        let targets = ids
+            .iter()
+            .map(|id| AppActionTarget {
+                id: (*id).to_string(),
+                title: match named {
+                    Some(title) => title.to_string(),
+                    None if action.starts_with("session.") => {
+                        self.record(id).map(|record| record.summary.title).unwrap_or_default()
+                    }
+                    None => String::new(),
+                },
+            })
+            .collect();
+        NoticeKind::AppAction(AppActionNotice {
+            action: action.to_string(),
+            done: done_text(action, result),
+            targets,
+            undo,
+            undoes: undoes.map(str::to_string),
+            at_ms: crate::now_ms(),
+        })
+        .notice(audit_text(action, result))
+    }
+
+    fn append_action_row(&self, caller: &str, row: WbEvent) {
+        if let Err(error) = self.append(caller, row) {
+            eprintln!("nexus-workbench: {caller}: {error}");
+        }
     }
 
     /// Keeps `steps`, which undo what session `caller` did with `action` and its `result`, and answers their token.
@@ -287,6 +329,16 @@ impl Workbench {
             };
             undone.push(json!({"id": step.id, "result": outcome.result}));
         }
-        Ok(json!({ "undone": undone }))
+        let result = json!({ "undone": undone });
+        // The person's undo: the session that made the change keeps a record of it, so its agent knows, and the
+        // change's row reads as undone. An agent's own undo leaves its row through `tell_app_action`.
+        if caller.is_none() && !kept.caller.is_empty() {
+            let mut row = self.action_row(UNDO, &result, None, Some(token));
+            if let WbEvent::Notice { text, .. } = &mut row {
+                *text = format!("The person undid app action {}: {}.", kept.action, kept.text);
+            }
+            self.append_action_row(&kept.caller, row);
+        }
+        Ok(result)
     }
 }

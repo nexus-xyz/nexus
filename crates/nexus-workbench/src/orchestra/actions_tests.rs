@@ -206,6 +206,13 @@ async fn a_change_returns_an_undo_token_the_agent_may_use_once() {
         json!({"id": "session.restore", "result": {"restored": ["other"]}})
     );
     assert!(!bench.archived("other"));
+    // The agent's undo leaves one row, which names the change it took back.
+    let rows = bench.action_rows("lead");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        (rows[1].action.as_str(), rows[1].undoes.as_deref()),
+        ("app.undo", Some(token.as_str()))
+    );
     // Once only.
     let (failed, again) = bench
         .call("lead", DO, json!({"id": "app.undo", "args": {"token": token}}))
@@ -242,10 +249,31 @@ async fn the_person_sees_a_notice_naming_the_session_and_undoes_it() {
         ["App action session.pin: pinned 2 sessions (other, plan)."]
     );
     assert!(bench.notices("other").is_empty());
+    // The person's row is drawn from the record's kind: the titles of what it touched, and its undo.
+    let rows = bench.action_rows("lead");
+    let [pinned] = rows.as_slice() else {
+        panic!("one row: {rows:?}")
+    };
+    let targets: Vec<_> = pinned
+        .targets
+        .iter()
+        .map(|target| (target.id.as_str(), target.title.as_str()))
+        .collect();
+    assert_eq!(targets, [("other", "other"), ("plan", "plan")]);
+    assert_eq!(
+        (pinned.done.as_str(), pinned.undo.as_deref()),
+        ("pinned 2 sessions", Some(token.as_str()))
+    );
     // `undoSessionAction` names the session that made the change. Another one's name undoes nothing.
     assert!(bench.workbench.undo_session_action("other", &token).is_err());
     let undone = bench.workbench.undo_session_action("lead", &token).expect("undone");
     assert_eq!(undone["undone"][0]["id"], "session.pin");
+    // The session keeps a record of the person's undo, so its agent knows and the change's row reads as undone.
+    assert_eq!(
+        bench.notices("lead")[1],
+        "The person undid app action session.pin: pinned 2 sessions."
+    );
+    assert_eq!(bench.action_rows("lead")[1].undoes.as_deref(), Some(token.as_str()));
     assert!(!bench.workbench.record("other").expect("a session").summary.pinned);
     assert!(bench.workbench.undo_app_action(&token, None).is_err());
 }
@@ -264,6 +292,20 @@ impl Bench {
     }
 
     /// The notice rows in session `id`'s log.
+    /// The app action records in session `id`'s transcript, oldest first.
+    fn action_rows(&self, id: &str) -> Vec<crate::event::AppActionNotice> {
+        self.workbench
+            .store()
+            .events_after(id, 0)
+            .expect("events")
+            .into_iter()
+            .filter_map(|row| match row.event.notice_kind() {
+                Some(crate::event::NoticeKind::AppAction(notice)) => Some(notice),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn notices(&self, id: &str) -> Vec<String> {
         self.workbench
             .store()
