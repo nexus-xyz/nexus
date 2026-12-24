@@ -14,6 +14,7 @@ use crate::engine_settings::*;
 use crate::extras::*;
 use crate::folders::*;
 use crate::machines::*;
+use crate::mcp_servers::*;
 use crate::project_settings::*;
 use crate::projects::*;
 use crate::pull_requests::*;
@@ -155,6 +156,7 @@ const FOLDERS: Option<&str> = Some("folders");
 const PROJECTS: Option<&str> = Some("projects");
 const MACHINES: Option<&str> = Some("machines");
 const ENGINE_SETTINGS: Option<&str> = Some("engineSettings");
+const MCP_SERVERS: Option<&str> = Some("mcpServers");
 const SCHEDULES: Option<&str> = Some("schedules");
 const AGENTS: Option<&str> = Some("agents");
 const AGENT_ACCOUNTS: Option<&str> = Some("agentAccounts");
@@ -224,6 +226,14 @@ operations! {
     /// Changes some of these settings. It keeps every setting that the call leaves out.
     UpdateEngineSettings = "updateEngineSettings" (UpdateEngineSettingsArgs => EngineSettings) {
         scope: None, level: Internal, servers: Engine, feature: ENGINE_SETTINGS, changes_state: true, pushes: []
+    }
+    /// The person's own MCP servers on this computer.
+    ListMcpServers = "listMcpServers" (Empty => McpServers) {
+        scope: None, level: Internal, servers: Engine, feature: MCP_SERVERS, changes_state: false, pushes: []
+    }
+    /// Adds, changes, turns on or off, or removes one MCP server. Answers the whole list.
+    ChangeMcpServer = "changeMcpServer" (ChangeMcpServerArgs => McpServers) {
+        scope: None, level: Internal, servers: Engine, feature: MCP_SERVERS, changes_state: true, pushes: []
     }
     /// The scheduled sessions of the engine's computer.
     ListSchedules = "listSchedules" (Empty => ListSchedulesAnswer) {
