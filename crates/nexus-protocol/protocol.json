@@ -876,6 +876,25 @@
       }
     },
     {
+      "name": "rewindSessionWithFiles",
+      "summary": "Goes back to an earlier message and puts the files back too: both, or neither.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "rewindFiles",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/RewindSessionWithFilesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/RewindSessionWithFilesAnswer"
+      }
+    },
+    {
       "name": "changeSessionWorktree",
       "summary": "Moves the session to a worktree of its own, or removes its worktree.",
       "level": "internal",
@@ -3281,7 +3300,8 @@
         "projectSettings",
         "folders",
         "nestedSessions",
-        "machines"
+        "machines",
+        "rewindFiles"
       ],
       "x-nexus-open": true
     },
@@ -6215,6 +6235,45 @@
       "required": [
         "session",
         "to",
+        "idempotencyKey"
+      ]
+    },
+    "RewindSessionWithFilesAnswer": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many files changed."
+        }
+      },
+      "required": [
+        "files"
+      ]
+    },
+    "RewindSessionWithFilesArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/Seq",
+          "description": "The `user` event to go back to: its `seq`, as in `rewindSession`."
+        },
+        "after": {
+          "$ref": "#/$defs/Seq",
+          "description": "The `turnEnd` event whose files come back: its `seq`, as in `restoreSessionFiles`. It must be the last turn that\nended before `to`."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "to",
+        "after",
         "idempotencyKey"
       ]
     },

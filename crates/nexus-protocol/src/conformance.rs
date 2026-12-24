@@ -613,6 +613,8 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "50-machines",
     "58-last-turn",
     "59-fork",
+    "60-rewind-with-files",
+    "61-rewind-with-files-owner-only",
     "computer/01-connects-out",
     "computer/02-offline",
     "computer/03-waiting-message",

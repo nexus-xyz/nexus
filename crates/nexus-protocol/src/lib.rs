@@ -45,6 +45,7 @@ pub mod project_settings;
 pub mod prompt_events;
 pub mod related;
 pub mod requests;
+pub mod rewind;
 pub mod rows;
 pub mod schema;
 pub mod session;

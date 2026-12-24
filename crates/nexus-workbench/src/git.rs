@@ -1176,34 +1176,59 @@ pub(crate) fn run_until(
         .ok_or_else(checkpoint_scope::too_slow)
 }
 
+/// One file that [`revert_files`] changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RevertStep {
+    /// Relative to the folder.
+    pub path: String,
+    /// The checkpoint has it. False: the file goes.
+    pub kept: bool,
+    /// In the checkpoint it is a repository inside the folder: one entry, whose files git does not have.
+    pub repository: bool,
+}
+
 /// What putting `dir`'s files back as they are in the checkpoint `target` would change: each path (relative to `dir`)
 /// and whether `target` has it (false: the file goes).
 pub fn revert_plan(dir: &Path, target: &str) -> Result<Vec<(String, bool)>, String> {
+    let steps = revert_steps(dir, target)?;
+    Ok(steps.into_iter().map(|step| (step.path, step.kept)).collect())
+}
+
+/// [`revert_plan`], with what each path is.
+pub(crate) fn revert_steps(dir: &Path, target: &str) -> Result<Vec<RevertStep>, String> {
     let now = snapshot(dir)?;
     let listed = git(
         dir,
-        &[
-            "diff",
-            "--name-status",
-            "--no-renames",
-            "--relative",
-            "-z",
-            &now,
-            target,
-            "--",
-        ],
+        &["diff", "--raw", "--no-renames", "--relative", "-z", &now, target, "--"],
     )?;
     // What the target left out was never looked at: its absence there does not mean the turn made it.
     let skipped = checkpoint_scope::skipped_in(&git(dir, &["log", "-1", "--format=%B", target])?);
     let mut fields = listed.split('\0').filter(|field| !field.is_empty());
-    let mut plan = Vec::new();
-    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
-        let restored = status != "D";
-        if restored || !checkpoint_scope::kept(path, &skipped) {
-            plan.push((path.to_string(), restored));
+    let mut steps = Vec::new();
+    // `:<mode now> <mode there> <blob now> <blob there> <status>`, then the path.
+    while let (Some(change), Some(path)) = (fields.next(), fields.next()) {
+        let kept = !change.ends_with('D');
+        if kept || !checkpoint_scope::kept(path, &skipped) {
+            steps.push(RevertStep {
+                path: path.to_string(),
+                kept,
+                repository: change.split(' ').nth(1) == Some("160000"),
+            });
         }
     }
-    Ok(plan)
+    Ok(steps)
+}
+
+/// Writes `paths` from `target` into `dir`, and leaves the index alone.
+pub(crate) fn restore_from<'a>(dir: &Path, target: &str, paths: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    let source = format!("--source={target}");
+    let paths: Vec<&str> = paths.collect();
+    for chunk in paths.chunks(500) {
+        let mut args = vec!["--literal-pathspecs", "restore", source.as_str(), "--worktree", "--"];
+        args.extend(chunk);
+        git(dir, &args)?;
+    }
+    Ok(())
 }
 
 /// Puts `dir`'s files (tracked and untracked, not ignored) back as they are in the checkpoint `target`: files it has
@@ -1227,12 +1252,7 @@ pub fn revert_files(dir: &Path, target: &str) -> Result<usize, String> {
             Err(error) => return Err(format!("{path}: {error}")),
         }
     }
-    let source = format!("--source={target}");
-    for chunk in keep.chunks(500) {
-        let mut args = vec!["--literal-pathspecs", "restore", source.as_str(), "--worktree", "--"];
-        args.extend(chunk.iter().map(|(path, _)| path.as_str()));
-        git(dir, &args)?;
-    }
+    restore_from(dir, target, keep.iter().map(|(path, _)| path.as_str()))?;
     Ok(plan.len())
 }
 

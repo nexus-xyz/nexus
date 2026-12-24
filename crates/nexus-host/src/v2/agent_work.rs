@@ -1,4 +1,4 @@
-//! The `agentWork` operations, for `calls.rs` and `commands.rs`: the workbench does the work.
+//! The `agentWork` and `rewindFiles` operations, for `calls.rs` and `commands.rs`: the workbench does the work.
 
 use nexus_protocol::agent_work::{
     ChangeSessionWorktreeArgs, ChangeTaskAnswer, ChangeTaskArgs, CompactSessionArgs, GetSessionConnectionAnswer,
@@ -9,7 +9,9 @@ use nexus_protocol::args::{Empty, SessionArgs, SessionCommandArgs};
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
+use nexus_protocol::rewind::{RewindSessionWithFilesAnswer, RewindSessionWithFilesArgs};
 use nexus_protocol::wire::Bytes;
+use nexus_workbench::files_back::NotBack;
 use nexus_workbench::session_feed::Moved;
 
 use super::calls::{Answer, Client, args, ok};
@@ -21,6 +23,7 @@ pub(super) const COMMANDS: &[&str] = &[
     ops::CompactSession::INFO.name,
     ops::StopSessionSetup::INFO.name,
     ops::RestoreSessionFiles::INFO.name,
+    ops::RewindSessionWithFiles::INFO.name,
     ops::ChangeSessionWorktree::INFO.name,
 ];
 
@@ -32,6 +35,7 @@ pub(super) const SLOW: &[&str] = &[
     ops::ChangeTask::INFO.name,
     ops::CompactSession::INFO.name,
     ops::RestoreSessionFiles::INFO.name,
+    ops::RewindSessionWithFiles::INFO.name,
     ops::ChangeSessionWorktree::INFO.name,
 ];
 
@@ -111,6 +115,20 @@ impl Client {
                 ok::<ops::RestoreSessionFiles>(&RestoreSessionFilesAnswer {
                     files: files.map_err(refused)?,
                 })
+            }
+            name if name == ops::RewindSessionWithFiles::INFO.name => {
+                let RewindSessionWithFilesArgs { session, to, after, .. } =
+                    args::<ops::RewindSessionWithFiles>(call.args)?;
+                self.held(&session).await?;
+                let at = |seq: u64| i64::try_from(seq).unwrap_or(i64::MAX);
+                let rewound = api.rewind_with_files(&session, at(to.0), at(after.0)).await;
+                // Also after a refusal: it can say that files are left changed.
+                self.server.hub.moved(Moved::Session(session));
+                let files = rewound.map_err(|NotBack { reason, left }| match left.is_empty() {
+                    true => refused(reason),
+                    false => refused(reason).with_detail("left", left.into()),
+                })?;
+                ok::<ops::RewindSessionWithFiles>(&RewindSessionWithFilesAnswer { files })
             }
             _ => {
                 let ChangeSessionWorktreeArgs { session, change, .. } = args::<ops::ChangeSessionWorktree>(call.args)?;

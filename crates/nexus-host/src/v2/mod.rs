@@ -173,6 +173,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::SessionDetails,
         Feature::ProjectSettings,
         Feature::Folders,
+        Feature::RewindFiles,
     ];
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {

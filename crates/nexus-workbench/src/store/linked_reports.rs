@@ -425,6 +425,7 @@ mod tests {
                 WbEvent::Rewind {
                     before: 1,
                     cursor: None,
+                    files: None,
                 },
             ),
         ] {

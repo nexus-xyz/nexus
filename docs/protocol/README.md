@@ -72,7 +72,7 @@ Calls about different resources do not wait for each other.
 
 | Resource | Calls that share one order |
 | --- | --- |
-| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `finishSession`, `addSessionCard`, `compactSession`, `restoreSessionFiles`, `changeSessionWorktree` and `deleteSession` |
+| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `finishSession`, `addSessionCard`, `compactSession`, `restoreSessionFiles`, `rewindSessionWithFiles`, `changeSessionWorktree` and `deleteSession` |
 | What a session's agent asks of the app | `answerSessionRequest` and `undoSessionAction` |
 | A session's workspace changes | `writeSessionFile` and `runSessionGit` |
 | One terminal | `writeTerminal`, `resizeTerminal`, `changeTerminal` and `closeTerminal` |
@@ -83,8 +83,8 @@ Calls about different resources do not wait for each other.
 - `changeTask` and `stopSessionSetup` of a session wait only for each other: they end what its other commands wait for.
 - An app that watches a session gets the answer to its command before the pushes that the command caused.
   `answerUiRequest` keeps this order too. Some commands can wait for an agent or for git, so their pushes can come
-  first: `sendSessionMessage`, `configureSession`, `rewindSession`, and every one under `agentWork` but
-  `stopSessionSetup`.
+  first: `sendSessionMessage`, `configureSession`, `rewindSession`, `rewindSessionWithFiles`, and every
+  one under `agentWork` but `stopSessionSetup`.
 - A program that reads no keys can keep `writeTerminal` waiting. So `closeTerminal`, and `changeTerminal` with `stop`,
   can run before the calls sent before them. On the engine they wait 1 second first.
 - Reads have no order. A read sees every change that answered before the read was sent.
@@ -133,6 +133,7 @@ The server answers:
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
 - An engine lists `folders` when it offers `listFolders`.
 - A server lists `machines` when it offers `watchMachines` and `changeMachine`.
+- A server lists `rewindFiles` when it offers `rewindSessionWithFiles`.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -236,6 +237,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `finishSession` | Sends back, merges, keeps, discards or closes a session that comes from another one. | both | none | internal |
 | `answerSessionRequest` | Answers an agent's request to start a session or to run an app action. | both | none | internal |
 | `undoSessionAction` | Undoes an app action that a session's agent ran. | both | none | internal |
+| `rewindSessionWithFiles` | Goes back to an earlier message and puts the files back too: both, or neither. | both | none | internal |
 | `listAppActions` | The action catalog this server offers. | both | `actions.use` | beta |
 | `runAppAction` | Runs one action. | both | `actions.use` | beta |
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |
@@ -638,6 +640,23 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
   `remove` is refused when work would be lost.
 - An act that the agent or the session cannot do now gets `invalid_request`, with the reason in its message.
   When no agent runs, that is the answer to `background`, `compactSession`, `readTaskOutput` and `getSessionConnection`.
+
+### Going back with the files
+
+`rewindSessionWithFiles`, under the `rewindFiles` feature, does what `rewindSession` does and also puts the files back.
+It is internal and owner-only.
+
+- `to` is the message, as in `rewindSession`. `after` is the last turn that ended before it, and any other turn is
+  refused. To say how many files would change, count them first: `restoreSessionFiles` with the same `after` and
+  `dryRun: true`.
+- Do not call `restoreSessionFiles` and then `rewindSession`. The first one takes the later turns out of the conversation,
+  and the message with them, so the second one is refused.
+- Both happen, or neither. When a step fails, the server puts each file as it was and refuses with the reason.
+  When it cannot do that for some files, `nexus.left` in the error lists them, with the place that holds what they had.
+  The conversation is then as it was.
+- When no answer comes, send the call again with the same `idempotencyKey`. The conversation goes back last, so a session
+  whose message is still there can go back again.
+- The `rewind` event has `files`, how many changed. Without it, the files stayed as they were.
 
 ## Turns and prompts
 

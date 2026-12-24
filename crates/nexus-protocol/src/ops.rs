@@ -13,6 +13,7 @@ use crate::machines::*;
 use crate::project_settings::*;
 use crate::related::*;
 use crate::requests::*;
+use crate::rewind::*;
 use crate::start::*;
 use crate::terminals::*;
 use crate::workspace::*;
@@ -141,6 +142,7 @@ const WORKSPACE: Option<&str> = Some("workspace");
 const FULL_WORKSPACE: Option<&str> = Some("fullWorkspace");
 const WORKSPACE_EXTRAS: Option<&str> = Some("workspaceExtras");
 const AGENT_WORK: Option<&str> = Some("agentWork");
+const REWIND_FILES: Option<&str> = Some("rewindFiles");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
 const MACHINES: Option<&str> = Some("machines");
@@ -337,6 +339,11 @@ operations! {
     /// Puts the files back as they were at the end of a turn, or counts them.
     RestoreSessionFiles = "restoreSessionFiles" (RestoreSessionFilesArgs => RestoreSessionFilesAnswer) {
         scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: true,
+        pushes: []
+    }
+    /// Goes back to an earlier message and puts the files back too: both, or neither.
+    RewindSessionWithFiles = "rewindSessionWithFiles" (RewindSessionWithFilesArgs => RewindSessionWithFilesAnswer) {
+        scope: None, level: Internal, servers: Both, feature: REWIND_FILES, changes_state: true,
         pushes: []
     }
     /// Moves the session to a worktree of its own, or removes its worktree.

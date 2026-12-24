@@ -1,11 +1,12 @@
-//! Rewind the conversation before a person's message without changing files.
+//! Rewind the conversation before a person's message, without the files or together with them (`files_back.rs`).
 //! Exact turn boundaries keep the provider's native context. Other boundaries start from the retained transcript.
 //! This also works before the first turn, between messages in one turn, and without a repository.
 
 use crate::event::{SessionAgent, StoredEvent, ThreadStatus, WbEvent};
 use crate::store::ThreadRecord;
 use crate::{
-    Emit, Result, Reverting, Rewind, StopReason, Workbench, conversation, copied_until, now_ms, reverted_spans,
+    Emit, Gated, Result, Reverting, Rewind, StopReason, Workbench, checkpoint_prefix, conversation, copied_until,
+    files_back, git, now_ms, reverted_spans,
 };
 
 impl Workbench {
@@ -16,7 +17,11 @@ impl Workbench {
         events: &[StoredEvent],
         sending: i64,
     ) -> Result<()> {
-        self.restart_conversation(record, events, sending, REWOUND)
+        let files = events.iter().rev().find_map(|stored| match stored.event {
+            WbEvent::Rewind { files, .. } => Some(files),
+            _ => None,
+        });
+        self.restart_conversation(record, events, sending, rewound(files.flatten()))
     }
 
     /// Starts a new native conversation for the message numbered `sending`, told first what was said before it, after
@@ -37,9 +42,14 @@ impl Workbench {
         record.summary.updated_at = now_ms();
         // An empty cut records the native reset without dimming the replacement prompt already logged by send.
         let before = events.last().map_or(1, |event| event.seq + 1);
-        let event = self
-            .store()
-            .save_thread_with_event(record, &WbEvent::Rewind { before, cursor: None })?;
+        let event = self.store().save_thread_with_event(
+            record,
+            &WbEvent::Rewind {
+                before,
+                cursor: None,
+                files: None,
+            },
+        )?;
         if self.emits_scope(&record.scope) {
             self.inner.host.emit(Emit::Event(event));
         }
@@ -48,7 +58,55 @@ impl Workbench {
 
     pub async fn rewind_message(&self, thread_id: &str, seq: i64) -> Result<()> {
         // Hold through validation, stopping the idle process, and the atomic write. Sends cannot race the cut.
-        let _reverting = Reverting::hold(self, thread_id)?;
+        let _reverting = self.rests_before(thread_id, seq).await?;
+        self.cut_before(thread_id, seq, None)?;
+        Ok(())
+    }
+
+    /// [`Workbench::rewind_message`] that also puts the files back as they were when the turn ending at event `turn`
+    /// ended, the last one before the message. Both happen, or neither, or the error says which files are left changed.
+    /// The answer is how many files changed.
+    pub async fn rewind_with_files(
+        &self,
+        thread_id: &str,
+        seq: i64,
+        turn: i64,
+    ) -> std::result::Result<u32, files_back::NotBack> {
+        let _reverting = self.rests_before(thread_id, seq).await?;
+        let events = self.reader().events_after(thread_id, 0)?;
+        let (kept, _) = conversation(&events, self.record(thread_id)?.summary.agent);
+        if kept.iter().rfind(|(end, _)| *end < seq).map(|(end, _)| *end) != Some(turn) {
+            return Err("That is not the last turn that ended before this message.".into());
+        }
+        let (dir, target) = self.revert_target(thread_id, turn)?;
+        let swapped = nexus_task::spawn_blocking(move || files_back::swap(&dir, &target))
+            .await
+            .map_err(|error| error.to_string())??;
+        let files = swapped.files;
+        let cut = match self.cut_before(thread_id, seq, Some(files)) {
+            Ok(cut) => cut,
+            Err(reason) => {
+                let undone = nexus_task::spawn_blocking(move || swapped.undo(reason)).await;
+                return Err(undone.map_err(|error| error.to_string())?);
+            }
+        };
+        // As after a revert: the next turn's changes are counted from the folder as it is now.
+        let folder = self.record(thread_id).ok().and_then(|record| self.workdir(&record));
+        let refname = format!("{}{cut:010}r", checkpoint_prefix(thread_id));
+        let tidied = nexus_task::spawn_blocking(move || {
+            swapped.keep();
+            folder.map_or(Ok(()), |dir| git::checkpoint(&dir, &refname))
+        });
+        if let Err(error) = tidied.await.map_err(|error| error.to_string()).and_then(|done| done) {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
+        }
+        Ok(files)
+    }
+
+    /// Stops the idle agent of a session that can go back to before the message `seq`. No message reaches the session
+    /// until the answer drops.
+    async fn rests_before(&self, thread_id: &str, seq: i64) -> Result<Gated> {
+        let reverting = Reverting::hold(self, thread_id)?;
         // A subsession whose turn just ended holds the rewind until what its branch changed is measured.
         self.children_measured(thread_id).await;
         self.can_rewind_message(thread_id, seq)?;
@@ -58,7 +116,11 @@ impl Workbench {
         self.settle(thread_id).await?;
         self.checkpoint_written(thread_id).await;
         self.can_rewind_message(thread_id, seq)?;
+        Ok(reverting)
+    }
 
+    /// Writes the cut before the message `seq`, and answers the cut's own seq. `files`: how many went back with it.
+    fn cut_before(&self, thread_id: &str, seq: i64, files: Option<u32>) -> Result<i64> {
         let store = self.store();
         let mut record = store.thread(thread_id)?.ok_or("This session no longer exists.")?;
         let all = store.events_after(thread_id, 0)?;
@@ -70,14 +132,20 @@ impl Workbench {
             record.native_id = uuid::Uuid::new_v4().to_string();
             record.native_started = false;
             record.fork_from = None;
-            record.seed = transcript(&copied_until(&all, seq - 1), REWOUND);
+            record.seed = transcript(&copied_until(&all, seq - 1), rewound(files));
         }
         record.summary.status = ThreadStatus::Idle;
         record.summary.context_tokens = None;
         record.summary.context_window = None;
         record.summary.updated_at = now_ms();
         store.disarm_result_resume(thread_id)?;
-        let event = store.save_thread_with_event(&record, &WbEvent::Rewind { before: seq, cursor })?;
+        let cut = WbEvent::Rewind {
+            before: seq,
+            cursor,
+            files,
+        };
+        let event = store.save_thread_with_event(&record, &cut)?;
+        let cut = event.seq;
         if self.emits_scope(&record.scope) {
             self.inner.host.emit(Emit::Event(event));
             self.inner.host.emit(Emit::Thread(Box::new(record.summary)));
@@ -86,7 +154,7 @@ impl Workbench {
         if let Err(error) = self.reset_cursors(thread_id) {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
-        Ok(())
+        Ok(cut)
     }
 
     fn can_rewind_message(&self, thread_id: &str, seq: i64) -> Result<()> {
@@ -155,9 +223,19 @@ fn native_cursor(events: &[StoredEvent], before: i64, agent: SessionAgent) -> Op
     }
 }
 
-/// Why a rewound conversation starts again: the files stay as they are now.
-const REWOUND: &str = "The person rewound this conversation. Continue from the saved transcript below. \
-     Files have not been restored; inspect them before relying on earlier file state.";
+/// Why a rewound conversation starts again. `files`: how many went back with it. Without it, they stay as they are now.
+fn rewound(files: Option<u32>) -> &'static str {
+    match files {
+        None => {
+            "The person rewound this conversation. Continue from the saved transcript below. \
+             Files have not been restored; inspect them before relying on earlier file state."
+        }
+        Some(_) => {
+            "The person rewound this conversation, and put the files back as they were when an earlier turn ended. \
+             Continue from the saved transcript below. Inspect the files before relying on what it says of them."
+        }
+    }
+}
 
 /// Keep the full saved text, including queue edits, rather than silently clipping an earlier part of the conversation.
 /// `lead` says why the conversation starts again.

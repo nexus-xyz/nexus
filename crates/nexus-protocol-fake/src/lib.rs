@@ -226,6 +226,7 @@ impl FakeServer {
                 Feature::NestedSessions,
                 Feature::Folders,
                 Feature::Machines,
+                Feature::RewindFiles,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
