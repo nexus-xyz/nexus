@@ -78,6 +78,33 @@ pub(crate) struct Source<'a> {
 /// More of a text than this is no command to read in a question.
 const SHOWN: usize = 2000;
 
+/// `text` as the person can judge it. It says when it is cut, and it shows the characters that a screen hides or that
+/// turn the order of the text: a command must not look like another one.
+fn readable(text: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control() && !matches!(c, '\n' | '\t')
+            || matches!(
+                c,
+                '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
+            )
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{e0000}'..='\u{e0fff}')
+    };
+    let mut shown = String::new();
+    for c in text.chars().take(SHOWN) {
+        match hidden(c) {
+            true => shown.extend(c.escape_unicode()),
+            false => shown.push(c),
+        }
+    }
+    let more = text.chars().skip(SHOWN).count();
+    if more > 0 {
+        shown.push_str(&format!(
+            "\n… {more} more characters. Read the file before you allow it."
+        ));
+    }
+    shown
+}
+
 impl Source<'_> {
     pub(crate) fn thing(&self, kind: Kind, text: impl Into<String>, exact: &Value) -> Thing {
         let mut names = Vec::new();
@@ -99,12 +126,10 @@ impl Source<'_> {
                 None => part(b"unreadable"),
             }
         }
-        let mut text = text.into();
-        crate::git::cut_at(&mut text, SHOWN);
         Thing {
             id: digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect(),
             kind,
-            text,
+            text: readable(&text.into()),
             file: self.file.clone(),
             names,
         }
