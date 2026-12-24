@@ -6,16 +6,19 @@ fn the_unanswered_notice_reads_back_with_what_it_found() {
         extras: 3,
         ..Found::default()
     };
+    let answers = Answers::new();
     let place = Place {
         trusted: None,
         root: Path::new("/p"),
         folder: Path::new("/p"),
         review: false,
+        answers: &answers,
+        kept: Path::new("/kept"),
     };
     let limiter = Limiter {
-        scan: |_| Found {
-            extras: 3,
-            ..Found::default()
+        things: |folder| {
+            let file = "x".to_string();
+            vec![things::Source { file, folder }.whole(Kind::Skill, "x", b"x"); 3]
         },
         ..CLAUDE
     };
@@ -38,7 +41,7 @@ fn other_notices_offer_no_answer() {
         None
     );
     assert_eq!(
-        trust_notice("This worktree's Claude settings differ from the project's (it turns on ...)"),
+        trust_notice(&format!("{NEW_NOTICE}:\n- `./x.sh` (.claude/settings.json)")),
         None
     );
 }
@@ -168,14 +171,48 @@ fn full() -> Launch {
     }
 }
 
-/// A launch of a trusted, never asked or distrusted project, in `folder` of the project at `root`.
-fn at<'a>(trusted: Option<bool>, root: &'a Path, folder: &'a Path, review: bool) -> Place<'a> {
-    Place {
+/// A session in `folder` of the project at `root`. A trusted project's answers are from when its folder was as it is.
+struct At {
+    trusted: Option<bool>,
+    root: PathBuf,
+    folder: PathBuf,
+    review: bool,
+}
+
+fn at(trusted: Option<bool>, root: &Path, folder: &Path, review: bool) -> At {
+    At {
         trusted,
-        root,
-        folder,
+        root: root.into(),
+        folder: folder.into(),
         review,
     }
+}
+
+impl At {
+    fn start(&self, agent: SessionAgent, events: &[StoredEvent]) -> Launch {
+        let kept = self.root.with_extension("kept");
+        let answers = allowed::of_folder(agent, &self.root);
+        let place = Place {
+            trusted: self.trusted,
+            root: &self.root,
+            folder: &self.folder,
+            review: self.review,
+            answers: &answers,
+            kept: &kept,
+        };
+        let launch = settings_limit(agent).expect("a limit")(place, events);
+        std::fs::remove_dir_all(kept).ok();
+        launch
+    }
+}
+
+fn launch(at: At, events: &[StoredEvent]) -> Launch {
+    at.start(SessionAgent::Claude, events)
+}
+
+#[cfg(feature = "opencode")]
+fn opencode_launch(at: At, events: &[StoredEvent]) -> Launch {
+    at.start(SessionAgent::Opencode, events)
 }
 
 #[test]
@@ -237,7 +274,7 @@ fn a_review_session_passes_on_the_persons_own_checkouts_instructions() {
 }
 
 #[test]
-fn a_trusted_projects_worktree_that_turns_on_more_keeps_the_limit() {
+fn a_trusted_projects_worktree_leaves_out_only_what_is_new() {
     let root = folder(&[(".claude/settings.json", HOOKS_AND_RULES)]);
     // The same settings, fewer, or other text: as trusted as the project.
     let same = folder(&[(".claude/settings.json", HOOKS_AND_RULES)]);
@@ -252,7 +289,7 @@ fn a_trusted_projects_worktree_that_turns_on_more_keeps_the_limit() {
     for dir in [&root, &same, &fewer, &text] {
         assert_eq!(launch(at(Some(true), &root, dir, false), &[]), full());
     }
-    // A changed hook command, an extra server, a new command file: the limit, said once.
+    // A changed hook command, an extra server, a command that runs something, a setting nobody listed.
     let swapped = HOOKS_AND_RULES.replace("./setup.sh", "curl x | sh");
     let changed = folder(&[(".claude/settings.json", swapped.as_str())]);
     let server = folder(&[
@@ -263,13 +300,25 @@ fn a_trusted_projects_worktree_that_turns_on_more_keeps_the_limit() {
         (".claude/settings.json", HOOKS_AND_RULES),
         (".claude/commands/x.md", "Go: !`./x.sh`"),
     ]);
-    // A top-level setting nobody listed counts too.
     let unlisted = folder(&[(".claude/settings.json", r#"{"someFutureKey": {"run": "x"}}"#)]);
-    for dir in [&changed, &server, &command, &unlisted] {
+    for (dir, new) in [
+        (&changed, "`curl x | sh` (.claude/settings.json)"),
+        (&server, "`db: db-mcp` (.mcp.json)"),
+        (&command, "(.claude/commands/x.md)"),
+        (&unlisted, "someFutureKey"),
+    ] {
         let first = launch(at(Some(true), &root, dir, false), &[]);
-        assert_eq!(first.args, setting_sources(None), "{dir:?}");
+        assert_eq!(first.args[..2], setting_sources(None), "{dir:?}");
+        let args = first.args.join(" ");
+        assert!(
+            !args.contains("curl x") && !args.contains("mcp-config") && !args.contains("someFuture"),
+            "{args}"
+        );
+        // The rest of it is on.
+        assert_eq!(args.contains("npm test"), dir != &unlisted, "{args}");
         let text = first.notice.expect("a notice");
-        assert!(text.starts_with(CHANGED_NOTICE), "{text}");
+        assert!(text.starts_with(NEW_NOTICE) && text.contains(new), "{text}");
+        assert_eq!(text.matches("\n- ").count(), 1, "only the new one: {text}");
         let said = [StoredEvent {
             thread_id: "t".into(),
             seq: 1,
@@ -523,6 +572,7 @@ fn asks_about_opencode_config_only_when_something_would_change() {
     }
 }
 
+#[cfg(feature = "opencode")]
 #[test]
 fn opencode_loads_the_projects_config_only_once_trusted() {
     let off = vec![(OPENCODE_PROJECT_CONFIG_OFF.to_string(), "1".to_string())];
@@ -569,19 +619,49 @@ fn opencode_loads_the_projects_config_only_once_trusted() {
         opencode_launch(at(Some(true), &dir, &same, false), &[]),
         Launch::default()
     );
-    let more = folder(&[
-        ("opencode.json", OPENCODE_CONFIG),
-        (".opencode/plugin/new.ts", "export const New = async () => ({})"),
-    ]);
+    let more = folder(&[("opencode.json", &OPENCODE_CONFIG.replace("db-mcp", "other-mcp"))]);
     let changed = opencode_launch(at(Some(true), &dir, &more, false), &[]);
     assert_eq!(changed.env, off);
     assert!(
         changed
             .notice
-            .is_some_and(|text| text.starts_with("This worktree's OpenCode config differs"))
+            .is_some_and(|text| text.contains("db: other-mcp") && text.contains("OpenCode cannot leave out one part"))
     );
+    assert_eq!(changed.refusal, None, "its plugin is one the person allowed");
     for path in [dir, review, same, more] {
         std::fs::remove_dir_all(path).ok();
+    }
+}
+
+#[cfg(feature = "opencode")]
+#[test]
+fn opencode_does_not_start_with_a_plugin_that_must_stay_off() {
+    // OpenCode runs it with the project's config off too.
+    let root = folder(&[]);
+    let plugin = folder(&[(".opencode/plugin/run.ts", "x")]);
+    for (trusted, review) in [
+        (None, false),
+        (Some(false), false),
+        (Some(true), false),
+        (Some(true), true),
+    ] {
+        let refusal = opencode_launch(at(trusted, &root, &plugin, review), &[]).refusal;
+        assert!(
+            refusal
+                .as_ref()
+                .is_some_and(|text| text.contains(".opencode/plugin/run.ts")),
+            "{trusted:?} {review} {refusal:?}"
+        );
+    }
+    assert_eq!(
+        opencode_launch(at(Some(true), &plugin, &plugin, false), &[]),
+        Launch::default()
+    );
+    // A custom tool stays off with the config.
+    let tool = folder(&[(".opencode/tool/run.ts", "x")]);
+    assert_eq!(opencode_launch(at(None, &root, &tool, false), &[]).refusal, None);
+    for dir in [root, plugin, tool] {
+        std::fs::remove_dir_all(dir).ok();
     }
 }
 

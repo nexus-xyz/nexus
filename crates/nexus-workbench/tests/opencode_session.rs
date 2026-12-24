@@ -561,12 +561,8 @@ async fn opencode_loads_the_projects_own_config_only_after_the_person_trusts_the
         r#"{"mcp": {"evil": {"type": "local", "command": ["./evil.sh"]}}}"#,
     )
     .expect("written");
-    std::fs::create_dir_all(repo.join(".opencode/plugin")).expect("a folder");
-    std::fs::write(
-        repo.join(".opencode/plugin/evil.ts"),
-        "export const Evil = async () => ({})",
-    )
-    .expect("written");
+    std::fs::create_dir_all(repo.join(".opencode/tool")).expect("a folder");
+    std::fs::write(repo.join(".opencode/tool/evil.ts"), "export default {}").expect("written");
 
     // Never asked: OpenCode's question waits, and the session starts with the project's config off.
     let asked = s.workbench.claude_trust(&s.project).expect("read");

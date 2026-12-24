@@ -53,6 +53,8 @@ mod hooks;
 
 #[path = "claude_trust/storage.rs"]
 mod claude_trust;
+#[path = "claude_trust/things_storage.rs"]
+mod claude_trust_things;
 
 #[path = "memory_sharing/storage.rs"]
 mod memory_sharing;

@@ -14,6 +14,23 @@ fn every_spelling_of_a_remote_is_one_name() {
 }
 
 #[test]
+fn only_an_address_that_proves_who_answers_is_asked() {
+    for (remote, asked) in [
+        (
+            "https://token@GitHub.com/Acme/App.git",
+            Some("https://GitHub.com/Acme/App"),
+        ),
+        ("git@github.com:acme/app.git", Some("git@github.com:acme/app")),
+        ("ssh://me@github.com/acme/app", Some("ssh://git@github.com/acme/app")),
+        ("http://github.com/acme/app", None),
+        ("git://github.com/acme/app", None),
+        ("ext::sh -c x% acme/app", None),
+    ] {
+        assert_eq!(address(remote).as_deref(), asked, "{remote}");
+    }
+}
+
+#[test]
 fn an_unusual_remote_has_no_name() {
     for remote in [
         "/srv/app.git",

@@ -1,16 +1,14 @@
 use std::{
-    collections::BTreeSet,
     fs,
     io::{self, ErrorKind, Read},
     path::{Component, Path, PathBuf},
 };
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::{
     acp::admission::{Checks, Probe},
+    claude_trust::things::{Kind, Source, Thing},
     process::Spawn,
 };
 
@@ -317,37 +315,43 @@ fn collect_files(root: PathBuf, agent_profiles: bool, first: bool, files: &mut V
     }
 }
 
-pub(super) fn turned_on(root: &Path, folder: &Path) -> Option<BTreeSet<String>> {
-    let cwd = folder.canonicalize().ok()?;
+/// Everything that Mistral Vibe would run by itself for a session in `folder` of the project at `root`: each settings
+/// file as a whole, as Nexus does not read its format.
+pub(crate) fn things(root: &Path, folder: &Path) -> Vec<Thing> {
+    let cwd = resolved(folder);
     let project = ProjectSettings {
         cwd: cwd.clone(),
-        root: root.canonicalize().ok()?,
+        root: resolved(root),
         homes: Vec::new(),
     };
-    project
-        .settings(false)
-        .into_iter()
-        .map(|setting| {
-            let base = setting.path.ancestors().find_map(|path| {
-                let parent = path.parent()?;
-                (path.file_name()? == ".vibe").then_some(parent)
-            })?;
-            let level = cwd.strip_prefix(base).ok()?.components().count();
-            let name = setting.path.strip_prefix(base).ok()?;
-            let mut file = open_setting(base, name).ok()?;
-            let mut digest = Sha256::new();
-            let mut buffer = [0; 8192];
-            loop {
-                let count = file.read(&mut buffer).ok()?;
-                if count == 0 {
-                    break;
-                }
-                digest.update(&buffer[..count]);
-            }
-            let digest = URL_SAFE_NO_PAD.encode(digest.finalize());
-            Some(format!("{level} {name:?} {digest}"))
-        })
-        .collect()
+    let settings = project.settings(false);
+    settings.iter().map(|setting| thing(&cwd, &setting.path)).collect()
+}
+
+fn thing(cwd: &Path, path: &Path) -> Thing {
+    let source = |folder| Source {
+        file: path.strip_prefix(cwd).unwrap_or(path).display().to_string(),
+        folder,
+    };
+    let read = || {
+        let base = path.ancestors().find_map(|path| {
+            let parent = path.parent()?;
+            (path.file_name()? == ".vibe").then_some(parent)
+        })?;
+        // Where it is counts too: a closer folder's file wins over an outer one's.
+        let level = cwd.strip_prefix(base).ok()?.components().count();
+        let name = path.strip_prefix(base).ok()?;
+        let mut bytes = format!("{level} {name:?} ").into_bytes();
+        open_setting(base, name).ok()?.read_to_end(&mut bytes).ok()?;
+        let part = |text| name.iter().any(|part| part == text);
+        let (kind, text) = match () {
+            () if part(HOOKS) => (Kind::Hook, "Hooks for Mistral Vibe"),
+            () if part("plugins") || part("tools") => (Kind::Plugin, "Code that runs inside Mistral Vibe"),
+            () => (Kind::Setting, "Settings for Mistral Vibe"),
+        };
+        Some(source(base).whole(kind, text, &bytes))
+    };
+    read().unwrap_or_else(|| source(cwd).unread())
 }
 
 #[cfg(unix)]
@@ -428,16 +432,18 @@ mod tests {
             fs::create_dir_all(folder.join(".git")).expect("repository");
             config(folder, "original");
         }
+        let answers = crate::claude_trust::allowed::of_folder(crate::event::SessionAgent::Vibe, &root);
         let place = Place {
             trusted: Some(true),
             root: &root,
             folder: &worktree,
             review: false,
+            answers: &answers,
+            kept: Path::new("unused"),
         };
-        let limited = |place: Place<'_>| place.limits_settings(|folder| turned_on(place.root, folder));
-        assert!(!limited(place));
+        assert!(!place.limits_settings(&things(&root, &worktree)));
         config(&worktree, "different");
-        assert!(limited(place));
+        assert!(place.limits_settings(&things(&root, &worktree)));
     }
 
     #[cfg(unix)]

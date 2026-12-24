@@ -14,7 +14,7 @@ pub(crate) use driver::Driver;
 pub use initialize::initialize;
 pub(crate) use launch::{check_payer, launching};
 use redact::Redactor;
-pub(crate) use trust::{LIMITER, limit_project_settings, scan};
+pub(crate) use trust::{LIMITER, limit_project_settings, scan, things};
 use trust::{ProjectCheck, ProjectTrust};
 pub use wire::{Connection, Id, Message, RpcError};
 

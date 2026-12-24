@@ -71,6 +71,22 @@ pub(crate) fn main_checkout(top: &Path) -> Option<PathBuf> {
 
 /// The repository that a remote's address names. None for a folder, and for an address with anything unusual in it.
 pub(crate) fn remote_name(remote: &str) -> Option<String> {
+    parts(remote).map(|(host, path)| format!("{host}/{path}").to_lowercase())
+}
+
+/// The address to ask the remote itself at. None when it does not prove who answers (`http`, `git`).
+pub(crate) fn address(remote: &str) -> Option<String> {
+    let (host, path) = parts(remote)?;
+    match remote.trim().split_once("://") {
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("https") => Some(format!("https://{host}/{path}")),
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("ssh") => Some(format!("ssh://git@{host}/{path}")),
+        Some(_) => None,
+        None => Some(format!("git@{host}:{path}")),
+    }
+}
+
+/// The host and the path of a remote's address.
+fn parts(remote: &str) -> Option<(&str, &str)> {
     let remote = remote.trim();
     let (host, path) = match remote.split_once("://") {
         Some((scheme, rest)) => {
@@ -91,7 +107,7 @@ pub(crate) fn remote_name(remote: &str) -> Option<String> {
             && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_.~".contains(c))
     };
     let host = host.strip_suffix(":443").unwrap_or(host);
-    (plain(host) && path.contains('/') && path.split('/').all(plain)).then(|| format!("{host}/{path}").to_lowercase())
+    (plain(host) && path.contains('/') && path.split('/').all(plain)).then_some((host, path))
 }
 
 #[cfg(test)]

@@ -34,13 +34,17 @@
 //! before such an import. A subfolder's `CLAUDE.md`, which Claude Code reads only once it works there, is not passed on.
 //! When the file cannot be written (a full disk), the instructions go inline without them.
 //!
-//! A session can run in a worktree whose branch says something else, so two launches keep the limit even in a trusted
-//! project ([`Place`]):
+//! **What a trusted project still asks about.** One thing that runs by itself and is new ([`allowed`]): the person did not
+//! allow exactly this content in this repository, and its main branch does not have it ([`main_branch`]). That covers the
+//! project's own folder, a worktree and every branch, because an agent can write a hook in each of them. Only the new
+//! thing stays off. What each agent can leave out:
 //!
-//! - A review worktree, checked out from someone else's pull request, never loads the branch's settings: that is
-//!   exactly when the repository's content is untrusted.
-//! - A worktree whose settings run something the project's folder does not (a new hook, a changed command, an extra
-//!   server) keeps the limit for that launch and says why once. Other text is no difference.
+//! - Claude Code cannot leave out one hook, so Nexus hands over the rest of the settings itself ([`partial`]).
+//! - OpenCode, Muse Code and Mistral Vibe cannot either, and have no other way in for all of it. Their project settings
+//!   stay off as a whole until the person answered.
+//!
+//! A review worktree, checked out from someone else's pull request, never loads the branch's settings, whatever the
+//! answers: that is exactly when the repository's content is untrusted.
 //!
 //! OpenCode sessions take the same answer ([`opencode_launch`]). OpenCode loads a repository's `opencode.json`,
 //! `opencode.jsonc` and `.opencode/` folder by default: MCP servers, plugins and custom tools that run code as the
@@ -57,12 +61,17 @@ use serde_json::{Value, json};
 use crate::event::{Project, SessionAgent, StoredEvent, WbEvent};
 use crate::{Result, Workbench};
 
+pub(crate) mod allowed;
 pub(crate) mod claude_things;
+mod main_branch;
 pub(crate) mod opencode_things;
 mod organization;
+mod partial;
 pub(crate) mod repository;
 pub(crate) mod things;
 
+use allowed::Answers;
+pub use allowed::Picked;
 use things::{Kind, Thing};
 
 /// The start of the session notice for a project nobody answered yet ([`Workbench::claude_trust_launch`]).
@@ -71,8 +80,8 @@ const NOTICE: &str = "This project's own Claude settings are off";
 /// The start of the notice for a review session, whose branch is someone else's.
 const REVIEW_NOTICE: &str = "This pull request's own Claude settings are off";
 
-/// The start of the notice for a worktree whose settings turn on more than its trusted project's folder.
-const CHANGED_NOTICE: &str = "This worktree's Claude settings differ from the project's";
+/// The start of the notice about something new in a trusted project.
+const NEW_NOTICE: &str = "New in this project, and off until you allow it in the project's settings";
 
 /// What a project's settings would turn on for an agent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,7 +105,7 @@ pub struct Found {
 }
 
 impl Found {
-    fn of(things: &[Thing]) -> Self {
+    pub(crate) fn of(things: &[Thing]) -> Self {
         let count = |kind: Kind| things.iter().filter(|thing| thing.kind == kind).count() as u32;
         Self {
             hooks: count(Kind::Hook),
@@ -348,10 +357,6 @@ pub fn scan_opencode(folder: &Path) -> Found {
     Found::of(&opencode_things::things(folder))
 }
 
-fn ids(things: Vec<Thing>) -> Option<BTreeSet<String>> {
-    Some(things.into_iter().map(|thing| thing.id).collect())
-}
-
 /// The arguments that limit which settings Claude Code loads: none for a trusted project, else only the person's own.
 pub fn setting_sources(trusted: Option<bool>) -> Vec<String> {
     if trusted == Some(true) {
@@ -369,6 +374,8 @@ pub struct Launch {
     pub notice: Option<String>,
     pub instructions: Option<String>,
     pub env: Vec<(String, String)>,
+    /// Why the session must not start: the agent runs something of the project that has to stay off.
+    pub(crate) refusal: Option<String>,
     pub(crate) limited_project: Option<PathBuf>,
     /// None when the agent did not ask for a project-settings decision.
     pub(crate) project_settings_limited: Option<bool>,
@@ -385,15 +392,21 @@ pub struct Place<'a> {
     pub folder: &'a Path,
     /// A worktree checked out from someone else's pull request.
     pub review: bool,
+    /// The answers about single things in this repository, when it is trusted.
+    pub(crate) answers: &'a Answers,
+    /// A folder of this session's own, outside the project, for what a launch hands over in files.
+    pub(crate) kept: &'a Path,
 }
 
 impl Place<'_> {
-    pub(crate) fn limits_settings(self, turned_on: impl Fn(&Path) -> Option<BTreeSet<String>>) -> bool {
-        self.review
-            || self.trusted != Some(true)
-            || (self.folder != self.root
-                && turned_on(self.folder)
-                    .is_none_or(|items| !items.is_subset(&turned_on(self.root).unwrap_or_default())))
+    /// Whether something of the project stays off: all of it, or one of its `things`.
+    pub(crate) fn limits_settings(self, things: &[Thing]) -> bool {
+        self.limits_all() || things.iter().any(|thing| thing.is_off(self.answers))
+    }
+
+    /// Whether nothing of the project loads.
+    fn limits_all(self) -> bool {
+        self.review || self.trusted != Some(true)
     }
 }
 
@@ -401,34 +414,33 @@ impl Place<'_> {
 pub(crate) struct Limiter {
     /// The agent's name in its notices.
     pub(crate) name: &'static str,
-    /// The starts of its notices: never answered, review, changed worktree.
+    /// The starts of its notices: never answered, review.
     pub(crate) notice: &'static str,
     pub(crate) review: &'static str,
-    pub(crate) changed: &'static str,
-    pub(crate) scan: fn(&Path) -> Found,
     /// Whether a project nobody answered yet loads when nothing in it runs by itself.
     pub(crate) loads_text: bool,
-    pub(crate) turned_on: fn(&Path) -> Option<BTreeSet<String>>,
+    /// Everything that the agent would run by itself for a session in the folder.
+    pub(crate) things: fn(&Path) -> Vec<Thing>,
+    /// Whether it can leave out one thing, and not only the whole project.
+    pub(crate) leaves_out_one: bool,
 }
 
 const CLAUDE: Limiter = Limiter {
     name: "Claude",
     notice: NOTICE,
     review: REVIEW_NOTICE,
-    changed: CHANGED_NOTICE,
-    scan,
     loads_text: true,
-    turned_on: |folder| ids(claude_things::things(folder)),
+    things: claude_things::things,
+    leaves_out_one: true,
 };
 
 const OPENCODE: Limiter = Limiter {
     name: "OpenCode",
     notice: "This project's own OpenCode config is off",
     review: "This pull request's own OpenCode config is off",
-    changed: "This worktree's OpenCode config differs from the project's",
-    scan: scan_opencode,
     loads_text: true,
-    turned_on: |folder| ids(opencode_things::things(folder)),
+    things: opencode_things::things,
+    leaves_out_one: false,
 };
 
 /// The notice a session gets in a project nobody answered yet, read back so a window can offer the answer beside it.
@@ -442,7 +454,7 @@ pub struct TrustNotice {
 }
 
 /// The notice `text` when it is the one for a project nobody answered yet ([`limited`]); None for any other notice,
-/// a review's or a changed worktree's included: trusting the project does not change those.
+/// a review's included: trusting the project does not change that one.
 pub fn trust_notice(text: &str) -> Option<TrustNotice> {
     [
         CLAUDE,
@@ -469,16 +481,16 @@ pub const OPENCODE_PROJECT_CONFIG_OFF: &str = "OPENCODE_DISABLE_PROJECT_CONFIG";
 ///
 /// - A review worktree always keeps the limit, whatever the project's answer, and says so when its branch has settings.
 /// - A project nobody answered yet keeps the limit, and says so, when its settings would run something.
-/// - A trusted project loads everything, unless the session's worktree turns on something the project's folder does
-///   not: that launch keeps the limit and says why.
+/// - A trusted project loads everything but the things that are off, and the session says which of them are new.
 /// - Don't trust keeps the limit with no notice: the person chose it.
 pub(crate) fn limited(agent: &Limiter, place: Place, events: &[StoredEvent]) -> Option<Option<String>> {
-    if !place.limits_settings(agent.turned_on) {
+    let things = (agent.things)(place.folder);
+    if !place.limits_settings(&things) {
         return None;
     }
     // Text never asks, so nobody would ever answer for a project that has nothing else.
     let unanswered = place.trusted.is_none() && !place.review && agent.loads_text;
-    if unanswered && (agent.turned_on)(place.folder).is_some_and(|things| things.is_empty()) {
+    if unanswered && things.is_empty() {
         return None;
     }
     let said = |start: &str| {
@@ -487,41 +499,55 @@ pub(crate) fn limited(agent: &Limiter, place: Place, events: &[StoredEvent]) -> 
             .any(|stored| matches!(&stored.event, WbEvent::Notice { text, .. } if text.starts_with(start)))
     };
     let once = |start: &'static str, text: String| (!said(start)).then(|| format!("{start} {text}"));
-    let notice = if place.review {
-        Some((agent.scan)(place.folder)).filter(Found::asks).and_then(|found| {
-            once(
-                agent.review,
-                format!(
-                    "({}). A review session uses only your own settings, as the branch is someone else's.",
-                    found.summary()
-                ),
-            )
-        })
-    } else {
-        match place.trusted {
-            None => Some((agent.scan)(place.folder)).filter(Found::asks).and_then(|found| {
-                once(
-                    agent.notice,
-                    format!(
-                        "({}). {} uses only your own settings here. To trust this project, right-click the project in the Nexus sidebar \
-                         and choose Trust project.",
-                        found.summary(),
-                        agent.name
-                    ),
-                )
-            }),
-            Some(true) => once(
-                agent.changed,
-                format!(
-                    "(it turns on something the project's folder does not), so {} uses only your own settings \
-                     in this session.",
-                    agent.name
-                ),
+    let found = Found::of(&things);
+    let notice = match (place.review, place.trusted) {
+        (true, _) if found.asks() => once(
+            agent.review,
+            format!(
+                "({}). A review session uses only your own settings, as the branch is someone else's.",
+                found.summary()
             ),
-            Some(false) => None,
-        }
+        ),
+        (false, None) if found.asks() => once(
+            agent.notice,
+            format!(
+                "({}). {} uses only your own settings here. To trust this project, right-click the project in the Nexus sidebar \
+                 and choose Trust project.",
+                found.summary(),
+                agent.name
+            ),
+        ),
+        (false, Some(true)) => new_things(agent, &things, place.answers).filter(|text| !said(text)),
+        _ => None,
     };
     Some(notice)
+}
+
+/// What the session says about the things that nobody answered yet. A thing the person keeps off says nothing.
+fn new_things(agent: &Limiter, things: &[Thing], answers: &Answers) -> Option<String> {
+    const SHOWN: usize = 5;
+    let new: Vec<&Thing> = things.iter().filter(|thing| thing.is_new(answers)).collect();
+    if new.is_empty() {
+        return None;
+    }
+    let mut text = format!("{NEW_NOTICE}:");
+    for thing in new.iter().take(SHOWN) {
+        text.push_str(&format!(
+            "\n- `{}` ({})",
+            thing.text.replace(['\n', '`'], " "),
+            thing.file
+        ));
+    }
+    if new.len() > SHOWN {
+        text.push_str(&format!("\n- {} more", new.len() - SHOWN));
+    }
+    if !agent.leaves_out_one {
+        text.push_str(&format!(
+            "\n{name} cannot leave out one part of a project's settings, so all of the project's {name} settings are off until then.",
+            name = agent.name
+        ));
+    }
+    Some(text)
 }
 
 /// Settings that keep what was not there at the start out of a running session. Claude Code reads a project's settings
@@ -564,8 +590,17 @@ pub fn launch(place: Place, events: &[StoredEvent]) -> Launch {
             ..Launch::default()
         };
     };
+    let some = (!place.limits_all()).then(|| partial::args(place.folder, place.kept, place.answers));
+    let args = match some {
+        Some(Ok(args)) => args,
+        Some(Err(error)) => {
+            eprintln!("nexus-workbench: the project's settings were not handed over: {error}");
+            setting_sources(None)
+        }
+        None => setting_sources(None),
+    };
     Launch {
-        args: setting_sources(None),
+        args,
         notice,
         // A review branch's text comes from the pull request's author: the person's own checkout stands in for it.
         instructions: project_instructions(if place.review { place.root } else { place.folder }),
@@ -580,8 +615,25 @@ pub fn opencode_launch(place: Place, events: &[StoredEvent]) -> Launch {
     let Some(notice) = limited(&OPENCODE, place, events) else {
         return Launch::default();
     };
+    let things = opencode_things::things(place.folder);
+    let plugin = opencode_things::plugins(&things)
+        .find(|plugin| place.limits_all() || plugin.is_off(place.answers))
+        // Its config is off as a whole, and it would run the allowed plugins all the same: the person allowed those.
+        .map(|plugin| {
+            let answer = match (place.review, place.trusted) {
+                (true, _) => "Review this pull request with another agent.",
+                (_, Some(true)) => "Allow it in the project's settings, or remove the file.",
+                _ => "Trust the project, or use another agent here.",
+            };
+            format!(
+                "OpenCode runs a project's plugins even when Nexus turns its config off, so Nexus did not start it. This \
+                 plugin must stay off: {}. {answer}",
+                plugin.file
+            )
+        });
     Launch {
         notice,
+        refusal: plugin,
         env: vec![(OPENCODE_PROJECT_CONFIG_OFF.into(), "1".into())],
         ..Launch::default()
     }
@@ -633,7 +685,7 @@ impl Workbench {
         if store.project(project_id)?.is_none() {
             return Err("That project is no longer open.".into());
         }
-        store.set_claude_trust(project_id, trusted)?;
+        answer(&store, project_id, trusted)?;
         drop(store);
         self.claude_trust(project_id)
     }
@@ -645,7 +697,7 @@ impl Workbench {
         if store.claude_trust_answer(project_id)?.is_some() {
             return Ok(false);
         }
-        store.set_claude_trust(project_id, true)?;
+        answer(&store, project_id, true)?;
         Ok(true)
     }
 
@@ -656,7 +708,7 @@ impl Workbench {
         crate::api::blocking(move || workbench.claude_trust(&project_id)).await
     }
 
-    /// [`Self::claude_trust_launch`], with the organization's projects as Gateway lists them now.
+    /// [`Self::claude_trust_launch`], with what Gateway and the repository's remote say now.
     pub(crate) async fn claude_trust_start(
         &self,
         agent: SessionAgent,
@@ -666,16 +718,26 @@ impl Workbench {
         events: &[StoredEvent],
         thread: &str,
     ) -> Launch {
-        if settings_limit(agent).is_some() {
-            organization::refresh_for(self, &project.id).await;
+        if settings_limit(agent).is_none() {
+            return Launch::default();
         }
-        self.claude_trust_launch(agent, project, folder, review, events, thread)
+        organization::refresh_for(self, &project.id).await;
+        let (workbench, project, folder) = (self.clone(), project.clone(), folder.to_path_buf());
+        let (events, thread) = (events.to_vec(), thread.to_string());
+        nexus_task::spawn_blocking(move || {
+            workbench.trust_launch(agent, &project, &folder, review, &events, &thread, true)
+        })
+        .await
+        .unwrap_or_else(|error| Launch {
+            refusal: Some(format!("Nexus could not check this project's settings: {error}")),
+            ..Launch::default()
+        })
     }
 
     /// A launch's settings limit ([`launch`]) for the session `thread` of `project` in `folder` (a review worktree
     /// when `review`), for agents with their own project settings. A store that does not read is no answer, so
     /// the project's settings stay off. A session `nexus devices serve` started under the desktop app's computer takes
-    /// the desktop's answer, which is not kept here ([`Workbench::desktop_trust`]).
+    /// the desktop's answers, which are not kept here ([`Workbench::desktop_trust`]).
     pub(crate) fn claude_trust_launch(
         &self,
         agent: SessionAgent,
@@ -685,23 +747,68 @@ impl Workbench {
         events: &[StoredEvent],
         thread: &str,
     ) -> Launch {
+        self.trust_launch(agent, project, folder, review, events, thread, false)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the launch's facts, once more with where to look"
+    )]
+    fn trust_launch(
+        &self,
+        agent: SessionAgent,
+        project: &Project,
+        folder: &Path,
+        review: bool,
+        events: &[StoredEvent],
+        thread: &str,
+        ask_remote: bool,
+    ) -> Launch {
         let Some(limit) = settings_limit(agent) else {
             return Launch::default();
         };
-        let trusted = match self.desktop_trust(thread, &project.path) {
+        let unread = |error: String| eprintln!("nexus-workbench: could not read the project's trust: {error}");
+        let (trusted, answers) = match self.desktop_trust(thread, &project.path) {
             Some(desktop) => desktop,
-            None => self.project_trust(&project.id).unwrap_or_else(|error| {
-                eprintln!("nexus-workbench: could not read the project's Claude trust: {error}");
-                None
-            }),
+            None => {
+                let trusted = self.project_trust(&project.id).unwrap_or_else(|error| {
+                    unread(error);
+                    None
+                });
+                let answers = match trusted == Some(true) && !review {
+                    true => allowed::answers(self, agent, project, folder, ask_remote).unwrap_or_else(|error| {
+                        unread(error);
+                        Answers::new()
+                    }),
+                    false => Answers::new(),
+                };
+                (trusted, answers)
+            }
         };
+        let name = if thread.is_empty() { "skills" } else { thread };
+        let kept = self.config().instructions;
+        let kept = kept.unwrap_or_else(|| std::env::temp_dir().join("nexus-workbench"));
         let place = Place {
             trusted,
             root: Path::new(&project.path),
             folder,
             review,
+            answers: &answers,
+            kept: &kept.join("project-settings").join(name),
         };
         limit(place, events)
+    }
+}
+
+/// Keeps the person's answer about the project. A yes allows what its folder has now.
+fn answer(store: &crate::store::Store, project: &str, trusted: bool) -> Result<()> {
+    store.set_claude_trust(project, trusted)?;
+    match store.project(project)?.filter(|_| trusted) {
+        Some(project) => {
+            let root = Path::new(&project.path);
+            allowed::adopt(store, &repository::Repository::of(root), root)
+        }
+        None => Ok(()),
     }
 }
 

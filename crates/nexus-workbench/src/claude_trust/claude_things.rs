@@ -192,7 +192,7 @@ impl Extra {
         let mut source = places.source(&self.path);
         source.folder = &self.level;
         let Some(bytes) = &self.text else {
-            return Some(source.whole(Kind::Skill, "Nexus cannot read this folder or file", b""));
+            return Some(source.unread());
         };
         let whole = String::from_utf8_lossy(bytes);
         // A skill's folder can be a whole plugin, with hooks and servers of its own.
@@ -406,6 +406,15 @@ fn hooks(events: Map<String, Value>, source: &Source, keep: &mut Keep) -> Map<St
         }
     }
     kept
+}
+
+/// The allow rule `rule` as a thing of a settings file in `folder`.
+pub(crate) fn allow_rule(folder: &Path, rule: &str) -> Thing {
+    let source = Source {
+        file: ".claude/settings.local.json".into(),
+        folder,
+    };
+    source.thing(Kind::Allow, rule, &pair("permissions.allow", &rule.into()))
 }
 
 fn permissions(rules: Map<String, Value>, source: &Source, keep: &mut Keep) -> Map<String, Value> {

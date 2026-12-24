@@ -91,9 +91,12 @@ pub(crate) fn things(folder: &Path) -> Vec<Thing> {
     found
 }
 
-/// The project's plugins among `things`, which OpenCode runs whatever the launch says.
-pub(crate) fn plugins(things: &[Thing]) -> Vec<&Thing> {
-    things.iter().filter(|thing| thing.kind == Kind::Plugin).collect()
+/// The project's plugins among `things`, which OpenCode runs whatever the launch says. It leaves the custom tools out.
+pub(crate) fn plugins(things: &[Thing]) -> impl Iterator<Item = &Thing> {
+    let tool = |file: &str| Path::new(file).iter().any(|part| part == "tool" || part == "tools");
+    things
+        .iter()
+        .filter(move |thing| thing.kind == Kind::Plugin && !tool(&thing.file))
 }
 
 /// Every file below `dir`. A folder that cannot be read, or is too deep, stands for itself.
@@ -132,7 +135,13 @@ fn file(dot: &Path, path: &Path, source: &Source, found: &mut Vec<Thing>) {
     if alone && top == "package.json" {
         return package(path, source, found);
     }
-    let bytes = std::fs::read(path).unwrap_or_default();
+    let Ok(bytes) = std::fs::read(path) else {
+        return found.push(Thing {
+            // It may be a plugin.
+            kind: Kind::Plugin,
+            ..source.unread()
+        });
+    };
     if CODE.contains(&top) {
         found.push(source.whole(Kind::Plugin, "Code that runs inside OpenCode", &bytes));
         return;

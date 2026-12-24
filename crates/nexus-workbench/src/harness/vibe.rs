@@ -22,7 +22,7 @@ mod mcp;
 #[path = "vibe_plan.rs"]
 mod plan;
 #[path = "vibe_trust.rs"]
-mod trust;
+pub(crate) mod trust;
 
 static APP_HTTP: AppHttp = AppHttp {
     prepare: Some(|_, spawn| {

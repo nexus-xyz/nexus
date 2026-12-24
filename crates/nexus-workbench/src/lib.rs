@@ -7181,8 +7181,9 @@ impl Workbench {
             written.map(|()| false)
         };
 
-        let launch_refusal = behavior
-            .refuse_request(&request)
+        let refusal = trust.refusal.map_or(Ok(()), Err);
+        let launch_refusal = refusal
+            .and_then(|()| behavior.refuse_request(&request))
             .and_then(|()| steps.as_ref().map_or(Ok(()), |steps| steps.refuse_start(&run)))
             .err();
 

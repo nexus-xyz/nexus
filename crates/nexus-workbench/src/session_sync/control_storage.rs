@@ -327,6 +327,7 @@ impl Store {
             "project_defaults",
             "project_claude_trust",
             "repository_trust",
+            "repository_trust_things",
             "organization_repositories",
         ];
         let hook = changed.map(|changed| {

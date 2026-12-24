@@ -8,6 +8,7 @@
 //! - each launch reads the desktop's Claude trust answer for its project from the desktop's consent, and keeps none
 //!   here ([`Workbench::desktop_trust`]).
 
+use crate::claude_trust::allowed::Answers;
 use crate::computer::Origin;
 use crate::session_sync::Identity;
 use crate::store::Store;
@@ -40,10 +41,10 @@ impl Workbench {
         })
     }
 
-    /// The desktop app's Claude trust answer for the project at `path`, for a session started under the desktop's
-    /// computer (`thread`): read from the desktop's consent now. None for a session of this computer. Some(None) when
+    /// The desktop app's trust answers for the project at `path`, for a session started under the desktop's
+    /// computer (`thread`): read from the desktop's consent now. None for a session of this computer. No answer when
     /// the consent gives no answer: the project's settings stay off.
-    pub(crate) fn desktop_trust(&self, thread: &str, path: &str) -> Option<Option<bool>> {
+    pub(crate) fn desktop_trust(&self, thread: &str, path: &str) -> Option<(Option<bool>, Answers)> {
         let computer = self.store().desktop_session(thread).ok().flatten()?;
         let dir = self
             .inner
@@ -56,12 +57,9 @@ impl Workbench {
         let consent = dir
             .zip(identity)
             .and_then(|(dir, identity)| super::consent_snapshot::read(&dir, &identity, &computer));
-        Some(consent.and_then(|consent| {
-            consent
-                .projects
-                .into_iter()
-                .find(|project| project.path == path)?
-                .claude_trust
+        let project = consent.and_then(|consent| consent.projects.into_iter().find(|project| project.path == path));
+        Some(project.map_or_else(Default::default, |project| {
+            (project.claude_trust, project.trust_answers)
         }))
     }
 

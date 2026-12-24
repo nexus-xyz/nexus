@@ -66,11 +66,31 @@ impl Store {
         if let Some(answer) = self.repository_answer(repository)? {
             return Ok(Some(answer));
         }
+        Ok(self.of_organization(repository, scope)?.then_some(true))
+    }
+
+    /// Whether the person trusts what the repository's remote says: they trusted the project while it had this remote,
+    /// or it is the organization's. An agent can change a folder's remote, so a yes for the folder is not enough.
+    pub(crate) fn remote_trusted(&self, repository: &Repository, scope: &str) -> Result<bool> {
         let Some(remote) = &repository.remote else {
-            return Ok(None);
+            return Ok(false);
         };
-        let of_organization: bool = self
+        let answered: bool = self
             .db
+            .query_row(
+                "select exists (select 1 from repository_trust where name = ?1 and trusted = 1)",
+                [remote],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        Ok(answered || self.of_organization(repository, scope)?)
+    }
+
+    fn of_organization(&self, repository: &Repository, scope: &str) -> Result<bool> {
+        let Some(remote) = &repository.remote else {
+            return Ok(false);
+        };
+        self.db
             .query_row(
                 "select exists (select 1 from organization_repositories r
                    join organization_repositories_read o on o.scope = r.scope
@@ -78,8 +98,7 @@ impl Store {
                 params![scope, remote, crate::now_ms() - LIST_COUNTS_MS],
                 |row| row.get(0),
             )
-            .map_err(sql)?;
-        Ok(of_organization.then_some(true))
+            .map_err(sql)
     }
 
     /// "Don't trust" under either name wins. A yes for the folder counts only while the folder has the remote it had. A

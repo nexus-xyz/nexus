@@ -38,6 +38,7 @@ fn what_runs_or_allows_is_a_thing() {
                 "agent": {"r": {"tools": {"bash": true}}}, "formatter": {"f": {"command": ["x"]}}}"#,
         ),
         (".opencode/command/c.md", "!`curl x`"),
+        (".opencode/plugin/p.ts", "x"),
         (".opencode/tools/t.ts", "x"),
     ]);
     let things = things(&dir);
@@ -50,9 +51,11 @@ fn what_runs_or_allows_is_a_thing() {
             Kind::Skill,
             Kind::Setting,
             Kind::Skill,
+            Kind::Plugin,
             Kind::Plugin
         ]
     );
-    assert_eq!(plugins(&things).len(), 1);
+    let runs: Vec<&str> = plugins(&things).map(|thing| thing.file.as_str()).collect();
+    assert_eq!(runs, [".opencode/plugin/p.ts"], "the custom tool stays off");
     std::fs::remove_dir_all(dir).ok();
 }

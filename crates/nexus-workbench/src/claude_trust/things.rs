@@ -12,6 +12,7 @@
 //! names (`./setup.sh`). It does not follow such a file further: a script that calls another one, or `npm run x`, keeps
 //! its id when that other file changes.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -40,7 +41,7 @@ pub enum Kind {
 /// One thing that a project's settings turn on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Thing {
-    /// The digest of exactly what it runs.
+    /// The digest of exactly what it runs. Empty for what cannot be read: nothing can allow that.
     pub id: String,
     pub kind: Kind,
     /// What the person reads: the command, the rule, or the setting with its value.
@@ -49,6 +50,18 @@ pub struct Thing {
     pub file: String,
     /// The files of the project that `text` names, from the folder it runs in.
     pub names: Vec<String>,
+}
+
+impl Thing {
+    /// Whether it stays off with these `answers`.
+    pub(crate) fn is_off(&self, answers: &BTreeMap<String, bool>) -> bool {
+        self.id.is_empty() || answers.get(&self.id) != Some(&true)
+    }
+
+    /// Whether the person was not asked about it yet.
+    pub(crate) fn is_new(&self, answers: &BTreeMap<String, bool>) -> bool {
+        !answers.contains_key(&self.id)
+    }
 }
 
 /// Decides about one thing. False leaves it out.
@@ -94,6 +107,17 @@ impl Source<'_> {
             text,
             file: self.file.clone(),
             names,
+        }
+    }
+
+    /// A file or folder that cannot be looked at.
+    pub(crate) fn unread(&self) -> Thing {
+        Thing {
+            id: String::new(),
+            kind: Kind::Setting,
+            text: "Nexus cannot read this file or folder".into(),
+            file: self.file.clone(),
+            names: Vec::new(),
         }
     }
 
@@ -173,10 +197,7 @@ pub(crate) fn read(path: &Path, source: &Source) -> Option<Result<Map<String, Va
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         // The folder of the file is a file.
         Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => return None,
-        Err(error) => {
-            let text = format!("Nexus cannot read this file: {error}");
-            return Some(Err(source.whole(Kind::Setting, &text, text.as_bytes())));
-        }
+        Err(_) => return Some(Err(source.unread())),
     };
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return None;

@@ -207,6 +207,8 @@ fn includes_project_instructions_for_each_trust_answer() {
             root,
             folder: &folder,
             review,
+            answers: &Default::default(),
+            kept: std::path::Path::new("unused"),
         };
         let project = launch::project_instructions(place, &[]).instructions;
         assert_eq!(project.as_deref(), expected);
