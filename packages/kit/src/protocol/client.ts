@@ -24,6 +24,7 @@ import {
   type ClientInfo,
   type ErrorObject,
   type Feature,
+  type MachinesChanged,
   type OperationName,
   OPERATIONS,
   type Operations,
@@ -99,7 +100,7 @@ export type Status =
 
 /** Calls about the connection they go out on. On the next one they mean something else, or nothing. */
 const OF_ONE_CONNECTION = new Set<string>([
-  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchSchedules", "watchSession",
+  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchMachines", "watchSchedules", "watchSession",
   "watchSessionChanges", "watchSessions", "watchTerminal",
 ] satisfies OperationName[]);
 const READS = new Set<string>(
@@ -198,6 +199,11 @@ export class Client {
   /** Watches the person's organizations and projects. */
   watchAccount(onItem: (item: WatchItem<AccountChanged>) => void): Watch {
     return this.#watch(onItem, (give) => ({ call: "watchAccount", push: "accountChanged", args: {}, give }));
+  }
+
+  /** Watches the person's cloud machines. Only on a server with the `machines` feature. */
+  watchMachines(onItem: (item: WatchItem<MachinesChanged>) => void): Watch {
+    return this.#watch(onItem, (give) => ({ call: "watchMachines", push: "machinesChanged", args: {}, give }));
   }
 
   /** Watches the scheduled sessions of the engine's computer. */

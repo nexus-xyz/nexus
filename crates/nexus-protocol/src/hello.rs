@@ -102,6 +102,7 @@ open_enum! {
         Folders = "folders",
         Schedules = "schedules",
         NestedSessions = "nestedSessions",
+        Machines = "machines",
     }
 }
 

@@ -17,6 +17,7 @@ type Item = WatchItem<{ event: string; payload: unknown }>;
 /** The lists: the client gives their pushes without the name. */
 const LISTS = {
   watchAccount: "accountChanged",
+  watchMachines: "machinesChanged",
   watchSchedules: "schedulesChanged",
   watchSessionChanges: "sessionChanges",
   watchSessions: "sessionsChanged",
@@ -193,6 +194,9 @@ export class ClientTarget implements Target {
         return;
       case "watchAccount":
         subscription.watch = client.watchAccount(named(LISTS[call]));
+        return;
+      case "watchMachines":
+        subscription.watch = client.watchMachines(named(LISTS[call]));
         return;
       case "watchSchedules":
         subscription.watch = client.watchSchedules(named(LISTS[call]));

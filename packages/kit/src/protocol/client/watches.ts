@@ -46,8 +46,9 @@ export type Subject =
   | { call: "watchTerminal"; session: string; terminal: string; after: Bytes; give(item: WatchItem<TerminalPush>): void }
   | { call: "watchSessionChanges"; push: "sessionChanges"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchSessions"; push: "sessionsChanged"; args: Fields; give(item: WatchItem<never>): void }
-  | { call: "watchAccount"; push: "accountChanged"; args: Fields; give(item: WatchItem<never>): void }
-  | { call: "watchSchedules"; push: "schedulesChanged"; args: Fields; give(item: WatchItem<never>): void };
+  | { call: "watchMachines"; push: "machinesChanged"; args: Fields; give(item: WatchItem<never>): void }
+  | { call: "watchSchedules"; push: "schedulesChanged"; args: Fields; give(item: WatchItem<never>): void }
+  | { call: "watchAccount"; push: "accountChanged"; args: Fields; give(item: WatchItem<never>): void };
 
 interface Watched {
   subject: Subject;

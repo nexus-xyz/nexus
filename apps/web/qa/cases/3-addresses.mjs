@@ -6,7 +6,7 @@ export default {
     await app.back();
     t.check(app.url.endsWith("cs_1") && (await app.until((x) => x.title === "Release plan")).title === "Release plan", `Back opens cs_1, got ${app.url}`);
     await app.back();
-    t.check(app.url === "/acme" && (await app.until((x) => x.title === "New chat")).title === "New chat", `Back again is the new chat, got ${app.url}`);
+    t.check(app.url === "/acme" && (await app.until((x) => x.title === "New session")).title === "New session", `Back again is the new chat, got ${app.url}`);
     await app.forward(); await app.forward();
     t.check((await app.until((x) => x.title === "Wasm size")).title === "Wasm size", "Forward twice opens cs_2");
     await app.page.reload(); await app.ready();

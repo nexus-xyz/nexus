@@ -134,6 +134,8 @@ fn a_session_sits_under_its_project_with_its_subsessions(cx: &mut TestAppContext
     let mut child = row("cs_d", "Write the test", "code", "cloud", 6);
     child["project"] = "pr_1".into();
     child["parent"] = "cs_c".into();
+    let older = setup.sessions.iter_mut().find(|session| session.row["id"] == "cs_1");
+    older.expect("an older session").row["agent"] = "nexus".into();
     setup
         .sessions
         .push(serde_json::from_value(json!({"row": child})).expect("a session"));
@@ -141,6 +143,10 @@ fn a_session_sits_under_its_project_with_its_subsessions(cx: &mut TestAppContext
     assert!(drawn("project-pr_1", cx) && drawn("project-count-pr_1", cx));
     assert!(drawn("projects-head", cx), "Projects is over them");
     assert!(drawn("session-agent-cs_c", cx), "the row has its agent's logo");
+    assert!(
+        drawn("code-cs_1-title", cx) && !drawn("session-agent-cs_1", cx),
+        "an older session of Nexus itself has none, as on Desktop"
+    );
     assert!(
         drawn("project-pr_2", cx) && !drawn("project-count-pr_2", cx),
         "an empty project is here to start in, with no count"

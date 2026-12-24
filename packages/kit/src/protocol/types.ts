@@ -29,6 +29,42 @@ export type AddProjectArgs = {
   idempotencyKey: string;
 };
 
+/**
+ * `agent`, `model`, `effort`, `mode` and `provider` are as in `StartIntent`: the same rules fill in the agent, the mode
+ * and the provider, and refuse what the caller may not use with `start_refused`. A provider saved on the computer is
+ * refused too.
+ */
+export type AddScheduleArgs = {
+  project: string;
+  /** The first message of each run's session. */
+  prompt: string;
+  when: ScheduleTimes;
+  /** Absent or blank: the prompt's first line. */
+  title?: string | null;
+  agent?: string | null;
+  /** Absent or `default`: the agent's own at each run. */
+  model?: string | null;
+  /** Absent or `default`: the model's own at each run. */
+  effort?: string | null;
+  mode?: string | null;
+  provider?: string | null;
+  /** Each run in a new git worktree, where the project has a repository. Absent: yes. */
+  worktree?: boolean | null;
+  /** As in [`Schedule::repo`]. */
+  repo?: string | null;
+  /** Absent: on. */
+  enabled?: boolean | null;
+  /** The most runs in one day, 1 to 48. Absent: 12. */
+  runsPerDay?: number | null;
+  /** Run once after a time that Nexus missed because it was closed. Absent: yes. */
+  catchUp?: boolean | null;
+  /** Absent: `skip`. */
+  overlap?: ScheduleOverlap | null;
+  /** A run that still works after so many minutes is stopped, 1 to 1440. Absent or `0`: no limit. */
+  timeoutMinutes?: number | null;
+  idempotencyKey: string;
+};
+
 export type AddSessionCardArgs = {
   session: string;
   /** The event to add: a `voiceCall`, or the `receipt` of a purchase. */
@@ -239,6 +275,12 @@ export type Call = {
   args?: {
     [key: string]: unknown;
   };
+};
+
+export type ChangeMachineArgs = {
+  machine: string;
+  change: MachineChange;
+  idempotencyKey: string;
 };
 
 export type ChangeQueuedMessageArgs = {
@@ -490,7 +532,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "machines" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -561,6 +603,15 @@ export type GetProjectCommandsArgs = {
 
 export type GetProjectSettingsArgs = {
   project: string;
+};
+
+export type GetScheduleAnswer = {
+  schedule: Schedule;
+  prompt: string;
+};
+
+export type GetScheduleArgs = {
+  schedule: string;
 };
 
 export type GetSessionAnswer = {
@@ -797,6 +848,11 @@ export type ListProjectsArgs = {
   org?: string | null;
 };
 
+export type ListSchedulesAnswer = {
+  /** The oldest first. */
+  schedules: Schedule[];
+};
+
 /** The changed files with their hunks. `getSessionChanges` gives the totals. */
 export type ListSessionDiffsAnswer = {
   /** By path. */
@@ -920,12 +976,108 @@ export type Listing = {
   snoozedUntil?: Time | null;
 };
 
+/** A machine that sessions run on. A field that is absent does not apply, or the server does not know it. */
+export type Machine = {
+  /** As in a session's `where.machine`. */
+  id: string;
+  name: string;
+  /** `cloud`, or `server` for one that the person brought. */
+  kind: PlaceKind;
+  state: MachineState;
+  /** Nexus on the machine is connected to the server now. */
+  online: boolean;
+  /** The session it was made for. Absent for a server. */
+  session?: string | null;
+  /** A bot uses it. Show it as the bot's: the person sends it nothing. */
+  bot?: boolean;
+  /** When a machine that waits for a place stops waiting. While `queued`. */
+  queuedUntil?: Time | null;
+  /** When it goes to sleep if nothing more happens. Absent while something keeps it awake with no end. */
+  sleepAt?: Time | null;
+  sleepingSince?: Time | null;
+  /** Why it sleeps. Absent when the person put it to sleep. */
+  sleepReason?: SleepReason | null;
+  /** When its next scheduled run is due. It wakes for that by itself. */
+  nextRunAt?: Time | null;
+  /** What keeps it awake, as it last said. While it sleeps: what still ran, but did not count, when it went to sleep. */
+  work?: MachineWork[];
+  /** The person asked to keep it awake. It is not in `work`. */
+  hold?: MachineHold | null;
+  /** The steps of its session's start so far, in order. At most the last one runs. */
+  start?: StartStep[];
+  /** Why it did not start or wake, or why its session did not start. */
+  failure?: MachineFailure | null;
+};
+
+export type MachineAnswer = {
+  machine: Machine;
+};
+
+/** What to do with a machine. */
+export type MachineChange = {
+  kind: "wake";
+} | {
+  kind: "sleep";
+} | {
+  kind: "hold";
+  /** From now. Absent: until the session is archived. */
+  minutes?: number | null;
+} | {
+  kind: "release";
+};
+
+/** Why a machine or its session did not start. */
+export type MachineFailure = {
+  /** The reason, for people. */
+  message: string;
+  /** The same for a program, such as `out_of_capacity`. Show `message` for a code that you do not know. */
+  code?: string | null;
+  /** The step of the start that failed. */
+  step?: StartStepKind | null;
+  /** Whether the same again can work with nothing changed. Absent: the server does not know. */
+  retry?: boolean | null;
+};
+
+/** Until when the person keeps a machine awake. */
+export type MachineHold = {
+  /** Absent: until the session is archived. */
+  until?: Time | null;
+};
+
+export type MachineState = "queued" | "starting" | "ready" | "stopping" | "sleeping" | "failed" | (string & {});
+
+/** One thing that runs on a machine. */
+export type MachineWork = {
+  kind: MachineWorkKind;
+  /** What it is, for people, such as the command. */
+  label: string;
+  /** Why it does not keep the machine awake. Absent: it does. */
+  ignored?: WorkIgnored | null;
+};
+
+export type MachineWorkKind = "turn" | "question" | "command" | "preview" | "browser" | "mcp" | "subagent" | "agentRequest" | (string & {});
+
+/** `machinesChanged`: the person's machines, in the same way as `sessionsChanged`. */
+export type MachinesChanged = {
+  reset?: boolean;
+  more?: boolean;
+  rows?: Machine[];
+  /** The ids of the machines that are gone. */
+  removed?: string[];
+};
+
 /** One model of an agent. */
 export type Model = {
   id: string;
   name: string;
   /** The agent's default model. */
   default?: boolean;
+};
+
+/** A webhook with its token. Only this answer has the token, so show it to the person now. */
+export type NewScheduleWebhook = {
+  url: string;
+  token: string;
 };
 
 /**
@@ -1316,6 +1468,102 @@ export type RunSessionGitArgs = {
   /** A repository inside the session's folder, by its path in `repositories` of `getSessionGit`. */
   repo?: string | null;
   idempotencyKey: string;
+};
+
+/** A schedule, without its prompt: a prompt can be long, and `getSchedule` has it. */
+export type Schedule = {
+  id: string;
+  project: string;
+  /** Absent: the project is closed. */
+  projectName?: string | null;
+  title: string;
+  agent: string;
+  /** Absent: the agent's own. */
+  model?: string | null;
+  /** Absent: the model's own. */
+  effort?: string | null;
+  mode: string;
+  provider: string;
+  worktree: boolean;
+  /** In a project that is a folder of repositories: the one that each run's worktree comes from, by its folder's name. */
+  repo?: string | null;
+  /** Absent: this version of the engine cannot read it. See `newer`. */
+  when?: ScheduleTimes | null;
+  enabled: boolean;
+  runsPerDay: number;
+  catchUp: boolean;
+  overlap: ScheduleOverlap;
+  timeoutMinutes?: number | null;
+  /** Absent: it is off, or it runs only when started. */
+  nextRunAt?: Time | null;
+  /** The last runs, the newest first. */
+  runs: ScheduleRun[];
+  /** Absent: its webhook is off. */
+  webhook?: ScheduleWebhook | null;
+  createdAt: Time;
+  /** The session whose agent added it. Absent: the person did. */
+  createdBy?: string | null;
+  /** An agent added it, and it does not run before the person turns it on. */
+  waitsForPerson?: boolean;
+  /** A newer Nexus wrote it. This one can only turn it off or delete it, and some of its facts can be missing. */
+  newer?: boolean;
+  /** The bot that runs it now. It is off here, and stays in the list so the person can find that bot. */
+  movedToBot?: string | null;
+};
+
+export type ScheduleAnswer = {
+  schedule: Schedule;
+};
+
+/** The arguments of `deleteSchedule` and `runSchedule`. */
+export type ScheduleCommandArgs = {
+  schedule: string;
+  idempotencyKey: string;
+};
+
+export type ScheduleOverlap = "skip" | "queue" | "allow" | (string & {});
+
+/** One run, or one that did not start. */
+export type ScheduleRun = {
+  at: Time;
+  trigger: ScheduleTrigger;
+  status: ScheduleRunStatus;
+  /** The session it started. */
+  session?: string | null;
+  /** Why it was skipped or failed, for the person. */
+  note?: string | null;
+};
+
+export type ScheduleRunStatus = "started" | "skipped" | "failed" | (string & {});
+
+/** When a schedule runs. Its days and its clock are those of the engine's computer. */
+export type ScheduleTimes = {
+  kind: "interval";
+  minutes: number;
+} | {
+  kind: "weekly";
+  /** `0` is Sunday and `6` is Saturday. At least one. */
+  days: number[];
+  /** Minutes after midnight: `540` is 09:00. */
+  minute: number;
+} | {
+  kind: "manual";
+};
+
+export type ScheduleTrigger = "time" | "webhook" | "now" | (string & {});
+
+/** A webhook that is on. A `POST` to its address with `Authorization: Bearer <token>` starts a run. */
+export type ScheduleWebhook = {
+  /** An address on the engine's computer, which only a program there can call. Absent: the engine does not listen yet. */
+  url?: string | null;
+};
+
+/** `schedulesChanged`: schedules in the same way as `sessionsChanged`, in one push. */
+export type SchedulesChanged = {
+  reset?: boolean;
+  schedules?: Schedule[];
+  /** The ids of schedules that are gone. */
+  removed?: string[];
 };
 
 export type SearchBy = "name" | "text" | (string & {});
@@ -1777,6 +2025,17 @@ export type SetProjectCommandsArgs = {
   idempotencyKey: string;
 };
 
+export type SetScheduleWebhookAnswer = {
+  /** Absent: the webhook is off now. */
+  webhook?: NewScheduleWebhook | null;
+};
+
+export type SetScheduleWebhookArgs = {
+  schedule: string;
+  /** `true` makes a new token each time, and the token before it stops working. */
+  on: boolean;
+};
+
 /** A chat beside a session. */
 export type SideChat = {
   id: string;
@@ -1798,6 +2057,8 @@ export type SignInEngineArgs = {
   /** The organization's slug, or its id when it has no slug. New sessions belong to it. */
   org: string;
 };
+
+export type SleepReason = "idle" | "budget" | "longestRun" | "notEnabled" | "resize" | (string & {});
 
 /** What a tree of sessions may spend, and what it spent when that stopped it. */
 export type SpendLimit = {
@@ -1881,6 +2142,16 @@ export type StartPlace2 = {
 };
 
 export type StartSource = "asked" | "project" | "person" | "policy" | "default" | (string & {});
+
+/** One step of a start, on the server's clock. */
+export type StartStep = {
+  kind: StartStepKind;
+  startedAt: Time;
+  /** Absent while it runs, and on the step that failed. */
+  finishedAt?: Time | null;
+};
+
+export type StartStepKind = "machine" | "connect" | "code" | "setup" | "agent" | (string & {});
 
 /** A field of the start that holds text, and where its value came from. */
 export type StartText = {
@@ -2137,6 +2408,35 @@ export type UpdateProjectArgs = {
   idempotencyKey: string;
 };
 
+/** Each absent field keeps what it has. The engine refuses the whole change or makes all of it. */
+export type UpdateScheduleArgs = {
+  schedule: string;
+  /** `false` alone always works, also with a closed project and for a schedule that a newer Nexus wrote. */
+  enabled?: boolean | null;
+  project?: string | null;
+  prompt?: string | null;
+  when?: ScheduleTimes | null;
+  /** A blank one gives the prompt's first line. */
+  title?: string | null;
+  /** Another agent does not keep the model and the effort: those were for the agent before it. */
+  agent?: string | null;
+  /** `default` gives the agent's own. */
+  model?: string | null;
+  /** `default` gives the model's own. */
+  effort?: string | null;
+  mode?: string | null;
+  provider?: string | null;
+  worktree?: boolean | null;
+  /** A blank one takes it away. */
+  repo?: string | null;
+  runsPerDay?: number | null;
+  catchUp?: boolean | null;
+  overlap?: ScheduleOverlap | null;
+  /** `0` takes the limit away. */
+  timeoutMinutes?: number | null;
+  idempotencyKey: string;
+};
+
 export type UpdateSessionArgs = {
   session: string;
   title?: string | null;
@@ -2247,6 +2547,8 @@ export type WhoamiAnswer = {
   org?: Org | null;
 };
 
+export type WorkIgnored = "off" | "limit" | (string & {});
+
 export type WorktreeChange = "move" | "remove" | (string & {});
 
 export type WriteSessionFileAnswer = {
@@ -2311,7 +2613,27 @@ export interface Operations {
 
   removeProject: { args: RemoveProjectArgs; answer: Empty };
 
+  listSchedules: { args: Empty; answer: ListSchedulesAnswer };
+
+  watchSchedules: { args: Empty; answer: WatchAnswer };
+
+  getSchedule: { args: GetScheduleArgs; answer: GetScheduleAnswer };
+
+  addSchedule: { args: AddScheduleArgs; answer: ScheduleAnswer };
+
+  updateSchedule: { args: UpdateScheduleArgs; answer: ScheduleAnswer };
+
+  deleteSchedule: { args: ScheduleCommandArgs; answer: Empty };
+
+  runSchedule: { args: ScheduleCommandArgs; answer: RowAnswer };
+
+  setScheduleWebhook: { args: SetScheduleWebhookArgs; answer: SetScheduleWebhookAnswer };
+
   watchAccount: { args: Empty; answer: WatchAnswer };
+
+  watchMachines: { args: Empty; answer: WatchAnswer };
+
+  changeMachine: { args: ChangeMachineArgs; answer: MachineAnswer };
 
   listSessions: { args: ListSessionsArgs; answer: ListSessionsAnswer };
 
@@ -2568,6 +2890,98 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "listSchedules",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "watchSchedules",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": false,
+    "pushes": [
+      "schedulesChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "getSchedule",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "addSchedule",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "updateSchedule",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "deleteSchedule",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "runSchedule",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "setScheduleWebhook",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
     "name": "watchAccount",
     "level": "beta",
     "scope": "org.read",
@@ -2581,6 +2995,32 @@ export const OPERATIONS = [
       "lagged",
       "subscriptionEnded"
     ]
+  },
+  {
+    "name": "watchMachines",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway"
+    ],
+    "feature": "machines",
+    "idempotencyKey": false,
+    "pushes": [
+      "machinesChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "changeMachine",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway"
+    ],
+    "feature": "machines",
+    "idempotencyKey": true,
+    "pushes": []
   },
   {
     "name": "listSessions",
@@ -3366,7 +3806,11 @@ export interface Pushes {
 
   sessionsChanged: SessionsChanged;
 
+  schedulesChanged: SchedulesChanged;
+
   accountChanged: AccountChanged;
+
+  machinesChanged: MachinesChanged;
 
   sessionChanges: SessionChanges;
 

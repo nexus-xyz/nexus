@@ -8,7 +8,7 @@ use nexus_desktop_ui::palette::Palette;
 use crate::app::{NexusWeb, button};
 
 pub(crate) const NOT_AVAILABLE: &str = "This page is not available here";
-pub(crate) const NOT_AVAILABLE_TEXT: &str = "Your chats are in the list.";
+pub(crate) const NOT_AVAILABLE_TEXT: &str = "Your sessions are in the list.";
 
 impl NexusWeb {
     /// Shows `page`, or that it is not in this app, with no change to the address.
@@ -44,7 +44,7 @@ impl NexusWeb {
             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(NOT_AVAILABLE))
             .child(div().text_color(palette.muted).child(NOT_AVAILABLE_TEXT))
             .child(
-                button("elsewhere-new-chat", "New chat", true, palette)
+                button("elsewhere-new-chat", "New session", true, palette)
                     .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
             )
             .into_any_element()

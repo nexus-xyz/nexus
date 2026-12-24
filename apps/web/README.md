@@ -9,7 +9,7 @@ It is early. Today it does chats, the Code sessions that run on cloud machines, 
 conversation with the Assistant. The sidebar lists them, one opens with its messages, and a message streams its answer from Gateway. Everything else in
 Desktop is not here yet ("Code sessions" and "What is left" below).
 
-Opened on its own, with no nexus.inc session, the bundle shows a sign-in screen. "Look around with sample chats"
+Opened on its own, with no nexus.inc session, the bundle shows a sign-in screen. "Look around with sample sessions"
 shows the interface with made-up chats and a written answer, no account needed. "Build and run" below opens it this
 way.
 
@@ -79,7 +79,7 @@ apps/web/scripts/build.sh --dev    # faster, larger, readable panics
 python3 -m http.server -d apps/web/dist 8765   # open http://127.0.0.1:8765
 ```
 
-Served this way it has no nexus.inc session, so use "Look around with sample chats". To try it signed in, run
+Served this way it has no nexus.inc session, so use "Look around with sample sessions". To try it signed in, run
 nexus.inc's web app locally with `NEXUS_GPUI_WEB_URL=http://127.0.0.1:8765` and open a workspace, such as
 `http://localhost:3000/<org>`.
 
@@ -120,7 +120,7 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - `/<org>/usage` shows the organization's totals for this UTC month, to a person who may see them (`src/usage.rs`). Any
   other page of the organization keeps its address and says that it is not here (`src/elsewhere.rs`).
 - An address that names someone else's organization says "You don't have access to <org>", with links to the
-  person's own workspace, the account picker and Sign out. A chat that is not there says "Chat not found" at the
+  person's own workspace, the account picker and Sign out. A session that is not there says "Session not found" at the
   same address.
 - Chinese, Japanese, Korean and emoji draw with the browser's fonts. Greek, Arabic, Hebrew, Thai, Devanagari,
   Bengali, Tamil, rarer Latin and Cyrillic letters, arrows and symbols draw with Noto fallback fonts. The app fetches
@@ -150,7 +150,7 @@ reactions, direct messages, files, search, groups and unread marks work as in De
 
 - The groups, the marks of what is read, and the width of the thread are kept in this browser. Desktop keeps its own.
 - Escape goes back to the chat, which kept its place.
-- "Start session" on a message opens a new chat with the message as a quote.
+- "Start session" on a message opens a new session with the message as a quote.
 
 Left out: the private Nexus pane beside a channel, which runs on code that does not build for the browser yet, and an
 address for each channel.

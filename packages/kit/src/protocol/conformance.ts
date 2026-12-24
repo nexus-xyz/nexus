@@ -89,6 +89,8 @@ export interface Setup {
   orgs?: JsonObject[];
   /** The projects the person can see. */
   projects?: JsonObject[];
+  /** The person's cloud machines. */
+  machines?: JsonObject[];
   /** The schedules of the engine's computer, for a fake: a real engine makes its own. */
   schedules?: SetupSchedule[];
   start?: SetupStart;

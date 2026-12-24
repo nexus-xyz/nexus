@@ -9,6 +9,7 @@ use crate::agent_work::*;
 use crate::args::*;
 use crate::extras::*;
 use crate::folders::*;
+use crate::machines::*;
 use crate::project_settings::*;
 use crate::related::*;
 use crate::requests::*;
@@ -143,6 +144,7 @@ const WORKSPACE_EXTRAS: Option<&str> = Some("workspaceExtras");
 const AGENT_WORK: Option<&str> = Some("agentWork");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
+const MACHINES: Option<&str> = Some("machines");
 const SCHEDULES: Option<&str> = Some("schedules");
 const TERMINALS: Option<&str> = Some("terminals");
 const SESSION_CARDS: Option<&str> = Some("sessionCards");
@@ -232,6 +234,15 @@ operations! {
     WatchAccount = "watchAccount" (Empty => WatchAnswer) {
         scope: Some("org.read"), level: Beta, servers: Gateway, feature: ACCOUNT, changes_state: false,
         pushes: ["accountChanged", "lagged", "subscriptionEnded"]
+    }
+    /// The person's cloud machines, then each change.
+    WatchMachines = "watchMachines" (Empty => WatchAnswer) {
+        scope: None, level: Internal, servers: Gateway, feature: MACHINES, changes_state: false,
+        pushes: ["machinesChanged", "lagged", "subscriptionEnded"]
+    }
+    /// Wakes a cloud machine, puts it to sleep, or keeps it awake.
+    ChangeMachine = "changeMachine" (ChangeMachineArgs => MachineAnswer) {
+        scope: None, level: Internal, servers: Gateway, feature: MACHINES, changes_state: true, pushes: []
     }
     /// A page of session rows.
     ListSessions = "listSessions" (ListSessionsArgs => ListSessionsAnswer) {
@@ -559,6 +570,7 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
     ("accountChanged", |g| {
         g.subschema_for::<crate::session::AccountChanged>()
     }),
+    ("machinesChanged", |g| g.subschema_for::<MachinesChanged>()),
     ("sessionChanges", |g| g.subschema_for::<SessionChanges>()),
     ("terminalOutput", |g| g.subschema_for::<TerminalOutput>()),
     ("terminalExit", |g| g.subschema_for::<TerminalExit>()),

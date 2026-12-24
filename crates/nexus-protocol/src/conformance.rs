@@ -22,6 +22,7 @@ use std::task::{Context, Poll, Waker};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::machines::Machine;
 use crate::rows::{Org, Project};
 use crate::schedules::Schedule;
 
@@ -102,6 +103,9 @@ pub struct Setup {
     /// The projects the person can see.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<Project>,
+    /// The person's cloud machines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<Machine>,
     /// The schedules of the engine's computer, for a fake: a real engine makes its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schedules: Vec<SetupSchedule>,
@@ -617,6 +621,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "43-nested-sessions",
     "48-agent-asks",
     "49-start-request",
+    "50-machines",
     "computer/01-connects-out",
     "computer/02-offline",
     "computer/03-waiting-message",

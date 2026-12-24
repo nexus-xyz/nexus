@@ -62,7 +62,7 @@ pub struct Row {
     /// The local project's id (a Code project's, or a plain project's).
     pub local: String,
     pub name: String,
-    /// "~/code/web · acme/web", or "Chats only, no folder".
+    /// "~/code/web · acme/web", or "Sessions only, no folder".
     pub detail: String,
     pub outcome: Outcome,
 }
@@ -198,7 +198,7 @@ pub fn plan(
         plan.rows.push(Row {
             local: project.id.clone(),
             name: project.name.clone(),
-            detail: "Chats only, no folder".into(),
+            detail: "Sessions only, no folder".into(),
             outcome: Outcome::Stay("it has no repository".into()),
         });
     }
