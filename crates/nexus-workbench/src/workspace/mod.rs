@@ -6,6 +6,7 @@
 //! file browsers, and no write goes there.
 
 mod changes;
+mod clones;
 mod extras;
 mod files;
 mod folders;
@@ -15,6 +16,7 @@ mod path;
 mod project_settings;
 
 pub use changes::{ChangesFeed, total};
+pub(crate) use clones::Clones;
 
 use std::path::{Path, PathBuf};
 

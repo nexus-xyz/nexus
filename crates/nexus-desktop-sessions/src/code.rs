@@ -421,9 +421,25 @@ impl CodeReader {
         let told = engine
             .and_then(|engine| engine.sessions(|rows| engine_rows::summaries(rows, &self.scope, self.include_local)));
         match told {
-            Some(threads) => Ok(threads.into_iter().map(live).collect()),
+            Some(threads) => {
+                let mut threads: Vec<_> = threads.into_iter().map(live).collect();
+                self.file_no_project(&mut threads)?;
+                Ok(threads)
+            }
             None => self.sidebar_threads(),
         }
+    }
+
+    /// The protocol names no project for a session that has none. The sidebar lists it under its folder.
+    fn file_no_project(&self, threads: &mut [nexus_workbench::event::ThreadSummary]) -> Result<(), String> {
+        if threads.iter().all(|thread| !thread.project_id.is_empty()) {
+            return Ok(());
+        }
+        let mut projects = self.store().projects_of_threads()?;
+        for thread in threads.iter_mut().filter(|thread| thread.project_id.is_empty()) {
+            thread.project_id = projects.remove(&thread.id).unwrap_or_default();
+        }
+        Ok(())
     }
 
     fn sidebar_threads(&self) -> Result<Vec<nexus_workbench::event::ThreadSummary>, String> {

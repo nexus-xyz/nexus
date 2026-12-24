@@ -98,7 +98,7 @@ fn the_pages_of_a_list_hold_each_row_once() {
             .map(|(id, at)| {
                 let mut record = test_record(id, "gw|org");
                 record.summary.updated_at = at;
-                (at, row(record, Around::default(), &place))
+                (at, row(record, Around::default(), &place, &[]))
             })
             .to_vec()
     };
@@ -239,7 +239,7 @@ fn a_row_says_what_it_is_a_fork_of_and_a_side_chat_is_no_fork() {
         let mut record = test_record("t", "gw|org");
         record.summary.source_thread_id = source.map(str::to_owned);
         record.summary.side_chat = side_chat;
-        row(record, Around::default(), &place).fork_of
+        row(record, Around::default(), &place, &[]).fork_of
     };
     assert_eq!(fork_of(Some("a"), false).as_deref(), Some("a"));
     assert_eq!(fork_of(Some("a"), true), None);

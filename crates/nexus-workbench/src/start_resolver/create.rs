@@ -5,7 +5,7 @@ use nexus_protocol::error::ErrorObject;
 use nexus_protocol::start::{CreateSessionArgs, ResolveSessionStartAnswer, SessionStart, StartIntent};
 
 use super::gather::{Ask, PersonPicks};
-use super::{named, refused, resolve};
+use super::{refused, resolve};
 use crate::api::{Api, CreateArgs, StartAuthority, WorktreeArgs};
 use crate::event::{SessionAgent, Via};
 use crate::provider::InstanceId;
@@ -82,9 +82,10 @@ impl Api {
         account: &StartAuthority,
         ask: Ask,
     ) -> std::result::Result<ResolveSessionStartAnswer, NotStarted> {
-        self.workbench()
-            .project(named(intent)?)
-            .map_err(|reason| refused("project", reason))?;
+        if let Some(project) = &intent.project {
+            let found = self.workbench().project(project);
+            found.map_err(|reason| refused("project", reason))?;
+        }
         let person = PersonPicks {
             cloud: Some(false),
             ..PersonPicks::default()
@@ -118,6 +119,10 @@ impl Api {
         let review = start.review.value.as_deref();
         let review = review.and_then(|url| pull_number(url, repo_of_pull(url).as_deref()));
 
+        let project = match intent.project {
+            Some(project) => project,
+            None => self.no_project().await?.id,
+        };
         let request = request_id(&account.scope, &idempotency_key);
         let session = crate::creation_thread_id(&request)?;
         self.take_uploads(&session, &intent.attachments)?;
@@ -126,7 +131,7 @@ impl Api {
             .thread_create_at_scope(
                 CreateArgs {
                     request_id: Some(request),
-                    project_id: intent.project.unwrap_or_default(),
+                    project_id: project,
                     agent: agent.as_str().into(),
                     model: start.model.value.clone(),
                     permission_mode: start.mode.value.clone().unwrap_or_default(),

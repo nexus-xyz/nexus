@@ -421,6 +421,7 @@ impl Hub {
         match emit {
             Emit::Event(event) => self.moved(Moved::Session(event.thread_id.clone())),
             Emit::Thread(thread) => self.moved(Moved::Session(thread.id.clone())),
+            Emit::Projects(_) => self.moved(Moved::Projects),
             _ => {}
         }
         // Before the early return: with no client connected, turns still start and end.

@@ -359,7 +359,7 @@ pub(super) async fn watch(
                     () = follow.moved() => break,
                     now = moves.recv() => match now {
                         Ok(Moved::Session(id)) if id != session => {}
-                        Ok(Moved::Text(_)) => {}
+                        Ok(Moved::Text(_) | Moved::Projects | Moved::Clone) => {}
                         Ok(Moved::Session(_) | Moved::Every) | Err(RecvError::Lagged(_)) => {
                             if let Err(error) = still_there(client, &session).await {
                                 return Err(pushes.end(error).await);
