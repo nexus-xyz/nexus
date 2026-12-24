@@ -101,6 +101,8 @@ pub(super) struct Canvas {
     pub(super) retired: Vec<Arc<RenderImage>>,
     /// While a drag selects: the window going inactive ends it, its release may never come.
     _activation: Option<Subscription>,
+    /// The two-finger double tap: where it goes back to, and its glide (`pdf_smart_zoom.rs`).
+    pub(super) smart: pdf_smart_zoom::SmartZoom,
     _answers: Task<()>,
 }
 
@@ -503,7 +505,7 @@ impl Canvas {
 
     /// The pointer at `position` (window pixels) as a page and a point on it, at the scroll set now (a drag at the edge
     /// scrolls before the next paint).
-    fn locate(&self, position: Point<Pixels>) -> Option<(usize, f32, f32)> {
+    pub(super) fn locate(&self, position: Point<Pixels>) -> Option<(usize, f32, f32)> {
         let origin = self.view.get()?.origin;
         let layout = self.layout.as_ref()?;
         let (x, y) = self.scrolled();
@@ -610,6 +612,7 @@ impl FileView {
                             rendered: 0,
                             retired: Vec::new(),
                             _activation: None,
+                            smart: Default::default(),
                             _answers: task,
                         });
                     }
@@ -1089,7 +1092,7 @@ impl FileView {
         true
     }
 
-    fn canvas_mut(&mut self) -> Option<&mut Canvas> {
+    pub(super) fn canvas_mut(&mut self) -> Option<&mut Canvas> {
         match &mut self.state {
             State::Ready {
                 body: Body::Pdf(pdf), ..
@@ -1544,6 +1547,7 @@ pub(super) fn element(
                 this.zoom_canvas(Zoom::Scale(scale * (1. + event.delta)), Some(event.position), cx);
             }
         }))
+        .on_smart_zoom(cx.listener(|this, event: &SmartZoomEvent, _, cx| this.smart_zoom(event.position, cx)))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, event: &MouseDownEvent, window, cx| {

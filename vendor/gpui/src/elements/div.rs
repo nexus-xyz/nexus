@@ -23,8 +23,8 @@ use crate::{
     KeyboardButton, KeyboardClickEvent, LayoutId, LongPressEvent, ModifiersChangedEvent,
     MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels,
-    Point, Render, ScrollEvent, SharedString, Size, Style, StyleRefinement, Styled, Task,
-    TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size, wheel_scroll,
+    Point, Render, ScrollEvent, SharedString, Size, SmartZoomEvent, Style, StyleRefinement, Styled,
+    Task, TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size, wheel_scroll,
 };
 use gpui_util::{ResultExt, collections::FxHashMap};
 use refineable::Refineable;
@@ -449,6 +449,21 @@ impl Interactivity {
             }));
     }
 
+    /// Bind the given callback to smart zoom gestures (a two-finger double tap on a trackpad)
+    /// during the bubble phase.
+    // Nexus: smart zoom.
+    pub fn on_smart_zoom(
+        &mut self,
+        listener: impl Fn(&SmartZoomEvent, &mut Window, &mut App) + 'static,
+    ) {
+        self.smart_zoom_listeners
+            .push(Box::new(move |event, phase, hitbox, window, cx| {
+                if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+                    (listener)(event, window, cx);
+                }
+            }));
+    }
+
     /// Bind the given callback to back-navigation gestures that start over this element.
     /// The imperative API equivalent to [`InteractiveElement::on_back_gesture`].
     ///
@@ -815,7 +830,7 @@ impl Interactivity {
     }
 
     fn has_pinch_listeners(&self) -> bool {
-        !self.pinch_listeners.is_empty()
+        !self.pinch_listeners.is_empty() || !self.smart_zoom_listeners.is_empty()
     }
 }
 
@@ -1136,6 +1151,18 @@ pub trait InteractiveElement: Sized {
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
     fn on_pinch(mut self, listener: impl Fn(&PinchEvent, &mut Window, &mut App) + 'static) -> Self {
         self.interactivity().on_pinch(listener);
+        self
+    }
+
+    /// Bind the given callback to smart zoom gestures (a two-finger double tap on a
+    /// trackpad) during the bubble phase.
+    /// The fluent API equivalent to [`Interactivity::on_smart_zoom`].
+    // Nexus: smart zoom.
+    fn on_smart_zoom(
+        mut self,
+        listener: impl Fn(&SmartZoomEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.interactivity().on_smart_zoom(listener);
         self
     }
 
@@ -1813,6 +1840,10 @@ pub(crate) type ScrollListener =
 pub(crate) type PinchListener =
     Box<dyn Fn(&PinchEvent, DispatchPhase, &Hitbox, &mut Window, &mut App) + 'static>;
 
+// Nexus: smart zoom.
+pub(crate) type SmartZoomListener =
+    Box<dyn Fn(&SmartZoomEvent, DispatchPhase, &Hitbox, &mut Window, &mut App) + 'static>;
+
 pub(crate) type BackGestureListener =
     Box<dyn Fn(&BackGestureEvent, DispatchPhase, &Hitbox, &mut Window, &mut App) + 'static>;
 
@@ -2318,6 +2349,7 @@ pub struct Interactivity {
     pub(crate) file_drop_exit_listeners: Vec<FileDropExitListener>,
     pub(crate) scroll_listeners: Vec<ScrollListener>,
     pub(crate) pinch_listeners: Vec<PinchListener>,
+    pub(crate) smart_zoom_listeners: Vec<SmartZoomListener>,
     pub(crate) back_gesture_listeners: Vec<BackGestureListener>,
     pub(crate) key_down_listeners: Vec<KeyDownListener>,
     pub(crate) key_up_listeners: Vec<KeyUpListener>,
@@ -3028,6 +3060,13 @@ impl Interactivity {
         for listener in self.pinch_listeners.drain(..) {
             let hitbox = hitbox.clone();
             window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+                listener(event, phase, &hitbox, window, cx);
+            })
+        }
+
+        for listener in self.smart_zoom_listeners.drain(..) {
+            let hitbox = hitbox.clone();
+            window.on_mouse_event(move |event: &SmartZoomEvent, phase, window, cx| {
                 listener(event, phase, &hitbox, window, cx);
             })
         }
