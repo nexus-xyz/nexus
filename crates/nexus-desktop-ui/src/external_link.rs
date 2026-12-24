@@ -9,10 +9,14 @@
 //! gpui-base's `TextView` opens a link itself when it has no handler, with no check. So a text view starts from
 //! [`text_view`], and a view that has its own handler replaces this one. A test below keeps every `open_url` call and
 //! every `TextView::new` in this module.
+//!
+//! gpui-base's `TextView` also loads a picture itself, from any host. The views here load none (`remote_picture.rs`).
 
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::{App, ClickEvent, ElementId, Entity, ImageSource, MouseButton, SharedString, Window};
 use std::sync::Arc;
+
+use crate::remote_picture;
 
 /// What a link may open: a web page or a new mail.
 pub const LINK: &[&str] = &["http", "https", "mailto"];
@@ -134,19 +138,34 @@ pub fn open_in_browser(link: &str, cx: &App) -> gpui_kit::Task<Opened> {
 }
 
 /// A text view whose links open through [`open`]. It opens on the clicks gpui-base's own fallback opens on: a left
-/// or middle click, a key, or a tap that is not a long press.
+/// or middle click, a key, or a tap that is not a long press. It loads no picture: one on the web draws as a link that
+/// names its host. A view with extensions of its own starts them from [`remote_picture::extensions`], or it has no link.
 pub fn text_view(state: &Entity<TextViewState>) -> TextView {
-    TextView::new(state).on_link_click(open_clicked_link)
+    without_pictures(TextView::new(state))
 }
 
-/// Selectable Markdown for messages from other sessions. Embedded images never load automatically.
+/// Selectable Markdown for messages from other sessions. No picture draws, not even one the message carries.
 pub fn message_markdown(id: impl Into<ElementId>, source: SharedString) -> TextView {
-    TextView::markdown(id, source)
-        .on_link_click(open_clicked_link)
-        .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
+    without_pictures(TextView::markdown(id, source)).image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
+}
+
+/// HTML from inside a text view's Markdown, under the same rules.
+pub(crate) fn html_view(id: impl Into<ElementId>, html: SharedString) -> TextView {
+    without_pictures(TextView::html(id, html)).selectable(true)
+}
+
+fn without_pictures(view: TextView) -> TextView {
+    view.on_link_click(open_clicked_link)
+        .image_source(remote_picture::source)
+        .markdown_extensions(remote_picture::extensions())
 }
 
 fn open_clicked_link(href: &SharedString, event: &ClickEvent, _: &mut Window, cx: &mut App) {
+    open_clicked(href, event, cx);
+}
+
+/// Open the link a click is on, if it is a click that opens one.
+pub(crate) fn open_clicked(href: &str, event: &ClickEvent, cx: &App) {
     if opens(event) {
         open(href, cx);
     }

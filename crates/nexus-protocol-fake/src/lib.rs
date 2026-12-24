@@ -517,7 +517,12 @@ impl Target for FakeServer {
         let Ok(session) = self.session_mut(&session_id) else {
             return;
         };
-        session.delta(&text(&delta, "id"), &text(&delta, "text"), offset);
+        session.delta(
+            &text(&delta, "id"),
+            &text(&delta, "text"),
+            offset,
+            delta["kind"].as_str(),
+        );
         let payload = json!({"session": session_id, "delta": delta});
         self.fan_out(&session_id, "sessionDelta", &payload, None);
     }

@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use nexus_protocol::facts::TextKind;
 use nexus_protocol::requests::SessionRequests;
 use nexus_protocol::session::{Delta, QueuedMessage, SessionLive, StoredEvent};
 use nexus_protocol::turns::Turn;
@@ -176,6 +177,7 @@ impl SessionFeed {
                     text: String::new(),
                     offset: None,
                     parent: key.1.clone(),
+                    kind: Some(TextKind::Text),
                 });
             }
             streams
@@ -191,6 +193,8 @@ impl SessionFeed {
                 text,
                 offset: offset.map(|units| u32::try_from(units).unwrap_or(u32::MAX)),
                 parent,
+                // An agent's thinking does not stream here: it comes whole.
+                kind: Some(TextKind::Text),
             });
         }
         deltas

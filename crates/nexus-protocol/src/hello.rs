@@ -107,6 +107,14 @@ open_enum! {
     }
 }
 
+impl Feature {
+    /// Whether a request for this feature waits for a person, so it is also an open prompt of its session. The app does
+    /// the work of the others by itself.
+    pub fn opens_prompt(&self) -> bool {
+        !matches!(self, Feature::Browser | Feature::Window)
+    }
+}
+
 /// The limits and timings the server applies to this connection. Each server picks its own values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

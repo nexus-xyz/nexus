@@ -27,6 +27,8 @@ const PARTS: Record<string, (store: SessionStore) => unknown> = {
   after: (store) => store.after,
   phase: ({ phase }) => (phase.kind === "ended" ? phase.error.code : phase.kind),
   partials: (store) => store.partials.map(({ id, text }) => [id, text]),
+  partialKinds: (store) => store.partials.map(({ kind }) => kind ?? null),
+  questions: (store) => store.prompts[0]?.questions,
   prompts: (store) => store.prompts.map(({ requestId }) => requestId),
   asks: (store) => store.prompts.map(({ kind, feature }) => [kind, feature ?? null]),
   options: (store) => store.prompts[0]?.options.map(({ decision }) => decision),

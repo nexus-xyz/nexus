@@ -129,7 +129,11 @@ impl nexus_host::pull_watch::WatchSettings for WatchSettings {
     }
 
     fn update(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<Settings, String> {
-        crate::desktop_settings::update_as_service(change)
+        let saved = crate::desktop_settings::update_as_service(|settings| {
+            change(settings);
+            Ok(())
+        });
+        saved.map(|(settings, ())| settings)
     }
 }
 

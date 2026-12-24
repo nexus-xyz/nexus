@@ -2,10 +2,12 @@ import type { CoreClient } from "@nexus/kit";
 import { formatCode, type PairingInput } from "@nexus/kit/pairing";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator } from "react-native";
+import { useAimed } from "./aim";
 import { approveComputer, reviewComputerApproval } from "./computer-approval";
 import { ConnectedComputer } from "./connected-computer";
 import { ConnectButton, ConnectCode, ConnectHeader, ConnectMessage } from "./connect-controls";
 import { haptic } from "./haptics";
+import { showHidden } from "./hidden-chars";
 
 type Review = Awaited<ReturnType<typeof reviewComputerApproval>>;
 type Result =
@@ -24,6 +26,7 @@ export function ApproveComputer({ core, input, onScan, onOpen, onDone }: {
   const [retry, setRetry] = useState(0);
   const submission = useRef<AbortController | undefined>(undefined);
   const result = lookup?.core === core ? lookup.result : undefined;
+  const aimed = useAimed(result?.kind === "review" ? result.review.phoneId : "");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -92,11 +95,11 @@ export function ApproveComputer({ core, input, onScan, onOpen, onDone }: {
   const busy = result.kind === "approving";
   return <>
     <ConnectHeader title="Approve this computer" icon="computer">
-      Trust {review.name}? Compare this code with the one on the computer.
+      Trust {showHidden(review.name)}? Compare this code with the one on the computer.
     </ConnectHeader>
     <ConnectCode code={formatCode(input.code)} />
     {result.kind === "review" && result.error && <ConnectMessage error>{result.error}</ConnectMessage>}
-    <ConnectButton label="Approve computer" icon="check" primary busy={busy} onPress={() => { void approve(review); }} />
+    <ConnectButton label="Approve computer" icon="check" primary busy={busy} {...aimed(() => { void approve(review); })} />
     <ConnectButton label="Scan again" icon="scan" disabled={busy} onPress={onScan} />
   </>;
 }

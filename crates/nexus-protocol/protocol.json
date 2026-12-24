@@ -2091,6 +2091,13 @@
         },
         "answer": {
           "default": null
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The app could not do the work. The agent reads this, so say in plain words what went wrong. `answer` then counts\nfor nothing."
         }
       },
       "required": [
@@ -3217,6 +3224,17 @@
             "null"
           ],
           "description": "The sub-agent's tool call the text belongs to. Absent: the main answer."
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether it is an answer or the agent's thinking. Absent: the server does not say."
         }
       },
       "required": [
@@ -4003,6 +4021,26 @@
         }
       },
       "description": "`lagged`: the server ended this subscription because the app fell behind. Watch again from `after`."
+    },
+    "LastTurn": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/TurnState",
+          "description": "`done`, `failed` or `interrupted`."
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why a failed turn failed, in words for a person. Absent: the agent did not say."
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "description": "How a session's latest turn ended."
     },
     "Limited": {
       "type": "object",
@@ -5125,6 +5163,13 @@
             }
           ],
           "description": "A `ui` prompt names the app feature that handles it.\nAn approval can require a full review before the person allows it."
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptQuestion"
+          },
+          "description": "What a `question` prompt asks, in order. Any other prompt has none."
         }
       },
       "required": [
@@ -5597,6 +5642,48 @@
       ],
       "description": "One decision a prompt accepts."
     },
+    "PromptQuestion": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "What `answers` calls it. Opaque: do not show it."
+        },
+        "question": {
+          "type": "string"
+        },
+        "header": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A short label for it, such as for a tab."
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QuestionOption"
+          },
+          "description": "The choices the agent offers. The person may always answer in their own words. Empty: only in their own words."
+        },
+        "multiple": {
+          "type": "boolean",
+          "description": "The person may pick more than one."
+        },
+        "secret": {
+          "type": "boolean",
+          "description": "The answer is a secret: hide it while the person types, and leave it out of `message`."
+        }
+      },
+      "required": [
+        "name",
+        "question",
+        "options",
+        "multiple",
+        "secret"
+      ],
+      "description": "One question of a prompt whose kind is `question`."
+    },
     "PullRequest": {
       "type": "object",
       "properties": {
@@ -5780,6 +5867,25 @@
         "at"
       ],
       "description": "A branch on a repository, such as `feat` on `github.com` and `owner/name`."
+    },
+    "QuestionOption": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "The words that `answers` takes."
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "description": "One choice of a question."
     },
     "QueueChange": {
       "oneOf": [
@@ -7607,6 +7713,24 @@
           ],
           "description": "A short name that no other session has, for people and agents to call it by. Empty: it has none.\nA server that keeps names sends it on every row. Absent: `updateSession` does not take `name` here."
         },
+        "lastTurn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LastTurn"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the latest turn ended. Absent while a turn runs, and when none ran."
+        },
+        "forkOf": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The session that this one is a fork of. It may be deleted since. Absent: it is no fork."
+        },
         "limited": {
           "anyOf": [
             {
@@ -8821,6 +8945,14 @@
       ],
       "x-nexus-open": true
     },
+    "TextKind": {
+      "type": "string",
+      "enum": [
+        "text",
+        "thinking"
+      ],
+      "x-nexus-open": true
+    },
     "TextRange": {
       "type": "object",
       "properties": {
@@ -8987,7 +9119,7 @@
       "properties": {
         "id": {
           "type": "string",
-          "description": "The open prompt's `requestId`. An app that connects while the request waits gets it with the same `id`."
+          "description": "The open prompt's `requestId`, when the work waits for a person. `browser` and `window` open no prompt. An app that connects while the request waits gets it with the same `id`."
         },
         "session": {
           "type": [

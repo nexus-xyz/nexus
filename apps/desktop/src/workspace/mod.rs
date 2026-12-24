@@ -3675,7 +3675,15 @@ impl Workspace {
             View::Page(_) => match &self.native_page {
                 // The Assistant's views, under the strip that moves between them; the thread without it (`assistant.rs`).
                 Some((id, view)) if self.assistant_strip(*id) => self.render_assistant(*id, view.clone(), palette, cx),
-                Some((_, view)) => div().size_full().child(view.clone()).into_any_element(),
+                Some((id, view)) => div()
+                    .debug_selector(|| "place-page".into())
+                    .size_full()
+                    // Usage draws no gutter of its own, because Settings gives it one.
+                    .when(*id == crate::pages::PageId::Usage, |pane| {
+                        pane.px(px(crate::pages::ui::PAGE_GUTTER))
+                    })
+                    .child(view.clone())
+                    .into_any_element(),
                 None => div().into_any_element(),
             },
         }

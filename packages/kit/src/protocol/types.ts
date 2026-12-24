@@ -92,6 +92,11 @@ export type AnswerUiRequestArgs = {
   /** The `uiRequest`'s `id`. Closed since: `prompt_not_open`. */
   request: string;
   answer?: unknown;
+  /**
+   * The app could not do the work. The agent reads this, so say in plain words what went wrong. `answer` then counts
+   * for nothing.
+   */
+  error?: string | null;
 };
 
 /** One action of the shared catalog. */
@@ -475,6 +480,8 @@ export type Delta = {
   offset?: number | null;
   /** The sub-agent's tool call the text belongs to. Absent: the main answer. */
   parent?: string | null;
+  /** Whether it is an answer or the agent's thinking. Absent: the server does not say. */
+  kind?: TextKind | null;
 };
 
 /** Files changed, with the lines added and removed in them. It counts only what the caller may read. */
@@ -715,6 +722,14 @@ export type Lagged = {
   after?: Seq | null;
   /** The terminal, for a `watchTerminal` subscription. Watch it again from the app's own cursor. */
   terminal?: string | null;
+};
+
+/** How a session's latest turn ended. */
+export type LastTurn = {
+  /** `done`, `failed` or `interrupted`. */
+  state: TurnState;
+  /** Why a failed turn failed, in words for a person. Absent: the agent did not say. */
+  error?: string | null;
 };
 
 /** A turn that the person's plan stopped at its usage limit. */
@@ -1065,6 +1080,8 @@ export type OpenPrompt = {
    * An approval can require a full review before the person allows it.
    */
   feature?: Feature | null;
+  /** What a `question` prompt asks, in order. Any other prompt has none. */
+  questions?: PromptQuestion[];
 };
 
 export type OpenSessionPullRequestAnswer = {
@@ -1230,6 +1247,21 @@ export type PromptOption = {
   rule?: string | null;
 };
 
+/** One question of a prompt whose kind is `question`. */
+export type PromptQuestion = {
+  /** What `answers` calls it. Opaque: do not show it. */
+  name: string;
+  question: string;
+  /** A short label for it, such as for a tab. */
+  header?: string | null;
+  /** The choices the agent offers. The person may always answer in their own words. Empty: only in their own words. */
+  options: QuestionOption[];
+  /** The person may pick more than one. */
+  multiple: boolean;
+  /** The answer is a secret: hide it while the person types, and leave it out of `message`. */
+  secret: boolean;
+};
+
 /** A pull request, or a merge request, of the session's branch. */
 export type PullRequest = {
   number: number;
@@ -1278,6 +1310,13 @@ export type PushedBranch = {
   branch: string;
   /** When the agent first pushed it. */
   at: Time;
+};
+
+/** One choice of a question. */
+export type QuestionOption = {
+  /** The words that `answers` takes. */
+  label: string;
+  description?: string | null;
 };
 
 /** What to do to a queued message. */
@@ -1856,6 +1895,10 @@ export type SessionRow = {
    * A server that keeps names sends it on every row. Absent: `updateSession` does not take `name` here.
    */
   name?: string | null;
+  /** How the latest turn ended. Absent while a turn runs, and when none ran. */
+  lastTurn?: LastTurn | null;
+  /** The session that this one is a fork of. It may be deleted since. Absent: it is no fork. */
+  forkOf?: string | null;
   /** The person's plan refused the last turn at its usage limit. Absent once they send a message. */
   limited?: Limited | null;
   /** What still runs after the turn ended. Absent while a turn runs, and when nothing does. */
@@ -2224,6 +2267,8 @@ export type TerminalOutput = {
 
 export type TerminalState = "awaitingUser" | "starting" | "running" | "completed" | "failed" | "interrupted" | "declined" | "cancelled" | "denied" | "lost" | (string & {});
 
+export type TextKind = "text" | "thinking" | (string & {});
+
 /** A part of a text, in UTF-16 units. */
 export type TextRange = {
   /** From 0. */
@@ -2274,7 +2319,7 @@ export type TurnState = "queued" | "running" | "done" | "failed" | "interrupted"
  * and answers with `answerUiRequest`.
  */
 export type UiRequest = {
-  /** The open prompt's `requestId`. An app that connects while the request waits gets it with the same `id`. */
+  /** The open prompt's `requestId`, when the work waits for a person. `browser` and `window` open no prompt. An app that connects while the request waits gets it with the same `id`. */
   id: string;
   /** The session whose agent asks. Absent: the request belongs to no session, such as a new app that wants to connect. */
   session?: string | null;

@@ -23,7 +23,13 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 /// The scenarios this target does not play: work that an app does for the agent. Take a name out when it does.
-const NOT_YET: [&str; 4] = ["tools-list", "ui-prompt", "ui-ends", "ui-who-answers"];
+const NOT_YET: [&str; 5] = [
+    "tools-list",
+    "ui-prompt",
+    "ui-ends",
+    "ui-who-answers",
+    "browser-request",
+];
 
 /// Every scenario but [`NOT_YET`]. That list holds exactly the scenarios that need what the client lacks.
 pub fn scenarios() -> Vec<Scenario> {
