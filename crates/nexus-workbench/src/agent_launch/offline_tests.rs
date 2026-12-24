@@ -146,7 +146,7 @@ async fn a_refusal_stops_the_start_with_a_remembered_yes() {
         assert!(!stopped.contains(&url), "{stopped}");
 
         let refused = crate::agent_launch::prepare(&client, &request, Path::new("/bin/claude"), HashMap::new(), None);
-        let refused = refused.await.err().expect("the start is refused");
+        let refused = refused.await.expect_err("the start is refused");
         assert!(!matches!(refused, StartError::Unreachable(_)), "{refused:?}");
         assert!(start(&client, data.path(), &request, refused).await.is_err());
         server.abort();
