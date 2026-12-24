@@ -311,6 +311,7 @@ mod project_settings_servers;
 #[cfg(test)]
 mod project_settings_servers_tests;
 use nexus_desktop_sidebar::project_list;
+mod new_things;
 mod project_match;
 mod project_memory_menu;
 mod project_menu;

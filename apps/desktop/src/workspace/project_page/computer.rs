@@ -4,12 +4,15 @@
 //! folder and share memory from it. Pinning and hiding the project stay in the sidebar's menu. The window reads and
 //! changes them (`project_settings_here.rs`); the page only draws them.
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::super::glyph;
+use super::super::new_things::{OnAnswer, thing_rows};
 use super::super::project_memory_menu::{CHOICES, radio};
 use super::super::project_settings_here::Here;
 use super::ProjectPage;
@@ -195,7 +198,7 @@ impl ProjectPage {
                 if here.trusted.is_none() && !here.trust_reading {
                     "Could not check this folder's trust. Try again."
                 } else {
-                    "Agents use the project's own settings here without asking."
+                    "Agents use the project's own settings here. Something new that runs by itself still waits for you."
                 }
                 .into(),
             ),
@@ -268,7 +271,22 @@ impl ProjectPage {
         section(
             section_head("Agents in this folder", None, None, palette),
             None,
-            list(vec![trust.into_any_element(), memory.into_any_element()], palette),
+            v_flex()
+                .gap(px(8.))
+                .child(list(vec![trust.into_any_element(), memory.into_any_element()], palette))
+                .children(here.things.iter().enumerate().map(|(folder, copy)| {
+                    let page = cx.entity().downgrade();
+                    let project = copy.project.clone();
+                    let answer: OnAnswer = Rc::new(move |id, allow, window, cx| {
+                        let project = project.clone();
+                        let _ = page.update(cx, |this, cx| {
+                            this.here_do(window, cx, move |workspace, _, _, _, cx| {
+                                Here::answer_thing(workspace, &project, id, allow, cx)
+                            });
+                        });
+                    });
+                    thing_rows(folder, &copy.things, !copy.busy, palette, answer)
+                })),
             palette,
         )
     }

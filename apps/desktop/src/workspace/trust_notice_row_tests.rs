@@ -41,17 +41,21 @@ impl Rpc {
 
     /// Answers the one waiting call, which must be `name` with `args`, with the project's answer `trusted`.
     fn answer(&self, name: &str, args: Value, trusted: Option<bool>) {
+        let answer = ClaudeTrust {
+            trusted,
+            ..Default::default()
+        };
+        self.reply(name, args, json!(answer));
+    }
+
+    fn reply(&self, name: &str, args: Value, answer: Value) {
         let (called, given, reply) = {
             let mut calls = self.0.lock().unwrap();
             assert_eq!(calls.len(), 1, "one call waits");
             calls.remove(0)
         };
         assert_eq!((called, given), (name, args));
-        let answer = ClaudeTrust {
-            trusted,
-            ..Default::default()
-        };
-        reply.send(Ok(json!(answer))).unwrap();
+        reply.send(Ok(answer)).unwrap();
     }
 }
 
@@ -66,7 +70,7 @@ fn session() -> CodeSession {
     CodeSession::of(summary)
 }
 
-fn fixture<'a>(cx: &'a mut TestAppContext, rpc: &Rpc) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+fn fixture<'a>(cx: &'a mut TestAppContext, rpc: &Rpc, notice: &str) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let (gateway, _) = crate::gateway::Gateway::start();
     let (_, events) = futures::channel::mpsc::unbounded();
@@ -111,7 +115,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, rpc: &Rpc) -> (Entity<Workspace>, &'a
             from: None,
             inbox_ids: vec![],
         },
-        WbEvent::notice(NOTICE),
+        WbEvent::notice(notice),
         WbEvent::notice("Compacted the conversation."),
     ];
     let transcript = Transcript::of(
@@ -145,7 +149,7 @@ fn read() -> Value {
 #[gpui_kit::test]
 fn the_notice_trusts_the_project_from_the_session(cx: &mut TestAppContext) {
     let rpc = Rpc::default();
-    let (workspace, cx) = fixture(cx, &rpc);
+    let (workspace, cx) = fixture(cx, &rpc, NOTICE);
     assert!(
         cx.debug_bounds("trust-notice-1").is_some(),
         "the notice draws as the card"
@@ -184,9 +188,39 @@ fn the_notice_trusts_the_project_from_the_session(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_project_trusted_elsewhere_shows_no_buttons(cx: &mut TestAppContext) {
     let rpc = Rpc::default();
-    let (_workspace, cx) = fixture(cx, &rpc);
+    let (_workspace, cx) = fixture(cx, &rpc, NOTICE);
     rpc.answer("wb_project_claude_trust", read(), Some(true));
     draw(cx);
     assert!(cx.debug_bounds("trust-notice-1").is_some());
     assert!(cx.debug_bounds("trust-notice-trust-1").is_none());
+}
+
+/// The answer names the exact thing that the card shows, in the session's own folder.
+#[gpui_kit::test]
+fn a_new_thing_is_allowed_from_the_session(cx: &mut TestAppContext) {
+    let notice = "New in this project, and off until you allow it in the project's settings:\n- `./x.sh` (a.json)";
+    let rpc = Rpc::default();
+    let (_workspace, cx) = fixture(cx, &rpc, notice);
+    assert!(
+        cx.debug_bounds("new-things-1").is_some(),
+        "the words show before the read"
+    );
+    let trust = |allowed: Option<bool>| {
+        let mut thing = json!({"id": "7f", "kind": "hook", "text": "./x.sh", "file": "a.json", "agents": ["claude"]});
+        if let Some(allowed) = allowed {
+            thing["allowed"] = allowed.into();
+        }
+        json!({"project": PROJECT, "state": "trusted", "things": [thing]})
+    };
+    let place = json!({"project": PROJECT, "session": SESSION});
+    rpc.reply("getProjectTrust", place, trust(None));
+    draw(cx);
+    assert!(cx.debug_bounds("thing-text-1-0").is_some());
+    let allow = cx.debug_bounds("thing-allow-1-0").expect("Allow");
+    cx.simulate_click(allow.center(), Modifiers::none());
+    draw(cx);
+    let yes = json!({"project": PROJECT, "session": SESSION, "allow": ["7f"]});
+    rpc.reply("answerProjectTrust", yes, trust(Some(true)));
+    draw(cx);
+    assert!(cx.debug_bounds("thing-allow-1-0").is_none(), "answered: no buttons");
 }

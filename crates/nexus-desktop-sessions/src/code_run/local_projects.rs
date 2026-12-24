@@ -8,8 +8,11 @@ use std::path::Path;
 use nexus_protocol::args::AddProjectArgs;
 use nexus_protocol::folders::{Folder, ListFoldersArgs};
 use nexus_protocol::hello::Feature;
-use nexus_protocol::ops::{AddProject, ListFolders, RemoveProject, UpdateProject};
+use nexus_protocol::ops::{
+    AddProject, AnswerProjectTrust, GetProjectTrust, ListFolders, Operation, RemoveProject, UpdateProject,
+};
 use nexus_protocol::project_settings::{ProjectSettings, RemoveProjectArgs, UpdateProjectArgs};
+use nexus_protocol::project_trust::{AnswerProjectTrustArgs, GetProjectTrustArgs, ProjectTrust};
 use nexus_protocol_client::{CallError, Client};
 use nexus_remote::engine::Engine;
 use nexus_workbench::dirs::{Dir, Dirs};
@@ -52,6 +55,64 @@ pub(super) async fn add(
             added.map(|project| project.id)
         }
     }
+}
+
+/// `getProjectTrust` and `answerProjectTrust`, by their own names: no older call has them. None for any other call.
+/// `older`: this app's own workbench, when no engine serves them.
+pub(super) async fn trust_call(
+    logs: &SessionLogs,
+    older: &Engine,
+    name: &str,
+    args: &Value,
+) -> Option<Result<Value, String>> {
+    let read = name == GetProjectTrust::INFO.name;
+    if !read && name != AnswerProjectTrust::INFO.name {
+        return None;
+    }
+    let mut args = args.clone();
+    if !read {
+        args["idempotencyKey"] = Client::new_key().into();
+    }
+    let done = match read {
+        true => read_trust(logs, older, args).await,
+        false => answer_trust(logs, older, args).await,
+    };
+    Some(done.and_then(|trust| serde_json::to_value(trust).map_err(|error| error.to_string())))
+}
+
+const NO_TRUST: &str = "The Nexus service on this computer is too old for this. Restart Nexus to update it.";
+
+async fn read_trust(logs: &SessionLogs, older: &Engine, args: Value) -> Result<ProjectTrust, String> {
+    let args: GetProjectTrustArgs = serde_json::from_value(args).map_err(|error| error.to_string())?;
+    if let Some(client) = logs.offering(&Feature::ProjectTrust) {
+        return client
+            .call::<GetProjectTrust>(&args)
+            .await
+            .map_err(|error| match error {
+                CallError::Refused(error) => error.message,
+                _ => "Nexus did not answer. Try again.".into(),
+            });
+    }
+    if older.remote().is_some() {
+        return Err(NO_TRUST.into());
+    }
+    let read = older.workbench().get_project_trust(args).await;
+    read.map_err(|problem| problem.message)
+}
+
+async fn answer_trust(logs: &SessionLogs, older: &Engine, args: Value) -> Result<ProjectTrust, String> {
+    let args: AnswerProjectTrustArgs = serde_json::from_value(args).map_err(|error| error.to_string())?;
+    if let Some(client) = logs.offering(&Feature::ProjectTrust) {
+        return match change::<AnswerProjectTrust>(&client, &args, || true).await {
+            Ok(trust) => Ok(trust),
+            Err(not) => refused(not).unwrap_or_else(|| Err(NO_TRUST.into())),
+        };
+    }
+    if older.remote().is_some() {
+        return Err(NO_TRUST.into());
+    }
+    let answered = older.workbench().answer_project_trust(args).await;
+    answered.map_err(|problem| problem.message)
 }
 
 impl SessionLogs {

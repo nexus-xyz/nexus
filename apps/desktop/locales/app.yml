@@ -1495,6 +1495,48 @@ _version: 2
 "Trusted. {agent} loads this project's own settings from your next message.":
   es: "Confiable. {agent} carga la configuración propia de este proyecto desde tu próximo mensaje."
   pt-BR: "Confiável. O {agent} carrega as configurações próprias deste projeto a partir da sua próxima mensagem."
+"New in this project, and off until you allow it":
+  es: "Nuevo en este proyecto, y desactivado hasta que lo permitas"
+  pt-BR: "Novo neste projeto, e desativado até você permitir"
+"You answered everything new in this project":
+  es: "Ya respondiste a todo lo nuevo de este proyecto"
+  pt-BR: "Você já respondeu a tudo o que é novo neste projeto"
+"Allow lets it run on this computer, in every copy of this project, from the agent's next start. Allow only what you know.":
+  es: "Al permitirlo, se ejecuta en esta computadora, en cada copia de este proyecto, desde el próximo inicio del agente. Permite solo lo que conoces."
+  pt-BR: "Ao permitir, isso é executado neste computador, em cada cópia deste projeto, a partir do próximo início do agente. Permita só o que você conhece."
+"{agents} cannot leave out one part, so all of the project's settings for it stay off until you allow each of them.":
+  es: "{agents} no puede omitir solo una parte, así que toda su configuración del proyecto queda desactivada hasta que permitas cada elemento."
+  pt-BR: "{agents} não consegue deixar só uma parte de fora, então todas as configurações do projeto para ele ficam desativadas até você permitir cada item."
+"Command that runs by itself":
+  es: "Comando que se ejecuta solo"
+  pt-BR: "Comando que é executado sozinho"
+"Runs without asking you":
+  es: "Se ejecuta sin preguntarte"
+  pt-BR: "É executado sem perguntar a você"
+"Skill that runs something":
+  es: "Habilidad que ejecuta algo"
+  pt-BR: "Habilidade que executa algo"
+"Nexus cannot read it, so it stays off":
+  es: "Nexus no puede leerlo, así que queda desactivado"
+  pt-BR: "O Nexus não consegue ler, então fica desativado"
+"MCP server":
+  es: "Servidor MCP"
+  pt-BR: "Servidor MCP"
+"Plugin":
+  es: "Complemento"
+  pt-BR: "Plugin"
+"Setting":
+  es: "Ajuste"
+  pt-BR: "Configuração"
+"Allow":
+  es: "Permitir"
+  pt-BR: "Permitir"
+"Allowed":
+  es: "Permitido"
+  pt-BR: "Permitido"
+"Kept off":
+  es: "Desactivado"
+  pt-BR: "Mantido desativado"
 "Kept off. You can change this from the project's menu in the sidebar.":
   es: "Se mantienen desactivadas. Puedes cambiarlo desde el menú del proyecto en la barra lateral."
   pt-BR: "Mantidas desativadas. Você pode mudar isso no menu do projeto na barra lateral."
