@@ -25,14 +25,13 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
+use super::bare_machine::BareMachine;
 use crate::gateway::{HeadlessHost, HeadlessMachine};
 use crate::provision::Places;
 use crate::server::{HostInfo, Hub, PROTOCOL, Peer, Server, serve_socket};
 
 /// The scenarios this host does not play, by name, and why.
 const SKIPPED: &[(&str, &str)] = &[
-    ("watch-projects", "this engine does not have the `projects` feature yet"),
-    ("clone-project", "this engine does not have the `projects` feature yet"),
     (
         "lagged",
         "a slow app's events wait in the store, so no subscription ends",
@@ -318,10 +317,10 @@ impl Host {
         let server = Server {
             api: Api::new(
                 workbench,
-                Arc::new(HeadlessMachine {
+                Arc::new(BareMachine(HeadlessMachine {
                     home: home.clone(),
                     host: host.clone(),
-                }),
+                })),
             ),
             hub,
             token: token.into(),

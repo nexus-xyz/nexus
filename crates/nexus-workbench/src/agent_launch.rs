@@ -1,7 +1,11 @@
 //! Shared coding-agent lookup and Gateway model selection for desktop hosts.
 
 pub mod gateway;
+pub mod offline;
+pub mod reach;
 pub mod session_end;
+
+pub use reach::StartError;
 
 use crate::api::AgentInfo;
 use crate::driver::label;
@@ -222,16 +226,29 @@ fn provider_model(agent: SessionAgent, model: &str) -> String {
 }
 
 /// The model the agent should run, by Gateway's rules, as the desktop app and `nexus claude` decide it.
-pub async fn choose_model(client: &Client, agent: SessionAgent, asked: Option<&str>) -> Result<Option<String>, String> {
+pub async fn choose_model(
+    client: &Client,
+    agent: SessionAgent,
+    asked: Option<&str>,
+) -> Result<Option<String>, StartError> {
+    choose_model_within(client, agent, asked, None).await
+}
+
+async fn choose_model_within(
+    client: &Client,
+    agent: SessionAgent,
+    asked: Option<&str>,
+    limit: Option<Duration>,
+) -> Result<Option<String>, StartError> {
     if !harness(agent).uses_gateway_model_policy() {
-        return Err("Gateway model selection is unavailable for this agent.".into());
+        return Err("Gateway model selection is unavailable for this agent."
+            .to_string()
+            .into());
     }
     let name = agent.as_str();
     if agents::is_auto_name(asked) {
-        let check = client
-            .post("/v1/agents/check", json!({ "agent": name, "model": "nexus/auto" }))
-            .await
-            .map_err(|e| e.to_string())?;
+        let asked = client.post("/v1/agents/check", json!({ "agent": name, "model": "nexus/auto" }));
+        let check = reach::call(agent, limit, asked).await?.map_err(|e| e.to_string())?;
         let allowed = check.get("allowed").and_then(Value::as_bool).unwrap_or(false);
         let provider_model = check
             .get("providerModel")
@@ -243,13 +260,15 @@ pub async fn choose_model(client: &Client, agent: SessionAgent, asked: Option<&s
                 "Gateway has no model for {}: {}.",
                 label(agent),
                 check.get("reason").and_then(Value::as_str).unwrap_or("not allowed")
-            )),
+            )
+            .into()),
         };
     }
     if let Some(model) = asked {
         return Ok(Some(provider_model(agent, model)));
     }
-    let Ok(check) = client.post("/v1/agents/check", json!({ "agent": name })).await else {
+    let asked = client.post("/v1/agents/check", json!({ "agent": name }));
+    let Ok(Ok(check)) = reach::call(agent, limit, asked).await else {
         return Ok(None);
     };
     let chosen = check
@@ -291,7 +310,7 @@ pub async fn prepare(
     program: &Path,
     env: HashMap<String, String>,
     home: Option<&str>,
-) -> Result<(Option<String>, Vec<String>), String> {
+) -> Result<(Option<String>, Vec<String>), StartError> {
     prepare_with_auto(client, request, program, env, home, None).await
 }
 
@@ -304,24 +323,47 @@ pub async fn prepare_with_auto(
     env: HashMap<String, String>,
     home: Option<&str>,
     auto: Option<AutoContext<'_>>,
-) -> Result<(Option<String>, Vec<String>), String> {
+) -> Result<(Option<String>, Vec<String>), StartError> {
+    prepare_within(client, request, program, env, home, auto, None).await
+}
+
+/// What a person reads when their organization does not allow their own plan.
+fn plans_off(agent: SessionAgent) -> String {
+    let through_gateway = agent
+        .coding()
+        .is_none_or(|coding| coding.entry().billing.gateway.is_some());
+    if through_gateway {
+        "Your organization does not allow sessions on a personal subscription. Start a new session \
+         through Nexus instead."
+            .into()
+    } else {
+        format!(
+            "Your organization does not allow sessions on a personal subscription, and {} runs on one only.",
+            label(agent),
+        )
+    }
+}
+
+async fn prepare_within(
+    client: &Client,
+    request: &crate::LaunchRequest,
+    program: &Path,
+    env: HashMap<String, String>,
+    home: Option<&str>,
+    auto: Option<AutoContext<'_>>,
+    limit: Option<Duration>,
+) -> Result<(Option<String>, Vec<String>), StartError> {
     let agent = request.agent;
     let entry = agent.coding().map(|coding| coding.entry());
     let through_gateway = entry.is_none_or(|entry| entry.billing.gateway.is_some());
     let behavior = crate::harness::harness(agent);
     behavior.refuse_request(request)?;
     behavior.launch_refusal(request.via, home)?;
-    if request.via == Via::Subscription && !nexus_client::agent_setup::subscriptions_allowed(client).await? {
-        return Err(if through_gateway {
-            "Your organization does not allow sessions on a personal subscription. Start a new session \
-             through Nexus instead."
-                .into()
-        } else {
-            format!(
-                "Your organization does not allow sessions on a personal subscription, and {} runs on one only.",
-                label(agent),
-            )
-        });
+    if request.via == Via::Subscription {
+        let settings = reach::call(agent, limit, client.get(nexus_client::team::ORG_SETTINGS)).await?;
+        if !nexus_client::agent_setup::subscriptions_answer(client, settings)? {
+            return Err(StartError::PlansOff(plans_off(agent)));
+        }
     }
     if agent.coding() == Some(nexus_agents::Agent::Grok) {
         if request.provider.is_some() {
@@ -347,11 +389,13 @@ pub async fn prepare_with_auto(
                 routed_effort = effort.as_deref().and_then(crate::event::Effort::parse);
                 Some(model)
             }
-            auto_route::Launch::Refuse(text) => return Err(text),
-            auto_route::Launch::AsBefore => choose_model(client, request.agent, request.model.as_deref()).await?,
+            auto_route::Launch::Refuse(text) => return Err(text.into()),
+            auto_route::Launch::AsBefore => {
+                choose_model_within(client, request.agent, request.model.as_deref(), limit).await?
+            }
         }
     } else {
-        choose_model(client, request.agent, request.model.as_deref()).await?
+        choose_model_within(client, request.agent, request.model.as_deref(), limit).await?
     };
     let mut args = request.args.clone();
     if through_gateway
@@ -584,7 +628,21 @@ pub enum LocalLaunch<'a> {
 
 /// A subscription made it through the host's Local launch gate.
 #[derive(Clone, Copy)]
-pub struct SubscriptionAdmission(());
+pub struct SubscriptionAdmission {
+    /// The person is signed in, and Nexus cannot be reached ([`offline`]). Their own key is as good as their plan:
+    /// the session's payer is checked as it is with Nexus there.
+    nexus_off: bool,
+}
+
+impl SubscriptionAdmission {
+    fn signed_out() -> Self {
+        Self { nexus_off: false }
+    }
+
+    fn nexus_off() -> Self {
+        Self { nexus_off: true }
+    }
+}
 
 pub fn admit_local_launch<'a>(
     request: &crate::LaunchRequest,
@@ -597,7 +655,7 @@ pub fn admit_local_launch<'a>(
     }
     Some(match &request.provider {
         Some(_) => LocalLaunch::SavedProvider(local),
-        None => LocalLaunch::Subscription(SubscriptionAdmission(())),
+        None => LocalLaunch::Subscription(SubscriptionAdmission::signed_out()),
     })
 }
 
@@ -621,9 +679,15 @@ pub(crate) fn supports_local_subscription(agent: SessionAgent) -> bool {
     })
 }
 
-pub(crate) fn prepare_local(request: &crate::LaunchRequest) -> Result<Prepared, String> {
+pub(crate) fn prepare_local(
+    request: &crate::LaunchRequest,
+    admission: SubscriptionAdmission,
+) -> Result<Prepared, String> {
     use crate::computer::BillingPayer;
 
+    if admission.nexus_off {
+        return prepare_saved_key(request);
+    }
     if matches!(
         request.required_payer,
         Some(BillingPayer::ApiKey | BillingPayer::Gateway)
@@ -830,12 +894,13 @@ pub async fn open_session(
     home: Option<&str>,
     auto: Option<AutoContext<'_>>,
     facts: &crate::provider::SessionFacts,
-) -> Result<OpenedSession, String> {
+) -> Result<OpenedSession, StartError> {
+    let limit = facts.limit;
     let plan_folder = facts
         .usage_data
         .then(|| crate::plan_tier::launch_folder(request.agent, request.account_dir.as_deref(), &env))
         .flatten();
-    let (model, args) = prepare_with_auto(client, request, program, env, home, auto).await?;
+    let (model, args) = prepare_within(client, request, program, env, home, auto, limit).await?;
     let mut body = json!({
         "agent": request.agent.as_str(),
         "via": request.via.as_str(),
@@ -849,9 +914,8 @@ pub async fn open_session(
     {
         crate::plan_tier::add_to(&mut body, request.agent, plan_folder.as_deref());
     }
-    let opened = client
-        .post("/v1/agents/sessions", body)
-        .await
+    let opened = reach::call(request.agent, limit, client.post("/v1/agents/sessions", body))
+        .await?
         .map_err(|error| format!("Nexus Gateway did not open the session: {error}"))?;
     let session_id = opened["id"].as_str().unwrap_or_default().to_string();
     if session_id.is_empty() && crate::harness::harness(request.agent).session_features().local_only {
@@ -865,16 +929,21 @@ pub async fn open_session(
         .as_str()
         .filter(|access| ["byok", "nexus", "subscription"].contains(access))
         .map(String::from);
-    let agent_token = match agent_session_key(client, request, &session_id, facts.session_key_policy).await {
+    let minted = agent_session_key_within(client, request, &session_id, facts.session_key_policy, limit).await;
+    let agent_token = match minted {
         Ok(key) => key,
         Err(error) => {
             // The agent never starts: the session closes, as one that could not start does.
-            let _ = client
-                .post(
-                    &session_end::path(&session_id),
-                    json!({ "exitCode": 1, "durationMs": 0 }),
-                )
-                .await;
+            let client = client.clone();
+            let close = async move {
+                let body = json!({ "exitCode": 1, "durationMs": 0 });
+                let _ = client.post(&session_end::path(&session_id), body).await;
+            };
+            match limit {
+                // A start without Nexus does not wait for Nexus to close the record.
+                Some(_) => drop(nexus_task::spawn(close)),
+                None => close.await,
+            }
             return Err(error);
         }
     };
@@ -903,7 +972,17 @@ pub async fn agent_session_key(
     request: &crate::LaunchRequest,
     session_id: &str,
     policy: SessionKeyPolicy,
-) -> Result<AgentKey, String> {
+) -> Result<AgentKey, StartError> {
+    agent_session_key_within(client, request, session_id, policy, None).await
+}
+
+async fn agent_session_key_within(
+    client: &Client,
+    request: &crate::LaunchRequest,
+    session_id: &str,
+    policy: SessionKeyPolicy,
+    limit: Option<Duration>,
+) -> Result<AgentKey, StartError> {
     let route = if request.via == Via::Subscription {
         agents::Route::Subscription
     } else {
@@ -918,9 +997,8 @@ pub async fn agent_session_key(
     if session_id.is_empty() {
         return Ok(AgentKey::SignIn);
     }
-    let answer = client
-        .post(&agent_routes::agent_session_token(session_id), json!({}))
-        .await;
+    let path = agent_routes::agent_session_token(session_id);
+    let answer = reach::call(request.agent, limit, client.post(&path, json!({}))).await?;
     let (mint, key) = match policy {
         SessionKeyPolicy::Local => agent_routes::mint_result_for(coding, answer),
         SessionKeyPolicy::CloudMachine => agent_routes::mint_result_on_cloud_machine(coding, answer),
@@ -931,17 +1009,18 @@ pub async fn agent_session_key(
     }
     if let agent_routes::Mint::Failed(message) = mint {
         eprintln!("nexus-workbench: error: {agent} does not start: {message}");
-        return Err(message);
+        return Err(message.into());
     }
     Ok(key)
 }
 
 /// The tools key of one launch ([`agent_routes::AGENT_TOOLS_TOKEN_PATH`]): what Nexus's own agent, the built-in `nexus` MCP
 /// server and a cloud machine's `nexus` CLI run on in place of the launch's own key. `None` keeps the launch's own key:
-/// the Gateway does not offer the route (404 or 405), or refused this key with another 4xx (logged). A 5xx, a transport
-/// failure or a malformed answer stops the launch, as for the session key ([`agent_session_key`]), so a Gateway that
-/// offers the tools key never sees the tools run on the full key by accident.
-pub async fn agent_tools_key(client: &Client, agent: SessionAgent) -> Result<Option<String>, String> {
+/// the Gateway does not offer the route (404 or 405), or refused this key with another 4xx (logged). A malformed answer
+/// stops the launch, as for the session key ([`agent_session_key`]), so a Gateway that offers the tools key never sees
+/// the tools run on the full key by accident. A 5xx or a transport failure is [`StartError::Unreachable`]: the caller
+/// starts the agent without the tools that need Nexus ([`offline`]), or stops.
+pub async fn agent_tools_key(client: &Client, agent: SessionAgent) -> Result<Option<String>, StartError> {
     agent_tools_key_for(client, agent, None, SessionKeyPolicy::Local).await
 }
 
@@ -954,7 +1033,18 @@ pub async fn agent_tools_key_for(
     agent: SessionAgent,
     session: Option<&str>,
     policy: SessionKeyPolicy,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, StartError> {
+    agent_tools_key_within(client, agent, session, policy, None).await
+}
+
+/// [`agent_tools_key_for`] that waits at most `limit` for the answer ([`reach::wait_for`]).
+pub async fn agent_tools_key_within(
+    client: &Client,
+    agent: SessionAgent,
+    session: Option<&str>,
+    policy: SessionKeyPolicy,
+    limit: Option<Duration>,
+) -> Result<Option<String>, StartError> {
     let body = agent_routes::tools_token_body(session);
     let sent = body.get("session").and_then(Value::as_str).map(String::from);
     if let Some(dropped) = session.filter(|_| sent.is_none()) {
@@ -969,7 +1059,7 @@ pub async fn agent_tools_key_for(
         );
     }
     let session = sent.as_deref();
-    let answer = client.post(agent_routes::AGENT_TOOLS_TOKEN_PATH, body).await;
+    let answer = reach::call(agent, limit, client.post(agent_routes::AGENT_TOOLS_TOKEN_PATH, body)).await?;
     if let (Some(session), Ok(answer)) = (session, &answer)
         && agent_routes::tools_key_session(answer).is_none()
     {
@@ -988,7 +1078,7 @@ pub async fn agent_tools_key_for(
     }
     if let agent_routes::Mint::Failed(message) = mint {
         eprintln!("nexus-workbench: error: {agent} does not start: {message}");
-        return Err(message);
+        return Err(message.into());
     }
     Ok(key)
 }
@@ -1130,7 +1220,7 @@ pub(crate) mod tests {
         for payer in [BillingPayer::ApiKey, BillingPayer::Gateway] {
             request.required_payer = Some(payer);
             assert_eq!(
-                prepare_local(&request),
+                prepare_local(&request, SubscriptionAdmission::signed_out()),
                 Err("Choose a personal subscription to start this session without a Nexus sign-in.".into())
             );
         }
@@ -1138,13 +1228,13 @@ pub(crate) mod tests {
         for model in ["nexus/auto", "auto", "nexus/default", "default"] {
             request.model = Some(model.into());
             assert_eq!(
-                prepare_local(&request),
+                prepare_local(&request, SubscriptionAdmission::signed_out()),
                 Err("Choose a model or use the agent's own default. Nexus Auto requires a sign-in.".into())
             );
         }
         request.model = None;
         assert_eq!(
-            prepare_local(&request),
+            prepare_local(&request, SubscriptionAdmission::signed_out()),
             Ok(Prepared::Local {
                 model: None,
                 args: vec![]
@@ -1460,10 +1550,11 @@ pub(crate) mod tests {
                 &crate::provider::SessionFacts {
                     usage_data: false,
                     session_key_policy: SessionKeyPolicy::Local,
+                    limit: None,
                 },
             )
             .await;
-            assert_eq!(result.err().expect("launch refused"), entry.route_unsupported());
+            assert_eq!(result.err().expect("launch refused").text(), entry.route_unsupported());
         }
         #[cfg(feature = "copilot")]
         {
@@ -1472,7 +1563,7 @@ pub(crate) mod tests {
                 ..local_request(SessionAgent::Copilot)
             };
             let launch = local_subscription(
-                SubscriptionAdmission(()),
+                SubscriptionAdmission::signed_out(),
                 &request,
                 program.clone(),
                 env.clone(),
@@ -1523,6 +1614,7 @@ pub(crate) mod tests {
             &crate::provider::SessionFacts {
                 usage_data: false,
                 session_key_policy: SessionKeyPolicy::Local,
+                limit: None,
             },
         )
         .await;

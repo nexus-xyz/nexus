@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
 use std::sync::RwLock;
+use std::time::Duration;
 
 use nexus_agents::Agent;
 use nexus_client::Client;
@@ -11,9 +12,10 @@ use nexus_client::agent_routes::AgentKey;
 use nexus_client::agent_setup::codex_web_search;
 use nexus_client::agents::{LaunchOptions, Route};
 
-use super::{AutoContext, Catalog, OpenedSession, SessionKeyPolicy, launch, load_catalog, open_session};
+use super::{AutoContext, Catalog, OpenedSession, SessionKeyPolicy, StartError, launch, load_catalog, open_session};
 use crate::event::{SessionAttribution, Via};
 use crate::mcp_servers::SessionMcp;
+use crate::plan_rule::PlanRule;
 use crate::process::Spawn;
 use crate::provider::SessionFacts;
 use crate::{Launch, LaunchRequest};
@@ -46,6 +48,8 @@ pub struct Start<'a> {
     pub launch_home: Option<&'a str>,
     pub auto: Option<AutoContext<'a>>,
     pub prices: &'a RwLock<Catalog>,
+    /// How long each Gateway call may take before the agent runs ([`super::reach::wait_for`]).
+    pub limit: Option<Duration>,
 }
 
 impl Start<'_> {
@@ -53,7 +57,7 @@ impl Start<'_> {
         self,
         placement: Placement<F>,
         before_refresh: impl FnOnce(&AgentKey, &HashMap<String, String>),
-    ) -> Result<Launch, String>
+    ) -> Result<Launch, StartError>
     where
         F: FnOnce(String, Vec<String>) -> Setup,
         Setup: Future<Output = Result<HostSetup, String>>,
@@ -82,14 +86,7 @@ impl Start<'_> {
             Placement::Headless { configure } => (configure, false, false, true),
             Placement::CliServe { configure } => (configure, false, false, false),
         };
-        let OpenedSession {
-            session_id,
-            model,
-            team,
-            access,
-            args,
-            agent_token,
-        } = open_session(
+        let opened = open_session(
             self.client,
             request,
             self.program,
@@ -99,9 +96,27 @@ impl Start<'_> {
             &SessionFacts {
                 usage_data,
                 session_key_policy,
+                limit: self.limit,
             },
         )
-        .await?;
+        .await;
+        // A later start without Nexus follows the organization's last answer.
+        if request.via == Via::Subscription {
+            let rule = PlanRule::of(self.data, request.scope.as_str(), self.client);
+            match &opened {
+                Ok(_) => rule.remember(true),
+                Err(StartError::PlansOff(_)) => rule.remember(false),
+                Err(_) => {}
+            }
+        }
+        let OpenedSession {
+            session_id,
+            model,
+            team,
+            access,
+            args,
+            agent_token,
+        } = opened?;
         let HostSetup {
             args,
             env,

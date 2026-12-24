@@ -276,6 +276,8 @@ impl Host for ServeHost {
                 launch_home: home.as_deref(),
                 auto,
                 prices: &prices,
+                // It is driven through Nexus, so it always needs Nexus.
+                limit: None,
             };
             let request = &request;
             let placement = Placement::CliServe {
@@ -291,7 +293,7 @@ impl Host for ServeHost {
                     })
                 },
             };
-            start.run(placement, |_, _| {}).await
+            start.run(placement, |_, _| {}).await.map_err(String::from)
         };
         Box::pin(async move {
             let mut launch = launched.await?;
