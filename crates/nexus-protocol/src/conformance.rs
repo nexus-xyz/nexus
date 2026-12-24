@@ -541,7 +541,12 @@ pub async fn play(scenario: &Scenario, target: &mut impl AsyncTarget) -> Result<
         match step {
             Step::Send(frame) => target.send(substitute(frame, &vars)).await,
             Step::Expect(expected) => match target.receive().await {
-                Received::Frame(frame) => matches(&substitute(expected, &vars), &frame, &mut vars).map_err(fail)?,
+                Received::Frame(frame) => {
+                    // A refusal says why, which the place of the mismatch does not.
+                    let refused = frame.get("error").map(|error| format!(". The server said {error}"));
+                    matches(&substitute(expected, &vars), &frame, &mut vars)
+                        .map_err(|at| fail(at + &refused.unwrap_or_default()))?;
+                }
                 other => return Err(fail(format!("expected {expected}, got {other:?}"))),
             },
             Step::ExpectClose(code) => loop {

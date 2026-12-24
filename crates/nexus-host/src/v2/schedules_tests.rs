@@ -13,14 +13,16 @@ async fn project(host: &mut Host) -> String {
     let folder = host.vars()["folder"].clone();
     let args = json!({"folder": folder, "picked": true, "idempotencyKey": "project"});
     let added = call(host, "addProject", args).await;
-    added["ok"]["project"]["id"].as_str().expect("a project").to_owned()
+    let id = added["ok"]["project"]["id"].as_str();
+    id.unwrap_or_else(|| panic!("a project, not {added}")).to_owned()
 }
 
 async fn added(host: &mut Host, project: &str) -> String {
     let args = json!({"project": project, "prompt": "Go", "when": {"kind": "manual"}, "agent": "claude",
         "mode": "plan", "provider": "nexus", "idempotencyKey": "schedule"});
     let added = call(host, "addSchedule", args).await;
-    added["ok"]["schedule"]["id"].as_str().expect("a schedule").to_owned()
+    let id = added["ok"]["schedule"]["id"].as_str();
+    id.unwrap_or_else(|| panic!("a schedule, not {added}")).to_owned()
 }
 
 /// What an agent holds opens no connection, so it cannot add a schedule that runs with no yes of the person.
@@ -48,7 +50,8 @@ fn a_webhooks_token_is_in_one_answer_only() {
         let mut tokens = Vec::new();
         for _ in 0..2 {
             let answer = call(&mut host, "setScheduleWebhook", on.clone()).await;
-            tokens.push(answer["ok"]["webhook"]["token"].as_str().expect("a token").to_owned());
+            let token = answer["ok"]["webhook"]["token"].as_str();
+            tokens.push(token.unwrap_or_else(|| panic!("a token, not {answer}")).to_owned());
         }
         assert_ne!(tokens[0], tokens[1]);
         for (name, args) in [("listSchedules", json!({})), ("getSchedule", json!({"schedule": id}))] {

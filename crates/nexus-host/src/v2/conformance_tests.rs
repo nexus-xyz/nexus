@@ -2,15 +2,17 @@
 //! plays ([`nexus_workbench::core_test`]).
 
 use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use futures::future::BoxFuture;
 use futures::stream::{SplitSink, SplitStream};
 use futures::{FutureExt, SinkExt, StreamExt};
 use nexus_protocol::conformance::{AsyncTarget, Received, Scenario, Setup, Step, Vars, bundled, play};
 use nexus_protocol::hello::Limits;
-use nexus_workbench::api::Api;
+use nexus_workbench::api::{AgentInfo, Api, Machine};
 use nexus_workbench::core_test::{Facts, PlayedSession};
 use nexus_workbench::event::{SessionAgent, WbEvent};
 use nexus_workbench::process::Shell;
@@ -257,6 +259,37 @@ impl App {
     }
 }
 
+/// This machine, but with Claude Code and no other agent, whatever the computer that runs the test has.
+struct WithClaude(HeadlessMachine);
+
+impl Machine for WithClaude {
+    fn tool_path(&self) -> String {
+        self.0.tool_path()
+    }
+
+    fn home(&self) -> Result<PathBuf, String> {
+        self.0.home()
+    }
+
+    fn agent(&self, agent: SessionAgent) -> AgentInfo {
+        AgentInfo {
+            agent,
+            path: (agent == SessionAgent::Claude).then(|| "/fixture/claude".into()),
+            version: None,
+            models: None,
+            problem: None,
+        }
+    }
+
+    fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
+        self.0.subscriptions_allowed()
+    }
+
+    fn subscriptions_check(&self) -> BoxFuture<'static, Result<bool, String>> {
+        self.0.subscriptions_check()
+    }
+}
+
 /// A host on a cloud machine, with sessions a test plays the agents of, and one client.
 pub(super) struct Host {
     pub(super) server: Arc<Server>,
@@ -314,10 +347,10 @@ impl Host {
         let server = Server {
             api: Api::new(
                 workbench,
-                Arc::new(HeadlessMachine {
+                Arc::new(WithClaude(HeadlessMachine {
                     home: home.clone(),
                     host: host.clone(),
-                }),
+                })),
             ),
             hub,
             token: token.into(),
