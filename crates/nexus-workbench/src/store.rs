@@ -1263,6 +1263,8 @@ impl Store {
 
     /// Removes the project from the list. Its sessions are archived, not deleted.
     pub fn remove_project(&self, id: &str) -> Result<()> {
+        // First: an older answer moves to the repository by the project's folder.
+        self.forget_claude_trust(id)?;
         self.db
             .execute(
                 "delete from folder_setup_runs where folder = (select path from projects where id = ?1)",
@@ -1288,7 +1290,6 @@ impl Store {
         self.db
             .execute("delete from project_defaults where project_id = ?1", [id])
             .map_err(sql)?;
-        self.forget_claude_trust(id)?;
         self.forget_memory_sharing(id)?;
         self.db
             .execute("delete from schedules where project_id = ?1", [id])

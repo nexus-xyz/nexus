@@ -62,6 +62,12 @@ pub(crate) struct Source<'a> {
     pub folder: &'a Path,
 }
 
+/// The name of the file at `path` for the person: from `folder`, else the whole path. With `/` on every system.
+pub(crate) fn file_name(path: &Path, folder: &Path) -> String {
+    let name = path.strip_prefix(folder).unwrap_or(path).display().to_string();
+    if cfg!(windows) { name.replace('\\', "/") } else { name }
+}
+
 /// More of a text than this is no command to read in a question.
 const SHOWN: usize = 2000;
 
