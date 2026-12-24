@@ -503,7 +503,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "machines" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "machines" | "mergeBack" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1710,7 +1710,7 @@ export type SessionMerge = {
   kind: SessionMergeKind;
   /** The session's branch. */
   branch: string;
-  /** The branch of its parent. */
+  /** The branch that has its work now: of its parent, or the one the session's branch was made from. */
   into: string;
   /** The merge commit. After `merged`. */
   commit?: string | null;

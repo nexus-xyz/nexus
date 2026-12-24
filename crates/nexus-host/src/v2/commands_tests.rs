@@ -1,14 +1,18 @@
 //! Commands beyond the shared scenarios: the queue, files and questions.
 
+use std::sync::Arc;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures::FutureExt;
 use nexus_protocol::conformance::{AsyncTarget, Received};
+use nexus_protocol::ops::{self, Level};
 use serde_json::{Value, json};
 
 use super::commands::Lanes;
-use super::conformance_tests::{Host, on_a_still_clock};
+use super::conformance_tests::{Host, SCOPE, on_a_still_clock};
 use super::watch_tests::{call, frame, host};
+use crate::app_relay::AppRelay;
 
 async fn command(host: &mut Host, name: &str, mut args: Value) -> Value {
     static KEYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -472,4 +476,23 @@ fn a_session_changes_who_pays_only_with_its_agent() {
         let summary = host.server.api.workbench().threads().expect("sessions").remove(0);
         assert!(!summary.orchestration, "{summary:?}");
     });
+}
+
+/// Only the person's app merges a session's branch. What an agent holds is the credential of its tools, which opens no
+/// connection of an app, and no third-party token can have the operation.
+#[test]
+fn an_agent_cannot_merge_a_session_back() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let relay = AppRelay::bind(host.server.hub.clone(), Arc::new(Default::default)).expect("the agents' socket");
+        let held = relay.grant("a", SCOPE, "run", "me");
+        host.connect().await;
+        host.send(json!({"hello": {"protocol": 2, "token": held}})).await;
+        let refused = frame(&mut host).await;
+        assert_eq!(refused["error"]["code"], "invalid_token", "{refused}");
+        relay.close();
+    });
+    let finish = ops::TABLE.iter().find(|entry| entry.info.name == "finishSession");
+    let info = &finish.expect("finishSession").info;
+    assert_eq!((info.level, info.scope), (Level::Internal, None));
 }

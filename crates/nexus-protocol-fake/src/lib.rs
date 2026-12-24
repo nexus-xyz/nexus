@@ -217,6 +217,7 @@ impl FakeServer {
                 Feature::CommandHistory,
                 Feature::SessionLifecycle,
                 Feature::RelatedSessions,
+                Feature::MergeBack,
                 Feature::SessionCards,
                 Feature::SessionRequests,
                 Feature::WorkspaceExtras,

@@ -5210,6 +5210,22 @@ impl Workbench {
             .map_err(|error| error.to_string())?
     }
 
+    /// Whether an agent is mid-turn in this project's folder, or in another project whose folder holds `dir` or sits
+    /// inside it (a repository that is also its own project): it would see its files change under it.
+    pub(crate) fn agents_work_in(&self, project_id: &str, dir: &Path) -> Result<bool> {
+        Ok(self.threads()?.iter().any(|thread| {
+            thread.worktree.is_none()
+                && self.is_live(&thread.id)
+                && thread.status != ThreadStatus::Idle
+                && (thread.project_id == project_id
+                    || self
+                        .record(&thread.id)
+                        .ok()
+                        .and_then(|other| self.workdir(&other))
+                        .is_some_and(|folder| overlaps(&folder, dir)))
+        }))
+    }
+
     /// Checks out another local branch in the session's project folder (or `repo` inside it). A session with its own
     /// worktree keeps its branch, and no agent in that folder may be mid-turn; git refuses, changing nothing, to
     /// overwrite uncommitted work.
@@ -5219,20 +5235,7 @@ impl Workbench {
             return Err("A session with its own worktree keeps its branch.".into());
         }
         let dir = self.git_folder(thread_id, repo)?;
-        // Mid-turn agents in this project, or in another project whose folder holds this one or sits inside it (a
-        // repository that is also its own project), would see their files change under them.
-        let busy = self.threads()?.iter().any(|thread| {
-            thread.worktree.is_none()
-                && self.is_live(&thread.id)
-                && thread.status != ThreadStatus::Idle
-                && (thread.project_id == record.summary.project_id
-                    || self
-                        .record(&thread.id)
-                        .ok()
-                        .and_then(|other| self.workdir(&other))
-                        .is_some_and(|folder| overlaps(&folder, &dir)))
-        });
-        if busy {
+        if self.agents_work_in(&record.summary.project_id, &dir)? {
             return Err("Wait for the agents in this folder to finish their turns.".into());
         }
         let name = name.to_string();
