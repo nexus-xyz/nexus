@@ -24,6 +24,7 @@ use crate::event::notice::legacy;
 use crate::event::{Cut, Decision, NoticeKind, Resumed, StoredEvent, ThreadStatus, TurnStatus, WbEvent};
 use crate::store::ThreadRecord;
 use crate::{ByNexus, CONTINUE, SendContext, UpdateActivity, Workbench, now_ms};
+use nexus_task::SpawnBoxed;
 
 /// What `recover` says on a session that was working when the host died.
 const CLOSED_NOTICE: &str = "Nexus closed while this session was working.";
