@@ -375,7 +375,12 @@ async fn session_key_mint_controls_launch_and_closes_refused_sessions() {
                 assert!(started.is_ok(), "{kind} {case} did not start");
             } else {
                 let message = started.expect_err("refused launch");
-                assert!(message.contains("session key"), "{kind} {case}: {message}");
+                let reason = if matches!(case, "unavailable" | "transport error") {
+                    "Nexus can't be reached"
+                } else {
+                    "session key"
+                };
+                assert!(message.contains(reason), "{kind} {case}: {message}");
                 if kind == "cloud" && local_starts {
                     assert!(message.contains("Start a local session"), "{case}: {message}");
                 }
