@@ -72,6 +72,12 @@ export interface SetupTerminal {
   agentInputs?: string[];
 }
 
+/** A schedule and its prompt. */
+export interface SetupSchedule {
+  schedule: JsonObject;
+  prompt: string;
+}
+
 export interface Setup {
   token?: string;
   tokenExpiresMs?: number;
@@ -83,6 +89,8 @@ export interface Setup {
   orgs?: JsonObject[];
   /** The projects the person can see. */
   projects?: JsonObject[];
+  /** The schedules of the engine's computer, for a fake: a real engine makes its own. */
+  schedules?: SetupSchedule[];
   start?: SetupStart;
   /** The server is a computer's engine that opened the connection itself. The scenario is Gateway. */
   connectsOut?: boolean;

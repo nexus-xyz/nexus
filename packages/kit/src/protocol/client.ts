@@ -81,7 +81,8 @@ export type Status =
 
 /** Calls about the connection they go out on. On the next one they mean something else, or nothing. */
 const OF_ONE_CONNECTION = new Set<string>([
-  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchSession", "watchSessions",
+  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchSchedules", "watchSession",
+  "watchSessions",
 ] satisfies OperationName[]);
 const READS = new Set<string>(
   OPERATIONS.filter((operation) => !operation.idempotencyKey && !OF_ONE_CONNECTION.has(operation.name)).map(({ name }) => name),

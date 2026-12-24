@@ -15,11 +15,12 @@ use super::{CallCommand, Connection, Link, Ping, WatchKey};
 use crate::client::CallError;
 
 /// Calls about the connection they go out on. On the next one they mean something else, or nothing.
-const OF_ONE_CONNECTION: [&str; 6] = [
+const OF_ONE_CONNECTION: [&str; 7] = [
     "answerUiRequest",
     "refreshAuth",
     "unwatch",
     "watchAccount",
+    "watchSchedules",
     "watchSession",
     "watchSessions",
 ];

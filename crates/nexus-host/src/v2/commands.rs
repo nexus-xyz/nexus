@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, project, read};
-use super::{agent_work, extras, project_settings};
+use super::{agent_work, extras, project_settings, schedules};
 use crate::server::Peer;
 
 /// The operations this host offers that change something.
@@ -106,6 +106,7 @@ pub(super) fn is_command(name: &str) -> bool {
         extras::COMMANDS,
         agent_work::COMMANDS,
         project_settings::COMMANDS,
+        schedules::COMMANDS,
     ]
     .iter()
     .any(|commands| commands.contains(&name))
@@ -121,6 +122,11 @@ fn lane(call: &Call) -> String {
         format!("new\n{}", field("idempotencyKey"))
     } else if call.call == ops::AddProject::INFO.name || project_settings::COMMANDS.contains(&call.call.as_str()) {
         "projects".to_owned()
+    } else if call.call == ops::RunSchedule::INFO.name {
+        // It waits for a session to start, and a change that stops a schedule never waits behind it.
+        format!("new\n{}", field("idempotencyKey"))
+    } else if schedules::COMMANDS.contains(&call.call.as_str()) {
+        "schedules".to_owned()
     } else if call.call == ops::SetProjectCommands::INFO.name {
         // It can name a project alone, and the last list the app sent is the one that stays.
         "project commands".to_owned()
@@ -556,6 +562,7 @@ impl Client {
             name if extras::COMMANDS.contains(&name) => self.change_extras(call).await,
             name if agent_work::COMMANDS.contains(&name) => self.change_agent_work(call).await,
             name if project_settings::COMMANDS.contains(&name) => self.change_project(call).await,
+            name if schedules::COMMANDS.contains(&name) => self.change_schedules(call).await,
             name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
             name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,
             name if name == ops::UndoAppAction::INFO.name => self.undo_action(call).await,

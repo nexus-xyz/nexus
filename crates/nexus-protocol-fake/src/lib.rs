@@ -31,6 +31,7 @@ mod own_computer;
 mod project_settings;
 mod queue;
 mod related;
+mod schedules;
 #[cfg(not(target_family = "wasm"))]
 pub mod serve;
 mod start;
@@ -42,11 +43,12 @@ mod workspace_calls;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use nexus_protocol::args::WatchSessionsArgs;
-use nexus_protocol::conformance::{Received, Setup, SetupStart, SetupWorkspace, Target};
+use nexus_protocol::conformance::{Received, Setup, SetupSchedule, SetupStart, SetupWorkspace, Target};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::extras::ProjectCommand;
 use nexus_protocol::hello::{Auth, Feature, Limits, PROTOCOL_VERSION, ServerHello, ServerInfo, ServerKind};
 use nexus_protocol::rows::{Org, Project};
+use nexus_protocol::schedules::Schedule;
 use nexus_protocol::wire::Time;
 use nexus_protocol::workspace::{ChangedFile, WatchSessionChangesArgs};
 use serde_json::{Map, Value, json};
@@ -98,6 +100,8 @@ enum Follows {
     Terminal(String),
     /// The person's organizations and projects, which stay as the setup has them.
     Account,
+    /// The schedules it sent last.
+    Schedules(Vec<Schedule>),
     /// The rows a filter takes, and each row it sent last, by id.
     Sessions {
         filter: WatchSessionsArgs,
@@ -148,6 +152,8 @@ pub struct FakeServer {
     projects: Vec<Project>,
     /// By the project's id.
     kept_projects: BTreeMap<String, project_settings::Kept>,
+    schedules: Vec<SetupSchedule>,
+    schedule_counter: u64,
     /// The tools that wait for an app.
     ui_waits: Vec<UiWait>,
     limits: Limits,
@@ -179,6 +185,7 @@ impl FakeServer {
             terminal_counter: 100,
             session_counter: 100,
             attachment_counter: 100,
+            schedule_counter: 100,
             next_sub: 1,
             ..FakeServer::default()
         }
@@ -214,6 +221,7 @@ impl FakeServer {
                 Feature::SessionDetails,
                 Feature::ProjectSettings,
                 Feature::Folders,
+                Feature::Schedules,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
@@ -292,7 +300,7 @@ impl FakeServer {
                 Follows::Events(_) => json!({"session": watch.session, "after": watch.read}),
                 Follows::Changes { .. } => json!({"session": watch.session}),
                 Follows::Terminal(terminal) => json!({"session": watch.session, "terminal": terminal}),
-                Follows::Account | Follows::Sessions { .. } => json!({}),
+                Follows::Account | Follows::Schedules(_) | Follows::Sessions { .. } => json!({}),
             };
             self.push(json!({"event": "lagged", "sub": sub, "payload": payload}), None, None);
         }
@@ -372,6 +380,7 @@ impl Target for FakeServer {
         self.start = setup.start.clone().unwrap_or_default();
         self.orgs.clone_from(&setup.orgs);
         self.projects.clone_from(&setup.projects);
+        self.schedules.clone_from(&setup.schedules);
         self.connects_out = setup.connects_out;
         for start in &setup.sessions {
             let row = start.row.as_object().cloned().unwrap_or_else(Map::new);

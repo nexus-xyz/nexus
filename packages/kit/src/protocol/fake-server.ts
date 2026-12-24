@@ -1,11 +1,12 @@
 // An in-memory core protocol server with a fake clock and a fake engine, for tests. It is the twin of the Rust fake
 // (crates/nexus-protocol-fake): both play every scenario in crates/nexus-protocol/conformance. It keeps no byte
 // limit and does not merge waiting deltas: a queue fills by message count only.
-import type { Json, JsonObject, Received, Setup, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
+import type { Json, JsonObject, Received, Setup, SetupSchedule, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { changeAgentWork, readAgentWork } from "./fake-agent-work";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { FakeProjects } from "./fake-projects";
 import { type Answer, Refusal } from "./fake-refusal";
+import { FakeSchedules, schedulesChange } from "./fake-schedules";
 import { refused, resolveStart } from "./fake-start";
 import { changeQueue, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
 import { FakeTerminal } from "./fake-terminals";
@@ -54,6 +55,14 @@ const INTERNAL = new Set([
   "getProjectSettings",
   "updateProject",
   "removeProject",
+  "listSchedules",
+  "watchSchedules",
+  "getSchedule",
+  "addSchedule",
+  "updateSchedule",
+  "deleteSchedule",
+  "runSchedule",
+  "setScheduleWebhook",
   "signInEngine",
   "deleteSession",
   "startFromSession",
@@ -92,6 +101,10 @@ const CHANGES_STATE = new Set([
   "addProject",
   "updateProject",
   "removeProject",
+  "addSchedule",
+  "updateSchedule",
+  "deleteSchedule",
+  "runSchedule",
   "sendSessionMessage",
   "changeQueuedMessage",
   "answerSessionPrompt",
@@ -142,6 +155,14 @@ const REQUIRED: Record<string, string[]> = {
   getProjectSettings: ["project"],
   updateProject: ["project"],
   removeProject: ["project"],
+  listSchedules: [],
+  watchSchedules: [],
+  getSchedule: ["schedule"],
+  addSchedule: ["project", "prompt", "when"],
+  updateSchedule: ["schedule"],
+  deleteSchedule: ["schedule"],
+  runSchedule: ["schedule"],
+  setScheduleWebhook: ["schedule", "on"],
   signInEngine: ["gateway", "token", "org"],
   listSessions: [],
   watchSessions: [],
@@ -292,6 +313,7 @@ interface Watch {
   follows:
     | { kind: "events"; queue: string }
     | { kind: "account" }
+    | { kind: "schedules"; told: JsonObject[] }
     | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
     | ({ kind: "sessions" } & ListWatch);
@@ -371,6 +393,7 @@ export class FakeServer implements Target {
   private start: SetupStart = {};
   private account: Pick<Setup, "orgs" | "projects"> = {};
   private projects = new FakeProjects([]);
+  private schedules = this.schedulesOf([]);
   private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
@@ -389,8 +412,13 @@ export class FakeServer implements Target {
     this.start = setup.start ?? {};
     this.account = { orgs: setup.orgs ?? [], projects: setup.projects ?? [] };
     this.projects = new FakeProjects(setup.projects ?? []);
+    this.schedules = this.schedulesOf(setup.schedules ?? []);
     this.connectsOut = setup.connectsOut ?? false;
     for (const session of setup.sessions ?? []) this.add(session);
+  }
+
+  private schedulesOf(schedules: SetupSchedule[]): FakeSchedules {
+    return new FakeSchedules([...schedules], () => this.now(), (id) => this.projects.nameOf(id));
   }
 
   /** One more session. Each watch on the list hears of it. */
@@ -580,7 +608,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "schedules"],
       limits: this.limits,
       now: this.now(),
     };
@@ -712,6 +740,21 @@ export class FakeServer implements Target {
         });
         return { sub };
       }
+      case "watchSchedules": {
+        const sub = this.newSub();
+        after.push(() => {
+          const told = this.schedules.list();
+          this.app.watches.set(sub, { session: "", follows: { kind: "schedules", told }, read: 0 });
+          this.sendTo(sub, "schedulesChanged", { reset: true, schedules: told, removed: [] });
+        });
+        return { sub };
+      }
+      case "listSchedules":
+        return { schedules: this.schedules.list() };
+      case "getSchedule":
+        return this.schedules.get(args);
+      case "setScheduleWebhook":
+        return this.schedules.webhook(args);
       case "watchSessions": {
         const sub = this.newSub();
         after.push(() => {
@@ -778,7 +821,15 @@ export class FakeServer implements Target {
     if (name === "uploadAttachment") return this.upload(args);
     if (name === "addProject") return this.projects.add(args);
     if (name === "updateProject") return this.projects.update(args);
-    if (name === "removeProject") return this.projects.remove(args);
+    if (name === "removeProject") {
+      const removed = this.projects.remove(args);
+      this.schedules.without(args.project);
+      return removed;
+    }
+    if (name === "addSchedule") return this.schedules.add(args);
+    if (name === "updateSchedule") return this.schedules.update(args);
+    if (name === "deleteSchedule") return this.schedules.remove(args);
+    if (name === "runSchedule") return this.runSchedule(args, after);
     if (name === "setProjectCommands") return this.commands.set(this.namedProject(args), args.commands);
     const session = this.session(args.session);
     const sessionId = String(args.session);
@@ -1000,23 +1051,26 @@ export class FakeServer implements Target {
     }
     const { start } = resolveStart(this.start, args, this.app.thirdParty);
     if (!attachments.every((id) => this.attachments.has(id))) throw refused("attachments");
+    const value = (field: string): Json => start[field]?.value ?? null;
+    const shown = { title: text, where: value("where"), project: String(args.project), agent: value("agent"), model: value("model") };
+    const { row, turn } = this.newSession(shown, text, after);
+    return { row, start, turn };
+  }
+
+  /** A session that starts with `text`. */
+  private newSession(shown: JsonObject, text: string, after: (() => void)[]): { row: JsonObject; turn: string } {
     const id = `cs_${this.sessionCounter++}`;
     const turn = `tu_${this.turnCounter++}`;
-    const value = (field: string): Json => start[field]?.value ?? null;
     const session = this.emptySession({
       id,
       kind: "code",
-      title: text,
       state: "running",
-      where: value("where"),
       org: null,
-      project: String(args.project),
-      agent: value("agent"),
-      model: value("model"),
       parent: null,
       archived: false,
       createdAt: this.now(),
       updatedAt: this.now(),
+      ...shown,
     });
     session.turns.set(turn, { id: turn, state: "queued" });
     const row = this.row(session);
@@ -1025,7 +1079,15 @@ export class FakeServer implements Target {
       this.happen({ session: id, event: { kind: "user", text } });
       this.happen({ session: id, turn, event: { kind: "turnStart", turnId: turn } });
     });
-    return { row, start, turn };
+    return { row, turn };
+  }
+
+  private runSchedule(args: JsonObject, after: (() => void)[]): JsonObject {
+    const kept = this.schedules.run(args);
+    const { title, project, agent, model = null } = kept.schedule;
+    const { row } = this.newSession({ title, where: { kind: "local" }, project, agent, model }, kept.prompt, after);
+    this.schedules.ran(kept, String((row as JsonObject).id));
+    return { row };
   }
 
   private startFrom(source: string, session: Session, start: JsonObject, after: (() => void)[]): JsonObject {
@@ -1211,6 +1273,19 @@ export class FakeServer implements Target {
   private sendChanges(): void {
     this.sendQueues();
     this.sendLists();
+    this.sendSchedules();
+  }
+
+  private sendSchedules(): void {
+    const now = this.schedules.list();
+    this.each(() => {
+      for (const [sub, { follows }] of [...this.app.watches]) {
+        if (follows.kind !== "schedules") continue;
+        const change = schedulesChange(follows.told, now);
+        follows.told = now;
+        if (change) this.sendTo(sub, "schedulesChanged", change);
+      }
+    });
   }
 
   private sendQueues(): void {

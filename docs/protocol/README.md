@@ -131,6 +131,7 @@ The server answers:
 - A server lists `agentWork` when it offers the operations on the work of a session's agent.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
 - An engine lists `folders` when it offers `listFolders`.
+- An engine lists `schedules` when it offers the operations on scheduled sessions.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -172,6 +173,15 @@ Local engine:
   nothing. The `setup` script runs in each new worktree of the project, as the person. The folder itself stays as it is.
 - With `folders`, that app also shows the folders of the engine's computer with `listFolders`, for the person who looks
   for one to add. It reads names, branches and projects, and no file's content.
+- With `schedules`, that app also keeps the scheduled sessions of the engine's computer.
+  - A schedule is a prompt on a project. It starts a new session at its times, by its webhook or with `runSchedule`.
+  - It runs only while Nexus, or its background service, is open on that computer.
+    With `catchUp`, a time that passed while it was closed runs once later.
+  - An agent has no token for these calls. A schedule that an agent adds with its own tool can wait for the person,
+    and then has `waitsForPerson`.
+  - `setScheduleWebhook` answers with a new token. No other answer or push has it.
+    The call takes no `idempotencyKey`, so the token is in no kept answer.
+  - A schedule with `newer` or `movedToBot` does not run here. The app can still turn it off, and delete a `newer` one.
 - An engine that starts with no app connected reads the sign-in and settings the Nexus app saved on that computer.
   It only reads them. A sign-in from a connected app replaces it.
 - A change of organization applies to new sessions only.
@@ -206,6 +216,14 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `getProjectSettings` | A project's name, whether it is pinned or archived, and its setup script. | engine | none | internal |
 | `updateProject` | Renames a project, pins it, archives it, or changes its setup script. | engine | none | internal |
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
+| `listSchedules` | The scheduled sessions of the engine's computer. | engine | none | internal |
+| `watchSchedules` | The same schedules, then each change. | engine | none | internal |
+| `getSchedule` | A schedule and its prompt. | engine | none | internal |
+| `addSchedule` | Adds a schedule. | engine | none | internal |
+| `updateSchedule` | Changes a schedule, or turns it on or off. | engine | none | internal |
+| `deleteSchedule` | Deletes a schedule. The sessions it started stay. | engine | none | internal |
+| `runSchedule` | Starts a run now, also of a schedule that is off, and gives the row of its session. | engine | none | internal |
+| `setScheduleWebhook` | Turns a schedule's webhook on with a new token, or off. | engine | none | internal |
 | `watchAccount` | Organizations and projects, then each change. | Gateway | `org.read` | beta |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
 | `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |
@@ -486,6 +504,7 @@ Rules:
 ### Lists
 
 `watchSessions` sends `sessionsChanged` pushes, and `watchAccount` sends `accountChanged` pushes.
+`watchSchedules` sends `schedulesChanged` pushes. Each one is whole, with no `more`, and has `schedules` for `rows`.
 The first pushes carry `reset: true` and the whole list in pages, with `more: true` until the last page.
 Later pushes carry `rows`, to add or replace, and `removed`, a list of ids.
 After a reconnect, watch again and replace your list.
@@ -980,4 +999,4 @@ An error is the object that Gateway's REST API returns under `error`:
 - Starting a session on a person's computer from another device.
 - Isolated environments for agents, and batch jobs across machines.
   Version 2 leaves room: `where.kind` is open, rows carry `parent`, and a new feature can add operations.
-- Worktrees, project settings, pull request links, schedules, voice and presence.
+- Worktrees, project settings, pull request links, voice and presence.

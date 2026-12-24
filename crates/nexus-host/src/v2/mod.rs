@@ -37,6 +37,9 @@ mod played_folder;
 mod project_settings;
 #[cfg(test)]
 mod row_facts_tests;
+mod schedules;
+#[cfg(test)]
+mod schedules_tests;
 #[cfg(test)]
 mod security_tests;
 #[cfg(test)]
@@ -171,6 +174,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::SessionDetails,
         Feature::ProjectSettings,
         Feature::Folders,
+        Feature::Schedules,
     ];
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {

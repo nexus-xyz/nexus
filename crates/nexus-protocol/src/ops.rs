@@ -12,6 +12,7 @@ use crate::folders::*;
 use crate::project_settings::*;
 use crate::related::*;
 use crate::requests::*;
+use crate::schedules::*;
 use crate::start::*;
 use crate::terminals::*;
 use crate::workspace::*;
@@ -142,6 +143,7 @@ const WORKSPACE_EXTRAS: Option<&str> = Some("workspaceExtras");
 const AGENT_WORK: Option<&str> = Some("agentWork");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
+const SCHEDULES: Option<&str> = Some("schedules");
 const TERMINALS: Option<&str> = Some("terminals");
 const SESSION_CARDS: Option<&str> = Some("sessionCards");
 const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
@@ -190,6 +192,41 @@ operations! {
     /// Takes a project off the list and archives its sessions. Its folder stays.
     RemoveProject = "removeProject" (RemoveProjectArgs => Empty) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: true, pushes: []
+    }
+    /// The scheduled sessions of the engine's computer.
+    ListSchedules = "listSchedules" (Empty => ListSchedulesAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: false, pushes: []
+    }
+    /// The same schedules, then each change.
+    WatchSchedules = "watchSchedules" (Empty => WatchAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: false,
+        pushes: ["schedulesChanged", "lagged", "subscriptionEnded"]
+    }
+    /// A schedule and its prompt.
+    GetSchedule = "getSchedule" (GetScheduleArgs => GetScheduleAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: false, pushes: []
+    }
+    /// Adds a schedule.
+    AddSchedule = "addSchedule" (AddScheduleArgs => ScheduleAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: true, pushes: []
+    }
+    /// Changes a schedule, or turns it on or off.
+    UpdateSchedule = "updateSchedule" (UpdateScheduleArgs => ScheduleAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: true, pushes: []
+    }
+    /// Deletes a schedule. The sessions it started stay.
+    DeleteSchedule = "deleteSchedule" (ScheduleCommandArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: true, pushes: []
+    }
+    /// Starts a run now, also of a schedule that is off, and gives the row of its session.
+    RunSchedule = "runSchedule" (ScheduleCommandArgs => RowAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: true, pushes: []
+    }
+    // It takes no idempotencyKey: a server keeps the answer that goes with a key, and this one has a secret. A second
+    // call makes another token, so a lost answer needs no more than that.
+    /// Turns a schedule's webhook on with a new token, or off.
+    SetScheduleWebhook = "setScheduleWebhook" (SetScheduleWebhookArgs => SetScheduleWebhookAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: false, pushes: []
     }
     /// Organizations and projects, then each change.
     WatchAccount = "watchAccount" (Empty => WatchAnswer) {
@@ -515,6 +552,7 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
     ("sessionsChanged", |g| {
         g.subschema_for::<crate::session::SessionsChanged>()
     }),
+    ("schedulesChanged", |g| g.subschema_for::<SchedulesChanged>()),
     ("accountChanged", |g| {
         g.subschema_for::<crate::session::AccountChanged>()
     }),

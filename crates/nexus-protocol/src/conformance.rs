@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::rows::{Org, Project};
+use crate::schedules::Schedule;
 
 /// One scenario file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,12 +101,22 @@ pub struct Setup {
     /// The projects the person can see.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<Project>,
+    /// The schedules of the engine's computer, for a fake: a real engine makes its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<SetupSchedule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<SetupStart>,
     /// The server is a computer's engine, with remote control on, and it opened the connection itself. The scenario is
     /// Gateway. `token` stays the one that apps on the computer use.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub connects_out: bool,
+}
+
+/// A schedule and its prompt.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupSchedule {
+    pub schedule: Schedule,
+    pub prompt: String,
 }
 
 /// What new sessions follow. A start's field comes from the intent, then the project, then the person. Fields have
@@ -612,6 +623,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "engine/03-project-commands",
     "engine/04-project-settings",
     "engine/05-list-folders",
+    "engine/09-schedules",
     "start/01-resolve",
     "start/02-refused",
     "start/03-narrowed",

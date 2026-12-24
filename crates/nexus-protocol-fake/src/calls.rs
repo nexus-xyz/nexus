@@ -32,6 +32,14 @@ const OFFERED: &[&str] = &[
     "getProjectSettings",
     "updateProject",
     "removeProject",
+    "listSchedules",
+    "watchSchedules",
+    "getSchedule",
+    "addSchedule",
+    "updateSchedule",
+    "deleteSchedule",
+    "runSchedule",
+    "setScheduleWebhook",
     "signInEngine",
     "listSessions",
     "watchSessions",
@@ -99,6 +107,8 @@ pub(crate) enum Effect {
     CatchUp { sub: u32, session: String, after: u64 },
     /// The first push of a new watch on the person's organizations and projects.
     Account { sub: u32 },
+    /// The first push of a new watch on the schedules.
+    Schedules { sub: u32 },
     /// The first pushes of a new watch on the list.
     List { sub: u32, filter: WatchSessionsArgs },
     /// The session's turn stops.
@@ -252,6 +262,14 @@ impl FakeServer {
             "getSessionConnection" => self.session_connection(args),
             "listFolders" => self.list_folders(args),
             "getProjectSettings" => self.project_settings(args),
+            "listSchedules" => self.list_schedules(args),
+            "getSchedule" => self.get_schedule(args),
+            "setScheduleWebhook" => self.set_webhook(args),
+            "watchSchedules" => {
+                let sub = self.new_sub()?;
+                after.push(Effect::Schedules { sub });
+                Ok(json!({"sub": sub}))
+            }
             _ => self.read_workspace(name, args, after),
         }
     }
@@ -485,6 +503,10 @@ impl FakeServer {
             "addProject" => self.add_project(args),
             "updateProject" => self.update_project(args),
             "removeProject" => self.remove_project(args),
+            "addSchedule" => self.add_schedule(args),
+            "updateSchedule" => self.update_schedule(args),
+            "deleteSchedule" => self.delete_schedule(args),
+            "runSchedule" => self.run_schedule(args, after),
             "uploadAttachment" => self.upload(args),
             "createSession" => self.create_session(args, after),
             "writeSessionUpload" => self.write_upload(args, after),
@@ -632,6 +654,7 @@ impl FakeServer {
                 );
             }
             Effect::Account { sub } => self.start_account(sub),
+            Effect::Schedules { sub } => self.start_schedules(sub),
             Effect::List { sub, filter } => self.start_list(sub, filter),
             Effect::Interrupt(session) => self.interrupt(&session),
             Effect::RunQueue(session) => self.run_queue(&session),

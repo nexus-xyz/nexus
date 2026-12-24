@@ -292,6 +292,8 @@ impl Host {
         let config = Config {
             scope: SCOPE.into(),
             terminal: true,
+            // A free port, so a schedule can have a webhook.
+            trigger_port: Some(0),
             ..Config::default()
         };
         let workbench = Workbench::new(Store::in_memory().expect("store"), host.clone(), config).expect("workbench");
