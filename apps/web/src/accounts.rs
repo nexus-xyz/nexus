@@ -113,11 +113,11 @@ impl NexusWeb {
             cx.notify();
             return;
         }
-        self.leave_for(self.account_path(org.segment()), cx);
+        self.leave_for(self.links.account(org.segment()), cx);
     }
 
     /// Opens another page of nexus.inc in this tab.
-    fn leave_for(&mut self, target: String, cx: &mut Context<Self>) {
+    pub(crate) fn leave_for(&mut self, target: String, cx: &mut Context<Self>) {
         self.shell.org_menu = None;
         cx.notify();
         #[cfg(target_family = "wasm")]

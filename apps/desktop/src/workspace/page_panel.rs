@@ -1659,7 +1659,7 @@ impl Workspace {
         fetch(cx, request, move |this, answer, cx| {
             let session = answer.and_then(|answer| {
                 SessionSummary::from_json(&answer["session"])
-                    .ok_or_else(|| "Gateway sent no chat for the copy.".to_string())
+                    .ok_or_else(|| "Gateway sent no session for the copy.".to_string())
             });
             if let Some(panel) = this.page.as_mut().filter(|panel| panel.board_busy.is_some()) {
                 panel.board_busy = None;
@@ -1793,7 +1793,7 @@ impl Workspace {
                 let instruction = crate::model::text(&asked, "instruction");
                 session
                     .zip(instruction)
-                    .ok_or_else(|| "Gateway sent no chat for it.".to_string())
+                    .ok_or_else(|| "Gateway sent no session for it.".to_string())
             });
             // A page opened since keeps its own bar.
             if let Some(panel) = this

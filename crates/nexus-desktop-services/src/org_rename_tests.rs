@@ -61,6 +61,37 @@ fn rename(from: &str, to: &str) -> Rename {
     }
 }
 
+/// #2381: `carry` deletes the old handle's project link rows, which the window wrote under the Projects mode's key.
+#[test]
+fn a_rename_deletes_the_old_handles_project_link_rows() {
+    let (_temp, dirs) = dirs();
+    let link = |handle: &str, local: &str| {
+        db(&dirs)
+            .execute(
+                "insert into project_links (gateway, gateway_project_id, repo_key, local_project_id, manual, linked_at, rev)
+                 values (?1, 'web', 'github.com/acme/web', ?2, 1, 1, 1)",
+                [format!("{GW}|person-1|{handle}"), local.to_string()],
+            )
+            .expect("test setup");
+    };
+    link("nexus-old", "l1");
+    link("nexus-xyz", "l2");
+    let count = |handle: &str| -> i64 {
+        db(&dirs)
+            .query_row(
+                "select count(*) from project_links where gateway = ?1",
+                [format!("{GW}|person-1|{handle}")],
+                |row| row.get(0),
+            )
+            .expect("test setup")
+    };
+
+    assert!(carry(&dirs, &rename("nexus-old", "nexus-xyz")).complete);
+
+    assert_eq!(count("nexus-old"), 0);
+    assert_eq!(count("nexus-xyz"), 1, "the new handle's row stays");
+}
+
 const SECTIONS: &str = r#"{"projects":[{"id":"p1"}],"filed":{"c1":"plain:p1"},
   "sections":[{"id":"default","name":"General"},{"id":"s2","name":"Q4"}]}"#;
 

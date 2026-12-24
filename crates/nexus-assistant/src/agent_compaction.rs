@@ -15,6 +15,8 @@ use crate::agent::Turn;
 pub const COMPACTION_PATH: &str = "/agent/compaction";
 /// The line the thread shows where earlier turns were summarised.
 pub const MARKER_LABEL: &str = "Earlier turns were summarised";
+/// What the thread says when a conversation could not be summarised, over Try again.
+pub const FAILED: &str = "Couldn't compact the conversation.";
 /// What the switch's row says.
 pub const SWITCH_LABEL: &str = "Summarise long conversations";
 

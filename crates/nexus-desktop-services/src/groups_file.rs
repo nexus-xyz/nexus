@@ -4,9 +4,9 @@
 //! writes it.
 //!
 //! A save runs on the UI thread and the move on a background task, so a save waits for the move only
-//! [`SAVE_WAIT`]. Past that it fails, as any failed save does: the window says so and keeps a folder pick unsaved for
-//! its next save, and the moved groups it reloads replace its other changes. A save behind another window's save
-//! still waits for it.
+//! [`SAVE_WAIT`]. Past that it fails, as any failed save does: the window says so and keeps the change on screen. When
+//! the move ends, the window reads the moved groups, applies its unsaved changes on them and saves
+//! (`GroupsState::reload_with` in the desktop app). A save behind another window's save still waits for it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};

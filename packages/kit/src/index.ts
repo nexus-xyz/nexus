@@ -13,6 +13,8 @@ export * from "./after-the-fact";
 export * from "./agent-writes";
 export * from "./api";
 export * from "./artifacts";
+export * from "./bots";
+export * from "./bots-client";
 export * from "./core-client";
 export * from "./code-control-types";
 export * from "./computer-types";

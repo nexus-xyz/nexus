@@ -30,6 +30,9 @@ nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 # The pieces a page is drawn with (`src/ui.rs`).
 nexus-desktop-settings = { path = "../nexus-desktop-settings" }
+# The Assistant's conversation: its rules, and what it is drawn with (`src/agent.rs`).
+nexus-assistant.workspace = true
+nexus-desktop-assistant = { path = "../nexus-desktop-assistant" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 nexus-desktop-models = { path = "../nexus-desktop-models" }
 nexus-desktop-composer = { path = "../nexus-desktop-composer" }

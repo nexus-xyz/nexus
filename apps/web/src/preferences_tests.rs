@@ -127,3 +127,24 @@ fn the_switchers_key_opens_no_menu_that_settings_hide(cx: &mut TestAppContext) {
         "with the sidebar back, it opens"
     );
 }
+
+#[gpui_kit::test]
+fn a_picked_theme_draws_the_page_and_the_arrow_keys_pick_the_next(cx: &mut TestAppContext) {
+    let (_app, _server, _, cx) = signed_in(Some("cs_1"), cx);
+    let dark = |cx: &mut VisualTestContext| cx.update(|window, cx| crate::shell::palette(window, cx).dark);
+    click("open-settings", cx);
+    click("theme-Dark", cx);
+    assert!(dark(cx));
+    click("theme-Light", cx);
+    assert!(!dark(cx));
+    // From Light to Dark, and round to System.
+    cx.simulate_keystrokes("right");
+    draw(cx);
+    assert!(dark(cx), "the next card is picked");
+    cx.simulate_keystrokes("right");
+    draw(cx);
+    assert_eq!(
+        cx.read(crate::shell::theme),
+        nexus_desktop_ui::palette::ThemeChoice::System
+    );
+}
