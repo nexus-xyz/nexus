@@ -419,7 +419,8 @@ fn the_real_book_checks_the_eval_s_quotes_with_none_wrongly_verified() {
         }
     }
     println!(
-        "all: {} citations, {} verified, {} check on the page, {} not found; {near_only} of the verified only by a near match",
+        "SCORE all: {} citations, {} verified, {} check on the page, {} not found, {near_only} wrongly verified (verified, \
+         but its words are not on the cited page letter for letter: a near match to read against the page)",
         total.iter().sum::<usize>(),
         total[0],
         total[1],

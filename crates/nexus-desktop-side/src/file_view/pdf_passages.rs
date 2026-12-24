@@ -296,7 +296,7 @@ fn note_id(prefix: &str, id: &NoteId) -> ElementId {
 
 /// The glyphs of page `page` (from 0) as the view has them: on the canvas in points, one page at a time in the drawn
 /// page's pixels (the page shown only). None while its text has not come.
-fn glyphs_of(pdf: &PdfPages, page: usize) -> Option<&[PageGlyph]> {
+pub(super) fn glyphs_of(pdf: &PdfPages, page: usize) -> Option<&[PageGlyph]> {
     if pdf.mode == ReadMode::OnePage {
         (page + 1 == pdf.page && !pdf.glyphs.is_empty()).then_some(pdf.glyphs.as_slice())
     } else {
@@ -306,7 +306,7 @@ fn glyphs_of(pdf: &PdfPages, page: usize) -> Option<&[PageGlyph]> {
 
 /// How many of `glyphs_of`'s units make a point on page `page` (from 0): 1 on the canvas, one page at a time the scale
 /// the page is drawn at.
-fn units_per_point(pdf: &PdfPages, page: usize) -> Option<f32> {
+pub(super) fn units_per_point(pdf: &PdfPages, page: usize) -> Option<f32> {
     if pdf.mode != ReadMode::OnePage {
         return Some(1.);
     }
@@ -316,7 +316,7 @@ fn units_per_point(pdf: &PdfPages, page: usize) -> Option<f32> {
 }
 
 /// The size in points of page `page` (from 0), as the view has it.
-fn page_size(pdf: &PdfPages, page: usize) -> Option<[f32; 2]> {
+pub(super) fn page_size(pdf: &PdfPages, page: usize) -> Option<[f32; 2]> {
     if pdf.mode == ReadMode::OnePage {
         let (sheets, _) = pdf.drawn.as_ref()?;
         let sheet = sheets.iter().find(|sheet| sheet.page == page + 1)?;
