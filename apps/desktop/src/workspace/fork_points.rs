@@ -42,14 +42,16 @@ pub(super) struct Forking {
 /// The stretches of the log that a revert or a rewind undid: events with `after < seq < at`, as the workbench reads them
 /// (`reverted_spans`). A fork refuses a turn in one, and its checkpoint stays after the revert.
 fn undone(events: &[StoredEvent]) -> Vec<(i64, i64)> {
-    events
-        .iter()
-        .filter_map(|stored| match stored.event {
-            WbEvent::Revert { turn, .. } => Some((turn, stored.seq)),
-            WbEvent::Rewind { before, .. } => Some((before - 1, stored.seq)),
-            _ => None,
-        })
-        .collect()
+    let mut spans: Vec<(i64, i64)> = Vec::new();
+    for stored in events {
+        match stored.event {
+            WbEvent::Revert { turn, .. } => spans.push((turn, stored.seq)),
+            WbEvent::Rewind { before, .. } => spans.push((before - 1, stored.seq)),
+            WbEvent::RevertUndone { revert, .. } => spans.retain(|&(_, at)| at != revert),
+            _ => {}
+        }
+    }
+    spans
 }
 
 /// The points to offer, the latest first: the recorded turns after the first (0 is the folder before it) that are still

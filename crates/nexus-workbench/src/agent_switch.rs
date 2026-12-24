@@ -193,8 +193,9 @@ fn way_back(events: &[StoredEvent], target: &AgentSwitch) -> Option<(i64, String
     // From its last turn, not from the switch: a revert or rewind applies at the agent's next start, and the switch
     // drops one still pending (`conversation`), so one logged just before the switch never reached its conversation.
     // note: a move to a worktree always starts fresh; tell the conversation where it is now if that loses too much.
+    let taken_back = crate::undo_restore::taken_back(events);
     let undone = events.iter().filter(|e| e.seq > last_turn).any(|e| match &e.event {
-        WbEvent::Revert { turn, .. } => *turn < last_turn,
+        WbEvent::Revert { turn, .. } => *turn < last_turn && !taken_back.contains(&e.seq),
         WbEvent::Rewind { before, .. } => *before < at,
         event @ WbEvent::Notice { .. } => event.notice_kind() == Some(crate::event::NoticeKind::Moved),
         _ => false,
@@ -508,7 +509,14 @@ mod tests {
         assert!(!crate::interrupt::interrupted_since_message(&events));
         assert_eq!(crate::conversation(&events, SessionAgent::Codex).0, [(1, None)]);
         events.push(row(4, ended("CODEX_CURSOR")));
-        events.push(row(5, WbEvent::Revert { turn: 1, files: 0 }));
+        events.push(row(
+            5,
+            WbEvent::Revert {
+                turn: 1,
+                files: 0,
+                copy: None,
+            },
+        ));
         assert_eq!(
             crate::conversation(&events, SessionAgent::Codex).1,
             Some(crate::Rewind::Replay)
@@ -628,7 +636,14 @@ mod tests {
             way_back(&events, &claude)
         };
         // Back to where Claude left, or within Codex's turns: Claude's conversation lost nothing.
-        assert!(with(WbEvent::Revert { turn: 2, files: 1 }).is_some());
+        assert!(
+            with(WbEvent::Revert {
+                turn: 2,
+                files: 1,
+                copy: None
+            })
+            .is_some()
+        );
         assert!(
             with(WbEvent::Rewind {
                 before: 4,
@@ -637,7 +652,14 @@ mod tests {
             .is_some()
         );
         // Before Claude's last turn, before a message it read, or into another folder: it starts fresh.
-        assert_eq!(with(WbEvent::Revert { turn: 0, files: 1 }), None);
+        assert_eq!(
+            with(WbEvent::Revert {
+                turn: 0,
+                files: 1,
+                copy: None
+            }),
+            None
+        );
         assert_eq!(
             with(WbEvent::Rewind {
                 before: 1,
@@ -656,7 +678,14 @@ mod tests {
             ];
             way_back(&events, &claude)
         };
-        assert_eq!(before_switch(WbEvent::Revert { turn: 0, files: 1 }), None);
+        assert_eq!(
+            before_switch(WbEvent::Revert {
+                turn: 0,
+                files: 1,
+                copy: None
+            }),
+            None
+        );
         assert_eq!(
             before_switch(WbEvent::Rewind {
                 before: 1,
@@ -668,7 +697,14 @@ mod tests {
         let applied = vec![
             row(1, user("start")),
             row(2, turn_end()),
-            row(3, WbEvent::Revert { turn: 0, files: 1 }),
+            row(
+                3,
+                WbEvent::Revert {
+                    turn: 0,
+                    files: 1,
+                    copy: None,
+                },
+            ),
             row(4, user("again")),
             row(5, turn_end()),
             row(6, switched(SessionAgent::Claude, SessionAgent::Codex, Some("c1"))),

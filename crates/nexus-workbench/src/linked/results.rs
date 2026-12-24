@@ -2159,6 +2159,15 @@ impl Workbench {
     /// was logged after the child was saved (not a deleted session's under the same id) and names one of the child's
     /// real turn ends.
     pub(crate) fn reset_cursors(&self, thread_id: &str) -> crate::Result<()> {
+        self.put_cursors(thread_id, true)
+    }
+
+    /// After a restore was taken back: what the agent read in the turns that are back counts as read again.
+    pub(crate) fn raise_cursors(&self, thread_id: &str) -> crate::Result<()> {
+        self.put_cursors(thread_id, false)
+    }
+
+    fn put_cursors(&self, thread_id: &str, lower: bool) -> crate::Result<()> {
         let children = self.reader().children(thread_id)?;
         if children.is_empty() {
             return Ok(());
@@ -2188,7 +2197,7 @@ impl Workbench {
                 .map(|(_, seq)| *seq)
                 .max()
                 .unwrap_or(0);
-            self.store().set_delivered(id, seq, true)?;
+            self.store().set_delivered(id, seq, lower)?;
             self.emit_summary(id);
         }
         self.emit_summary(thread_id);

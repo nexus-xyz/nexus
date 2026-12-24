@@ -1036,6 +1036,37 @@ pub fn checkpoint(dir: &Path, refname: &str) -> Result<(), String> {
     git(dir, &["update-ref", refname, &commit]).map(|_| ())
 }
 
+/// The checkpoint `commit` with `more` noted as left out too: a revert to it then never deletes them.
+pub(crate) fn note_left_out(dir: &Path, commit: String, more: Vec<String>) -> Result<String, String> {
+    if more.is_empty() {
+        return Ok(commit);
+    }
+    let mut skipped = left_out(dir, &commit)?;
+    skipped.extend(more);
+    let tree = format!("{commit}^{{tree}}");
+    let mut args = vec![
+        "commit-tree",
+        tree.as_str(),
+        "-p",
+        commit.as_str(),
+        "-m",
+        "Nexus checkpoint",
+    ];
+    let note = checkpoint_scope::note(&skipped);
+    if let Some(note) = &note {
+        args.extend(["-m", note.as_str()]);
+    }
+    git_with(dir, &args, &CHECKPOINT_AUTHOR)
+}
+
+/// Checkpoints are the app's, not the person's: a fixed author, so a missing user.name never stops one.
+const CHECKPOINT_AUTHOR: [(&str, &str); 4] = [
+    ("GIT_AUTHOR_NAME", "Nexus"),
+    ("GIT_AUTHOR_EMAIL", "checkpoint@nexus.invalid"),
+    ("GIT_COMMITTER_NAME", "Nexus"),
+    ("GIT_COMMITTER_EMAIL", "checkpoint@nexus.invalid"),
+];
+
 /// How long a checkpoint may take. A session's first turn starts only after its checkpoint, so this bounds that wait.
 pub(crate) const SNAPSHOT_LIMIT: Duration = Duration::from_secs(20);
 
@@ -1047,14 +1078,8 @@ pub(crate) fn snapshot(dir: &Path) -> Result<String, String> {
 fn snapshot_until(dir: &Path, deadline: Instant) -> Result<String, String> {
     let index = std::env::temp_dir().join(format!("nexus-checkpoint-{}", uuid::Uuid::new_v4().simple()));
     let index_path = index.to_string_lossy().into_owned();
-    // Checkpoints are the app's, not the person's: a fixed author, so a missing user.name never stops one.
-    let env = [
-        ("GIT_INDEX_FILE", index_path.as_str()),
-        ("GIT_AUTHOR_NAME", "Nexus"),
-        ("GIT_AUTHOR_EMAIL", "checkpoint@nexus.invalid"),
-        ("GIT_COMMITTER_NAME", "Nexus"),
-        ("GIT_COMMITTER_EMAIL", "checkpoint@nexus.invalid"),
-    ];
+    let [name, email, by, by_email] = CHECKPOINT_AUTHOR;
+    let env = [("GIT_INDEX_FILE", index_path.as_str()), name, email, by, by_email];
     let result = (|| {
         let run = |args: &[&str], input: Option<Vec<u8>>| git_until(dir, args, &env, input, deadline);
         let head = git(dir, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok();

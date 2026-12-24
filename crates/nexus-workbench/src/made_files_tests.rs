@@ -82,7 +82,15 @@ impl Session {
             copy: format!("{checkpoints}0000000099k1"),
             checkpoints,
             made: made(&self.1, 0, self.dir()),
+            put: None,
         }
+    }
+
+    /// Takes back the restore that [`Session::plan`] did.
+    fn undo(&self) -> PlanBack {
+        let Self(_, events) = self;
+        let PlanBack { target, copy, .. } = self.plan();
+        PlanBack::undo("t", self.dir().to_path_buf(), copy, target, events)
     }
 
     fn read(&self) -> Result<Going> {
@@ -360,4 +368,61 @@ async fn a_file_that_the_copy_cannot_hold_stays_as_it_is() {
     assert_eq!(session.text(".env").as_deref(), Some("person\n"));
     let size = std::fs::metadata(session.dir().join("big.bin")).expect("a file").len();
     assert!(size > crate::checkpoint_scope::MAX_FILE);
+}
+
+#[tokio::test]
+async fn taking_a_restore_back_puts_the_files_as_they_were() {
+    let mut session = Session::new();
+    session.write("gone.txt", "old\n");
+    session.write("edited.txt", "old\n");
+    session.write("kept.txt", "old\n");
+    session.checkpoint(0);
+    for name in ["gone.txt", "edited.txt", "kept.txt"] {
+        std::fs::remove_file(session.dir().join(name)).expect("gone");
+    }
+    session.write("made.txt", "agent\n");
+    session.calls(3, "Write", "made.txt", false);
+    session.ends(10);
+    session.write("old.txt", "person\n");
+    session.plan().take(true).await.expect("restored");
+    assert_eq!(session.text("gone.txt").as_deref(), Some("old\n"));
+    // Since then, the person changed one that the restore brought back, and one more, and made one.
+    session.write("edited.txt", "person\n");
+    session.write("old.txt", "since\n");
+    session.write("since.txt", "since\n");
+    let undo = session.undo();
+    let copy = undo.copy.clone();
+    let back = undo.take(true).await.expect("taken back");
+    let stayed = ["edited.txt", "since.txt"].map(String::from).to_vec();
+    assert_eq!(back, WentBack { files: 4, stayed });
+    let text = |name: &str| session.text(name);
+    assert_eq!((text("gone.txt"), text("kept.txt")), (None, None));
+    assert_eq!(text("made.txt").as_deref(), Some("agent\n"));
+    assert_eq!(text("old.txt").as_deref(), Some("person\n"));
+    assert_eq!(text("edited.txt").as_deref(), Some("person\n"));
+    assert_eq!(text("since.txt").as_deref(), Some("since\n"));
+    let held = git::git(session.dir(), &["show", &format!("{copy}:old.txt")]);
+    assert_eq!(held.as_deref(), Ok("since"), "what it wrote over is in a copy too");
+}
+
+/// The first copy could not hold `mine.txt`, for git ignored it. The restore brought the older `.gitignore` back, so now
+/// it looks like a file that came with the restore.
+#[tokio::test]
+async fn taking_a_restore_back_never_deletes_what_the_copy_could_not_hold() {
+    let session = Session::new();
+    session.write("mine.txt", "mine\n");
+    session.write(".gitignore", "other\n");
+    session.checkpoint(0);
+    session.write(".gitignore", "mine.txt\n");
+    let back = session.plan().take(true).await.expect("restored");
+    assert_eq!(
+        back,
+        WentBack {
+            files: 1,
+            stayed: vec!["mine.txt".into()]
+        }
+    );
+    session.undo().take(true).await.expect("taken back");
+    assert_eq!(session.text(".gitignore").as_deref(), Some("mine.txt\n"));
+    assert_eq!(session.text("mine.txt").as_deref(), Some("mine\n"));
 }

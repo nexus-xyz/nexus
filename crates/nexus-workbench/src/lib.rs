@@ -235,6 +235,7 @@ pub mod turn_results;
 mod turn_state;
 mod turn_stop;
 pub mod ui_prompts;
+mod undo_restore;
 pub mod update_restart;
 pub mod usage;
 mod voice_call;
@@ -2015,6 +2016,7 @@ fn conversation(events: &[StoredEvent], agent: SessionAgent) -> (Vec<(i64, Optio
     let mut rewind = None;
     let mut message_rewind = false;
     let mut provider_boundary = 0;
+    let taken_back = undo_restore::taken_back(events);
     for stored in events {
         match &stored.event {
             WbEvent::TurnEnd { cursor, status, .. } => {
@@ -2043,7 +2045,7 @@ fn conversation(events: &[StoredEvent], agent: SessionAgent) -> (Vec<(i64, Optio
                 }
                 kept.push((stored.seq, cursor.clone()));
             }
-            WbEvent::Revert { turn, .. } => {
+            WbEvent::Revert { turn, .. } if !taken_back.contains(&stored.seq) => {
                 let at = kept.iter().position(|(seq, _)| seq > turn).unwrap_or(kept.len());
                 let dropped = kept.split_off(at);
                 // Back to the latest turn: only the files changed, the conversation is as it was.
@@ -2102,10 +2104,11 @@ fn conversation(events: &[StoredEvent], agent: SessionAgent) -> (Vec<(i64, Optio
 
 /// The stretches of a session's log that reverts undid: events with `after < seq < end` (`end`: the revert's own seq).
 fn reverted_spans(events: &[StoredEvent]) -> Vec<(i64, i64)> {
+    let taken_back = undo_restore::taken_back(events);
     events
         .iter()
         .filter_map(|stored| match stored.event {
-            WbEvent::Revert { turn, .. } => Some((turn, stored.seq)),
+            WbEvent::Revert { turn, .. } => (!taken_back.contains(&stored.seq)).then_some((turn, stored.seq)),
             WbEvent::Rewind { before, .. } => Some((before - 1, stored.seq)),
             _ => None,
         })
@@ -2462,7 +2465,12 @@ fn copied_until(all: &[StoredEvent], at: i64) -> Vec<StoredEvent> {
     let reverted = reverted_spans(all);
     all.iter()
         .filter(|stored| stored.seq <= at)
-        .filter(|stored| !matches!(stored.event, WbEvent::Revert { .. } | WbEvent::Rewind { .. }))
+        .filter(|stored| {
+            !matches!(
+                stored.event,
+                WbEvent::Revert { .. } | WbEvent::RevertUndone { .. } | WbEvent::Rewind { .. }
+            )
+        })
         .filter(|stored| {
             !reverted
                 .iter()
@@ -5345,20 +5353,17 @@ impl Workbench {
         if busy(self)? {
             return Err("The agent started working again. Wait for the turn to end, then revert.".into());
         }
+        let copy = plan.copy.clone();
         let back = plan.take(true).await?;
         let files = back.files;
         self.store().disarm_result_resume(thread_id)?;
-        let logged = self.append(thread_id, WbEvent::Revert { turn, files })?;
+        let copy = (files > 0).then_some(copy);
+        let logged = self.append(thread_id, WbEvent::Revert { turn, files, copy })?;
         // The agent forgets the results it read in the reverted turns: they are pending again.
         if let Err(error) = self.reset_cursors(thread_id) {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
-        // The folder as the revert left it: the next turn's changes are counted from here, not from the turn before it.
-        // Named apart from turn ends (a letter after the number), so it is never listed as a turn of its own.
-        if let Some(dir) = self.workdir(&self.record(thread_id)?) {
-            let refname = format!("{}{:010}r", checkpoint_prefix(thread_id), logged.seq);
-            let _ = nexus_task::spawn_blocking(move || git::checkpoint(&dir, &refname)).await;
-        }
+        self.checkpoint_after_restore(thread_id, logged.seq).await;
         Ok(back)
     }
 
@@ -6888,19 +6893,7 @@ impl Workbench {
                 Some(Rewind::At(at)) => Some(at.as_str()),
                 _ => None,
             },
-            rewind_required: events
-                .iter()
-                .rev()
-                .find_map(|event| match event.event {
-                    WbEvent::Rewind { .. } => Some(true),
-                    WbEvent::Revert { .. }
-                    | WbEvent::Notice {
-                        kind: Some(event::NoticeKind::AgentContextReset),
-                        ..
-                    } => Some(false),
-                    _ => None,
-                })
-                .unwrap_or(false),
+            rewind_required: undo_restore::rewind_required(&events),
             instructions: instructions.as_deref(),
             prompt: prompt.as_deref(),
             name: record.summary.name.as_deref(),
@@ -11000,7 +10993,11 @@ mod tests {
             thread_id: "t".into(),
             seq,
             at: 0,
-            event: WbEvent::Revert { turn, files: 0 },
+            event: WbEvent::Revert {
+                turn,
+                files: 0,
+                copy: None,
+            },
         };
         let mut log = vec![end(3, Some("c1")), end(6, Some("c2")), end(9, Some("c3"))];
         // Back to the latest turn: the conversation stays as it is.
@@ -11068,7 +11065,11 @@ mod tests {
             thread_id: "t".into(),
             seq,
             at: 0,
-            event: WbEvent::Revert { turn, files: 0 },
+            event: WbEvent::Revert {
+                turn,
+                files: 0,
+                copy: None,
+            },
         };
         // R3: Nexus closed in turn 2 (no cursor). Codex can't cut at it, and cutting at turn 3 would keep it.
         let log = [

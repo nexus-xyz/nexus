@@ -142,7 +142,14 @@ mod tests {
             (4, user("two")),
             (5, turn_end()),
             // Restore to here takes back turns, not a message the person rewrote.
-            (6, WbEvent::Revert { turn: 2, files: 1 }),
+            (
+                6,
+                WbEvent::Revert {
+                    turn: 2,
+                    files: 1,
+                    copy: None,
+                },
+            ),
             (7, user("three")),
         ];
         assert!(versions(&events).is_empty());
@@ -155,7 +162,14 @@ mod tests {
             (2, turn_end()),
             (3, user("two")),
             (4, rewind(3)),
-            (5, WbEvent::Revert { turn: 2, files: 0 }),
+            (
+                5,
+                WbEvent::Revert {
+                    turn: 2,
+                    files: 0,
+                    copy: None,
+                },
+            ),
             (6, user("three")),
         ];
         assert!(versions(&events).is_empty());

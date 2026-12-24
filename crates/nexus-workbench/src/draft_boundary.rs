@@ -134,6 +134,7 @@ impl<'a> DraftBoundary<'a> {
             | WbEvent::QueueNoticeHold { .. }
             | WbEvent::Read { .. }
             | WbEvent::Revert { .. }
+            | WbEvent::RevertUndone { .. }
             | WbEvent::Rewind { .. }
             | WbEvent::Notice { .. }
             | WbEvent::VoiceCall(_)

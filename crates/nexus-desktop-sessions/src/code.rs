@@ -2075,7 +2075,15 @@ mod tests {
             (6, 2_000, user("second")),
             (7, 2_001, start()),
             (8, 2_002, end("interrupted")),
-            (9, 3_000, WbEvent::Revert { turn: 5, files: 2 }),
+            (
+                9,
+                3_000,
+                WbEvent::Revert {
+                    turn: 5,
+                    files: 2,
+                    copy: None,
+                },
+            ),
         ];
         let blocks = blocks_at(events);
         type TurnFacts = (i64, TurnStatus, u64, Option<f64>, u64, Option<String>, bool);

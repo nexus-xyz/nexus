@@ -147,7 +147,11 @@ fn native_cursor(events: &[StoredEvent], before: i64, agent: SessionAgent) -> Op
         thread_id: String::new(),
         seq: events.last()?.seq + 1,
         at: 0,
-        event: WbEvent::Revert { turn, files: 0 },
+        event: WbEvent::Revert {
+            turn,
+            files: 0,
+            copy: None,
+        },
     });
     match conversation(&cut, agent).1 {
         Some(Rewind::At(cursor)) => Some(cursor),

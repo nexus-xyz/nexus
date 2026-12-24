@@ -34,6 +34,9 @@ pub(crate) struct PlanBack {
     /// The name that the copy of the files gets.
     pub copy: String,
     pub made: HashMap<String, Made>,
+    /// The checkpoint that a restore brought the files back from, when this takes the restore back. A new file that is
+    /// still as it is there goes too.
+    pub put: Option<String>,
 }
 
 /// What putting the files back would do.
@@ -42,9 +45,24 @@ pub(crate) struct Going {
     pub now: String,
     pub steps: Vec<RevertStep>,
     pub stayed: Vec<String>,
+    /// Files in the way of an older one that the snapshot does not have. They stay.
+    pub unseen: Vec<String>,
 }
 
 impl PlanBack {
+    /// Takes back a restore in `dir` that brought the files back from the checkpoint `put`. `target`: the copy that it
+    /// kept.
+    pub(crate) fn undo(thread_id: &str, dir: PathBuf, target: String, put: String, events: &[StoredEvent]) -> PlanBack {
+        PlanBack {
+            dir,
+            target,
+            checkpoints: checkpoint_prefix(thread_id),
+            copy: copy_name(thread_id, events),
+            made: HashMap::new(),
+            put: Some(put),
+        }
+    }
+
     /// Puts the files back. Not `now`: only says what that would do.
     pub(crate) async fn take(self, now: bool) -> Result<WentBack> {
         let taken = nexus_task::spawn_blocking(move || {
@@ -52,8 +70,11 @@ impl PlanBack {
                 now: copy,
                 steps,
                 stayed,
+                unseen,
             } = self.read()?;
             if now && !steps.is_empty() {
+                // What the copy lacks is not new after the restore, so taking the restore back never deletes it.
+                let copy = git::note_left_out(&self.dir, copy, unseen)?;
                 git::set_ref(&self.dir, &self.copy, &copy)
                     .map_err(|error| format!("Nothing changed, because no copy of the files could be kept: {error}"))?;
                 git::take_steps(&self.dir, &self.target, &steps)?;
@@ -69,9 +90,28 @@ impl PlanBack {
         let now = git::snapshot(&self.dir)?;
         let mut steps = git::revert_steps(&self.dir, &now, &self.target)?;
         let names = git::refs(&self.dir, &self.checkpoints)?;
-        let stayed = keep_others(&self.dir, &names, &mut steps, &self.made)?;
+        let unseen = steps.iter().filter(|step| step.kept && step.is_missing());
+        let unseen = unseen.filter(|step| a_file_at(&self.dir.join(&step.path)));
+        let unseen = unseen.map(|step| step.path.clone()).collect();
+        let put = match &self.put {
+            Some(put) => {
+                let new: Vec<&str> = steps
+                    .iter()
+                    .filter(|step| !step.kept)
+                    .map(|step| step.path.as_str())
+                    .collect();
+                git::entries(&self.dir, put, &new)?
+            }
+            None => HashMap::new(),
+        };
+        let stayed = keep_others(&self.dir, &names, &mut steps, &self.made, &put)?;
         match in_the_way(&self.dir, &steps) {
-            None => Ok(Going { now, steps, stayed }),
+            None => Ok(Going {
+                now,
+                steps,
+                stayed,
+                unseen,
+            }),
             Some((blocks, path)) => Err(format!(
                 "{} is where {path} must come back, and nothing shows that the agent made it. Nothing changed. Move it, \
                  then try again.",
@@ -86,18 +126,21 @@ impl Workbench {
         let (dir, target) = self.revert_target(thread_id, turn)?;
         let events = self.reader().events_after(thread_id, 0)?;
         let made = made(&events, turn, &dir);
-        let checkpoints = checkpoint_prefix(thread_id);
-        // Named apart from turn ends (a letter after the number), and from the copy of a try that failed.
-        let last = events.last().map_or(turn, |event| event.seq);
-        let copy = format!("{checkpoints}{last:010}k{}", now_ms());
         Ok(PlanBack {
             dir,
             target,
-            checkpoints,
-            copy,
+            checkpoints: checkpoint_prefix(thread_id),
+            copy: copy_name(thread_id, &events),
             made,
+            put: None,
         })
     }
+}
+
+/// Named apart from turn ends (a letter after the number), and from the copy of a try that failed.
+fn copy_name(thread_id: &str, events: &[StoredEvent]) -> String {
+    let last = events.last().map_or(0, |event| event.seq);
+    format!("{}{last:010}k{}", checkpoint_prefix(thread_id), now_ms())
 }
 
 /// The turns that wrote a file, by their end events. None: the turn has not ended.
@@ -198,12 +241,14 @@ fn inside(path: &str, dir: &Path) -> Option<String> {
 
 /// Takes the files that must stay out of `steps`, and answers their paths. `names`: the session's checkpoints, sorted. A
 /// new file goes when the checkpoint before its first turn did not have it, and it is as its last turn left it. An older
-/// one comes back, unless something is there that the snapshot of now does not have.
+/// one comes back, unless something is there that the snapshot of now does not have. `put`: what a restore brought back,
+/// when this takes the restore back.
 pub(crate) fn keep_others(
     dir: &Path,
     names: &[String],
     steps: &mut Vec<RevertStep>,
     made: &HashMap<String, Made>,
+    put: &HashMap<String, String>,
 ) -> Result<Vec<String>> {
     let mut before: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     let mut left: BTreeMap<String, Vec<&str>> = BTreeMap::new();
@@ -234,8 +279,8 @@ pub(crate) fn keep_others(
             || !step.kept
                 && step.is_plain_file()
                 && repository_over(dir, Path::new(&step.path)).is_none()
-                && !was_there.contains_key(&step.path)
-                && as_left.get(&step.path) == Some(&step.now)
+                && (put.get(&step.path) == Some(&step.now)
+                    || !was_there.contains_key(&step.path) && as_left.get(&step.path) == Some(&step.now))
     };
     let stays = steps
         .iter()
