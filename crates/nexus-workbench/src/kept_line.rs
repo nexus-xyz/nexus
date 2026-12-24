@@ -269,6 +269,7 @@ impl Workbench {
                     WbEvent::Error {
                         text: error,
                         detail: None,
+                        code: None,
                     },
                 );
                 if let Err(error) = shown {

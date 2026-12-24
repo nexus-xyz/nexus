@@ -39,10 +39,10 @@ export class FakeCustomAgents {
         return {};
       default: {
         if (String(args.text).trim() === "") throw new Refusal("invalid_request", "Write a message first.", "text");
-        const { id, name: agent } = this.agent(args.agent);
+        const { id, name } = this.agent(args.agent);
         this.made += 1;
         const session = `custom-${this.made}`;
-        start(session, { id, name: agent });
+        start(session, { id: String(id), name: String(name) });
         return { session };
       }
     }

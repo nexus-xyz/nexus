@@ -56,6 +56,9 @@ mod pull_requests;
 mod requests_tests;
 #[cfg(test)]
 mod row_facts_tests;
+mod schedules;
+#[cfg(test)]
+mod schedules_tests;
 #[cfg(test)]
 mod security_tests;
 #[cfg(test)]
@@ -191,6 +194,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::PullRequests,
         Feature::ProjectSettings,
         Feature::Folders,
+        Feature::Schedules,
         Feature::Projects,
         Feature::NoProject,
         Feature::Agents,

@@ -169,6 +169,7 @@ mod queue_hold;
 mod queue_races;
 pub use nexus_session_types::queued_delivery;
 mod kept_line;
+mod launch_failure;
 mod queued_turns;
 pub mod reader;
 mod receipt;
@@ -3690,10 +3691,10 @@ impl Workbench {
     /// A pick for this session ([`ThreadPatch::account`]): a plan session whose agent can move once started, onto an
     /// account still on this computer. A session that has not started yet starts on the New session account.
     fn check_account_pick(&self, summary: &ThreadSummary, account: &Option<String>) -> Result<()> {
-        let Some(folders) = Self::plan_accounts(summary) else {
+        if Self::plan_accounts(summary).is_none() {
             return Err("This session does not run on a plan account.".into());
-        };
-        if !folders.moves_running_session {
+        }
+        if !accounts::moves_sessions(summary.agent) {
             return Err("This agent keeps one account for the whole session. Pick another for new sessions.".into());
         }
         let record = self.record(&summary.id)?;
@@ -7111,7 +7112,7 @@ impl Workbench {
         let fail = |this: &Workbench,
                     steps: Option<Box<dyn harness::LaunchSteps>>,
                     text: String,
-                    detail: Option<String>|
+                    detail: Option<launch_failure::Detail>|
          -> Result<bool> {
             drop(steps);
             let (opener, kept, changes, stopped) = {
@@ -7154,7 +7155,7 @@ impl Workbench {
                         },
                     )?;
                 }
-                this.append(&thread_id, WbEvent::Error { text, detail })?;
+                this.append(&thread_id, launch_failure::event(text, detail))?;
                 let _status = live.status_lock();
                 let changes = live.state().newer_changes(changes);
                 let mut mode_was = None;
@@ -7221,7 +7222,7 @@ impl Workbench {
                     .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
                     .await;
             }
-            Err(error) => return fail(self, steps.take(), UNSAVED.into(), Some(error)),
+            Err(error) => return fail(self, steps.take(), UNSAVED.into(), Some(error.into())),
         }
         if let Some(error) = launch_refusal {
             return fail(self, steps.take(), error, None);
@@ -7234,7 +7235,7 @@ impl Workbench {
         let pinned = if record.summary.parent_thread_id.is_some() && Self::plan_accounts(&record.summary).is_some() {
             match self.reader().account_is_pinned(&thread_id) {
                 Ok(pinned) => pinned,
-                Err(error) => return fail(self, steps.take(), UNSAVED.into(), Some(error)),
+                Err(error) => return fail(self, steps.take(), UNSAVED.into(), Some(error.into())),
             }
         } else {
             false
@@ -7304,7 +7305,7 @@ impl Workbench {
             if !admitted {
                 let spawned = match self.reader().has_spawned_agent(&thread_id) {
                     Ok(spawned) => spawned,
-                    Err(error) => return fail(self, steps.take(), UNSAVED.into(), Some(error)),
+                    Err(error) => return fail(self, steps.take(), UNSAVED.into(), Some(error.into())),
                 };
                 if !spawned {
                     let checked = self
@@ -7543,7 +7544,7 @@ impl Workbench {
                 drop(local_run.take());
                 self.end_unspawned(launch.nexus_session.clone()).await;
                 if idle_result {
-                    return fail(self, steps.take(), UNSAVED.into(), Some(error));
+                    return fail(self, steps.take(), UNSAVED.into(), Some(error.into()));
                 }
                 return Err(error);
             }
@@ -7633,12 +7634,12 @@ impl Workbench {
                 && record.summary.model.as_deref() != Some(model)
                 && let Err(error) = self.change(&thread_id, |row| row.summary.model = Some(model.into()))
             {
-                return fail(self, steps.take(), UNSAVED.into(), Some(error));
+                return fail(self, steps.take(), UNSAVED.into(), Some(error.into()));
             }
             if let Some(text) = local.mcp_warning()
                 && let Err(error) = self.append(&thread_id, WbEvent::notice(text))
             {
-                return fail(self, steps.take(), UNSAVED.into(), Some(error));
+                return fail(self, steps.take(), UNSAVED.into(), Some(error.into()));
             }
         }
         {
@@ -7736,7 +7737,7 @@ impl Workbench {
                 } else {
                     format!("Could not start {program} in {}.", launch.spawn.cwd.display())
                 };
-                return fail(self, steps.take(), title, Some(error.to_string()));
+                return fail(self, steps.take(), title, Some((&error).into()));
             }
         };
         // A stop that came in since the check above found no process to signal: the agent is killed before it reads
@@ -7794,7 +7795,7 @@ impl Workbench {
             if !swept {
                 run_mark::end_run(run);
             }
-            return fail(self, None, UNSAVED.into(), Some(error));
+            return fail(self, None, UNSAVED.into(), Some(error.into()));
         }
 
         #[cfg(all(test, unix))]
@@ -9228,6 +9229,7 @@ impl Workbench {
                     WbEvent::Error {
                         text,
                         detail: Some(detail),
+                        code: None,
                     },
                 )?;
             } else if stop == Some(StopReason::Quit) && mid_turn {
