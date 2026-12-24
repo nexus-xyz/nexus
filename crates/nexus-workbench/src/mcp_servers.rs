@@ -252,6 +252,8 @@ pub struct SessionMcp {
     pub left_out: Vec<String>,
     pub app_servers: AppServers,
     pub cloud_without_tools: bool,
+    /// Nexus could not be reached when the agent started: the tools that need Nexus are off for this run.
+    pub nexus_off: bool,
 }
 
 impl SessionMcp {
@@ -522,6 +524,25 @@ pub fn left_out_notice(left_out: &[String]) -> Option<String> {
     })
 }
 
+/// What the person reads about the servers of an agent that starts. An agent that takes its servers in its session says
+/// which it skipped itself. For the others, the host lists the servers it could not start
+/// ([`through_launcher_or_builtin`]).
+pub(crate) fn launch_notices(agent: SessionAgent, session: &SessionMcp) -> Vec<String> {
+    let off = session.nexus_off.then(|| nexus_off_notice(agent));
+    let left_out = (!in_session(agent))
+        .then(|| left_out_notice(&session.left_out))
+        .flatten();
+    off.into_iter().chain(left_out).collect()
+}
+
+/// What the person reads when an agent started without Nexus ([`SessionMcp::nexus_off`]).
+fn nexus_off_notice(agent: SessionAgent) -> String {
+    format!(
+        "Nexus can't be reached, so its tools are off for now. {} works.",
+        crate::driver::label(agent)
+    )
+}
+
 pub(crate) fn enabled(servers: &[McpServer]) -> impl Iterator<Item = (usize, &McpServer)> {
     servers.iter().filter(|server| server.enabled).enumerate()
 }
@@ -566,6 +587,8 @@ fn env_of(servers: &[McpServer], values: &Values, local: bool) -> Vec<(String, S
 /// `nexus-desktop --mcp`: the built-in Nexus server (`nexus_client::mcp`).
 pub const SERVE_ARG: &str = "--mcp";
 pub const URL_VAR: &str = "NEXUS_MCP_URL";
+/// Set in place of [`URL_VAR`] and [`TOKEN_VAR`] for a run without Nexus ([`builtin_without_nexus`]).
+pub const NEXUS_OFF_VAR: &str = "NEXUS_MCP_NEXUS_OFF";
 pub const TOKEN_VAR: &str = nexus_credentials::machine_key::CLOUD_TOOLS_ENV;
 /// The app's loopback socket and the run's credential for it ([`crate::app_socket`]), for the pull request tools and
 /// `request_secret`.
@@ -594,6 +617,20 @@ pub const REPLY_WAIT: Duration = Duration::from_secs(15);
 /// and the token reach it as its secrets do, through the agent's environment, which already holds the token on both
 /// routes. A machine configuration can already supply the server.
 pub fn builtin(servers: &[McpServer], program: &str, gateway: &str, token: &str) -> Option<(McpServer, Values)> {
+    builtin_with(servers, program, [(URL_VAR, gateway), (TOKEN_VAR, token)])
+}
+
+/// [`builtin`] for a run that started while Nexus could not be reached: the server gets no key and says so
+/// ([`NEXUS_OFF_VAR`]). It serves only the tools that work on this computer.
+pub fn builtin_without_nexus(servers: &[McpServer], program: &str) -> Option<(McpServer, Values)> {
+    builtin_with(servers, program, [(NEXUS_OFF_VAR, "1")])
+}
+
+fn builtin_with<const N: usize>(
+    servers: &[McpServer],
+    program: &str,
+    env: [(&str, &str); N],
+) -> Option<(McpServer, Values)> {
     if named(servers, BUILTIN) {
         return None;
     }
@@ -603,11 +640,14 @@ pub fn builtin(servers: &[McpServer], program: &str, gateway: &str, token: &str)
         command: Some(program.into()),
         args: vec![SERVE_ARG.into()],
         url: None,
-        secrets: vec![URL_VAR.into(), TOKEN_VAR.into()],
+        secrets: env.iter().map(|(name, _)| (*name).into()).collect(),
         tool_timeout_sec: None,
         plugin: None,
     };
-    let values = BTreeMap::from([(URL_VAR.into(), gateway.into()), (TOKEN_VAR.into(), token.into())]);
+    let values = env
+        .into_iter()
+        .map(|(name, value)| (name.into(), value.into()))
+        .collect();
     Some((server, Values::from([(BUILTIN.into(), values)])))
 }
 

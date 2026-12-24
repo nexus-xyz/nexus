@@ -969,6 +969,101 @@ async fn its_agents_reach_the_apps_tools_through_it() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// With Nexus out of reach, an agent on the person's own plan runs, with the tools of this computer and without the
+/// app's sign-in. One whose model goes through Nexus stops, with a sentence that names no address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_nexus_the_own_plan_runs_and_a_model_through_nexus_stops() {
+    use nexus_workbench::app_socket;
+    use nexus_workbench::mcp_servers::{APP_ADDRESS_VAR, APP_TOKEN_VAR, NEXUS_OFF_VAR, REPLY_WAIT, TOKEN_VAR};
+
+    let root = common::root("svc-offline");
+    let repo = root.join("repo");
+    let _ = std::fs::create_dir_all(&repo);
+    // Bound and not listening: every connection is refused, and no other test gets the port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap_or_else(|e| panic!("{e}"));
+    socket
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let gateway = format!("http://{}", socket.local_addr().unwrap_or_else(|e| panic!("{e}")));
+    let record = root.join("launch.json");
+    let mut local = service(&root, &gateway, Duration::from_secs(600), None);
+    local.app_program = Some(PathBuf::from("/opt/nexus/nexus-desktop"));
+    local
+        .env
+        .push(("FAKE_LAUNCH_RECORD".into(), record.to_string_lossy().into_owned()));
+    local.env.push(("FAKE_RECORD_SECRETS".into(), "1".into()));
+    // Nexus said before that the organization allows personal plans.
+    let _ = std::fs::create_dir_all(&local.data);
+    let mut options = nexus_client::ClientOptions::new(&gateway);
+    options.api_key = Some(APP_TOKEN.into());
+    let client = nexus_client::Client::new(options);
+    nexus_workbench::plan_rule::PlanRule::of(&local.data, &format!("{gateway}|acme"), &client).remember(true);
+    let _stop = StopService(local.clone());
+
+    let (app, mut heard, mut view) = connected(&local).await;
+    let project = call(&app, "wb_project_add", json!({ "path": repo })).await;
+    let create = |via: &str| {
+        json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": via, "text": "hello", "images": [], "worktree": null,
+        })
+    };
+    let created = call(&app, "wb_thread_create", create("subscription")).await;
+    view.thread = created["id"].as_str().unwrap_or_default().to_string();
+    let started = launched(&record).await;
+    assert!(
+        !started.to_string().contains(APP_TOKEN),
+        "the agent holds the app's sign-in"
+    );
+    let args = started["args"].to_string();
+    assert!(args.contains("--mcp-launch=nexus_browser"), "the browser stays: {args}");
+    let address: std::net::SocketAddr = started["env"][APP_ADDRESS_VAR]
+        .as_str()
+        .and_then(|address| address.parse().ok())
+        .unwrap_or_else(|| panic!("no app socket in the agent's environment"));
+    let launch = json!({"token": started["env"][APP_TOKEN_VAR], "tools": app_socket::LAUNCH_TOOLS,
+                        "message": {"jsonrpc": "2.0", "id": 1, "method": "launch", "params": {"name": "nexus"}}});
+    let server = nexus_task::spawn_blocking(move || app_socket::relay(&address, &launch, REPLY_WAIT))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        !server.contains(APP_TOKEN),
+        "the built-in server holds the app's sign-in"
+    );
+    let server: Value = serde_json::from_str(server.trim()).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(server["result"]["env"][NEXUS_OFF_VAR], "1", "{server}");
+    assert!(server["result"]["env"].get(TOKEN_VAR).is_none(), "{server}");
+
+    read_log(&app, &mut view).await;
+    until(&mut heard, &mut view, |v| v.turn_ends() == 1).await;
+    assert_eq!(ends(&view), ["completed"]);
+    let log = json!(view.events.values().collect::<Vec<_>>()).to_string();
+    let notice = "Nexus can't be reached, so its tools are off for now. Claude Code works.";
+    assert_eq!(log.matches(notice).count(), 1, "{log}");
+
+    let created = call(&app, "wb_thread_create", create("nexus")).await;
+    let mut view = View {
+        thread: created["id"].as_str().unwrap_or_default().to_string(),
+        ..View::default()
+    };
+    read_log(&app, &mut view).await;
+    let stopped = |v: &View| {
+        json!(v.events.values().collect::<Vec<_>>())
+            .to_string()
+            .contains("Nexus can't be reached, so Claude Code can't start.")
+    };
+    until(&mut heard, &mut view, stopped).await;
+    let log = json!(view.events.values().collect::<Vec<_>>()).to_string();
+    let address = gateway.trim_start_matches("http://");
+    assert!(!log.contains(address), "{log}");
+
+    app.close();
+    assert_eq!(local.stop().await, Ok(true));
+    drop((_stop, socket));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_the_apps_device_key_it_syncs_as_this_computer() {
     use base64::Engine as _;
