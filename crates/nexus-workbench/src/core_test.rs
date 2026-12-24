@@ -62,6 +62,11 @@ fn record(facts: &Facts, status: &str) -> Result<ThreadRecord> {
 }
 
 impl Workbench {
+    /// What new sessions start with now.
+    pub fn new_session_config(&self) -> crate::Config {
+        self.config()
+    }
+
     /// A running session whose log holds `events`. The turn they leave open is the one under way.
     pub fn play_session(&self, facts: &Facts, events: &[WbEvent]) -> Result<PlayedSession> {
         let running = events.iter().rev().find_map(|event| match event {
