@@ -357,9 +357,13 @@ impl Reserve {
     }
 }
 
-/// A reservation for a stop refused: work still holds the machine against it.
+/// A reservation for a stop refused: work still holds the machine against it. The flag: a bot's conversation lives on
+/// the host, which holds it against an update even between turns.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Busy(pub Lease, pub Reserve);
+pub struct Busy(pub Lease, pub Reserve, pub bool);
+
+/// What holds the host against an update while a bot's conversation lives on it ([`Busy`]).
+const CONVERSATION: &str = "a bot's conversation runs on it";
 
 /// How a refusal starts ([`Busy`]'s text): a client tells it from other errors by this code alone, and shows the rest
 /// to the person as it is. The phone's Put to sleep does (`packages/kit/src/cloud-relay.ts`).
@@ -375,6 +379,9 @@ impl std::fmt::Display for Busy {
             if !words.contains(&said) {
                 words.push(said);
             }
+        }
+        if self.2 {
+            words.push(CONVERSATION);
         }
         let list = match words.split_last() {
             Some((last, [])) => (*last).to_string(),
@@ -513,13 +520,15 @@ impl Workbench {
 
     /// Reserves the machine for a stop: refused while a claim stands that holds it for `why`
     /// ([`Lease::held_for`]). Granted, it keeps new turns and new messages out for [`RESERVE_FOR`], or until the host
-    /// stops. Read and set under the locks that admit them, so no turn starts between the read and the stop.
+    /// stops. Read and set under the locks that admit them, so no turn starts between the read and the stop. A bot's
+    /// conversation refuses an update between its turns too ([`Workbench::holds_a_conversation`]).
     pub fn reserve(&self, why: Reserve) -> std::result::Result<(), Busy> {
         let outside = self.outside();
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
         let lease = self.lease_of(&try_lock(&lives), outside);
-        if lease.held_for(why) {
-            return Err(Busy(lease, why));
+        let conversation = why == Reserve::Update && self.holds_a_conversation();
+        if conversation || lease.held_for(why) {
+            return Err(Busy(lease, why, conversation));
         }
         *self.reserved() = Some(Reserved {
             why,

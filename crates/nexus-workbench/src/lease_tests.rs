@@ -173,6 +173,32 @@ fn a_question_holds_a_cloud_machine_for_its_answer_wait_and_a_hold_until_its_end
     assert!(wb.reserve(Reserve::Sleep).is_ok());
 }
 
+/// A bot's conversation holds its host against an update between turns, so no app swaps the host Gateway checked (G38).
+/// It does not hold a sleep, and a conversation Gateway fenced holds nothing.
+#[test]
+fn a_bots_conversation_refuses_an_update_between_turns() {
+    let (wb, _live) = fixture();
+    wb.set_gateway_owner("t").expect("Gateway owns t");
+    let refused = wb
+        .reserve(Reserve::Update)
+        .expect_err("the conversation holds the host");
+    assert_eq!(
+        refused.to_string(),
+        "busy: This machine is still in use: a bot's conversation runs on it."
+    );
+    wb.fence_thread("t").expect("fenced");
+    wb.reserve(Reserve::Update)
+        .expect("a fenced conversation holds nothing");
+}
+
+/// A sleep stays Gateway's to choose: the conversation does not refuse it.
+#[test]
+fn a_bots_conversation_lets_the_machine_sleep() {
+    let (wb, _live) = fixture();
+    wb.set_gateway_owner("t").expect("Gateway owns t");
+    wb.reserve(Reserve::Sleep).expect("a sleep is not refused");
+}
+
 /// A reservation is granted only on a free machine. It keeps new work out under the lock that admits it, and runs
 /// out by itself when no stop comes.
 #[test]

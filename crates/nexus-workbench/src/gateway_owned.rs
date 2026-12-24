@@ -147,6 +147,14 @@ impl Workbench {
         self.inner.gateway.threads().contains(thread_id)
     }
 
+    /// Whether a bot's conversation lives on this host: a Gateway-owned session that Gateway has not fenced. It holds
+    /// the host against a replacement even between turns ([`Workbench::reserve`]): Gateway checks the host it speaks
+    /// to, and another host would end the conversation.
+    pub(crate) fn holds_a_conversation(&self) -> bool {
+        let threads = self.inner.gateway.threads().clone();
+        threads.iter().any(|thread| !self.fenced(thread))
+    }
+
     /// Whether Gateway fenced its session `thread_id`.
     pub(crate) fn fenced(&self, thread_id: &str) -> bool {
         self.inner
