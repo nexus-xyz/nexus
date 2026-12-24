@@ -1468,6 +1468,9 @@ impl Workspace {
             onboarding: onboarding::Onboarding::new(cx),
         };
         workspace.side.side_chat_arc = Some(cx.new(|_| side_chat_status::TurningMark));
+        if !panel {
+            side_chat::install_pdf_follow(cx);
+        }
         if remembered_local
             && matches!(workspace.auth, Auth::Restoring)
             && workspace.gateway.saved_sign_in() == Some(false)
@@ -3467,6 +3470,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_toggle_maximize_workbench))
             .on_action(cx.listener(Self::on_toggle_focus_reading))
+            .on_action(cx.listener(side_chat::on_ask_pdf_agent))
             .on_action(cx.listener(Self::on_toggle_page_full_view))
             .on_action(cx.listener(Self::on_toggle_page_comment_mode))
             .on_action(cx.listener(Self::on_side_tool_1))

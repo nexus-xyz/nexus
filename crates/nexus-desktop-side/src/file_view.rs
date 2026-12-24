@@ -40,6 +40,7 @@ mod format;
 mod git;
 mod language;
 mod merge;
+mod pdf_ask;
 mod pdf_canvas;
 mod pdf_card_place;
 mod pdf_cards;
@@ -56,9 +57,11 @@ mod pdf_notes_list;
 mod pdf_outline;
 mod pdf_passages;
 mod pdf_peek;
+mod pdf_quotes;
 mod pdf_toolbar;
 mod pdf_undo;
 use editor::{Draft, LocalDocument, Resolve};
+pub use pdf_ask::{ASK_AGENT_KEYS, AskPdfAgent, PdfAsk, PdfPassage};
 pub use pdf_cards::{DeletePdfNote, EditPdfNote, NOTE_EDITOR_CONTEXT, NOTE_KEYS_CONTEXT, NOTE_TOOL_KEYS, PdfNoteTool};
 pub use pdf_contents::CONTENTS_KEYS;
 pub use pdf_flags::{NextNote, PreviousNote};
@@ -69,6 +72,8 @@ pub use pdf_passages::{
     HUE_KEYS, HighlightPdf, HighlightPdfApricot, HighlightPdfIce, HighlightPdfIris, HighlightPdfMint,
     HighlightPdfOrchid, LAST_HUE_KEYS,
 };
+pub(crate) use pdf_quotes::{Cited, MOST_WAIT, POLL};
+pub use pdf_quotes::{QuoteLink, ask_path, is_quote_link};
 pub use pdf_toolbar::FOCUS_READING_KEYS;
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
@@ -623,6 +628,8 @@ pub struct FileView {
     discard: Option<Discard>,
     /// Focus reading, shared with the Files tool that holds this view, which its window sets.
     pdf_focus: Rc<Cell<PdfFocus>>,
+    /// A quote of this PDF an answer's link asked to show (`pdf_quotes.rs`).
+    quotes: pdf_quotes::Quotes,
 }
 
 impl EventEmitter<FileViewEvent> for FileView {}
@@ -709,6 +716,7 @@ impl FileView {
             focus_on_load: false,
             discard: None,
             pdf_focus: Rc::default(),
+            quotes: Default::default(),
         }
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -2378,6 +2386,11 @@ fn pdf_menu(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> Opt
                         row("pdf-menu-cite", "Copy with citation", cite_keys)
                             .on_click(cx.listener(|this, _, _, cx| this.copy_pdf(true, cx))),
                     )
+                    // Ask the agent about it (`pdf_ask.rs`).
+                    .child(
+                        row("pdf-menu-ask", "Ask agent", pdf_ask::ASK_AGENT_KEYS)
+                            .on_click(cx.listener(|this, _, window, cx| this.ask_from_menu(window, cx))),
+                    )
                     // Highlight it in a colour, or add a note to it (`pdf_passages.rs`).
                     .child(pdf_passages::menu_rows(palette, cx)),
             ),
@@ -2684,6 +2697,7 @@ impl Render for FileView {
         self.draw_pdf(window, cx);
         self.keep_find_indexing(cx);
         self.keep_passages_found(cx);
+        self.keep_quote_followed(cx);
         self.keep_contents_current();
         self.keep_pdf_reading(cx);
         let remote = self.remote();

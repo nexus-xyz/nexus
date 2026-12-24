@@ -146,8 +146,8 @@ pub fn message_markdown(id: impl Into<ElementId>, source: SharedString) -> TextV
         .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
 }
 
-fn open_clicked_link(href: &SharedString, event: &ClickEvent, _: &mut Window, cx: &mut App) {
-    if opens(event) {
+fn open_clicked_link(href: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App) {
+    if opens(event) && !crate::cited_answers::follow(href, window, cx) {
         open(href, cx);
     }
 }

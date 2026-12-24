@@ -529,24 +529,29 @@ impl Workspace {
         div().w_full().child(item).into_any_element()
     }
 
-    /// What a link in an answer does: a Nexus page opens in the Workbench's Artifacts tab, as in a Code session; any
-    /// other link opens in the browser.
+    /// What a link in an answer does: a Nexus page opens in the Workbench's Artifacts tab, as in a Code session; a
+    /// checked citation (`nexus-pdf://`) opens its PDF at the quote; any other link opens in the browser.
     fn link_opener(
         &self,
         cx: &App,
     ) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
         let gateway = self.account_gateway();
         let org = self.org_scope.account(cx).map(|account| account.org.clone());
-        move |href, _, _, cx| match crate::library::page_link(href) {
-            Some(id) if let Some(gateway) = &gateway => {
-                let path = match &org {
-                    Some(org) => format!("/app/{org}/pages/{id}"),
-                    None => format!("/app?next=/pages/{id}"),
-                };
-                crate::web::warm();
-                gateway.frame_page(id, path);
+        move |href, _, window, cx| {
+            if crate::ui::cited_answers::follow(href, window, cx) {
+                return;
             }
-            _ => crate::external_link::open(href, cx),
+            match crate::library::page_link(href) {
+                Some(id) if let Some(gateway) = &gateway => {
+                    let path = match &org {
+                        Some(org) => format!("/app/{org}/pages/{id}"),
+                        None => format!("/app?next=/pages/{id}"),
+                    };
+                    crate::web::warm();
+                    gateway.frame_page(id, path);
+                }
+                _ => crate::external_link::open(href, cx),
+            }
         }
     }
 
