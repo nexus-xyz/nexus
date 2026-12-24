@@ -101,6 +101,8 @@ open_enum! {
         ProjectSettings = "projectSettings",
         Folders = "folders",
         NestedSessions = "nestedSessions",
+        Projects = "projects",
+        NoProject = "noProject",
         Machines = "machines",
     }
 }

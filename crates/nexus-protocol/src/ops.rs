@@ -11,6 +11,7 @@ use crate::extras::*;
 use crate::folders::*;
 use crate::machines::*;
 use crate::project_settings::*;
+use crate::projects::*;
 use crate::related::*;
 use crate::requests::*;
 use crate::start::*;
@@ -143,6 +144,7 @@ const WORKSPACE_EXTRAS: Option<&str> = Some("workspaceExtras");
 const AGENT_WORK: Option<&str> = Some("agentWork");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
+const PROJECTS: Option<&str> = Some("projects");
 const MACHINES: Option<&str> = Some("machines");
 const TERMINALS: Option<&str> = Some("terminals");
 const SESSION_CARDS: Option<&str> = Some("sessionCards");
@@ -172,6 +174,15 @@ operations! {
     /// The projects the person can see.
     ListProjects = "listProjects" (ListProjectsArgs => ListProjectsAnswer) {
         scope: Some("projects.use"), level: Stable, servers: Both, feature: None, changes_state: false, pushes: []
+    }
+    /// The projects the person can see, archived ones too, then each change.
+    WatchProjects = "watchProjects" (Empty => WatchAnswer) {
+        scope: Some("projects.use"), level: Beta, servers: Both, feature: PROJECTS, changes_state: false,
+        pushes: ["projectsChanged", "lagged", "subscriptionEnded"]
+    }
+    /// Clones a repository on the engine's computer, and adds the clone as a project. It answers when the clone starts.
+    CloneProject = "cloneProject" (CloneProjectArgs => CloneProjectAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: PROJECTS, changes_state: true, pushes: []
     }
     /// Adds a folder on the engine's computer as a project. A folder that is one already gives that project.
     AddProject = "addProject" (AddProjectArgs => ProjectAnswer) {
@@ -529,6 +540,7 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
     ("sessionsChanged", |g| {
         g.subschema_for::<crate::session::SessionsChanged>()
     }),
+    ("projectsChanged", |g| g.subschema_for::<ProjectsChanged>()),
     ("accountChanged", |g| {
         g.subschema_for::<crate::session::AccountChanged>()
     }),

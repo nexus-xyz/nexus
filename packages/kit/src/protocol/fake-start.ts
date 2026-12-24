@@ -13,17 +13,18 @@ export function refused(field: string): Refusal {
 }
 
 export function resolveStart(setup: SetupStart, intent: JsonObject, thirdParty: boolean): { start: Start; choices: JsonObject } {
-  const settings = setup.projects?.[String(intent.project)];
-  if (!settings) throw refused("project");
-  const sources: [string, JsonObject][] = [
-    ["project", settings],
-    ["person", setup.person ?? {}],
-  ];
+  const project = intent.project ?? null;
+  const settings = setup.projects?.[String(project)];
+  if (project !== null && !settings) throw refused("project");
+  const sources: [string, JsonObject][] = [["person", setup.person ?? {}]];
+  if (settings) sources.unshift(["project", settings]);
   const start: Start = {};
   const choices: JsonObject = {};
   const has = (list: Json[], value: Json) => list.some((item) => JSON.stringify(item) === JSON.stringify(value));
   for (const field of LISTED) {
-    const known = knownValues(setup, field, start);
+    // With no project there is no repository, so no worktree and no branch.
+    const none: Record<string, Json[]> = project === null ? { worktree: [false], base: [] } : {};
+    const known = none[field] ?? knownValues(setup, field, start);
     const limits = [setup.policy?.[field], thirdParty ? setup.app?.[field] : undefined];
     const allowed = known.filter((value) => limits.every((limit) => !limit || has(limit, value)));
     // Any branch of the repository can be a base, also one that the list has no room for.
@@ -48,10 +49,11 @@ export function resolveStart(setup: SetupStart, intent: JsonObject, thirdParty: 
   }
   for (const field of ["branch", "review"]) {
     const value = intent[field] ?? null;
-    if (field === "branch" && value !== null && start.worktree?.value !== true) throw refused(field);
+    const nowhere = field === "branch" ? start.worktree?.value !== true : project === null;
+    if (value !== null && nowhere) throw refused(field);
     start[field] = { value, from: value === null ? "default" : "asked" };
   }
-  choices.moreBases = setup.moreBases === true;
+  choices.moreBases = setup.moreBases === true && project !== null;
   return { start, choices };
 }
 

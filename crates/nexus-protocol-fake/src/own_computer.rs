@@ -1,6 +1,6 @@
 //! What a Nexus app does with the engine of its computer: it signs it in, and adds folders as projects.
 
-use nexus_protocol::args::{AddProjectArgs, ListProjectsArgs, SignInEngineArgs};
+use nexus_protocol::args::{AddProjectArgs, SignInEngineArgs};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::folders::ListFoldersArgs;
 use nexus_protocol::rows::Project;
@@ -16,7 +16,8 @@ fn project() -> Project {
     Project {
         id: "pr_folder".into(),
         name: "folder".into(),
-        org: None,
+        git: Some(false),
+        ..Project::default()
     }
 }
 
@@ -31,15 +32,6 @@ pub(crate) fn sign_in(args: &Value) -> Answer {
 }
 
 impl FakeServer {
-    pub(crate) fn list_projects(&self, args: &Value) -> Answer {
-        let args: ListProjectsArgs = parse(args)?;
-        let of = |project: &&Project| args.org.is_none() || project.org == args.org;
-        let archived = |project: &Project| self.kept_projects.get(&project.id).is_some_and(|kept| kept.archived);
-        let listed = self.projects.iter().filter(of).filter(|project| !archived(project));
-        let projects: Vec<&Project> = listed.collect();
-        Ok(json!({"projects": projects}))
-    }
-
     /// The computer's one folder is in the person's home folder, and has no folder in it.
     pub(crate) fn list_folders(&self, args: &Value) -> Answer {
         let args: ListFoldersArgs = parse(args)?;
@@ -69,7 +61,7 @@ impl FakeServer {
         if let Some(kept) = self.kept_projects.get_mut(&new.id) {
             kept.archived = false;
         }
-        if let Some(known) = self.projects.iter().find(|known| known.id == new.id) {
+        if let Some(known) = self.project(&new.id) {
             return Ok(json!({ "project": known }));
         }
         self.projects.push(new.clone());

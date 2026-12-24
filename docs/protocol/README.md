@@ -132,6 +132,9 @@ The server answers:
 - A server lists `agentWork` when it offers the operations on the work of a session's agent.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
 - An engine lists `folders` when it offers `listFolders`.
+- A server lists `projects` when it offers `watchProjects`, sends the optional facts of a project and takes `archived` in
+  `listProjects`. An engine that lists it also offers `cloneProject`.
+- A server lists `noProject` when `resolveSessionStart` and `createSession` take an intent with no `project`.
 - A server lists `machines` when it offers `watchMachines` and `changeMachine`.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
@@ -174,6 +177,9 @@ Local engine:
   nothing. The `setup` script runs in each new worktree of the project, as the person. The folder itself stays as it is.
 - With `folders`, that app also shows the folders of the engine's computer with `listFolders`, for the person who looks
   for one to add. It reads names, branches and projects, and no file's content.
+- With `projects`, that app also clones a repository into a new folder with `cloneProject`, and the clone becomes a project.
+  The call answers when the clone starts. Follow the clone by its `id` in `watchProjects`, to `done` or `failed`.
+  Credentials in the address are used for the clone, and no answer or push has them.
 - An engine that starts with no app connected reads the sign-in and settings the Nexus app saved on that computer.
   It only reads them. A sign-in from a connected app replaces it.
 - A change of organization applies to new sessions only.
@@ -203,6 +209,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `whoami` | The person and their current organization. | Gateway | none | stable |
 | `listOrgs` | The person's organizations. | Gateway | `org.read` | stable |
 | `listProjects` | The projects the person can see. | both | `projects.use` | stable |
+| `watchProjects` | The projects the person can see, archived ones too, then each change. | both | `projects.use` | beta |
+| `cloneProject` | Clones a repository on the engine's computer, and adds the clone as a project. It answers when the clone starts. | engine | none | internal |
 | `addProject` | Adds a folder on the engine's computer as a project. A folder that is one already gives that project. | engine | none | internal |
 | `listFolders` | The folders in a folder of the engine's computer, for the person who looks for one to add as a project. | engine | none | internal |
 | `getProjectSettings` | A project's name, whether it is pinned or archived, and its setup script. | engine | none | internal |
@@ -522,6 +530,8 @@ Rules:
 The first pushes carry `reset: true` and the whole list in pages, with `more: true` until the last page.
 Later pushes carry `rows`, to add or replace, and `removed`, a list of ids.
 After a reconnect, watch again and replace your list.
+`watchProjects` sends `projectsChanged` pushes in the same way, with `projects` in place of `rows`. It has archived projects
+too, so an app filters them itself.
 
 `watchMachines` sends `machinesChanged` pushes in the same way. See [Cloud machines](#cloud-machines).
 
@@ -575,8 +585,10 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 
 ## Starting a session
 
-- Send an intent. Only `project` and `text` are required.
+- Send an intent. Only `text` is required, and `project` on a server without `noProject`.
   Optional: `where`, `agent`, `model`, `effort`, `mode`, `provider`, `worktree`, `base`, `branch`, `review` and `attachments`.
+- With no `project`, the session belongs to none, and its row has `project: null`. The server keeps a folder for such
+  sessions, and `listProjects` leaves that folder out. It has no worktree, base, branch or review.
 - `resolveSessionStart` answers `start` and `choices`, and changes nothing.
   `text` may be empty there, while the person still types.
 - In `start`, each field is `{value, from}`. `from` says where the value came from:

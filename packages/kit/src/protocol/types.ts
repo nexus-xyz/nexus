@@ -337,6 +337,24 @@ export type ClientInfo = {
   version: string;
 };
 
+export type CloneProjectAnswer = {
+  clone: ProjectClone;
+};
+
+/** A repository that the engine clones into a new folder, to add it as a project. */
+export type CloneProjectArgs = {
+  /** The repository's URL, or GitHub's `owner/name`. */
+  source: string;
+  /**
+   * The folder on the engine's computer that gets the clone's own folder, as a full path. `~` stands for the
+   * person's home folder. Absent: the home folder.
+   */
+  into?: string | null;
+  idempotencyKey: string;
+};
+
+export type CloneState = "running" | "done" | "failed" | (string & {});
+
 export type CloseTerminalArgs = {
   session: string;
   terminal: string;
@@ -394,7 +412,8 @@ export type CreateSessionAnswer = {
  * `start_refused`, with `param` naming the field.
  */
 export type CreateSessionArgs = {
-  project: string;
+  /** Absent: a session with no project, only on a server with the `noProject` feature. It has no worktree. */
+  project?: string | null;
   /** The first message. It may be empty in `resolveSessionStart`, while the person still types. */
   text: string;
   /** Where to run it. */
@@ -503,7 +522,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "machines" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "machines" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -816,6 +835,11 @@ export type ListProjectsAnswer = {
 export type ListProjectsArgs = {
   /** Only this organization's projects. */
   org?: string | null;
+  /**
+   * `true`: only archived projects. Absent: only projects not archived. Only for a server with the `projects`
+   * feature.
+   */
+  archived?: boolean;
 };
 
 /** The changed files with their hunks. `getSessionChanges` gives the totals. */
@@ -1135,15 +1159,42 @@ export type PlaceChoice = {
 
 export type PlaceKind = "cloud" | "local" | "server" | (string & {});
 
-/** A project. On an engine, a local project is a folder. */
+/** A project. On an engine, a local project is a folder. A server with the `projects` feature sends the optional facts. */
 export type Project = {
   id: string;
   name: string;
   org?: string | null;
+  /** Its folder is in a git repository. Absent: the server does not say. */
+  git?: boolean | null;
+  /**
+   * The repositories it holds, the main one first, as `github.com/acme/web`: the host in lower case, with no scheme,
+   * no credentials and no `.git`. A remote that is a folder is left out.
+   */
+  repositories?: string[];
+  /** Held at the top of the list. */
+  pinned?: boolean;
+  /** Out of the list. Its sessions and files stay. */
+  archived?: boolean;
 };
 
 export type ProjectAnswer = {
   project: Project;
+};
+
+/** Where a clone stands. */
+export type ProjectClone = {
+  id: string;
+  /** The repository as `cloneProject` named it, with no credentials. */
+  source: string;
+  state: CloneState;
+  /** What git does now, such as `Receiving objects`. Only while it runs. */
+  stage?: string | null;
+  /** How far that stage is, from 0 to 100. Absent: git does not say. */
+  percent?: number | null;
+  /** The id of the project it became. */
+  project?: string | null;
+  /** Why it failed. */
+  error?: ErrorObject | null;
 };
 
 /** A named shell command that a person starts in a session's terminal. The server only keeps it. */
@@ -1169,6 +1220,20 @@ export type ProjectSettings = {
   archived: boolean;
   /** The shell script that runs in each new worktree of the project before the agent's first turn. */
   setup?: string | null;
+};
+
+/** `projectsChanged`: projects in the same way as `sessionsChanged`, archived ones too. */
+export type ProjectsChanged = {
+  reset?: boolean;
+  more?: boolean;
+  projects?: Project[];
+  /** The ids of projects that are gone, or that the person can no longer see. */
+  removed?: string[];
+  /**
+   * The clones that changed, each by its `id`. After a `reset`: those that run, and those that ended a short time
+   * ago. Only a Nexus app on the engine gets them.
+   */
+  clones?: ProjectClone[];
 };
 
 export type PromptKind = "approval" | "question" | "ui" | (string & {});
@@ -1794,6 +1859,7 @@ export type SessionRow = {
   queued: number;
   where: Place;
   org?: string | null;
+  /** `null`: a session with no project. Its files are in a folder that the server keeps for such sessions. */
   project?: string | null;
   /** The agent's id, such as `claude`. Kept as text: the catalog of agents grows. */
   agent?: string | null;
@@ -1982,7 +2048,8 @@ export type StartFromSessionArgs = {
  * `start_refused`, with `param` naming the field.
  */
 export type StartIntent = {
-  project: string;
+  /** Absent: a session with no project, only on a server with the `noProject` feature. It has no worktree. */
+  project?: string | null;
   /** The first message. It may be empty in `resolveSessionStart`, while the person still types. */
   text: string;
   /** Where to run it. */
@@ -2456,6 +2523,10 @@ export interface Operations {
 
   listProjects: { args: ListProjectsArgs; answer: ListProjectsAnswer };
 
+  watchProjects: { args: Empty; answer: WatchAnswer };
+
+  cloneProject: { args: CloneProjectArgs; answer: CloneProjectAnswer };
+
   addProject: { args: AddProjectArgs; answer: ProjectAnswer };
 
   listFolders: { args: ListFoldersArgs; answer: ListFoldersAnswer };
@@ -2669,6 +2740,33 @@ export const OPERATIONS = [
     ],
     "feature": null,
     "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "watchProjects",
+    "level": "beta",
+    "scope": "projects.use",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "projects",
+    "idempotencyKey": false,
+    "pushes": [
+      "projectsChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "cloneProject",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "projects",
+    "idempotencyKey": true,
     "pushes": []
   },
   {
@@ -3551,6 +3649,8 @@ export interface Pushes {
 
   sessionsChanged: SessionsChanged;
 
+  projectsChanged: ProjectsChanged;
+
   accountChanged: AccountChanged;
 
   machinesChanged: MachinesChanged;
@@ -3608,6 +3708,11 @@ export const ERROR_CODES = [
     "code": "start_refused",
     "type": "invalid_request_error",
     "meaning": "The caller may not use this value for a new session. `param` names the field."
+  },
+  {
+    "code": "clone_failed",
+    "type": "invalid_request_error",
+    "meaning": "The repository could not be cloned. The message has git's reason."
   },
   {
     "code": "name_taken",

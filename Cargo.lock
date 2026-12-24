@@ -6165,6 +6165,7 @@ dependencies = [
  "nexus-desktop-settings",
  "nexus-desktop-transcript",
  "nexus-desktop-ui",
+ "nexus-session-types",
  "serde_json",
  "web-time",
 ]
@@ -7388,6 +7389,7 @@ dependencies = [
  "tokio",
  "toml 1.1.8+spec-1.1.0",
  "unicase",
+ "unicode-normalization",
  "url",
  "uuid",
 ]

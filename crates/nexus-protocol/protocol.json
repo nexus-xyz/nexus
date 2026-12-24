@@ -124,6 +124,47 @@
       }
     },
     {
+      "name": "watchProjects",
+      "summary": "The projects the person can see, archived ones too, then each change.",
+      "level": "beta",
+      "scope": "projects.use",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "projects",
+      "idempotencyKey": false,
+      "pushes": [
+        "projectsChanged",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
+      }
+    },
+    {
+      "name": "cloneProject",
+      "summary": "Clones a repository on the engine's computer, and adds the clone as a project. It answers when the clone starts.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "projects",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/CloneProjectArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/CloneProjectAnswer"
+      }
+    },
+    {
       "name": "addProject",
       "summary": "Adds a folder on the engine's computer as a project. A folder that is one already gives that project.",
       "level": "internal",
@@ -1524,6 +1565,12 @@
       }
     },
     {
+      "name": "projectsChanged",
+      "payload": {
+        "$ref": "#/$defs/ProjectsChanged"
+      }
+    },
+    {
       "name": "accountChanged",
       "payload": {
         "$ref": "#/$defs/AccountChanged"
@@ -1600,6 +1647,11 @@
       "code": "start_refused",
       "type": "invalid_request_error",
       "meaning": "The caller may not use this value for a new session. `param` names the field."
+    },
+    {
+      "code": "clone_failed",
+      "type": "invalid_request_error",
+      "meaning": "The repository could not be cloned. The message has git's reason."
     },
     {
       "code": "name_taken",
@@ -2781,6 +2833,50 @@
       ],
       "description": "An app's name and version."
     },
+    "CloneProjectAnswer": {
+      "type": "object",
+      "properties": {
+        "clone": {
+          "$ref": "#/$defs/ProjectClone"
+        }
+      },
+      "required": [
+        "clone"
+      ]
+    },
+    "CloneProjectArgs": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "The repository's URL, or GitHub's `owner/name`."
+        },
+        "into": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The folder on the engine's computer that gets the clone's own folder, as a full path. `~` stands for the\nperson's home folder. Absent: the home folder."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "idempotencyKey"
+      ],
+      "description": "A repository that the engine clones into a new folder, to add it as a project."
+    },
+    "CloneState": {
+      "type": "string",
+      "enum": [
+        "running",
+        "done",
+        "failed"
+      ],
+      "x-nexus-open": true
+    },
     "CloseTerminalArgs": {
       "type": "object",
       "properties": {
@@ -2946,7 +3042,11 @@
       "type": "object",
       "properties": {
         "project": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Absent: a session with no project, only on a server with the `noProject` feature. It has no worktree."
         },
         "text": {
           "type": "string",
@@ -3051,7 +3151,6 @@
         }
       },
       "required": [
-        "project",
         "text",
         "idempotencyKey"
       ],
@@ -3281,6 +3380,8 @@
         "projectSettings",
         "folders",
         "nestedSessions",
+        "projects",
+        "noProject",
         "machines"
       ],
       "x-nexus-open": true
@@ -4295,6 +4396,10 @@
             "null"
           ],
           "description": "Only this organization's projects."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "`true`: only archived projects. Absent: only projects not archived. Only for a server with the `projects`\nfeature."
         }
       }
     },
@@ -5300,13 +5405,35 @@
             "string",
             "null"
           ]
+        },
+        "git": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Its folder is in a git repository. Absent: the server does not say."
+        },
+        "repositories": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The repositories it holds, the main one first, as `github.com/acme/web`: the host in lower case, with no scheme,\nno credentials and no `.git`. A remote that is a folder is left out."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Held at the top of the list."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Out of the list. Its sessions and files stay."
         }
       },
       "required": [
         "id",
         "name"
       ],
-      "description": "A project. On an engine, a local project is a folder."
+      "description": "A project. On an engine, a local project is a folder. A server with the `projects` feature sends the optional facts."
     },
     "ProjectAnswer": {
       "type": "object",
@@ -5318,6 +5445,62 @@
       "required": [
         "project"
       ]
+    },
+    "ProjectClone": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "description": "The repository as `cloneProject` named it, with no credentials."
+        },
+        "state": {
+          "$ref": "#/$defs/CloneState"
+        },
+        "stage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What git does now, such as `Receiving objects`. Only while it runs."
+        },
+        "percent": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255,
+          "description": "How far that stage is, from 0 to 100. Absent: git does not say."
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The id of the project it became."
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorObject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it failed."
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "state"
+      ],
+      "description": "Where a clone stands."
     },
     "ProjectCommand": {
       "type": "object",
@@ -5389,6 +5572,42 @@
         "archived"
       ],
       "description": "A project as the engine keeps it, with no space around the name and the script."
+    },
+    "ProjectsChanged": {
+      "type": "object",
+      "properties": {
+        "reset": {
+          "type": "boolean",
+          "default": false
+        },
+        "more": {
+          "type": "boolean",
+          "default": false
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Project"
+          },
+          "default": []
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The ids of projects that are gone, or that the person can no longer see.",
+          "default": []
+        },
+        "clones": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProjectClone"
+          },
+          "description": "The clones that changed, each by its `id`. After a `reset`: those that run, and those that ended a short time\nago. Only a Nexus app on the engine gets them."
+        }
+      },
+      "description": "`projectsChanged`: projects in the same way as `sessionsChanged`, archived ones too."
     },
     "PromptKind": {
       "type": "string",
@@ -7401,7 +7620,8 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "`null`: a session with no project. Its files are in a folder that the server keeps for such sessions."
         },
         "agent": {
           "type": [
@@ -7999,7 +8219,11 @@
       "type": "object",
       "properties": {
         "project": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Absent: a session with no project, only on a server with the `noProject` feature. It has no worktree."
         },
         "text": {
           "type": "string",
@@ -8094,7 +8318,6 @@
         }
       },
       "required": [
-        "project",
         "text"
       ],
       "description": "What the caller asks for. Leave a field out to get the default. A value that `choices` does not allow gets\n`start_refused`, with `param` naming the field."

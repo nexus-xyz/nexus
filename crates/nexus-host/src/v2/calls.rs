@@ -71,6 +71,7 @@ pub(super) fn project(project: nexus_workbench::event::Project) -> Project {
         id: project.id,
         name: project.name,
         org: None,
+        ..Project::default()
     }
 }
 
