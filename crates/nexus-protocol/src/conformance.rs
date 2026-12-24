@@ -22,6 +22,7 @@ use std::task::{Context, Poll, Waker};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::agents::AgentStatus;
 use crate::machines::Machine;
 use crate::rows::{Org, Project};
 use crate::schedules::Schedule;
@@ -109,6 +110,9 @@ pub struct Setup {
     /// The schedules of the engine's computer, for a fake: a real engine makes its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schedules: Vec<SetupSchedule>,
+    /// The agents of the server.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<AgentStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<SetupStart>,
     /// The server is a computer's engine, with remote control on, and it opened the connection itself. The scenario is
@@ -624,11 +628,19 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "41-agent-work",
     "42-agent-work-owner-only",
     "43-nested-sessions",
+    "44-pull-request",
+    "45-pull-request-owner-only",
+    "46-pull-request-third-party",
     "48-agent-asks",
     "49-start-request",
     "50-machines",
+    "51-agents",
+    "52-agent-accounts",
     "58-last-turn",
     "59-fork",
+    "60-merge-back",
+    "61-merge-back-owner-only",
+    "62-merge-back-third-party",
     "computer/01-connects-out",
     "computer/02-offline",
     "computer/03-waiting-message",
@@ -687,6 +699,9 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "workspace/20-write-upload",
     "workspace/21-pull-requests",
     "workspace/22-extras-owner-only",
+    "workspace/26-watch-git",
+    "workspace/27-delete-file",
+    "workspace/28-delete-file-owner-only",
 ];
 
 /// Every scenario, from the crate itself. For a server in another repository, whose tests have no checkout of this one.

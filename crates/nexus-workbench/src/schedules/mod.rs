@@ -38,6 +38,7 @@ pub use overlap::{MAX_TIMEOUT_MINUTES, Overlap, STILL_RUNNING};
 pub use unfit::Unfit;
 pub use when::When;
 use when::{day_of, next_after};
+pub use words::{schedule_news, seen_schedules};
 
 /// The most schedules an organization keeps on this computer.
 pub const MAX_SCHEDULES: usize = 50;

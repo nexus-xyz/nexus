@@ -7,6 +7,7 @@ use crate::support;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::schedules::{AddScheduleArgs, Schedule, UpdateScheduleArgs};
 use nexus_workbench::api::Api;
+use nexus_workbench::schedules::seen_schedules;
 use serde_json::{Value, json};
 use support::*;
 
@@ -115,7 +116,7 @@ async fn a_newer_schedule_is_only_turned_off_or_deleted() {
     let api = api(&s);
     let id = added(&s, &api, json!({})).await.id;
     write(&s, &id, "when", json!({"kind": "cron", "expr": "0 9 * * 1"}));
-    let seen = s.workbench.seen_schedules().expect("schedules").remove(0);
+    let seen = seen_schedules(&s.workbench).expect("schedules").remove(0);
     assert!(seen.newer && seen.enabled && seen.when.is_none(), "{seen:?}");
     assert_eq!(
         at_fault(api.start_schedule(id.clone(), "k").await).as_deref(),
@@ -145,7 +146,7 @@ async fn a_schedule_that_moved_to_a_bot_cannot_run_here() {
         "moved",
         json!({"botId": "bot_1", "triggerId": "tr_1", "at": 1_700_000_000_000_i64}),
     );
-    let seen = s.workbench.seen_schedules().expect("schedules").remove(0);
+    let seen = seen_schedules(&s.workbench).expect("schedules").remove(0);
     assert_eq!(seen.moved_to_bot.as_deref(), Some("bot_1"));
     assert!(update(&api, &id, json!({"enabled": true})).await.is_err());
     assert_eq!(

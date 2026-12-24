@@ -215,46 +215,44 @@ fn only_off(args: &wire::UpdateScheduleArgs) -> bool {
         }
 }
 
-impl Workbench {
-    /// Moves when [`Self::seen_schedules`] can answer something else.
-    pub fn schedule_news(&self) -> watch::Receiver<()> {
-        self.store().schedule_news()
-    }
+/// Moves when [`seen_schedules`] can answer something else.
+pub fn schedule_news(workbench: &Workbench) -> watch::Receiver<()> {
+    workbench.store().schedule_news()
+}
 
-    /// `listSchedules`: the oldest first.
-    pub fn seen_schedules(&self) -> Found<Vec<wire::Schedule>> {
-        let projects = self.store().projects().map_err(failed)?.into_iter();
-        let names: HashMap<String, String> = projects.map(|project| (project.id, project.name)).collect();
-        let views = self.schedules().map_err(failed)?.into_iter();
-        Ok(views
-            .map(|view| {
-                let name = names.get(&view.schedule.project_id).cloned();
-                seen(view, name)
-            })
-            .collect())
-    }
+/// `listSchedules`: the oldest first.
+pub fn seen_schedules(workbench: &Workbench) -> Found<Vec<wire::Schedule>> {
+    let projects = workbench.store().projects().map_err(failed)?.into_iter();
+    let names: HashMap<String, String> = projects.map(|project| (project.id, project.name)).collect();
+    let views = workbench.schedules().map_err(failed)?.into_iter();
+    Ok(views
+        .map(|view| {
+            let name = names.get(&view.schedule.project_id).cloned();
+            seen(view, name)
+        })
+        .collect())
+}
 
-    fn seen_schedule(&self, view: ScheduleView) -> Found<wire::Schedule> {
-        let project = self.store().project(&view.schedule.project_id).map_err(failed)?;
-        Ok(seen(view, project.map(|project| project.name)))
-    }
+fn seen_schedule(workbench: &Workbench, view: ScheduleView) -> Found<wire::Schedule> {
+    let project = workbench.store().project(&view.schedule.project_id).map_err(failed)?;
+    Ok(seen(view, project.map(|project| project.name)))
+}
 
-    fn known_schedule(&self, id: &str) -> Found<ScheduleView> {
-        let known = self.schedule_view_of(id);
-        known.map_err(no_schedule)
-    }
+fn known_schedule(workbench: &Workbench, id: &str) -> Found<ScheduleView> {
+    let known = workbench.schedule_view_of(id);
+    known.map_err(no_schedule)
+}
 
-    /// A schedule that this computer may run: not one of a newer Nexus, and not one that runs as a bot.
-    fn own_schedule(&self, id: &str) -> Found<Schedule> {
-        let ScheduleView { schedule, .. } = self.known_schedule(id)?;
-        if schedule.newer {
-            return Err(no_schedule(NEWER));
-        }
-        if schedule.moved.is_some() {
-            return Err(no_schedule(RUNS_AS_BOT));
-        }
-        Ok(schedule)
+/// A schedule that this computer may run: not one of a newer Nexus, and not one that runs as a bot.
+fn own_schedule(workbench: &Workbench, id: &str) -> Found<Schedule> {
+    let ScheduleView { schedule, .. } = known_schedule(workbench, id)?;
+    if schedule.newer {
+        return Err(no_schedule(NEWER));
     }
+    if schedule.moved.is_some() {
+        return Err(no_schedule(RUNS_AS_BOT));
+    }
+    Ok(schedule)
 }
 
 impl Api {
@@ -271,10 +269,10 @@ impl Api {
     /// `getSchedule`.
     pub async fn get_schedule(&self, id: String) -> Found<wire::GetScheduleAnswer> {
         self.off_thread(move |workbench| {
-            let view = workbench.known_schedule(&id)?;
+            let view = known_schedule(workbench, &id)?;
             Ok(wire::GetScheduleAnswer {
                 prompt: view.schedule.prompt.clone(),
-                schedule: workbench.seen_schedule(view)?,
+                schedule: seen_schedule(workbench, view)?,
             })
         })
         .await
@@ -314,7 +312,7 @@ impl Api {
         };
         let added = self.off_thread(move |workbench| {
             let view = workbench.save_schedule_as(None, |_| Ok(input), None)?;
-            workbench.seen_schedule(view)
+            seen_schedule(workbench, view)
         });
         Ok(added.await?)
     }
@@ -326,14 +324,14 @@ impl Api {
     ) -> std::result::Result<wire::Schedule, NotStarted> {
         if only_off(&args) {
             let off = self.off_thread(move |workbench| {
-                workbench.known_schedule(&args.schedule)?;
+                known_schedule(workbench, &args.schedule)?;
                 workbench.pause_schedule(&args.schedule).map_err(failed)?;
-                workbench.seen_schedule(workbench.known_schedule(&args.schedule)?)
+                seen_schedule(workbench, known_schedule(workbench, &args.schedule)?)
             });
             return Ok(off.await?);
         }
         let id = args.schedule.clone();
-        let before = self.off_thread(move |workbench| workbench.own_schedule(&id)).await?;
+        let before = self.off_thread(move |workbench| own_schedule(workbench, &id)).await?;
         let runner = match asked(&before, &args) {
             Some(asked) => {
                 let project = args.project.as_ref().unwrap_or(&before.project_id);
@@ -345,7 +343,7 @@ impl Api {
             let id = args.schedule.clone();
             let change = |now: Option<&Schedule>| changed(now.ok_or_else(Unfit::gone)?, args, runner);
             let view = workbench.save_schedule_as(Some(&id), change, None)?;
-            workbench.seen_schedule(view)
+            seen_schedule(workbench, view)
         });
         Ok(saved.await?)
     }
@@ -353,7 +351,7 @@ impl Api {
     /// `deleteSchedule`.
     pub async fn remove_schedule(&self, id: String) -> Found<()> {
         self.off_thread(move |workbench| {
-            if workbench.known_schedule(&id)?.schedule.moved.is_some() {
+            if known_schedule(workbench, &id)?.schedule.moved.is_some() {
                 return Err(no_schedule(MOVED));
             }
             workbench.delete_schedule(&id).map_err(failed)
@@ -363,7 +361,7 @@ impl Api {
 
     /// `runSchedule`: the id of the session it started. A retry with the same `key` finds that session.
     pub async fn start_schedule(&self, id: String, key: &str) -> Found<String> {
-        let schedule = self.off_thread(move |workbench| workbench.own_schedule(&id)).await?;
+        let schedule = self.off_thread(move |workbench| own_schedule(workbench, &id)).await?;
         let request = request_id(&self.workbench().config().scope, key);
         let started = self.workbench().run_schedule_once(&schedule.id, request).await;
         Ok(started.map_err(refused)?.id)
@@ -371,7 +369,7 @@ impl Api {
 
     /// `setScheduleWebhook`.
     pub async fn change_schedule_webhook(&self, id: String, on: bool) -> Found<Option<wire::NewScheduleWebhook>> {
-        let schedule = self.off_thread(move |workbench| workbench.own_schedule(&id)).await?;
+        let schedule = self.off_thread(move |workbench| own_schedule(workbench, &id)).await?;
         let secret = self.workbench().set_schedule_webhook(&schedule.id, on).await;
         Ok(secret
             .map_err(refused)?

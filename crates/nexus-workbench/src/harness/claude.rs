@@ -9,6 +9,7 @@ use super::{
     McpStatus, ModeSettings, NativeCommands, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts,
     SessionFeatures, effort_under,
 };
+use crate::agent_login::Way;
 use crate::driver::{Protocol, Start, semver};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
 use crate::mcp_servers::{self, McpServer, Values};
@@ -414,6 +415,21 @@ impl Harness for Claude {
             own_login: "Claude Code's own login",
             auto_rotate_by_default: true,
             moves_running_session: true,
+            sign_in: Way {
+                // `--claudeai` signs in to the plan, not Console.
+                args: |email, _| {
+                    let mut args: Vec<String> = ["auth", "login", "--claudeai"].map(String::from).into();
+                    if let Some(email) = email.filter(|email| !email.is_empty()) {
+                        args.extend(["--email".into(), email.into()]);
+                    }
+                    args
+                },
+                sign_out: &["auth", "logout"],
+                device_code: false,
+                pastes_code: true,
+                needs_tier: false,
+                banks_resets: false,
+            },
         })
     }
 

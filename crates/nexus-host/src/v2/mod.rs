@@ -14,9 +14,16 @@
 mod actions;
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod agent_accounts_tests;
 mod agent_work;
 #[cfg(test)]
 mod agent_work_tests;
+pub(crate) mod agents;
+#[cfg(test)]
+mod agents_tests;
+#[cfg(test)]
+mod bare_machine;
 mod calls;
 mod commands;
 #[cfg(test)]
@@ -35,6 +42,10 @@ mod independence_tests;
 #[cfg(test)]
 mod played_folder;
 mod project_settings;
+mod projects;
+#[cfg(test)]
+mod projects_tests;
+mod pull_requests;
 #[cfg(test)]
 mod requests_tests;
 #[cfg(test)]
@@ -104,7 +115,6 @@ pub(crate) fn limits(server: &Server) -> Limits {
     let shells = server.shells.as_ref().map(|shells| shells.limits().buffer);
     match shells.into_iter().chain(shared).min() {
         Some(kept) => Limits {
-            // The app's own service opens no shells: the app runs its own.
             terminals: limits.terminals.filter(|_| shells.is_some()),
             terminal_kept_bytes: u32::try_from(kept).ok(),
             ..limits
@@ -169,14 +179,20 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::FullWorkspace,
         Feature::SessionLifecycle,
         Feature::RelatedSessions,
+        Feature::MergeBack,
         Feature::SessionCards,
         Feature::SessionRequests,
         Feature::WorkspaceExtras,
         Feature::AgentWork,
         Feature::SessionDetails,
+        Feature::PullRequests,
         Feature::ProjectSettings,
         Feature::Folders,
         Feature::Schedules,
+        Feature::Projects,
+        Feature::NoProject,
+        Feature::Agents,
+        Feature::DeleteFile,
     ];
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {
@@ -244,6 +260,9 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     };
     if actions::offered(server, peer) {
         ours.features.push(Feature::Actions);
+    }
+    if agents::offered(server, peer) {
+        ours.features.push(Feature::AgentAccounts);
     }
     Ok(Welcome {
         ours,
@@ -412,7 +431,10 @@ pub(crate) async fn serve<Si, St>(
                             } else {
                                 // Each call runs on its own, so one that waits holds back no other.
                                 nexus_task::spawn(async move {
-                                    let runs = client.holds_for_ui(&call);
+                                    let runs = match call.call == ops::CheckAgents::INFO.name {
+                                        true => Some(client.running.starts_on_agents()),
+                                        false => client.holds_for_ui(&call),
+                                    };
                                     let id = call.id;
                                     let frame = answered(id, client.answer(call).await);
                                     let _ = outbox.send(Out::answer(frame)).await;

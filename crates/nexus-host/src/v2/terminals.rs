@@ -1,6 +1,5 @@
 //! A session's terminals: the person's own shells there ([`nexus_workbench::shell_pty`]), and the commands that the
-//! agent and the person share ([`nexus_workbench::terminal`]). The app's own service has no shells, because the app
-//! runs its own.
+//! agent and the person share ([`nexus_workbench::terminal`]). An agent sees only what is shared.
 
 use std::time::Duration;
 
@@ -360,7 +359,7 @@ pub(super) async fn watch(
                     () = follow.moved() => break,
                     now = moves.recv() => match now {
                         Ok(Moved::Session(id)) if id != session => {}
-                        Ok(Moved::Text(_)) => {}
+                        Ok(Moved::Text(_) | Moved::Projects | Moved::Clone) => {}
                         Ok(Moved::Session(_) | Moved::Every) | Err(RecvError::Lagged(_)) => {
                             if let Err(error) = still_there(client, &session).await {
                                 return Err(pushes.end(error).await);

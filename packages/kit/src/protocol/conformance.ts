@@ -93,6 +93,8 @@ export interface Setup {
   machines?: JsonObject[];
   /** The schedules of the engine's computer, for a fake: a real engine makes its own. */
   schedules?: SetupSchedule[];
+  /** The agents of the server. */
+  agents?: JsonObject[];
   start?: SetupStart;
   /** The server is a computer's engine that opened the connection itself. The scenario is Gateway. */
   connectsOut?: boolean;

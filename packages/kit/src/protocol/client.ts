@@ -19,6 +19,7 @@ import type { Socket, Transport } from "./client/transport";
 import { type SessionPush, type Subject, type TerminalPush, type Watch, Watches, type WatchItem } from "./client/watches";
 import {
   type AccountChanged,
+  type AgentsChanged,
   type ProjectsChanged,
   type Bytes,
   type ClientHello,
@@ -36,6 +37,7 @@ import {
   type SessionChanges,
   type SessionsChanged,
   type UiRequest,
+  type WatchAgentsArgs,
   type WatchSessionChangesArgs,
   type WatchSessionsArgs,
 } from "./types";
@@ -101,7 +103,7 @@ export type Status =
 
 /** Calls about the connection they go out on. On the next one they mean something else, or nothing. */
 const OF_ONE_CONNECTION = new Set<string>([
-  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchMachines", "watchProjects", "watchSchedules",
+  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchAgents", "watchMachines", "watchProjects", "watchSchedules",
   "watchSession", "watchSessionChanges", "watchSessions", "watchTerminal",
 ] satisfies OperationName[]);
 const READS = new Set<string>(
@@ -215,6 +217,11 @@ export class Client {
   /** Watches the scheduled sessions of the engine's computer. */
   watchSchedules(onItem: (item: WatchItem<SchedulesChanged>) => void): Watch {
     return this.#watch(onItem, (give) => ({ call: "watchSchedules", push: "schedulesChanged", args: {}, give }));
+  }
+
+  /** Watches the coding agents of a server. Each push brings them all. */
+  watchAgents(args: WatchAgentsArgs, onItem: (item: WatchItem<AgentsChanged>) => void): Watch {
+    return this.#watch(onItem, (give) => ({ call: "watchAgents", push: "agentsChanged", args: { ...args }, give }));
   }
 
   /** Watches the files a session changed. Each change brings the whole list again, in pages, with `reset` on the first. */

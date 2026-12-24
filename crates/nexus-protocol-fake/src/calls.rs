@@ -27,6 +27,11 @@ const OFFERED: &[&str] = &[
     "watchAccount",
     "watchMachines",
     "changeMachine",
+    "watchAgents",
+    "checkAgents",
+    "signInAgent",
+    "continueAgentSignIn",
+    "changeAgent",
     "listProjects",
     "watchProjects",
     "cloneProject",
@@ -71,6 +76,7 @@ const OFFERED: &[&str] = &[
     "searchSessionFiles",
     "readSessionFile",
     "writeSessionFile",
+    "deleteSessionFile",
     "readSessionOutput",
     "getSessionChanges",
     "getSessionDiff",
@@ -82,6 +88,9 @@ const OFFERED: &[&str] = &[
     "writeSessionUpload",
     "getSessionPullRequests",
     "changeSessionPullRequests",
+    "getPullRequest",
+    "changePullRequest",
+    "mergePullRequest",
     "getProjectCommands",
     "setProjectCommands",
     "changeTask",
@@ -120,6 +129,10 @@ pub(crate) enum Effect {
     MachineChanged(String),
     /// The first push of a new watch on the schedules.
     Schedules { sub: u32 },
+    /// The first push of a new watch on the agents.
+    WatchAgents { sub: u32 },
+    /// The agents changed.
+    Agents,
     /// The first pushes of a new watch on the list.
     List { sub: u32, filter: WatchSessionsArgs },
     /// The session's turn stops.
@@ -233,6 +246,8 @@ impl FakeServer {
                 after.push(Effect::Machines { sub });
                 Ok(json!({"sub": sub}))
             }
+            "watchAgents" => self.watch_agents(args, after),
+            "checkAgents" => self.check_agents(args, after),
             "listSessions" => {
                 let args: ListSessionsArgs = parse(args)?;
                 self.has_within(&args.filter)?;
@@ -283,6 +298,7 @@ impl FakeServer {
             "resolveSessionStart" => self.resolve_start(args),
             "answerUiRequest" => self.answer_request(args, after),
             "getSessionPullRequests" => self.pull_requests(args),
+            "getPullRequest" => self.pull_request(args),
             "getProjectCommands" => self.commands(args),
             "readTaskOutput" => self.task_output(args),
             "getSessionConnection" => self.session_connection(args),
@@ -517,6 +533,9 @@ impl FakeServer {
             "cloneProject" => self.clone_project(args, after),
             "addProject" => self.add_project(args),
             "changeMachine" => self.change_machine(args, after),
+            "signInAgent" => self.sign_in_agent(args, after),
+            "continueAgentSignIn" => self.continue_sign_in(args, after),
+            "changeAgent" => self.change_agent(args, after),
             "updateProject" => self.update_project(args),
             "removeProject" => self.remove_project(args),
             "addSchedule" => self.add_schedule(args),
@@ -527,6 +546,8 @@ impl FakeServer {
             "createSession" => self.create_session(args, after),
             "writeSessionUpload" => self.write_upload(args, after),
             "changeSessionPullRequests" => self.change_pull_requests(args),
+            "changePullRequest" => self.change_pull_request(args),
+            "mergePullRequest" => self.merge_pull_request(args),
             "setProjectCommands" => self.set_commands(args),
             _ => self.change_workspace(name, args, after),
         }
@@ -685,6 +706,8 @@ impl FakeServer {
             Effect::Machines { sub } => self.start_machines(sub),
             Effect::MachineChanged(machine) => self.tell_machine(&machine),
             Effect::Schedules { sub } => self.start_schedules(sub),
+            Effect::WatchAgents { sub } => self.start_agents(sub),
+            Effect::Agents => self.tell_agents(),
             Effect::List { sub, filter } => self.start_list(sub, filter),
             Effect::Interrupt(session) => self.interrupt(&session),
             Effect::RunQueue(session) => self.run_queue(&session),

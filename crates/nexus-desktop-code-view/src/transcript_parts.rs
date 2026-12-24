@@ -4,7 +4,7 @@
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_sessions::transcript_reading::restore_question;
+use nexus_desktop_sessions::transcript_reading::{restore_leaves, restore_question};
 use nexus_desktop_ui::card_buttons::answer_button;
 use nexus_desktop_ui::glass::FloatingGround;
 use nexus_desktop_ui::palette::Palette;
@@ -15,8 +15,8 @@ pub use nexus_desktop_transcript::rows::render_agent_end;
 
 use crate::state::RestoreStep;
 
-/// "Restore to here"'s confirmation (`revert-turn.tsx`'s popover): how many files would change, then Cancel and
-/// Restore. A failure says why, with Close.
+/// "Restore to here"'s confirmation (`revert-turn.tsx`'s popover): how many files would change and which new ones stay,
+/// then Cancel and Restore. A failure says why, with Close.
 pub fn render_restore_confirm(
     step: &RestoreStep,
     palette: Palette,
@@ -25,8 +25,12 @@ pub fn render_restore_confirm(
 ) -> impl IntoElement {
     let (said, failed): (SharedString, bool) = match step {
         RestoreStep::Counting => ("Checking what would change…".into(), false),
-        RestoreStep::Ready(files) | RestoreStep::Restoring(files) => (restore_question(*files).into(), false),
+        RestoreStep::Ready(what) | RestoreStep::Restoring(what) => (restore_question(what.files).into(), false),
         RestoreStep::Failed(error) => (error.clone(), true),
+    };
+    let leaves = match step {
+        RestoreStep::Ready(what) | RestoreStep::Restoring(what) => restore_leaves(what),
+        RestoreStep::Counting | RestoreStep::Failed(_) => None,
     };
     let restoring = matches!(step, RestoreStep::Restoring(_));
     v_flex()
@@ -49,6 +53,13 @@ pub fn render_restore_confirm(
                 .text_color(if failed { palette.destructive } else { palette.muted })
                 .child(said),
         )
+        .children(leaves.map(|leaves| {
+            div()
+                .text_size(px(12.5))
+                .line_height(px(18.))
+                .text_color(palette.muted)
+                .child(leaves)
+        }))
         .child(
             h_flex()
                 .justify_end()

@@ -7,6 +7,7 @@ use nexus_workbench::api::UpdateArgs;
 pub use nexus_desktop_transcript::reading::*;
 
 use crate::code::{Block, MOVED_ON};
+use crate::code_run::Restored;
 
 /// The session whose plan went to a new session ("Implement in a new session", `plan-card.tsx`'s
 /// `implementElsewhere`): its id, the plan's request, and the new session's title.
@@ -70,8 +71,7 @@ pub fn prompt_after(blocks: &[Block], turn: i64) -> Option<RestoredPrompt> {
 /// "Restore to here"'s line: what the restore would do to the files (`revert.ts`'s `revertQuestion`).
 pub fn restore_question(files: u32) -> String {
     match files {
-        0 => "The files are already as they were after this turn. The turns after it stay here, dimmed, and the agent \
-              moves on without them."
+        0 => "No file will change. The turns after this one stay here, dimmed, and the agent moves on without them."
             .into(),
         1 => "1 file will change back to its version from this turn. The turns after it stay here, dimmed, and the \
               agent moves on without them."
@@ -80,6 +80,29 @@ pub fn restore_question(files: u32) -> String {
             "{files} files will change back to their version from this turn. The turns after it stay here, dimmed, \
              and the agent moves on without them."
         ),
+    }
+}
+
+/// Which new files a restore leaves where they are, and why. None: it leaves none.
+pub fn restore_leaves(restored: &Restored) -> Option<String> {
+    const SHOWN: usize = 5;
+    let shown = &restored.stayed[..restored.stayed.len().min(SHOWN)];
+    let count = restored
+        .stayed_count
+        .max(u32::try_from(restored.stayed.len()).unwrap_or(u32::MAX));
+    let more = match count as usize - shown.len() {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    let names = shown.join(", ");
+    match count {
+        0 => None,
+        1 => Some(format!(
+            "1 new file stays, because nothing shows that the agent made it as it is now: {names}{more}"
+        )),
+        count => Some(format!(
+            "{count} new files stay, because nothing shows that the agent made them as they are now: {names}{more}"
+        )),
     }
 }
 

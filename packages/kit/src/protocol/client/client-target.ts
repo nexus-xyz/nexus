@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { CallError, Client, type Watch, type WatchItem } from "../client";
 import type { Json, JsonObject, Received, Setup, Target } from "../conformance";
 import { FakeServer } from "../fake-server";
-import type { UiRequest, WatchSessionChangesArgs } from "../types";
+import type { UiRequest, WatchAgentsArgs, WatchSessionChangesArgs } from "../types";
 import { FakeClock, type Side, type Wire } from "./wires";
 
 /** What each subscription gives, with a push as its name and its payload. */
@@ -17,6 +17,7 @@ type Item = WatchItem<{ event: string; payload: unknown }>;
 /** The lists: the client gives their pushes without the name. */
 const LISTS = {
   watchAccount: "accountChanged",
+  watchAgents: "agentsChanged",
   watchMachines: "machinesChanged",
   watchProjects: "projectsChanged",
   watchSchedules: "schedulesChanged",
@@ -204,6 +205,9 @@ export class ClientTarget implements Target {
         return;
       case "watchSchedules":
         subscription.watch = client.watchSchedules(named(LISTS[call]));
+        return;
+      case "watchAgents":
+        subscription.watch = client.watchAgents(args as WatchAgentsArgs, named(LISTS[call]));
         return;
       default:
         throw new Error(`the client has no ${call}`);

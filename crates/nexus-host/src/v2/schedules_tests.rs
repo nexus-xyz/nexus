@@ -10,6 +10,7 @@ use super::conformance_tests::{Host, on_a_still_clock};
 use super::watch_tests::{call, frame, host, made};
 
 async fn project(host: &mut Host) -> String {
+    host.install_claude();
     let folder = host.vars()["folder"].clone();
     let args = json!({"folder": folder, "picked": true, "idempotencyKey": "project"});
     let added = call(host, "addProject", args).await;

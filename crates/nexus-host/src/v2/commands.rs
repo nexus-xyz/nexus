@@ -18,13 +18,14 @@ use nexus_protocol::related::{FinishSessionArgs, StartFromSessionArgs};
 use nexus_protocol::requests::{AnswerSessionRequestArgs, UndoSessionActionArgs};
 use nexus_protocol::start::CreateSessionAnswer;
 use nexus_workbench::command_answers::Kept;
+use nexus_workbench::project_rows::project_row;
 use nexus_workbench::session_commands::Refusal;
 use nexus_workbench::start_resolver::{NotStarted, Started};
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, project, read};
-use super::{agent_work, extras, project_settings, schedules};
+use super::{agent_work, agents, extras, project_settings, projects, pull_requests, schedules};
 use crate::server::Peer;
 
 /// The operations this host offers that change something.
@@ -47,6 +48,7 @@ const OFFERED: &[&str] = &[
     ops::AnswerSessionRequest::INFO.name,
     ops::UndoSessionAction::INFO.name,
     ops::WriteSessionFile::INFO.name,
+    ops::DeleteSessionFile::INFO.name,
     ops::RunSessionGit::INFO.name,
     ops::OpenSessionPullRequest::INFO.name,
     ops::OpenTerminal::INFO.name,
@@ -84,20 +86,20 @@ const QUIET: &[&str] = &[
 /// These change a session's folder and nothing in its log, so they hold back only the pushes of its changes.
 const ON_FOLDER: &[&str] = &[
     ops::WriteSessionFile::INFO.name,
+    ops::DeleteSessionFile::INFO.name,
     ops::WriteSessionUpload::INFO.name,
     ops::RunSessionGit::INFO.name,
     ops::OpenSessionPullRequest::INFO.name,
 ];
 
-/// These can wait for an agent to start or to stop, for a folder to be made, or for a window, so the session's pushes do not wait for them.
+/// These can wait for an agent to start or to stop, or for a folder to be made, so the session's pushes do not wait for
+/// them.
 const SLOW: &[&str] = &[
     ops::SendSessionMessage::INFO.name,
     ops::ConfigureSession::INFO.name,
     ops::RewindSession::INFO.name,
     ops::StartFromSession::INFO.name,
     ops::FinishSession::INFO.name,
-    ops::AnswerSessionRequest::INFO.name,
-    ops::UndoSessionAction::INFO.name,
 ];
 
 pub(super) fn is_command(name: &str) -> bool {
@@ -105,11 +107,21 @@ pub(super) fn is_command(name: &str) -> bool {
         OFFERED,
         extras::COMMANDS,
         agent_work::COMMANDS,
+        pull_requests::COMMANDS,
         project_settings::COMMANDS,
         schedules::COMMANDS,
+        agents::COMMANDS,
+        projects::COMMANDS,
     ]
     .iter()
     .any(|commands| commands.contains(&name))
+}
+
+/// Whether `name` changes the list of projects, or starts a clone.
+fn on_projects(name: &str) -> bool {
+    name == ops::AddProject::INFO.name
+        || project_settings::COMMANDS.contains(&name)
+        || projects::COMMANDS.contains(&name)
 }
 
 /// What the calls of one order share.
@@ -127,16 +139,24 @@ fn lane(call: &Call) -> String {
         format!("new\n{}", field("idempotencyKey"))
     } else if schedules::COMMANDS.contains(&call.call.as_str()) {
         "schedules".to_owned()
+    } else if projects::COMMANDS.contains(&call.call.as_str()) {
+        "clones".to_owned()
     } else if call.call == ops::SetProjectCommands::INFO.name {
         // It can name a project alone, and the last list the app sent is the one that stays.
         "project commands".to_owned()
     } else if ACTIONS.contains(&call.call.as_str()) {
         "actions".to_owned()
+    } else if agents::COMMANDS.contains(&call.call.as_str()) {
+        // A cancel names its sign-in alone, so it never waits behind a slow change of the agent.
+        format!("agent\n{}\n{}", field("agent"), field("signIn"))
     } else if REQUESTS.contains(&call.call.as_str()) {
         // So an answer never waits behind a message that starts the agent.
         format!("request\n{}", field("session"))
     } else if agent_work::AT_ONCE.contains(&call.call.as_str()) {
         format!("at once\n{}", field("session"))
+    } else if pull_requests::COMMANDS.contains(&call.call.as_str()) {
+        // The code host can take half a minute, and changes nothing here.
+        format!("pull request\n{}", field("session"))
     } else if ON_FOLDER.contains(&call.call.as_str()) {
         // So an interrupt never waits behind a slow `pull`.
         format!("folder\n{}", field("session"))
@@ -218,6 +238,10 @@ enum Held {
     Folder(String),
     /// Of one terminal.
     Terminal(String),
+    /// Of the agents of this computer.
+    Agents,
+    /// Of the list of projects.
+    Projects,
 }
 
 pub(super) struct Runs {
@@ -241,7 +265,15 @@ impl Running {
         } else if ON_TERMINAL.contains(&name) {
             let terminal = call.args.get("terminal").and_then(Value::as_str);
             terminal.map(|terminal| Held::Terminal(terminal.to_owned()))
-        } else if is_command(name) && !SLOW.contains(&name) && !agent_work::SLOW.contains(&name) {
+        } else if agents::COMMANDS.contains(&name) {
+            Some(Held::Agents)
+        } else if on_projects(name) {
+            Some(Held::Projects)
+        } else if is_command(name)
+            && ![SLOW, agent_work::SLOW, pull_requests::COMMANDS]
+                .iter()
+                .any(|slow| slow.contains(&name))
+        {
             session.map(Held::Log)
         } else {
             None
@@ -278,6 +310,21 @@ impl Running {
     /// Until every call to `terminal` has its answer.
     pub(super) async fn answered_in_terminal(&self, terminal: &str) {
         self.none(Held::Terminal(terminal.to_owned())).await;
+    }
+
+    /// Until every change of the agents has its answer.
+    pub(super) async fn answered_on_agents(&self) {
+        self.none(Held::Agents).await;
+    }
+
+    /// A read of the agents: its first push says that they are read.
+    pub(super) fn starts_on_agents(&self) -> Runs {
+        self.holds(Some(Held::Agents))
+    }
+
+    /// Until every command on the projects has its answer.
+    pub(super) async fn answered_on_projects(&self) {
+        self.none(Held::Projects).await;
     }
 
     async fn none(&self, held: Held) {
@@ -365,10 +412,17 @@ fn first(mut kept: Value) -> Answer {
 
 impl Client {
     pub(super) async fn command(&self, call: Call) -> Answer {
+        self.knows_whose(&call.call).await;
         self.reachable()?;
         if ACTIONS.contains(&call.call.as_str()) {
             // Before the key: this refusal is no answer to keep.
             self.offers_actions(&call.call)?;
+        }
+        if agents::COMMANDS.contains(&call.call.as_str()) && !agents::offered(&self.server, self.peer) {
+            return Err(ErrorObject::new(
+                "unknown_call",
+                format!("This Nexus host does not offer {} here.", call.call),
+            ));
         }
         let key = key(&call)?;
         if !QUIET.contains(&call.call.as_str()) {
@@ -436,7 +490,7 @@ impl Client {
                 let picked = picked && self.peer == Peer::Local;
                 let added = api.project_add(folder, picked).await.map_err(refused)?;
                 ok::<ops::AddProject>(&ProjectAnswer {
-                    project: project(added),
+                    project: project_row(added),
                 })
             }
             name if name == ops::SendSessionMessage::INFO.name => {
@@ -557,12 +611,16 @@ impl Client {
                 ok::<ops::UploadAttachment>(&UploadAttachmentAnswer { attachment })
             }
             name if name == ops::WriteSessionFile::INFO.name => self.write_file(call).await,
+            name if name == ops::DeleteSessionFile::INFO.name => self.delete_file(call).await,
             name if name == ops::RunSessionGit::INFO.name => self.run_git(call).await,
             name if name == ops::OpenSessionPullRequest::INFO.name => self.open_pull_request(call).await,
             name if extras::COMMANDS.contains(&name) => self.change_extras(call).await,
             name if agent_work::COMMANDS.contains(&name) => self.change_agent_work(call).await,
+            name if pull_requests::COMMANDS.contains(&name) => self.change_pull_request(call).await,
+            name if projects::COMMANDS.contains(&name) => self.clone_project(call).await,
             name if project_settings::COMMANDS.contains(&name) => self.change_project(call).await,
             name if schedules::COMMANDS.contains(&name) => self.change_schedules(call).await,
+            name if agents::COMMANDS.contains(&name) => self.change_agents(call).await,
             name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
             name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,
             name if name == ops::UndoAppAction::INFO.name => self.undo_action(call).await,

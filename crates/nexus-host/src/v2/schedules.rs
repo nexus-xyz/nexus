@@ -9,6 +9,7 @@ use nexus_protocol::schedules::{
     GetScheduleArgs, ListSchedulesAnswer, Schedule, ScheduleAnswer, ScheduleCommandArgs, SchedulesChanged,
     SetScheduleWebhookAnswer, SetScheduleWebhookArgs,
 };
+use nexus_workbench::schedules::{schedule_news, seen_schedules};
 use nexus_workbench::session_feed::Moved;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::time::Instant;
@@ -79,7 +80,7 @@ impl Client {
 
 async fn now(client: &Client) -> Answer<Vec<Schedule>> {
     client.reachable()?;
-    read(client.workbench(), |workbench| workbench.seen_schedules()).await
+    read(client.workbench(), seen_schedules).await
 }
 
 /// What an app that knows `told` misses, now that `now` is the case. None: nothing.
@@ -101,7 +102,7 @@ pub(super) async fn watch(
 ) -> Result<(), Over> {
     let Call { id, args: given, .. } = call;
     // Before the first read, so nothing that changes after it is missed.
-    let mut news = client.workbench().schedule_news();
+    let mut news = schedule_news(client.workbench());
     let opened = async {
         let Empty {} = args::<ops::WatchSchedules>(given)?;
         now(client).await

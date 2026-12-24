@@ -4,15 +4,15 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use futures::future::BoxFuture;
 use futures::stream::{SplitSink, SplitStream};
 use futures::{FutureExt, SinkExt, StreamExt};
 use nexus_protocol::conformance::{AsyncTarget, Received, Scenario, Setup, Step, Vars, bundled, play};
 use nexus_protocol::hello::Limits;
-use nexus_workbench::api::{AgentInfo, Api, Machine};
+use nexus_workbench::api::Api;
 use nexus_workbench::core_test::{Facts, PlayedSession};
 use nexus_workbench::event::{SessionAgent, WbEvent};
 use nexus_workbench::process::Shell;
@@ -27,14 +27,13 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
+use super::bare_machine::BareMachine;
 use crate::gateway::{HeadlessHost, HeadlessMachine};
 use crate::provision::Places;
 use crate::server::{HostInfo, Hub, PROTOCOL, Peer, Server, serve_socket};
 
 /// The scenarios this host does not play, by name, and why.
 const SKIPPED: &[(&str, &str)] = &[
-    ("watch-projects", "this engine does not have the `projects` feature yet"),
-    ("clone-project", "this engine does not have the `projects` feature yet"),
     (
         "lagged",
         "a slow app's events wait in the store, so no subscription ends",
@@ -49,7 +48,19 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-owner-only", GUEST),
     ("workspace-shared-extras", GUEST),
     ("workspace-extras-owner-only", GUEST),
+    ("delete-file-owner-only", GUEST),
     ("agent-work-owner-only", GUEST),
+    (
+        "agents",
+        "the host reads the agents of its own computer (agents_tests.rs plays them)",
+    ),
+    ("agent-accounts", "agent_accounts_tests.rs plays the sign-ins"),
+    (
+        "pull-request",
+        "the code host is behind this computer's `gh` (`pull_requests_tests.rs` has a stand-in)",
+    ),
+    ("pull-request-owner-only", GUEST),
+    ("pull-request-third-party", GUEST),
     (
         "account",
         "this host has no list of the person's organizations and projects",
@@ -98,6 +109,12 @@ const SKIPPED: &[(&str, &str)] = &[
         "nested-sessions",
         "the engine's list has every session already, so it takes no `within`",
     ),
+    (
+        "merge-back",
+        "this test's sessions have no project on disk (the workbench's `linked_merge.rs` merges real ones)",
+    ),
+    ("merge-back-owner-only", GUEST),
+    ("merge-back-third-party", GUEST),
     (
         "machines",
         "Gateway has the person's cloud machines, and an engine knows none",
@@ -265,37 +282,6 @@ impl App {
     }
 }
 
-/// This machine, but with Claude Code and no other agent, whatever the computer that runs the test has.
-struct WithClaude(HeadlessMachine);
-
-impl Machine for WithClaude {
-    fn tool_path(&self) -> String {
-        self.0.tool_path()
-    }
-
-    fn home(&self) -> Result<PathBuf, String> {
-        self.0.home()
-    }
-
-    fn agent(&self, agent: SessionAgent) -> AgentInfo {
-        AgentInfo {
-            agent,
-            path: (agent == SessionAgent::Claude).then(|| "/fixture/claude".into()),
-            version: None,
-            models: None,
-            problem: None,
-        }
-    }
-
-    fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
-        self.0.subscriptions_allowed()
-    }
-
-    fn subscriptions_check(&self) -> BoxFuture<'static, Result<bool, String>> {
-        self.0.subscriptions_check()
-    }
-}
-
 /// A host on a cloud machine, with sessions a test plays the agents of, and one client.
 pub(super) struct Host {
     pub(super) server: Arc<Server>,
@@ -310,6 +296,7 @@ pub(super) struct Host {
     stop: watch::Sender<bool>,
     root: tempfile::TempDir,
     folder: std::path::PathBuf,
+    claude: Arc<AtomicBool>,
 }
 
 /// The folder that a scenario adds as a project. No session works there: the sessions here have no project.
@@ -321,6 +308,11 @@ impl Host {
         &self.folder
     }
 
+    /// The computer has Claude Code from here on. A schedule needs an agent that is installed.
+    pub(super) fn install_claude(&self) {
+        self.claude.store(true, Ordering::Relaxed);
+    }
+
     fn shells(&self) -> &Shells {
         self.server.shells.as_ref().expect("shells")
     }
@@ -328,7 +320,9 @@ impl Host {
     pub(super) fn new(token: &str) -> Host {
         let root = tempfile::tempdir().expect("a folder");
         std::fs::write(root.path().join(crate::files::CLOUD), "{}").expect("cloud.json");
-        let hub = Hub::new();
+        // No test starts the agents of the computer it runs on.
+        let mut hub = Hub::new();
+        hub.agents = super::agents_tests::none_installed();
         let host = Arc::new(HeadlessHost::new(
             None,
             root.path().to_path_buf(),
@@ -342,6 +336,7 @@ impl Host {
             terminal: true,
             // A free port, so a schedule can have a webhook.
             trigger_port: Some(0),
+            accounts: Some(root.path().join("accounts")),
             ..Config::default()
         };
         let workbench = Workbench::new(Store::in_memory().expect("store"), host.clone(), config).expect("workbench");
@@ -350,14 +345,13 @@ impl Host {
         let folder = home.join("folder");
         std::fs::create_dir(&folder).expect("a folder");
         std::fs::create_dir(home.join(NEW_PROJECT)).expect("a folder");
+        let machine = BareMachine::new(HeadlessMachine {
+            home: home.clone(),
+            host: host.clone(),
+        });
+        let claude = machine.claude();
         let server = Server {
-            api: Api::new(
-                workbench,
-                Arc::new(WithClaude(HeadlessMachine {
-                    home: home.clone(),
-                    host: host.clone(),
-                })),
-            ),
+            api: Api::new(workbench, Arc::new(machine)),
             hub,
             token: token.into(),
             info: HostInfo {
@@ -384,6 +378,7 @@ impl Host {
             stop: watch::channel(false).0,
             folder,
             root,
+            claude,
         }
     }
 
@@ -679,6 +674,9 @@ fn the_host_plays_every_scenario_it_offers() {
         scenario.steps = without_older(scenario.steps);
         on_a_still_clock(async {
             let mut host = Host::new(scenario.setup.token.as_deref().unwrap_or("the-token"));
+            if scenario.name == "schedules" {
+                host.install_claude();
+            }
             if let Err(error) = play(&scenario, &mut host).await {
                 failures.push(error);
             }

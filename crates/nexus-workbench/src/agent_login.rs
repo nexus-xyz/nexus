@@ -12,19 +12,21 @@
 //! the login's stdin once, and Nexus keeps no copy.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use nexus_workbench::accounts;
-use nexus_workbench::event::SessionAgent;
-use nexus_workbench::plans::PlanUsage;
-use nexus_workbench::process::{self, Spawn};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+use crate::accounts;
+use crate::event::SessionAgent;
+use crate::harness::harness;
+use crate::plans::PlanUsage;
+use crate::process::{self, Spawn};
+
 mod diagnostic;
-pub(crate) use diagnostic::sentence;
+pub use diagnostic::sentence;
 
 /// How long a sign-in may wait for the person.
 pub const DEADLINE: Duration = Duration::from_secs(15 * 60);
@@ -36,8 +38,36 @@ const CODE_MINUTES: u64 = 15;
 /// The hosts a sign-in link may point to, and their subdomains.
 const HOSTS: [&str; 3] = ["claude.com", "claude.ai", "auth.openai.com"];
 
-/// How the login reaches the browser (`nexus_desktop_agents`, which says it per agent).
-pub use nexus_desktop_agents::Mode;
+/// How the login reaches the browser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// The login opens the browser, and the vendor calls it back.
+    Browser,
+    /// Codex prints a link and a one-time code to enter there.
+    DeviceCode,
+}
+
+/// The sign-in of an agent whose accounts Nexus keeps.
+#[derive(Clone, Copy)]
+pub struct Way {
+    /// The arguments of its login. A known email is filled in where the agent can.
+    pub args: fn(email: Option<&str>, mode: Mode) -> Vec<String>,
+    /// The arguments that sign its login out.
+    pub sign_out: &'static [&'static str],
+    /// Its login can take a device code in place of the browser's callback.
+    pub device_code: bool,
+    /// Its login takes a code pasted back from the browser.
+    pub pastes_code: bool,
+    /// A signed-in login with no plan tier has nothing to pay with.
+    pub needs_tier: bool,
+    /// It banks limit resets that a press can use.
+    pub banks_resets: bool,
+}
+
+/// How `agent` signs in. None: Nexus has no sign-in to run for it.
+pub fn way(agent: SessionAgent) -> Option<Way> {
+    harness(agent).accounts().map(|folders| folders.sign_in)
+}
 
 /// What the login said or did.
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +103,32 @@ impl Exit {
     }
 }
 
+/// Why a login ended without signing in.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Unsuccessful {
+    Cancelled,
+    TimedOut,
+    /// With what it said last.
+    Failed(Option<String>),
+}
+
+/// Both agents can report an interrupted login as an ordinary nonzero exit. `reason`: what the login said last.
+pub fn unsuccessful(status: Option<i32>, reason: Option<String>) -> Unsuccessful {
+    let text = reason.as_deref().unwrap_or_default().to_ascii_lowercase();
+    if status == Some(130)
+        || text.contains("cancelled")
+        || text.contains("canceled")
+        || text.contains("access_denied")
+        || text.contains("user denied")
+    {
+        Unsuccessful::Cancelled
+    } else if text.contains("timed out") || text.contains("timeout") {
+        Unsuccessful::TimedOut
+    } else {
+        Unsuccessful::Failed(reason)
+    }
+}
+
 /// One sign-in to run.
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -94,7 +150,7 @@ pub struct Options {
 
 /// Claude Code asks macOS to save a new login in the default keychain. If there is none,
 /// starting OAuth can raise a system-wide reset prompt. A fresh lookup sees repairs on retry.
-pub(super) fn check_login_storage(agent: SessionAgent) -> Result<(), String> {
+pub fn check_login_storage(agent: SessionAgent) -> Result<(), String> {
     if cfg!(target_os = "macos") && agent == SessionAgent::Claude {
         use std::process::Stdio;
         let status = process::command("/usr/bin/security")
@@ -112,7 +168,8 @@ pub(super) fn check_login_storage(agent: SessionAgent) -> Result<(), String> {
 
 /// The login's arguments.
 pub fn args(agent: SessionAgent, email: Option<&str>, mode: Mode) -> Result<Vec<String>, String> {
-    nexus_desktop_agents::ui(agent).login_args(email, mode)
+    let way = way(agent).ok_or("Nexus cannot sign this agent in.")?;
+    Ok((way.args)(email, mode))
 }
 
 /// What to start: the account's folder goes in the agent's variable; the agent's own login keeps its default.
@@ -128,6 +185,91 @@ pub fn command(options: &Options, mode: Mode) -> Result<Spawn, String> {
         args,
         env,
         cwd: options.cwd.clone(),
+    })
+}
+
+// ---------------------------------------------------------------- signing out
+
+/// How long a sign-out may take.
+const SIGN_OUT: Duration = Duration::from_secs(10);
+
+fn sign_out_command(way: Way, program: PathBuf, env: HashMap<String, String>, cwd: PathBuf) -> Spawn {
+    Spawn {
+        program,
+        args: way.sign_out.iter().map(|arg| arg.to_string()).collect(),
+        env,
+        cwd,
+    }
+}
+
+/// Signs the agent's own login out. Its folder stays. `env`: without what bills elsewhere.
+pub async fn sign_out(
+    agent: SessionAgent,
+    program: PathBuf,
+    env: HashMap<String, String>,
+    cwd: PathBuf,
+) -> Result<(), String> {
+    let way = way(agent).ok_or("This agent has no sign-out command.")?;
+    finish_sign_out(agent, &sign_out_command(way, program, env, cwd)).await
+}
+
+async fn finish_sign_out(agent: SessionAgent, logout: &Spawn) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + SIGN_OUT;
+    let mut child = crate::agent_sandbox::spawn_probe(
+        logout,
+        agent,
+        deadline.into_std(),
+        crate::agent_sandbox::ProbeEnd::Immediate,
+    )
+    .await
+    .map_err(|error| format!("Could not start sign-out: {error}"))?;
+    let status = tokio::time::timeout_at(deadline, child.wait())
+        .await
+        .map_err(|_| "Sign-out timed out. Try again.".to_string())?
+        .map_err(|error| format!("Could not finish sign-out: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("The agent could not sign out. Try again.".into())
+    }
+}
+
+/// Signs an extra account out (its stored login goes too), then deletes its folder. A profile that the person linked
+/// keeps its login and its folder: only the link goes. Blocks: call it off the async threads.
+pub fn sign_out_and_remove(
+    root: &Path,
+    agent: SessionAgent,
+    id: &str,
+    program: Option<PathBuf>,
+    mut env: HashMap<String, String>,
+) -> Result<(), String> {
+    use crate::agent_sandbox::{ProbeEnd, prepare_probe, spawn_prepared_probe};
+    accounts::remove_with_sign_out(root, agent, id, |dir| {
+        let (Some(program), Some(way)) = (program, way(agent)) else {
+            return Ok(());
+        };
+        accounts::set_account_dir_env(&mut env, agent, dir);
+        let logout = sign_out_command(way, program, env, dir.to_path_buf());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| error.to_string())?;
+        runtime.block_on(async {
+            let deadline = tokio::time::Instant::now() + SIGN_OUT;
+            let logout = prepare_probe(&logout, agent, deadline.into_std(), ProbeEnd::Immediate)
+                .await
+                .map_err(|error| format!("Could not start sign-out: {error}"))?;
+            // A sign-out process that fails or hangs does not keep the folder.
+            match spawn_prepared_probe(&logout, deadline.into_std(), ProbeEnd::Immediate) {
+                Ok(mut child) => {
+                    if tokio::time::timeout_at(deadline, child.wait()).await.is_err() {
+                        eprintln!("nexus-workbench: signing {id} out did not end; removing it anyway");
+                    }
+                }
+                Err(error) => eprintln!("nexus-workbench: could not sign {id} out: {error}; removing it anyway"),
+            }
+            Ok(())
+        })
     })
 }
 
@@ -389,7 +531,7 @@ pub fn finish(read: &PlanUsage, others: &[PlanUsage], new: bool, ended: bool) ->
             return Finish::Duplicate(other.email.clone().unwrap_or_else(name));
         }
         // Codex reads a ChatGPT login with no plan tier as signed in; it has nothing to pay with.
-        if nexus_desktop_agents::ui(read.agent).plan_needs_tier() && read.plan.as_deref().is_none_or(str::is_empty) {
+        if way(read.agent).is_some_and(|way| way.needs_tier) && read.plan.as_deref().is_none_or(str::is_empty) {
             return Finish::NoPlan(name());
         }
         return Finish::Done;
@@ -431,7 +573,7 @@ pub struct Runner {
 
 impl Runner {
     /// Starts the login on its own thread. Its events end with one [`Event::Exited`].
-    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
     pub fn start(options: Options) -> (Runner, UnboundedReceiver<Event>) {
         Runner::spawn(move || Ok(options))
     }
@@ -463,7 +605,7 @@ impl Runner {
     }
 
     /// A runner with no login behind it: the test reads what the page asks of it.
-    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
     pub fn fake() -> (Runner, UnboundedReceiver<Command>) {
         let (commands, receive) = unbounded();
         (Runner { commands }, receive)
@@ -484,13 +626,17 @@ impl Runner {
     }
 }
 
+fn device_code(agent: SessionAgent) -> bool {
+    way(agent).is_some_and(|way| way.device_code)
+}
+
 enum Attempt {
     Restart,
     Done(Exit),
 }
 
 async fn run(options: Options, mut commands: UnboundedReceiver<Command>, events: UnboundedSender<Event>) {
-    let mut mode = if nexus_desktop_agents::ui(options.agent).device_code() {
+    let mut mode = if device_code(options.agent) {
         options.mode
     } else {
         Mode::Browser
@@ -509,7 +655,7 @@ async fn run(options: Options, mut commands: UnboundedReceiver<Command>, events:
 }
 
 /// Kills the login's process group, then reaps it.
-async fn stop(child: &mut nexus_workbench::agent_sandbox::ProbeChild) {
+async fn stop(child: &mut crate::agent_sandbox::ProbeChild) {
     let _ = tokio::time::timeout(Duration::from_secs(5), child.kill()).await;
 }
 
@@ -571,12 +717,12 @@ async fn attempt(
         Ok(spawn) => spawn,
         Err(error) => return Attempt::Done(Exit::NotStarted(error)),
     };
-    use nexus_workbench::agent_sandbox::{ProbeEnd, prepare_probe, spawn_prepared_probe};
+    use crate::agent_sandbox::{ProbeEnd, prepare_probe, spawn_prepared_probe};
     let prepared = prepare_probe(
         &spawn,
         options.agent,
         deadline.into_std(),
-        nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
+        crate::agent_sandbox::ProbeEnd::Immediate,
     );
     let prepared = match prepare_while_listening(prepared, commands, queued).await {
         Some(Ok(prepared)) => prepared,
@@ -588,7 +734,7 @@ async fn attempt(
         Err(error) => return Attempt::Done(Exit::NotStarted(error.to_string())),
     };
     let _ = events.unbounded_send(Event::Started(mode));
-    let fallback = nexus_desktop_agents::ui(options.agent).device_code() && mode == Mode::Browser;
+    let fallback = device_code(options.agent) && mode == Mode::Browser;
     let mut stdin = child.take_stdin();
     let mut out = child.take_stdout().map(|out| BufReader::new(out).lines());
     let mut err = child.take_stderr().map(|err| BufReader::new(err).lines());
@@ -626,7 +772,7 @@ async fn attempt(
                     }
                     bytes.fill(0);
                 }
-                Some(Command::DeviceCode) if nexus_desktop_agents::ui(options.agent).device_code() => {
+                Some(Command::DeviceCode) if device_code(options.agent) => {
                     stop(&mut child).await;
                     return Attempt::Restart;
                 }

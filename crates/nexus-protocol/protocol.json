@@ -465,6 +465,105 @@
       }
     },
     {
+      "name": "watchAgents",
+      "summary": "The coding agents of the server, their accounts and what is left of their plans, then each change.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agents",
+      "idempotencyKey": false,
+      "pushes": [
+        "agentsChanged",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/WatchAgentsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
+      }
+    },
+    {
+      "name": "checkAgents",
+      "summary": "Reads the agents and their accounts again now.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agents",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/CheckAgentsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "signInAgent",
+      "summary": "Starts the sign-in of an agent's account. The agent's `signIn` says how it goes.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agentAccounts",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SignInAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/SignInAgentAnswer"
+      }
+    },
+    {
+      "name": "continueAgentSignIn",
+      "summary": "Gives a sign-in the code from its page, starts it again with a device code, or cancels it.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agentAccounts",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ContinueAgentSignInArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "changeAgent",
+      "summary": "Picks the account of new sessions, sets how sessions move between accounts, signs one out, or uses a reset.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agentAccounts",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ChangeAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
       "name": "listSessions",
       "summary": "A page of session rows.",
       "level": "stable",
@@ -1254,6 +1353,25 @@
       }
     },
     {
+      "name": "deleteSessionFile",
+      "summary": "Deletes a file, if it still has the `sha256` the app read. So a person discards a new one.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "deleteFile",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/DeleteSessionFileArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
       "name": "readSessionOutput",
       "summary": "Reads a file that an answer names, also one outside the session's folder.",
       "level": "internal",
@@ -1331,7 +1449,7 @@
     },
     {
       "name": "watchSessionChanges",
-      "summary": "The changed files, then the list again on each change.",
+      "summary": "The changed files, then the list again after each change of a file or of git's state, such as a push.",
       "level": "beta",
       "scope": "workspace.read",
       "servers": [
@@ -1464,6 +1582,63 @@
       },
       "answer": {
         "$ref": "#/$defs/SessionPullRequests"
+      }
+    },
+    {
+      "name": "getPullRequest",
+      "summary": "A session's pull request on its code host now: checks, reviews, comments, and what a merge does.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "pullRequests",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/GetPullRequestArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/PullRequestPage"
+      }
+    },
+    {
+      "name": "changePullRequest",
+      "summary": "Comments, answers, resolves or opens a review thread, or stops an automatic merge.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "pullRequests",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ChangePullRequestArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "mergePullRequest",
+      "summary": "Merges a pull request as the person confirmed it. Only the person's own app may call it.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "pullRequests",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/MergePullRequestArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
       }
     },
     {
@@ -1737,6 +1912,12 @@
       }
     },
     {
+      "name": "agentsChanged",
+      "payload": {
+        "$ref": "#/$defs/AgentsChanged"
+      }
+    },
+    {
       "name": "sessionChanges",
       "payload": {
         "$ref": "#/$defs/SessionChanges"
@@ -1808,6 +1989,21 @@
       "meaning": "The repository could not be cloned. The message has git's reason."
     },
     {
+      "code": "sign_in_running",
+      "type": "invalid_request_error",
+      "meaning": "A sign-in of this agent runs already. Cancel it first."
+    },
+    {
+      "code": "sign_in_not_open",
+      "type": "invalid_request_error",
+      "meaning": "The agent's sign-in is over."
+    },
+    {
+      "code": "no_reset_left",
+      "type": "invalid_request_error",
+      "meaning": "The account has no reset to use."
+    },
+    {
       "code": "name_taken",
       "type": "invalid_request_error",
       "meaning": "Another session has this name."
@@ -1866,6 +2062,26 @@
       "code": "git_failed",
       "type": "invalid_request_error",
       "meaning": "Git refused the action. `nexus.output` holds its message."
+    },
+    {
+      "code": "pull_request_not_found",
+      "type": "not_found",
+      "meaning": "No such pull request is linked to the session."
+    },
+    {
+      "code": "pull_request_changed",
+      "type": "invalid_request_error",
+      "meaning": "The pull request changed after the app read it. Show it again before a merge."
+    },
+    {
+      "code": "merge_blocked",
+      "type": "invalid_request_error",
+      "meaning": "The pull request cannot merge now. The message says why."
+    },
+    {
+      "code": "code_host_failed",
+      "type": "invalid_request_error",
+      "meaning": "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`."
     },
     {
       "code": "terminal_not_found",
@@ -2005,6 +2221,16 @@
         }
       },
       "description": "`accountChanged`: organizations and projects, in the same way as `sessionsChanged`."
+    },
+    "AccountState": {
+      "type": "string",
+      "enum": [
+        "signedIn",
+        "apiKey",
+        "signedOut",
+        "unknown"
+      ],
+      "x-nexus-open": true
     },
     "ActionTier": {
       "type": "string",
@@ -2254,6 +2480,197 @@
       ],
       "description": "What the files are compared against."
     },
+    "AgentAbility": {
+      "type": "string",
+      "enum": [
+        "signIn",
+        "addAccount",
+        "deviceCode",
+        "signOut",
+        "startOn",
+        "switchAccounts",
+        "useReset"
+      ],
+      "x-nexus-open": true
+    },
+    "AgentAccount": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "As in the `account` of `configureSession`. Empty: the agent's own sign-in."
+        },
+        "state": {
+          "$ref": "#/$defs/AccountState"
+        },
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The plan that it is on, for people, such as `Claude Max`."
+        },
+        "starts": {
+          "type": "boolean",
+          "description": "New sessions start on it while it has room."
+        },
+        "skipped": {
+          "type": "boolean",
+          "description": "No session moves to it near a limit."
+        },
+        "limits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanLimit"
+          }
+        },
+        "limitsAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the agent's maker reported `limits`. Absent: the server does not know."
+        },
+        "resets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanResets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Resets that the person can use to clear the limits now."
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why the server could not read the account or its limits, for people."
+        },
+        "endsAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the sign-in ends, and the person must sign in again."
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ],
+      "description": "An account that an agent can run on."
+    },
+    "AgentChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "startOn"
+            },
+            "account": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "account"
+          ],
+          "description": "New sessions start on this account."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "switchAccounts"
+            },
+            "on": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "on"
+          ],
+          "description": "Sessions move to another account near a limit, or never do."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "skipAccount"
+            },
+            "account": {
+              "type": "string"
+            },
+            "skip": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "account",
+            "skip"
+          ],
+          "description": "No session moves to this account near a limit, or sessions can again."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "signOut"
+            },
+            "account": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "account"
+          ],
+          "description": "Signs the account out. One that the person added goes away."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "useReset"
+            },
+            "account": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "account"
+          ],
+          "description": "Uses one of the account's `resets`: it clears the limits now, and nothing brings it back."
+        }
+      ],
+      "description": "What the person changes of an agent. An empty `account` is the agent's own."
+    },
     "AgentInput": {
       "type": "object",
       "properties": {
@@ -2265,6 +2682,37 @@
         "text"
       ],
       "description": "One time that the agent typed. It says what the agent sent, not that a command ran."
+    },
+    "AgentInstall": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/InstallState"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The shell command that installs it, as its maker gives it. Absent when it is installed."
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why it does not answer, for people."
+        }
+      },
+      "required": [
+        "state"
+      ]
     },
     "AgentModels": {
       "type": "object",
@@ -2289,6 +2737,164 @@
         "models"
       ],
       "description": "An agent the person can pick, and its models."
+    },
+    "AgentSignIn": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The account that it signs in. Absent: a new one, until it is signed in."
+        },
+        "mode": {
+          "$ref": "#/$defs/SignInMode"
+        },
+        "state": {
+          "$ref": "#/$defs/SignInState"
+        },
+        "link": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The page to sign in on. It is always one of the agent's maker."
+        },
+        "opened": {
+          "type": "boolean",
+          "description": "The agent opened the page itself, in the browser of the server's computer. Else the app opens `link`."
+        },
+        "code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The code that the person types on the page, in `deviceCode` mode."
+        },
+        "codeEndsAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When `code` ends."
+        },
+        "takesCode": {
+          "type": "boolean",
+          "description": "The page can show a code that the person gives back, with `continueAgentSignIn`."
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the agent said last, for people. After `failed`: why."
+        }
+      },
+      "required": [
+        "id",
+        "mode",
+        "state"
+      ],
+      "description": "One sign-in of an agent. An agent has one at a time."
+    },
+    "AgentStatus": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "As in a session's `agent`."
+        },
+        "name": {
+          "type": "string",
+          "description": "Its name, for people, such as `Claude Code`."
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The plan that its accounts are on, for people, such as `Claude`. Absent: it runs on no plan of its own."
+        },
+        "install": {
+          "$ref": "#/$defs/AgentInstall"
+        },
+        "checking": {
+          "type": "boolean",
+          "description": "The server reads the agent and its accounts now. Until it is done, the rest is what it read before."
+        },
+        "checkedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the server last read it. Absent: it did not yet, so `install` and `accounts` say nothing."
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentAccount"
+          },
+          "description": "The agent's own account comes first."
+        },
+        "switchesAccounts": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Sessions move to another account near a limit. Absent: this agent's sessions never do."
+        },
+        "can": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentAbility"
+          },
+          "description": "What this server can do for the agent now. Only from a server with the `agentAccounts` feature."
+        },
+        "signIn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentSignIn"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The sign-in that runs, or the last one that ended."
+        }
+      },
+      "required": [
+        "agent",
+        "name",
+        "install"
+      ],
+      "description": "An agent as the server has it."
+    },
+    "AgentsChanged": {
+      "type": "object",
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentStatus"
+          }
+        }
+      },
+      "required": [
+        "agents"
+      ],
+      "description": "`agentsChanged`: every agent, each time. Replace what you have."
     },
     "AnswerSessionPromptArgs": {
       "type": "object",
@@ -2710,6 +3316,22 @@
       ],
       "description": "Who the connection acts for, and when its token ends."
     },
+    "AutomaticMerge": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "$ref": "#/$defs/MergeMethod"
+        },
+        "by": {
+          "type": "string",
+          "description": "Who chose it."
+        }
+      },
+      "required": [
+        "method",
+        "by"
+      ]
+    },
     "Background": {
       "type": "object",
       "properties": {
@@ -2831,6 +3453,32 @@
       ],
       "description": "One call. Missing `args` means `{}`."
     },
+    "ChangeAgentArgs": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in [`WatchAgentsArgs`]."
+        },
+        "agent": {
+          "type": "string"
+        },
+        "change": {
+          "$ref": "#/$defs/AgentChange"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "change",
+        "idempotencyKey"
+      ]
+    },
     "ChangeMachineArgs": {
       "type": "object",
       "properties": {
@@ -2846,6 +3494,29 @@
       },
       "required": [
         "machine",
+        "change",
+        "idempotencyKey"
+      ]
+    },
+    "ChangePullRequestArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "change": {
+          "$ref": "#/$defs/PullRequestChange"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "url",
         "change",
         "idempotencyKey"
       ]
@@ -3016,6 +3687,35 @@
       ],
       "description": "One changed file. A binary file counts no lines."
     },
+    "CheckAgentsArgs": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in [`WatchAgentsArgs`]."
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only this agent. Absent: all of them."
+        }
+      }
+    },
+    "CheckState": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "passed",
+        "failed",
+        "skipped"
+      ],
+      "x-nexus-open": true
+    },
     "Choice": {
       "type": "object",
       "properties": {
@@ -3171,6 +3871,14 @@
         "idempotencyKey"
       ]
     },
+    "CodeHost": {
+      "type": "string",
+      "enum": [
+        "github",
+        "gitlab"
+      ],
+      "x-nexus-open": true
+    },
     "Commit": {
       "type": "object",
       "properties": {
@@ -3289,6 +3997,32 @@
       },
       "required": [
         "session",
+        "idempotencyKey"
+      ]
+    },
+    "ContinueAgentSignInArgs": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in [`WatchAgentsArgs`]."
+        },
+        "signIn": {
+          "type": "string"
+        },
+        "step": {
+          "$ref": "#/$defs/SignInStep"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "signIn",
+        "step",
         "idempotencyKey"
       ]
     },
@@ -3475,6 +4209,31 @@
         "idempotencyKey"
       ]
     },
+    "DeleteSessionFileArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string",
+          "description": "The file itself: never a folder or a link."
+        },
+        "baseSha256": {
+          "type": "string",
+          "description": "The hash of the file that the person looked at, as `readSessionFile` gives it."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "path",
+        "baseSha256",
+        "idempotencyKey"
+      ]
+    },
     "Delta": {
       "type": "object",
       "properties": {
@@ -3658,7 +4417,12 @@
         "nestedSessions",
         "projects",
         "noProject",
-        "machines"
+        "pullRequests",
+        "deleteFile",
+        "machines",
+        "mergeBack",
+        "agents",
+        "agentAccounts"
       ],
       "x-nexus-open": true
     },
@@ -3871,6 +4635,24 @@
       },
       "required": [
         "project"
+      ]
+    },
+    "GetPullRequestArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "One that is linked to the session. Absent: its latest."
+        }
+      },
+      "required": [
+        "session"
       ]
     },
     "GetScheduleAnswer": {
@@ -4292,6 +5074,15 @@
         "lines"
       ],
       "description": "One run of changed lines, with the lines around it. Line numbers start at 1."
+    },
+    "InstallState": {
+      "type": "string",
+      "enum": [
+        "installed",
+        "missing",
+        "unknown"
+      ],
+      "x-nexus-open": true
     },
     "Lagged": {
       "type": "object",
@@ -5429,6 +6220,127 @@
       },
       "description": "`machinesChanged`: the person's machines, in the same way as `sessionsChanged`."
     },
+    "MergeHow": {
+      "type": "string",
+      "enum": [
+        "now",
+        "automatic",
+        "queue"
+      ],
+      "x-nexus-open": true
+    },
+    "MergeMethod": {
+      "type": "string",
+      "enum": [
+        "merge",
+        "squash",
+        "rebase"
+      ],
+      "x-nexus-open": true
+    },
+    "MergeOffer": {
+      "type": "object",
+      "properties": {
+        "how": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MergeHow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What `mergePullRequest` takes as `how`. Absent: nothing can merge now."
+        },
+        "blocked": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Why nothing can merge, in sentences for the person. Empty also for one that is merged or closed, waits in the\nqueue, or merges by itself."
+        },
+        "methods": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MergeMethod"
+          },
+          "description": "The methods the repository allows."
+        },
+        "method": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MergeMethod"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The one to offer first."
+        },
+        "automatic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomaticMerge"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Somebody chose that it merges by itself once its checks pass."
+        },
+        "queued": {
+          "type": "boolean",
+          "description": "It waits in the base branch's merge queue."
+        },
+        "position": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Its place in that queue, from 1."
+        }
+      },
+      "required": [
+        "blocked",
+        "methods"
+      ],
+      "description": "What a merge does now, or why there is none."
+    },
+    "MergePullRequestArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "head": {
+          "type": "string",
+          "description": "The `head` of the page that the person saw."
+        },
+        "how": {
+          "$ref": "#/$defs/MergeHow"
+        },
+        "method": {
+          "$ref": "#/$defs/MergeMethod"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "url",
+        "head",
+        "how",
+        "method",
+        "idempotencyKey"
+      ],
+      "description": "A merge, as the person saw and confirmed it. Any difference by now refuses it."
+    },
     "Model": {
       "type": "object",
       "properties": {
@@ -5723,6 +6635,68 @@
         "server"
       ],
       "x-nexus-open": true
+    },
+    "PlanLimit": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "For people, such as `Weekly`."
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The models that it covers. Empty: the whole plan."
+        },
+        "usedPercent": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255,
+          "description": "From 0 to 100."
+        },
+        "resetsAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "label",
+        "usedPercent"
+      ],
+      "description": "One limit of a plan."
+    },
+    "PlanResets": {
+      "type": "object",
+      "properties": {
+        "available": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "expiresAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the first one expires."
+        }
+      },
+      "required": [
+        "available"
+      ]
     },
     "Project": {
       "type": "object",
@@ -6043,6 +7017,237 @@
       ],
       "description": "A pull request, or a merge request, of the session's branch."
     },
+    "PullRequestChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "comment"
+            },
+            "body": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "description": "Comments on the whole pull request."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "reply"
+            },
+            "thread": {
+              "type": "string"
+            },
+            "body": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "thread",
+            "body"
+          ],
+          "description": "Answers a review thread."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "resolve"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "thread"
+          ],
+          "description": "The thread is settled."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "reopen"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "thread"
+          ],
+          "description": "The thread is open again."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stopAutomaticMerge"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "It does not merge by itself any more."
+        }
+      ],
+      "description": "What the person does on a pull request, under their own name on the host."
+    },
+    "PullRequestCheck": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/CheckState"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its page on the web."
+        },
+        "required": {
+          "type": "boolean",
+          "description": "A merge needs it. Only `getPullRequest` says so."
+        }
+      },
+      "required": [
+        "name",
+        "state"
+      ]
+    },
+    "PullRequestComment": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string",
+          "description": "Markdown."
+        },
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "author",
+        "body"
+      ]
+    },
+    "PullRequestFacts": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "codeHost": {
+          "$ref": "#/$defs/CodeHost"
+        },
+        "number": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "title": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestState",
+          "description": "`draft` is an open one that is not ready for review."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The branch it merges from. Absent: the host did not say."
+        },
+        "base": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The branch it merges into."
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewDecision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What its reviews say together. Absent: the repository asks for no review."
+        },
+        "conflicts": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether it has conflicts with its base branch. Absent: the host still works it out."
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PullRequestCheck"
+          },
+          "description": "The latest run of each check."
+        },
+        "reviews": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PullRequestReview"
+          },
+          "description": "The latest review of each reviewer."
+        }
+      },
+      "required": [
+        "url",
+        "codeHost",
+        "number",
+        "title",
+        "state",
+        "checks",
+        "reviews"
+      ],
+      "description": "One pull request, or a merge request of GitLab."
+    },
     "PullRequestFooter": {
       "type": "object",
       "properties": {
@@ -6056,6 +7261,78 @@
       },
       "required": [
         "text"
+      ]
+    },
+    "PullRequestPage": {
+      "type": "object",
+      "properties": {
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestFacts"
+        },
+        "head": {
+          "type": "string",
+          "description": "The id of its last commit. `mergePullRequest` takes it."
+        },
+        "comments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PullRequestComment"
+          },
+          "description": "The comments on the whole pull request, oldest first: the last 100."
+        },
+        "threads": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReviewThread"
+          },
+          "description": "The comments on places in its diff: the first 100 threads."
+        },
+        "merge": {
+          "$ref": "#/$defs/MergeOffer"
+        }
+      },
+      "required": [
+        "pullRequest",
+        "head",
+        "comments",
+        "threads",
+        "merge"
+      ],
+      "description": "A pull request with its talk and its merge, read from the host for this call."
+    },
+    "PullRequestReview": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The next review of the same person has another id."
+        },
+        "author": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/ReviewState"
+        },
+        "body": {
+          "type": "string",
+          "description": "Markdown. Empty for a review with no words."
+        },
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "author",
+        "state",
+        "body"
       ]
     },
     "PullRequestState": {
@@ -6701,6 +7978,19 @@
           "format": "uint32",
           "minimum": 0,
           "description": "How many files changed, or would change."
+        },
+        "stayed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "New files that stay, for nothing shows that the agent made them as they are: their paths in the session's\nfolder, 200 at most. Without it, none stays."
+        },
+        "stayedCount": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many stay."
         }
       },
       "required": [
@@ -6719,7 +8009,7 @@
         },
         "dryRun": {
           "type": "boolean",
-          "description": "Only counts the files."
+          "description": "Only counts the files, and names those that would stay."
         },
         "idempotencyKey": {
           "type": "string"
@@ -6729,6 +8019,79 @@
         "session",
         "after",
         "idempotencyKey"
+      ]
+    },
+    "ReviewDecision": {
+      "type": "string",
+      "enum": [
+        "approved",
+        "changesRequested",
+        "required"
+      ],
+      "x-nexus-open": true
+    },
+    "ReviewState": {
+      "type": "string",
+      "enum": [
+        "approved",
+        "changesRequested",
+        "commented",
+        "dismissed",
+        "pending"
+      ],
+      "x-nexus-open": true
+    },
+    "ReviewThread": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The file, from the top of the repository."
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "resolved": {
+          "type": "boolean"
+        },
+        "outdated": {
+          "type": "boolean",
+          "description": "Its lines changed since."
+        },
+        "canReply": {
+          "type": "boolean",
+          "description": "The person may answer it."
+        },
+        "canResolve": {
+          "type": "boolean",
+          "description": "The person may resolve it, or open it again when it is resolved."
+        },
+        "comments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PullRequestComment"
+          },
+          "description": "Oldest first: the first 50."
+        }
+      },
+      "required": [
+        "id",
+        "resolved",
+        "outdated",
+        "canReply",
+        "canResolve",
+        "comments"
       ]
     },
     "ReviewedPull": {
@@ -7569,7 +8932,7 @@
         "files",
         "total"
       ],
-      "description": "`sessionChanges`: the whole list, in pages. The first page carries `reset`, and each page but the last `more`.\nAfter a change, the list comes again from a page with `reset`."
+      "description": "`sessionChanges`: the whole list, in pages. The first page carries `reset`, and each page but the last `more`.\nAfter a change, the list comes again from a page with `reset`. It also comes again, maybe with nothing new in it,\nwhen git's state changed: the branch, its commits, how it stands against other branches, or the local branches.\nThen read `getSessionGit` again."
     },
     "SessionCommandArgs": {
       "type": "object",
@@ -8013,7 +9376,7 @@
         },
         "into": {
           "type": "string",
-          "description": "The branch of its parent."
+          "description": "The branch that has its work now: of its parent, or the one the session's branch was made from."
         },
         "commit": {
           "type": [
@@ -8774,6 +10137,62 @@
       ],
       "description": "A chat beside a session."
     },
+    "SignInAgentAnswer": {
+      "type": "object",
+      "properties": {
+        "signIn": {
+          "type": "string",
+          "description": "The `id` of the agent's `signIn`."
+        }
+      },
+      "required": [
+        "signIn"
+      ]
+    },
+    "SignInAgentArgs": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in [`WatchAgentsArgs`]."
+        },
+        "agent": {
+          "type": "string"
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The account to sign in, or to sign in again. Empty or absent: the agent's own."
+        },
+        "new": {
+          "type": "boolean",
+          "description": "Adds an account. It takes no `account`."
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignInMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent: the server picks what works on its computer."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "idempotencyKey"
+      ]
+    },
     "SignInEngineArgs": {
       "type": "object",
       "properties": {
@@ -8796,6 +10215,76 @@
         "org"
       ],
       "description": "Whose account the engine works for from now on."
+    },
+    "SignInMode": {
+      "type": "string",
+      "enum": [
+        "browser",
+        "deviceCode"
+      ],
+      "x-nexus-open": true
+    },
+    "SignInState": {
+      "type": "string",
+      "enum": [
+        "starting",
+        "waiting",
+        "reading",
+        "done",
+        "noPlan",
+        "duplicate",
+        "cancelled",
+        "timedOut",
+        "failed"
+      ],
+      "x-nexus-open": true
+    },
+    "SignInStep": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "code"
+            },
+            "code": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "code"
+          ],
+          "description": "Gives the code that the page showed. The server passes it to the agent and keeps none."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "deviceCode"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Starts again in `deviceCode` mode."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cancel"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ],
+      "description": "What the person does in a sign-in that is not final."
     },
     "SleepReason": {
       "type": "string",
@@ -10259,6 +11748,18 @@
         "reason"
       ],
       "description": "A wake-up that a session's agent set for itself."
+    },
+    "WatchAgentsArgs": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The machine whose agents these are, as in a session's `where.machine`. Gateway needs it. An engine has only the\nagents of its own computer, and takes none."
+        }
+      }
     },
     "WatchAnswer": {
       "type": "object",

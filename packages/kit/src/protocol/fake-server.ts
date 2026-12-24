@@ -3,6 +3,8 @@
 // limit and does not merge waiting deltas: a queue fills by message count only.
 import type { Json, JsonObject, Received, Setup, SetupSchedule, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { changeAgentWork, readAgentWork } from "./fake-agent-work";
+import { FakeAgents, ownComputer } from "./fake-agents";
+import { FakeCodeHost } from "./fake-pull-requests";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { FakeMachines } from "./fake-machines";
 import { FakeProjects, projectsChange, type Told } from "./fake-projects";
@@ -71,6 +73,11 @@ const INTERNAL = new Set([
   "signInEngine",
   "watchMachines",
   "changeMachine",
+  "watchAgents",
+  "checkAgents",
+  "signInAgent",
+  "continueAgentSignIn",
+  "changeAgent",
   "deleteSession",
   "startFromSession",
   "finishSession",
@@ -79,11 +86,15 @@ const INTERNAL = new Set([
   "undoSessionAction",
   "readSessionOutput",
   "writeSessionFile",
+  "deleteSessionFile",
   "runSessionGit",
   "openSessionPullRequest",
   "writeSessionUpload",
   "getSessionPullRequests",
   "changeSessionPullRequests",
+  "getPullRequest",
+  "changePullRequest",
+  "mergePullRequest",
   "getProjectCommands",
   "setProjectCommands",
   "changeTask",
@@ -114,6 +125,9 @@ const CHANGES_STATE = new Set([
   "updateSchedule",
   "deleteSchedule",
   "runSchedule",
+  "signInAgent",
+  "continueAgentSignIn",
+  "changeAgent",
   "sendSessionMessage",
   "changeQueuedMessage",
   "answerSessionPrompt",
@@ -133,10 +147,13 @@ const CHANGES_STATE = new Set([
   "runAppAction",
   "undoAppAction",
   "writeSessionFile",
+  "deleteSessionFile",
   "runSessionGit",
   "openSessionPullRequest",
   "writeSessionUpload",
   "changeSessionPullRequests",
+  "changePullRequest",
+  "mergePullRequest",
   "setProjectCommands",
   "changeTask",
   "compactSession",
@@ -160,6 +177,11 @@ const REQUIRED: Record<string, string[]> = {
   watchAccount: [],
   watchMachines: [],
   changeMachine: ["machine", "change"],
+  watchAgents: [],
+  checkAgents: [],
+  signInAgent: ["agent"],
+  continueAgentSignIn: ["signIn", "step"],
+  changeAgent: ["agent", "change"],
   listProjects: [],
   watchProjects: [],
   cloneProject: ["source"],
@@ -203,6 +225,7 @@ const REQUIRED: Record<string, string[]> = {
   listSessionFiles: ["session"],
   searchSessionFiles: ["session", "query", "by"],
   readSessionFile: ["session", "path"],
+  deleteSessionFile: ["session", "path", "baseSha256"],
   writeSessionFile: ["session", "path", "content", "encoding", "baseSha256"],
   readSessionOutput: ["session", "path"],
   getSessionChanges: ["session", "against"],
@@ -215,6 +238,9 @@ const REQUIRED: Record<string, string[]> = {
   writeSessionUpload: ["session", "path", "attachment", "baseSha256"],
   getSessionPullRequests: ["session"],
   changeSessionPullRequests: ["session", "change"],
+  getPullRequest: ["session"],
+  changePullRequest: ["session", "url", "change"],
+  mergePullRequest: ["session", "url", "head", "how", "method"],
   getProjectCommands: [],
   setProjectCommands: ["commands"],
   changeTask: ["session", "change"],
@@ -362,13 +388,14 @@ interface Waiting {
 interface Watch {
   /** The session. Empty for a watch on the list. */
   session: string;
-  /** What it follows: a session's events (with the waiting messages and the requests said last), its changed files (with the list sent last), a terminal, or the list. */
+  /** What it follows: a session's events (with the waiting messages and the requests said last), its changed files (with the list and the state of git sent last), a terminal, or the list. */
   follows:
     | { kind: "events"; queue: string; asks: string }
     | { kind: "account" }
     | { kind: "projects"; told: Told }
     | { kind: "machines" }
     | { kind: "schedules"; told: JsonObject[] }
+    | { kind: "agents" }
     | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
     | ({ kind: "sessions" } & ListWatch);
@@ -446,11 +473,13 @@ export class FakeServer implements Target {
   private attachments = new Set<string>();
   private uploads = new FakeUploads();
   private commands = new FakeCommands();
+  private codeHost = new FakeCodeHost();
   private start: SetupStart = {};
   private account: Pick<Setup, "orgs" | "projects"> = {};
   private projects = new FakeProjects([]);
   private machines = new FakeMachines([]);
   private schedules = this.schedulesOf([]);
+  private agents = new FakeAgents([]);
   private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
@@ -471,6 +500,7 @@ export class FakeServer implements Target {
     this.projects = new FakeProjects(setup.projects ?? []);
     this.machines = new FakeMachines(setup.machines ?? []);
     this.schedules = this.schedulesOf(setup.schedules ?? []);
+    this.agents = new FakeAgents(setup.agents ?? []);
     this.connectsOut = setup.connectsOut ?? false;
     for (const session of setup.sessions ?? []) this.add(session);
   }
@@ -669,7 +699,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "schedules"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "schedules", "mergeBack", "agents", "agentAccounts", "pullRequests", "deleteFile"],
       limits: this.limits,
       now: this.now(),
     };
@@ -835,6 +865,21 @@ export class FakeServer implements Target {
         return this.schedules.get(args);
       case "setScheduleWebhook":
         return this.schedules.webhook(args);
+      case "watchAgents": {
+        ownComputer(args);
+        const sub = this.newSub();
+        after.push(() => {
+          this.app.watches.set(sub, { session: "", follows: { kind: "agents" }, read: 0 });
+          this.sendTo(sub, "agentsChanged", this.agents.list());
+        });
+        return { sub };
+      }
+      case "checkAgents": {
+        ownComputer(args);
+        const answer = this.agents.check(args);
+        after.push(() => this.tellAgents());
+        return answer;
+      }
       case "watchSessions": {
         if (args.within !== undefined) this.session(args.within);
         const sub = this.newSub();
@@ -883,6 +928,8 @@ export class FakeServer implements Target {
         return this.answerRequest(args, after);
       case "getSessionPullRequests":
         return pullsOf(this.session(args.session));
+      case "getPullRequest":
+        return this.codeHost.page(this.session(args.session), args.url);
       case "listFolders":
         return this.projects.folders(args);
       case "getProjectSettings":
@@ -910,6 +957,13 @@ export class FakeServer implements Target {
     }
     if (name === "addProject") return this.projects.add(args);
     if (name === "changeMachine") return this.changeMachine(args, after);
+    if (name === "signInAgent" || name === "continueAgentSignIn" || name === "changeAgent") {
+      ownComputer(args);
+      const does = { signInAgent: "signIn", continueAgentSignIn: "continue", changeAgent: "change" } as const;
+      const answer = this.agents[does[name]](args);
+      after.push(() => this.tellAgents());
+      return answer;
+    }
     if (name === "updateProject") return this.projects.update(args);
     if (name === "removeProject") {
       const removed = this.projects.remove(args);
@@ -930,6 +984,10 @@ export class FakeServer implements Target {
           if ((args.change as JsonObject).archive === true) session.row.archived = true;
         }
         return pullsOf(session);
+      case "changePullRequest":
+        return this.codeHost.change(session, args);
+      case "mergePullRequest":
+        return this.codeHost.merge(session, args);
       case "writeSessionUpload": {
         const bytes = this.uploads.of(args);
         const sha256 = session.workspace.write(String(args.path), bytes, args.baseSha256, Infinity);
@@ -1229,6 +1287,12 @@ export class FakeServer implements Target {
       case "merge":
       case "keep":
       case "discard":
+        if (how === "merge" && session.origin !== "child" && session.origin !== "sideChat") {
+          const merge = session.workspace.mergeBack();
+          const text = `Merged ${String(merge.branch)} into ${String(merge.into)} on this computer.`;
+          if (merge.kind === "merged") after.push(() => this.store(session, { kind: "notice", text }));
+          return { merge };
+        }
         if (session.origin !== "child") throw refuse("This session is not a subsession.");
         // The fake's subsessions make no commits.
         if (how !== "discard") return { merge: { kind: "upToDate", branch: `nexus/${id}`, into: "main" } };
@@ -1468,6 +1532,15 @@ export class FakeServer implements Target {
     return { machine };
   }
 
+  /** The agents changed: each watch on them gets them all. */
+  private tellAgents(): void {
+    this.each(() => {
+      for (const [sub, { follows }] of [...this.app.watches]) {
+        if (follows.kind === "agents") this.sendTo(sub, "agentsChanged", this.agents.list());
+      }
+    });
+  }
+
   private sendAsks(): void {
     this.each(() => {
       for (const [sub, { session, follows }] of [...this.app.watches]) {
@@ -1611,6 +1684,10 @@ export class FakeServer implements Target {
     const sessionId = String(args.session);
     const { limits } = this;
     switch (name) {
+      case "deleteSessionFile":
+        session.workspace.delete(String(args.path), args.baseSha256);
+        after.push(() => this.changed(sessionId));
+        return {};
       case "writeSessionFile": {
         if (args.encoding !== "utf8" && args.encoding !== "base64") {
           throw new Refusal("invalid_request", "encoding is utf8 or base64.", "encoding");
@@ -1729,7 +1806,7 @@ export class FakeServer implements Target {
     else if (runs) this.runs(sessionId, runs);
   }
 
-  /** Sends the list of changes to each watch whose list differs now. */
+  /** Sends the list of changes to each watch whose list differs now, or whose folder has another state of git. */
   private changed(sessionId: string): void {
     this.each(() => this.changedHere(sessionId));
   }
@@ -1741,7 +1818,8 @@ export class FakeServer implements Target {
       if (watch.session !== sessionId || watch.follows.kind !== "changes") continue;
       const files = workspace.changes(watch.follows.ask, this.app.guest);
       const pages = Math.max(Math.ceil(files.length / size), 1);
-      const now = JSON.stringify(files);
+      const { branch, branches, commits } = workspace.git(watch.follows.ask.repo, this.app.guest);
+      const now = JSON.stringify([files, branch, branches, commits]);
       if (watch.follows.sent === now) continue;
       watch.follows.sent = now;
       for (let index = 0; index < pages; index += 1) {

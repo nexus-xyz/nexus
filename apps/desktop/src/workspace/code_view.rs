@@ -2074,7 +2074,7 @@ impl Workspace {
                     && let Some(restoring) = view.restoring.as_mut().filter(|restoring| restoring.ask == ask)
                 {
                     restoring.step = match answer {
-                        Ok(files) => RestoreStep::Ready(files),
+                        Ok(restored) => RestoreStep::Ready(restored),
                         Err(error) => RestoreStep::Failed(error.into()),
                     };
                     cx.notify();
@@ -2118,11 +2118,11 @@ impl Workspace {
             }
             return;
         }
-        let RestoreStep::Ready(files) = restoring.step else {
+        let RestoreStep::Ready(asked) = restoring.step.clone() else {
             return;
         };
         let turn = restoring.turn;
-        restoring.step = RestoreStep::Restoring(files);
+        restoring.step = RestoreStep::Restoring(asked.clone());
         restoring.ask += 1;
         let ask = restoring.ask;
         // The message to put back, read before the revert dims it.
@@ -2149,8 +2149,14 @@ impl Workspace {
                     return;
                 };
                 match answer {
-                    Ok(_) => {
+                    Ok(restored) => {
                         view.restoring = None;
+                        // The confirmation named the new files that stay. Another one can have come since.
+                        if restored.stayed != asked.stayed
+                            && let Some(leaves) = restore_leaves(&restored)
+                        {
+                            this.show_notice(leaves, None, nexus_desktop_core::notice::NOTICE, cx);
+                        }
                         if let Some(prompt) = &prompt {
                             this.put_back(&prompt.text, window, cx);
                             crate::attachments::append_restored(
@@ -3033,7 +3039,7 @@ pub(super) use nexus_desktop_sessions::transcript_reading::{
     AgentAt, MovedFrom, Receipt, older_blocks, place_in_focus, restore_question,
 };
 pub(super) use nexus_desktop_sessions::transcript_reading::{
-    MovedOnCall, missing_session, moved_on, prompt_after, receipt_of, run_offered,
+    MovedOnCall, missing_session, moved_on, prompt_after, receipt_of, restore_leaves, run_offered,
 };
 
 /// What a sleeping cloud session shows when Gateway holds none of its messages (cloud history off for the

@@ -186,11 +186,20 @@ impl Source for Offline {
     }
 }
 
+fn nothing_remembered() -> own_account::Memory {
+    let folder = tempfile::tempdir().expect("folder");
+    own_account::Memory::at(folder.path().join("gone").join("own-org.json"))
+}
+
 /// It knows its schedules only once it is signed in. An app's sign-in ends its own tries.
 #[tokio::test(start_paused = true)]
 async fn started_offline_it_stays_up_while_its_own_sign_in_tries() {
     let server = service(true);
-    let signs_in = nexus_task::spawn(own_account::sign_in(server.clone(), Arc::new(Offline)));
+    let signs_in = nexus_task::spawn(own_account::sign_in(
+        server.clone(),
+        Arc::new(Offline),
+        nothing_remembered(),
+    ));
     assert_eq!(stops_after(&server).await, None);
 
     let app = serde_json::from_value(serde_json::json!({
@@ -204,7 +213,11 @@ async fn started_offline_it_stays_up_while_its_own_sign_in_tries() {
 #[tokio::test(start_paused = true)]
 async fn started_offline_with_the_switch_off_it_still_stops_soon() {
     let server = service(false);
-    let signs_in = nexus_task::spawn(own_account::sign_in(server.clone(), Arc::new(Offline)));
+    let signs_in = nexus_task::spawn(own_account::sign_in(
+        server.clone(),
+        Arc::new(Offline),
+        nothing_remembered(),
+    ));
     assert_eq!(stops_after(&server).await, Some(LEFT_ALONE));
     signs_in.abort();
 }
