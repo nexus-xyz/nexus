@@ -200,6 +200,8 @@ pub(super) struct PageMarks {
 /// at `place`. The notes on it: `notes.on_page(place.file_page())`.
 pub(super) fn paint_page(pdf: &PdfPages, place: PagePlace, cx: &mut Context<FileView>) -> PageMarks {
     let mut marks = PageMarks::default();
+    // A followed citation's flash: transient, so not behind the notes loading (`pdf_flash.rs`).
+    super::pdf_flash::paint(pdf, place, &mut marks);
     let Some(notes) = pdf.notes.notes.as_ref() else {
         return marks;
     };

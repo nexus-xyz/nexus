@@ -18,7 +18,9 @@ use nexus_desktop_side_chat::operations;
 pub(in crate::workspace) use nexus_desktop_side_chat::{RetainedChat, SideChat, SideEvent, side_question};
 use nexus_workbench::event::ThreadSummary;
 pub(in crate::workspace) use pdf_ask::on_ask_pdf_agent;
-pub(in crate::workspace) use pdf_follow::{answer_finished as pdf_answer_finished, install as install_pdf_follow};
+pub(in crate::workspace) use pdf_follow::{
+    answer_finished as pdf_answer_finished, files_changed as pdf_files_changed, install as install_pdf_follow,
+};
 pub(in crate::workspace) use retention::RetainedSides;
 use serde_json::json;
 use std::collections::HashMap;
