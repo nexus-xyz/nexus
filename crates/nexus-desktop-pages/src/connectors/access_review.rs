@@ -113,6 +113,7 @@ impl ConnectorsPage {
             level: level.into(),
             teams,
             default: false,
+            version: before.version.clone(),
         };
         self.access_review = Some(AccessReview {
             before: before.clone(),
@@ -130,7 +131,7 @@ impl ConnectorsPage {
         };
         let revision = self.revision;
         self.busy = Some(format!("{}|availability", review.before.name));
-        // This endpoint has no conditional PUT. Read the rule again to catch changes since review.
+        // An older Gateway sends no version, and a deleted team changes the rule but not its version: read it again.
         let request = self.ctx.gateway.query(wire::AVAILABILITY.into());
         fetch(cx, request, move |page, answer, cx| {
             page.busy = None;
