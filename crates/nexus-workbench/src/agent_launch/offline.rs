@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 use nexus_client::{Client, agents};
 
 use super::{StartError, SubscriptionAdmission, local_subscription, reach, supports_local_subscription};
+use crate::driver::label;
 use crate::event::Via;
-use crate::{Launch, LaunchRequest, plan_rule};
+use crate::plan_rule::{KNOWN_WAIT, PlanRule};
+use crate::{Launch, LaunchRequest};
 
 /// What a host needs to start the agent without Nexus.
 pub struct OfflineStart<'a, F> {
@@ -70,24 +72,29 @@ impl<F: FnOnce(&mut Launch)> OfflineStart<'_, F> {
         Ok(launch)
     }
 
-    /// The organization decides whether its people use their own plans here. A remembered yes is enough. For anything
-    /// else, Nexus is asked once: only the tools key can be what failed.
+    /// The organization decides whether its people use their own plans here. It is the one rule of the organization
+    /// that Gateway applies to a session on the person's own plan. Nexus is always asked: only the tools key can be
+    /// what failed. The remembered answer counts only while Nexus cannot be reached, and a refusal stops the start.
     async fn check_plan_rule(&self) -> Result<(), String> {
-        let scope = self.request.scope.as_str();
-        let known = plan_rule::remembered(self.data, scope);
-        if known == Some(true) {
-            return Ok(());
-        }
+        let rule = PlanRule::of(self.data, self.request.scope.as_str(), self.client);
+        let known = rule.remembered();
+        let limit = if known.is_some() {
+            KNOWN_WAIT
+        } else {
+            reach::OWN_PLAN_WAIT
+        };
         let asked = self.client.get(nexus_client::team::ORG_SETTINGS);
-        let allowed = reach::call(self.request.agent, Some(reach::OWN_PLAN_WAIT), asked)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|settings| settings.get("agentSubscriptions")?.as_bool());
-        if let Some(allowed) = allowed {
-            plan_rule::remember(self.data, scope, allowed);
-        }
-        match allowed.or(known) {
+        let allowed = match reach::call(self.request.agent, Some(limit), asked).await {
+            Ok(Ok(settings)) => rule.remember_from(&settings),
+            Ok(Err(refused)) => {
+                return Err(format!(
+                    "Nexus did not say whether your organization allows personal plans, so {} can't start: {refused}",
+                    label(self.request.agent)
+                ));
+            }
+            Err(_) => known,
+        };
+        match allowed {
             Some(true) => Ok(()),
             Some(false) => Err(super::plans_off(self.request.agent)),
             None => Err(

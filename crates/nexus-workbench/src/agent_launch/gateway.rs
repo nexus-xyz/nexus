@@ -15,9 +15,10 @@ use nexus_client::agents::{LaunchOptions, Route};
 use super::{AutoContext, Catalog, OpenedSession, SessionKeyPolicy, StartError, launch, load_catalog, open_session};
 use crate::event::{SessionAttribution, Via};
 use crate::mcp_servers::SessionMcp;
+use crate::plan_rule::PlanRule;
 use crate::process::Spawn;
 use crate::provider::SessionFacts;
-use crate::{Launch, LaunchRequest, plan_rule};
+use crate::{Launch, LaunchRequest};
 
 /// Each host configures its own tools after Gateway opens the session.
 pub enum Placement<F> {
@@ -101,9 +102,10 @@ impl Start<'_> {
         .await;
         // A later start without Nexus follows the organization's last answer.
         if request.via == Via::Subscription {
+            let rule = PlanRule::of(self.data, request.scope.as_str(), self.client);
             match &opened {
-                Ok(_) => plan_rule::remember(self.data, request.scope.as_str(), true),
-                Err(StartError::PlansOff(_)) => plan_rule::remember(self.data, request.scope.as_str(), false),
+                Ok(_) => rule.remember(true),
+                Err(StartError::PlansOff(_)) => rule.remember(false),
                 Err(_) => {}
             }
         }

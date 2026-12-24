@@ -994,7 +994,10 @@ async fn without_nexus_the_own_plan_runs_and_a_model_through_nexus_stops() {
     local.env.push(("FAKE_RECORD_SECRETS".into(), "1".into()));
     // Nexus said before that the organization allows personal plans.
     let _ = std::fs::create_dir_all(&local.data);
-    nexus_workbench::plan_rule::remember(&local.data, &format!("{gateway}|acme"), true);
+    let mut options = nexus_client::ClientOptions::new(&gateway);
+    options.api_key = Some(APP_TOKEN.into());
+    let client = nexus_client::Client::new(options);
+    nexus_workbench::plan_rule::PlanRule::of(&local.data, &format!("{gateway}|acme"), &client).remember(true);
     let _stop = StopService(local.clone());
 
     let (app, mut heard, mut view) = connected(&local).await;

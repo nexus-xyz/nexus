@@ -21,6 +21,10 @@ fn client(url: &str) -> Client {
     Client::new(options)
 }
 
+fn rule<'a>(data: &'a Path, client: &Client) -> PlanRule<'a> {
+    PlanRule::of(data, SCOPE, client)
+}
+
 fn unreachable() -> StartError {
     StartError::Unreachable("Nexus can't be reached.".into())
 }
@@ -55,16 +59,12 @@ async fn failing() -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<
 #[tokio::test]
 async fn the_agent_starts_with_no_nexus_key_and_keeps_the_local_tools() {
     let data = tempfile::tempdir().expect("data folder");
-    plan_rule::remember(data.path(), SCOPE, true);
     let (url, asked, server) = failing().await;
-    let launch = start(
-        &client(&url),
-        data.path(),
-        &auto_request(Via::Subscription),
-        unreachable(),
-    )
-    .await
-    .expect("the agent starts");
+    let client = client(&url);
+    rule(data.path(), &client).remember(true);
+    let launch = start(&client, data.path(), &auto_request(Via::Subscription), unreachable())
+        .await
+        .expect("the agent starts");
     server.abort();
     assert!(launch.session_mcp.nexus_off && launch.session_mcp.app_servers.browser);
     assert!(launch.local_run.is_some());
@@ -77,18 +77,19 @@ async fn the_agent_starts_with_no_nexus_key_and_keeps_the_local_tools() {
         !whole.contains(KEY) && !whole.contains(&url),
         "the launch holds Nexus's address or key"
     );
-    // A remembered yes does not wait for Nexus again.
-    assert!(asked.lock().expect("paths").is_empty());
+    // Nexus is asked for the rule even with a remembered yes: only the tools key can be what failed.
+    assert_eq!(*asked.lock().expect("paths"), ["/v1/orgs/settings"]);
 }
 
 #[tokio::test]
 async fn the_persons_own_key_starts_too() {
     let data = tempfile::tempdir().expect("data folder");
-    plan_rule::remember(data.path(), SCOPE, true);
     let (url, _, server) = failing().await;
+    let client = client(&url);
+    rule(data.path(), &client).remember(true);
     let mut request = auto_request(Via::Subscription);
     request.required_payer = Some(BillingPayer::ApiKey);
-    let launch = start(&client(&url), data.path(), &request, unreachable()).await;
+    let launch = start(&client, data.path(), &request, unreachable()).await;
     server.abort();
     assert!(launch.is_ok_and(|launch| launch.session_mcp.nexus_off));
 }
@@ -105,7 +106,7 @@ async fn a_rule_against_plans_and_an_unknown_rule_stop_the_start() {
     assert!(unknown.contains("does not know yet"), "{unknown}");
     assert!(!unknown.contains(&url), "{unknown}");
 
-    plan_rule::remember(data.path(), SCOPE, false);
+    rule(data.path(), &client).remember(false);
     let denied = start(&client, data.path(), &request, unreachable()).await;
     assert!(denied.is_err_and(|text| text.contains("does not allow")));
     server.abort();
@@ -115,27 +116,69 @@ async fn a_rule_against_plans_and_an_unknown_rule_stop_the_start() {
 async fn only_the_tools_key_failed_and_the_rule_is_read_and_remembered() {
     for allowed in [true, false] {
         let data = tempfile::tempdir().expect("data folder");
-        // The remembered answer is old. Nexus's own answer wins.
-        plan_rule::remember(data.path(), SCOPE, false);
         let (url, server) = fake_gateway(move |path, _| match path {
             "/v1/orgs/settings" => (200, json!({ "agentSubscriptions": allowed })),
             _ => (500, json!({})),
         })
         .await;
+        let client = client(&url);
+        // The remembered answer is old. Nexus's own answer wins, so a new "no" counts at once.
+        rule(data.path(), &client).remember(!allowed);
         let request = auto_request(Via::Subscription);
-        let launch = start(&client(&url), data.path(), &request, unreachable()).await;
+        let launch = start(&client, data.path(), &request, unreachable()).await;
         server.abort();
         assert_eq!(launch.is_ok(), allowed);
-        assert_eq!(plan_rule::remembered(data.path(), SCOPE), Some(allowed));
+        assert_eq!(rule(data.path(), &client).remembered(), Some(allowed));
     }
+}
+
+/// 401 and 403 are Nexus's answer. A remembered yes does not replace them, at the tools key's failure or at the start.
+#[tokio::test]
+async fn a_refusal_stops_the_start_with_a_remembered_yes() {
+    for status in [401, 403] {
+        let data = tempfile::tempdir().expect("data folder");
+        let (url, server) = fake_gateway(move |_, _| (status, json!({}))).await;
+        let client = client(&url);
+        rule(data.path(), &client).remember(true);
+        let request = auto_request(Via::Subscription);
+        let stopped = start(&client, data.path(), &request, unreachable()).await;
+        let stopped = stopped.expect_err("a refusal is not offline");
+        assert!(!stopped.contains(&url), "{stopped}");
+
+        let refused = crate::agent_launch::prepare(&client, &request, Path::new("/bin/claude"), HashMap::new(), None);
+        let refused = refused.await.err().expect("the start is refused");
+        assert!(!matches!(refused, StartError::Unreachable(_)), "{refused:?}");
+        assert!(start(&client, data.path(), &request, refused).await.is_err());
+        server.abort();
+    }
+}
+
+/// Another account and another organization do not start on this one's yes.
+#[tokio::test]
+async fn a_remembered_yes_is_for_one_account_and_one_organization() {
+    let data = tempfile::tempdir().expect("data folder");
+    let (url, _, server) = failing().await;
+    let ada = client(&url);
+    rule(data.path(), &ada).remember(true);
+    let mut request = auto_request(Via::Subscription);
+    assert!(start(&ada, data.path(), &request, unreachable()).await.is_ok());
+
+    let bob = ada.with_api_key(Some("nx_another_accounts_key".into()));
+    let other_account = start(&bob, data.path(), &request, unreachable()).await;
+    assert!(other_account.is_err_and(|text| text.contains("does not know yet")));
+
+    request.scope = "gw|another-org".into();
+    let other_organization = start(&ada, data.path(), &request, unreachable()).await;
+    assert!(other_organization.is_err_and(|text| text.contains("does not know yet")));
+    server.abort();
 }
 
 #[tokio::test]
 async fn every_other_launch_stops_with_the_reason() {
     let data = tempfile::tempdir().expect("data folder");
-    plan_rule::remember(data.path(), SCOPE, true);
     let (url, _, server) = failing().await;
     let client = client(&url);
+    rule(data.path(), &client).remember(true);
     let plan = auto_request(Via::Subscription);
     let nexus = LaunchRequest {
         agent: SessionAgent::Nexus,

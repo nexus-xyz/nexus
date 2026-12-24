@@ -821,6 +821,9 @@ impl CodeRunner {
         // On disk, or in memory when the organization keeps nothing here.
         // The one writing open in this build: the runner owns the store.
         let store = nexus_workbench::app_store::open(&data, loops.local_cache)?;
+        if !loops.local_cache {
+            plan_rule::keep_in_memory(&data);
+        }
         let mcp_setup = mcp_setup::Slot::default();
         let acp_proposals = acp(&data, store.persistent(), mcp_setup.clone());
         let kept = crate::local_store::keep(&data, &store)?;
@@ -4113,7 +4116,9 @@ pub mod tests {
         let socket = tokio::net::TcpSocket::new_v4().expect("socket");
         socket.bind("127.0.0.1:0".parse().expect("address")).expect("bind");
         let url = format!("http://{}", socket.local_addr().expect("addr"));
-        let client = Client::new(nexus_client::ClientOptions::new(&url));
+        let mut options = nexus_client::ClientOptions::new(&url);
+        options.api_key = Some("nx_fixture".into());
+        let client = Client::new(options);
         let data = tempfile::tempdir().expect("data folder");
         let check = |client| subscription_check(client, data.path().into(), SessionScope::from("gw|acme"));
         let error = check(Some(client.clone()))
@@ -4122,7 +4127,7 @@ pub mod tests {
         assert!(error.contains("Could not check subscription access"), "{error}");
         assert_eq!(check(None).await, Ok(false));
         // The organization's last answer stands while Nexus cannot be reached.
-        plan_rule::remember(data.path(), "gw|acme", true);
+        plan_rule::PlanRule::of(data.path(), "gw|acme", &client).remember(true);
         assert_eq!(check(Some(client)).await, Ok(true));
     }
 
