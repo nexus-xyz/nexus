@@ -50,7 +50,7 @@ const SKIPPED: &[(&str, &str)] = &[
         "agents",
         "the host reads the agents of its own computer (agents_tests.rs plays them)",
     ),
-    ("agent-accounts", "this host changes no accounts yet"),
+    ("agent-accounts", "agent_accounts_tests.rs plays the sign-ins"),
     (
         "account",
         "this host has no list of the person's organizations and projects",
