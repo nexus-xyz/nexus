@@ -17,6 +17,7 @@ fn the_unanswered_notice_reads_back_with_what_it_found() {
             extras: 3,
             ..Found::default()
         },
+        turned_on: |_| Some(BTreeSet::from(["x".to_string()])),
         ..CLAUDE
     };
     let text = limited(&limiter, place, &[]).flatten().expect("the notice");
