@@ -22,6 +22,7 @@
 //! - [`folders`]: the folders of the engine's computer.
 //! - [`machines`]: the cloud machines that sessions run on.
 //! - [`project_settings`]: a project's name, its place in the list and its setup script.
+//! - [`project_trust`]: what a project may run by itself.
 //! - [`projects`]: the list of projects as it changes, and the clones that become projects.
 //! - [`turn_events`]: how a turn ended and what it gave, by the session's events.
 //! - [`wire`]: the wire rules every type follows.
@@ -47,6 +48,7 @@ pub mod lint;
 pub mod machines;
 pub mod ops;
 pub mod project_settings;
+pub mod project_trust;
 pub mod projects;
 pub mod prompt_events;
 pub mod pull_requests;

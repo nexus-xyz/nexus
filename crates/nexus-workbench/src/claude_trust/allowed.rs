@@ -27,7 +27,7 @@ use crate::{Result, Workbench};
 pub(crate) type Answers = BTreeMap<String, bool>;
 
 /// The agents whose project settings Nexus holds back.
-const AGENTS: &[SessionAgent] = &[
+pub(crate) const AGENTS: &[SessionAgent] = &[
     SessionAgent::Claude,
     #[cfg(feature = "opencode")]
     SessionAgent::Opencode,
@@ -54,6 +54,11 @@ pub(crate) fn things_of(agent: SessionAgent, root: &Path, folder: &Path) -> Vec<
     }
 }
 
+/// Whether `agent` can leave out one thing, and not only the whole project.
+pub(crate) fn leaves_out_one(agent: SessionAgent) -> bool {
+    agent == SessionAgent::Claude
+}
+
 /// Allows what the project's own folder has now: the person says yes to the project as it is.
 pub(super) fn adopt(store: &Store, repository: &Repository, root: &Path) -> Result<()> {
     let things: BTreeSet<String> = AGENTS
@@ -61,13 +66,16 @@ pub(super) fn adopt(store: &Store, repository: &Repository, root: &Path) -> Resu
         .flat_map(|agent| things_of(*agent, root, root))
         .map(|thing| thing.id)
         .collect();
-    store.answer_things(repository, things.iter().map(String::as_str), true)?;
+    // A thing the person keeps off stays off: this yes does not name it.
+    let known = store.trust_answers(repository)?;
+    let new = things.iter().filter(|id| !known.contains_key(*id));
+    store.answer_things(repository, new.map(String::as_str), true)?;
     store.set_adopted(repository)
 }
 
 /// The answers for a session of `agent` in `folder` of a trusted `project`. With `ask_remote`, a thing nobody answered
 /// is looked for on the repository's main branch, which takes some seconds: not on the async threads.
-pub(super) fn answers(
+pub(crate) fn answers(
     workbench: &Workbench,
     agent: SessionAgent,
     project: &Project,

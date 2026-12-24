@@ -135,6 +135,8 @@ The server answers:
 - A server lists `agentWork` when it offers the operations on the work of a session's agent.
 - A server lists `pullRequests` when it offers `getPullRequest`, `changePullRequest` and `mergePullRequest`.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
+- An engine lists `projectTrust` when it offers `getProjectTrust` and `answerProjectTrust`. Only an app on the same
+  computer sees it.
 - An engine lists `folders` when it offers `listFolders`.
 - A server lists `projects` when it offers `watchProjects`, sends the optional facts of a project and takes `archived` in
   `listProjects`. An engine that lists it also offers `cloneProject`.
@@ -182,6 +184,16 @@ Local engine:
 - With `projectSettings`, that app also reads a project with `getProjectSettings`, changes it with `updateProject` and
   takes it off the list with `removeProject`. An update keeps every field it leaves out, and a refused one changes
   nothing. The `setup` script runs in each new worktree of the project, as the person. The folder itself stays as it is.
+- With `projectTrust`, an app on the same computer shows what a project runs by itself with `getProjectTrust`: hooks, MCP
+  servers, rules that let something run unasked, plugins, and skills that run something. Each has its exact command, its
+  file and an `id`. One with no `allowed` is new, and it stays off until the person answers. The rest loads.
+  - `answerProjectTrust` keeps the person's answer. `trusted` says whether the project's settings load at all.
+    `allow` and `keepOff` name single things. Send only ids that the person saw.
+  - An `id` names exact content. If one is not in the folder any more, the engine keeps nothing and answers
+    `invalid_request` with the argument's name. Read again, and ask again.
+  - Name a `session` to look in its folder: a worktree or a branch can have something new.
+  - The answer counts for the repository, from the next start of an agent. An app that Gateway relays gets
+    `unknown_call`, and no agent tool has these operations.
 - With `folders`, that app also shows the folders of the engine's computer with `listFolders`, for the person who looks
   for one to add. It reads names, branches and projects, and no file's content.
 - With `projects`, that app also clones a repository into a new folder with `cloneProject`, and the clone becomes a project.
@@ -223,6 +235,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `getProjectSettings` | A project's name, whether it is pinned or archived, and its setup script. | engine | none | internal |
 | `updateProject` | Renames a project, pins it, archives it, or changes its setup script. | engine | none | internal |
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
+| `getProjectTrust` | What a project runs by itself on the engine's computer, and what the person said of it. | engine | none | internal |
+| `answerProjectTrust` | Keeps the person's answer about a project, or about things that it runs by itself. | engine | none | internal |
 | `watchAccount` | Organizations and projects, then each change. | Gateway | `org.read` | beta |
 | `watchMachines` | The person's cloud machines, then each change. | Gateway | none | internal |
 | `changeMachine` | Wakes a cloud machine, puts it to sleep, or keeps it awake. | Gateway | none | internal |

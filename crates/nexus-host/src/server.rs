@@ -848,6 +848,18 @@ impl Server {
                 }
                 reply
             }
+            // A yes lets the project run commands on this computer, so it comes from an app on it.
+            "wb_project_claude_trust_set" if peer == Peer::Relayed && self.local.is_some() => Reply {
+                id: request.id,
+                answer: Answer::Error(RELAYED_TRUST.into()),
+            },
+            // Nobody at this computer picked a folder that comes from another device, so it waits for a yes.
+            "wb_project_add" if peer == Peer::Relayed && self.local.is_some() => {
+                if let Some(args) = request.args.as_object_mut() {
+                    args.remove("own");
+                }
+                self.api.answer(request).await
+            }
             _ => self.api.answer(request).await,
         }
     }
@@ -1433,6 +1445,8 @@ pub fn relayed_refusal(relayed: bool, on_cloud: bool, call: &str) -> Option<&'st
 /// The refusals of [`relayed_refusal`].
 pub const RELAYED_MCP_SERVERS: &str = "A client Gateway relays hands this Nexus host no MCP servers.";
 pub const RELAYED_APP_REPLY: &str = "A client Gateway relays answers no tool calls of this Nexus host's agents.";
+
+const RELAYED_TRUST: &str = "Only an app on this computer can trust its projects.";
 
 /// Who is at the other end of a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

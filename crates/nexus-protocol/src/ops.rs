@@ -13,6 +13,7 @@ use crate::extras::*;
 use crate::folders::*;
 use crate::machines::*;
 use crate::project_settings::*;
+use crate::project_trust::*;
 use crate::projects::*;
 use crate::pull_requests::*;
 use crate::related::*;
@@ -148,6 +149,7 @@ const AGENT_WORK: Option<&str> = Some("agentWork");
 const PULL_REQUESTS: Option<&str> = Some("pullRequests");
 const DELETE_FILE: Option<&str> = Some("deleteFile");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
+const PROJECT_TRUST: Option<&str> = Some("projectTrust");
 const FOLDERS: Option<&str> = Some("folders");
 const PROJECTS: Option<&str> = Some("projects");
 const MACHINES: Option<&str> = Some("machines");
@@ -210,6 +212,14 @@ operations! {
     /// Takes a project off the list and archives its sessions. Its folder stays.
     RemoveProject = "removeProject" (RemoveProjectArgs => Empty) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: true, pushes: []
+    }
+    /// What a project runs by itself on the engine's computer, and what the person said of it.
+    GetProjectTrust = "getProjectTrust" (GetProjectTrustArgs => ProjectTrust) {
+        scope: None, level: Internal, servers: Engine, feature: PROJECT_TRUST, changes_state: false, pushes: []
+    }
+    /// Keeps the person's answer about a project, or about things that it runs by itself.
+    AnswerProjectTrust = "answerProjectTrust" (AnswerProjectTrustArgs => ProjectTrust) {
+        scope: None, level: Internal, servers: Engine, feature: PROJECT_TRUST, changes_state: true, pushes: []
     }
     /// Organizations and projects, then each change.
     WatchAccount = "watchAccount" (Empty => WatchAnswer) {

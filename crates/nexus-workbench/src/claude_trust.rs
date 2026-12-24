@@ -65,7 +65,7 @@ pub(crate) mod allowed;
 pub(crate) mod claude_things;
 mod main_branch;
 pub(crate) mod opencode_things;
-mod organization;
+pub(crate) mod organization;
 mod partial;
 pub(crate) mod repository;
 pub(crate) mod things;
@@ -471,6 +471,12 @@ pub fn trust_notice(text: &str) -> Option<TrustNotice> {
             found: found.to_string(),
         })
     })
+}
+
+/// Whether the notice `text` is about new things in a trusted project ([`limited`]), so a window can offer the answers
+/// beside it.
+pub fn is_new_notice(text: &str) -> bool {
+    text.starts_with(NEW_NOTICE)
 }
 
 /// The variable that keeps OpenCode from loading the project's `opencode.json(c)` and `.opencode/` folders.

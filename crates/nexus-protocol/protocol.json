@@ -255,6 +255,42 @@
       }
     },
     {
+      "name": "getProjectTrust",
+      "summary": "What a project runs by itself on the engine's computer, and what the person said of it.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "projectTrust",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/GetProjectTrustArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ProjectTrust"
+      }
+    },
+    {
+      "name": "answerProjectTrust",
+      "summary": "Keeps the person's answer about a project, or about things that it runs by itself.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "projectTrust",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/AnswerProjectTrustArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ProjectTrust"
+      }
+    },
+    {
       "name": "watchAccount",
       "summary": "Organizations and projects, then each change.",
       "level": "beta",
@@ -2621,6 +2657,50 @@
       ],
       "description": "`agentsChanged`: every agent, each time. Replace what you have."
     },
+    "AnswerProjectTrustArgs": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in `getProjectTrust`."
+        },
+        "trusted": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the repository's own settings load at all. Absent: as it is. A yes allows nothing that runs by itself: send\nthe ids that the person saw in `allow`."
+        },
+        "allow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The ids of the things that may run."
+        },
+        "keepOff": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The ids of the things that stay off, and do not ask again."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "idempotencyKey"
+      ],
+      "description": "The person's answer. The engine refuses all of it when one id is not in the folder any more: read it again then."
+    },
     "AnswerSessionPromptArgs": {
       "type": "object",
       "properties": {
@@ -4137,6 +4217,7 @@
         "agentWork",
         "sessionDetails",
         "projectSettings",
+        "projectTrust",
         "folders",
         "nestedSessions",
         "projects",
@@ -4355,6 +4436,24 @@
       "properties": {
         "project": {
           "type": "string"
+        }
+      },
+      "required": [
+        "project"
+      ]
+    },
+    "GetProjectTrustArgs": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Looks in the folder of this session of the project, such as a worktree. Absent: in the project's own folder."
         }
       },
       "required": [
@@ -6546,6 +6645,47 @@
         "archived"
       ],
       "description": "A project as the engine keeps it, with no space around the name and the script."
+    },
+    "ProjectTrust": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/TrustState"
+        },
+        "byOrganization": {
+          "type": "boolean",
+          "description": "Nobody was asked: the repository is one of a project of the person's organization."
+        },
+        "things": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TrustThing"
+          },
+          "description": "What it runs by itself. Those that wait for an answer come first."
+        },
+        "more": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many more there are than `things` has."
+        },
+        "allOrNothing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The agents with things here that cannot leave out one of them. All of the project's settings for such an agent stay\noff until each of its things is allowed."
+        }
+      },
+      "required": [
+        "project",
+        "state",
+        "things"
+      ],
+      "description": "What a folder of the project runs by itself, and what the person said of it. An answer counts from the next start of\nan agent, in every copy and worktree of the repository on this computer."
     },
     "ProjectsChanged": {
       "type": "object",
@@ -10494,6 +10634,72 @@
         "behind"
       ],
       "description": "Where the branch stands against another branch."
+    },
+    "TrustKind": {
+      "type": "string",
+      "enum": [
+        "hook",
+        "server",
+        "rule",
+        "plugin",
+        "skill",
+        "setting"
+      ],
+      "x-nexus-open": true
+    },
+    "TrustState": {
+      "type": "string",
+      "enum": [
+        "unanswered",
+        "trusted",
+        "keptOff",
+        "outsidePullRequest"
+      ],
+      "x-nexus-open": true
+    },
+    "TrustThing": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Names exactly this content. It changes with one character of the command, or of a file that the command names.\nAbsent when the engine cannot read it: it stays off, and no answer allows it."
+        },
+        "kind": {
+          "$ref": "#/$defs/TrustKind"
+        },
+        "text": {
+          "type": "string",
+          "description": "What the person reads: the exact command, the rule, or the setting with its value. Text of the repository, so show\nit as plain text."
+        },
+        "file": {
+          "type": "string",
+          "description": "The file it is in, from the folder."
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The agents that would run it."
+        },
+        "allowed": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "The answer. Absent: it is new, and off until the person allows it."
+        }
+      },
+      "required": [
+        "kind",
+        "text",
+        "file",
+        "agents"
+      ],
+      "description": "One thing that runs by itself, or lets something run unasked."
     },
     "Turn": {
       "type": "object",
