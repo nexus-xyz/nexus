@@ -222,9 +222,21 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `cloneProject` | Clones a repository on the engine's computer, and adds the clone as a project. It answers when the clone starts. | engine | none | internal |
 | `addProject` | Adds a folder on the engine's computer as a project. A folder that is one already gives that project. | engine | none | internal |
 | `listFolders` | The folders in a folder of the engine's computer, for the person who looks for one to add as a project. | engine | none | internal |
-| `getProjectSettings` | A project's name, whether it is pinned or archived, and its setup script. | engine | none | internal |
-| `updateProject` | Renames a project, pins it, archives it, or changes its setup script. | engine | none | internal |
+| `getProjectSettings` | A project's name, whether it is pinned or archived, its setup script, and what its agents share. | engine | none | internal |
+| `updateProject` | Renames a project, pins it, archives it, or changes its setup script or what its agents share. | engine | none | internal |
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
+| `watchSharedMemory` | Whether shared memory is on, and the notes that the person's agents share on this computer, then each change. | engine | none | internal |
+| `setSharedMemory` | Turns shared memory on or off. The notes stay. | engine | none | internal |
+| `listNotes` | The notes of a place, or the ones that match a search, in pages. | engine | none | internal |
+| `getNote` | A note and its whole text. | engine | none | internal |
+| `listNoteRepositories` | The repositories that have notes or a project. | engine | none | internal |
+| `addNote` | Adds a note of the person's. | engine | none | internal |
+| `changeNote` | Puts another text in a note, moves it to another place, or copies it there. | engine | none | internal |
+| `deleteNotes` | Deletes notes, all of them or none. There is no undo. | engine | none | internal |
+| `clearNotes` | Deletes every note of a place, or every note. There is no undo. | engine | none | internal |
+| `moveNotes` | Gives the notes of a repository to the repository that a folder is in. | engine | none | internal |
+| `importNotes` | Copies the notes of an agent's own memory. A note from an earlier import gets its new text. | engine | none | internal |
+| `exportNotes` | Copies notes to an agent's own memory, or to a Markdown file. | engine | none | internal |
 | `watchAccount` | Organizations and projects, then each change. | Gateway | `org.read` | beta |
 | `watchMachines` | The person's cloud machines, then each change. | Gateway | none | internal |
 | `changeMachine` | Wakes a cloud machine, puts it to sleep, or keeps it awake. | Gateway | none | internal |

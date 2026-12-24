@@ -13,7 +13,7 @@ use nexus_agent_memory::{
     Changed, Destination, Entry, NoteChange as Change, Repository, Scope, Source, Store, Uuid, checkout_gone,
     scope_label,
 };
-use nexus_client::local_agents::Agent;
+use nexus_client::agent_entries::Agent;
 use nexus_client::local_agents::native_memory::{ExchangeScope, export_scoped, import_scoped};
 use nexus_protocol::args::{Empty, WatchAnswer};
 use nexus_protocol::envelope::Call;
