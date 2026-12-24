@@ -25,6 +25,8 @@ const OFFERED: &[&str] = &[
     "ping",
     "unwatch",
     "watchAccount",
+    "watchMachines",
+    "changeMachine",
     "watchAgents",
     "checkAgents",
     "signInAgent",
@@ -103,6 +105,10 @@ pub(crate) enum Effect {
     CatchUp { sub: u32, session: String, after: u64 },
     /// The first push of a new watch on the person's organizations and projects.
     Account { sub: u32 },
+    /// The first push of a new watch on the person's cloud machines.
+    Machines { sub: u32 },
+    /// A machine changed: each watch on them hears of it.
+    MachineChanged(String),
     /// The first push of a new watch on the agents.
     WatchAgents { sub: u32 },
     /// The agents changed.
@@ -208,6 +214,11 @@ impl FakeServer {
             "watchAccount" => {
                 let sub = self.new_sub()?;
                 after.push(Effect::Account { sub });
+                Ok(json!({"sub": sub}))
+            }
+            "watchMachines" => {
+                let sub = self.new_sub()?;
+                after.push(Effect::Machines { sub });
                 Ok(json!({"sub": sub}))
             }
             "watchAgents" => self.watch_agents(args, after),
@@ -486,6 +497,7 @@ impl FakeServer {
             "startFromSession" => self.start_from(args, after),
             "finishSession" => self.finish(args, after),
             "addProject" => self.add_project(args),
+            "changeMachine" => self.change_machine(args, after),
             "signInAgent" => self.sign_in_agent(args, after),
             "continueAgentSignIn" => self.continue_sign_in(args, after),
             "changeAgent" => self.change_agent(args, after),
@@ -648,6 +660,8 @@ impl FakeServer {
                 );
             }
             Effect::Account { sub } => self.start_account(sub),
+            Effect::Machines { sub } => self.start_machines(sub),
+            Effect::MachineChanged(machine) => self.tell_machine(&machine),
             Effect::WatchAgents { sub } => self.start_agents(sub),
             Effect::Agents => self.tell_agents(),
             Effect::List { sub, filter } => self.start_list(sub, filter),

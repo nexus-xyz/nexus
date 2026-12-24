@@ -83,6 +83,8 @@ export interface Setup {
   orgs?: JsonObject[];
   /** The projects the person can see. */
   projects?: JsonObject[];
+  /** The person's cloud machines. */
+  machines?: JsonObject[];
   /** The agents of the server. */
   agents?: JsonObject[];
   start?: SetupStart;

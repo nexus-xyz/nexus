@@ -27,12 +27,12 @@ export default {
   async "a new chat"(t) {
     const app = await t.open("/acme/sessions/cs_1");
     await app.click(90, 100);
-    await app.until((text) => text.title === "New chat");
+    await app.until((text) => text.title === "New session");
     t.check(app.url === "/acme", `the home address, got ${app.url}`);
     await app.page.keyboard.type("first words");
     await app.page.keyboard.press("Enter");
     // Gateway names the chat on its own time, so its title can come after the answer.
-    const text = await app.until((text) => answered(2)(text) && text.title !== "New chat", 15_000);
+    const text = await app.until((text) => answered(2)(text) && text.title !== "New session", 15_000);
     t.check(text.messages[0]?.text === "first words", "the composer has focus: typing goes in without a click");
     t.check(text.messages[1]?.text.startsWith("Here is an answer"), "the answer arrives");
     t.check(/sessions\/cs_new/.test(app.url), `the new chat's address, got ${app.url}`);

@@ -353,6 +353,12 @@ export type ChangeAgentArgs = {
   idempotencyKey: string;
 };
 
+export type ChangeMachineArgs = {
+  machine: string;
+  change: MachineChange;
+  idempotencyKey: string;
+};
+
 export type ChangeQueuedMessageArgs = {
   session: string;
   /** The queued message: its `turn` from `sendSessionMessage`. */
@@ -617,7 +623,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "agents" | "agentAccounts" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "machines" | "agents" | "agentAccounts" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1047,6 +1053,96 @@ export type Listing = {
   settled: boolean;
   /** Out of the active list until this time. A time in the past is awake. */
   snoozedUntil?: Time | null;
+};
+
+/** A machine that sessions run on. A field that is absent does not apply, or the server does not know it. */
+export type Machine = {
+  /** As in a session's `where.machine`. */
+  id: string;
+  name: string;
+  /** `cloud`, or `server` for one that the person brought. */
+  kind: PlaceKind;
+  state: MachineState;
+  /** Nexus on the machine is connected to the server now. */
+  online: boolean;
+  /** The session it was made for. Absent for a server. */
+  session?: string | null;
+  /** A bot uses it. Show it as the bot's: the person sends it nothing. */
+  bot?: boolean;
+  /** When a machine that waits for a place stops waiting. While `queued`. */
+  queuedUntil?: Time | null;
+  /** When it goes to sleep if nothing more happens. Absent while something keeps it awake with no end. */
+  sleepAt?: Time | null;
+  sleepingSince?: Time | null;
+  /** Why it sleeps. Absent when the person put it to sleep. */
+  sleepReason?: SleepReason | null;
+  /** When its next scheduled run is due. It wakes for that by itself. */
+  nextRunAt?: Time | null;
+  /** What keeps it awake, as it last said. While it sleeps: what still ran, but did not count, when it went to sleep. */
+  work?: MachineWork[];
+  /** The person asked to keep it awake. It is not in `work`. */
+  hold?: MachineHold | null;
+  /** The steps of its session's start so far, in order. At most the last one runs. */
+  start?: StartStep[];
+  /** Why it did not start or wake, or why its session did not start. */
+  failure?: MachineFailure | null;
+};
+
+export type MachineAnswer = {
+  machine: Machine;
+};
+
+/** What to do with a machine. */
+export type MachineChange = {
+  kind: "wake";
+} | {
+  kind: "sleep";
+} | {
+  kind: "hold";
+  /** From now. Absent: until the session is archived. */
+  minutes?: number | null;
+} | {
+  kind: "release";
+};
+
+/** Why a machine or its session did not start. */
+export type MachineFailure = {
+  /** The reason, for people. */
+  message: string;
+  /** The same for a program, such as `out_of_capacity`. Show `message` for a code that you do not know. */
+  code?: string | null;
+  /** The step of the start that failed. */
+  step?: StartStepKind | null;
+  /** Whether the same again can work with nothing changed. Absent: the server does not know. */
+  retry?: boolean | null;
+};
+
+/** Until when the person keeps a machine awake. */
+export type MachineHold = {
+  /** Absent: until the session is archived. */
+  until?: Time | null;
+};
+
+export type MachineState = "queued" | "starting" | "ready" | "stopping" | "sleeping" | "failed" | (string & {});
+
+/** One thing that runs on a machine. */
+export type MachineWork = {
+  kind: MachineWorkKind;
+  /** What it is, for people, such as the command. */
+  label: string;
+  /** Why it does not keep the machine awake. Absent: it does. */
+  ignored?: WorkIgnored | null;
+};
+
+export type MachineWorkKind = "turn" | "question" | "command" | "preview" | "browser" | "mcp" | "subagent" | "agentRequest" | (string & {});
+
+/** `machinesChanged`: the person's machines, in the same way as `sessionsChanged`. */
+export type MachinesChanged = {
+  reset?: boolean;
+  more?: boolean;
+  rows?: Machine[];
+  /** The ids of the machines that are gone. */
+  removed?: string[];
 };
 
 /** One model of an agent. */
@@ -1977,6 +2073,8 @@ export type SignInStep = {
   kind: "cancel";
 };
 
+export type SleepReason = "idle" | "budget" | "longestRun" | "notEnabled" | "resize" | (string & {});
+
 /** What a tree of sessions may spend, and what it spent when that stopped it. */
 export type SpendLimit = {
   capUsd: number;
@@ -2059,6 +2157,16 @@ export type StartPlace2 = {
 };
 
 export type StartSource = "asked" | "project" | "person" | "policy" | "default" | (string & {});
+
+/** One step of a start, on the server's clock. */
+export type StartStep = {
+  kind: StartStepKind;
+  startedAt: Time;
+  /** Absent while it runs, and on the step that failed. */
+  finishedAt?: Time | null;
+};
+
+export type StartStepKind = "machine" | "connect" | "code" | "setup" | "agent" | (string & {});
 
 /** A field of the start that holds text, and where its value came from. */
 export type StartText = {
@@ -2433,6 +2541,8 @@ export type WhoamiAnswer = {
   org?: Org | null;
 };
 
+export type WorkIgnored = "off" | "limit" | (string & {});
+
 export type WorktreeChange = "move" | "remove" | (string & {});
 
 export type WriteSessionFileAnswer = {
@@ -2498,6 +2608,10 @@ export interface Operations {
   removeProject: { args: RemoveProjectArgs; answer: Empty };
 
   watchAccount: { args: Empty; answer: WatchAnswer };
+
+  watchMachines: { args: Empty; answer: WatchAnswer };
+
+  changeMachine: { args: ChangeMachineArgs; answer: MachineAnswer };
 
   watchAgents: { args: WatchAgentsArgs; answer: WatchAnswer };
 
@@ -2777,6 +2891,32 @@ export const OPERATIONS = [
       "lagged",
       "subscriptionEnded"
     ]
+  },
+  {
+    "name": "watchMachines",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway"
+    ],
+    "feature": "machines",
+    "idempotencyKey": false,
+    "pushes": [
+      "machinesChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "changeMachine",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway"
+    ],
+    "feature": "machines",
+    "idempotencyKey": true,
+    "pushes": []
   },
   {
     "name": "watchAgents",
@@ -3627,6 +3767,8 @@ export interface Pushes {
   sessionsChanged: SessionsChanged;
 
   accountChanged: AccountChanged;
+
+  machinesChanged: MachinesChanged;
 
   agentsChanged: AgentsChanged;
 

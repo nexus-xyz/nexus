@@ -66,7 +66,10 @@ pub(super) fn answer(
         }
         CardAnswer::Allow { confirm: true } => {
             let confirmer = ws.code_state.voice.confirmer();
-            let reason = format!("approve what the agent asks: {}", card.summary.trim());
+            let reason = format!(
+                "approve what the agent asks: {}",
+                nexus_workbench::hidden_chars::show_hidden(card.summary.trim())
+            );
             let pane = pane.clone();
             let request_id = request_id.to_string();
             cx.spawn_in(window, async move |this, cx| {

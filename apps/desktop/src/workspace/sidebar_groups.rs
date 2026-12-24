@@ -33,7 +33,7 @@ use crate::ui::tooltip::Tip as _;
 use crate::workspace::MenuTrigger as _;
 use crate::workspace::menu_item_hover;
 
-/// A plain project's menu row that removes it. Its chats go to Recent. `locales/app.yml` holds
+/// A plain project's menu row that removes it. Its sessions go to Recent. `locales/app.yml` holds
 /// its translations: the scan for untranslated `tr` texts reads literals, not this constant.
 pub(super) const REMOVE_PLAIN: &str = "Remove project";
 
@@ -1313,7 +1313,7 @@ impl Workspace {
         }
     }
 
-    /// A plain project's "⋯" menu, as a Code project's (`REMOVE_PLAIN` its one row) (`render_project_actions`): Remove, whose chats go to Recent.
+    /// A plain project's "⋯" menu, as a Code project's (`REMOVE_PLAIN` its one row) (`render_project_actions`): Remove, whose sessions go to Recent.
     fn render_plain_project_menu(
         &self,
         project: &project_groups::PlainProject,

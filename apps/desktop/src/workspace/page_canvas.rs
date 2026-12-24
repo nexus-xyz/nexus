@@ -143,16 +143,16 @@ impl Ask {
     pub(super) fn confirm(self, board: &str) -> (String, &'static str) {
         match self {
             Ask::Regenerate => (
-                format!("Regenerate {board}? A new chat writes it again as the next version."),
+                format!("Regenerate {board}? A new session writes it again as the next version."),
                 "Regenerate",
             ),
             Ask::Variants => (
-                format!("Make 3 variants of {board}? A new chat adds them under it as the next version."),
+                format!("Make 3 variants of {board}? A new session adds them under it as the next version."),
                 "Make 3 variants",
             ),
             Ask::Keep => (
                 format!(
-                    "Keep {board} in place of its original? A new chat writes the next version. The original stays in the versions."
+                    "Keep {board} in place of its original? A new session writes the next version. The original stays in the versions."
                 ),
                 "Keep this variant",
             ),
