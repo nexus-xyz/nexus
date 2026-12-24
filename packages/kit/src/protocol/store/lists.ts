@@ -1,8 +1,14 @@
 // The lists that `watchSessions` and `watchAccount` keep: rows to add or replace, and ids to remove.
 import type { AccountChanged, Org, Project, SessionRow, SessionsChanged } from "../types";
 
-/** Rows from the same server have their fields in the same order. A wrong "different" only draws once more. */
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** Whether two values from a server's JSON say the same. */
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b || Array.isArray(a) !== Array.isArray(b)) return false;
+  const [one, other] = [a as Record<string, unknown>, b as Record<string, unknown>];
+  const keys = Object.keys(one);
+  return keys.length === Object.keys(other).length && keys.every((key) => Object.hasOwn(other, key) && same(one[key], other[key]));
+}
 
 class Rows<Row extends { id: string }> {
   shown: readonly Row[] = [];
@@ -14,31 +20,35 @@ class Rows<Row extends { id: string }> {
     this.#next = undefined;
   }
 
-  /** Answers whether `shown` changed. */
+  /**
+   * Answers whether `shown` changed. Only the rows of the push are compared, each with the one it replaces. One that
+   * says the same stays the same object, so a view draws only what changed.
+   */
   apply({ reset, more }: { reset?: boolean; more?: boolean }, rows: readonly Row[] = [], removed: readonly string[] = []): boolean {
     if (reset) this.#next ??= [];
-    const next = change(this.#next ?? this.shown, rows, removed);
-    if (!this.#next) {
-      const changed = !same(next, this.shown);
-      if (changed) this.shown = next;
-      return changed;
+    const shown = byId(this.shown);
+    const next = this.#next ? byId(this.#next) : new Map(shown);
+    for (const id of removed) next.delete(id);
+    // A replaced row keeps its place, and a new one goes last.
+    for (const row of rows) {
+      const old = shown.get(row.id);
+      next.set(row.id, old && same(old, row) ? old : row);
     }
-    this.#next = more ? next : undefined;
-    if (more) return false;
-    const changed = !this.loaded || !same(next, this.shown);
-    this.loaded = true;
-    this.shown = next;
-    return changed;
+    const list = [...next.values()];
+    if (this.#next && more) {
+      this.#next = list;
+      return false;
+    }
+    const first = this.#next !== undefined && !this.loaded;
+    if (this.#next) this.loaded = true;
+    this.#next = undefined;
+    const changed = list.length !== this.shown.length || list.some((row, index) => row !== this.shown[index]);
+    if (changed) this.shown = list;
+    return changed || first;
   }
 }
 
-function change<Row extends { id: string }>(list: readonly Row[], rows: readonly Row[], removed: readonly string[]): Row[] {
-  const byId = new Map(list.map((row) => [row.id, row]));
-  for (const id of removed) byId.delete(id);
-  // A replaced row keeps its place, and a new one goes last.
-  for (const row of rows) byId.set(row.id, row);
-  return [...byId.values()];
-}
+const byId = <Row extends { id: string }>(rows: readonly Row[]) => new Map(rows.map((row) => [row.id, row]));
 
 /**
  * The session rows a `watchSessions` subscription tells of, in the server's order. A new row goes last: an app sorts
