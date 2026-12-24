@@ -7,7 +7,7 @@ use nexus_agents::Agent;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::claude_trust::things::{Kind, Source, Thing, read};
+use crate::claude_trust::things::{Kind, Source, Thing, file_name, read};
 use crate::claude_trust::{Found, Launch, Limiter, Place, limited};
 use crate::event::StoredEvent;
 use crate::process::Spawn;
@@ -139,7 +139,7 @@ pub(crate) fn things(folder: &Path) -> Vec<Thing> {
         for (file, key) in [(HOOKS, "hooks"), (".mcp.json", "mcpServers")] {
             let path = folder.join(file);
             let source = Source {
-                file: path.strip_prefix(&place).unwrap_or(&path).display().to_string(),
+                file: file_name(&path, &place),
                 folder,
             };
             match (exists(&path), read(&path, &source)) {
@@ -185,7 +185,7 @@ fn settings(fields: serde_json::Map<String, Value>, key: &str, level: usize, sou
                 .as_array()
                 .map_or(std::slice::from_ref(group), Vec::as_slice);
             for hook in hooks {
-                let text = hook["command"].as_str().map_or_else(|| hook.to_string(), String::from);
+                let text = crate::claude_trust::claude_things::hook_text(hook);
                 // The whole group: when it runs is a part of what it is.
                 found.push(source.thing(Kind::Hook, text, &exact(&[&name.as_str().into(), group, hook])));
             }

@@ -429,7 +429,7 @@ pub(crate) fn allow_rule(folder: &Path, rule: &str) -> Thing {
 }
 
 /// A hook as the person reads it: its command alone only when nothing else in it says what runs.
-fn hook_text(hook: &Value) -> String {
+pub(crate) fn hook_text(hook: &Value) -> String {
     const SAY_NOTHING: [&str; 6] = ["async", "command", "once", "statusMessage", "timeout", "type"];
     let known = |fields: &Map<String, Value>| fields.keys().all(|key| SAY_NOTHING.contains(&key.as_str()));
     let command = hook.get("command").and_then(Value::as_str);
