@@ -49,12 +49,21 @@ fn part(store: &SessionStore, name: &str) -> Value {
         "partialKinds" => store.partials().iter().map(|item| json!(item.kind)).collect(),
         "questions" => json!(store.prompts()[0].questions),
         "prompts" => store.prompts().iter().map(|prompt| json!(prompt.request_id)).collect(),
+        "asks" => store
+            .prompts()
+            .iter()
+            .map(|prompt| json!([prompt.kind, prompt.feature]))
+            .collect(),
         "options" => store.prompts()[0]
             .options
             .iter()
             .map(|option| json!(option.decision))
             .collect(),
         "turn" => json!(store.current_turn().map(|turn| &turn.id)),
+        "requests" => store.requests().map_or(Value::Null, |requests| {
+            requests.iter().map(|request| json!(request.id)).collect()
+        }),
+        "actions" => store.actions().iter().map(|action| json!(action.run)).collect(),
         "queue" => store.queue().map_or(Value::Null, |queue| {
             queue.iter().map(|message| json!(message.text)).collect()
         }),

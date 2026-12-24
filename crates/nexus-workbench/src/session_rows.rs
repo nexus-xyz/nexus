@@ -464,12 +464,15 @@ impl Workbench {
             return Ok(None);
         };
         let prompts = self.answerable_prompts(&record)?;
+        let asks = self.session_asks(thread_id);
         let queued = self.reader().owed_counts()?.get(thread_id).copied().unwrap_or_default();
         let around = self.around(&record, prompts.len(), queued)?;
         Ok(Some(GetSessionAnswer {
             row: row(record, around, place),
             prompts,
             turn: current_turn(self.reader(), thread_id)?,
+            requests: Some(asks.requests),
+            actions: Some(asks.actions),
         }))
     }
 

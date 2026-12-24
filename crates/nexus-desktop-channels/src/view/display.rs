@@ -34,7 +34,7 @@ impl Layout {
         if visible {
             let controls = 10. + 6. * crate::ui::buttons::CONTROL_HEIGHT + 6. * 2. + 4. + 8.;
             let traffic = if cfg!(target_os = "macos") {
-                tokens::TRAFFIC_LIGHTS + 2.
+                crate::ui::window_head::lights_slot(ui_zoom())
             } else {
                 0.
             };

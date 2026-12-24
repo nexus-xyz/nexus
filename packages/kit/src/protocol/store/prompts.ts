@@ -3,6 +3,8 @@
 import type { EventBody, OpenPrompt, PromptOption, PromptQuestion, QuestionOption } from "../types";
 
 export const QUESTION_TOOL = "AskUserQuestion";
+/** An approval that must show its whole input before it offers "Allow". Any other feature is work for an app. */
+const REVIEW_FULL = "review-full-approval";
 /** The longest summary, in characters. */
 const SUMMARY_CHARS = 200;
 
@@ -68,13 +70,18 @@ export function promptOf(requestId: string, event: EventBody): OpenPrompt {
   const question = tool === QUESTION_TOOL;
   const options: PromptOption[] = [{ decision: "allow", label: question ? "Answer" : "Allow" }];
   if (hasSessionRule(event.suggestions)) options.push({ decision: "allowSession", label: "Allow for this session" });
-  options.push({ decision: "deny", label: "Deny" });
+  const deny: PromptOption = { decision: "deny", label: "Deny" };
+  options.push(deny);
   const questions = question ? questionsOf(event.input) : [];
-  return {
+  const prompt: OpenPrompt = {
     requestId,
     kind: question ? "question" : "approval",
     summary: summary(event, tool),
     options,
     ...(questions.length > 0 && { questions }),
   };
+  const { feature } = event;
+  if (typeof feature !== "string") return prompt;
+  if (feature !== REVIEW_FULL) return { ...prompt, kind: "ui", options: [deny], feature };
+  return { ...prompt, options: event.input == null ? [deny] : options, feature };
 }

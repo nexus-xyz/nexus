@@ -144,13 +144,15 @@ async fn a_command_in_the_persons_shell_keeps_the_machine_busy_until_it_ends() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(beat().agent_idle_since, None);
-    type_in(&mut connection, &id, "\u{3}").await;
+    // Ctrl-C each time round: the shell's child is already the foreground job before it becomes `sleep`, and one sent
+    // in that moment is lost.
     let started = Instant::now();
     while beat().busy {
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "the machine stayed busy after the build ended"
         );
+        type_in(&mut connection, &id, "\u{3}").await;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let ended = beat().agent_idle_since.unwrap_or_default();

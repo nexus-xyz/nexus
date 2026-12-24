@@ -8,7 +8,7 @@
 //!   some (the host stopped after a push, or the queue did not read) is marked stale, and the next `recall` puts them
 //!   back on top ([`MemoryQueue::repair`]). No file but the copy holds note text.
 //! - The person's app takes them at its next connect, oldest first (`host_memory_changes`). A change goes only once the
-//!   app said it is done with it.
+//!   app said it is done with it. A change of a session that an app holds waits for that app ([`crate::session_apps`]).
 //! - A change to a note that has a change waiting waits behind it, also while an app is connected: the app does not have
 //!   that note yet, or has an older version of it.
 //! - A retry names its change by the `operationId` its first call carried (D102). While that change waits, the retry
@@ -481,16 +481,28 @@ impl MemoryQueue {
         }
     }
 
-    /// Removes the change the app is done with, if any, and answers the oldest one left.
-    fn next(&self, done: Option<nexus_agent_memory::Uuid>) -> std::io::Result<Option<QueuedChange>> {
+    /// Removes the change the app is done with, if any, and answers the oldest one left that is the app's: one whose
+    /// session `takes` says it takes. An app is never done with another app's change.
+    fn next(
+        &self,
+        done: Option<nexus_agent_memory::Uuid>,
+        takes: impl Fn(&str) -> bool,
+    ) -> std::io::Result<Option<QueuedChange>> {
         let _held = self.hold();
+        let done = done.filter(|done| {
+            self.queue.changes().is_ok_and(|changes| {
+                changes
+                    .iter()
+                    .any(|change| change.id == *done && takes(&change.session))
+            })
+        });
         if let Some(done) = done {
             self.queue.done(done)?;
             if let Err(error) = self.prune() {
                 eprintln!("nexus-host: the record of a change the app took stays until the next write: {error}");
             }
         }
-        Ok(self.queue.changes()?.into_iter().next())
+        Ok(self.queue.changes()?.into_iter().find(|change| takes(&change.session)))
     }
 }
 
@@ -534,6 +546,9 @@ fn digest(arguments: &Value) -> String {
 struct Taken {
     #[serde(default)]
     done: Option<nexus_agent_memory::Uuid>,
+    /// The app that asks, as its connection named it ([`crate::server`]). None: an app that named none.
+    #[serde(default)]
+    app: Option<String>,
 }
 
 impl Server {
@@ -554,7 +569,9 @@ impl Server {
             .and_then(|relay| relay.memory_queue().map(|queue| (relay, queue)))
             .ok_or("This Nexus host keeps no note changes.")?;
         let taken: Taken = serde_json::from_value(args).map_err(|error| format!("Not a note change: {error}."))?;
-        let next = nexus_task::spawn_blocking(move || queue.next(taken.done))
+        let apps = self.hub.session_apps.clone();
+        let takes = move |session: &str| apps.takes(taken.app.as_deref(), session);
+        let next = nexus_task::spawn_blocking(move || queue.next(taken.done, takes))
             .await
             .map_err(|error| format!("Reading the note changes stopped: {error}"))?
             .map_err(|error| format!("Could not read the note changes: {error}"))?;

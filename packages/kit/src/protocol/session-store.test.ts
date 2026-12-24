@@ -30,9 +30,12 @@ const PARTS: Record<string, (store: SessionStore) => unknown> = {
   partialKinds: (store) => store.partials.map(({ kind }) => kind ?? null),
   questions: (store) => store.prompts[0]?.questions,
   prompts: (store) => store.prompts.map(({ requestId }) => requestId),
+  asks: (store) => store.prompts.map(({ kind, feature }) => [kind, feature ?? null]),
   options: (store) => store.prompts[0]?.options.map(({ decision }) => decision),
   turn: (store) => store.currentTurn?.id ?? null,
   queue: (store) => store.queue?.map(({ text }) => text) ?? null,
+  requests: (store) => store.requests?.map(({ id }) => id) ?? null,
+  actions: (store) => store.actions.map(({ run }) => run),
   turns: (store) => store.turns.map(({ id, state }) => [id, state]),
 };
 

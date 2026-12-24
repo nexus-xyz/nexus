@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::queue::Message;
 use crate::related::Origin;
+use crate::requests::Asks;
 use crate::terminals::Terminal;
 use crate::workspace::Workspace;
 
@@ -40,6 +41,8 @@ pub struct Session {
     pub(crate) queue: Vec<Message>,
     /// A person sent a waiting message now: the queue goes on, however the turn ends.
     pub(crate) now: bool,
+    /// What the agent asks the person for, and what it did that can be undone.
+    pub(crate) asks: Asks,
     /// The last top-level text of each turn: its result.
     last_text: BTreeMap<String, String>,
     /// The turn that failed last, while its reason can still come.
@@ -66,6 +69,7 @@ impl Session {
             running: None,
             queue: Vec::new(),
             now: false,
+            asks: Asks::default(),
             last_text: BTreeMap::new(),
             failure: Failure::default(),
             workspace,
@@ -130,7 +134,7 @@ impl Session {
 
     /// The messages that wait, as `sessionLive` and `sessionQueue` say them.
     pub fn queue(&self) -> Value {
-        let said = |message: &Message| json!({"turn": message.id, "text": message.text, "held": message.held});
+        let said = |message: &Message| json!({"turn": message.id, "text": message.text, "held": message.held()});
         Value::Array(self.queue.iter().map(said).collect())
     }
 

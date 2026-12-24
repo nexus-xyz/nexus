@@ -36,6 +36,10 @@ const SKIPPED: &[(&str, &str)] = &[
         "a slow app's events wait in the store, so no subscription ends",
     ),
     ("token-expiry", "the host's token does not end"),
+    (
+        "start-request",
+        "an agent asks to start a session from a project; the workbench's tests play that",
+    ),
     ("workspace-shared-repository", GUEST),
     ("workspace-shared-no-repository", GUEST),
     ("workspace-owner-only", GUEST),
@@ -61,10 +65,7 @@ const SKIPPED: &[(&str, &str)] = &[
         "send now adds the message to the running turn, and does not stop it",
     ),
     ("queue-words", LOGS_AT_ONCE),
-    (
-        "stop-holds-queue",
-        "only a chat holds what waits, and this host runs coding sessions",
-    ),
+    ("stop-holds-queue", LOGS_AT_ONCE),
     (
         "session-list",
         "this test's sessions start with none archived, and list pushes wait a second on a clock that stands still",
@@ -89,6 +90,10 @@ const SKIPPED: &[(&str, &str)] = &[
         "a fork needs a git project and an agent that ran (`session_rows_tests.rs` has its row)",
     ),
     ("rest-facts", "a played agent leaves no work in the background"),
+    (
+        "nested-sessions",
+        "the engine's list has every session already, so it takes no `within`",
+    ),
 ];
 
 const GUEST: &str = "a client with the host's token is the owner, and Gateway keeps anyone else out";
@@ -554,6 +559,13 @@ impl AsyncTarget for Host {
             return;
         }
         let session = &self.sessions[emit["session"].as_str().expect("a session")];
+        if let Some(run) = emit.get("runs") {
+            let said = session
+                .runs_action(run["action"].as_str().expect("an action"), &run["args"])
+                .await;
+            assert_ne!(said["isError"], true, "{said}");
+            return;
+        }
         session.does(event(&emit["event"])).expect("stored");
     }
 

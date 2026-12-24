@@ -743,8 +743,8 @@ async fn stop_and_interrupt_reach_the_process_when_a_row_cant_be_read() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// The person sends a message while the lead's turn runs, then interrupts that turn: the queued message's turn frees
-/// the lead when it begins, so the lead starts sessions and takes their results again.
+/// The person sends a message while the lead's turn runs, interrupts that turn, and then goes on: the queued message's
+/// turn frees the lead when it begins, so the lead starts sessions and takes their results again.
 #[tokio::test]
 async fn a_queued_persons_message_frees_the_session_when_its_turn_begins() {
     let s = setup("interrupt-queued", bounded());
@@ -754,7 +754,15 @@ async fn a_queued_persons_message_frees_the_session_when_its_turn_begins() {
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     s.workbench.interrupt(&lead.id).unwrap_or_else(|e| panic!("{e}"));
-    // Logged while the interrupted turn ran: its own turn comes after.
+    let events = wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 1).await;
+    assert_eq!(
+        halt(&s, &lead.id),
+        Some(Halt::Person),
+        "the message waits behind the Stop"
+    );
+    let waits = |e: &&StoredEvent| matches!(&e.event, WbEvent::User { text, .. } if text == "Go on");
+    let seq = events.iter().find(waits).expect("the queued message").seq;
+    s.workbench.queue_steer(&lead.id, seq).unwrap_or_else(|e| panic!("{e}"));
     let events = wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
     assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
     assert_eq!(halt(&s, &lead.id), None);

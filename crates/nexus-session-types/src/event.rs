@@ -1424,7 +1424,8 @@ pub enum WbEvent {
     QueueSteer {
         seq: i64,
     },
-    /// A queued message waits for an outstanding notice, or is released when its turn starts.
+    /// A queued message waits past the end of a turn, or no longer: for the person to go on (after a stop, a failure or
+    /// a restart), or for a notice the agent has yet to read.
     QueueNoticeHold {
         seq: i64,
         held: bool,
