@@ -52,13 +52,15 @@ fn a_clone_becomes_a_project_that_nobody_trusted_yet() {
         ];
         git(&source, &commit);
         let into = host.folder().join("clones");
+        // On Windows it is `file:///C:/…`.
+        let path = source.to_str().expect("a path").replace('\\', "/");
+        let address = format!("file:///{}", path.trim_start_matches('/'));
         let watch = call(&mut host, "watchProjects", json!({})).await;
         assert!(watch["ok"]["sub"].is_number(), "{watch}");
         let first = pushes(&mut host, |push| push["reset"] == true).await;
         assert_eq!(first[0]["projects"], json!([]));
 
-        let clone =
-            |key: &str| json!({"source": format!("file://{}", source.display()), "into": into, "idempotencyKey": key});
+        let clone = |key: &str| json!({"source": address, "into": into, "idempotencyKey": key});
         let started = call(&mut host, "cloneProject", clone("k-1")).await["ok"]["clone"].take();
         assert_eq!(started["state"], "running", "{started}");
         let said = pushes(&mut host, ended).await;

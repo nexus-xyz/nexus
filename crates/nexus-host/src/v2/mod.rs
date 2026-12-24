@@ -17,6 +17,8 @@ mod actions_tests;
 mod agent_work;
 #[cfg(test)]
 mod agent_work_tests;
+#[cfg(test)]
+mod bare_machine;
 mod calls;
 mod commands;
 #[cfg(test)]

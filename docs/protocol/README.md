@@ -85,6 +85,7 @@ Calls about different resources do not wait for each other.
   `answerUiRequest` keeps this order too. Some commands can wait for an agent or for git, so their pushes can come
   first: `sendSessionMessage`, `configureSession`, `rewindSession`, and every one under `agentWork` but
   `stopSessionSetup`.
+- An app that watches the projects also gets the answer to its command first, then what the command changed.
 - A program that reads no keys can keep `writeTerminal` waiting. So `closeTerminal`, and `changeTerminal` with `stop`,
   can run before the calls sent before them. On the engine they wait 1 second first.
 - Reads have no order. A read sees every change that answered before the read was sent.

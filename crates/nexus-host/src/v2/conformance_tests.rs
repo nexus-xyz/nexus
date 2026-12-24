@@ -25,6 +25,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
+use super::bare_machine::BareMachine;
 use crate::gateway::{HeadlessHost, HeadlessMachine};
 use crate::provision::Places;
 use crate::server::{HostInfo, Hub, PROTOCOL, Peer, Server, serve_socket};
@@ -312,10 +313,10 @@ impl Host {
         let server = Server {
             api: Api::new(
                 workbench,
-                Arc::new(HeadlessMachine {
+                Arc::new(BareMachine(HeadlessMachine {
                     home: home.clone(),
                     host: host.clone(),
-                }),
+                })),
             ),
             hub,
             token: token.into(),
