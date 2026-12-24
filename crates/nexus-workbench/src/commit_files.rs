@@ -45,6 +45,9 @@ fn changed(dir: &Path) -> Result<Vec<(String, Option<String>)>, String> {
     }
     // Git pairs a renamed file only when the index knows the new name. A file that it cannot read is not listed.
     let _ = git_with(dir, &["add", "--intent-to-add", "--ignore-errors", "--", "."], &env);
+    // `diff-index` calls a file changed when only its time did, unless the index is looked over first. That fails when
+    // there is a real change, which is listed below.
+    let _ = git_with(dir, &["update-index", "-q", "--refresh"], &env);
     let args = [
         "diff-index",
         "--name-status",
