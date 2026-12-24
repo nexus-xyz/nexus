@@ -9,14 +9,17 @@ use crate::agent_work::*;
 use crate::agents::*;
 use crate::args::*;
 use crate::delete_file::*;
+use crate::engine_settings::*;
 use crate::extras::*;
 use crate::folders::*;
 use crate::machines::*;
+use crate::mcp_servers::*;
 use crate::project_settings::*;
 use crate::projects::*;
 use crate::pull_requests::*;
 use crate::related::*;
 use crate::requests::*;
+use crate::schedules::*;
 use crate::start::*;
 use crate::terminals::*;
 use crate::workspace::*;
@@ -151,6 +154,9 @@ const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
 const PROJECTS: Option<&str> = Some("projects");
 const MACHINES: Option<&str> = Some("machines");
+const ENGINE_SETTINGS: Option<&str> = Some("engineSettings");
+const MCP_SERVERS: Option<&str> = Some("mcpServers");
+const SCHEDULES: Option<&str> = Some("schedules");
 const AGENTS: Option<&str> = Some("agents");
 const AGENT_ACCOUNTS: Option<&str> = Some("agentAccounts");
 const TERMINALS: Option<&str> = Some("terminals");
@@ -210,6 +216,57 @@ operations! {
     /// Takes a project off the list and archives its sessions. Its folder stays.
     RemoveProject = "removeProject" (RemoveProjectArgs => Empty) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: true, pushes: []
+    }
+    /// What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools.
+    GetEngineSettings = "getEngineSettings" (Empty => EngineSettings) {
+        scope: None, level: Internal, servers: Engine, feature: ENGINE_SETTINGS, changes_state: false, pushes: []
+    }
+    /// Changes some of these settings. It keeps every setting that the call leaves out.
+    UpdateEngineSettings = "updateEngineSettings" (UpdateEngineSettingsArgs => EngineSettings) {
+        scope: None, level: Internal, servers: Engine, feature: ENGINE_SETTINGS, changes_state: true, pushes: []
+    }
+    /// The person's own MCP servers on this computer.
+    ListMcpServers = "listMcpServers" (Empty => McpServers) {
+        scope: None, level: Internal, servers: Engine, feature: MCP_SERVERS, changes_state: false, pushes: []
+    }
+    /// Adds, changes, turns on or off, or removes one MCP server. Answers the whole list.
+    ChangeMcpServer = "changeMcpServer" (ChangeMcpServerArgs => McpServers) {
+        scope: None, level: Internal, servers: Engine, feature: MCP_SERVERS, changes_state: true, pushes: []
+    }
+    /// The scheduled sessions of the engine's computer.
+    ListSchedules = "listSchedules" (Empty => ListSchedulesAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: false, pushes: []
+    }
+    /// The same schedules, then each change.
+    WatchSchedules = "watchSchedules" (Empty => WatchAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: false,
+        pushes: ["schedulesChanged", "lagged", "subscriptionEnded"]
+    }
+    /// A schedule and its prompt.
+    GetSchedule = "getSchedule" (GetScheduleArgs => GetScheduleAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: false, pushes: []
+    }
+    /// Adds a schedule.
+    AddSchedule = "addSchedule" (AddScheduleArgs => ScheduleAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: true, pushes: []
+    }
+    /// Changes a schedule, or turns it on or off.
+    UpdateSchedule = "updateSchedule" (UpdateScheduleArgs => ScheduleAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: true, pushes: []
+    }
+    /// Deletes a schedule. The sessions it started stay.
+    DeleteSchedule = "deleteSchedule" (ScheduleCommandArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: true, pushes: []
+    }
+    /// Starts a run now, also of a schedule that is off, and gives the row of its session.
+    RunSchedule = "runSchedule" (ScheduleCommandArgs => RowAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: true, pushes: []
+    }
+    // It takes no idempotencyKey: a server keeps the answer that goes with a key, and this one has a secret. A second
+    // call makes another token, so a lost answer needs no more than that.
+    /// Turns a schedule's webhook on with a new token, or off.
+    SetScheduleWebhook = "setScheduleWebhook" (SetScheduleWebhookArgs => SetScheduleWebhookAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: false, pushes: []
     }
     /// Organizations and projects, then each change.
     WatchAccount = "watchAccount" (Empty => WatchAnswer) {
@@ -590,6 +647,7 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
         g.subschema_for::<crate::session::SessionsChanged>()
     }),
     ("projectsChanged", |g| g.subschema_for::<ProjectsChanged>()),
+    ("schedulesChanged", |g| g.subschema_for::<SchedulesChanged>()),
     ("accountChanged", |g| {
         g.subschema_for::<crate::session::AccountChanged>()
     }),

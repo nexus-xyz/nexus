@@ -784,7 +784,7 @@ impl CodeRunner {
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
         let data = crate::paths::data_dir().ok_or("This computer has no app data folder.")?;
         let loops = Loops::app(client, local_providers_opt_in);
-        let (worktrees, reviews) = worktree_roots(&home(), &(loops.settings)());
+        let (worktrees, reviews) = (loops.settings)().worktree_roots(&home());
         let service = data.clone();
         Self::start_with(data, gateway, scope, loops, move |host| {
             let host = host.clone();
@@ -869,7 +869,7 @@ impl CodeRunner {
         // The Nexus app's choices for worktrees and plan accounts; Settings changes the folders and prefix later
         // (`apply_settings`).
         let settings = (loops.settings)();
-        let (worktrees, reviews) = worktree_roots(&home, &settings);
+        let (worktrees, reviews) = settings.worktree_roots(&home);
         let config = Config {
             scope: scope.to_string(),
             terminal: true,
@@ -1383,7 +1383,7 @@ impl CodeRunner {
         machines: Arc<crate::machines::Machines>,
     ) {
         let workbench = self.api.workbench();
-        let (worktrees, reviews) = worktree_roots(&home(), settings);
+        let (worktrees, reviews) = settings.worktree_roots(&home());
         workbench.set_worktree_roots(Some(worktrees.clone()), Some(reviews.clone()));
         self.hand_worktree_roots(worktrees, reviews, settings.branch_prefix_or_default());
         {
@@ -2562,19 +2562,7 @@ fn apply_accounts(workbench: &Workbench, settings: &nexus_desktop_core::settings
 
 /// The worktrees and reviews folders that `settings` choose, as the sessions use them.
 pub fn worktree_roots_of(settings: &nexus_desktop_core::settings::Settings) -> (PathBuf, PathBuf) {
-    worktree_roots(&home(), settings)
-}
-
-fn worktree_roots(home: &Path, settings: &nexus_desktop_core::settings::Settings) -> (PathBuf, PathBuf) {
-    let chosen = |dir: &Option<String>, default: &str| {
-        dir.as_deref()
-            .filter(|dir| !dir.trim().is_empty())
-            .map_or_else(|| home.join(default), PathBuf::from)
-    };
-    (
-        chosen(&settings.worktrees_dir, "nexus-worktrees"),
-        chosen(&settings.reviews_dir, "nexus-reviews"),
-    )
+    settings.worktree_roots(&home())
 }
 
 /// The Gateway and its live client source change together when the app switches Gateway.

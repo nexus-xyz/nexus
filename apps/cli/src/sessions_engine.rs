@@ -474,6 +474,7 @@ fn start(words: &[String], ctx: &Context, config: &Config, args: &Args, json: bo
         effort: None,
         mode: picked("mode"),
         provider: None,
+        plan_account: None,
         worktree: (args.has("worktree") || args.has("folder")).then(|| args.has("worktree")),
         base: None,
         branch: None,
