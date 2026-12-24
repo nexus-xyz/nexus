@@ -1246,8 +1246,14 @@ export type WbEvent =
   /**
    * The files were put back as they were when the turn ending at event `turn` ended (`wb_revert_to_turn`); `files`
    * changed. The turns between it and this event are reverted: the agent no longer has them, and they can't be reverted to.
+   * `copy` names the checkpoint with the files from before it.
    */
-  | { kind: "revert"; turn: number; files: number }
+  | { kind: "revert"; turn: number; files: number; copy?: string }
+  /**
+   * The restore `revert` (its own event's `seq`) was taken back before the next message: the turns that it reverted are
+   * in the conversation again, and `files` changed.
+   */
+  | { kind: "revertUndone"; revert: number; files: number }
   /** Start again before this user message, preserving the files and the dimmed history. */
   | { kind: "rewind"; before: number }
   /**
