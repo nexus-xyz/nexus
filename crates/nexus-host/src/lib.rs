@@ -29,6 +29,7 @@ pub mod cloud;
 pub mod cloud_browser;
 pub mod cloud_history;
 pub mod cloud_tools;
+pub mod codex_login;
 pub mod files;
 pub mod gateway;
 pub mod git_push;

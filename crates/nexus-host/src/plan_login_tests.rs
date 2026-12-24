@@ -12,6 +12,16 @@ fn an_answer_is_read_for_its_own_maker_only() {
     assert_eq!(read(answer(), "chatgpt"), Ok(None));
 }
 
+/// Codex takes the workspace beside the token: without it, the sign-in would fail inside Codex.
+#[test]
+fn a_chatgpt_answer_names_its_account() {
+    let mut chatgpt = json!({ "maker": "chatgpt", "token": "fixture-token", "version": "v1", "accountId": "acct_1" });
+    let login = read(chatgpt.clone(), "chatgpt").expect("read").expect("a login");
+    assert_eq!(login.account_id.as_deref(), Some("acct_1"));
+    chatgpt["accountId"] = Value::Null;
+    assert!(read(chatgpt, "chatgpt").is_err());
+}
+
 /// The error goes to the session's log: it must not repeat what the answer held.
 #[test]
 fn an_answer_it_cannot_read_is_an_error_with_no_token() {

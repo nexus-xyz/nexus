@@ -3,7 +3,7 @@
 //! machine's own Nexus key:
 //!
 //! `POST /v1/cloud/machines/{machineId}/plan-login` with `{}`, or `{ "refused": version }` for a token that the plan's
-//! maker refused, answered `{ "maker", "token", "version" }`.
+//! maker refused, answered `{ "maker", "token", "version" }`, with `accountId` and `plan` for ChatGPT.
 //!
 //! Nexus finds the session, its person and the login in its own records, never in what this machine says. The token
 //! goes to that maker's own agent and to nothing else: no setup script, no other agent, no file, no log. A session
@@ -42,6 +42,12 @@ pub struct PlanLogin {
     pub token: String,
     /// Names the token without holding it: what `refused` sends back.
     pub version: String,
+    /// ChatGPT's workspace, which Codex takes beside the token.
+    #[serde(default)]
+    pub account_id: Option<String>,
+    /// ChatGPT's plan, when OpenAI told it.
+    #[serde(default)]
+    pub plan: Option<String>,
 }
 
 impl std::fmt::Debug for PlanLogin {
@@ -52,7 +58,11 @@ impl std::fmt::Debug for PlanLogin {
 
 /// The maker whose plan `agent` runs on, as Nexus names it. None: the agent takes no login from Nexus.
 fn maker_of(agent: SessionAgent) -> Option<&'static str> {
-    (agent == SessionAgent::Claude).then_some("claude")
+    match agent {
+        SessionAgent::Claude => Some("claude"),
+        SessionAgent::Codex => Some("chatgpt"),
+        _ => None,
+    }
 }
 
 /// Asks Nexus for the login, from the host's folder (`cloud.json`, `credentials`).
@@ -123,6 +133,9 @@ fn read(answer: Value, maker: &str) -> Result<Option<PlanLogin>, String> {
     if login.token.is_empty() {
         return Err("Nexus answered with an empty plan login".into());
     }
+    if login.maker == "chatgpt" && login.account_id.as_deref().is_none_or(str::is_empty) {
+        return Err("Nexus answered with a ChatGPT login that names no account".into());
+    }
     Ok((login.maker == maker).then_some(login))
 }
 
@@ -154,9 +167,10 @@ impl Given {
     }
 
     /// The agent and token version of a session whose turn ended with `error`, when the error says that the maker
-    /// refused the token.
+    /// refused the token. Claude Code only: Codex asks for a new token itself ([`crate::codex_login`]).
     pub fn refused(&self, thread: &str, error: &str) -> Option<(SessionAgent, String)> {
-        reads_refused(error).then(|| self.all().get(thread).cloned()).flatten()
+        let given = reads_refused(error).then(|| self.all().get(thread).cloned()).flatten();
+        given.filter(|(agent, _)| *agent == SessionAgent::Claude)
     }
 }
 

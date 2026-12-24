@@ -30,3 +30,28 @@ impl CredentialKind for Anthropic {
         Some(plan_sign_in::looks_like_setup_token)
     }
 }
+
+/// Codex's access token. The host passes it on Codex's own input. Nexus keeps the refresh token.
+pub(super) struct Openai;
+
+impl CredentialKind for Openai {
+    fn deliveries(&self) -> &'static [(Holder, Delivery)] {
+        &[(Holder::Host, Delivery::Memory), (Holder::Agent, Delivery::Memory)]
+    }
+
+    fn custody(&self) -> Custody {
+        Custody::Nexus
+    }
+
+    fn lifetime(&self) -> Lifetime {
+        Lifetime::SetBy("OpenAI")
+    }
+
+    fn terms(&self) -> Option<&'static str> {
+        Some("https://openai.com/policies/row-terms-of-use/")
+    }
+
+    fn shape(&self) -> Option<fn(&str) -> bool> {
+        None
+    }
+}

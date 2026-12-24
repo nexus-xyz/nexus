@@ -36,6 +36,7 @@ A person can set `GH_TOKEN` or `GITHUB_TOKEN` in `agent.env` by hand. Desktop wr
 A person can connect a plan login to Nexus once.
 The machine that runs their session asks Nexus for that login at each start of the agent.
 Only the maker's own agent gets it. A setup script and another agent do not.
+Codex gets an access token on its input, through `nexus-host codex-login`. Nexus keeps the refresh token.
 
 Desktop keeps the person's Gateway sign-in under the keychain service `xyz.nexus.desktop`, one entry per Gateway URL.
 On Linux it stays in the owner-only `vault.json`, unless `NEXUS_DESKTOP_LINUX_KEYRING` is on.
@@ -109,6 +110,12 @@ On macOS the sign-in stays in the Keychain, where macOS asks the person before a
   - Terms: [terms](https://code.claude.com/docs/en/legal-and-compliance)
   - Host: memory
   - Agent: env `CLAUDE_CODE_OAUTH_TOKEN`
+- `plan-login-openai`
+  - Custody: Nexus, sealed for its person
+  - Lifetime: set by OpenAI
+  - Terms: [terms](https://openai.com/policies/row-terms-of-use/)
+  - Host: memory
+  - Agent: memory
 - `host-socket`
   - Custody: minted
   - Lifetime: until the host token is removed

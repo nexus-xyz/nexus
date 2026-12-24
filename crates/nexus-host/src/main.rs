@@ -113,6 +113,12 @@ fn main() {
             let action = args.get(1).map(String::as_str).unwrap_or("");
             runtime.block_on(nexus_host::git_push::credential(&paths, action))
         }
+        // The host's own: Codex on the ChatGPT login of a cloud machine's session.
+        nexus_host::codex_login::COMMAND => match runtime.block_on(nexus_host::codex_login::command(&args[1..])) {
+            // Now, and not after the runtime ends: a read of standard input could hold it.
+            Ok(code) => std::process::exit(code),
+            Err(error) => fail(&error),
+        },
         "version" | "--version" | "-V" => {
             println!("nexus-host {VERSION}");
             Ok(())

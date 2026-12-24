@@ -116,9 +116,49 @@ async fn a_machine_on_another_key_starts_as_before() {
     assert_eq!(launch.spawn.env.get(TOKEN).map(String::as_str), Some("fixture-own"));
 }
 
-/// Codex, a run that Nexus pays, and an extra account never ask, so none of them can hold the login.
+/// Codex starts behind `codex-login`, which asks for the token itself: the launch holds none.
 #[tokio::test]
-async fn only_claude_on_the_persons_own_plan_asks() {
+async fn a_named_login_puts_codex_behind_its_sign_in() {
+    let body = json!({ "maker": "chatgpt", "token": "fixture-plan", "version": "v1", "accountId": "acct_1" });
+    let (dir, host, gateway, _) = machine(200, body).await;
+    let codex = LaunchRequest {
+        agent: SessionAgent::Codex,
+        ..request(&gateway, dir.path(), Via::Subscription)
+    };
+    let launch = tokio::time::timeout(SOON, host.launch(codex))
+        .await
+        .expect("waited for a sign-in")
+        .expect("launched");
+    let own = [
+        "codex-login".to_string(),
+        dir.path().to_string_lossy().into_owned(),
+        dir.path().join("claude").to_string_lossy().into_owned(),
+    ];
+    assert_eq!(launch.spawn.args[..3], own);
+    assert!(host.signs_in(&launch.spawn));
+    let given = launch.spawn.args.iter().chain(launch.spawn.env.values());
+    assert!(given.into_iter().all(|text| !text.contains("fixture-plan")));
+    assert!(!launch.spawn.env.contains_key(TOKEN));
+}
+
+/// A login of the other maker is not this agent's: Codex signs in on the machine, as before, and never holds it.
+#[tokio::test]
+async fn codex_does_not_get_a_claude_login() {
+    let (dir, mut host, gateway, _) = machine(200, login()).await;
+    Arc::get_mut(&mut host).expect("one host").device_sign_in_wait = Duration::from_millis(300);
+    let codex = LaunchRequest {
+        agent: SessionAgent::Codex,
+        ..request(&gateway, dir.path(), Via::Subscription)
+    };
+    let Err(refused) = host.launch(codex).await else {
+        panic!("started on another maker's login");
+    };
+    assert!(refused.contains("not signed in"), "{refused}");
+}
+
+/// A run that Nexus pays and an extra account never ask, so none of them can hold the login.
+#[tokio::test]
+async fn only_the_persons_own_plan_asks() {
     let (dir, host, gateway, asked) = machine(200, login()).await;
     let nexus_pays = host
         .launch(request(&gateway, dir.path(), Via::Nexus))
