@@ -662,6 +662,35 @@ impl Deref for PinchEvent {
     }
 }
 
+/// A smart zoom gesture from the platform: a two-finger double tap on a trackpad.
+/// The system detects the double tap; the app decides what to zoom to.
+// Nexus: smart zoom.
+#[derive(Clone, Debug, Default)]
+pub struct SmartZoomEvent {
+    /// The position of the tap on the window.
+    pub position: Point<Pixels>,
+
+    /// The modifiers that were held down during the gesture.
+    pub modifiers: Modifiers,
+}
+
+impl Sealed for SmartZoomEvent {}
+impl InputEvent for SmartZoomEvent {
+    fn to_platform_input(self) -> PlatformInput {
+        PlatformInput::SmartZoom(self)
+    }
+}
+impl GestureEvent for SmartZoomEvent {}
+impl MouseEvent for SmartZoomEvent {}
+
+impl Deref for SmartZoomEvent {
+    type Target = Modifiers;
+
+    fn deref(&self) -> &Self::Target {
+        &self.modifiers
+    }
+}
+
 impl ScrollDelta {
     /// Returns true if this is a precise scroll delta in pixels.
     pub fn precise(&self) -> bool {
@@ -851,6 +880,9 @@ pub enum PlatformInput {
     Scroll(ScrollEvent),
     /// A pinch gesture was performed.
     Pinch(PinchEvent),
+    /// A smart zoom gesture (two-finger double tap) was performed.
+    // Nexus: smart zoom.
+    SmartZoom(SmartZoomEvent),
     /// A long-press gesture recognized from touch input.
     LongPress(LongPressEvent),
     /// A direct touch drag claimed by an element.
@@ -876,6 +908,7 @@ impl PlatformInput {
             PlatformInput::MouseExited(event) => Some(event),
             PlatformInput::Scroll(event) => Some(event),
             PlatformInput::Pinch(event) => Some(event),
+            PlatformInput::SmartZoom(event) => Some(event),
             PlatformInput::LongPress(event) => Some(event),
             PlatformInput::TouchDrag(event) => Some(event),
             PlatformInput::BackGesture(event) => Some(event),
@@ -896,6 +929,7 @@ impl PlatformInput {
             PlatformInput::MouseExited(_) => None,
             PlatformInput::Scroll(_) => None,
             PlatformInput::Pinch(_) => None,
+            PlatformInput::SmartZoom(_) => None,
             PlatformInput::LongPress(_) => None,
             PlatformInput::TouchDrag(_) => None,
             PlatformInput::BackGesture(_) => None,
@@ -918,6 +952,7 @@ impl PlatformInput {
             PlatformInput::MouseExited(_) => "mouse_exited",
             PlatformInput::Scroll(_) => "scroll",
             PlatformInput::Pinch(_) => "pinch",
+            PlatformInput::SmartZoom(_) => "smart_zoom",
             PlatformInput::LongPress(_) => "long_press",
             PlatformInput::TouchDrag(_) => "touch_drag",
             PlatformInput::BackGesture(_) => "back_gesture",
