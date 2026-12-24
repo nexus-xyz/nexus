@@ -203,9 +203,26 @@ fn image_only_edits_and_restores_keep_the_source_prompt() {
 
 #[test]
 fn a_restore_says_how_many_files_change() {
-    assert!(restore_question(0).starts_with("The files are already as they were after this turn."));
+    assert!(restore_question(0).starts_with("No file will change."));
     assert!(restore_question(1).starts_with("1 file will change back to its version from this turn."));
     assert!(restore_question(3).starts_with("3 files will change back to their version from this turn."));
+}
+
+#[test]
+fn a_restore_names_the_new_files_that_stay() {
+    let leaves = |stayed: &[&str], stayed_count| {
+        restore_leaves(&nexus_desktop_sessions::code_run::Restored {
+            files: 1,
+            stayed: stayed.iter().map(|path| path.to_string()).collect(),
+            stayed_count,
+        })
+    };
+    let why = "because nothing shows that the agent made";
+    assert_eq!(leaves(&[], 0), None);
+    let one = format!("1 new file stays, {why} it as it is now: mine.txt");
+    assert_eq!(leaves(&["mine.txt"], 1), Some(one));
+    let many = format!("9 new files stay, {why} them as they are now: a, b, c, d, e and 4 more");
+    assert_eq!(leaves(&["a", "b", "c", "d", "e", "f"], 9), Some(many));
 }
 
 fn session() -> CodeSession {

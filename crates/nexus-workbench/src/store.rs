@@ -586,6 +586,27 @@ impl Reader {
         self.with(|db| crate::project_links::read(db, gateway))
     }
 
+    /// The project of each session, by the session's id.
+    pub fn projects_of_threads(&self) -> Result<std::collections::HashMap<String, String>> {
+        self.with(|db| {
+            db.prepare_cached("select id, project_id from threads")
+                .map_err(sql)?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(sql)?
+                .collect::<std::result::Result<_, _>>()
+                .map_err(sql)
+        })
+    }
+
+    /// The project on folder `path`.
+    pub(crate) fn project_at(&self, path: &Path) -> Result<Option<String>> {
+        self.with(|db| {
+            db.query_row(PROJECT_BY_PATH, [path.to_string_lossy()], |row| row.get(0))
+                .optional()
+                .map_err(sql)
+        })
+    }
+
     /// Indexed project locator, without reading Git metadata or scanning other projects.
     pub fn project_path(&self, id: &str) -> Result<Option<String>> {
         self.with(|db| {
@@ -1159,6 +1180,16 @@ impl Store {
     /// Where `gateway`'s projects are on this computer (`project_links.rs`).
     pub fn project_links(&self, gateway: &str) -> Result<Vec<crate::project_links::ProjectLink>> {
         crate::project_links::read(&self.db, gateway)
+    }
+
+    /// The links to any of `projects` (Gateway project ids) on Gateway `gateway` (its URL), in any organization
+    /// (`project_links::to_projects`).
+    pub fn project_links_to(
+        &self,
+        gateway: &str,
+        projects: &[String],
+    ) -> Result<Vec<crate::project_links::ProjectLink>> {
+        crate::project_links::to_projects(&self.db, gateway, projects)
     }
 
     /// Replace `gateway`'s automatic links; manual ones stay (`project_links.rs`).

@@ -10,6 +10,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use futures::{Stream, StreamExt};
+use nexus_protocol::agents::AgentsChanged;
 use nexus_protocol::conformance::{AsyncTarget, Need, Received, Scenario, Setup, bundled};
 use nexus_protocol::machines::MachinesChanged;
 use nexus_protocol::projects::ProjectsChanged;
@@ -81,6 +82,7 @@ enum Watching {
     Sessions(Watch<SessionsChanged>),
     Account(Watch<AccountChanged>),
     Machines(Watch<MachinesChanged>),
+    Agents(Watch<AgentsChanged>),
     Projects(Watch<ProjectsChanged>),
     Terminal(Watch<TerminalPush>),
 }
@@ -118,6 +120,7 @@ impl Watching {
             Watching::Sessions(watch) => list(watch, "sessionsChanged", cx),
             Watching::Account(watch) => list(watch, "accountChanged", cx),
             Watching::Machines(watch) => list(watch, "machinesChanged", cx),
+            Watching::Agents(watch) => list(watch, "agentsChanged", cx),
             Watching::Projects(watch) => list(watch, "projectsChanged", cx),
             Watching::Terminal(watch) => watch.poll_next_unpin(cx).map(|item| {
                 Some(named(item?, |push| match push {
@@ -324,6 +327,10 @@ impl<T: Transport> ClientTarget<T> {
                         }
                         "watchAccount" => Watching::Account(running.client.watch_account()),
                         "watchMachines" => Watching::Machines(running.client.watch_machines()),
+                        "watchAgents" => {
+                            let args = serde_json::from_value(real.clone()).expect("whose agents");
+                            Watching::Agents(running.client.watch_agents(args))
+                        }
                         "watchProjects" => Watching::Projects(running.client.watch_projects()),
                         other => panic!("the client has no {other}"),
                     };

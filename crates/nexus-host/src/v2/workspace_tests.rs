@@ -4,7 +4,7 @@ use nexus_protocol::conformance::{AsyncTarget, SetupWorkspace};
 use serde_json::{Value, json};
 
 use super::conformance_tests::{Host, on_a_still_clock};
-use super::played_folder::{make, write};
+use super::played_folder::{git, make, write};
 use super::watch_tests::{call, frame, host};
 
 /// The changed files' paths.
@@ -130,6 +130,47 @@ fn an_edit_that_keeps_the_line_counts_sends_the_list_again() {
         assert_eq!(frame(&mut host).await["payload"], first);
         // Written again with nothing new in it: the next frame is the answer to another call.
         write(&folder, "a.txt", "newer\n");
+        host.advance(3_000).await;
+        assert!(call(&mut host, "ping", json!({})).await["ok"].is_object());
+    });
+}
+
+/// The agent and a shell run git themselves, and tell the host nothing.
+#[test]
+fn gits_own_state_sends_the_list_again() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let folder = host.folder().to_path_buf();
+        make(&folder, &SetupWorkspace::default());
+        let checkpoint = |seq: i64| {
+            let name = nexus_workbench::changes_source::checkpoint_prefix("a");
+            nexus_workbench::git::checkpoint(&folder, &format!("{name}{seq:010}")).expect("a checkpoint");
+        };
+        checkpoint(0);
+        write(&folder, "one.txt", "1\n");
+        host.sessions["a"].does(turn_end("tu_1")).expect("stored");
+        checkpoint(3);
+        // What the turn did stays the same, whatever git does.
+        let against = json!({"kind": "turn", "turn": "tu_1"});
+        call(
+            &mut host,
+            "watchSessionChanges",
+            json!({"session": "a", "against": against}),
+        )
+        .await;
+        let first = frame(&mut host).await["payload"].take();
+        assert_eq!(first["files"][0]["path"], "one.txt", "{first}");
+        for args in [
+            ["add", "one.txt"].as_slice(),
+            &["commit", "--quiet", "-m", "One"],
+            &["switch", "--quiet", "-c", "next"],
+        ] {
+            git(&folder, args);
+            host.advance(3_000).await;
+            if args[0] != "add" {
+                assert_eq!(frame(&mut host).await["payload"], first, "git {args:?}");
+            }
+        }
         host.advance(3_000).await;
         assert!(call(&mut host, "ping", json!({})).await["ok"].is_object());
     });
