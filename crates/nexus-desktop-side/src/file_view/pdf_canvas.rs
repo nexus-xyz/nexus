@@ -19,11 +19,12 @@
 use std::collections::HashMap;
 
 use super::super::pdf::{LinkTarget, PageLink};
-use super::super::pdf_engine::{Done, Engine, Key, PageText, capped_bucket};
+use super::super::pdf_engine::{Done, Engine, Key, PageText, TileKey, capped_bucket};
 use super::super::pdf_layout::{self as layout, Layout, Spot, Zoom};
 use super::super::pdf_preview;
 use super::super::reader::{self, Mark};
 use super::pdf_memory::{self, Held, Holder, Rank, Slot};
+use super::pdf_tiles::{self, Tiles};
 use super::pdf_toolbar::TOOLBAR;
 use super::*;
 
@@ -69,12 +70,14 @@ pub(super) struct Canvas {
     /// reader is, the side of a spread included, which the view alone cannot tell when it shows both pages.
     held: Option<(Spot, (f32, f32))>,
     drawings: HashMap<Key, (Arc<RenderImage>, u64)>,
+    /// Tiles of the pages in view past the size cap, over their capped drawing (`pdf_tiles.rs`).
+    pub(super) tiles: Tiles,
     frame: u64,
     pub(super) texts: HashMap<usize, Arc<PageText>>,
     /// The pages to paint this frame: index, box, and the drawing to show.
     pub(super) shown: Vec<(usize, [f32; 4], Option<Arc<RenderImage>>)>,
     /// The pages in view this frame, and the drawings asked for: those in view, and those around it that fit the cap.
-    in_view: std::ops::Range<usize>,
+    pub(super) in_view: std::ops::Range<usize>,
     wanted: Vec<Key>,
     /// The page the view shows most of, from 0.
     current: usize,
@@ -218,6 +221,7 @@ impl Canvas {
         let kept = self.drawings.values().map(|(image, _)| image.clone());
         kept.chain(self.shown.iter().filter_map(|(_, _, image)| image.clone()))
             .chain(self.preview.clone())
+            .chain(self.tiles.images())
             .collect()
     }
 
@@ -242,6 +246,8 @@ impl Canvas {
     pub(super) fn retheme(&mut self, theme: Theme) {
         self.shown.clear();
         self.preview = None;
+        let tiles = self.tiles.retheme(theme);
+        self.retired.extend(tiles);
         let old: Vec<Key> = self.drawings.keys().filter(|key| key.theme != theme).copied().collect();
         for key in old {
             if let Some((image, _)) = self.drawings.remove(&key) {
@@ -297,16 +303,24 @@ impl Canvas {
             rank: Rank::Off,
             order: 0,
         }));
+        held.extend(self.tiles.held(off));
         held
     }
 
-    /// The bytes the drawings asked for this frame and not back yet will take.
+    /// The bytes the drawings and tiles asked for this frame and not back yet will take.
     pub(super) fn pending(&self) -> usize {
-        self.wanted
-            .iter()
-            .filter(|key| !self.drawings.contains_key(key))
-            .map(|key| pdf_memory::page_bytes(self.sizes[key.page], key.bucket))
-            .sum()
+        self.tiles.pending()
+            + self
+                .wanted
+                .iter()
+                .filter(|key| !self.drawings.contains_key(key))
+                .map(|key| pdf_memory::page_bytes(self.sizes[key.page], key.bucket))
+                .sum::<usize>()
+    }
+
+    /// Let go of tile `key`, to be freed.
+    pub(super) fn let_go_tile(&mut self, key: TileKey) -> Option<Arc<RenderImage>> {
+        self.tiles.let_go(&mut self.engine, key)
     }
 
     /// Let go of drawing `key`, to be freed: off the pages shown and the link preview too, so nothing paints it after.
@@ -591,6 +605,7 @@ impl FileView {
                             jump: Some((spot, true)),
                             held: None,
                             drawings: HashMap::new(),
+                            tiles: Tiles::default(),
                             frame: 0,
                             texts: HashMap::new(),
                             shown: Vec::new(),
@@ -635,6 +650,7 @@ impl FileView {
         if let Some(canvas) = pdf.canvas.as_mut() {
             canvas.shown.clear();
             canvas.preview = None;
+            gone.append(&mut canvas.tiles.take_images());
             gone.append(&mut canvas.retired);
             for (key, (image, _)) in canvas.drawings.drain() {
                 canvas.engine.settle(key);
@@ -698,6 +714,11 @@ impl FileView {
                 }
             }
             Done::Skipped(key) => canvas.engine.settle(key),
+            Done::Tile(key, image) => {
+                // A tile drawn again, or no longer wanted, leaves the GPU at the next frame.
+                let gone = canvas.tiles.answered(&mut canvas.engine, key, image);
+                canvas.retired.extend(gone);
+            }
             Done::Text(page, text) => {
                 canvas.texts.insert(page, text);
                 // A copy waiting on this page's text copies now, unless the selection changed meanwhile.
@@ -769,7 +790,7 @@ impl FileView {
         let Some(placed) = canvas.layout.as_ref() else {
             return;
         };
-        let (_, top) = canvas.scrolled();
+        let (scroll_x, top) = canvas.scrolled();
         let bottom = top + view.1;
         let near = placed.visible(top - view.1 * 0.5, bottom + view.1);
         // The page read is the one shown most below the toolbar; the pages under it draw too, seen through it.
@@ -855,6 +876,23 @@ impl FileView {
             }
         }
         canvas.engine.want(&missing);
+        // The pages in view past the size cap also draw as tiles at the true zoom, over their capped drawing, in the
+        // room the pages leave under the cap; only in a column, and only while the pages in view fit as asked.
+        let tiled = if canvas.book || down > 0 { 0..0 } else { in_view.clone() };
+        let gone = canvas.tiles.prepare(
+            &mut canvas.engine,
+            &pdf_tiles::Frame {
+                layout: placed,
+                sizes: &canvas.sizes,
+                in_view: tiled,
+                scroll: (scroll_x, top),
+                view,
+                ratio,
+                theme,
+                room: room.saturating_sub(taken),
+            },
+        );
+        canvas.retired.extend(gone);
         for page in in_view.clone() {
             canvas.engine.text(page);
         }
@@ -1372,6 +1410,21 @@ pub(super) fn element(
             .children(page_edge(theme).map(|edge| div().absolute().inset_0().border_1().border_color(edge)))
             .id(("pdf-canvas-page", *page))
     });
+    // The tiles of pages past the size cap, over their page's drawing: each box on device pixels, flush with the next.
+    let tiles = canvas.tiles.shown.iter().map(|tile| {
+        let [left, top, right, bottom] = tile.rect;
+        div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(right - left))
+            .h(px(bottom - top))
+            .child(
+                img(ImageSource::Render(tile.image.clone()))
+                    .size_full()
+                    .object_fit(ObjectFit::Fill),
+            )
+    });
     // The selection's lines, and the links' pointing hand, on their page.
     let on_page = |page: usize, [left, top, right, bottom]: [f32; 4]| {
         let origin = placed.pages[page];
@@ -1517,6 +1570,7 @@ pub(super) fn element(
         .h(px(placed.height))
         .cursor(CursorStyle::IBeam)
         .children(pages)
+        .children(tiles)
         .children(notes_under)
         .children(found)
         .children(notes_ink)

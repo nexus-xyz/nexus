@@ -2636,6 +2636,217 @@ fn pages_in_view_that_alone_pass_the_cap_draw_smaller_and_sharp_again_once_they_
     );
 }
 
+/// Open a six page PDF and zoom it to `asked` pixels a point on this window's screen (`None`: Fit width); the view and
+/// the pixel ratio.
+fn open_zoomed(
+    dir: &TempDir,
+    asked: Option<f32>,
+    host: &gpui_kit::Entity<Host>,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> (gpui_kit::Entity<FileView>, f32) {
+    use super::super::pdf_layout::Zoom;
+    let saved = FileViewState {
+        path: "pages.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(host, dir.path(), saved, cx);
+    let ratio = view.update_in(cx, |_, window, _| window.scale_factor());
+    if let Some(asked) = asked {
+        view.update(cx, |view, cx| view.zoom_canvas(Zoom::Scale(asked / ratio), None, cx));
+    }
+    (view, ratio)
+}
+
+/// Draw `view` until the tiles it asks for have all come (and at least one is asked for), checking after each frame
+/// that it holds no more than `cap`.
+fn tiles_drawn(view: &gpui_kit::Entity<FileView>, cap: usize, cx: &mut gpui_kit::VisualTestContext) {
+    for _ in 0..600 {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        let held = held_bytes(&[view], cx);
+        assert!(held <= cap, "{held} bytes held, over a cap of {cap}");
+        cx.run_until_parked();
+        let done = view.update(cx, |view, _| {
+            let tiles = &pdf_of(view).canvas.as_ref().unwrap().tiles;
+            let drawn = tiles.drawn_keys();
+            let wanted = tiles.wanted_keys();
+            !wanted.is_empty() && wanted.iter().all(|key| drawn.contains(key))
+        });
+        if done {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let state = view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        format!(
+            "wanted {:?}, drawn {:?}, pages {:?}, in view {:?}, scrolled {:?}, held {}",
+            canvas.tiles.wanted_keys(),
+            canvas.tiles.drawn_keys(),
+            canvas.drawn_keys(),
+            canvas.in_view,
+            canvas.scrolled(),
+            canvas.drawn_images().len()
+        )
+    });
+    panic!("the tiles never drew: {state}");
+}
+
+fn tile_keys(
+    view: &gpui_kit::Entity<FileView>,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> Vec<super::super::pdf_engine::TileKey> {
+    view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().tiles.drawn_keys())
+}
+
+#[gpui_kit::test]
+fn ordinary_zoom_asks_for_no_tiles(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("pages.pdf"), super::super::pdf::tests::pdf(6)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    // Fit width, then 4 px a point: a Letter page is 7.8 MP, the last size it draws whole.
+    for asked in [None, Some(4.)] {
+        let (view, _) = open_zoomed(&dir, asked, &host, cx);
+        drawn_under(&view, &[&view], usize::MAX, cx);
+        for _ in 0..5 {
+            view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+            cx.run_until_parked();
+        }
+        view.update(cx, |view, _| {
+            let canvas = pdf_of(view).canvas.as_ref().unwrap();
+            assert!(canvas.tiles.wanted_keys().is_empty() && canvas.tiles.drawn_keys().is_empty());
+            assert!(canvas.tiles.shown.is_empty());
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn above_the_cap_tiles_at_the_true_zoom_cover_the_view_over_the_capped_page(cx: &mut TestAppContext) {
+    use super::super::pdf_engine::{TILE, bucket, bucket_scale, capped_bucket};
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("pages.pdf"), super::super::pdf::tests::pdf(6)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    // 6 px a point: 17 MP for a page whole, past the 8 MP cap.
+    let (view, _) = open_zoomed(&dir, Some(6.), &host, cx);
+    drawn_under(&view, &[&view], usize::MAX, cx);
+    tiles_drawn(&view, usize::MAX, cx);
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        let tiles = canvas.tiles.drawn_keys();
+        let true_bucket = bucket(6.);
+        assert!(tiles.iter().all(|key| key.bucket == true_bucket), "{tiles:?}");
+        let capped = capped_bucket((612., 792.), 6.);
+        assert!(capped < true_bucket, "the page itself draws capped");
+        assert!(canvas.drawn_keys().iter().all(|key| key.bucket <= capped));
+        // Under the tiles, every page in view still shows its capped drawing: never blank.
+        assert!(
+            canvas
+                .shown
+                .iter()
+                .filter(|(page, ..)| canvas.in_view.contains(page))
+                .all(|(.., image)| image.is_some())
+        );
+        // Every point of the view on a page in view lies in exactly one tile.
+        let layout = canvas.layout.as_ref().unwrap();
+        let (scroll_x, scroll_y) = canvas.scrolled();
+        let size = canvas.view_size(640.);
+        let mut covered = 0;
+        for page in canvas.in_view.clone() {
+            let [left, top, right, bottom] = layout.pages[page];
+            let (x0, x1) = (left.max(scroll_x), right.min(scroll_x + size.0));
+            let (y0, y1) = (top.max(scroll_y), bottom.min(scroll_y + size.1));
+            let mut y = y0 + 0.5;
+            while y < y1 {
+                let mut x = x0 + 0.5;
+                while x < x1 {
+                    let inside = canvas
+                        .tiles
+                        .shown
+                        .iter()
+                        .filter(|tile| tile.rect[0] <= x && x < tile.rect[2] && tile.rect[1] <= y && y < tile.rect[3])
+                        .count();
+                    assert_eq!(inside, 1, "page {page} at ({x}, {y})");
+                    covered += 1;
+                    x += 23.;
+                }
+                y += 29.;
+            }
+        }
+        assert!(covered > 100, "{covered} points checked");
+        // A tile is 1024 px square at the true scale, less at the page's edge.
+        let image = &canvas.tiles.images()[0];
+        let drawn = image.size(0);
+        assert!(drawn.width.0 <= TILE as i32 && drawn.height.0 <= TILE as i32);
+        assert!(bucket_scale(true_bucket) >= 6.);
+    });
+}
+
+#[gpui_kit::test]
+fn tiles_are_held_under_the_cap_and_let_go_once_they_scroll_away(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("pages.pdf"), super::super::pdf::tests::pdf(6)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let (view, _) = open_zoomed(&dir, Some(6.), &host, cx);
+    // The cap: the one page in view, as drawn, and room for six tiles, which the view alone passes. (A page is as tall
+    // as the view at this zoom, so one page is in view and the rest are far.)
+    let capped = super::super::pdf_engine::capped_bucket((612., 792.), 6.);
+    let page = super::pdf_memory::page_bytes((612., 792.), capped);
+    let cap = page + 6 * 4 * 1024 * 1024;
+    cx.update(|_, cx| super::pdf_memory::set_cap(cap, cx));
+    drawn_under(&view, &[&view], cap, cx);
+    tiles_drawn(&view, cap, cx);
+    let first = tile_keys(&view, cx);
+    assert!(!first.is_empty() && first.iter().all(|key| key.page == 0), "{first:?}");
+    assert!(first.len() <= 6, "the cap holds at most six: {}", first.len());
+    // Scrolled four pages down: the first page's tiles go, freed from the GPU, and the page there gets its own.
+    let (before, mut seen) = (freed(), Vec::<std::sync::Weak<gpui_kit::RenderImage>>::new());
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        seen.extend(canvas.tiles.images().iter().map(Arc::downgrade));
+        let top = canvas.layout.as_ref().unwrap().pages[4][1];
+        // Within the page, so no other page is in view.
+        canvas.scroll_to((0., top + 20.));
+    });
+    tiles_drawn(&view, cap, cx);
+    let after = tile_keys(&view, cx);
+    assert!(!after.is_empty() && after.iter().all(|key| key.page >= 3), "{after:?}");
+    // The next frame frees what the last let go.
+    view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+    assert_eq!(live(&seen), 0, "the first page's tiles are no longer held");
+    assert!(
+        freed() - before >= first.len(),
+        "each left the GPU: {}",
+        freed() - before
+    );
+    assert!(held_bytes(&[&view], cx) <= cap);
+    // Zoomed back out below the cap: every tile goes.
+    view.update(cx, |view, cx| {
+        view.zoom_canvas(super::super::pdf_layout::Zoom::FitWidth, None, cx)
+    });
+    cx.update(|_, cx| super::pdf_memory::set_cap(usize::MAX, cx));
+    drawn_under(&view, &[&view], usize::MAX, cx);
+    assert!(tile_keys(&view, cx).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_page_theme_change_lets_the_tiles_of_the_other_go_and_draws_them_again(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("pages.pdf"), super::super::pdf::tests::pdf(6)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let (view, _) = open_zoomed(&dir, Some(6.), &host, cx);
+    tiles_drawn(&view, usize::MAX, cx);
+    view.update(cx, |view, cx| view.set_page_theme(Theme::Dark, cx));
+    tiles_drawn(&view, usize::MAX, cx);
+    let keys = tile_keys(&view, cx);
+    assert!(
+        !keys.is_empty() && keys.iter().all(|key| key.theme == Theme::Dark),
+        "{keys:?}"
+    );
+}
+
 #[gpui_kit::test]
 fn a_pdf_in_a_tab_behind_gives_up_its_pages_when_the_one_read_needs_the_room(cx: &mut TestAppContext) {
     init(cx);
