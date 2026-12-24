@@ -39,6 +39,8 @@ mod projects;
 #[cfg(test)]
 mod projects_tests;
 #[cfg(test)]
+mod requests_tests;
+#[cfg(test)]
 mod row_facts_tests;
 #[cfg(test)]
 mod security_tests;

@@ -9,6 +9,7 @@ use futures::Stream;
 use futures::channel::{mpsc, oneshot};
 use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::error::{ErrorObject, ErrorType};
+use nexus_protocol::machines::MachinesChanged;
 use nexus_protocol::projects::ProjectsChanged;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged};
 use nexus_protocol::terminals::TerminalPush;
@@ -169,6 +170,11 @@ impl Client {
     /// Watches the projects, archived ones too, and on an engine the clones that become projects.
     pub fn watch_projects(&self) -> Watch<ProjectsChanged> {
         self.watch(|items| Subject::Projects { items })
+    }
+
+    /// Watches the person's cloud machines. Only on a server with the `machines` feature.
+    pub fn watch_machines(&self) -> Watch<MachinesChanged> {
+        self.watch(|items| Subject::Machines { items })
     }
 
     /// Watches the files a session changed. Each change brings the whole list again, in pages, with `reset` on the first.

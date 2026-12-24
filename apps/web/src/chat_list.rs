@@ -7,7 +7,6 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_client_core::chat::SessionSummary;
 use nexus_desktop_sidebar::rows::{HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_TEXT, SESSION_INDENT, small_button};
 use nexus_desktop_sidebar::view::Sidebar;
 use nexus_desktop_sidebar::{chat_rows, sessions_list};
@@ -18,7 +17,6 @@ use nexus_desktop_ui::menu::{MenuTrigger as _, menu_box, menu_divider, menu_item
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tokens;
 use nexus_protocol::rows::{SessionKind, SessionRow};
-use nexus_session_types::attention::Mark;
 use nexus_session_types::code_sessions::Aside;
 use nexus_view_models::millis;
 use nexus_view_models::sidebar::{GroupKind, Row, Sidebar as SidebarModel};
@@ -133,7 +131,7 @@ impl NexusWeb {
                 .pb(px(8.))
                 .text_size(px(12.5))
                 .text_color(palette.faint)
-                .child(tr("Your chats show here."))
+                .child(tr("Your sessions show here."))
         });
         v_flex()
             .mt(px(nexus_desktop_sidebar::rows::HEAD_GAP))
@@ -201,19 +199,12 @@ impl NexusWeb {
                 )
                 .into_any_element()
         });
-        let row = if chat.kind == SessionKind::Code {
-            focusable(session_rows::row(sb, chat, menu.is_some(), more, palette), palette)
-        } else {
-            // The list can hear of a new answer after the chat does.
-            let answering = chat.mark == Mark::Running || (chat.open && self.open().streaming.is_some());
-            let summary = SessionSummary {
-                id: id.clone(),
-                title: chat.title.clone(),
-                day: None,
-                at_ms: None,
-            };
-            chat_rows::chat_row(sb, &summary, chat.open, answering, menu.is_some(), more, true, palette)
-        };
+        // The list can hear of a new answer after the open session does.
+        let answering = chat.kind == SessionKind::Chat && chat.open && self.open().streaming.is_some();
+        let row = focusable(
+            session_rows::row(sb, chat, answering, menu.is_some(), more, palette),
+            palette,
+        );
         let (opens, tab, asks) = (id.clone(), id.clone(), id.clone());
         let row = row
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {

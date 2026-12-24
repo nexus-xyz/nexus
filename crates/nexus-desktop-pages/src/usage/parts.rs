@@ -124,42 +124,6 @@ pub(super) fn bar(
         })
 }
 
-/// A figure beside the budget: its name, its value, and a short note after it.
-pub(super) fn figure(
-    label: impl Into<SharedString>,
-    value: impl Into<SharedString>,
-    note: impl Into<SharedString>,
-    first: bool,
-    palette: Palette,
-) -> Div {
-    h_flex()
-        .items_baseline()
-        .gap(px(8.))
-        .px(px(20.))
-        .py(px(12.))
-        .when(!first, |row| row.border_t_1().border_color(palette.border))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .text_size(px(13.))
-                .text_color(palette.muted)
-                .child(label.into()),
-        )
-        .child(div().text_size(px(18.)).text_color(palette.strong).child(value.into()))
-        .child(
-            div()
-                .w(px(64.))
-                .flex_none()
-                .text_right()
-                .truncate()
-                .text_size(px(11.))
-                .text_color(palette.faint)
-                .child(note.into()),
-        )
-}
-
 /// A section's head on the page: its title, a faint line after it, and whatever goes at its end.
 pub(super) fn section(title: impl Into<SharedString>, note: impl Into<SharedString>, palette: Palette) -> Div {
     h_flex()

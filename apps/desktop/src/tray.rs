@@ -1,9 +1,9 @@
 //! The tray icon (Windows, Linux) and the menu-bar item (macOS), with its menu.
 //! GPUI has no tray: the `tray-icon` crate draws it.
 //!
-//! The menu is Ask Nexus (the panel, `panel.rs`, with the global shortcut beside it), New Chat, Record for an Agent
-//! (macOS, `record.rs`, with its shortcut), the recent chats under "Recent", Open Nexus, New Window, Settings…, Send
-//! Feedback…, Check for Updates… and Quit Nexus. Signed out, Sign In… takes the place of the chat items. While a screen
+//! The menu is Ask Nexus (the panel, `panel.rs`, with the global shortcut beside it), New Session, Record for an Agent
+//! (macOS, `record.rs`, with its shortcut), the recent sessions under "Recent", Open Nexus, New Window, Settings…, Send
+//! Feedback…, Check for Updates… and Quit Nexus. Signed out, Sign In… takes the place of the session items. While a screen
 //! recording runs, the menu is Finish Recording and Cancel Recording, the item shows the recording's time, and a click
 //! on it stops the recording. Send Feedback… opens the window's feedback dialog (`workspace/feedback_dialog.rs`).
 //! Check for Updates… checks (`services/updates.rs`) and opens the app window's Settings › This computer at Desktop updates,
@@ -12,8 +12,8 @@
 //! place, which says why. macOS only announces updates, so its menu keeps Check for Updates…, and Settings offers the
 //! download.
 //! A left click on the item opens or closes the panel. Linux trays report no clicks, so there the
-//! menu's Ask Nexus opens it. Only those two open the panel: New Chat starts a chat in the app window focused last, and
-//! Settings… opens its Settings › This computer (`workspace/dispatch.rs`).
+//! menu's Ask Nexus opens it. Only those two open the panel: New Session starts a session in the app window focused
+//! last, and Settings… opens its Settings › This computer (`workspace/dispatch.rs`).
 //!
 //! On Linux the item is a StatusNotifierItem through libappindicator. Its menu is a GTK 3 menu, so
 //! GTK runs on a thread of its own, beside GPUI's loop, and that thread owns the item. On macOS and Windows the item is
@@ -153,7 +153,7 @@ fn rows(state: &MenuState) -> Vec<Row> {
     let mut rows = Vec::new();
     if state.signed_in {
         rows.push(item("panel", "Ask Nexus", state.shortcut.as_deref()));
-        rows.push(item("new", "New Chat", Some("CmdOrCtrl+N")));
+        rows.push(item("new", "New Session", Some("CmdOrCtrl+N")));
         rows.extend(record);
         if !state.recent.is_empty() {
             rows.push(Row::Separator);

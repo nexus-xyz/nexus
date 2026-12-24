@@ -110,7 +110,7 @@ impl ConnectorsPage {
                             div()
                                 .text_size(px(12.5))
                                 .text_color(if ok { palette.muted } else { color })
-                                .truncate()
+                                .line_clamp(2)
                                 .child(subtitle),
                         ),
                     )

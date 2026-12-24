@@ -1,5 +1,6 @@
 //! Presentation rules for the crew trees and agent detail ownership.
 use super::*;
+use nexus_workbench::hidden_chars::show_hidden;
 
 pub(super) struct Rows<'a> {
     pub agents: Vec<&'a AgentNode>,
@@ -404,23 +405,24 @@ pub(super) fn waiting(crew: &Crew) -> Vec<&AgentNode> {
 }
 
 /// What a waiting agent asks, in one line: its oldest open approval's own words, else the tool and what it would
-/// touch, else that it waits in the conversation.
+/// touch, else that it waits in the conversation. Hidden characters are written out.
 /// A subsession's card says it too (`subsession_card.rs`).
 pub(in crate::workspace) fn need_line(node: &AgentNode) -> String {
     let Some(need) = node.needs.first() else {
         return "Waiting on you, in the conversation".into();
     };
     if let Some(description) = need.description.as_deref().filter(|d| !d.trim().is_empty()) {
-        return crew_fold::first_line(description, 180);
+        return show_hidden(&crew_fold::first_line(description, 180)).into_owned();
     }
     let target = ["command", "file_path", "path", "url", "query", "pattern"]
         .into_iter()
         .find_map(|key| need.input[key].as_str());
-    match (need.tool.as_str(), target) {
+    let line = match (need.tool.as_str(), target) {
         ("Bash", Some(command)) => format!("Asks to run {}", crew_fold::first_line(command, 160)),
         (tool, Some(target)) => format!("Asks to use {tool} on {}", crew_fold::first_line(target, 140)),
         (tool, None) => format!("Asks to use {tool}"),
-    }
+    };
+    show_hidden(&line).into_owned()
 }
 
 /// Since when `node` has waited, in ms: its oldest open approval, else when it started.

@@ -314,7 +314,7 @@ impl Workspace {
                         .items_center()
                         .px(px(24.))
                         .text_color(palette.muted)
-                        .child("Quick Chat requires an account.")
+                        .child("The chat bar needs an account.")
                         .into_any_element()
                 } else {
                     self.render_panel_signed_out(palette, cx).into_any_element()
@@ -520,7 +520,7 @@ impl Workspace {
             }))
             .when(signed_in, |menu| {
                 menu.child(
-                    row("panel-menu-new", Lucide::SquarePen, "New chat", "secondary-n")
+                    row("panel-menu-new", Lucide::SquarePen, "New session", "secondary-n")
                         .on_click(cx.listener(|this, _, window, cx| this.panel_new_chat(window, cx))),
                 )
             })

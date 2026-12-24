@@ -4,8 +4,10 @@
 import type { Json, JsonObject, Received, Setup, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { changeAgentWork, readAgentWork } from "./fake-agent-work";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
+import { FakeMachines } from "./fake-machines";
 import { FakeProjects, projectsChange, type Told } from "./fake-projects";
 import { type Answer, Refusal } from "./fake-refusal";
+import { FakeAsks } from "./fake-requests";
 import { refused, resolveStart } from "./fake-start";
 import { changeQueue, goOn, isHeld, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
 import { FakeTerminal } from "./fake-terminals";
@@ -56,6 +58,8 @@ const INTERNAL = new Set([
   "updateProject",
   "removeProject",
   "signInEngine",
+  "watchMachines",
+  "changeMachine",
   "deleteSession",
   "startFromSession",
   "finishSession",
@@ -92,6 +96,7 @@ const INTERNAL = new Set([
 const CHANGES_STATE = new Set([
   "cloneProject",
   "addProject",
+  "changeMachine",
   "updateProject",
   "removeProject",
   "sendSessionMessage",
@@ -138,6 +143,8 @@ const REQUIRED: Record<string, string[]> = {
   ping: [],
   unwatch: ["sub"],
   watchAccount: [],
+  watchMachines: [],
+  changeMachine: ["machine", "change"],
   listProjects: [],
   watchProjects: [],
   cloneProject: ["source"],
@@ -260,6 +267,7 @@ interface Session {
   queue: QueuedMessage[];
   /** A person sent a waiting message now: the queue goes on, however the turn ends. */
   now?: boolean;
+  asks: FakeAsks;
   /** The last text of each turn, for its result. */
   lastText: Map<string, string>;
   workspace: FakeWorkspace;
@@ -292,11 +300,12 @@ interface Waiting {
 interface Watch {
   /** The session. Empty for a watch on the list. */
   session: string;
-  /** What it follows: a session's events (with the waiting messages said last), its changed files (with the list sent last), a terminal, or the list. */
+  /** What it follows: a session's events (with the waiting messages and the requests said last), its changed files (with the list sent last), a terminal, or the list. */
   follows:
-    | { kind: "events"; queue: string }
+    | { kind: "events"; queue: string; asks: string }
     | { kind: "account" }
     | { kind: "projects"; told: Told }
+    | { kind: "machines" }
     | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
     | ({ kind: "sessions" } & ListWatch);
@@ -370,12 +379,14 @@ export class FakeServer implements Target {
   private terminalCounter = 100;
   private sessionCounter = 100;
   private attachmentCounter = 100;
+  private askCounter = 0;
   private attachments = new Set<string>();
   private uploads = new FakeUploads();
   private commands = new FakeCommands();
   private start: SetupStart = {};
   private account: Pick<Setup, "orgs" | "projects"> = {};
   private projects = new FakeProjects([]);
+  private machines = new FakeMachines([]);
   private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
@@ -394,6 +405,7 @@ export class FakeServer implements Target {
     this.start = setup.start ?? {};
     this.account = { orgs: setup.orgs ?? [], projects: setup.projects ?? [] };
     this.projects = new FakeProjects(setup.projects ?? []);
+    this.machines = new FakeMachines(setup.machines ?? []);
     this.connectsOut = setup.connectsOut ?? false;
     for (const session of setup.sessions ?? []) this.add(session);
   }
@@ -425,6 +437,7 @@ export class FakeServer implements Target {
       prompts: new Map(),
       turns: new Map(),
       queue: [],
+      asks: new FakeAsks(),
       lastText: new Map(),
       workspace: new FakeWorkspace({}, this.now()),
       terminals: [],
@@ -585,7 +598,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "projects", "noProject"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject"],
       limits: this.limits,
       now: this.now(),
     };
@@ -728,6 +741,14 @@ export class FakeServer implements Target {
         });
         return { sub };
       }
+      case "watchMachines": {
+        const sub = this.newSub();
+        after.push(() => {
+          this.app.watches.set(sub, { session: "", follows: { kind: "machines" }, read: 0 });
+          this.sendTo(sub, "machinesChanged", this.machines.list());
+        });
+        return { sub };
+      }
       case "watchSessions": {
         if (args.within !== undefined) this.session(args.within);
         const sub = this.newSub();
@@ -741,7 +762,7 @@ export class FakeServer implements Target {
       }
       case "getSession": {
         const session = this.session(args.session);
-        return { row: this.row(session), prompts: [...session.prompts.values()] as unknown as Json[], turn: this.current(session) };
+        return { row: this.row(session), prompts: [...session.prompts.values()] as unknown as Json[], turn: this.current(session), ...session.asks.now };
       }
       case "listSessionEvents": {
         const session = this.session(args.session);
@@ -802,6 +823,7 @@ export class FakeServer implements Target {
       return answer;
     }
     if (name === "addProject") return this.projects.add(args);
+    if (name === "changeMachine") return this.changeMachine(args, after);
     if (name === "updateProject") return this.projects.update(args);
     if (name === "removeProject") return this.projects.remove(args);
     if (name === "setProjectCommands") return this.commands.set(this.namedProject(args), args.commands);
@@ -871,11 +893,15 @@ export class FakeServer implements Target {
         after.push(() => this.happen({ session: sessionId, event: card }));
         return {};
       }
-      // No agent here asks for a session or an action.
-      case "answerSessionRequest":
-        throw new Refusal("prompt_not_open", `Request ${String(args.request)} is not open.`, "request");
+      // An approved delete deletes. A new session does not start: a scenario makes one itself.
+      case "answerSessionRequest": {
+        const deletes = session.asks.answer(args);
+        if (deletes !== undefined) after.push(() => this.remove(deletes));
+        return {};
+      }
       case "undoSessionAction":
-        throw new Refusal("invalid_request", "This change can't be undone any more.");
+        this.archive(session.asks.undo(args.run, this.clock), false);
+        return {};
       case "answerSessionPrompt": {
         const requestId = String(args.requestId);
         const prompt = session.prompts.get(requestId);
@@ -949,11 +975,7 @@ export class FakeServer implements Target {
         return { row: this.row(session) };
       }
       case "deleteSession":
-        after.push(() => {
-          this.sessions.delete(sessionId);
-          this.uiWaits = this.uiWaits.filter((wait) => wait.session !== sessionId);
-          this.endWatches(sessionId, () => true, new Refusal("session_deleted", `Session ${sessionId} was deleted.`));
-        });
+        after.push(() => this.remove(sessionId));
         return {};
       case "changeTask":
       case "compactSession":
@@ -1244,9 +1266,37 @@ export class FakeServer implements Target {
     return false;
   }
 
-  /** Sends each watch what changed since its last push: the messages that wait, and the list. */
+  private remove(sessionId: string): void {
+    this.sessions.delete(sessionId);
+    this.uiWaits = this.uiWaits.filter((wait) => wait.session !== sessionId);
+    this.endWatches(sessionId, () => true, new Refusal("session_deleted", `Session ${sessionId} was deleted.`));
+  }
+
+  private archive(ids: string[], archived: boolean): void {
+    for (const id of ids) this.session(id).row.archived = archived;
+  }
+
+  /** The agent of a session runs an app action. */
+  private runs(sessionId: string, { action, args }: JsonObject): void {
+    const { asks } = this.session(sessionId);
+    const { session_id: target, session_ids: targets } = args as { session_id?: string; session_ids?: string[] };
+    this.askCounter += 1;
+    if (action === "session.delete" && target !== undefined) {
+      const question = `Delete “${String(this.session(target).row.title)}”?`;
+      const asked = { action, question, detail: "Its transcript goes for good." };
+      asks.asks({ id: `r_${this.askCounter}`, kind: "runAction", action: asked }, target);
+      return;
+    }
+    const ids = targets ?? [];
+    this.archive(ids, true);
+    const text = asks.archived(`u_${this.askCounter}`, ids, this.clock, (clock) => new Date(START_MS + clock).toISOString());
+    this.happen({ session: sessionId, event: { kind: "notice", text: `App action session.archive: ${text} (${ids.join(", ")}).` } });
+  }
+
+  /** Sends each watch what changed since its last push: the messages that wait, what an agent asks for, and the list. */
   private sendChanges(): void {
     this.sendQueues();
+    this.sendAsks();
     this.sendLists();
     this.sendProjects();
   }
@@ -1279,6 +1329,33 @@ export class FakeServer implements Target {
     });
   }
 
+  private changeMachine(args: JsonObject, after: (() => void)[]): JsonObject {
+    const later = (ms: number) => new Date(START_MS + this.clock + ms).toISOString();
+    const { machine, changed } = this.machines.change(args, this.now(), later);
+    const payload = { reset: false, more: false, rows: [machine], removed: [] };
+    if (changed) {
+      after.push(() =>
+        this.each(() => {
+          for (const [sub, { follows }] of [...this.app.watches]) {
+            if (follows.kind === "machines") this.sendTo(sub, "machinesChanged", payload);
+          }
+        }),
+      );
+    }
+    return { machine };
+  }
+
+  private sendAsks(): void {
+    this.each(() => {
+      for (const [sub, { session, follows }] of [...this.app.watches]) {
+        const asks = follows.kind === "events" && this.sessions.get(session)?.asks.now;
+        if (!asks || follows.asks === JSON.stringify(asks)) continue;
+        follows.asks = JSON.stringify(asks);
+        this.sendTo(sub, "sessionRequests", { session, ...asks });
+      }
+    });
+  }
+
   private sendLists(): void {
     this.each(() => {
       for (const [sub, { follows }] of [...this.app.watches]) {
@@ -1297,7 +1374,9 @@ export class FakeServer implements Target {
     const head = session.events.length;
     after.push(() => {
       const queue = session.queue.map(said);
-      this.app.watches.set(sub, { session: sessionId, follows: { kind: "events", queue: JSON.stringify(queue) }, read: from });
+      const asks = session.asks.now;
+      const follows = { kind: "events" as const, queue: JSON.stringify(queue), asks: JSON.stringify(asks) };
+      this.app.watches.set(sub, { session: sessionId, follows, read: from });
       const events = session.events.slice(from);
       for (let start = 0; start < events.length; start += 100) {
         const page = events.slice(start, start + 100);
@@ -1311,6 +1390,7 @@ export class FakeServer implements Target {
         prompts: [...session.prompts.values()] as unknown as Json[],
         turn: this.current(session),
         queue,
+        ...asks,
       };
       this.push({ frame: { event: "sessionLive", sub, payload: live }, sub });
     });
@@ -1508,7 +1588,7 @@ export class FakeServer implements Target {
   private act(emit: JsonObject): void {
     const session = this.session(emit.session);
     const sessionId = String(emit.session);
-    const { file, print, exit, ui } = emit as { [key: string]: JsonObject | undefined };
+    const { file, print, exit, ui, request, runs } = emit as { [key: string]: JsonObject | undefined };
     if (file) {
       session.workspace.agentWrites(String(file.path), typeof file.text === "string" ? file.text : undefined);
       this.changed(sessionId);
@@ -1522,6 +1602,8 @@ export class FakeServer implements Target {
       terminal.end(code === 0 ? "completed" : "failed", this.now(), code);
       this.exited(sessionId, terminal);
     } else if (ui) this.askApp(sessionId, ui);
+    else if (request) session.asks.asks(request);
+    else if (runs) this.runs(sessionId, runs);
   }
 
   /** Sends the list of changes to each watch whose list differs now. */

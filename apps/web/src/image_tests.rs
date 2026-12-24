@@ -168,7 +168,7 @@ fn a_chat_says_which_files_it_leaves_out(cx: &mut TestAppContext) {
     let (count, why) = give(vec![text("a.txt"), offered("a.pdf", "application/pdf", vec![1])], cx);
     assert_eq!(
         (count, why.as_str()),
-        (1, "A chat takes images and data files (CSV, JSON, text and Excel).")
+        (1, "A session takes images and data files (CSV, JSON, text and Excel).")
     );
     // It does not read a file it will not take.
     let mut large = text("large.csv");
