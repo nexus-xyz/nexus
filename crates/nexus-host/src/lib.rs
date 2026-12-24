@@ -72,6 +72,7 @@ mod subsession_settings;
 mod test_http;
 pub mod typed_input;
 mod v2;
+mod worktree_sweep;
 
 use nexus_task::SpawnBoxed;
 use std::path::PathBuf;
@@ -723,6 +724,9 @@ pub async fn serve_locked(
         let server = server.clone();
         let signed_in = local.is_none();
         let shells = shells.clone();
+        // A server and a cloud machine sweep when the app asks.
+        let settings = local.as_ref().and_then(|_| local::settings().cloned());
+        let sweeps = worktree_sweep::run(server.api.clone(), hub.clone(), settings);
         async move {
             // The app's service ends them once the app has signed it in (`Server::sign_in`).
             if signed_in {
@@ -749,7 +753,7 @@ pub async fn serve_locked(
                     workbench.run_schedules(now).await;
                 }
             };
-            tokio::join!(ticks, workbench.delete_copies_until_shutdown());
+            tokio::join!(ticks, workbench.delete_copies_until_shutdown(), sweeps);
         }
     });
 
