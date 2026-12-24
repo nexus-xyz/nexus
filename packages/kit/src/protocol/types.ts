@@ -308,6 +308,12 @@ export type Auth = {
   expiresAt?: Time | null;
 };
 
+export type AutomaticMerge = {
+  method: MergeMethod;
+  /** Who chose it. */
+  by: string;
+};
+
 /** What a session's agent left running past its turn. */
 export type Background = {
   /** The agent waits on some of it, so the session goes on by itself. False: only commands such as a dev server run. */
@@ -361,6 +367,13 @@ export type ChangeAgentArgs = {
 export type ChangeMachineArgs = {
   machine: string;
   change: MachineChange;
+  idempotencyKey: string;
+};
+
+export type ChangePullRequestArgs = {
+  session: string;
+  url: string;
+  change: PullRequestChange;
   idempotencyKey: string;
 };
 
@@ -424,6 +437,8 @@ export type CheckAgentsArgs = {
   agent?: string | null;
 };
 
+export type CheckState = "pending" | "passed" | "failed" | "skipped" | (string & {});
+
 /** A value to pick, and its name for people. */
 export type Choice = {
   value: string;
@@ -479,6 +494,8 @@ export type CloseTerminalArgs = {
   terminal: string;
   idempotencyKey: string;
 };
+
+export type CodeHost = "github" | "gitlab" | (string & {});
 
 export type Commit = {
   id: string;
@@ -649,7 +666,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "machines" | "agents" | "agentAccounts" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "machines" | "agents" | "agentAccounts" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -720,6 +737,12 @@ export type GetProjectCommandsArgs = {
 
 export type GetProjectSettingsArgs = {
   project: string;
+};
+
+export type GetPullRequestArgs = {
+  session: string;
+  /** One that is linked to the session. Absent: its latest. */
+  url?: string | null;
 };
 
 export type GetSessionAnswer = {
@@ -1184,6 +1207,42 @@ export type MachinesChanged = {
   removed?: string[];
 };
 
+export type MergeHow = "now" | "automatic" | "queue" | (string & {});
+
+export type MergeMethod = "merge" | "squash" | "rebase" | (string & {});
+
+/** What a merge does now, or why there is none. */
+export type MergeOffer = {
+  /** What `mergePullRequest` takes as `how`. Absent: nothing can merge now. */
+  how?: MergeHow | null;
+  /**
+   * Why nothing can merge, in sentences for the person. Empty also for one that is merged or closed, waits in the
+   * queue, or merges by itself.
+   */
+  blocked: string[];
+  /** The methods the repository allows. */
+  methods: MergeMethod[];
+  /** The one to offer first. */
+  method?: MergeMethod | null;
+  /** Somebody chose that it merges by itself once its checks pass. */
+  automatic?: AutomaticMerge | null;
+  /** It waits in the base branch's merge queue. */
+  queued?: boolean;
+  /** Its place in that queue, from 1. */
+  position?: number | null;
+};
+
+/** A merge, as the person saw and confirmed it. Any difference by now refuses it. */
+export type MergePullRequestArgs = {
+  session: string;
+  url: string;
+  /** The `head` of the page that the person saw. */
+  head: string;
+  how: MergeHow;
+  method: MergeMethod;
+  idempotencyKey: string;
+};
+
 /** One model of an agent. */
 export type Model = {
   id: string;
@@ -1416,10 +1475,90 @@ export type PullRequest = {
   state: PullRequestState;
 };
 
+/** What the person does on a pull request, under their own name on the host. */
+export type PullRequestChange = {
+  kind: "comment";
+  body: string;
+} | {
+  kind: "reply";
+  thread: string;
+  body: string;
+} | {
+  kind: "resolve";
+  thread: string;
+} | {
+  kind: "reopen";
+  thread: string;
+} | {
+  kind: "stopAutomaticMerge";
+};
+
+export type PullRequestCheck = {
+  name: string;
+  state: CheckState;
+  /** Its page on the web. */
+  url?: string | null;
+  /** A merge needs it. Only `getPullRequest` says so. */
+  required?: boolean;
+};
+
+export type PullRequestComment = {
+  id: string;
+  author: string;
+  /** Markdown. */
+  body: string;
+  at?: Time | null;
+  url?: string | null;
+};
+
+/** One pull request, or a merge request of GitLab. */
+export type PullRequestFacts = {
+  url: string;
+  codeHost: CodeHost;
+  number: number;
+  title: string;
+  /** `draft` is an open one that is not ready for review. */
+  state: PullRequestState;
+  /** The branch it merges from. Absent: the host did not say. */
+  branch?: string | null;
+  /** The branch it merges into. */
+  base?: string | null;
+  /** What its reviews say together. Absent: the repository asks for no review. */
+  review?: ReviewDecision | null;
+  /** Whether it has conflicts with its base branch. Absent: the host still works it out. */
+  conflicts?: boolean | null;
+  /** The latest run of each check. */
+  checks: PullRequestCheck[];
+  /** The latest review of each reviewer. */
+  reviews: PullRequestReview[];
+};
+
 export type PullRequestFooter = {
   text: string;
   /** Leave it out on a repository that is not the person's own. */
   ownReposOnly?: boolean;
+};
+
+/** A pull request with its talk and its merge, read from the host for this call. */
+export type PullRequestPage = {
+  pullRequest: PullRequestFacts;
+  /** The id of its last commit. `mergePullRequest` takes it. */
+  head: string;
+  /** The comments on the whole pull request, oldest first: the last 100. */
+  comments: PullRequestComment[];
+  /** The comments on places in its diff: the first 100 threads. */
+  threads: ReviewThread[];
+  merge: MergeOffer;
+};
+
+export type PullRequestReview = {
+  /** The next review of the same person has another id. */
+  id: string;
+  author: string;
+  state: ReviewState;
+  /** Markdown. Empty for a review with no words. */
+  body: string;
+  at?: Time | null;
 };
 
 export type PullRequestState = "draft" | "open" | "merged" | "closed" | (string & {});
@@ -1620,6 +1759,26 @@ export type RestoreSessionFilesArgs = {
   /** Only counts the files. */
   dryRun?: boolean;
   idempotencyKey: string;
+};
+
+export type ReviewDecision = "approved" | "changesRequested" | "required" | (string & {});
+
+export type ReviewState = "approved" | "changesRequested" | "commented" | "dismissed" | "pending" | (string & {});
+
+export type ReviewThread = {
+  id: string;
+  /** The file, from the top of the repository. */
+  path?: string | null;
+  line?: number | null;
+  resolved: boolean;
+  /** Its lines changed since. */
+  outdated: boolean;
+  /** The person may answer it. */
+  canReply: boolean;
+  /** The person may resolve it, or open it again when it is resolved. */
+  canResolve: boolean;
+  /** Oldest first: the first 50. */
+  comments: PullRequestComment[];
 };
 
 /** A pull request that a session reviews. */
@@ -2843,6 +3002,12 @@ export interface Operations {
 
   changeSessionPullRequests: { args: ChangeSessionPullRequestsArgs; answer: SessionPullRequests };
 
+  getPullRequest: { args: GetPullRequestArgs; answer: PullRequestPage };
+
+  changePullRequest: { args: ChangePullRequestArgs; answer: Empty };
+
+  mergePullRequest: { args: MergePullRequestArgs; answer: Empty };
+
   getProjectCommands: { args: GetProjectCommandsArgs; answer: ProjectCommands };
 
   setProjectCommands: { args: SetProjectCommandsArgs; answer: ProjectCommands };
@@ -3764,6 +3929,42 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "getPullRequest",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "pullRequests",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "changePullRequest",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "pullRequests",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "mergePullRequest",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "pullRequests",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
     "name": "getProjectCommands",
     "level": "internal",
     "scope": null,
@@ -4050,6 +4251,26 @@ export const ERROR_CODES = [
     "code": "git_failed",
     "type": "invalid_request_error",
     "meaning": "Git refused the action. `nexus.output` holds its message."
+  },
+  {
+    "code": "pull_request_not_found",
+    "type": "not_found",
+    "meaning": "No such pull request is linked to the session."
+  },
+  {
+    "code": "pull_request_changed",
+    "type": "invalid_request_error",
+    "meaning": "The pull request changed after the app read it. Show it again before a merge."
+  },
+  {
+    "code": "merge_blocked",
+    "type": "invalid_request_error",
+    "meaning": "The pull request cannot merge now. The message says why."
+  },
+  {
+    "code": "code_host_failed",
+    "type": "invalid_request_error",
+    "meaning": "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`."
   },
   {
     "code": "terminal_not_found",

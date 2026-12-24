@@ -103,6 +103,7 @@ open_enum! {
         NestedSessions = "nestedSessions",
         Projects = "projects",
         NoProject = "noProject",
+        PullRequests = "pullRequests",
         Machines = "machines",
         Agents = "agents",
         AgentAccounts = "agentAccounts",

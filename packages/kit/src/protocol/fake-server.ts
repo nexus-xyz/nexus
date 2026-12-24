@@ -4,6 +4,7 @@
 import type { Json, JsonObject, Received, Setup, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { changeAgentWork, readAgentWork } from "./fake-agent-work";
 import { FakeAgents, ownComputer } from "./fake-agents";
+import { FakeCodeHost } from "./fake-pull-requests";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { FakeMachines } from "./fake-machines";
 import { FakeProjects, projectsChange, type Told } from "./fake-projects";
@@ -81,6 +82,9 @@ const INTERNAL = new Set([
   "writeSessionUpload",
   "getSessionPullRequests",
   "changeSessionPullRequests",
+  "getPullRequest",
+  "changePullRequest",
+  "mergePullRequest",
   "getProjectCommands",
   "setProjectCommands",
   "changeTask",
@@ -133,6 +137,8 @@ const CHANGES_STATE = new Set([
   "openSessionPullRequest",
   "writeSessionUpload",
   "changeSessionPullRequests",
+  "changePullRequest",
+  "mergePullRequest",
   "setProjectCommands",
   "changeTask",
   "compactSession",
@@ -208,6 +214,9 @@ const REQUIRED: Record<string, string[]> = {
   writeSessionUpload: ["session", "path", "attachment", "baseSha256"],
   getSessionPullRequests: ["session"],
   changeSessionPullRequests: ["session", "change"],
+  getPullRequest: ["session"],
+  changePullRequest: ["session", "url", "change"],
+  mergePullRequest: ["session", "url", "head", "how", "method"],
   getProjectCommands: [],
   setProjectCommands: ["commands"],
   changeTask: ["session", "change"],
@@ -439,6 +448,7 @@ export class FakeServer implements Target {
   private attachments = new Set<string>();
   private uploads = new FakeUploads();
   private commands = new FakeCommands();
+  private codeHost = new FakeCodeHost();
   private start: SetupStart = {};
   private account: Pick<Setup, "orgs" | "projects"> = {};
   private projects = new FakeProjects([]);
@@ -658,7 +668,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "agents", "agentAccounts"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "agents", "agentAccounts", "pullRequests"],
       limits: this.limits,
       now: this.now(),
     };
@@ -872,6 +882,8 @@ export class FakeServer implements Target {
         return this.answerRequest(args, after);
       case "getSessionPullRequests":
         return pullsOf(this.session(args.session));
+      case "getPullRequest":
+        return this.codeHost.page(this.session(args.session), args.url);
       case "listFolders":
         return this.projects.folders(args);
       case "getProjectSettings":
@@ -918,6 +930,10 @@ export class FakeServer implements Target {
           if ((args.change as JsonObject).archive === true) session.row.archived = true;
         }
         return pullsOf(session);
+      case "changePullRequest":
+        return this.codeHost.change(session, args);
+      case "mergePullRequest":
+        return this.codeHost.merge(session, args);
       case "writeSessionUpload": {
         const bytes = this.uploads.of(args);
         const sha256 = session.workspace.write(String(args.path), bytes, args.baseSha256, Infinity);

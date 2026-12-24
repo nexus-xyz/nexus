@@ -267,7 +267,7 @@ fn live_of(log: Arc<Mutex<ChildLog>>, lead: &AgentNode, for_session: Option<usiz
         .map(|need| Ask {
             request_id: need.request_id.clone(),
             line: super::agents_tool::model::need_line(lead),
-            inline: nexus_workbench::crew_fold::answers_in_place(need),
+            inline: nexus_workbench::crew_fold::answers_in_place(lead.provider, need),
             for_session,
         });
     Live {
@@ -297,6 +297,7 @@ fn remeasure_changed(ws: &mut Workspace) {
                 open: card.open.is_some(),
                 prompt_open: card.prompt_open,
                 step: card.step.is_some(),
+                request: card.request.clone(),
                 said: card.said.is_some(),
                 tools: card.tools.is_some(),
                 plan: card.plan.len(),

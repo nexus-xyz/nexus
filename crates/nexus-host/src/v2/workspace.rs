@@ -204,7 +204,7 @@ pub(super) async fn watch(
                 now = moves.recv() => match now {
                     Ok(Moved::Session(id)) => moved |= id == session,
                     Ok(Moved::Every) | Err(RecvError::Lagged(_)) => moved = true,
-                    Ok(Moved::Text(_)) => {}
+                    Ok(Moved::Text(_) | Moved::Projects | Moved::Clone) => {}
                     Err(RecvError::Closed) => return Err(Over),
                 },
             }

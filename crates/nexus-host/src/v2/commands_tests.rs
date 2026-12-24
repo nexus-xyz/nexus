@@ -6,7 +6,7 @@ use futures::FutureExt;
 use nexus_protocol::conformance::{AsyncTarget, Received};
 use serde_json::{Value, json};
 
-use super::commands::Lanes;
+use super::commands::{Lanes, Running};
 use super::conformance_tests::{Host, on_a_still_clock};
 use super::watch_tests::{call, frame, host};
 
@@ -388,6 +388,25 @@ fn an_interrupt_does_not_wait_behind_a_pull() {
     assert!(line_up("interruptSession").comes().now_or_never().is_some());
     assert!(write.comes().now_or_never().is_none(), "one folder has one order");
     drop(pull);
+}
+
+/// The request goes from the list before the command ends, so a watch can read the new list before the answer is sent.
+#[test]
+fn what_a_command_on_a_request_changed_waits_for_its_answer() {
+    let running = Running::new();
+    let starts = |name: &str| {
+        let call = json!({"id": 1, "call": name, "args": {"session": "a"}});
+        running.starts(&serde_json::from_value(call).expect("a call"))
+    };
+    let answered = || running.answered("a").now_or_never().is_some();
+    for name in ["answerSessionRequest", "undoSessionAction"] {
+        let runs = starts(name);
+        assert!(!answered(), "{name}");
+        drop(runs);
+        assert!(answered(), "{name}");
+    }
+    let _message = starts("sendSessionMessage");
+    assert!(answered(), "a message can wait for its agent to start");
 }
 
 #[test]

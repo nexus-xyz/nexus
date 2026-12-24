@@ -78,11 +78,13 @@ fn with_tables(spec: &str, ops: &[Value]) -> String {
     let (workspace, full, terminals) = (of("workspace"), of("fullWorkspace"), of("terminals"));
     let extras = of("workspaceExtras");
     let work = of("agentWork");
+    let pulls = of("pullRequests");
     let own_part = [
         "workspace",
         "fullWorkspace",
         "workspaceExtras",
         "agentWork",
+        "pullRequests",
         "terminals",
     ];
     let rest: Vec<&Value> = ops
@@ -94,6 +96,7 @@ fn with_tables(spec: &str, ops: &[Value]) -> String {
     let spec = marked(&spec, "fullWorkspace", &table(&full, false));
     let spec = marked(&spec, "workspaceExtras", &table(&extras, false));
     let spec = marked(&spec, "agentWork", &table(&work, false));
+    let spec = marked(&spec, "pullRequests", &table(&pulls, false));
     marked(&spec, "terminals", &terminal_names(&terminals))
 }
 

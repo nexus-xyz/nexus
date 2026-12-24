@@ -135,7 +135,9 @@ pub mod page;
 pub mod personal_files;
 pub mod phone_push;
 pub use nexus_session_types::picker_values;
+mod no_project;
 pub mod plan_book;
+pub mod plan_rule;
 pub mod plan_steps;
 pub mod plan_tier;
 pub mod plans;
@@ -149,6 +151,7 @@ pub mod project_links;
 pub mod project_lookup;
 pub mod project_memory_launch;
 mod project_place;
+pub mod project_rows;
 pub mod prompt_cache;
 pub mod prompt_stash;
 mod protobuf;
@@ -626,7 +629,7 @@ pub struct Launch {
     pub spawn: Spawn,
     pub nexus_session: Option<String>,
     pub subscription_usage: Option<subscription_usage::Reporter>,
-    /// The signed-out run's in-memory launcher ID.
+    /// The in-memory launcher ID of a run with no Gateway session: signed out, or with Nexus out of reach.
     pub local_run: Option<String>,
     pub local_provider: Option<local_provider::Run>,
     /// The model chosen by the launch owner, if any.
@@ -1696,6 +1699,7 @@ struct Inner {
     reader: Reader,
     host: Arc<dyn Host>,
     agent_models: Option<Arc<agent_models::Cache>>,
+    home: no_project::Home,
     config: Mutex<Config>,
     custom_recovery: Option<Mutex<local_acp::Recovery>>,
     custom_processes: local_acp::Processes,
@@ -1716,8 +1720,8 @@ struct Inner {
     update_activities: std::sync::atomic::AtomicUsize,
     /// Nexus sessions whose agent was running when the app last stopped without ending them, and when each started.
     lost: Mutex<Vec<(String, i64)>>,
-    /// The scopes whose cut turns this run already looked at (`restart_resume`).
-    resumed_scopes: Mutex<HashSet<String>>,
+    /// The scopes whose cut turns this run already looked at, with those that wait to resume (`restart_resume`).
+    resumed_scopes: Mutex<HashMap<String, Vec<restart_resume::CutTurn>>>,
     /// The limits and active account of each agent that supports extra subscription accounts.
     accounts: HashMap<SessionAgent, Mutex<Accounts>>,
     usage: usage::Usage,
@@ -2620,6 +2624,7 @@ impl Workbench {
                 config: Mutex::new(config),
                 custom_recovery: owner.then(Mutex::default),
                 custom_processes: Default::default(),
+                home: no_project::Home::default(),
                 custom_history_revision: watch::channel(0).0,
                 live: Mutex::new(HashMap::new()),
                 shutdown: std::sync::atomic::AtomicU8::new(Shutdown::None as u8),
@@ -2631,7 +2636,7 @@ impl Workbench {
                 reply_streaming: std::sync::atomic::AtomicU8::new(0),
                 update_activities: std::sync::atomic::AtomicUsize::new(0),
                 lost: Mutex::new(Vec::new()),
-                resumed_scopes: Mutex::new(HashSet::new()),
+                resumed_scopes: Mutex::new(HashMap::new()),
                 accounts: SessionAgent::ALL
                     .into_iter()
                     .filter(|agent| harness::harness(*agent).accounts().is_some())
@@ -7420,13 +7425,10 @@ impl Workbench {
             self.end_unspawned(launch.nexus_session.clone()).await;
             return fail(self, steps.take(), error, None);
         }
-        // An agent that takes its servers in its session says which it skipped itself; for the others, the host lists
-        // the servers it could not start (`mcp_servers::through_launcher_or_builtin`).
-        if !mcp_servers::in_session(agent)
-            && let Some(text) = mcp_servers::left_out_notice(&launch.session_mcp.left_out)
-            && let Err(error) = self.append(&thread_id, WbEvent::notice(text))
-        {
-            eprintln!("nexus-workbench: {thread_id}: {error}");
+        for text in mcp_servers::launch_notices(agent, &launch.session_mcp) {
+            if let Err(error) = self.append(&thread_id, WbEvent::notice(text)) {
+                eprintln!("nexus-workbench: {thread_id}: {error}");
+            }
         }
         live.state().sandbox = windows_policy;
         let startup_directory = if let Some(project) = trust.limited_project {
@@ -7587,7 +7589,7 @@ impl Workbench {
             // The run confirms the account after preparing the sandbox. The saved intent may have changed during launch.
             request.required_payer = required_payer;
             behavior.refuse_request(request)
-        } else if local_run.is_some() {
+        } else if local_run.is_some() && launch.session_mcp.nexus_off.is_none() {
             agent_launch::check_local_subscription(agent, required_payer, &launch.spawn).await
         } else {
             computer::settings::check_spawn_payer(
