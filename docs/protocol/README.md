@@ -206,6 +206,7 @@ Local engine:
     it keeps the repositories that are there, and clones only the others.
   - It never deletes, moves or writes over anything that was there. When the folder holds anything else, it uses the
     next free name, such as `Website-2`.
+  - What a crash left of an earlier clone goes away, when it has the engine's own marker and no clone uses it.
   - At the end the folder is a project with `cloud`. Its setup runs once: the script saved on this computer, else the
     Nexus default, and never a script of the organization. A setup that fails gives `setupError`, and the project stays.
 - With `folders`, that app also shows the folders of the engine's computer with `listFolders`, for the person who looks

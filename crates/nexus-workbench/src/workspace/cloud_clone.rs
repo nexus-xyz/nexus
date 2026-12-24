@@ -3,7 +3,7 @@
 //! the project (`project_links`), and its setup runs once ([`crate::folder_setup`]).
 //!
 //! Nothing that was there is deleted, moved or written over. Each repository is cloned in a hidden folder of this clone
-//! ([`STAGING`]) and gets its name only when it is complete. So a repository's folder is always whole, and a clone that
+//! (`clone_staging`) and gets its name only when it is complete. So a repository's folder is always whole, and a clone that
 //! failed or was cut off continues with the ones that are missing.
 
 use std::collections::HashMap;
@@ -14,14 +14,12 @@ use nexus_protocol::error::ErrorObject;
 use nexus_protocol::projects::{CloneState, ProjectClone, RepositoryClone, RepositoryCloneState};
 
 use super::Found;
+use super::clone_staging::{PREFIX, Staging, sweep};
 use super::clones::{Kept, parent};
 use crate::api::{Api, blocking};
 use crate::clone::{self, Progress};
 use crate::folder_setup::FolderRun;
 use crate::project_links::CloudChange;
-
-/// How the hidden folder of a clone that runs starts. One that a crash left holds no whole repository.
-const STAGING: &str = ".nexus-clone-";
 
 /// What a file browser leaves in a folder that it showed.
 const BROWSER_FILES: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
@@ -126,7 +124,7 @@ fn fits(folder: &Path, repositories: &[Repository], ours: bool) -> bool {
             if !is_clone_of(&entry.path(), &repository.source) {
                 return false;
             }
-        } else if !ours && !name.starts_with(STAGING) && !BROWSER_FILES.contains(&&*name) {
+        } else if !ours && !name.starts_with(PREFIX) && !BROWSER_FILES.contains(&&*name) {
             return false;
         }
     }
@@ -153,34 +151,35 @@ enum Step {
 }
 
 /// Clones each of `repositories` that `folder` does not have, and answers whether it has them all. One that fails does
-/// not stop the others. `staging` is this clone's own hidden folder's name.
+/// not stop the others. `id` is the clone's own.
 fn clone_all(
     folder: &Path,
     repositories: &[Repository],
-    staging: &str,
+    id: &str,
     cloner: &Cloner<'_>,
     hear: &dyn Fn(usize, Step),
 ) -> Result<bool, String> {
     let failed = |what: &Path, error: std::io::Error| format!("Could not create {}: {error}", what.display());
     std::fs::create_dir_all(folder).map_err(|error| failed(folder, error))?;
-    let staging = folder.join(staging);
+    sweep(folder);
+    let mut staging: Option<Staging> = None;
     let mut all = true;
     for (at, repository) in repositories.iter().enumerate() {
         let place = folder.join(&repository.folder);
         let cloned = if is_clone_of(&place, &repository.source) {
             Ok(())
         } else {
-            let made = staging.join(&repository.folder);
-            std::fs::create_dir_all(&staging)
-                .map_err(|error| failed(&staging, error))
-                .and_then(|()| cloner(&repository.source, &made, &|progress| hear(at, Step::Runs(progress))))
+            let hidden = match &mut staging {
+                Some(staging) => staging,
+                none => none.insert(Staging::make(folder, id).map_err(|error| failed(folder, error))?),
+            };
+            let made = hidden.folder.join(&repository.folder);
+            cloner(&repository.source, &made, &|progress| hear(at, Step::Runs(progress)))
                 .and_then(|()| takes_its_place(&made, &place))
         };
         all &= cloned.is_ok();
         hear(at, Step::Ended(cloned));
     }
-    // This clone made it, and each repository left it or was cleaned up. It stays when it holds anything.
-    let _ = std::fs::remove_dir(&staging);
     Ok(all)
 }
 
@@ -350,8 +349,7 @@ impl Api {
                     }
                 });
             };
-            let staging = format!("{STAGING}{clone_id}");
-            if !clone_all(&place, &repositories, &staging, &cloner, &hear)? {
+            if !clone_all(&place, &repositories, &clone_id, &cloner, &hear)? {
                 return Err("Not every repository could be cloned. Clone the project again for the others.".into());
             }
             let project = api.workbench().add_project(&place)?;

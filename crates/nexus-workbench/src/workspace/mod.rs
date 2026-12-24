@@ -6,6 +6,7 @@
 //! file browsers, and no write goes there.
 
 mod changes;
+mod clone_staging;
 mod clones;
 mod cloud_clone;
 mod delete;

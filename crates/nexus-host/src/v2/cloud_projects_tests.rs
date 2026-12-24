@@ -2,9 +2,16 @@
 //! where the project shows it. The shared scenario `cloud-projects` has the same steps against the fake servers.
 
 use nexus_protocol::conformance::{AsyncTarget, Received};
+#[cfg(unix)]
+use nexus_protocol::projects::RepositoryCloneState;
+use nexus_protocol::projects::{CloneState, ProjectClone};
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+use super::bare_machine::BareMachine;
 use super::conformance_tests::{Host, on_a_still_clock};
+#[cfg(unix)]
+use super::played_folder::git;
 use super::watch_tests::{call, frame, made};
 use crate::test_http::gateway_replies;
 
@@ -16,6 +23,13 @@ async fn gateway() -> String {
             200,
             json!({"id": "prj_1", "name": "Shop", "archivedAt": null, "repos": []}),
         ),
+        "GET /v1/projects/prj_two" => {
+            let repos = json!([{"fullName": "acme/web"}, {"fullName": "acme/api"}]);
+            (
+                200,
+                json!({"id": "prj_two", "name": "Two", "archivedAt": null, "repos": repos}),
+            )
+        }
         "GET /v1/projects/prj_old" => (200, json!({"id": "prj_old", "archivedAt": "2026-12-01T00:00:00Z"})),
         "GET /v1/projects/prj_1/secrets" => (200, json!({"data": [{"name": "DATABASE_URL", "updatedBy": "user_2"}]})),
         _ => (
@@ -165,10 +179,12 @@ fn a_cloned_project_is_linked_and_never_takes_a_folder_that_holds_something_else
             let started = asks(&mut host, "cloneCloudProject", clone("prj_1", key)).await;
             assert_eq!(started["ok"]["clone"]["source"], "Shop", "{started}");
             let id = started["ok"]["clone"]["id"].as_str().expect("an id").to_owned();
-            projects.push(ends(&mut host, &id).await);
+            let clone = ends(&mut host, &id).await;
+            assert!(clone.error.is_none(), "{clone:?}");
+            projects.push(clone.project.expect("a project"));
         }
         assert_eq!(projects[0], projects[1], "the project's own copy is used again");
-        let read = call(&mut host, "getProjectSettings", json!({"project": projects[0]})).await;
+        let read = asks(&mut host, "getProjectSettings", json!({"project": projects[0]})).await;
         assert_eq!(read["ok"]["project"]["cloud"], "prj_1", "{read}");
         assert_eq!(read["ok"]["project"]["name"], "Shop-2");
         assert_eq!(
@@ -179,18 +195,116 @@ fn a_cloned_project_is_linked_and_never_takes_a_folder_that_holds_something_else
     });
 }
 
-/// The project that clone `id` became.
-async fn ends(host: &mut Host, id: &str) -> Value {
+/// Clone `id` once it ended.
+async fn ends(host: &mut Host, id: &str) -> ProjectClone {
     for _ in 0..500 {
         let clones = host.server.api.project_clones();
         let clone = clones.iter().find(|clone| clone.id == id).expect("the clone");
-        assert!(clone.error.is_none(), "{clone:?}");
-        if let Some(project) = &clone.project {
-            return json!(project);
+        if clone.state != CloneState::Running {
+            return clone.clone();
         }
-        // The setup's shell works outside the test's clock.
+        // git and the setup's shell work outside the test's clock.
         std::thread::sleep(std::time::Duration::from_millis(20));
         host.settle().await;
     }
     panic!("the clone never ended");
+}
+
+/// Makes GitHub a folder of this computer, `github`, for the engine's own git. Its `gh` knows every repository.
+#[cfg(unix)]
+fn github_is_here(host: &Host) -> std::path::PathBuf {
+    use nexus_workbench::process::write_fake_script;
+
+    let home = host.folder().parent().expect("the home folder");
+    let (github, programs) = (home.join("github"), home.join("programs"));
+    let paths = std::env::var_os("PATH").expect("a PATH");
+    let mut gits = std::env::split_paths(&paths).map(|folder| folder.join("git"));
+    let git = gits.find(|git| git.is_file()).expect("git");
+    let git = format!(
+        "#!/bin/sh\nexec '{}' -c 'url.file://{}/.insteadOf=https://github.com/' \"$@\"\n",
+        git.display(),
+        github.display()
+    );
+    write_fake_script(&programs.join("git"), &git);
+    std::fs::remove_file(home.join(BareMachine::GH)).expect("the gh that refuses");
+    let gh = r#"#!/bin/sh
+case "$1 $2" in
+"repo view") printf '{"name":"%s","url":"https://github.com/%s"}' "${3#*/}" "$3" ;;
+*) exit 1 ;;
+esac
+"#;
+    write_fake_script(&home.join(BareMachine::GH), gh);
+    github
+}
+
+/// A repository `acme/<name>` on the GitHub of [`github_is_here`].
+#[cfg(unix)]
+fn on_github(github: &std::path::Path, name: &str) {
+    let repository = github.join(format!("acme/{name}.git"));
+    std::fs::create_dir_all(&repository).expect("a folder");
+    git(&repository, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(repository.join("README.md"), name).expect("a file");
+    git(&repository, &["add", "."]);
+    let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    git(&repository, &[&who[..], &["commit", "-qm", "one"]].concat());
+}
+
+/// Rust finds no script for `git` on Windows.
+#[cfg(unix)]
+#[test]
+fn a_second_clone_takes_only_the_repository_that_failed() {
+    on_a_still_clock(async {
+        let url = gateway().await;
+        let (mut host, _) = service(&url, true).await;
+        let github = github_is_here(&host);
+        on_github(&github, "web");
+        let into = host.folder().join("copies");
+        let clone = |key: &str| json!({"cloud": "prj_two", "into": into, "idempotencyKey": key});
+        let states = |clone: &ProjectClone| -> Vec<(String, RepositoryCloneState)> {
+            let repositories = clone.repositories.iter();
+            repositories
+                .map(|one| (one.source.clone(), one.state.clone()))
+                .collect()
+        };
+        let (web, api) = ("acme/web".to_owned(), "acme/api".to_owned());
+
+        let started = asks(&mut host, "cloneCloudProject", clone("k-1")).await;
+        let id = started["ok"]["clone"]["id"].as_str().expect("an id").to_owned();
+        let half = ends(&mut host, &id).await;
+        assert_eq!(half.state, CloneState::Failed);
+        let (done, failed) = (RepositoryCloneState::Done, RepositoryCloneState::Failed);
+        assert_eq!(
+            states(&half),
+            [(web.clone(), done.clone()), (api.clone(), failed)],
+            "{half:?}"
+        );
+        assert!(half.repositories[1].error.is_some());
+        let listed = call(&mut host, "listProjects", json!({})).await;
+        assert_eq!(listed["ok"]["projects"], json!([]), "half a project is no project");
+
+        // The person works in the one that is there. A second clone of it would lose this.
+        std::fs::write(into.join("Two/web/work.txt"), "mine").expect("a file");
+        std::fs::remove_dir_all(github.join("acme/web.git")).expect("the first repository goes away");
+        on_github(&github, "api");
+        let started = asks(&mut host, "cloneCloudProject", clone("k-2")).await;
+        let id = started["ok"]["clone"]["id"].as_str().expect("an id").to_owned();
+        let whole = ends(&mut host, &id).await;
+        assert_eq!(states(&whole), [(web, done.clone()), (api, done)], "{whole:?}");
+        assert_eq!((&whole.state, &whole.error), (&CloneState::Done, &None));
+        let read = |file: &str| std::fs::read_to_string(into.join("Two").join(file)).expect("the file");
+        assert_eq!(
+            (read("web/work.txt"), read("api/README.md")),
+            ("mine".into(), "api".into())
+        );
+        let mut names: Vec<_> = std::fs::read_dir(into.join("Two"))
+            .expect("the folder")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["api", "web"], "no hidden folder stays");
+        let project = whole.project.expect("a project");
+        let listed = call(&mut host, "listProjects", json!({})).await;
+        assert_eq!(listed["ok"]["projects"][0]["id"], *project);
+        assert_eq!(listed["ok"]["projects"][0]["cloud"], "prj_two");
+    });
 }

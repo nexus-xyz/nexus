@@ -91,7 +91,7 @@ fn a_clone_that_half_failed_continues_and_keeps_what_was_there() {
         "acme/Web" => Err("no access".to_owned()),
         _ => github(source, made, hear),
     };
-    assert_eq!(clone_all(&folder, &shop(), ".nexus-clone-1", &no_web, &hear), Ok(false));
+    assert_eq!(clone_all(&folder, &shop(), "1", &no_web, &hear), Ok(false));
     assert_eq!(heard.take(), [(0, Err("no access".to_owned())), (1, Ok(()))]);
     assert_eq!(names(&folder), ["api"], "the hidden folder went away");
 
@@ -100,10 +100,7 @@ fn a_clone_that_half_failed_continues_and_keeps_what_was_there() {
         assert_eq!(source, "acme/Web");
         github(source, made, hear)
     };
-    assert_eq!(
-        clone_all(&folder, &shop(), ".nexus-clone-2", &only_web, &hear),
-        Ok(true)
-    );
+    assert_eq!(clone_all(&folder, &shop(), "2", &only_web, &hear), Ok(true));
     assert_eq!(names(&folder), ["Web", "api"]);
     assert_eq!(
         std::fs::read_to_string(folder.join("api/work.txt")).expect("the file"),
@@ -121,7 +118,7 @@ fn a_folder_that_comes_while_git_works_stays() {
         std::fs::write(place.join("work.txt"), "mine").expect("a file");
         github(source, made, hear)
     };
-    let all = clone_all(&folder, &shop()[..1], ".nexus-clone-1", &meanwhile, &|_, _| {});
+    let all = clone_all(&folder, &shop()[..1], "1", &meanwhile, &|_, _| {});
     assert_eq!(all, Ok(false));
     assert_eq!(names(&folder), ["Web"]);
     assert_eq!(names(&place), ["work.txt"]);
