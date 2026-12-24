@@ -17,8 +17,8 @@ use serde_json::Value;
 use nexus_desktop_ui::format::share_percent;
 
 use super::usage::{
-    Me, Report, Spend, amount, budget_text, card_head, cents, encode, hue, iso_day, kpi, load_of, meter, month_name,
-    next_month, query, share, short_date, short_model, today,
+    Me, Report, Spend, amount, budget_text, card_head, encode, hue, iso_day, kpi, load_of, meter, month_name,
+    next_month, projected_text, query, share, short_date, short_model, spend_text, today,
 };
 use super::{Ctx, Load, PageId, palette, ui};
 use crate::library::chrono_lite;
@@ -501,6 +501,33 @@ fn versus(today: u64, yesterday: u64) -> String {
     }
 }
 
+/// The budget card's line: what is spent, its share, and when the budget starts again.
+fn budget_note(spent: f64, used: f64, resets: &str) -> String {
+    format!(
+        "{} used · {} · resets {}",
+        spend_text(spent),
+        share_percent(used),
+        short_date(resets)
+    )
+}
+
+/// What a session cost: an estimate on a personal plan, else the sum of its calls. A dash when it is not known.
+fn session_cost(session: &Session, spent: Option<f64>) -> String {
+    if session.via == "subscription" {
+        session.estimated.map(|cost| {
+            let text = projected_text(cost);
+            if text.starts_with('<') {
+                text
+            } else {
+                format!("~{text}")
+            }
+        })
+    } else {
+        spent.map(spend_text)
+    }
+    .unwrap_or_else(|| "–".into())
+}
+
 /// An error rate as the hero shows it: one decimal under 10%.
 fn rate_text(rate: f64) -> String {
     let value = rate * 100.;
@@ -769,7 +796,7 @@ impl OverviewPage {
                 // A member's answer has no budget: what is left for them.
                 None => kpi(
                     "Left for you",
-                    cents(spend.remaining.max(0.)),
+                    spend_text(spend.remaining.max(0.)),
                     spend
                         .resets_at
                         .as_deref()
@@ -788,19 +815,14 @@ impl OverviewPage {
                     let card = kpi(
                         format!("Org budget · {month}"),
                         if budget > 0. {
-                            format!("{} left of {}", cents(spend.remaining), budget_text(budget))
+                            format!("{} left of {}", spend_text(spend.remaining), budget_text(budget))
                         } else {
                             "No budget set".into()
                         },
                         if budget > 0. {
-                            format!(
-                                "{} used · {} · resets {}",
-                                cents(spend.spent),
-                                share_percent(used),
-                                short_date(&resets)
-                            )
+                            budget_note(spend.spent, used, &resets)
                         } else {
-                            format!("{} spent", cents(spend.spent))
+                            format!("{} spent", spend_text(spend.spent))
                         },
                         palette,
                     );
@@ -1000,7 +1022,7 @@ impl OverviewPage {
                         .child(div().text_size(px(11.)).text_color(palette.faint).child(format!(
                             "{} · {}",
                             calls_word(model.calls),
-                            cents(model.cost)
+                            spend_text(model.cost)
                         ))),
                 )
             }));
@@ -1315,17 +1337,7 @@ impl OverviewPage {
                     .unwrap_or_else(|| "–".into()),
                 _ => "–".into(),
             };
-            let cost = if session.via == "subscription" {
-                session
-                    .estimated
-                    .map(|e| format!("~{}", cents(e)))
-                    .unwrap_or_else(|| "–".into())
-            } else {
-                spent
-                    .get(session.id.as_str())
-                    .map(|c| cents(*c))
-                    .unwrap_or_else(|| "–".into())
-            };
+            let cost = session_cost(session, spent.get(session.id.as_str()).copied());
             let dot = match hues.get(&session.model) {
                 Some(slot) => hue(slot.unwrap_or(0), palette),
                 None => palette.faint,
@@ -1501,6 +1513,34 @@ mod tests {
         assert_eq!(blocked.model.as_deref(), Some("claude-opus-5.5"));
         // The label opens the person's limit in Usage › Limits.
         assert_eq!(blocked.row, crate::limit_stop::PERSON_ROW);
+    }
+
+    #[test]
+    fn spend_under_a_cent_is_exact_and_only_an_estimate_is_a_bound() {
+        assert_eq!(
+            budget_note(0.002814, 0.00002814, "2027-01-01T00:00:00Z"),
+            "$0.002814 used · 0.0% · resets Jan 1"
+        );
+        let mut session = Session {
+            id: "s1".into(),
+            agent: "claude".into(),
+            model: "anthropic/claude-haiku-5.5".into(),
+            via: "gateway".into(),
+            access: None,
+            person: "ana@x.io".into(),
+            status: "succeeded".into(),
+            started_at: "2026-11-05T10:00:00Z".into(),
+            duration_ms: None,
+            estimated: Some(0.004),
+        };
+        assert_eq!(session_cost(&session, Some(0.000223)), "$0.000223");
+        assert_eq!(session_cost(&session, Some(1.5)), "$1.50");
+        assert_eq!(session_cost(&session, Some(0.)), "$0.00");
+        assert_eq!(session_cost(&session, None), "–");
+        session.via = "subscription".into();
+        assert_eq!(session_cost(&session, Some(9.)), "<$0.01");
+        session.estimated = Some(1.234);
+        assert_eq!(session_cost(&session, None), "~$1.23");
     }
 
     #[test]

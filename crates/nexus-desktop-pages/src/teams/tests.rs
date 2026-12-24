@@ -50,7 +50,7 @@ fn reads_a_team_s_spend() {
     }));
     assert_eq!(spend.spent, Some(12.504), "the decimal twin first");
     assert_eq!(spend.calls, 1204);
-    assert_eq!(super::spent_text(spend.people[0].1), "<$0.01");
+    assert_eq!(super::spent_text(spend.people[0].1), "$0.001");
     assert_eq!(super::spent_text(spend.people[1].1), "$3.00");
 }
 
