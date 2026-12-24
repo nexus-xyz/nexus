@@ -613,7 +613,7 @@ pub(super) fn field_box(input: &Entity<InputState>, width: Option<f32>, disabled
         .px(px(10.))
         .rounded(px(8.))
         .border_1()
-        .border_color(palette.border)
+        .border_color(palette.control_ring(true))
         .bg(palette.raised)
         .text_size(px(13.))
         .text_color(palette.foreground)
