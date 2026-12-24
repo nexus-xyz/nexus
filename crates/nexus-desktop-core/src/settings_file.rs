@@ -51,6 +51,14 @@ impl SettingsFile {
     pub fn change<T>(&self, change: impl FnOnce(&mut Settings) -> Result<T, String>) -> Result<(Settings, T), String> {
         self::change(&self.path, Lock::Needed, change)
     }
+
+    /// [`change_with_rollback`], never without the lock.
+    pub fn change_with_rollback<T, F: FnOnce() -> Result<(), String>>(
+        &self,
+        change: impl FnOnce(&mut Settings) -> Result<(T, F), String>,
+    ) -> Result<(Settings, T), String> {
+        self::change_with_rollback(&self.path, Lock::Needed, change)
+    }
 }
 
 /// Changes the settings at `path`. `change` checks its input first, and refuses with a reason for the person: then

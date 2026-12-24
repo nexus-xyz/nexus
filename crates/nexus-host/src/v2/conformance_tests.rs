@@ -393,6 +393,18 @@ impl Host {
         file
     }
 
+    /// Gives the service the list of MCP servers in the shared settings. Answers their file, and the store of the
+    /// values.
+    pub(super) fn keeps_servers(&self) -> (SettingsFile, nexus_desktop_core::secrets::Vault) {
+        let file = SettingsFile {
+            path: self.root.path().join("settings.json"),
+        };
+        let vault = nexus_desktop_core::secrets::Vault::Memory(Default::default());
+        let own = crate::own_mcp::OwnServers::new(file.clone(), vault.clone());
+        self.server.local.as_ref().expect("the service").set_own_servers(own);
+        (file, vault)
+    }
+
     /// Makes it the service on a person's computer that nobody signed in.
     pub(super) fn signs_out(&mut self) {
         let server = Arc::get_mut(&mut self.server).expect("no client yet");
@@ -689,6 +701,10 @@ fn the_host_plays_every_scenario_it_offers() {
                 // A cloud machine has none of these settings.
                 host.signs_out();
                 host.keeps_settings(nexus_desktop_core::policy::Policy::default);
+            }
+            if scenario.name == "mcp-servers" {
+                host.signs_out();
+                host.keeps_servers();
             }
             if scenario.name == "schedules" {
                 host.install_claude();

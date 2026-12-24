@@ -31,6 +31,7 @@ mod engine_settings;
 mod extras;
 mod lists;
 mod machines;
+mod mcp_servers;
 mod own_computer;
 mod project_settings;
 mod projects;
@@ -182,6 +183,7 @@ pub struct FakeServer {
     clones: BTreeMap<String, ProjectClone>,
     /// `None`: the person changed none.
     settings: Option<nexus_protocol::engine_settings::EngineSettings>,
+    mcp: Vec<nexus_protocol::mcp_servers::McpServer>,
     schedules: Vec<SetupSchedule>,
     schedule_counter: u64,
     /// The tools that wait for an app.
@@ -259,6 +261,7 @@ impl FakeServer {
                 Feature::DeleteFile,
                 Feature::Machines,
                 Feature::EngineSettings,
+                Feature::McpServers,
                 Feature::Schedules,
                 Feature::Agents,
                 Feature::AgentAccounts,

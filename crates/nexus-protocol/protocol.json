@@ -291,6 +291,42 @@
       }
     },
     {
+      "name": "listMcpServers",
+      "summary": "The person's own MCP servers on this computer.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "mcpServers",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/McpServers"
+      }
+    },
+    {
+      "name": "changeMcpServer",
+      "summary": "Adds, changes, turns on or off, or removes one MCP server. Answers the whole list.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "mcpServers",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ChangeMcpServerArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/McpServers"
+      }
+    },
+    {
       "name": "listSchedules",
       "summary": "The scheduled sessions of the engine's computer.",
       "level": "internal",
@@ -3535,6 +3571,21 @@
         "idempotencyKey"
       ]
     },
+    "ChangeMcpServerArgs": {
+      "type": "object",
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/McpServerChange"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "change",
+        "idempotencyKey"
+      ]
+    },
     "ChangePullRequestArgs": {
       "type": "object",
       "properties": {
@@ -4510,6 +4561,7 @@
         "deleteFile",
         "machines",
         "engineSettings",
+        "mcpServers",
         "mergeBack",
         "agents",
         "agentAccounts"
@@ -6452,6 +6504,249 @@
         }
       },
       "description": "`machinesChanged`: the person's machines, in the same way as `sessionsChanged`."
+    },
+    "McpProblem": {
+      "type": "string",
+      "enum": [
+        "name",
+        "plugin"
+      ],
+      "x-nexus-open": true
+    },
+    "McpRun": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "command"
+            },
+            "command": {
+              "type": "string"
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "command"
+          ],
+          "description": "A program that the agent starts on this computer."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "url"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "description": "A server on the web, over streamable HTTP."
+        }
+      ]
+    },
+    "McpSecret": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "saved": {
+          "type": "boolean",
+          "description": "A value is saved. Without one the server starts, and this variable or header is missing."
+        }
+      },
+      "required": [
+        "name",
+        "saved"
+      ],
+      "description": "An environment variable of a command, or a header of a URL. No answer has its value."
+    },
+    "McpSecretInput": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "It goes to the computer's credential store. Absent or empty: the saved one stays."
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "McpServer": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Its id too: no other server has it, in any case."
+        },
+        "on": {
+          "type": "boolean",
+          "description": "The person's switch. An agent starts without the servers that are off."
+        },
+        "runs": {
+          "$ref": "#/$defs/McpRun"
+        },
+        "secrets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpSecret"
+          }
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpProblem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Agents do not get this server, whatever `on` says. Absent: nothing is wrong."
+        }
+      },
+      "required": [
+        "name",
+        "on",
+        "runs",
+        "secrets"
+      ]
+    },
+    "McpServerChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "add"
+            },
+            "server": {
+              "$ref": "#/$defs/McpServerInput"
+            }
+          },
+          "required": [
+            "kind",
+            "server"
+          ],
+          "description": "The new server is on."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "replace"
+            },
+            "name": {
+              "type": "string"
+            },
+            "server": {
+              "$ref": "#/$defs/McpServerInput"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "server"
+          ],
+          "description": "It stays on or off. With another name it starts with no saved values: send them again."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "turn"
+            },
+            "name": {
+              "type": "string"
+            },
+            "on": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "on"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "remove"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "description": "Its saved values go too."
+        }
+      ],
+      "description": "A change of one server, by its name. The other servers stay."
+    },
+    "McpServerInput": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "From 1 to 64 letters, digits, `-` and `_`."
+        },
+        "runs": {
+          "$ref": "#/$defs/McpRun"
+        },
+        "secrets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpSecretInput"
+          },
+          "description": "All of them: a secret that is not here goes, with its value."
+        }
+      },
+      "required": [
+        "name",
+        "runs"
+      ]
+    },
+    "McpServers": {
+      "type": "object",
+      "properties": {
+        "servers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpServer"
+          }
+        }
+      },
+      "required": [
+        "servers"
+      ]
     },
     "MergeHow": {
       "type": "string",
