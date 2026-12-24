@@ -3684,13 +3684,20 @@ impl Workbench {
             && live.state().connection.selected_account != summary.account
     }
 
+    /// Whether a session of `agent` on its plan can go on with another account once it has started.
+    pub fn moves_sessions(agent: SessionAgent) -> bool {
+        harness::harness(agent)
+            .accounts()
+            .is_some_and(|folders| folders.moves_running_session)
+    }
+
     /// A pick for this session ([`ThreadPatch::account`]): a plan session whose agent can move once started, onto an
     /// account still on this computer. A session that has not started yet starts on the New session account.
     fn check_account_pick(&self, summary: &ThreadSummary, account: &Option<String>) -> Result<()> {
-        let Some(folders) = Self::plan_accounts(summary) else {
+        if Self::plan_accounts(summary).is_none() {
             return Err("This session does not run on a plan account.".into());
-        };
-        if !folders.moves_running_session {
+        }
+        if !Self::moves_sessions(summary.agent) {
             return Err("This agent keeps one account for the whole session. Pick another for new sessions.".into());
         }
         let record = self.record(&summary.id)?;

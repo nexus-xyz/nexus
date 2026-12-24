@@ -69,6 +69,8 @@ pub(super) struct Started {
 #[derive(Default)]
 pub(super) struct Played {
     missing: bool,
+    /// Claude Code is here too, on its plan.
+    pub(super) claude: bool,
     plans: Vec<PlanUsage>,
     asked: Vec<Ask>,
     pub(super) folder: Option<PathBuf>,
@@ -98,13 +100,19 @@ impl WatchSettings for Kept {
     }
 }
 
-/// What Codex answers next, and what it was asked. No other agent is here.
+/// What Codex answers next, and what it was asked. No other agent is here, unless `claude` says so.
 #[derive(Clone, Default)]
 pub(super) struct Codex(pub(super) Arc<Mutex<Played>>);
 
 impl Programs for Codex {
     fn read(&self, _: &Server, agent: SessionAgent, ask: Ask) -> Reading {
         let mut played = self.0.lock().expect("the stand-in");
+        if agent == SessionAgent::Claude && played.claude {
+            return Reading {
+                local: local(agent, Some(local_agents::Login::Plan)),
+                plans: Vec::new(),
+            };
+        }
         if agent != SessionAgent::Codex || played.missing {
             return missing(agent);
         }

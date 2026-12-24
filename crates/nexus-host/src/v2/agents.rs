@@ -10,14 +10,15 @@ use std::time::Duration;
 use futures::channel::mpsc::UnboundedReceiver;
 use nexus_client::local_agents::{self, LocalAgent};
 use nexus_protocol::agents::{
-    AccountState, AgentAccount, AgentInstall, AgentStatus, AgentsChanged, CheckAgentsArgs, InstallState, PlanLimit,
-    PlanResets, WatchAgentsArgs,
+    AccountState, AgentAbility, AgentAccount, AgentInstall, AgentStatus, AgentsChanged, CheckAgentsArgs, InstallState,
+    PlanLimit, PlanResets, WatchAgentsArgs,
 };
 use nexus_protocol::args::{Empty, WatchAnswer};
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops;
 use nexus_protocol::wire::Time;
+use nexus_workbench::Workbench;
 use nexus_workbench::agent_login::{Event, Runner};
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::harness::harness;
@@ -201,6 +202,10 @@ impl Agents {
             let mut shown = held.shown(server, agent);
             if offered(server, client.peer) {
                 shown.can = held.can(server, agent, settings);
+            }
+            // The session's own call moves it, so this needs no say over the accounts.
+            if held.installed() && Workbench::moves_sessions(agent) {
+                shown.can.push(AgentAbility::MoveSession);
             }
             shown
         };
