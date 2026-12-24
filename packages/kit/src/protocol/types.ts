@@ -1465,13 +1465,20 @@ export type ResolveSessionStartAnswer = {
 export type RestoreSessionFilesAnswer = {
   /** How many files changed, or would change. */
   files: number;
+  /**
+   * New files that stay, for nothing shows that the agent made them as they are: their paths in the session's
+   * folder, 200 at most. Without it, none stays.
+   */
+  stayed?: string[];
+  /** How many stay. */
+  stayedCount?: number;
 };
 
 export type RestoreSessionFilesArgs = {
   session: string;
   /** The `turnEnd` event whose files come back: its `seq`. */
   after: Seq;
-  /** Only counts the files. */
+  /** Only counts the files, and names those that would stay. */
   dryRun?: boolean;
   idempotencyKey: string;
 };

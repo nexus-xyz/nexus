@@ -6368,6 +6368,19 @@
           "format": "uint32",
           "minimum": 0,
           "description": "How many files changed, or would change."
+        },
+        "stayed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "New files that stay, for nothing shows that the agent made them as they are: their paths in the session's\nfolder, 200 at most. Without it, none stays."
+        },
+        "stayedCount": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many stay."
         }
       },
       "required": [
@@ -6386,7 +6399,7 @@
         },
         "dryRun": {
           "type": "boolean",
-          "description": "Only counts the files."
+          "description": "Only counts the files, and names those that would stay."
         },
         "idempotencyKey": {
           "type": "string"

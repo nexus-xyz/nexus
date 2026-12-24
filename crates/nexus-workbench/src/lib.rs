@@ -109,6 +109,8 @@ pub mod link_menu;
 pub mod link_revokes;
 pub mod linked;
 pub mod machine_awake;
+mod made_files;
+pub use made_files::WentBack;
 pub use nexus_session_types::markdown_indent;
 pub use nexus_session_types::markdown_newline;
 pub mod mcp_bridge;
@@ -2108,8 +2110,8 @@ fn reverted_spans(events: &[StoredEvent]) -> Vec<(i64, i64)> {
 
 /// Put before the next message when the agent can't forget the reverted turns itself.
 const REVERT_NOTE: &str = "(Note from the Nexus app: the person reverted this folder's files to how they were after an \
-earlier turn of this conversation. The changes made in the turns after it are gone; check the files before relying on \
-them.)";
+earlier turn of this conversation. The changes made in the turns after it are gone, but some new files can still be \
+there; check the files before relying on them.)";
 
 /// The most of a diff shown at once.
 pub const MAX_DIFF: usize = 2 << 20;
@@ -5292,13 +5294,9 @@ impl Workbench {
 
     /// How many files [`Workbench::revert_to_turn`] would change, for the person to confirm.
     /// Waits for the turn's checkpoint ref to finish writing before validating it.
-    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<u32> {
+    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<WentBack> {
         self.checkpoint_written(thread_id).await;
-        let (dir, target) = self.revert_target(thread_id, turn)?;
-        let plan = nexus_task::spawn_blocking(move || git::revert_plan(&dir, &target))
-            .await
-            .map_err(|error| error.to_string())??;
-        Ok(plan.len() as u32)
+        self.plan_back(thread_id, turn)?.take(false).await
     }
 
     /// Puts the session's files back as they were when the turn ending at event `turn` ended (its checkpoint), and
@@ -5306,8 +5304,9 @@ impl Workbench {
     /// resumes its conversation only up to that turn (`--resume-session-at`), Codex drops the later turns
     /// (`thread/revert`). Where the log holds no such point (turns from before this existed), the next message tells
     /// the agent instead. Refused while a turn runs or the agent has background work. A live agent between turns is
-    /// stopped first, so the next message starts it again from the reverted point. Returns how many files changed.
-    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<u32> {
+    /// stopped first, so the next message starts it again from the reverted point. A new file goes only when the log
+    /// shows that the agent made it, and it did not change since: the others stay, and the answer names them.
+    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<WentBack> {
         // A turn's end reaches the log before its checkpoint ref exists. Validate after that write, including busy state.
         self.checkpoint_written(thread_id).await;
         // A subsession whose turn just ended holds the revert until what its branch changed is measured.
@@ -5327,7 +5326,7 @@ impl Workbench {
         }
         self.refuse_revert_with_crew(thread_id)?;
         self.refuse_revert_with_kept(thread_id)?;
-        let (dir, target) = self.revert_target(thread_id, turn)?;
+        let plan = self.plan_back(thread_id, turn)?;
         // Until the revert is logged, a message to the session is refused: it would start the agent while its files
         // are rewritten, and before the log asks it to rewind.
         let _reverting = Reverting::hold(self, thread_id)?;
@@ -5341,10 +5340,8 @@ impl Workbench {
         if busy(self)? {
             return Err("The agent started working again. Wait for the turn to end, then revert.".into());
         }
-        let files = nexus_task::spawn_blocking(move || git::revert_files(&dir, &target))
-            .await
-            .map_err(|error| error.to_string())??;
-        let files = files as u32;
+        let back = plan.take(true).await?;
+        let files = back.files;
         self.store().disarm_result_resume(thread_id)?;
         let logged = self.append(thread_id, WbEvent::Revert { turn, files })?;
         // The agent forgets the results it read in the reverted turns: they are pending again.
@@ -5357,7 +5354,7 @@ impl Workbench {
             let refname = format!("{}{:010}r", checkpoint_prefix(thread_id), logged.seq);
             let _ = nexus_task::spawn_blocking(move || git::checkpoint(&dir, &refname)).await;
         }
-        Ok(files)
+        Ok(back)
     }
 
     /// The session's folder and the checkpoint of the turn ending at event `turn`, if it can be reverted to: a turn

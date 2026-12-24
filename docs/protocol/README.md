@@ -644,7 +644,11 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
 - `stopSessionSetup` ends the project's setup script, and the first message goes to the agent. Without a script that runs,
   it does nothing.
 - `restoreSessionFiles` puts the files back as they were at the end of the turn `after`, and the agent forgets the later
-  turns. It is refused while the agent works. With `dryRun: true` it only counts the files.
+  turns. It is refused while the agent works. With `dryRun: true` it only says what would happen.
+  - A new file goes when the session's events show that the agent made it, and it is still as the agent left it.
+  - Every other new file stays, also one that a command made. `stayed` names 200 of them at most, and `stayedCount` says
+    how many there are.
+  - When a file that stays is where an older one must come back, the call is refused and nothing changes.
 - `changeSessionWorktree` takes `move` or `remove`, and answers the row.
   `move` takes the changes that are not committed along, and leaves the project's folder clean.
   `remove` is refused when work would be lost.
