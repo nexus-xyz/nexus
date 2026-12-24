@@ -55,6 +55,7 @@ pub mod pdf_export;
 mod pdf_export_syntax;
 pub mod pdf_find;
 mod pdf_history;
+pub mod pdf_import;
 mod pdf_labels;
 pub mod pdf_layout;
 pub mod pdf_notes;

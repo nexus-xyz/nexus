@@ -151,7 +151,7 @@ fn name(bytes: &[u8]) -> String {
 
 /// An object read by hayro, written again: references and nested containers as their raw bytes. None for a stream,
 /// which a dictionary cannot hold directly.
-fn value(object: &MaybeRef<Object<'_>>) -> Option<String> {
+pub(crate) fn value(object: &MaybeRef<Object<'_>>) -> Option<String> {
     Some(match object {
         MaybeRef::Ref(at) => format!("{} {} R", at.obj_number, at.gen_number),
         MaybeRef::NotRef(object) => match object {
@@ -181,7 +181,7 @@ fn value(object: &MaybeRef<Object<'_>>) -> Option<String> {
 
 /// A dictionary read by hayro, written again entry by entry, except the keys in `skip`. None when an entry cannot be
 /// read, rather than a dictionary with one missing.
-fn dict_text_without(dict: &Dict<'_>, skip: &[&str]) -> Option<String> {
+pub(crate) fn dict_text_without(dict: &Dict<'_>, skip: &[&str]) -> Option<String> {
     let mut entries = Vec::new();
     let mut seen = 0;
     for (key, entry) in dict.entries() {
@@ -778,8 +778,15 @@ pub fn save_copy(opened: &[u8], source: &Path, copy: &Path, annotations: &[Annot
 
 /// Every annotation of `bytes` in the reader's terms, read back with hayro, the replied-to by their `/NM`.
 pub fn read_annotations(bytes: &[u8]) -> Result<Vec<Annotation>, String> {
+    read_marks(bytes).map(|(annotations, _)| annotations)
+}
+
+/// As `read_annotations`, and how many annotations of a kind notes never use (a square, a stamp, a line, a squiggle…)
+/// it passed over. Links, pop-ups and form fields are not marks and are not counted.
+pub fn read_marks(bytes: &[u8]) -> Result<(Vec<Annotation>, usize), String> {
     let pdf = Pdf::new(Arc::new(bytes.to_vec())).map_err(|_| "unreadable".to_string())?;
     let mut found: Vec<(Option<u32>, Option<u32>, Annotation)> = Vec::new();
+    let mut other = 0;
     for (n, page) in pdf.pages().iter().enumerate() {
         let back = page.initial_transform(true).to_kurbo();
         let Some(annots) = page.raw().get::<Array<'_>>(b"Annots") else {
@@ -796,7 +803,11 @@ pub fn read_annotations(bytes: &[u8]) -> Result<Vec<Annotation>, String> {
                 Some("Ink") => Subtype::Ink,
                 Some("Highlight") => Subtype::Highlight,
                 Some("Underline") => Subtype::Underline,
-                _ => continue,
+                Some("Link" | "Popup" | "Widget") | None => continue,
+                Some(_) => {
+                    other += 1;
+                    continue;
+                }
             };
             let to_reader = |x: f32, y: f32| {
                 let p = back * Point::new(f64::from(x), f64::from(y));
@@ -868,13 +879,14 @@ pub fn read_annotations(bytes: &[u8]) -> Result<Vec<Annotation>, String> {
         .iter()
         .filter_map(|(own, _, annotation)| Some(((*own)?, annotation.name.clone())))
         .collect();
-    Ok(found
+    let annotations = found
         .into_iter()
         .map(|(_, parent, mut annotation)| {
             annotation.in_reply_to = parent.and_then(|id| names.get(&id).cloned());
             annotation
         })
-        .collect())
+        .collect();
+    Ok((annotations, other))
 }
 
 #[cfg(test)]
