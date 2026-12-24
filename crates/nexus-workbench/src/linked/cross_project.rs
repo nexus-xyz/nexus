@@ -176,7 +176,7 @@ impl Workbench {
         if stays_in_root(caller_project, project, root_project) {
             return Ok(());
         }
-        let trusted = self.store().claude_trust(&project.id)? == Some(true);
+        let trusted = self.project_trust(&project.id)? == Some(true);
         project_verdict(caller_project, project, root_project, cross_project, trusted)
     }
 

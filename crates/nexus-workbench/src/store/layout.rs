@@ -29,7 +29,10 @@ pub(crate) struct Step {
 }
 
 /// The changes since layout 1, oldest first: the first one makes layout 2. Released steps never change or move.
-pub(crate) const STEPS: &[Step] = &[];
+pub(crate) const STEPS: &[Step] = &[Step {
+    min_writer: 1,
+    run: super::claude_trust::by_repository,
+}];
 
 const FIRST: i64 = 1;
 /// The copies kept beside the file.

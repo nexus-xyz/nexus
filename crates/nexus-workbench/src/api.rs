@@ -1254,8 +1254,7 @@ impl Api {
             }
             "wb_project_claude_trust" => {
                 let a: ProjectArg = args_of(name, args)?;
-                let wb = self.wb.clone();
-                json(blocking(move || wb.claude_trust(&a.project_id)).await)
+                json(self.wb.claude_trust_now(a.project_id).await)
             }
             "wb_project_claude_trust_set" => {
                 #[derive(Deserialize)]

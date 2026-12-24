@@ -6778,14 +6778,10 @@ impl Workbench {
         let review = self
             .worktree_of(&record)
             .is_some_and(|worktree| worktree.review.is_some());
-        let trust = self.claude_trust_launch(
-            record.summary.agent,
-            &project,
-            &cwd,
-            review,
-            &events,
-            &record.summary.id,
-        );
+        let agent = record.summary.agent;
+        let trust = self
+            .claude_trust_start(agent, &project, &cwd, review, &events, &record.summary.id)
+            .await;
         // Shared memory follows the project's Memory choice, and a review keeps to its repository.
         let memory_sharing = self.memory_sharing_launch(&project, review);
         // The project's synced memory as it stands now (project_memory_launch.rs). A review keeps to its repository.
@@ -6899,7 +6895,7 @@ impl Workbench {
         let sandbox = is_agy && self.inner.host.antigravity_sandbox();
         let agy_auto_offered = is_agy.then(|| self.agy_auto(&record.summary.account)).flatten();
         let mut args = driver::args(agent, &run, sandbox, agy_auto_offered);
-        args.extend(trust.args);
+        claude_trust::add_args(&mut args, trust.args);
         let antigravity_launch =
             is_agy.then(|| harness::antigravity::LaunchSettings::new(run.mode, sandbox, agy_auto_offered));
         let behavior = harness::harness(agent);

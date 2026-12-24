@@ -1,0 +1,286 @@
+//! What a project's settings turn on by itself, one [`Thing`] each: a hook, a server, a rule that lets something run
+//! unasked. Text is no thing: skills, subagents, slash commands, instructions, ask and deny rules only tell the agent
+//! something or hold it back.
+//!
+//! One walk serves two readers, so that they cannot disagree: the list of things, and a copy of the settings that leaves
+//! some of them out. The walk shows each thing to `keep`; a thing it refuses is left out.
+//!
+//! What this module does not know, cannot read or cannot parse is a thing too. So a settings key that a new version of
+//! an agent adds waits for the person, until it is on one of the lists of plain keys here.
+//!
+//! A thing's id says exactly what runs: its kind, its text, and the content of each file of the project that the text
+//! names (`./setup.sh`). It does not follow such a file further: a script that calls another one, or `npm run x`, keeps
+//! its id when that other file changes.
+
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+
+/// What kind of thing it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    /// A command that runs at a moment of the session.
+    Hook,
+    /// An MCP server, which starts with the session.
+    Server,
+    /// A rule that lets a tool or command run unasked, or a freer start mode.
+    Allow,
+    /// Code that runs inside the agent.
+    Plugin,
+    /// A skill, subagent or slash command that runs something as it loads, or lets something run unasked.
+    Skill,
+    /// Another setting: a variable, a command helper, or one that this version of Nexus does not know.
+    Setting,
+}
+
+/// One thing that a project's settings turn on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Thing {
+    /// The digest of exactly what it runs.
+    pub id: String,
+    pub kind: Kind,
+    /// What the person reads: the command, the rule, or the setting with its value.
+    pub text: String,
+    /// The file it is in, from the session's folder.
+    pub file: String,
+    /// The files of the project that `text` names, from the folder it runs in.
+    pub names: Vec<String>,
+}
+
+/// Decides about one thing. False leaves it out.
+pub(crate) type Keep<'a> = dyn FnMut(Thing) -> bool + 'a;
+
+/// Where a thing is found.
+pub(crate) struct Source<'a> {
+    /// The file's name for the person.
+    pub file: String,
+    /// The folder its commands run in.
+    pub folder: &'a Path,
+}
+
+/// More of a text than this is no command to read in a question.
+const SHOWN: usize = 2000;
+
+impl Source<'_> {
+    pub(crate) fn thing(&self, kind: Kind, text: impl Into<String>, exact: &Value) -> Thing {
+        let mut names = Vec::new();
+        named(exact, self.folder, &mut names);
+        names.sort();
+        names.dedup();
+        let mut digest = Sha256::new();
+        let mut part = |bytes: &[u8]| {
+            digest.update((bytes.len() as u64).to_le_bytes());
+            digest.update(bytes);
+        };
+        part(format!("{kind:?}").as_bytes());
+        part(exact.to_string().as_bytes());
+        for name in &names {
+            part(name.as_bytes());
+            // One that cannot be read has an id of its own, which is not that of any content.
+            match content(&self.folder.join(name)) {
+                Some(content) => part(&content),
+                None => part(b"unreadable"),
+            }
+        }
+        let mut text = text.into();
+        crate::git::cut_at(&mut text, SHOWN);
+        Thing {
+            id: digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect(),
+            kind,
+            text,
+            file: self.file.clone(),
+            names,
+        }
+    }
+
+    /// The whole file as one thing: it does not read as settings.
+    pub(crate) fn whole(&self, kind: Kind, text: &str, bytes: &[u8]) -> Thing {
+        self.thing(kind, text, &Value::String(String::from_utf8_lossy(bytes).into_owned()))
+    }
+}
+
+fn content(path: &Path) -> Option<Vec<u8>> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 16 * 1024];
+    loop {
+        match file.read(&mut buffer).ok()? {
+            0 => return Some(digest.finalize().to_vec()),
+            count => digest.update(&buffer[..count]),
+        }
+    }
+}
+
+/// The files in `folder` that the texts of `value` name, as a shell would split them.
+fn named(value: &Value, folder: &Path, names: &mut Vec<String>) {
+    match value {
+        Value::String(text) => names.extend(words(text).filter_map(|word| inside(word, folder))),
+        Value::Array(items) => items.iter().for_each(|item| named(item, folder, names)),
+        Value::Object(fields) => fields.values().for_each(|field| named(field, folder, names)),
+        _ => {}
+    }
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || "\"'`;&|()<>=,".contains(c))
+        .filter(|word| !word.is_empty())
+}
+
+/// `word` as a file of `folder`, by its path from there: `./x.sh`, `$CLAUDE_PROJECT_DIR/x.sh` and `x.sh` are one file.
+fn inside(word: &str, folder: &Path) -> Option<String> {
+    let word = [
+        "$CLAUDE_PROJECT_DIR",
+        "${CLAUDE_PROJECT_DIR}",
+        "${CLAUDE_PROJECT_DIR:-.}",
+    ]
+    .iter()
+    .find_map(|name| word.strip_prefix(name))
+    .map_or(word, |rest| rest.trim_start_matches('/'));
+    let path = Path::new(word);
+    let path = path.strip_prefix(folder).unwrap_or(path);
+    let mut clean = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(part) => clean.push(part),
+            Component::ParentDir if clean.pop() => {}
+            _ => return None,
+        }
+    }
+    (!clean.as_os_str().is_empty() && folder.join(&clean).is_file()).then(|| clean.to_string_lossy().into_owned())
+}
+
+/// A value that sets something: not null, and not an empty list, object or text.
+pub(crate) fn filled(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        Value::String(text) => !text.is_empty(),
+        _ => true,
+    }
+}
+
+/// A settings file: its fields, or the one thing it is when it does not read. None: there is no such file, or it is
+/// blank.
+pub(crate) fn read(path: &Path, source: &Source) -> Option<Result<Map<String, Value>, Thing>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        // The folder of the file is a file.
+        Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => return None,
+        Err(error) => {
+            let text = format!("Nexus cannot read this file: {error}");
+            return Some(Err(source.whole(Kind::Setting, &text, text.as_bytes())));
+        }
+    };
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return None;
+    }
+    Some(match serde_json::from_slice(&bytes) {
+        Ok(Value::Object(fields)) => Ok(fields),
+        _ => Err(source.whole(Kind::Setting, "Nexus cannot read these settings", &bytes)),
+    })
+}
+
+/// One setting as the person reads it: `env.PATH: "/x"`.
+pub(crate) fn setting(name: &str, value: &Value) -> String {
+    format!("{name}: {value}")
+}
+
+/// A permission rule or a hook without its wrapping, where it is a plain text.
+pub(crate) fn plain(value: &Value) -> String {
+    value.as_str().map_or_else(|| value.to_string(), String::from)
+}
+
+/// The Markdown files of `dir` that the agent loads, some folders deep, and what in it could not be looked at: each
+/// path with its content, or None.
+pub(crate) fn markdown(dir: &Path, only: Option<&str>) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    const DEPTH: u8 = 6;
+    fn walk(dir: &Path, only: Option<&str>, depth: u8, found: &mut Vec<(PathBuf, Option<Vec<u8>>)>) {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => return found.push((dir.to_path_buf(), None)),
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                found.push((dir.to_path_buf(), None));
+                continue;
+            };
+            let path = entry.path();
+            if path.is_dir() {
+                match depth < DEPTH {
+                    true => walk(&path, only, depth + 1, found),
+                    false => found.push((path, None)),
+                }
+                continue;
+            }
+            let wanted = match only {
+                Some(name) => path.file_name().is_some_and(|file| file.eq_ignore_ascii_case(name)),
+                None => path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md")),
+            };
+            if wanted {
+                let text = std::fs::read(&path).ok();
+                found.push((path, text));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(dir, only, 0, &mut found);
+    found.sort();
+    found
+}
+
+/// Why a skill, subagent or slash command is more than text: a field above its text that is not on `plain_keys`, or a
+/// command that runs as it loads (Claude Code and OpenCode both write it with an exclamation mark before a backtick).
+/// None: it is text.
+pub(crate) fn runs(text: &str, plain_keys: &[&str]) -> Option<String> {
+    let bang = text
+        .lines()
+        .find(|line| line.contains("!`") || line.trim_start().starts_with("```!"));
+    if let Some(line) = bang {
+        return Some(line.trim().to_string());
+    }
+    let body = text.trim_start_matches('\u{feff}').trim_start();
+    let mut lines = body.split(['\n', '\r']);
+    if !lines.next()?.trim_end().starts_with("---") {
+        return None;
+    }
+    let mut keyed = false;
+    for line in lines {
+        if line.trim_end() == "---" {
+            return None;
+        }
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        // A deeper line belongs to the key above it.
+        if keyed && (line.starts_with([' ', '\t']) || line.starts_with("- ")) {
+            continue;
+        }
+        let key = line.split_once(':').map(|(key, _)| key.trim_end());
+        match key {
+            Some(key) if plain_keys.contains(&key) => keyed = true,
+            _ => return Some(field(line, body)),
+        }
+    }
+    // It has no end: nobody can say what the agent makes of it.
+    Some("a header that does not end".into())
+}
+
+/// The field that starts at `line` of `text`, with the lines below it that belong to it.
+fn field(line: &str, text: &str) -> String {
+    let mut lines = text.split(['\n', '\r']).skip_while(|other| *other != line);
+    let first = lines.next().unwrap_or(line);
+    let rest = lines.take_while(|line| line.starts_with([' ', '\t']) || line.starts_with("- "));
+    std::iter::once(first).chain(rest).collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+#[path = "things_tests.rs"]
+mod tests;

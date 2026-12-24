@@ -158,7 +158,7 @@ impl Workbench {
                 continue;
             }
             projects.push(Project {
-                claude_trust: store.claude_trust(&project.id)?,
+                claude_trust: store.claude_trust(&project.id, &identity.scope)?,
                 id: project.id,
                 name: project.name,
                 path: project.path,

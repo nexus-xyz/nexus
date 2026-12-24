@@ -20,6 +20,7 @@ pub(crate) const LIMITER: Limiter = Limiter {
     review: "This pull request's own Muse Code config is off",
     changed: "This worktree's Muse Code config differs from the project's",
     scan,
+    loads_text: false,
     turned_on,
 };
 
