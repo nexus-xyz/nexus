@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::claude_things::{levels, server_text};
-use super::things::{Kind, Source, Thing, filled, plain, read, runs, setting};
+use super::things::{Kind, Source, Thing, file_name, filled, plain, read, runs, setting};
 
 const CONFIGS: [&str; 2] = ["opencode.json", "opencode.jsonc"];
 
@@ -75,7 +75,7 @@ pub(crate) fn things(folder: &Path) -> Vec<Thing> {
     let mut found = Vec::new();
     for level in levels(folder) {
         let source = |path: &Path| Source {
-            file: path.strip_prefix(folder).unwrap_or(path).display().to_string(),
+            file: file_name(path, folder),
             folder: &level,
         };
         let dot = level.join(".opencode");

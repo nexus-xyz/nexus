@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use super::things::{Keep, Kind, Source, Thing, filled, markdown, plain, read, runs, setting};
+use super::things::{Keep, Kind, Source, Thing, file_name, filled, markdown, plain, read, runs, setting};
 
 /// The settings that only change how Claude Code looks, writes or which model it takes, or that hold it back.
 const PLAIN_SETTINGS: [&str; 25] = [
@@ -115,7 +115,7 @@ impl Places {
 
     /// The file's name for the person: from the session's folder, else the whole path.
     fn name(&self, path: &Path) -> String {
-        path.strip_prefix(&self.folder).unwrap_or(path).display().to_string()
+        file_name(path, &self.folder)
     }
 
     /// The settings files, the strongest last.
