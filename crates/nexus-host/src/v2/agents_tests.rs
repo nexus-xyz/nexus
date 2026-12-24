@@ -73,6 +73,8 @@ pub(super) struct Played {
     asked: Vec<Ask>,
     pub(super) folder: Option<PathBuf>,
     pub(super) browser: bool,
+    /// Goes away when this host looks for a browser, so between two looks at an account.
+    pub(super) loses: Option<PathBuf>,
     pub(super) settings: Option<Arc<Kept>>,
     pub(super) logins: Vec<Started>,
     pub(super) signed_out: Vec<Option<String>>,
@@ -148,7 +150,11 @@ impl Programs for Codex {
     }
 
     fn has_browser(&self, _: &Server) -> bool {
-        self.0.lock().expect("the stand-in").browser
+        let mut played = self.0.lock().expect("the stand-in");
+        if let Some(folder) = played.loses.take() {
+            std::fs::remove_dir_all(folder).expect("the folder goes");
+        }
+        played.browser
     }
 }
 

@@ -208,6 +208,17 @@ impl Agents {
         });
     }
 
+    /// Takes back a sign-in whose login never started, with the account that it added.
+    pub(in super::super) async fn gives_up(&self, server: &Arc<Server>, agent: SessionAgent) {
+        if let Some(added) = self.sign_in_of(agent, |sign_in| sign_in.adds.clone()).flatten() {
+            self.forget(server, agent, added).await;
+        }
+        if let Some(held) = self.held().get_mut(&agent) {
+            held.sign_in = None;
+        }
+        self.moved();
+    }
+
     /// Deletes an account that never signed in.
     async fn forget(&self, server: &Arc<Server>, agent: SessionAgent, account: String) {
         if let Some(held) = self.held().get_mut(&agent) {
@@ -456,7 +467,7 @@ impl Client {
             true => self.able(&agent, AgentAbility::AddAccount, "new")?,
             false => self.able(&agent, AgentAbility::SignIn, "agent")?,
         };
-        let mut account = self.account(agent, account.unwrap_or_default())?;
+        let account = self.account(agent, account.unwrap_or_default())?;
         if new && account.is_some() {
             return Err(wrong("account", "A new account takes no account."));
         }
@@ -492,31 +503,34 @@ impl Client {
             accounts.find(|each| each.id == own).and_then(|each| each.email.clone())
         };
         known.moved();
-        if new {
-            match self.adds_account(agent).await {
-                Ok(added) => {
-                    known.sign_in_of(agent, |sign_in| sign_in.adds = Some(added.clone()));
-                    account = Some(added);
-                }
-                Err(error) => {
-                    if let Some(held) = known.held().get_mut(&agent) {
-                        held.sign_in = None;
-                    }
-                    known.moved();
-                    return Err(failed(error));
-                }
-            }
-        }
-        let dir = account.as_deref().map(|id| self.workbench().account_dir(agent, id));
-        let login = Login {
+        let mut login = Login {
             agent,
             account,
-            dir: dir.transpose().map_err(failed)?,
+            dir: None,
             email,
             mode,
         };
+        // From the mark to the task that follows the login, this is all that can fail.
+        if let Err(error) = self.finds_folder(&mut login, new).await {
+            known.gives_up(&self.server, agent).await;
+            return Err(failed(error));
+        }
         nexus_task::spawn(known.clone().runs(self.server.clone(), login, cancel));
         ok::<ops::SignInAgent>(&SignInAgentAnswer { sign_in: id })
+    }
+
+    /// The folder that `login` signs in to. `new`: of an account that it makes.
+    async fn finds_folder(&self, login: &mut Login, new: bool) -> Result<(), String> {
+        if new {
+            let added = self.adds_account(login.agent).await?;
+            let adds = |sign_in: &mut SignIn| sign_in.adds = Some(added.clone());
+            self.known().sign_in_of(login.agent, adds);
+            login.account = Some(added);
+        }
+        let dir = login.account.as_deref();
+        let dir = dir.map(|id| self.workbench().account_dir(login.agent, id));
+        login.dir = dir.transpose()?;
+        Ok(())
     }
 
     /// A folder for one more account, which shares what the agent's own has.

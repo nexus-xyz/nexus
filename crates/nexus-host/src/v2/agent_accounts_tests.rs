@@ -214,6 +214,36 @@ fn a_new_account_shows_once_it_is_signed_in_and_leaves_nothing_when_it_is_not() 
     });
 }
 
+/// Nothing may stay of it: a sign-in that never ends would keep the service up and refuse every later one.
+#[test]
+fn a_sign_in_that_cannot_start_leaves_nothing() {
+    on_a_still_clock(async {
+        let (codex, _) = with_settings();
+        codex.says(vec![plan(None, "ana@example.com", &[4.0])]);
+        let (mut host, _) = watched(&codex).await;
+        let workbench = host.server.api.workbench().clone();
+        let own = host.folder().join("own");
+
+        // The account goes away just after the host found it.
+        let ben = workbench.add_account(SessionAgent::Codex, &own).expect("an account");
+        let folder = workbench.account_dir(SessionAgent::Codex, &ben).expect("its folder");
+        codex.0.lock().expect("the stand-in").loses = Some(folder);
+        let lost = call(&mut host, "signInAgent", sign_in("k-1", json!({"account": ben}))).await;
+        assert_eq!(lost["error"]["code"], "server_error", "{lost}");
+        assert!(!host.server.hub.agents.signs_in());
+
+        // So another one starts. One that adds an account takes its folder with it.
+        let next = call(&mut host, "signInAgent", sign_in("k-2", json!({"new": true}))).await;
+        assert!(next["ok"]["signIn"].is_string(), "{next}");
+        host.settle().await;
+        let (_, folder) = added(&codex);
+        assert!(folder.is_dir());
+        let agents = host.server.hub.agents.clone();
+        agents.gives_up(&host.server, SessionAgent::Codex).await;
+        assert!(!agents.signs_in() && !folder.exists());
+    });
+}
+
 #[test]
 fn a_login_that_fails_says_why() {
     on_a_still_clock(async {
