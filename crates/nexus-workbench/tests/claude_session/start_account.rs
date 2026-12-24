@@ -75,6 +75,7 @@ impl Bench {
         *self.s.host.plans.lock().expect("plans") = plans;
     }
 
+    #[expect(clippy::result_large_err, reason = "the engine's own refusal, once for each start")]
     async fn start(&self, key: &str, text: &str, asks: Value) -> Result<Started, NotStarted> {
         let projects = self.api.workbench().projects().expect("projects");
         let mut args = json!({ "project": projects[0].id, "text": text, "agent": "claude", "idempotencyKey": key,
