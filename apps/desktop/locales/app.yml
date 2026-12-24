@@ -47,6 +47,12 @@ _version: 2
 "This theme opens {host} in the browser.":
   es: "Este tema abre {host} en el navegador."
   pt-BR: "Este tema abre {host} no navegador."
+"Picture from {host}":
+  es: "Imagen de {host}"
+  pt-BR: "Imagem de {host}"
+"{alt} (picture from {host})":
+  es: "{alt} (imagen de {host})"
+  pt-BR: "{alt} (imagem de {host})"
 "{theme} wants to open {host}.":
   es: "{theme} quiere abrir {host}."
   pt-BR: "{theme} quer abrir {host}."
