@@ -1,13 +1,21 @@
 //! The processes whose environment carries a variable, on each platform.
 
+use std::time::{Duration, Instant};
+
+/// How long one look, at one process or at all, waits for processes that are just starting their program.
+const STARTING: Duration = Duration::from_millis(500);
+
 /// The processes of this user whose environment sets `var` to a value `wanted` accepts. Never this process. Processes
 /// of other users, and processes that ended while being read, are left out. Empty on a platform without a reader.
 pub fn with_env(var: &str, wanted: impl Fn(&str) -> bool) -> Vec<u32> {
     let own = std::process::id();
+    let deadline = Instant::now() + STARTING;
     pids()
         .into_iter()
         .filter(|pid| *pid != own)
-        .filter(|pid| environ(*pid).is_some_and(|environ| value_of(&environ, var).is_some_and(|value| wanted(&value))))
+        .filter(|pid| {
+            environ(*pid, deadline).is_some_and(|environ| value_of(&environ, var).is_some_and(|value| wanted(&value)))
+        })
         .collect()
 }
 
@@ -20,7 +28,7 @@ pub fn has_env(pid: u32, var: &str, value: &str) -> bool {
 /// The value of `var` in the environment `pid` started with. None when it is not set, or the process is gone or
 /// belongs to another user.
 pub fn env_value(pid: u32, var: &str) -> Option<String> {
-    environ(pid).and_then(|environ| value_of(&environ, var))
+    environ(pid, Instant::now() + STARTING).and_then(|environ| value_of(&environ, var))
 }
 
 /// The value of `var` in a block of `NAME=value` entries, each ended by a NUL.
@@ -42,21 +50,16 @@ fn pids() -> Vec<u32> {
         .collect()
 }
 
-/// How long a look waits for a process that is just starting its program.
-#[cfg(target_os = "linux")]
-const STARTING: std::time::Duration = std::time::Duration::from_millis(500);
-
 /// A process that starts a program reads as one with no environment until the kernel has put it in place. The parent
 /// can go on, and end, before that. So an empty read waits for such a process, or a look right after misses it.
 #[cfg(target_os = "linux")]
-fn environ(pid: u32) -> Option<Vec<u8>> {
-    let deadline = std::time::Instant::now() + STARTING;
+fn environ(pid: u32, deadline: Instant) -> Option<Vec<u8>> {
     loop {
         let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
-        if !environ.is_empty() || !starting(pid) || std::time::Instant::now() >= deadline {
+        if !environ.is_empty() || !starting(pid) || Instant::now() >= deadline {
             return Some(environ);
         }
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -84,7 +87,7 @@ fn pids() -> Vec<u32> {
 }
 
 #[cfg(target_os = "macos")]
-fn environ(pid: u32) -> Option<Vec<u8>> {
+fn environ(pid: u32, _deadline: Instant) -> Option<Vec<u8>> {
     crate::macos::environ(pid)
 }
 
@@ -94,7 +97,7 @@ fn pids() -> Vec<u32> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn environ(_pid: u32) -> Option<Vec<u8>> {
+fn environ(_pid: u32, _deadline: Instant) -> Option<Vec<u8>> {
     None
 }
 
@@ -146,6 +149,32 @@ mod tests {
             !marked
         });
         assert_eq!(missed.count(), 0, "looks that missed a child of 400");
+    }
+
+    /// A process with an empty environment, and one that cannot be read, are strangers, and a look does not wait.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_with_no_environment_is_never_found() {
+        // A test stand-in, never shipped: it needs no console rule.
+        #[allow(clippy::disallowed_methods)]
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .env_clear()
+            .spawn()
+            .unwrap_or_else(|e| panic!("sleep: {e}"));
+        let until = Instant::now() + Duration::from_secs(20);
+        while starting(child.id()) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let still_starting = starting(child.id());
+        let environ = environ(child.id(), until);
+        let found = with_env("NEXUS_PROCESS_TREE_TEST", |_| true).contains(&child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(!still_starting, "it counts as one that is starting");
+        assert_eq!(environ, Some(Vec::new()));
+        assert!(!found);
+        assert_eq!(env_value(child.id(), "NEXUS_PROCESS_TREE_TEST"), None);
     }
 
     /// A child started with a mark is found by it, and this process never is.

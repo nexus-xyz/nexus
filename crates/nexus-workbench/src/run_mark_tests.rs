@@ -113,6 +113,22 @@ fn ends_a_process_that_starts_after_the_first_look() {
     assert!(!left, "a process that started after the first look still runs");
 }
 
+/// A process that no signal ends, or that always starts another, does not hold the sweep for good.
+#[cfg(unix)]
+#[test]
+fn the_sweep_ends_when_a_process_never_does() {
+    for grace in [None, Some(Duration::from_millis(100))] {
+        let (done, ends) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(sweep(|| vec![7], |_| true, |_, _| {}, grace)));
+        let ended = ends.recv_timeout(Duration::from_secs(30));
+        assert_eq!(
+            ended.expect("the sweep ends"),
+            1,
+            "one process, however often it was found"
+        );
+    }
+}
+
 /// The launch sweep: a run whose owner ended is ended. A run of another owner that still runs (a release build beside
 /// this dev build), this process's own run, and a mark whose owner cannot be read all stay.
 #[cfg(target_os = "linux")]
