@@ -50,6 +50,7 @@ mod language_server;
 pub mod pdf;
 pub mod pdf_anchor;
 mod pdf_citation;
+mod pdf_citation_check;
 pub mod pdf_engine;
 pub mod pdf_find;
 mod pdf_history;
