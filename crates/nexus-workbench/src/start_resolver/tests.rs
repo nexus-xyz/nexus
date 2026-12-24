@@ -400,9 +400,9 @@ fn a_named_account_pays_through_its_plan_and_a_preview_names_the_one_of_new_sess
         let provider = start.provider.value.expect("a payer");
         (
             provider,
-            start.provider.from.to_string(),
+            start.provider.from.as_str().to_owned(),
             account.value,
-            account.from.to_string(),
+            account.from.as_str().to_owned(),
         )
     };
     let plan = "subscription:claude:own";

@@ -67,7 +67,7 @@ impl Workbench {
     fn check_start_account(&self, agent: SessionAgent, account: &Option<String>) -> Result<(), OrchError> {
         if let Some(id) = account {
             let dir = self.account_dir(agent, id).map_err(|_| unavailable(agent))?;
-            // A token account's sign-in is in the file that makes it one.
+            // A token account has no folder of its own. Its sign-in is in the file that makes it one.
             if !accounts::token_id(id) && accounts::missing_login(agent, &dir) {
                 return Err(unavailable(agent));
             }
@@ -79,6 +79,24 @@ impl Workbench {
             return Err(unavailable(agent));
         }
         Ok(())
+    }
+
+    /// The account that a new session on the plan starts on, by the current rotation readings. None: the agent's own.
+    pub(crate) fn starting_account(&self, agent: SessionAgent) -> Option<String> {
+        let preferred = self.rotation_of(agent)?.active.clone();
+        let gone = preferred
+            .as_deref()
+            .is_some_and(|id| self.account_dir(agent, id).is_err());
+        self.rotation_of(agent)?.choose(&preferred, gone)
+    }
+
+    /// Why a session that has not started takes no other account.
+    pub(crate) fn starts_on(&self, session: &str) -> crate::Result<String> {
+        let on = match self.reader().account_is_pinned(session)? {
+            true => "the account that its start named",
+            false => "the account picked for new sessions",
+        };
+        Ok(format!("This session has not started yet: it starts on {on}."))
     }
 
     /// Whether a session can start on `account`: it is here, and nothing says that it is signed out.

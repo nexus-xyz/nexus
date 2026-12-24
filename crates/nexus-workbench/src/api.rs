@@ -2483,7 +2483,7 @@ impl Api {
         &self,
         args: CreateArgs,
         scope: &StartAuthority,
-        account: Option<&crate::NamedAccount>,
+        account: Option<&crate::accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         self.thread_create_guarded(args, None, Some(scope), account).await
     }
@@ -2504,7 +2504,7 @@ impl Api {
         args: CreateArgs,
         guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
-        account: Option<&crate::NamedAccount>,
+        account: Option<&crate::accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         let timing = crate::start_timing::Timing::new();
         let created = timing
@@ -2523,7 +2523,7 @@ impl Api {
         mut args: CreateArgs,
         guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
-        account: Option<&crate::NamedAccount>,
+        account: Option<&crate::accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         let identity = (
             parse(&args.agent, SessionAgent::parse, "agent")?,
@@ -2578,7 +2578,7 @@ impl Api {
         text: String,
         guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
-        account: Option<&crate::NamedAccount>,
+        account: Option<&crate::accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         let project = self.wb.project(&args.project_id)?;
         let orchestration = args.orchestration.unwrap_or(self.wb.config().subsessions);

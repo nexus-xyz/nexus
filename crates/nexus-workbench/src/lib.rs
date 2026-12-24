@@ -917,10 +917,6 @@ pub struct NewThread {
     pub name: Option<String>,
 }
 
-/// The plan account that a start names. The session stays on it, as a subsession on one that its agent named does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NamedAccount(pub Option<String>);
-
 /// A new session's worktree: its branch (None: named from the first message) and what it starts from (None: the
 /// repository's default branch). With `review`, it is that pull request instead, checked out under the reviews folder.
 #[derive(Debug, Clone, Default)]
@@ -3473,15 +3469,6 @@ impl Workbench {
         account.map(|id| self.account_dir(agent, &id)).transpose()
     }
 
-    /// The account that a new session on the plan starts on, by the current rotation readings. None: the agent's own.
-    pub(crate) fn starting_account(&self, agent: SessionAgent) -> Option<String> {
-        let preferred = self.rotation_of(agent)?.active.clone();
-        let gone = preferred
-            .as_deref()
-            .is_some_and(|id| self.account_dir(agent, id).is_err());
-        self.rotation_of(agent)?.choose(&preferred, gone)
-    }
-
     /// The profile New Session would choose from the current rotation readings.
     fn active_choice_profile(&self, agent: SessionAgent) -> Option<PathBuf> {
         self.choice_profile(agent, self.starting_account(agent)).ok().flatten()
@@ -3704,11 +3691,7 @@ impl Workbench {
         let record = self.record(&summary.id)?;
         let settled = record.native_started || summary.parent_thread_id.is_some() || summary.source_thread_id.is_some();
         if !settled {
-            let on = match self.reader().account_is_pinned(&summary.id)? {
-                true => "the account that its start named",
-                false => "the account picked for new sessions",
-            };
-            return Err(format!("This session has not started yet: it starts on {on}."));
+            return Err(self.starts_on(&summary.id)?);
         }
         if let Some(id) = account {
             self.account_dir(summary.agent, id)
@@ -3933,7 +3916,7 @@ impl Workbench {
         new: NewThread,
         context: String,
         expected_scope: Option<&api::StartAuthority>,
-        account: Option<&NamedAccount>,
+        account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         self.create_thread_id(new, None, context, None, expected_scope, account)
             .await
@@ -3973,7 +3956,7 @@ impl Workbench {
         context: String,
         guard: Option<CreationGuard>,
         expected_scope: Option<&api::StartAuthority>,
-        account: Option<&NamedAccount>,
+        account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         local_acp::require_builtin(new.agent)?;
         if let Some(scope) = expected_scope {
@@ -4181,7 +4164,7 @@ impl Workbench {
         context: String,
         guard: Option<CreationGuard>,
         expected_scope: Option<&api::StartAuthority>,
-        account: Option<&NamedAccount>,
+        account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         local_acp::require_builtin(new.agent)?;
         if new.provider.is_some() {
@@ -7283,9 +7266,7 @@ impl Workbench {
         } else {
             record.summary.account.clone()
         };
-        // A token account has no folder that a removal could take away during the launch.
-        let held = |id: &&str| pinned && !accounts::token_id(id);
-        let _account_lock = if let Some(id) = account.as_deref().filter(held) {
+        let _account_lock = if let Some(id) = account.as_deref().filter(|id| pinned && !accounts::token_id(id)) {
             match self.hold_start_account(agent, id) {
                 Ok(lock) => Some(lock),
                 Err(_) if stopped(&live) => {

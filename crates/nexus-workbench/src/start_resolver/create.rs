@@ -8,7 +8,7 @@ use nexus_protocol::start::{
 
 use super::gather::{Ask, PersonPicks};
 use super::{refused, resolve, text};
-use crate::NamedAccount;
+use crate::accounts::NamedAccount;
 use crate::api::{Api, CreateArgs, StartAuthority, WorktreeArgs};
 use crate::event::{SessionAgent, Via};
 use crate::provider::InstanceId;
