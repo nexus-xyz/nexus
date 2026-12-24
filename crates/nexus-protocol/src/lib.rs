@@ -20,6 +20,7 @@
 //! - [`facts`]: small facts of rows, prompts and streamed text.
 //! - [`pull_requests`]: a pull request as its code host has it now, and what the person does on it.
 //! - [`folders`]: the folders of the engine's computer.
+//! - [`parts`]: a part of a session's history, and where it starts.
 //! - [`machines`]: the cloud machines that sessions run on.
 //! - [`project_settings`]: a project's name, its place in the list and its setup script.
 //! - [`projects`]: the list of projects as it changes, and the clones that become projects.
@@ -46,6 +47,7 @@ pub mod hello;
 pub mod lint;
 pub mod machines;
 pub mod ops;
+pub mod parts;
 pub mod project_settings;
 pub mod projects;
 pub mod prompt_events;

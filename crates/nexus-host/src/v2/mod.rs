@@ -188,6 +188,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::NoProject,
         Feature::Agents,
         Feature::DeleteFile,
+        Feature::SessionParts,
     ];
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {

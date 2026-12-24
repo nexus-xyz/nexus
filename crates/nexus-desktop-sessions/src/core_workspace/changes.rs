@@ -81,6 +81,7 @@ impl CoreWorkspace {
             session: self.session.clone(),
             after: Seq(end.saturating_sub(1)),
             limit: Some(1),
+            ..ListSessionEventsArgs::default()
         };
         let page = self.read::<ListSessionEvents>(&args).await?;
         let event = page.events.into_iter().find(|event| event.seq == Seq(end));

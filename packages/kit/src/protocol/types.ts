@@ -675,7 +675,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "agents" | "agentAccounts" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "agents" | "agentAccounts" | "sessionParts" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1026,14 +1026,25 @@ export type ListSessionEventsAnswer = {
   events: StoredEvent[];
   /** The session's last stored `seq`. */
   head: Seq;
+  /** Where these events start. Only with `before` or `last`. */
+  part?: Part | null;
 };
 
 export type ListSessionEventsArgs = {
   session: string;
   /** The last `seq` the app has, or 0 for none. */
   after?: Seq;
-  /** At most 100 events, and at most 512 KiB. */
+  /** At most 100 events, and at most 512 KiB. With `before` or `last`: at most 500 events. */
   limit?: number | null;
+  /**
+   * The events right before this one, oldest first, in whole turns: the `first` of the part the app has. Not with
+   * `after`. Only for a server with the `sessionParts` feature, like `last` and `countTurns`.
+   */
+  before?: Seq | null;
+  /** At most this many turns, 10 when it is absent. Without `before`: the session's last ones. */
+  last?: number | null;
+  /** Count the turns before the part too. The server then reads the whole history, so ask once, after the session shows. */
+  countTurns?: boolean;
 };
 
 export type ListSessionFilesAnswer = {
@@ -1321,6 +1332,16 @@ export type Org = {
   name: string;
   /** Its handle in addresses, when it has one. */
   handle?: string | null;
+};
+
+/** Where a part starts, and so what the app does not have. */
+export type Part = {
+  /** The `seq` of its first event. The session has `first - 1` events before it: 1 is the session's start. */
+  first: Seq;
+  /** A turn is larger than a part, so this one starts inside it. */
+  cut?: boolean;
+  /** How many turns started before `first`. Only with `countTurns`. */
+  turnsBefore?: number | null;
 };
 
 /** The person a connection acts for. */
@@ -2781,12 +2802,19 @@ export type WatchSessionAnswer = {
   sub: number;
   /** The session's last stored `seq` when the watch began. */
   head: Seq;
+  /** Where the events start, when `last` said so. The first event has its `first`. Absent: they start after `after`. */
+  part?: Part | null;
 };
 
 export type WatchSessionArgs = {
   session: string;
   /** The last `seq` the app has, or 0 for none. Above the session's last `seq`: `seq_ahead`. */
   after?: Seq;
+  /**
+   * With `after` 0: start with at most this many of the last turns, not with the first event. An app that has events
+   * goes on after them. Only for a server with the `sessionParts` feature.
+   */
+  last?: number | null;
 };
 
 export type WatchSessionChangesArgs = {

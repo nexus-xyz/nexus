@@ -1,5 +1,5 @@
 // Subscriptions: started on each connection, and again when the app falls behind.
-import type { Bytes, ErrorObject, Pushes, Seq, StoredEvent } from "../types";
+import type { Bytes, ErrorObject, Part, Pushes, Seq, StoredEvent } from "../types";
 import type { Answer, Calls } from "./calls";
 import { passes, retryAfter } from "./errors";
 import { LONGEST_MS } from "./limits";
@@ -11,12 +11,13 @@ export type WatchItem<P> =
   /**
    * The server took the watch, the first time or again after a drop. A session goes on after `after`, up to `head` for
    * its stored events. A list starts from its first page. A terminal's numbers are its byte cursors.
+   * `part`: a session that starts with its last turns. What comes before `after` is not here.
    */
-  | { kind: "started"; after: Seq; head: Seq }
+  | { kind: "started"; after: Seq; head: Seq; part?: Part }
   | { kind: "push"; push: P }
   /**
    * The server has fewer events than the app (`seq_ahead`), or fewer bytes of a terminal. Drop the copy of the session,
-   * or clear the terminal: it starts from 0.
+   * or clear the terminal: it starts from 0, or with the last part again.
    */
   | { kind: "restarted"; error: ErrorObject }
   /** The last item: the server refused the watch or ended it. Do not watch again unless the person asks. */
@@ -42,7 +43,7 @@ export interface Watch {
 
 /** What a subscription watches. */
 export type Subject =
-  | { call: "watchSession"; session: string; after: Seq; give(item: WatchItem<SessionPush>): void }
+  | { call: "watchSession"; session: string; after: Seq; last?: number; give(item: WatchItem<SessionPush>): void }
   | { call: "watchTerminal"; session: string; terminal: string; after: Bytes; give(item: WatchItem<TerminalPush>): void }
   | { call: "watchSessionChanges"; push: "sessionChanges"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchSessions"; push: "sessionsChanged"; args: Fields; give(item: WatchItem<never>): void }
@@ -171,7 +172,10 @@ export class Watches {
     }
     watched.sub = sub;
     this.#subs.set(sub, watched);
-    subject.give({ kind: "started", after: place ? subject.after : 0, head: place ? Number(head) : 0 });
+    const part = subject.call === "watchSession" ? partOf(answer.ok) : undefined;
+    // The events go on from there, also when the connection drops before the first of them.
+    if (part && place && subject.after === 0) subject.after = Math.max(part.first - 1, 0);
+    subject.give({ kind: "started", after: place ? subject.after : 0, head: place ? Number(head) : 0, ...(part && { part }) });
   }
 
   #failed(watched: Watched, error: Extract<Answer, { error: unknown }>["error"]): void {
@@ -219,13 +223,17 @@ export class Watches {
 function argsOf(subject: Subject): Fields {
   switch (subject.call) {
     case "watchSession":
-      return { session: subject.session, after: subject.after };
+      return { session: subject.session, after: subject.after, ...(subject.last !== undefined && { last: subject.last }) };
     case "watchTerminal":
       return { session: subject.session, terminal: subject.terminal, after: subject.after };
     default:
       return subject.args;
   }
 }
+
+/** Where the events of a session's watch start, when the server says it. */
+const partOf = ({ part }: Fields): Part | undefined =>
+  isObject(part) && typeof part.first === "number" ? (part as unknown as Part) : undefined;
 
 /** Whether the app asked from a place that the server does not have. */
 const isPastTheEnd = ({ call }: Subject, { code, param }: ErrorObject) =>

@@ -10,6 +10,7 @@ use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::Limits;
 use nexus_protocol::ops::{self, Operation};
+use nexus_protocol::parts::Range;
 use nexus_protocol::rows::Place;
 use nexus_workbench::Workbench;
 use nexus_workbench::session_rows::{PageError, PageSize, agents_to_pick};
@@ -200,6 +201,7 @@ impl Client {
     }
 
     async fn events(&self, args: ListSessionEventsArgs) -> Answer {
+        let part = Range::of_list(&args).map_err(|error| *error)?;
         let most = PageSize::default();
         let size = PageSize {
             events: args
@@ -211,9 +213,14 @@ impl Client {
             if !workbench.holds_session(&args.session).map_err(failed)? {
                 return Err(no_session(&args.session));
             }
-            workbench
-                .session_page(&args.session, args.after.0, size)
-                .map_err(page_error)
+            match &part {
+                Some(range) => workbench
+                    .session_part(&args.session, range, size, args.count_turns)
+                    .map_err(part_error),
+                None => workbench
+                    .session_page(&args.session, args.after.0, size)
+                    .map_err(page_error),
+            }
         });
         ok::<ops::ListSessionEvents>(&page.await?)
     }
@@ -240,6 +247,16 @@ fn turn_message(param: &str) -> &'static str {
     match param {
         "offset" => "offset is not a nextOffset of this text.",
         _ => "The session has no such turn.",
+    }
+}
+
+fn part_error(error: PageError) -> ErrorObject {
+    match error {
+        PageError::Ahead(head) => {
+            let message = format!("before is past the session's last event, {head}.");
+            ErrorObject::new("seq_ahead", message).with_param("before")
+        }
+        PageError::Store(error) => failed(error),
     }
 }
 

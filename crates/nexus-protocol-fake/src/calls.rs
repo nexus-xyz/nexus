@@ -8,6 +8,7 @@ use nexus_protocol::args::{
 };
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Level};
+use nexus_protocol::parts::{Range, WATCH_BYTES};
 use nexus_protocol::prompt_events::unfit_answers;
 use nexus_protocol::turns::Decision;
 use nexus_protocol::workspace::WatchSessionChangesArgs;
@@ -17,6 +18,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::own_computer::sign_in;
+use crate::parts;
 use crate::queue::Message;
 use crate::{FakeServer, Follows, Remembered, Session, Waiting, Watch, clock};
 
@@ -261,6 +263,9 @@ impl FakeServer {
             "listSessionEvents" => {
                 let args: ListSessionEventsArgs = parse(args)?;
                 let session = self.session(&args.session)?;
+                if let Some(range) = Range::of_list(&args).map_err(|error| *error)? {
+                    return parts::list(&session.events, &range, args.count_turns);
+                }
                 let from = within(args.after.0, session.head())?;
                 let limit = args.limit.map_or(PAGE, |limit| limit as usize);
                 let events: Vec<&Value> = session.events.iter().skip(from as usize).take(limit).collect();
@@ -268,15 +273,24 @@ impl FakeServer {
             }
             "watchSession" => {
                 let args: WatchSessionArgs = parse(args)?;
-                let head = self.session(&args.session)?.head();
-                let from = within(args.after.0, head)?;
+                let session = self.session(&args.session)?;
+                let head = session.head();
+                let part = Range::of_watch(&args).map(|range| parts::part(&session.events, head, &range, WATCH_BYTES));
+                let from = match part {
+                    Some(part) => part.first.0 - 1,
+                    None => within(args.after.0, head)?,
+                };
                 let sub = self.new_sub()?;
                 after.push(Effect::CatchUp {
                     sub,
                     session: args.session,
                     after: from,
                 });
-                Ok(json!({"sub": sub, "head": head}))
+                let mut answer = json!({"sub": sub, "head": head});
+                if let Some(part) = part {
+                    answer["part"] = json!(part);
+                }
+                Ok(answer)
             }
             "getTurn" => {
                 let args: GetTurnArgs = parse(args)?;

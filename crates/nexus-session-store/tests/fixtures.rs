@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use nexus_protocol::Push;
-use nexus_protocol::session::SessionPush;
+use nexus_protocol::session::{SessionPush, StoredEvent};
+use nexus_protocol::wire::Seq;
 use nexus_session_store::{Applied, Phase, SessionStore};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -30,12 +31,17 @@ enum Action {
     Push(Push),
     WatchAgain(()),
     Reset(()),
+    /// The server took the watch, after this event.
+    Started(Seq),
+    /// Older events, from `listSessionEvents`.
+    Earlier(Vec<StoredEvent>),
 }
 
 fn part(store: &SessionStore, name: &str) -> Value {
     match name {
         "seqs" => json!(store.events().iter().map(|event| event.seq).collect::<Vec<_>>()),
         "after" => json!(store.after()),
+        "start" => json!(store.start()),
         "phase" => match store.phase() {
             Phase::CatchingUp => json!("catchingUp"),
             Phase::Live => json!("live"),
@@ -89,6 +95,14 @@ fn play(case: &Case) -> Result<(), String> {
                 store.reset();
                 None
             }
+            Action::Started(after) => {
+                store.started(*after);
+                None
+            }
+            Action::Earlier(events) => Some(match store.take_earlier(events.clone()) {
+                true => Applied::Changed,
+                false => Applied::Unchanged,
+            }),
         };
         let applied = applied.map(|applied| match applied {
             Applied::Unchanged => "unchanged",

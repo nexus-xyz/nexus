@@ -245,3 +245,77 @@ fn a_row_says_what_it_is_a_fork_of_and_a_side_chat_is_no_fork() {
     assert_eq!(fork_of(Some("a"), true), None);
     assert_eq!(fork_of(None, false), None);
 }
+
+/// Three turns, and what each holds.
+fn three_turns() -> Store {
+    let turn = |id: usize| {
+        let turn = format!("tu_{id}");
+        [
+            json!({"kind": "user", "text": "Go"}),
+            json!({"kind": "turnStart", "turnId": turn}),
+            text(id, "x"),
+            json!({"kind": "turnEnd", "turnId": turn, "status": "completed", "costUsd": null, "durationMs": 1,
+                "error": null}),
+        ]
+    };
+    log((1..4).flat_map(turn))
+}
+
+fn range(before: Option<u64>, turns: usize, events: usize) -> Range {
+    Range {
+        before: before.map(Seq),
+        turns,
+        events,
+    }
+}
+
+/// Each event with its turn.
+type Events = Vec<(u64, Option<String>)>;
+
+/// The part's first event, whether it is cut, the turns before it, and its events.
+fn part(store: &Store, range: Range, size: PageSize) -> (u64, bool, Option<u32>, Events) {
+    let page = parts::read_part(&store.reader(), "t", &range, size, true).expect("a part");
+    let part = page.part.expect("where it starts");
+    let events = page.events.into_iter().map(|event| (event.seq.0, event.turn));
+    (part.first.0, part.cut, part.turns_before, events.collect())
+}
+
+/// An app reads a session from its end, and then what comes before, until it has each event once.
+#[test]
+fn an_app_reads_a_session_back_from_its_end() {
+    let store = three_turns();
+    let size = PageSize::default();
+    let turn = |id: &str| Some(id.to_owned());
+    let (first, cut, before, events) = part(&store, range(None, 1, 500), size);
+    assert_eq!((first, cut, before), (9, false, Some(2)));
+    assert_eq!(
+        events,
+        [(9, None), (10, turn("tu_3")), (11, turn("tu_3")), (12, turn("tu_3"))]
+    );
+    let (first, cut, before, events) = part(&store, range(Some(9), 5, 500), size);
+    assert_eq!((first, cut, before, events.len()), (1, false, Some(0), 8));
+    assert_eq!(
+        part(&store, range(Some(1), 5, 500), size),
+        (1, false, Some(0), Vec::new())
+    );
+    let ahead = parts::read_part(&store.reader(), "t", &range(Some(14), 1, 500), size, false);
+    assert_eq!(ahead.expect_err("the app has more"), PageError::Ahead(12));
+}
+
+/// A turn that is larger than a part comes in pieces. Each event still names its turn.
+#[test]
+fn a_large_turn_comes_in_pieces() {
+    let store = three_turns();
+    let size = PageSize::default();
+    let turn = |id: &str| Some(id.to_owned());
+    let (first, cut, before, events) = part(&store, range(None, 2, 2), size);
+    assert_eq!(
+        (first, cut, before),
+        (11, true, Some(3)),
+        "it holds the end of the third turn"
+    );
+    assert_eq!(events, [(11, turn("tu_3")), (12, turn("tu_3"))]);
+    let (first, cut, before, events) = part(&store, range(Some(11), 2, 2), size);
+    assert_eq!((first, cut, before), (9, false, Some(2)), "and this one its start");
+    assert_eq!(events, [(9, None), (10, turn("tu_3"))]);
+}

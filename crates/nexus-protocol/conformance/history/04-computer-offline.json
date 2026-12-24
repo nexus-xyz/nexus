@@ -1,0 +1,34 @@
+{
+  "name": "session-parts-offline",
+  "about": "A session's history is read while its computer is offline or its machine sleeps. Reading it, in parts too, never asks the computer for anything.",
+  "covers": ["parts", "computer"],
+  "needs": ["computer", "engine"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "local", "machine": "cp_1", "name": "Studio", "online": true}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": [
+      {"kind": "user", "text": "Question 1"},
+      {"kind": "turnStart", "turnId": "tu_1"},
+      {"kind": "text", "id": "m_1", "text": "Answer 1", "parent": null},
+      {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": null, "durationMs": 1, "error": null},
+      {"kind": "user", "text": "Question 2"},
+      {"kind": "turnStart", "turnId": "tu_2"},
+      {"kind": "text", "id": "m_2", "text": "Answer 2", "parent": null},
+      {"kind": "turnEnd", "turnId": "tu_2", "status": "completed", "costUsd": null, "durationMs": 1, "error": null},
+      {"kind": "user", "text": "Question 3"},
+      {"kind": "turnStart", "turnId": "tu_3"},
+      {"kind": "text", "id": "m_3", "text": "Answer 3", "parent": null},
+      {"kind": "turnEnd", "turnId": "tu_3", "status": "completed", "costUsd": null, "durationMs": 1, "error": null}
+    ]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"emit": {"computer": {"machine": "cp_1", "online": false}}},
+    {"send": {"id": 1, "call": "watchSession", "args": {"session": "cs_a", "after": 0, "last": 1}}},
+    {"expect": {"id": 1, "ok": {"sub": "$save:sub", "head": 12, "part": {"first": 9}}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "cs_a", "events": [{"seq": 9}, {"seq": 10}, {"seq": 11}, {"seq": 12}]}}},
+    {"expect": {"event": "sessionLive", "sub": "$var:sub", "payload": {"session": "cs_a"}}},
+    {"send": {"id": 2, "call": "listSessionEvents", "args": {"session": "cs_a", "before": 9, "last": 1}}},
+    {"expect": {"id": 2, "ok": {"part": {"first": 5}, "events": [{"seq": 5}, {"seq": 6}, {"seq": 7}, {"seq": 8}]}}},
+    {"send": {"id": 3, "call": "getSession", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 3, "ok": {"row": {"where": {"online": false}}}}},
+    {"expectQuiet": null}
+  ]
+}

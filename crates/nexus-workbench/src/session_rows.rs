@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use nexus_protocol::args::{GetSessionAnswer, ListSessionEventsAnswer, ListSessionsArgs, WatchSessionsArgs};
 use nexus_protocol::facts::LastTurn;
+use nexus_protocol::parts::Range;
 use nexus_protocol::rows::{
     AgentModels, Background, BackgroundWork, HandoffFrom, Limited, Listing, Model, Place, SessionKind, SessionRow,
     SessionState, Wake,
@@ -27,8 +28,10 @@ use crate::{Result, Workbench, driver, open_prompts};
 
 mod details;
 mod facts;
+mod parts;
 
 pub use facts::SessionFacts;
+pub(crate) use parts::last_part;
 
 /// The most rows in one page of `listSessions`, and the page when the app names none.
 const ROWS: (usize, usize) = (200, 100);
@@ -55,7 +58,7 @@ impl Default for PageSize {
 /// Why a page of a session's log has no answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageError {
-    /// `after` is past the last event: this one.
+    /// `after` or `before` is past the last event: this one.
     Ahead(i64),
     Store(String),
 }
@@ -274,6 +277,7 @@ pub(crate) fn read_page(
     Ok(ListSessionEventsAnswer {
         events: on_the_wire(events, open, failure, size),
         head: Seq(head.unsigned_abs()),
+        part: None,
     })
 }
 
@@ -487,6 +491,17 @@ impl Workbench {
         size: PageSize,
     ) -> std::result::Result<ListSessionEventsAnswer, PageError> {
         read_page(self.reader(), thread_id, after, size)
+    }
+
+    /// `listSessionEvents` with `before` or `last`. The caller checks [`Self::holds_session`].
+    pub fn session_part(
+        &self,
+        thread_id: &str,
+        range: &Range,
+        size: PageSize,
+        count: bool,
+    ) -> std::result::Result<ListSessionEventsAnswer, PageError> {
+        parts::read_part(self.reader(), thread_id, range, size, count)
     }
 }
 

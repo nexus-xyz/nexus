@@ -1,0 +1,31 @@
+{
+  "name": "session-parts-seq-ahead",
+  "about": "An app that has more events than the server gets seq_ahead, also with last. It drops its copy and gets the last turns, not the whole session.",
+  "covers": ["resume", "parts", "errors"],
+  "needs": [],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "local", "machine": "cp_1", "name": "Studio", "online": true}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": [
+      {"kind": "user", "text": "Question 1"},
+      {"kind": "turnStart", "turnId": "tu_1"},
+      {"kind": "text", "id": "m_1", "text": "Answer 1", "parent": null},
+      {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": null, "durationMs": 1, "error": null},
+      {"kind": "user", "text": "Question 2"},
+      {"kind": "turnStart", "turnId": "tu_2"},
+      {"kind": "text", "id": "m_2", "text": "Answer 2", "parent": null},
+      {"kind": "turnEnd", "turnId": "tu_2", "status": "completed", "costUsd": null, "durationMs": 1, "error": null},
+      {"kind": "user", "text": "Question 3"},
+      {"kind": "turnStart", "turnId": "tu_3"},
+      {"kind": "text", "id": "m_3", "text": "Answer 3", "parent": null},
+      {"kind": "turnEnd", "turnId": "tu_3", "status": "completed", "costUsd": null, "durationMs": 1, "error": null}
+    ]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "watchSession", "args": {"session": "cs_a", "after": 40, "last": 2}}},
+    {"expect": {"id": 1, "error": {"type": "invalid_request_error", "code": "seq_ahead"}}},
+    {"send": {"id": 2, "call": "watchSession", "args": {"session": "cs_a", "after": 0, "last": 2}}},
+    {"expect": {"id": 2, "ok": {"sub": "$save:sub", "head": 12, "part": {"first": 5}}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "cs_a", "events": [{"seq": 5}, {"seq": 6}, {"seq": 7}, {"seq": 8}, {"seq": 9}, {"seq": 10}, {"seq": 11}, {"seq": 12}]}}},
+    {"expect": {"event": "sessionLive", "sub": "$var:sub", "payload": {"session": "cs_a"}}},
+    {"expectQuiet": null}
+  ]
+}

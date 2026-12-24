@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { SessionPush } from "./client";
 import { AccountList, type Applied, SessionStore } from "./session-store";
 import { promptOf } from "./store/prompts";
-import type { AccountChanged, ErrorObject } from "./types";
+import type { AccountChanged, ErrorObject, StoredEvent } from "./types";
 
 type Push = SessionPush | { event: "subscriptionEnded"; payload: { error: ErrorObject } };
 
@@ -13,6 +13,8 @@ interface Step {
   push?: Push;
   watchAgain?: null;
   reset?: null;
+  started?: number;
+  earlier?: StoredEvent[];
   applied?: Applied;
   expect?: Record<string, unknown>;
 }
@@ -25,6 +27,7 @@ interface Case {
 const PARTS: Record<string, (store: SessionStore) => unknown> = {
   seqs: (store) => store.events.map(({ seq }) => seq),
   after: (store) => store.after,
+  start: (store) => store.start,
   phase: ({ phase }) => (phase.kind === "ended" ? phase.error.code : phase.kind),
   partials: (store) => store.partials.map(({ id, text }) => [id, text]),
   partialKinds: (store) => store.partials.map(({ kind }) => kind ?? null),
@@ -49,7 +52,9 @@ function apply(store: SessionStore, push: Push): Applied {
 function play({ steps }: Case): void {
   const store = new SessionStore("cs_a");
   steps.forEach((step, index) => {
-    const applied = step.push && apply(store, step.push);
+    let applied = step.push && apply(store, step.push);
+    if (step.started !== undefined) store.started(step.started);
+    if (step.earlier) applied = store.takeEarlier(step.earlier) ? "changed" : "unchanged";
     if ("watchAgain" in step) store.watchAgain();
     if ("reset" in step) store.reset();
     if (step.applied) expect(applied, `step ${index + 1}`).toBe(step.applied);

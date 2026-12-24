@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use nexus_protocol::facts::TextKind;
+use nexus_protocol::parts::{Part, Range};
 use nexus_protocol::requests::SessionRequests;
 use nexus_protocol::session::{Delta, QueuedMessage, SessionLive, StoredEvent};
 use nexus_protocol::turns::Turn;
@@ -15,7 +16,7 @@ use nexus_protocol::wire::Seq;
 use crate::draft_boundary::DraftKey;
 use crate::event::WbEvent;
 use crate::session_asks::Asks;
-use crate::session_rows::{PageError, PageSize, current_turn, read_page};
+use crate::session_rows::{PageError, PageSize, current_turn, last_part, read_page};
 use crate::store::ThreadRecord;
 use crate::stream_snapshot::Message;
 use crate::waiting_words::WaitingWords;
@@ -77,6 +78,17 @@ struct Now {
 }
 
 impl SessionFeed {
+    fn new(thread_id: &str, after: u64) -> Self {
+        SessionFeed {
+            thread_id: thread_id.to_owned(),
+            after,
+            sent: HashMap::new(),
+            waiting: WaitingWords::default(),
+            asks: Asks::default(),
+            live: false,
+        }
+    }
+
     pub fn session(&self) -> &str {
         &self.thread_id
     }
@@ -216,15 +228,21 @@ impl Workbench {
         if i64::try_from(after).unwrap_or(i64::MAX) > head {
             return Err(PageError::Ahead(head));
         }
-        let feed = SessionFeed {
-            thread_id: thread_id.to_owned(),
-            after,
-            sent: HashMap::new(),
-            waiting: WaitingWords::default(),
-            asks: Asks::default(),
-            live: false,
-        };
-        Ok(Some((feed, Seq(head.unsigned_abs()))))
+        Ok(Some((SessionFeed::new(thread_id, after), Seq(head.unsigned_abs()))))
+    }
+
+    /// A watch that starts with the session's last turns, where that part starts, and the session's last event now.
+    /// None: this computer shows no such session.
+    pub fn feed_last_part(
+        &self,
+        thread_id: &str,
+        range: &Range,
+    ) -> std::result::Result<Option<(SessionFeed, Part, Seq)>, PageError> {
+        if !self.holds_session(thread_id)? {
+            return Ok(None);
+        }
+        let (part, head) = last_part(self.reader(), thread_id, range)?;
+        Ok(Some((SessionFeed::new(thread_id, part.first.0 - 1), part, head)))
     }
 
     /// The live state after the session's last event. The store is locked first, then the running agents, then the

@@ -4,6 +4,8 @@ Each file is a list of cases. A case starts with an empty store for the session 
 
 - `push` applies one push of the session's subscription, as it comes on the wire.
 - `watchAgain` and `reset` do what the app does after a reconnect and after `seq_ahead`.
+- `started` is the server's answer to the watch: its events come after this `seq`.
+- `earlier` puts older events in front, as `listSessionEvents` gives them.
 - `applied` says what the push did: `changed`, `unchanged` or `watchAgain`. A step without it does not check.
 - `expect` names the parts of the store to compare, exactly. A missing part is not checked.
 
@@ -11,6 +13,7 @@ Each file is a list of cases. A case starts with an empty store for the session 
 | --- | --- |
 | `seqs` | The `seq` of each event the store holds. |
 | `after` | The `seq` to watch from. |
+| `start` | The number of events before the store's first one. |
 | `phase` | `catchingUp`, `live`, or the error `code` that ended the subscription. |
 | `partials` | Each streaming item as `[id, text]`. |
 | `partialKinds` | The `kind` of each streaming item, or `null`. |

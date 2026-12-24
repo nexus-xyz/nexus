@@ -7,6 +7,7 @@ use std::task::{Context, Poll, ready};
 use futures::Stream;
 use futures::channel::mpsc;
 use nexus_protocol::error::ErrorObject;
+use nexus_protocol::parts::Part;
 use nexus_protocol::wire::Seq;
 
 use crate::connection::{Command, WatchKey};
@@ -19,10 +20,13 @@ pub enum WatchItem<P> {
     Started {
         after: Seq,
         head: Seq,
+        /// A session that starts with its last turns ([`Client::watch_last_part`](crate::Client::watch_last_part)): what
+        /// comes before `after` is not here. None: the app has it all, or it said where to start.
+        part: Option<Part>,
     },
     Push(P),
     /// The server has fewer events than the app (`seq_ahead`), or fewer bytes of a terminal. Drop the copy of the
-    /// session, or clear the terminal: it starts from 0.
+    /// session, or clear the terminal: it starts from 0, or with the last part again.
     Restarted(Box<ErrorObject>),
     /// The last item: the server refused the watch or ended it. Do not watch again unless the person asks.
     Ended(Box<ErrorObject>),

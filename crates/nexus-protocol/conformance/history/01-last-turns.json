@@ -1,0 +1,41 @@
+{
+  "name": "session-last-turns",
+  "about": "watchSession with last starts with the session's last turns, from the message that began the first of them, and says where that is. Events that come later follow. An app that has events goes on after them. A session with fewer turns comes whole.",
+  "covers": ["resume", "parts"],
+  "needs": ["engine"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "local", "machine": "cp_1", "name": "Studio", "online": true}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": [
+      {"kind": "user", "text": "Question 1"},
+      {"kind": "turnStart", "turnId": "tu_1"},
+      {"kind": "text", "id": "m_1", "text": "Answer 1", "parent": null},
+      {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": null, "durationMs": 1, "error": null},
+      {"kind": "user", "text": "Question 2"},
+      {"kind": "turnStart", "turnId": "tu_2"},
+      {"kind": "text", "id": "m_2", "text": "Answer 2", "parent": null},
+      {"kind": "turnEnd", "turnId": "tu_2", "status": "completed", "costUsd": null, "durationMs": 1, "error": null},
+      {"kind": "user", "text": "Question 3"},
+      {"kind": "turnStart", "turnId": "tu_3"},
+      {"kind": "text", "id": "m_3", "text": "Answer 3", "parent": null},
+      {"kind": "turnEnd", "turnId": "tu_3", "status": "completed", "costUsd": null, "durationMs": 1, "error": null}
+    ]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "watchSession", "args": {"session": "cs_a", "after": 0, "last": 1}}},
+    {"expect": {"id": 1, "ok": {"sub": "$save:sub", "head": 12, "part": {"first": 9, "cut": "$absent", "turnsBefore": "$absent"}}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "cs_a", "events": [{"seq": 9, "event": {"kind": "user"}}, {"seq": 10, "event": {"kind": "turnStart", "turnId": "tu_3"}}, {"seq": 11, "turn": "tu_3"}, {"seq": 12, "event": {"kind": "turnEnd"}}]}}},
+    {"expect": {"event": "sessionLive", "sub": "$var:sub", "payload": {"session": "cs_a"}}},
+    {"emit": {"session": "cs_a", "event": {"kind": "notice", "text": "Saved"}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "cs_a", "events": [{"seq": 13, "event": {"kind": "notice"}}]}}},
+    {"reconnect": null},
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "watchSession", "args": {"session": "cs_a", "after": 13, "last": 1}}},
+    {"expect": {"id": 1, "ok": {"sub": "$save:again", "head": 13, "part": "$absent"}}},
+    {"expect": {"event": "sessionLive", "sub": "$var:again", "payload": {"session": "cs_a"}}},
+    {"send": {"id": 2, "call": "watchSession", "args": {"session": "cs_a", "after": 0, "last": 50}}},
+    {"expect": {"id": 2, "ok": {"sub": "$save:whole", "head": 13, "part": {"first": 1, "cut": "$absent"}}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:whole", "payload": {"session": "cs_a", "events": [{"seq": 1}, {"seq": 2}, {"seq": 3}, {"seq": 4}, {"seq": 5}, {"seq": 6}, {"seq": 7}, {"seq": 8}, {"seq": 9}, {"seq": 10}, {"seq": 11}, {"seq": 12}, {"seq": 13}]}}},
+    {"expect": {"event": "sessionLive", "sub": "$var:whole", "payload": {"session": "cs_a"}}},
+    {"expectQuiet": null}
+  ]
+}

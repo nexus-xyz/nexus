@@ -31,6 +31,7 @@ mod extras;
 mod lists;
 mod machines;
 mod own_computer;
+mod parts;
 mod project_settings;
 mod projects;
 mod pull_requests;
@@ -249,6 +250,7 @@ impl FakeServer {
                 Feature::Machines,
                 Feature::Agents,
                 Feature::AgentAccounts,
+                Feature::SessionParts,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {

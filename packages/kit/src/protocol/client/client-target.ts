@@ -175,7 +175,7 @@ export class ClientTarget implements Target {
       take(item.kind === "push" ? { kind: "push", push: { event, payload: item.push } } : item);
     switch (call) {
       case "watchSession":
-        subscription.watch = client.watchSession(String(args.session), Number(after), take);
+        subscription.watch = client.watchSession(String(args.session), Number(after), take, args.last as number | undefined);
         return;
       case "watchTerminal":
         subscription.watch = client.watchTerminal(String(args.session), String(args.terminal), Number(after), take);
@@ -214,7 +214,7 @@ export class ClientTarget implements Target {
       case "started":
         subscription.sub = ++this.#subs;
         subscription.started = true;
-        return this.#frame({ id, ok: { sub: subscription.sub, head: item.head } });
+        return this.#frame({ id, ok: { sub: subscription.sub, head: item.head, ...(item.part && { part: item.part as unknown as Json }) } });
       case "push":
         if (item.push.event === "lagged") subscription.ahead = [];
         return this.#frame({ event: item.push.event, sub: subscription.sub, payload: item.push.payload as Json });

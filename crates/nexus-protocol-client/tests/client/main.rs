@@ -2,6 +2,7 @@
 //! plays the server, and tokio's clock jumps to the next timer whenever everything waits.
 #![cfg(not(target_family = "wasm"))]
 
+mod parts;
 mod server;
 mod terminals;
 mod trouble;

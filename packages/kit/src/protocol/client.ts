@@ -188,9 +188,13 @@ export class Client {
   /**
    * Watches one session from the last `seq` the app has, or 0. Its pushes have no gaps and no repeats, through every
    * reconnect.
+   *
+   * With `last` and `after` 0 it starts with at most that many of the last turns, also when it starts over. Its `started`
+   * then has the `part`: read what comes before it with `listSessionEvents` and `before`. Only on a server with the
+   * `sessionParts` feature. Another one starts with the first event, and says no `part`.
    */
-  watchSession(session: string, after: Seq, onItem: (item: WatchItem<SessionPush>) => void): Watch {
-    return this.#watch<SessionPush>(onItem, (give) => ({ call: "watchSession", session, after, give }));
+  watchSession(session: string, after: Seq, onItem: (item: WatchItem<SessionPush>) => void, last?: number): Watch {
+    return this.#watch<SessionPush>(onItem, (give) => ({ call: "watchSession", session, after, last, give }));
   }
 
   /** Watches the session rows. After a reconnect the whole list comes again, with `reset`. */

@@ -671,6 +671,7 @@ impl Cloud {
                 session: id.to_owned(),
                 after: Seq(after),
                 limit: u32::try_from(limit).ok(),
+                ..ListSessionEventsArgs::default()
             };
             let page = link.call::<ListSessionEvents>(&args, self.within(ANSWER));
             let page = page.map_err(|error| refused(&error))?;

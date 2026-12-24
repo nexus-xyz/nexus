@@ -6,6 +6,7 @@ use nexus_protocol::Push;
 use nexus_protocol::args::{WatchAnswer, WatchSessionAnswer};
 use nexus_protocol::envelope::{CallId, SubId};
 use nexus_protocol::error::{ErrorObject, ErrorType};
+use nexus_protocol::parts::Part;
 use nexus_protocol::session::{SessionEvents, SessionPush, SubscriptionEnded};
 use nexus_protocol::terminals::{TerminalPush, WatchTerminalAnswer};
 use nexus_protocol::wire::{Bytes, Seq};
@@ -166,14 +167,18 @@ impl Connection {
             Err(error) => return self.watch_refused(key, error, now),
         };
         let started = match &watched.subject {
-            Subject::Session { .. } => read::<WatchSessionAnswer>(ok).map(|answer| (answer.sub, answer.head)),
-            Subject::Terminal { .. } => read::<WatchTerminalAnswer>(ok).map(|answer| (answer.sub, Seq(answer.head.0))),
-            _ => read::<WatchAnswer>(ok).map(|answer| (answer.sub, Seq(0))),
+            Subject::Session { .. } => {
+                read::<WatchSessionAnswer>(ok).map(|answer| (answer.sub, answer.head, answer.part))
+            }
+            Subject::Terminal { .. } => {
+                read::<WatchTerminalAnswer>(ok).map(|answer| (answer.sub, Seq(answer.head.0), None))
+            }
+            _ => read::<WatchAnswer>(ok).map(|answer| (answer.sub, Seq(0), None)),
         };
         match started {
-            Ok((sub, head)) => {
+            Ok((sub, head, part)) => {
                 watched.sub = Some(sub);
-                watched.subject.started(head);
+                watched.subject.started(head, part);
                 if let Some(link) = &mut self.link {
                     link.subs.insert(sub, key);
                 }
@@ -243,8 +248,14 @@ impl Connection {
 impl Subject {
     fn call(&self) -> (&'static str, Map<String, Value>) {
         match self {
-            Subject::Session { session, after, .. } => {
-                ("watchSession", object(json!({"session": session, "after": after})))
+            Subject::Session {
+                session, after, last, ..
+            } => {
+                let mut args = object(json!({"session": session, "after": after}));
+                if let Some(last) = last {
+                    args.insert("last".to_owned(), json!(last));
+                }
+                ("watchSession", args)
             }
             Subject::Sessions { filter, .. } => ("watchSessions", object(json!(filter))),
             Subject::Account { .. } => ("watchAccount", Map::new()),
@@ -264,18 +275,31 @@ impl Subject {
         }
     }
 
-    fn started(&self, head: Seq) {
+    fn started(&mut self, head: Seq, part: Option<Part>) {
         match self {
-            Subject::Session { after, items, .. } => items.send(WatchItem::Started { after: *after, head }),
-            Subject::Sessions { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
-            Subject::Account { items } => items.send(WatchItem::Started { after: Seq(0), head }),
-            Subject::Projects { items } => items.send(WatchItem::Started { after: Seq(0), head }),
-            Subject::Machines { items } => items.send(WatchItem::Started { after: Seq(0), head }),
-            Subject::Agents { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
-            Subject::Changes { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::Session { after, items, .. } => {
+                // The events go on from there, also when the connection drops before the first of them.
+                if let Some(part) = &part
+                    && after.0 == 0
+                {
+                    *after = Seq(part.first.0.saturating_sub(1));
+                }
+                items.send(WatchItem::Started {
+                    after: *after,
+                    head,
+                    part,
+                });
+            }
+            Subject::Sessions { items, .. } => items.send(list_started(head)),
+            Subject::Account { items } => items.send(list_started(head)),
+            Subject::Projects { items } => items.send(list_started(head)),
+            Subject::Machines { items } => items.send(list_started(head)),
+            Subject::Agents { items, .. } => items.send(list_started(head)),
+            Subject::Changes { items, .. } => items.send(list_started(head)),
             Subject::Terminal { after, items, .. } => items.send(WatchItem::Started {
                 after: Seq(after.0),
                 head,
+                part: None,
             }),
         }
     }
@@ -293,7 +317,7 @@ impl Subject {
         }
     }
 
-    /// The app has more than the server: start from 0. False for another error, or when it already did, so the error
+    /// The app has more than the server: start from 0, or with the last part when the app asked for one. False for another error, or when it already did, so the error
     /// stands.
     fn restart(&mut self, error: &ErrorObject) -> bool {
         match self {
@@ -337,6 +361,15 @@ impl Subject {
             Subject::Changes { items, .. } => items.behind(),
             Subject::Terminal { items, .. } => items.behind(),
         }
+    }
+}
+
+/// A list starts from its first page.
+fn list_started<P>(head: Seq) -> WatchItem<P> {
+    WatchItem::Started {
+        after: Seq(0),
+        head,
+        part: None,
     }
 }
 
