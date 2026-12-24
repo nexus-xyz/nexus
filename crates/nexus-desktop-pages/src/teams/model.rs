@@ -69,8 +69,10 @@ pub(super) struct TreeRow {
     pub(super) level: String,
     pub(super) depth: usize,
     pub(super) leads: Vec<String>,
-    pub(super) headcount: u64,
-    pub(super) pending: u64,
+    /// Joined people in the team itself; pending and nested teams are separate.
+    pub(super) members: Option<u64>,
+    /// Pending people in the team itself.
+    pub(super) pending: Option<u64>,
     pub(super) my_role: String,
     pub(super) is_default: bool,
 }
@@ -118,8 +120,8 @@ pub(super) fn parse_tree(value: &Value) -> Vec<TreeRow> {
                     .map(|depth| depth as usize)
                     .unwrap_or(depth),
                 leads,
-                headcount: node.get("headcount").and_then(Value::as_u64).unwrap_or(0),
-                pending: node.get("pending").and_then(Value::as_u64).unwrap_or(0),
+                members: node.get("members").and_then(Value::as_u64),
+                pending: node.get("pending").and_then(Value::as_u64),
                 my_role: ui::text(node, "myRole").to_string(),
                 is_default: node.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
             });
@@ -133,6 +135,49 @@ pub(super) fn parse_tree(value: &Value) -> Vec<TreeRow> {
         walk(roots, 1, &mut out);
     }
     out
+}
+
+/// One team's direct counts as the tree row writes them: joined people, then pending ones.
+pub(super) fn counts_text(members: Option<u64>, pending: Option<u64>) -> String {
+    let (Some(members), Some(pending)) = (members, pending) else {
+        return "—".into();
+    };
+    if pending > 0 {
+        format!("{members} +{pending} pending")
+    } else {
+        members.to_string()
+    }
+}
+
+/// The count a tree row shows for one team: its direct members and pending invitations, not an inclusive total.
+pub(super) fn row_counts(row: &TreeRow) -> String {
+    counts_text(row.members, row.pending)
+}
+
+/// Whether a tree row paints its direct count faint: only when both direct counts are known zero.
+pub(super) fn row_is_empty(row: &TreeRow) -> bool {
+    row.members == Some(0) && row.pending == Some(0)
+}
+
+fn sum_counts(counts: impl Iterator<Item = Option<u64>>) -> Option<u64> {
+    counts.sum()
+}
+
+/// The summary above the tree: team and level counts, then direct memberships and pending invitations.
+pub(super) fn tree_summary(rows: &[TreeRow], deepest: u64) -> String {
+    let members = sum_counts(rows.iter().map(|row| row.members))
+        .map(|members| plural(members, "membership", "memberships"))
+        .unwrap_or_else(|| "— memberships".into());
+    let pending = sum_counts(rows.iter().map(|row| row.pending))
+        .map(|pending| pending.to_string())
+        .unwrap_or_else(|| "—".into());
+    format!(
+        "{} · {} · {} · {} pending",
+        plural(rows.len() as u64, "team", "teams"),
+        plural(deepest, "level", "levels"),
+        members,
+        pending
+    )
 }
 
 /// The slugs of a team and every team under it, from the flattened tree: where it cannot move.
@@ -222,8 +267,8 @@ pub(super) struct Child {
     pub(super) slug: String,
     pub(super) name: String,
     pub(super) level: String,
-    pub(super) members: u64,
-    pub(super) pending: u64,
+    pub(super) members: Option<u64>,
+    pub(super) pending: Option<u64>,
     pub(super) child_count: u64,
 }
 
@@ -239,8 +284,8 @@ pub(super) struct Detail {
     /// The parent's slug; empty at the top level.
     pub(super) parent: String,
     pub(super) created_at: String,
-    pub(super) members: u64,
-    pub(super) pending: u64,
+    pub(super) members: Option<u64>,
+    pub(super) pending: Option<u64>,
     pub(super) my_role: String,
     pub(super) is_default: bool,
     pub(super) member_list: Vec<TeamMember>,
@@ -252,7 +297,7 @@ pub(super) struct Detail {
 
 pub(super) fn parse_detail(value: &Value) -> Detail {
     let list = |key: &str| value.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
-    let count = |row: &Value, key: &str| row.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let count = |row: &Value, key: &str| row.get(key).and_then(Value::as_u64);
     let mut member_list: Vec<TeamMember> = list("memberList")
         .iter()
         .filter_map(|row| {
@@ -300,7 +345,7 @@ pub(super) fn parse_detail(value: &Value) -> Detail {
                 level: ui::text(row, "level").to_string(),
                 members: count(row, "members"),
                 pending: count(row, "pending"),
-                child_count: count(row, "childCount"),
+                child_count: count(row, "childCount").unwrap_or(0),
             })
             .collect(),
     }

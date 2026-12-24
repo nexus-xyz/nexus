@@ -70,7 +70,7 @@ impl Workbench {
         if action.tier == Tier::Read || outcome.undo.is_empty() {
             return Ok(json!({"status": "done", "result": outcome.result}));
         }
-        let token = self.keep_app_undo("", outcome.undo);
+        let token = self.keep_app_undo("", action.id, &outcome.result, outcome.undo);
         tell(&outcome.result, Some(token.clone()));
         Ok(json!({"status": "done", "result": outcome.result, "undo": token}))
     }

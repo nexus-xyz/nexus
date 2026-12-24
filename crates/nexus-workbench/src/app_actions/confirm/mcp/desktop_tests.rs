@@ -3,7 +3,7 @@ use crate::app_actions::setup_rights::with_desktop_input;
 use crate::{
     Config, Emit, Host, Launch, LaunchRequest, NewThread, ProcessEnd,
     api::{AgentInfo, Api, Machine},
-    event::{SessionAgent, Usage, Via},
+    event::{SessionAgent, Usage, Via, WbEvent},
     mcp_servers::{McpServer, SessionMcp},
     process::Spawn,
 };
@@ -18,6 +18,8 @@ use std::{
     time::Duration,
 };
 
+use tokio::sync::broadcast;
+
 const SCOPE: &str = "gateway|personal";
 
 struct FileStore {
@@ -26,6 +28,7 @@ struct FileStore {
     race: AtomicBool,
     target_unavailable: AtomicBool,
     read_only: AtomicBool,
+    turn_starts: broadcast::Sender<String>,
 }
 
 impl FileStore {
@@ -143,7 +146,13 @@ impl Host for FakeHost {
         None
     }
 
-    fn emit(&self, _: Emit) {}
+    fn emit(&self, emit: Emit) {
+        if let Emit::Event(event) = emit
+            && matches!(event.event, WbEvent::TurnStart { .. })
+        {
+            let _ = self.0.turn_starts.send(event.thread_id);
+        }
+    }
 }
 
 impl Machine for FakeHost {
@@ -273,6 +282,7 @@ fn fixture_with(
         race: AtomicBool::new(false),
         target_unavailable: AtomicBool::new(false),
         read_only: AtomicBool::new(false),
+        turn_starts: broadcast::channel(8).0,
     });
     let host = Arc::new(FakeHost(store.clone()));
     let wb = Workbench::new(

@@ -239,6 +239,8 @@ fn the_view_follows_a_session_store() {
         prompts: Vec::new(),
         turn: Some(serde_json::from_value(json!({"id": "t", "state": "running"})).expect("a turn")),
         queue: None,
+        requests: None,
+        actions: None,
     }));
 
     let mut view = SessionView::default();

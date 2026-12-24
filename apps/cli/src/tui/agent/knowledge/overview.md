@@ -37,7 +37,7 @@ Read this page first when someone asks what Nexus is or what it can do. The `abo
 | Agent | What it is | Topic |
 | --- | --- | --- |
 | The Nexus agent | Nexus's own coding agent, in the `nexus` CLI and the desktop app's Code sessions. It works in a folder with tools, on any model the organization allows | `agent` |
-| {{agents}} | Coding agents. For CLI sessions, use {{launchers}}. | `coding-agents`, `plan-agents` |
+| {{agents}} | Coding agents. For CLI sessions, use {{launchers}}. | `coding-agents`, `plan-agents`, `opencode` |
 | The person's assistant | Nexus, the first row of the sidebar in the apps, `@nexus` in Slack. It answers as the person and keeps a memory | `assistant` |
 
 ## What is in it
@@ -57,6 +57,7 @@ Read this page first when someone asks what Nexus is or what it can do. The `abo
 | The Nexus co-author line on commits, and turning it off | `commits` |
 | The desktop app and its Code sessions | `desktop` |
 | Code sessions from a script or another agent | `desktop-sessions` |
+| Scheduled sessions from a terminal | `desktop-schedules` |
 | The terminal session and its keys | `session` |
 | Calling the API from code | `api` |
 | Error codes and their fixes | `errors` |

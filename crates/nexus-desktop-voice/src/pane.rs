@@ -100,6 +100,13 @@ pub enum VoiceEvent {
     },
     /// Switch to text: the call ends and the caret goes to the composer.
     SwitchToText,
+    /// A relayed call answered the card `request_id` waits on, in `turn`'s place ("Answer cards by voice"). The place
+    /// sends it as a click on the card would, only while that card still waits.
+    Card {
+        turn: u64,
+        request_id: String,
+        answer: super::cards::CardAnswer,
+    },
 }
 
 /// What the pane shows, to tell whether it must redraw.
@@ -398,6 +405,15 @@ impl VoicePane {
                 self.speaker.stop();
                 self._speaking = None;
             }
+            Command::Card {
+                turn,
+                request_id,
+                answer,
+            } => cx.emit(VoiceEvent::Card {
+                turn,
+                request_id,
+                answer,
+            }),
             Command::Later { timer, ms } => {
                 let task = cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(ms)).await;
@@ -478,7 +494,7 @@ impl VoicePane {
             Heard::Words(words) => self.notes.heard(!words.trim().is_empty()),
             Heard::Turn(said) => {
                 self.notes.heard(false);
-                if !self.call.muted() && self.status_now(said, cx) {
+                if !self.call.muted() && (self.aside_beside_card(said, cx) || self.status_now(said, cx)) {
                     return;
                 }
                 // "Read the rest" shares words with the closing line just said: it is the person's, not its echo.
@@ -525,7 +541,10 @@ impl VoicePane {
             for sentence in &said.sentences {
                 call.streamed(turn, sentence);
             }
-            if let Some(line) = &said.waiting {
+            // With "Answer cards by voice" on, the card is read back and answered; off, its line is said once.
+            if call.answers_cards() {
+                call.card(turn, said.card.as_ref());
+            } else if let Some(line) = &said.waiting {
                 call.waits(turn, line);
             }
             if said.paused {
@@ -572,6 +591,21 @@ impl VoicePane {
         true
     }
 
+    /// "Status" or "say more" while a card waits on its spoken answer: said beside the card, never taken as its
+    /// answer. Whether they were.
+    fn aside_beside_card(&mut self, words: &str, cx: &mut Context<Self>) -> bool {
+        if !self.call.card_waits() {
+            return false;
+        }
+        let Some(lines) = self.notes.beside_card(words) else {
+            return false;
+        };
+        self.act(cx, |call, _| {
+            call.beside_card(&lines);
+        });
+        true
+    }
+
     fn keep(&mut self, conversation: String, cx: &mut Context<Self>) {
         let Target::Assistant { conversation: kept } = &mut self.target else {
             return;
@@ -580,6 +614,11 @@ impl VoicePane {
             *kept = Some(conversation.clone());
             cx.emit(VoiceEvent::Kept(conversation));
         }
+    }
+
+    /// "Answer cards by voice": the call reads cards back and takes their answers.
+    pub fn set_answers_cards(&mut self, on: bool) {
+        self.call.set_answers_cards(on);
     }
 
     pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {

@@ -19,6 +19,8 @@ use crate::mcp_servers::{McpServer, Values, session_servers};
 pub(crate) mod launch;
 #[path = "vibe_mcp.rs"]
 mod mcp;
+#[path = "vibe_plan.rs"]
+mod plan;
 #[path = "vibe_trust.rs"]
 mod trust;
 
@@ -102,6 +104,7 @@ pub(crate) fn profile() -> Profile {
         }),
         tool_presentation: None,
         mcp_tool_name: Some(mcp::tool_name),
+        permission_presentation: None,
         mcp_tool_output: None,
         tool_session_failure: None,
         wait_for_tool_kind: false,
@@ -120,7 +123,8 @@ impl Harness for Vibe {
         Box::new(
             Driver::new(start, profile())
                 .with_local_model_selection()
-                .with_project_admission(trust::check),
+                .with_project_admission(trust::check)
+                .with_first_prompt_check(plan::CHECK),
         )
     }
 

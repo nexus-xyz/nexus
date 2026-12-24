@@ -152,6 +152,24 @@ fn host_name(url: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
+/// An open pull request of the repository, as the GitHub CLI lists it (or a GitLab merge request, as `glab` does).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestInfo {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    /// The author's GitHub (or GitLab) login.
+    pub author: String,
+    /// Its branch.
+    pub head: String,
+    /// The branch it targets.
+    pub base: String,
+    /// Where it lives; absent: GitHub.
+    #[serde(default, skip_serializing_if = "Host::is_github")]
+    pub host: Host,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

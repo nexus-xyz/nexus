@@ -24,8 +24,29 @@ use nexus_workbench::{GitState, Workbench, draft};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
+mod link_refusal;
+pub use link_refusal::LinkRefusal;
+
 /// How long a command waits for the service to start or come back before it fails.
 const CONNECT_WAIT: Duration = Duration::from_secs(20);
+
+/// How often a project links write that went to the service checks that its window is still there
+/// ([`Engine::revoke_on_leave`]).
+const LEAVE_POLL: Duration = Duration::from_millis(50);
+
+/// A token for one project links write sent to the service: unique for this app's run, and unlikely to repeat
+/// another app's ([`nexus_workbench::link_revokes`]).
+fn link_token() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |now| now.as_nanos());
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{now}-{next}", std::process::id())
+}
+
+/// How long a revoke may hold back the answer of the write it calls back ([`Engine::revoke_on_leave`]).
+const REVOKE_WAIT: Duration = Duration::from_secs(2);
 
 /// A store read or write off the async threads, as `nexus_workbench::api` runs its own.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
@@ -369,11 +390,25 @@ impl Engine {
         args: Value,
         valid: Option<&(dyn Fn() -> bool + Send + Sync)>,
     ) -> Result<T, String> {
+        let answer = Self::relay_answer(remote, call, args, valid)
+            .await
+            .map_err(|error| error.message().replace("this machine", "the background service"))?;
+        serde_json::from_value(answer).map_err(|error| format!("The background service's answer to {call}: {error}"))
+    }
+
+    /// [`Engine::relay_guarded`]'s call, its error as the connection gave it.
+    async fn relay_answer(
+        remote: &Remote,
+        call: &str,
+        args: Value,
+        valid: Option<&(dyn Fn() -> bool + Send + Sync)>,
+    ) -> Result<Value, crate::CallError> {
         let revoked = || valid.is_some_and(|valid| !valid());
+        let expired = || crate::CallError::NotSent(link_refusal::EXPIRED.into());
         let waited = std::time::Instant::now();
         while !matches!(remote.status(), Status::Connected { .. }) && waited.elapsed() < CONNECT_WAIT {
             if revoked() {
-                return Err("This command's original source authority expired.".into());
+                return Err(expired());
             }
             if matches!(remote.status(), Status::NeedsUpdate { .. } | Status::Closed) {
                 break;
@@ -381,13 +416,40 @@ impl Engine {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         if revoked() {
-            return Err("This command's original source authority expired.".into());
+            return Err(expired());
         }
-        let answer = remote
-            .call_if_current(call, args, || !revoked())
-            .await
-            .map_err(|error| error.message().replace("this machine", "the background service"))?;
-        serde_json::from_value(answer).map_err(|error| format!("The background service's answer to {call}: {error}"))
+        remote.call_if_current(call, args, || !revoked()).await
+    }
+
+    /// Waits for the service's answer to a project links `write`. If `valid` ends first, it revokes `token`, so the
+    /// write, still waiting for the service's store, writes nothing (#2427). An older service refuses the revoke; its
+    /// write then runs as before.
+    async fn revoke_on_leave<T, E>(
+        remote: &Remote,
+        write: impl std::future::Future<Output = Result<T, E>>,
+        valid: &(dyn Fn() -> bool + Send + Sync),
+        token: String,
+    ) -> Result<T, E> {
+        tokio::pin!(write);
+        loop {
+            tokio::select! {
+                answer = &mut write => return answer,
+                () = tokio::time::sleep(LEAVE_POLL) => {
+                    if !valid() {
+                        // A write still waiting for the connection refuses itself; one already sent needs the revoke,
+                        // and a revoke that can't go out at once holds the window's answer no longer than REVOKE_WAIT.
+                        let revoke = async {
+                            if matches!(remote.status(), Status::Connected { .. }) {
+                                let call = json!({ "token": token });
+                                let revoke = Self::relay::<Value>(remote, "wb_project_links_revoke", call);
+                                let _ = tokio::time::timeout(REVOKE_WAIT, revoke).await;
+                            }
+                        };
+                        return tokio::join!(revoke, write).1;
+                    }
+                }
+            }
+        }
     }
 
     /// Arguments as JSON. The workbench's argument types all serialize.
@@ -1042,11 +1104,12 @@ impl Engine {
 
     /// The organization's sessions and the projects, for outside access, with the store owner's run facts: the
     /// workbench that runs the sessions knows what their agents run with. None from a service too old to say. Over the
-    /// service, its `wb_overview`.
+    /// service, its `wb_overview` with the sessions only: the whole one waits for every agent's models and for Gateway.
     pub async fn sessions(&self) -> Result<(Vec<ThreadSummary>, Vec<Project>, Option<RunFacts>), String> {
         match &self.service {
             Some(remote) => {
-                let overview: Value = Self::relay(remote, "wb_overview", Value::Null).await?;
+                let args = json!(nexus_workbench::api::OverviewArgs { sessions_only: true });
+                let overview: Value = Self::relay(remote, "wb_overview", args).await?;
                 fn read<T: DeserializeOwned>(overview: &Value, key: &str) -> Result<T, String> {
                     serde_json::from_value(overview.get(key).cloned().unwrap_or_default())
                         .map_err(|error| format!("The background service's {key}: {error}"))
@@ -1133,17 +1196,28 @@ impl Engine {
         links: Vec<nexus_workbench::project_links::ProjectLink>,
         drops: Vec<nexus_workbench::project_links::LinkDrop>,
         valid: Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> Result<(), String> {
+    ) -> Result<(), LinkRefusal> {
+        let expired = || LinkRefusal::Lasting(link_refusal::EXPIRED.into());
         match &self.service {
+            // The service asks for the token under its store's lock; it is revoked if the window leaves meanwhile.
             Some(remote) => {
-                let args = json!({ "gateway": gateway, "links": links, "drops": drops });
-                Self::relay_guarded::<Value>(remote, "wb_project_links_set", args, Some(&*valid))
-                    .await
-                    .map(drop)
+                let token = link_token();
+                let args = json!({ "gateway": gateway, "links": links, "drops": drops, "token": token });
+                let write = Self::relay_answer(remote, "wb_project_links_set", args, Some(&*valid));
+                match Self::revoke_on_leave(remote, write, &*valid, token).await {
+                    Ok(_) => Ok(()),
+                    Err(_) if !valid() => Err(expired()),
+                    Err(error) => Err(LinkRefusal::of_relay(error, &remote.status())),
+                }
             }
-            None if !valid() => Err("This command's original source authority expired.".into()),
-            // Asked again on the database worker: the window may leave the account while the write waits for one.
-            None => self.api.project_links_set_while(gateway, links, drops, valid).await,
+            None if !valid() => Err(expired()),
+            // Asked again on the database worker: the window may leave the account while the write waits for one. An
+            // authority that ended there reads as lasting.
+            None => self
+                .api
+                .project_links_set_while(gateway, links, drops, valid)
+                .await
+                .map_err(LinkRefusal::of_store),
         }
     }
 
@@ -1325,5 +1399,7 @@ impl Engine {
 
 #[cfg(test)]
 mod interrupt_tests;
+#[cfg(test)]
+mod project_links_relay_tests;
 #[cfg(test)]
 mod project_links_tests;

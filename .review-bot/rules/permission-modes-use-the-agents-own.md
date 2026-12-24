@@ -44,6 +44,11 @@ Report once when the agent cannot confirm the mode.
   When the person enables read-only tools in Settings, the built-in read-only exceptions follow the server wildcards.
 - Muse Code uses [its permission profile](../../crates/nexus-workbench/src/harness/muse.rs).
   Muse Code's reviewer decides in Auto. Muse Code confirms the active profile.
+- GitHub Copilot uses [ACP modes and `allow_all`](../../crates/nexus-workbench/src/harness/copilot.rs).
+  Default uses `agent` and `off`. Plan uses `plan` and `off`.
+  Auto uses `agent` and `auto`. Copilot reviews tool requests in Auto.
+  Full access uses `agent` and `on`. Plan runs without sub-agents.
+  Only Nexus read-only tools receive command-line grants.
 
 Read the per-agent settings through `Harness::mode_settings`.
 Check the results against `every_agents_mode_settings` in [the mode tests](../../crates/nexus-workbench/src/harness/mode_tests.rs).

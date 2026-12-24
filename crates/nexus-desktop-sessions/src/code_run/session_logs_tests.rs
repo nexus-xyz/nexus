@@ -15,12 +15,12 @@ use super::*;
 use crate::code::CodeStore;
 use crate::machines::tests::until;
 
-const SCOPE: &str = "gateway|session-logs";
+pub(crate) const SCOPE: &str = "gateway|session-logs";
 
 /// This app with its store in a folder and one running session.
 pub(crate) struct App {
     host: Arc<GpuiHost>,
-    api: Api,
+    pub(crate) api: Api,
     pub(crate) session: PlayedSession,
     store: CodeStore,
     pub(crate) reader: CodeReader,

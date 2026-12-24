@@ -97,6 +97,24 @@ pub struct Overview {
     pub run_facts: crate::harness::RunFacts,
 }
 
+/// `wb_overview`'s arguments. An older host ignores them and answers the whole [`Overview`], which has every field of
+/// a [`SessionsOverview`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OverviewArgs {
+    /// Only what the store and this process know ([`SessionsOverview`]): no agent is started and Gateway is not asked.
+    pub sessions_only: bool,
+}
+
+/// The part of an [`Overview`] that lists the sessions.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionsOverview {
+    pub projects: Vec<Project>,
+    pub threads: Vec<ThreadSummary>,
+    pub run_facts: crate::harness::RunFacts,
+}
+
 /// How long `wb_overview` waits for the organization's agent-subscriptions setting.
 pub const OVERVIEW_ORG_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -248,6 +266,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_project_update",
     "wb_project_rename",
     "wb_project_links_set",
+    "wb_project_links_revoke",
     "wb_project_setup",
     "wb_session_start_preference",
     "wb_session_start_overrides",
@@ -429,6 +448,8 @@ pub struct Api {
     clones: Arc<Mutex<HashMap<String, clone::Progress>>>,
     /// A cloud machine's own setup at boot, and where it stands ([`cloud_setup`]).
     setup: cloud_setup::Setup,
+    /// Project links writes their windows called back ([`crate::link_revokes`]).
+    link_revokes: Arc<crate::link_revokes::LinkRevokes>,
 }
 
 fn parse<T>(value: &str, parse: fn(&str) -> Option<T>, what: &str) -> Result<T> {
@@ -539,6 +560,16 @@ struct ProjectLinksSetArgs {
     /// The folders taken out of a project, at their revisions. An older caller sends none.
     #[serde(default)]
     drops: Vec<crate::project_links::LinkDrop>,
+    /// The window's token for this write, which it revokes when it leaves the account ([`crate::link_revokes`]). An
+    /// older caller sends none.
+    #[serde(default)]
+    token: Option<String>,
+}
+
+/// `wb_project_links_revoke`'s argument: the token of a write whose window left.
+#[derive(Deserialize)]
+struct LinkTokenArg {
+    token: String,
 }
 
 #[derive(Deserialize)]
@@ -901,6 +932,7 @@ impl Api {
             models,
             clones: Default::default(),
             setup: Default::default(),
+            link_revokes: Default::default(),
         }
     }
 
@@ -1121,7 +1153,14 @@ impl Api {
                 json(Ok(self.control_recent(a.thread_id).await))
             }
             "wb_agent_models" => json(self.agent_models().await),
-            "wb_overview" => json(self.overview().await),
+            "wb_overview" => {
+                let a: OverviewArgs = args_of(name, args)?;
+                if a.sessions_only {
+                    json(self.sessions_overview().await)
+                } else {
+                    json(self.overview().await)
+                }
+            }
             // The sessions with their live fields, and nothing else: no agent check and no Gateway call, so a window
             // may read it on each reconnect (GPUI's `live_fields.rs`).
             "wb_threads" => json(
@@ -1164,7 +1203,20 @@ impl Api {
             }
             "wb_project_links_set" => {
                 let a: ProjectLinksSetArgs = args_of(name, args)?;
-                json(self.project_links_set(a.gateway, a.links, a.drops).await)
+                match a.token {
+                    // Asked under the store's lock: the window may leave while the write waits for it.
+                    Some(token) => {
+                        let revokes = self.link_revokes.clone();
+                        let still = Arc::new(move || !revokes.revoked(&token));
+                        json(self.project_links_set_while(a.gateway, a.links, a.drops, still).await)
+                    }
+                    None => json(self.project_links_set(a.gateway, a.links, a.drops).await),
+                }
+            }
+            "wb_project_links_revoke" => {
+                let a: LinkTokenArg = args_of(name, args)?;
+                self.link_revokes.revoke(a.token);
+                json(Ok(()))
             }
             "wb_project_setup" => {
                 let a: ProjectArg = args_of(name, args)?;
@@ -1874,6 +1926,19 @@ impl Api {
             .unwrap_or(false)
     }
 
+    /// The sessions and the projects, for a caller that needs nothing of the agents.
+    pub async fn sessions_overview(&self) -> Result<SessionsOverview> {
+        let wb = self.wb.clone();
+        blocking(move || {
+            Ok(SessionsOverview {
+                projects: wb.projects()?,
+                threads: wb.threads()?,
+                run_facts: wb.run_facts(),
+            })
+        })
+        .await
+    }
+
     pub async fn overview(&self) -> Result<Overview> {
         // The organization's setting is a network call: a slow Gateway must not leave the Code page loading. Not heard
         // from in time reads as "not allowed" (the same as a failed call); the next load asks again.
@@ -2179,10 +2244,15 @@ impl Api {
         match done {
             Ok(project) => {
                 self.setup.ready(project.id);
-                source.done().await;
-                for sibling in &siblings {
-                    sibling.token.done().await;
-                }
+                // The grants end once the clones' history fetches have their new tokens, at most
+                // `clone::ASKS_WAIT` later: the project is ready meanwhile.
+                nexus_task::spawn(async move {
+                    clone::tokens_asked(clone::ASKS_WAIT).await;
+                    source.done().await;
+                    for sibling in &siblings {
+                        sibling.token.done().await;
+                    }
+                });
                 // The person's credentials may be on the machine already (the app connected during the setup).
                 self.resume_cloud();
             }

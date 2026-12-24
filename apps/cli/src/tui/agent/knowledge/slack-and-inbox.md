@@ -27,7 +27,7 @@ nexus routines delete <id>
 - Ask the person for their time zone. Without `--timezone`, the time is UTC.
 - A routine runs as the person only. It reads and notifies only.
 - It reports to the person's Slack direct messages.
-- A routine is not a scheduled Code session. For a coding task on a schedule, see `desktop`.
+- A routine is not a scheduled Code session. For a coding task on a schedule, see `desktop-schedules`.
 
 ## The inbox
 
