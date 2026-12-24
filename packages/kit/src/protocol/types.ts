@@ -417,6 +417,11 @@ export type ChangeMachineArgs = {
   idempotencyKey: string;
 };
 
+export type ChangeMcpServerArgs = {
+  change: McpServerChange;
+  idempotencyKey: string;
+};
+
 export type ChangePullRequestArgs = {
   session: string;
   url: string;
@@ -760,7 +765,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "engineSettings" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1356,6 +1361,70 @@ export type MachinesChanged = {
   rows?: Machine[];
   /** The ids of the machines that are gone. */
   removed?: string[];
+};
+
+export type McpProblem = "name" | "plugin" | (string & {});
+
+export type McpRun = {
+  kind: "command";
+  command: string;
+  args?: string[];
+} | {
+  kind: "url";
+  url: string;
+};
+
+/** An environment variable of a command, or a header of a URL. No answer has its value. */
+export type McpSecret = {
+  name: string;
+  /** A value is saved. Without one the server starts, and this variable or header is missing. */
+  saved: boolean;
+};
+
+export type McpSecretInput = {
+  name: string;
+  /** It goes to the computer's credential store. Absent or empty: the saved one stays. */
+  value?: string | null;
+};
+
+export type McpServer = {
+  /** Its id too: no other server has it, in any case. */
+  name: string;
+  /** The person's switch. An agent starts without the servers that are off. */
+  on: boolean;
+  runs: McpRun;
+  secrets: McpSecret[];
+  /** Agents do not get this server, whatever `on` says. Absent: nothing is wrong. */
+  problem?: McpProblem | null;
+};
+
+/** A change of one server, by its name. The other servers stay. */
+export type McpServerChange = {
+  kind: "add";
+  server: McpServerInput;
+} | {
+  kind: "replace";
+  name: string;
+  server: McpServerInput;
+} | {
+  kind: "turn";
+  name: string;
+  on: boolean;
+} | {
+  kind: "remove";
+  name: string;
+};
+
+export type McpServerInput = {
+  /** From 1 to 64 letters, digits, `-` and `_`. */
+  name: string;
+  runs: McpRun;
+  /** All of them: a secret that is not here goes, with its value. */
+  secrets?: McpSecretInput[];
+};
+
+export type McpServers = {
+  servers: McpServer[];
 };
 
 export type MergeHow = "now" | "automatic" | "queue" | (string & {});
@@ -3325,6 +3394,10 @@ export interface Operations {
 
   updateEngineSettings: { args: UpdateEngineSettingsArgs; answer: EngineSettings };
 
+  listMcpServers: { args: Empty; answer: McpServers };
+
+  changeMcpServer: { args: ChangeMcpServerArgs; answer: McpServers };
+
   listSchedules: { args: Empty; answer: ListSchedulesAnswer };
 
   watchSchedules: { args: Empty; answer: WatchAnswer };
@@ -3677,6 +3750,28 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "engineSettings",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "listMcpServers",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "mcpServers",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "changeMcpServer",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "mcpServers",
     "idempotencyKey": true,
     "pushes": []
   },

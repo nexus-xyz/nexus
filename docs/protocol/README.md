@@ -143,6 +143,7 @@ The server answers:
 - A server lists `machines` when it offers `watchMachines` and `changeMachine`.
 - An engine lists `engineSettings` when it offers `getEngineSettings` and `updateEngineSettings`. It lists it only to an
   app on the same computer, and only when it knows where the person's settings are.
+- An engine lists `mcpServers` when it offers `listMcpServers` and `changeMcpServer`, to the same app.
 - An engine lists `schedules` when it offers the operations on scheduled sessions.
 - A server lists `agents` when it offers `watchAgents` and `checkAgents`.
 - A server lists `agentAccounts` when it offers `signInAgent`, `continueAgentSignIn` and `changeAgent`.
@@ -201,6 +202,12 @@ Local engine:
     `worktrees.branchPrefix`. The change applies to new sessions at once.
   - A hook is a shell command that runs as the person. So Gateway relays neither call, and an engine on a server or a
     cloud machine offers neither.
+- With `mcpServers`, that app also shows the person's own MCP servers with `listMcpServers`, and changes one at a time
+  with `changeMcpServer`.
+  - The value of a secret goes to the computer's credential store. No answer has it: `saved` says that there is one. A
+    `replace` with no value keeps the saved one, unless the server gets another name.
+  - An agent gets the servers when it starts. A session that runs keeps the ones it has.
+  - The list is in the same shared settings, with the same rules for other apps, for pushes and for who has these calls.
 - With `schedules`, that app also keeps the scheduled sessions of the engine's computer.
   - A schedule is a prompt on a project. It starts a new session at its times, by its webhook or with `runSchedule`.
   - It runs only while Nexus, or its background service, is open on that computer.
@@ -248,6 +255,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
 | `getEngineSettings` | What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools. | engine | none | internal |
 | `updateEngineSettings` | Changes some of these settings. It keeps every setting that the call leaves out. | engine | none | internal |
+| `listMcpServers` | The person's own MCP servers on this computer. | engine | none | internal |
+| `changeMcpServer` | Adds, changes, turns on or off, or removes one MCP server. Answers the whole list. | engine | none | internal |
 | `listSchedules` | The scheduled sessions of the engine's computer. | engine | none | internal |
 | `watchSchedules` | The same schedules, then each change. | engine | none | internal |
 | `getSchedule` | A schedule and its prompt. | engine | none | internal |

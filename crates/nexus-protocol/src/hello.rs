@@ -108,6 +108,7 @@ open_enum! {
         DeleteFile = "deleteFile",
         Machines = "machines",
         EngineSettings = "engineSettings",
+        McpServers = "mcpServers",
         MergeBack = "mergeBack",
         Agents = "agents",
         AgentAccounts = "agentAccounts",
