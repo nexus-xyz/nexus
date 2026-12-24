@@ -112,7 +112,7 @@ impl Due {
         match moved {
             // Only whether it is still there.
             Ok(Moved::Session(session)) if shown.contains_key(&session) => drop(self.sessions.insert(session)),
-            Ok(Moved::Session(_) | Moved::Text(_)) => {}
+            Ok(Moved::Session(_) | Moved::Text(_) | Moved::Projects | Moved::Clone) => {}
             Ok(Moved::Every) | Err(RecvError::Lagged(_)) => self.every = true,
             Err(RecvError::Closed) => return Err(Over),
         }
