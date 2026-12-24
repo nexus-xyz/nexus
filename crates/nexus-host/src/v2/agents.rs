@@ -18,7 +18,7 @@ use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops;
 use nexus_protocol::wire::Time;
-use nexus_workbench::Workbench;
+use nexus_workbench::accounts::moves_sessions;
 use nexus_workbench::agent_login::{Event, Runner};
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::harness::harness;
@@ -204,7 +204,7 @@ impl Agents {
                 shown.can = held.can(server, agent, settings);
             }
             // The session's own call moves it, so this needs no say over the accounts.
-            if held.installed() && Workbench::moves_sessions(agent) {
+            if held.installed() && moves_sessions(agent) {
                 shown.can.push(AgentAbility::MoveSession);
             }
             shown
