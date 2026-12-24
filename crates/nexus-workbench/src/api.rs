@@ -97,6 +97,24 @@ pub struct Overview {
     pub run_facts: crate::harness::RunFacts,
 }
 
+/// `wb_overview`'s arguments. An older host ignores them and answers the whole [`Overview`], which has every field of
+/// a [`SessionsOverview`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OverviewArgs {
+    /// Only what the store and this process know ([`SessionsOverview`]): no agent is started and Gateway is not asked.
+    pub sessions_only: bool,
+}
+
+/// The part of an [`Overview`] that lists the sessions.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionsOverview {
+    pub projects: Vec<Project>,
+    pub threads: Vec<ThreadSummary>,
+    pub run_facts: crate::harness::RunFacts,
+}
+
 /// How long `wb_overview` waits for the organization's agent-subscriptions setting.
 pub const OVERVIEW_ORG_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -1137,7 +1155,14 @@ impl Api {
                 json(Ok(self.control_recent(a.thread_id).await))
             }
             "wb_agent_models" => json(self.agent_models().await),
-            "wb_overview" => json(self.overview().await),
+            "wb_overview" => {
+                let a: OverviewArgs = args_of(name, args)?;
+                if a.sessions_only {
+                    json(self.sessions_overview().await)
+                } else {
+                    json(self.overview().await)
+                }
+            }
             // The sessions with their live fields, and nothing else: no agent check and no Gateway call, so a window
             // may read it on each reconnect (GPUI's `live_fields.rs`).
             "wb_threads" => json(
@@ -1888,6 +1913,19 @@ impl Api {
             .unwrap_or(false)
     }
 
+    /// The sessions and the projects, for a caller that needs nothing of the agents.
+    pub async fn sessions_overview(&self) -> Result<SessionsOverview> {
+        let wb = self.wb.clone();
+        blocking(move || {
+            Ok(SessionsOverview {
+                projects: wb.projects()?,
+                threads: wb.threads()?,
+                run_facts: wb.run_facts(),
+            })
+        })
+        .await
+    }
+
     pub async fn overview(&self) -> Result<Overview> {
         // The organization's setting is a network call: a slow Gateway must not leave the Code page loading. Not heard
         // from in time reads as "not allowed" (the same as a failed call); the next load asks again.
@@ -2194,10 +2232,15 @@ impl Api {
         match done {
             Ok(project) => {
                 self.setup.ready(project.id);
-                source.done().await;
-                for sibling in &siblings {
-                    sibling.token.done().await;
-                }
+                // The grants end once the clones' history fetches have their new tokens, at most
+                // `clone::ASKS_WAIT` later: the project is ready meanwhile.
+                nexus_task::spawn(async move {
+                    clone::tokens_asked(clone::ASKS_WAIT).await;
+                    source.done().await;
+                    for sibling in &siblings {
+                        sibling.token.done().await;
+                    }
+                });
                 // The person's credentials may be on the machine already (the app connected during the setup).
                 self.resume_cloud();
             }

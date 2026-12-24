@@ -1,5 +1,5 @@
-//! Headless: one hairline runs under the window's head, across the session and the Workbench, at one y. The session's
-//! head and the Workbench's head end on it, and the divider between the panes starts on it.
+//! Headless: the session and the Workbench start right under the window's head, at one y, with no line between. The
+//! divider between the panes runs on up through the head. The close button takes the open button's place.
 use super::*;
 use crate::workspace::machine_source::MachineSource;
 use core::prelude::v1::test;
@@ -55,33 +55,29 @@ fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> 
         .unwrap_or_else(|| panic!("{selector} is drawn"))
 }
 
-/// The rule's box: its top edge is the hairline. It reaches the window's right edge.
-fn rule(cx: &mut VisualTestContext) -> Bounds<Pixels> {
-    let rule = bounds(cx, "under-head");
+/// The box under the head. It reaches the window's right edge.
+fn under(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    let under = bounds(cx, "under-head");
     let viewport = cx.update(|window, _| window.viewport_size().width);
-    assert_eq!(rule.right(), viewport, "the rule reaches the window's right edge");
-    rule
+    assert_eq!(under.right(), viewport, "it reaches the window's right edge");
+    under
 }
 
 #[gpui_kit::test]
-fn the_rule_runs_under_both_heads_and_meets_the_divider(cx: &mut TestAppContext) {
+fn both_panes_start_right_under_their_heads(cx: &mut TestAppContext) {
     let cx = session(cx, true, false);
-    let rule = rule(cx);
+    let under = under(cx);
     let head = bounds(cx, "title-bar-content");
     let side_head = bounds(cx, "side-head");
     let pane = bounds(cx, "side-pane");
-    assert_eq!(head.bottom(), rule.top(), "the session's head ends on the rule");
-    assert_eq!(side_head.bottom(), rule.top(), "the Workbench's head ends on the rule");
+    assert_eq!(head.bottom(), under.top(), "the session's head ends on them");
+    assert_eq!(side_head.bottom(), under.top(), "the Workbench's head ends on them");
     assert_eq!(side_head.size.height, head.size.height, "both heads share one height");
     assert!(
-        rule.left() < pane.left() && pane.right() == rule.right(),
-        "the rule runs across the session and the Workbench: rule {rule:?}, pane {pane:?}"
+        under.left() < pane.left() && pane.right() == under.right(),
+        "they fill the window beside the sidebar: {under:?}, pane {pane:?}"
     );
-    assert_eq!(
-        pane.top(),
-        rule.top() + px(crate::tokens::HAIRLINE),
-        "the divider starts on the rule"
-    );
+    assert_eq!(pane.top(), under.top(), "the divider starts under the head");
     assert_eq!(
         side_head.left(),
         pane.left(),
@@ -90,21 +86,40 @@ fn the_rule_runs_under_both_heads_and_meets_the_divider(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn the_rule_stays_with_the_workbench_closed(cx: &mut TestAppContext) {
+fn the_head_holds_with_the_workbench_closed(cx: &mut TestAppContext) {
     let cx = session(cx, false, false);
-    let rule = rule(cx);
-    assert_eq!(bounds(cx, "title-bar-content").bottom(), rule.top());
+    let under = under(cx);
+    assert_eq!(bounds(cx, "title-bar-content").bottom(), under.top());
     assert!(cx.debug_bounds("side-pane").is_none(), "the Workbench is closed");
 }
 
 #[gpui_kit::test]
-fn the_rule_stays_with_the_workbench_maximized(cx: &mut TestAppContext) {
+fn the_head_holds_with_the_workbench_maximized(cx: &mut TestAppContext) {
     let cx = session(cx, true, true);
-    let rule = rule(cx);
-    assert_eq!(bounds(cx, "side-head").bottom(), rule.top());
+    let under = under(cx);
+    assert_eq!(bounds(cx, "side-head").bottom(), under.top());
     assert_eq!(
         bounds(cx, "side-pane").left(),
-        rule.left(),
-        "the Workbench fills the area under the rule"
+        under.left(),
+        "the Workbench fills the area under the head"
     );
+}
+
+/// `button` is as far in from the window's right edge as from its top. Where the app draws the window's own buttons
+/// (Windows), they are the edge.
+fn even_in_the_corner(cx: &mut VisualTestContext, button: &'static str) {
+    let edge =
+        cx.update(|window, _| window.viewport_size().width - px(crate::title_bar::window_controls_width(window)));
+    let bounds = bounds(cx, button);
+    assert_eq!(edge - bounds.right(), bounds.top(), "{button}: {bounds:?}");
+}
+
+#[gpui_kit::test]
+fn the_button_that_opens_the_workbench_sits_even_in_the_corner(cx: &mut TestAppContext) {
+    even_in_the_corner(session(cx, false, false), "toggle-side-pane");
+}
+
+#[gpui_kit::test]
+fn the_button_that_closes_the_workbench_takes_the_same_place(cx: &mut TestAppContext) {
+    even_in_the_corner(session(cx, true, false), "side-close");
 }

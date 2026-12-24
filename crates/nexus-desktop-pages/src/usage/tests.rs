@@ -202,6 +202,24 @@ fn signed_sub_cent_threshold_tolerates_decimal_subtraction() {
 }
 
 #[test]
+fn movers_include_a_one_cent_rise() {
+    let report = |spent: f64| {
+        Report::parse(&json!({
+            "totals": {},
+            "groups": [{ "key": "t1", "label": "Engineering", "spentUsd": spent }]
+        }))
+        .unwrap()
+    };
+    let now = report(0.03);
+    let before = report(0.02);
+    let moved = movers(&[("Team", &now, &before)]);
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].0, "Engineering");
+    assert_eq!(moved[0].1, "Team");
+    assert_eq!(moved[0].2, 0.01);
+}
+
+#[test]
 fn small_other_series_omits_empty_days_but_keeps_one_microdollar() {
     let mut data = report();
     data["groups"] = json!([

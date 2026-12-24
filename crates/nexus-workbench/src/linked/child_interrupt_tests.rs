@@ -53,6 +53,7 @@ fn turn(phase: TurnPhase) -> Turn {
         phase,
         started: Instant::now(),
         stopping: false,
+        stopped_by_person: false,
         held: None,
         editing: false,
         seq: None,
@@ -63,7 +64,8 @@ fn turn(phase: TurnPhase) -> Turn {
         watch_turn: false,
         started_by_agent: false,
         spontaneous: false,
-        parked_for_notice: false,
+        parked: false,
+        after_stop: false,
         waited: false,
     }
 }

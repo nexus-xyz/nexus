@@ -29,8 +29,10 @@ env:
     .github/scripts/queue_proof.py
   # A push skips when a green merge queue run of this workflow on the same commit passed these (`job` or
   # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
+  # When the push's last commits touch no path, the run on an earlier commit of the push counts (push_ran).
   # The three systems, as release.yml's green() reads a merge queue run. A push skipped on this proof is a green push
-  # run, which green() accepts without reading its jobs: the commit is then one green() accepts through the queue.
+  # run, which green() accepts without reading its jobs. The queue passed the three systems on that commit, or on an
+  # earlier one with the same files in CI_PATHS.
   CI_QUEUE_PROOF: |-
     desktop (ubuntu-latest)
     desktop (macos-latest)
@@ -51,8 +53,8 @@ env:
 jobs:
   # Whether this change touches CI_PATHS (.github/scripts/ci_changed.py). The required checks must report on every pull
   # request and merge group, so those events have no `paths:` filter: this job decides, and a skipped job counts as
-  # passed. A push to main keeps its `paths:` filter, and runs unless the merge queue already ran the three systems on the
-  # same commit (CI_QUEUE_PROOF). A failed changes job runs the checks (outputs.run
+  # passed. A push to main keeps its `paths:` filter, and runs unless the merge queue already ran the three systems on
+  # the same desktop files (CI_QUEUE_PROOF). A failed changes job runs the checks (outputs.run
   # is then empty). Unlike cli.yml and crates.yml, the decision stays a job: the matrix needs it before its three
   # systems start. This job and desktop (all systems) run for seconds, so they take the small machine,
   # RUNNER_OPEN_XS, and RUNNER_OPEN_L while that variable is unset.
@@ -64,6 +66,7 @@ jobs:
     permissions:
       contents: read
       actions: read # the merge queue's run on this commit, read by the decision on a push
+      pull-requests: read # whether a draft is still one, read by the decision
     outputs:
       run: ${{ steps.paths.outputs.run }}
       draft: ${{ steps.paths.outputs.draft }}

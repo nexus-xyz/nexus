@@ -15,7 +15,7 @@ use nexus_protocol::terminals::{
     OpenTerminalArgs, ResizeTerminalArgs, Terminal, TerminalAnswer, TerminalChange, TerminalExit, TerminalOutput,
     WatchTerminalAnswer, WatchTerminalArgs, WriteTerminalArgs,
 };
-use nexus_protocol::wire::Bytes;
+use nexus_protocol::wire::{Bytes, Time};
 use nexus_workbench::session_feed::Moved;
 use nexus_workbench::shell_pty::session::{Next, Refusal};
 use nexus_workbench::shell_pty::{self, Shells};
@@ -28,6 +28,11 @@ use super::workspace::{most, still_there};
 
 /// A program that reads no keys keeps `writeTerminal` waiting. Its output then goes on after this long.
 const HOLD: Duration = Duration::from_millis(250);
+
+/// When `time` was. As text, `05Z` sorts after `05.001Z`: a time on a whole second has no fraction.
+pub(super) fn moment(time: &Time) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    chrono::DateTime::parse_from_rfc3339(&time.0).ok()
+}
 
 fn refused(refusal: Refusal) -> ErrorObject {
     let terminal = |code: &str, message: &str| ErrorObject::new(code, message).with_param("terminal");
@@ -121,7 +126,7 @@ impl Client {
             let shells = shells.filter(|_| cursor.is_none());
             let mut terminals = shells.map_or_else(Vec::new, |shells| shells.terminals(&session));
             terminals.extend(commands);
-            terminals.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+            terminals.sort_by_cached_key(|terminal| moment(&terminal.created_at));
             Ok(ListTerminalsAnswer { terminals, next })
         });
         ok::<ops::ListTerminals>(&page.await?)

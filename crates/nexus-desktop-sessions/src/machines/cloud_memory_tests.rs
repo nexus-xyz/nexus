@@ -119,3 +119,22 @@ fn the_answer_is_the_tools_result_for_the_call() {
     let text = refused["result"]["content"][0]["text"].as_str().unwrap_or_default();
     assert!(text.contains("The note was not saved"), "{text}");
 }
+
+/// An app with shared memory off connects to a machine beside one with memory on: it sends no copy, so the machine's
+/// copy stays as it was (#2877). With memory on, the project's Memory off still sends the empty copy that removes it.
+#[test]
+fn an_app_with_memory_off_leaves_the_machines_copy_alone() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("memory on");
+    store
+        .remember(Scope::Shared, nexus_agent_memory::Source::Person, "Use the VPN")
+        .expect("a note");
+    let sent = at_connect(&store, Some(&api()), Sharing::Shared).expect("a copy");
+    assert_eq!(sent.notes.len(), 1);
+    let withdrawn = at_connect(&store, Some(&api()), Sharing::Off).expect("a copy");
+    assert!(withdrawn.notes.is_empty());
+
+    store.set_enabled(false).expect("memory off");
+    assert!(at_connect(&store, Some(&api()), Sharing::Shared).is_none());
+}
