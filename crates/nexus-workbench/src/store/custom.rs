@@ -205,7 +205,7 @@ impl HistoryScope {
 const CUSTOM_THREADS: &str = "select id,profile,revision,native_id,project_id,title,status,run_token is not null,
     created_at,updated_at,archived,pinned,name,acted_at from custom_threads where scope=?1 and installation=?2 and owner=?3";
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct CustomThread {
     pub id: String,
     /// Keep unrecognized values readable and deletable. Validate them at the resume boundary.
@@ -224,7 +224,7 @@ pub struct CustomThread {
     has_live_run: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CustomThreadStatus {
     Known(ThreadStatus),
     Unsupported(String),

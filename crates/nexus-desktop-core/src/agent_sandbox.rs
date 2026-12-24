@@ -111,6 +111,8 @@
 //! A computer can apply this policy to queued sessions only when it knows the local session that started the tree.
 //! On macOS, agent processes that left their group can outlive a Desktop crash while the background service is off.
 
+pub mod folders;
+
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 

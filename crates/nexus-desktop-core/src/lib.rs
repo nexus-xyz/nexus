@@ -31,6 +31,7 @@ pub mod keep_awake;
 pub mod key_bindings;
 pub mod last_path;
 pub mod links;
+pub mod local_acp;
 pub mod machine_label;
 pub mod metrics;
 pub mod notice;

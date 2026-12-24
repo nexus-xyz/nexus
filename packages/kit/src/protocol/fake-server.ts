@@ -671,7 +671,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "agents", "agentAccounts", "pullRequests", "deleteFile"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "mergeBack", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "agents", "agentAccounts", "pullRequests", "deleteFile"],
       limits: this.limits,
       now: this.now(),
     };
@@ -1224,6 +1224,12 @@ export class FakeServer implements Target {
       case "merge":
       case "keep":
       case "discard":
+        if (how === "merge" && session.origin !== "child" && session.origin !== "sideChat") {
+          const merge = session.workspace.mergeBack();
+          const text = `Merged ${String(merge.branch)} into ${String(merge.into)} on this computer.`;
+          if (merge.kind === "merged") after.push(() => this.store(session, { kind: "notice", text }));
+          return { merge };
+        }
         if (session.origin !== "child") throw refuse("This session is not a subsession.");
         // The fake's subsessions make no commits.
         if (how !== "discard") return { merge: { kind: "upToDate", branch: `nexus/${id}`, into: "main" } };

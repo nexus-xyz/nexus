@@ -126,6 +126,7 @@ The server answers:
   - `configureSession` takes `expectedAgent`, `via`, `account` and `orchestration`.
   - `changeQueuedMessage` takes `attachments` with an `edit`.
 - A server lists `relatedSessions` when it offers `startFromSession` and `finishSession`.
+- A server lists `mergeBack` when `finishSession` `merge` also takes a session with no parent. Others refuse that.
 - A server lists `sessionCards` when it offers `addSessionCard`.
 - A server lists `sessionRequests` when it offers `answerSessionRequest` and `undoSessionAction`.
 - A server lists `sessionDetails` when its lists of sessions take `details`. A server without it ignores the argument.
@@ -655,6 +656,11 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
   - `sendBack`, for a fork or a side chat: its last answer goes to the session it comes from.
   - `merge`, for a subsession: its branch goes into its parent's branch. `merge.kind` says what came of it.
     After a `conflict`, nothing changed, and `merge.paths` has the files.
+  - `merge`, for a session with no parent and a branch of its own, under the `mergeBack` feature:
+    its branch goes into the branch it was made from, on that computer. It needs no remote, and pushes nothing.
+    `base` in `getSessionGit` names that branch. The session keeps its branch, its folder and its place in the list.
+    Anything in the way gets `invalid_request` with the reason, and changes nothing: work that is not committed on
+    either side, an agent at work in either folder, or another branch in the project's folder.
   - `keep`, for a subsession: the same, then the other tries at the task go to the archive.
   - `discard`, for a subsession: its agent stops, and it goes to the archive.
   - `close`, for a side chat: it is deleted when nobody wrote in it. Then the answer has `deleted`.

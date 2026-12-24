@@ -1,12 +1,14 @@
 // The `agentWork` operations of the fake server, as the Rust fake's (crates/nexus-protocol-fake/src/agent_work.rs).
-// The fake's agent has no tasks, no setup script and no worktree.
+// The fake's agent has no tasks, and no setup script.
 import type { JsonObject } from "./conformance";
 import { Refusal } from "./fake-refusal";
+import type { FakeWorkspace } from "./fake-workspace";
 
 interface Works {
   row: JsonObject;
   running?: string | null;
   events: JsonObject[];
+  workspace: FakeWorkspace;
 }
 
 const refused = (message: string, param?: string) => new Refusal("invalid_request", message, param);
@@ -49,11 +51,19 @@ export function changeAgentWork(name: string, session: Works, args: JsonObject, 
         store({ kind: "revert", turn: args.after ?? null, files: 0 });
       }
       return { files: 0 };
-    case "changeSessionWorktree":
-      throw refused(
-        args.change === "remove" ? "This session has no worktree to remove." : `The fake cannot do ${String(args.change)}.`,
-        "change",
-      );
+    case "changeSessionWorktree": {
+      const { workspace, row } = session;
+      const own = workspace.ownBranch !== undefined;
+      if (args.change === "move" && !own) {
+        workspace.moveToOwnBranch(`nexus/${String(row.id)}`);
+        return { row };
+      }
+      const reasons: Record<string, string> = {
+        move: "This session already works in a worktree of its own.",
+        remove: own ? "The fake keeps a session's worktree." : "This session has no worktree to remove.",
+      };
+      throw refused(reasons[String(args.change)] ?? `This server does not know ${String(args.change)}.`, "change");
+    }
     default:
       return {};
   }
