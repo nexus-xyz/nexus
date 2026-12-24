@@ -89,15 +89,14 @@ const ON_FOLDER: &[&str] = &[
     ops::OpenSessionPullRequest::INFO.name,
 ];
 
-/// These can wait for an agent to start or to stop, for a folder to be made, or for a window, so the session's pushes do not wait for them.
+/// These can wait for an agent to start or to stop, or for a folder to be made, so the session's pushes do not wait for
+/// them.
 const SLOW: &[&str] = &[
     ops::SendSessionMessage::INFO.name,
     ops::ConfigureSession::INFO.name,
     ops::RewindSession::INFO.name,
     ops::StartFromSession::INFO.name,
     ops::FinishSession::INFO.name,
-    ops::AnswerSessionRequest::INFO.name,
-    ops::UndoSessionAction::INFO.name,
 ];
 
 pub(super) fn is_command(name: &str) -> bool {
