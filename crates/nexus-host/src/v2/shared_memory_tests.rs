@@ -2,7 +2,6 @@
 //! back for a note that does not fit.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use nexus_agent_memory::{Entry, Scope, Sharing, Source, Store};
 use nexus_protocol::conformance::{AsyncTarget, SetupNote};
@@ -66,7 +65,8 @@ fn root(host: &Host) -> &Path {
 
 fn repository(folder: &Path) -> PathBuf {
     std::fs::create_dir_all(folder).expect("a folder");
-    let made = Command::new("git").arg("init").arg("-q").current_dir(folder).status();
+    let mut git = nexus_workbench::process::command("git");
+    let made = git.arg("init").arg("-q").current_dir(folder).status();
     assert!(made.expect("git").success());
     folder.canonicalize().expect("a folder")
 }
