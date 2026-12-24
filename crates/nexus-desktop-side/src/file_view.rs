@@ -40,6 +40,7 @@ mod format;
 mod git;
 mod language;
 mod merge;
+mod pdf_ask;
 mod pdf_canvas;
 mod pdf_card_place;
 mod pdf_cards;
@@ -59,6 +60,7 @@ mod pdf_peek;
 mod pdf_toolbar;
 mod pdf_undo;
 use editor::{Draft, LocalDocument, Resolve};
+pub use pdf_ask::{ASK_AGENT_KEYS, AskPdfAgent, PdfAsk, PdfPassage};
 pub use pdf_cards::{DeletePdfNote, EditPdfNote, NOTE_EDITOR_CONTEXT, NOTE_KEYS_CONTEXT, NOTE_TOOL_KEYS, PdfNoteTool};
 pub use pdf_contents::CONTENTS_KEYS;
 pub use pdf_flags::{NextNote, PreviousNote};
@@ -2377,6 +2379,11 @@ fn pdf_menu(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> Opt
                     .child(
                         row("pdf-menu-cite", "Copy with citation", cite_keys)
                             .on_click(cx.listener(|this, _, _, cx| this.copy_pdf(true, cx))),
+                    )
+                    // Ask the agent about it (`pdf_ask.rs`).
+                    .child(
+                        row("pdf-menu-ask", "Ask agent", pdf_ask::ASK_AGENT_KEYS)
+                            .on_click(cx.listener(|this, _, window, cx| this.ask_from_menu(window, cx))),
                     )
                     // Highlight it in a colour, or add a note to it (`pdf_passages.rs`).
                     .child(pdf_passages::menu_rows(palette, cx)),
