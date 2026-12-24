@@ -135,6 +135,7 @@ pub mod page;
 pub mod personal_files;
 pub mod phone_push;
 pub use nexus_session_types::picker_values;
+mod no_project;
 pub mod plan_book;
 pub mod plan_steps;
 pub mod plan_tier;
@@ -149,6 +150,7 @@ pub mod project_links;
 pub mod project_lookup;
 pub mod project_memory_launch;
 mod project_place;
+pub mod project_rows;
 pub mod prompt_cache;
 pub mod prompt_stash;
 mod protobuf;
@@ -1696,6 +1698,7 @@ struct Inner {
     reader: Reader,
     host: Arc<dyn Host>,
     agent_models: Option<Arc<agent_models::Cache>>,
+    home: no_project::Home,
     config: Mutex<Config>,
     custom_recovery: Option<Mutex<local_acp::Recovery>>,
     custom_processes: local_acp::Processes,
@@ -2620,6 +2623,7 @@ impl Workbench {
                 config: Mutex::new(config),
                 custom_recovery: owner.then(Mutex::default),
                 custom_processes: Default::default(),
+                home: no_project::Home::default(),
                 custom_history_revision: watch::channel(0).0,
                 live: Mutex::new(HashMap::new()),
                 shutdown: std::sync::atomic::AtomicU8::new(Shutdown::None as u8),
