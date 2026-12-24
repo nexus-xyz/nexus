@@ -2,7 +2,6 @@
 //! plays ([`nexus_workbench::core_test`]).
 
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
