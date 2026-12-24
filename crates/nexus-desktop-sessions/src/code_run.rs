@@ -418,6 +418,7 @@ mod mcp_setup;
 mod named_calls;
 mod projects;
 mod related_sessions;
+mod run_tools;
 pub mod secret_request;
 mod service_handoff;
 mod session_drafts;
