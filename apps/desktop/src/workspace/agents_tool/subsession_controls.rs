@@ -40,7 +40,7 @@ pub(super) fn card_answer(node: &AgentNode, controllable: bool) -> CardAnswer {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{CardAnswer, card_answer, row_stop};
     use nexus_workbench::crew_fold::{Crew, LinkedAsks, fold_crew};
     use nexus_workbench::event::{QUESTION_TOOL, SessionAgent, StoredEvent, ThreadSummary, WbEvent};
@@ -54,7 +54,7 @@ mod tests {
         .expect("a summary")
     }
 
-    fn asking(tool: &str) -> LinkedAsks {
+    pub fn asking(tool: &str) -> LinkedAsks {
         let mut asks = LinkedAsks::default();
         asks.push(&[StoredEvent {
             thread_id: "asks".into(),
@@ -74,7 +74,7 @@ mod tests {
         asks
     }
 
-    fn crew_with(asks: LinkedAsks) -> Crew {
+    pub fn crew_with(asks: LinkedAsks) -> Crew {
         let root = summary("root", None, "running");
         fold_crew(&[], SessionAgent::Claude)
             .with_linked_sessions(

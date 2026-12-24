@@ -8,11 +8,14 @@ use nexus_agents::Antigravity;
 mod antigravity_app;
 mod change_preview;
 mod context_usage;
+#[cfg(feature = "copilot")]
+mod copilot;
 mod extra_folders;
 mod generic;
 mod grok;
 mod levels;
 pub(super) mod mode_option;
+mod permission_presentation;
 mod profile_compatibility;
 mod usage;
 #[cfg(feature = "vibe")]

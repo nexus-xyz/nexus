@@ -600,15 +600,15 @@ impl Workspace {
                         let (title, detail) = match tab {
                             Tab::All => (
                                 "Nothing made yet",
-                                "Artifacts you and your agents make show here, with the chats shared with you. Ask for a doc, a sheet, a design or a site.",
+                                "Artifacts you and your agents make show here, with the sessions shared with you. Ask for a doc, a sheet, a design or a site.",
                             ),
                             Tab::With => (
                                 "Nothing shared with you yet",
-                                "When someone shares a chat or an Artifact with you, your team or everyone in the organization, it shows here.",
+                                "When someone shares a session or an Artifact with you, your team or everyone in the organization, it shows here.",
                             ),
                             Tab::By => (
                                 "You haven't shared anything yet",
-                                "Open a chat and choose Share. What you share shows here, with who can read it.",
+                                "Open a session and choose Share. What you share shows here, with who can read it.",
                             ),
                             Tab::Pages => (
                                 "No drafts yet",
@@ -702,7 +702,7 @@ impl Workspace {
                             div()
                                 .text_size(px(13.))
                                 .text_color(palette.faint)
-                                .child("Chats, docs and sites shared with you and by you."),
+                                .child("Sessions, docs and sites shared with you and by you."),
                         ),
                 )
         };
@@ -1164,7 +1164,7 @@ fn kind_icon(row: &Row) -> Lucide {
     kind_glyph(kind(row))
 }
 
-/// The Type column: "Chat", "Doc", "Site".
+/// The Type column: "Session", "Doc", "Site".
 fn kind_name(row: &Row) -> &'static str {
     match kind(row) {
         Kind::Chat => row.kind,
@@ -1319,7 +1319,7 @@ mod tests {
             author_email: String::new(),
             shares: Vec::new(),
             audience: "–".into(),
-            kind: if page { "Page" } else { "Chat" },
+            kind: if page { "Page" } else { "Session" },
             version: "v1".into(),
             updated_at: String::new(),
             outside: false,
@@ -1342,6 +1342,6 @@ mod tests {
         assert_eq!(kind_line(&site), "Site · React");
         assert_eq!(kind_line(&chat), "v3 · claude-sonnet-5.5");
         assert_eq!(kind_name(&site), "Site");
-        assert_eq!(kind_name(&chat), "Chat");
+        assert_eq!(kind_name(&chat), "Session");
     }
 }

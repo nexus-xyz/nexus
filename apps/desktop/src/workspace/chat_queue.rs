@@ -142,6 +142,20 @@ impl Workspace {
         }
     }
 
+    /// Whether what waits in the open chat waits for the person.
+    pub(super) fn chat_queue_held(&self, cx: &App) -> bool {
+        let queue = self.chat_queue.queues.get(&self.queue_key(cx));
+        queue.is_some_and(chat_queue::Queue::held) && !self.chat_busy()
+    }
+
+    /// The person sends a new message: the held ones follow its answer.
+    pub(super) fn release_chat_queue(&mut self, cx: &mut Context<Self>) {
+        self.refresh_gateway_queues(cx);
+        let key = self.queue_key(cx);
+        self.chat_queue.queues.update(&key, |queue| queue.resume());
+        self.commit_gateway_queues(cx);
+    }
+
     /// Resume a held queue: its first message goes now if nothing runs, else when the answer ends.
     pub(super) fn resume_chat_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.navigation_allowed() {

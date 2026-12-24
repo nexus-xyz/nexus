@@ -238,7 +238,7 @@ impl Machine for SlowDiscovery {
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => Some(one_model("grok-model")),
                 #[cfg(feature = "copilot")]
-                SessionAgent::Copilot => panic!("unavailable agent reached model discovery"),
+                SessionAgent::Copilot => Some(one_model("copilot-model")),
                 #[cfg(feature = "vibe")]
                 SessionAgent::Vibe => Some(one_model("vibe-model")),
                 #[cfg(feature = "muse")]
@@ -294,12 +294,12 @@ async fn slow_discovery_does_not_hold_back_fast_agents_models() {
         Some(vec!["gemini-9-pro".to_string()])
     );
     assert_eq!(models_of(&all, SessionAgent::Codex), Some(vec!["gpt-9".to_string()]));
-    for agent in [
-        #[cfg(feature = "copilot")]
-        SessionAgent::Copilot,
-        #[cfg(feature = "muse")]
-        SessionAgent::Muse,
-    ] {
+    #[cfg(feature = "copilot")]
+    assert_eq!(
+        models_of(&all, SessionAgent::Copilot),
+        Some(vec!["copilot-model".to_string()])
+    );
+    for agent in SessionAgent::ALL.into_iter().filter(|agent| agent.as_str() == "muse") {
         let row = all
             .iter()
             .find(|info| info.agent == agent)
@@ -915,6 +915,24 @@ async fn overview_answers_as_the_code_page_reads_it() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The outside tools list the sessions often, so the short answer starts no agent. It says the same as the whole one.
+#[tokio::test]
+async fn the_overview_of_the_sessions_only_starts_no_agent() {
+    let s = setup("overview-sessions");
+    call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let short = call(&s.api, "wb_overview", json!({ "sessionsOnly": true })).await;
+    assert_eq!(s.machine.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let whole = call(&s.api, "wb_overview", json!({})).await;
+    let mut said = keys(&short);
+    said.sort_unstable();
+    assert_eq!(said, ["projects", "runFacts", "threads"]);
+    assert_eq!(short["projects"].as_array().map(Vec::len), Some(1));
+    for key in keys(&short) {
+        assert_eq!(short[key], whole[key], "{key}");
+    }
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[test]
 fn pushes_name_each_event_and_carry_its_payload() {
     let event = Emit::Event(StoredEvent {
@@ -1397,6 +1415,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             json!({ "gateway": "g", "links": [{ "gatewayProjectId": "gp", "repoKey": "github.com/acme/web",
                     "localProjectId": p, "manual": false, "linkedAt": 1 }] }),
         ),
+        ("wb_project_links_revoke", json!({ "token": "t1" })),
         ("wb_session_start_preference", json!({ "projectId": p })),
         ("wb_session_start_overrides", json!({ "clear": false })),
         ("wb_project_orchestration_set", json!({ "projectId": p, "on": true })),
@@ -1787,6 +1806,7 @@ async fn schedules_are_kept_over_the_wire() {
             "maxRunsPerDay",
             "model",
             "nextRunAt",
+            "overlap",
             "permissionMode",
             "projectId",
             "prompt",

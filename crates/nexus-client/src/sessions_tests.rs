@@ -42,6 +42,45 @@ fn a_blank_text_is_none_so_a_blank_thread_does_not_read_as_started() {
     assert_eq!(session.repo.as_deref(), Some("acme/api"));
 }
 
+/// Gateway's start deadline: its reason reads only on a failed session with `start_timed_out`. Its note on a start that
+/// goes on reads with its text; a note in a form this build does not know is none, and never fails the session.
+#[test]
+fn reads_the_start_deadline_and_the_start_note() {
+    let reason = "The session did not start within 30 minutes: the machine was still cloning the repository.";
+    let failed = session_of(json!({
+        "id": ID, "state": "failed", "error": reason, "errorCode": "start_timed_out",
+    }))
+    .expect("a session");
+    assert_eq!(failed.timed_out(), Some(reason));
+    let other = session_of(json!({"id": ID, "state": "failed", "error": "setup failed", "errorCode": "setup_failed"}));
+    assert_eq!(other.expect("a session").timed_out(), None, "another code");
+    let running = session_of(json!({"id": ID, "state": "running", "error": reason, "errorCode": "start_timed_out"}));
+    assert_eq!(running.expect("a session").timed_out(), None, "a session that runs");
+    let old = session_of(json!({"id": ID, "state": "failed", "error": reason})).expect("an older Gateway");
+    assert_eq!(old.timed_out(), None);
+
+    let noted = session_of(json!({
+        "id": ID, "state": "running",
+        "startNote": {"code": "host_not_wanted", "text": "It runs on the machine's own Nexus.", "at": "2026-12-21T22:00:00Z"},
+    }))
+    .expect("a session");
+    assert_eq!(
+        noted.start_note(),
+        Some(StartNote {
+            code: HOST_NOT_WANTED.into(),
+            text: "It runs on the machine's own Nexus.".into()
+        })
+    );
+    for odd in [
+        json!("a note"),
+        json!({"code": "host_not_wanted"}),
+        json!({"text": "  "}),
+    ] {
+        let session = session_of(json!({"id": ID, "state": "running", "startNote": odd.clone()}));
+        assert_eq!(session.expect("still a session").start_note(), None, "{odd}");
+    }
+}
+
 #[test]
 fn an_unknown_state_waits_and_a_bad_id_is_refused() {
     let session = session_of(json!({"id": ID, "state": "resizing"})).expect("a session");

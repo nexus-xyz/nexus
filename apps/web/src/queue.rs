@@ -18,6 +18,7 @@ use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip::Tip as _;
 use nexus_protocol::args::QueueChange;
+use nexus_view_models::waiting::resume;
 
 use crate::app::NexusWeb;
 use crate::composer::Stop;
@@ -97,12 +98,13 @@ impl NexusWeb {
             // Nexus knows a message by its turn, which it gives when it takes the message.
             row.when(message.taken, |row| row.child(actions))
         });
-        let held = waiting.iter().any(|message| message.held);
+        let working = self.chat().read(cx).is_stoppable(cx);
+        let held = resume(waiting.iter().map(|message| message.held), working, false).is_some();
         let header = if held {
-            let resume = focusable(text_button("resume", tr("Resume"), true, palette), palette)
+            let go_on = focusable(text_button("resume", tr("Resume"), true, palette), palette)
                 .on_click(cx.listener(|this, _, _, cx| this.chat().update(cx, |chat, cx| chat.resume_waiting(cx))));
             let error = waiting.iter().find_map(|message| message.error.clone());
-            held_header(waiting.len(), error, palette).child(resume)
+            held_header(waiting.len(), error, palette).child(go_on)
         } else {
             queued_header(waiting.len(), "sent in order when this answer ends", palette)
         };

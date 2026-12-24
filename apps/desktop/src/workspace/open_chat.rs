@@ -283,7 +283,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn entry_ids_never_repeat(cx: &mut gpui_kit::TestAppContext) {
-        let host = cx.new(|cx| Chat(OpenChat::new("New chat".into(), cx, |_: &mut Chat, _| {})));
+        let host = cx.new(|cx| Chat(OpenChat::new("New session".into(), cx, |_: &mut Chat, _| {})));
         host.update(cx, |Chat(chat), cx| entry_ids_never_repeat_in(chat, cx));
     }
 
@@ -314,8 +314,8 @@ mod tests {
 
     #[test]
     fn the_open_chat_owns_its_id_and_title() {
-        let mut chat = ChatHead::new("New chat".into());
-        assert_eq!((chat.id(), chat.title().as_ref()), (None, "New chat"));
+        let mut chat = ChatHead::new("New session".into());
+        assert_eq!((chat.id(), chat.title().as_ref()), (None, "New session"));
         chat.show(Some("a".into()), "Plans".into());
         assert!(chat.is("a") && !chat.is("b"));
         // A rename that fails puts the old title back.
@@ -336,7 +336,7 @@ mod tests {
     #[gpui_kit::test]
     fn an_edit_of_the_head_tells_the_window_only_when_it_changes(cx: &mut gpui_kit::TestAppContext) {
         let host = cx.new(|cx| Host {
-            head: OpenChatHead::new("New chat".into(), cx, |host: &mut Host, _| host.changes += 1),
+            head: OpenChatHead::new("New session".into(), cx, |host: &mut Host, _| host.changes += 1),
             changes: 0,
         });
         host.update(cx, |host, cx| {
@@ -365,7 +365,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_change_to_the_entries_tells_a_view_that_observes_them(cx: &mut gpui_kit::TestAppContext) {
-        let host = cx.new(|cx| Chat(OpenChat::new("New chat".into(), cx, |_: &mut Chat, _| {})));
+        let host = cx.new(|cx| Chat(OpenChat::new("New session".into(), cx, |_: &mut Chat, _| {})));
         let changes = std::rc::Rc::new(std::cell::Cell::new(0));
         let entries = host.read_with(cx, |host, _| host.0.entries_entity().clone());
         let seen = changes.clone();

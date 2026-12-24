@@ -165,10 +165,13 @@ mod tests {
             effort: None,
             via: Via::Subscription,
             worktree: true,
+            repo: None,
             when: When::Manual,
             enabled,
             max_runs_per_day: None,
             catch_up: true,
+            overlap: Default::default(),
+            timeout_minutes: None,
         };
         Schedule::build(input, id.into(), None, by.map(String::from), 0, &chrono::Utc).expect("valid")
     }

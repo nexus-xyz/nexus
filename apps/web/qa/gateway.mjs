@@ -5,6 +5,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import zlib from "node:zlib";
+import { Assistant } from "./assistant.mjs";
 import { Board, read } from "./board.mjs";
 import { Core } from "./core.mjs";
 
@@ -23,6 +24,8 @@ function brotli(file) {
 
 /** Where nexus.inc passes requests on to the organization's Board. */
 const BOARD = "/app/api/board/ten_acme";
+/** Where nexus.inc passes requests on to the Assistant. */
+const AGENT = "/app/api/agent";
 const PEOPLE = [["usr_ada", "Ada Lovelace"], ["usr_grace", "Grace Hopper"], ["usr_alan", "Alan Turing"]].map(([userId, name]) => ({ userId, name, email: `${name.split(" ")[0].toLowerCase()}@example.com`, online: userId !== "usr_alan", activity: null }));
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 export const WORDS = "Here is an answer that arrives word by word so a test can watch it grow and cut it off halfway. ".repeat(3).trim().split(" ");
@@ -56,6 +59,9 @@ export class Gateway {
       { id: "t_sam", slug: "sam", name: "Sam Rivera", kind: "personal", role: "owner" },
     ];
     this.org = "acme";
+    /** The person's notifications (`/v1/notifications`), newest first. None: Gateway keeps no inbox for them. */
+    this.notices = undefined;
+    this.marks = [];
     this.orgReads = 0;
     /** Tokens Gateway no longer takes. */
     this.expired = new Set();
@@ -65,6 +71,8 @@ export class Gateway {
     this.chats = this.titles.map((title, i) => ({ id: `cs_${i + 1}`, title, updatedAt: new Date(Date.now() - (i + 1) * 3_600_000).toISOString(), messages: turns(`cs_${i + 1}`, 12) }));
     /** The organization's Board, once a case calls `serveBoard`. */
     this.board = undefined;
+    /** The Assistant, once a case calls `serveAssistant`. */
+    this.assistant = undefined;
     /** What `listModels` tells, as `{ id, name }`. Empty: a server without that call. */
     this.models = [];
     /** The same for each agent of Code sessions, as `listModels` answers it. It takes the place of `models`. */
@@ -112,6 +120,13 @@ export class Gateway {
     return this.board;
   }
 
+  /** The page names the Assistant from now on, so the app offers it. */
+  serveAssistant() {
+    this.assistant = new Assistant();
+    this.boot.agent = AGENT;
+    return this.assistant;
+  }
+
   get sent() { return this.core.sent; }
 
   count(method, route) {
@@ -145,8 +160,11 @@ export class Gateway {
       this.org = body?.org ?? "acme";
       return json(200, { token: `token-${this.token++}`, tenant: { name: "Acme", slug: this.org } });
     }
+    // The browser sends no token here: nexus.inc adds the person's sign-in from the page's cookie.
+    if (this.assistant && (route === AGENT || route.startsWith(`${AGENT}/`))) return this.assistant.answer(req, res, route.slice(AGENT.length), url.searchParams, body);
     const bearer = req.headers.authorization?.replace("Bearer ", "");
     if (!bearer || this.expired.has(bearer) || this.withdrawn.has(bearer)) return json(401, { error: { message: "This sign-in has expired", code: "unauthorized" } });
+    if (req.method !== "GET" && !req.headers["idempotency-key"]) return json(428, { error: { message: "this request changes state: send an Idempotency-Key header", code: "idempotency_key_required" } });
     if (route === "/v1/tenants/me") return json(200, { user: { id: "usr_ada", ...(this.board ? { name: "Ada Lovelace", email: "ada@example.com" } : { name: "Sam Rivera", email: "sam@example.com" }) }, tenant: { id: "ten_acme", name: "Acme", kind: "company" }, role: "owner", permissions: ["org.billing", "spend.read_all", "chat_apps.manage", "provider_keys.manage", "referrals.read"] });
     if (route === "/v1/presence") return json(200, { members: PEOPLE, showOnline: true });
     // The server searches the web with an engine of its own, and the organization allows it.
@@ -161,6 +179,18 @@ export class Gateway {
       const chat = { id: `cs_new${this.made += 1}`, title: "", updatedAt: new Date().toISOString() };
       this.core.add({ ...chat, row: { model: body?.model ?? null } });
       return json(200, chat);
+    }
+    if (route === "/v1/notifications" && this.notices) {
+      const unread = url.searchParams.get("unread") === "true";
+      return json(200, { items: this.notices.filter((one) => !unread || !one.readAt) });
+    }
+    const mark = this.notices && /^\/v1\/notifications\/([^/]+)\/(read|done)$/.exec(route);
+    if (mark && req.method === "POST") {
+      const one = this.notices.find((each) => each.id === mark[1]);
+      this.marks.push(`${mark[1]} ${mark[2]}`);
+      one.readAt = new Date().toISOString();
+      if (mark[2] === "done") this.notices = this.notices.filter((each) => each !== one);
+      return json(200, one);
     }
     if (route === "/v1/orgs") {
       this.orgReads += 1;
@@ -185,6 +215,9 @@ export class Gateway {
   file(req, res, route) {
     this.files.push(route);
     if (route === "/favicon.ico") { res.writeHead(204); return res.end(); }
+    // nexus.inc's /app/<org> opens the organization where it lives: all of these at the root.
+    const org = this.orgs.find((one) => route === `/app/${one.slug}`);
+    if (org) { res.writeHead(307, { location: `/${org.slug}` }); return res.end(); }
     let file = path.join(this.dist, route);
     const page = !path.extname(route);
     if (page) file = path.join(this.dist, "index.html");

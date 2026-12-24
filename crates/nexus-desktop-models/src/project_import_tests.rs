@@ -87,7 +87,7 @@ fn each_local_project_gets_what_will_happen_to_it() {
         ]
     );
     assert_eq!(plan.rows[0].detail, "~/code/shared-ui · acme/shared-ui");
-    assert_eq!(plan.rows[4].detail, "Chats only, no folder");
+    assert_eq!(plan.rows[4].detail, "Sessions only, no folder");
     assert_eq!(plan.movable(), 2);
 }
 

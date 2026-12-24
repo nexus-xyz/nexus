@@ -14,11 +14,19 @@
 //! What the sidebar reads is here too: what a session asks of the person ([`attention`], [`limit_stop`]), its crew line
 //! ([`crew_chips`], [`crew`]), a Code session and its project ([`code_sessions`], [`plain_project`]), its pickers'
 //! values ([`picker_values`]) and a custom agent's artwork ([`profile_image`]).
+//!
+//! So are the rules of the message box: Enter and Tab in a list ([`markdown_newline`], [`markdown_indent`]), the word
+//! being typed ([`mention_text`]), drafts ([`composer_drafts`]), messages that wait ([`chat_queue`], [`queued_edit`]),
+//! files ([`attachments`], [`attachment_upload`]) and the "/" menu ([`slash`], [`code_skills`]). Its pickers: models
+//! ([`code_picker`]), reasoning levels ([`effort`], [`model_levels`]) and fast mode ([`fast_mode`]). What each agent
+//! offers is in [`agent_facts`].
 
 pub mod app_actions;
+pub mod approval_preview;
 pub mod attention;
 pub mod branch_changes;
 pub mod event;
+pub mod hidden_chars;
 pub mod limit_stop;
 pub mod mode_words;
 pub mod model_label;
@@ -52,3 +60,20 @@ pub mod setup_timeline;
 pub mod subagent;
 pub mod tool_rows;
 pub mod work_folds;
+
+// What the message box reads.
+pub mod agent_facts;
+pub mod attachment_upload;
+pub mod attachments;
+pub mod chat_queue;
+pub mod code_picker;
+pub mod code_skills;
+pub mod composer_drafts;
+pub mod effort;
+pub mod fast_mode;
+pub mod markdown_indent;
+pub mod markdown_newline;
+pub mod mention_text;
+pub mod model_levels;
+pub mod queued_edit;
+pub mod slash;

@@ -127,10 +127,12 @@ The server answers:
 - A server lists `sessionCards` when it offers `addSessionCard`.
 - A server lists `sessionRequests` when it offers `answerSessionRequest` and `undoSessionAction`.
 - A server lists `sessionDetails` when its lists of sessions take `details`. A server without it ignores the argument.
+- A server lists `nestedSessions` when its lists of sessions take `within`. A server without it ignores the argument.
 - A server lists `workspaceExtras` when it offers those operations. An app that finds it missing uses what it used before.
 - A server lists `agentWork` when it offers the operations on the work of a session's agent.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
 - An engine lists `folders` when it offers `listFolders`.
+- A server lists `machines` when it offers `watchMachines` and `changeMachine`.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -207,6 +209,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `updateProject` | Renames a project, pins it, archives it, or changes its setup script. | engine | none | internal |
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
 | `watchAccount` | Organizations and projects, then each change. | Gateway | `org.read` | beta |
+| `watchMachines` | The person's cloud machines, then each change. | Gateway | none | internal |
+| `changeMachine` | Wakes a cloud machine, puts it to sleep, or keeps it awake. | Gateway | none | internal |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
 | `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |
 | `getSession` | One row, its open prompts and its current turn. | both | `sessions.read` | stable |
@@ -406,6 +410,23 @@ No other answer has them. They change often while an agent works, so ask only wh
 - `sideChats` holds the state of the chats beside the session. They have no row. A change of one is a change of the row.
 - A field that is absent, false or 0 does not apply. No path of the computer is in them.
 
+### Sessions inside a session
+
+A cloud machine can hold more than one session: the one that the list shows, its subsessions and their side chats.
+The list of a Gateway shows only the first. `listSessions` and `watchSessions` take `within`, a session's id:
+
+- The answer holds that session and every one below it. Each one names its `parent`.
+- It takes `details: true`, also on a server that does not list `sessionDetails`.
+  A row's `sideChats` then name the chats beside it.
+- Every `id` in the answer is a name for every call that takes `session`. It stays the same for the life of the session.
+- `machineSession`, in `details` and in each side chat, is the id that the machine itself uses.
+  An app that also talks to the machine matches the two with it. No call takes it.
+- The other filters also apply. A session that is not there, or not the person's own, gets `session_not_found`.
+- When the machine sleeps, the server answers what it stored last. When it stored nothing, it answers `host_offline`.
+- Without `within`, a list is the same as before.
+
+An app sends `within` only to a server that lists `nestedSessions`.
+
 ### Continue after a usage limit
 
 - When the plan says when its limit resets, the server sets `scheduled` by itself. The person can turn it off.
@@ -489,6 +510,8 @@ Rules:
 The first pushes carry `reset: true` and the whole list in pages, with `more: true` until the last page.
 Later pushes carry `rows`, to add or replace, and `removed`, a list of ids.
 After a reconnect, watch again and replace your list.
+
+`watchMachines` sends `machinesChanged` pushes in the same way. See [Cloud machines](#cloud-machines).
 
 ### When an app falls behind
 
@@ -613,10 +636,18 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
 - A server that keeps the words of waiting messages lists them in `sessionLive`: `queue` holds `{turn, text, held}`, the next one first.
   After each change it sends the whole list again, in a `sessionQueue` push: `{session, queue}`.
   Without `queue`, the server does not say which messages wait. The row's `queued` still counts them.
-- In a chat, a stopped or failed answer holds what waits: each message is then `held` until a person lets it go.
-  `hold` with `held: false` lets one go. `sendNow` lets them all go, its own message first.
-  A message that a person held keeps its hold. A new message does not wait for the held ones.
-  In a code session the next message starts, however the turn ended.
+- When a person stops a turn or its agent, or a turn fails, each message that waits is then `held`, in its order.
+  This is the same in every session. A held message stays when the agent's process ends or the server restarts.
+  When another agent or a spending limit stops the turn, a server can hold them or go on.
+  A person lets them all go with a new message, or with `sendNow` on one of them.
+  - A new message goes first when no turn runs, or when the turn that runs was stopped and has yet to end.
+    Behind any other turn it goes last. `sendNow` puts its own message first.
+  - An `edit`, a `move`, a `cancel`, the answer to a prompt and another agent's message let none go.
+  - When the server goes on by itself, such as after a crash or at a limit's reset, the held messages follow that turn.
+- `hold` is a person's own hold on one message, such as during an edit. `held: false` ends it.
+  A new message, or `sendNow` on another message, keeps it.
+  On a message that a stop or a failure held, `held: false` lets that one go on some servers, and does nothing on others.
+  So an app goes on with `sendNow`, and does not `hold` a message that is `held` already.
 - When the server cannot start a message, such as at a limit, the message is `held` and its `error` says why.
 - `changeQueuedMessage` takes a message by its `turn`: `sendNow` sends it, `cancel` takes it back.
   Whoever may read the session may read the queue. A change needs `sessions.steer`.
@@ -656,12 +687,24 @@ The server refuses every other kind with `invalid_request`. The agent does not g
 ### What an agent asks of the app
 
 An agent can ask to start another session, or to run an app action that needs the person's yes.
-Both are requests beside the prompts of a turn. This protocol does not list them yet, so the two operations are internal:
-the app must know the request from the engine that runs beside it.
+Both are requests beside the prompts of a turn. Only a person's own app can answer one: an agent has no way to.
+
+A server that keeps them lists them in `sessionLive` and in the answer to `getSession`:
+
+- `requests` holds what waits for the person, the oldest first: `{id, kind}` and the part that `kind` names.
+  `startSession` has `start`: the session that the agent wants, where it runs and who pays.
+  `runAction` has `action`: its id, the `question` to show and one line of `detail`.
+  The action `schedule.enable` also has the whole `schedule`. Show all of it: the person agrees to exactly that.
+- `actions` holds what the agent changed in the app that can still be undone: `{run, action, text, at, until}`.
+- After each change the server sends both lists again, in a `sessionRequests` push: `{session, requests, actions}`.
+  An undo that ran out of time makes no push. The app drops it at `until`.
+- Without `requests`, the server does not say. A row's `openRequests` still counts them, in a list with `details`.
+- An app shows a `kind` that it does not know as a request that it cannot answer.
 
 `answerSessionRequest`, under the `sessionRequests` feature, takes the `session`, the `request` and an `answer`:
 
 - `new` starts the session. `place` is `computer` or `cloud`. Without it, the session starts where the request says.
+  A `start` without a `place` takes none. `cloud` needs its `cloud`, and `remember` its `canRemember`.
 - `here` starts none. The agent does the task in its own session.
 - `dismiss` closes a request to start a session, with neither.
 - `approve` runs the action. `decline` does not.
@@ -670,7 +713,7 @@ the app must know the request from the engine that runs beside it.
 - The first answer wins. A later one gets `prompt_not_open`.
 
 `undoSessionAction`, under the same feature, takes back an action that the session's agent ran. `run` names it.
-An undo works once, for 30 minutes. The person's own undo shows no notice.
+An undo works once, until the `until` of its action: 30 minutes. The person's own undo shows no notice.
 The pushes that these two cause can come before their answer.
 
 ## Remote control
@@ -719,6 +762,38 @@ When remote control goes off, on the computer, from another device or for the or
 - The sessions leave every list, and their subscriptions end with `access_revoked`.
 - Messages that wait are deleted.
 - Gateway closes the engine's connection with code 4002.
+
+## Cloud machines
+
+Under the `machines` feature, a person's own app sees the machines that their cloud sessions run on.
+Both operations are internal. The token of an agent or a machine signs nobody in here, and a third-party token gets
+`client_scope`.
+
+```json
+{"id": "cm_…", "name": "calm-otter", "kind": "cloud", "state": "ready", "online": true, "session": "cs_…",
+ "sleepAt": "2026-12-21T09:30:00Z", "work": [{"kind": "command", "label": "npm run dev", "ignored": "off"}],
+ "hold": {"until": "2026-12-21T09:30:00Z"}}
+```
+
+- A session names its machine in `where.machine`. A machine names the session that it was made for in `session`.
+- `online: false` on a machine that is `ready` means that Nexus on it does not answer now. It connects again by itself.
+- `start` holds the steps of a session's start, with their times. The step that runs has no `finishedAt`.
+  A step that did not begin is not in it. A machine from a server that knows no steps has none.
+- `failure` says why, in words for the person. `step` names the step that failed.
+  `retry: false` means that the person must change something first.
+- `work` says what runs on the machine. An item with `ignored` does not keep it awake.
+  The server hears of it about once a minute, so it can be that old.
+- A message to the session wakes its machine. An app needs no `wake` for that.
+
+`changeMachine` takes a `change` with a `kind`, and answers the machine:
+
+- `wake` starts a machine that sleeps. The answer can come before it is `ready`: the pushes say when it is.
+- `sleep` stops what runs on it, and keeps its files.
+- `hold` keeps it awake for `minutes`, or until its session is archived. It never ends an earlier hold sooner:
+  for a shorter one, send `release` first.
+  A machine that does not run gets `invalid_request`.
+- `release` ends the hold. The machine then sleeps when it has nothing to do.
+- A server that the person brought never sleeps, so each of these gets `invalid_request` for it.
 
 ## Workspace
 

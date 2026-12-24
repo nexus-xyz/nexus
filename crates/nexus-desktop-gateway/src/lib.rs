@@ -888,61 +888,19 @@ impl Gateway {
         });
     }
 
-    /// Read all: mark read every unread notification, those on screen (`known`) and those on pages not yet loaded.
-    /// Gateway has no bulk mark, so each is one `POST /v1/notifications/{id}/read`, a few at a time.
+    /// Read all: mark read every unread notification, those on screen (`known`) and those on pages not yet loaded
+    /// (`nexus_client::notifications::mark_all_read`).
     pub fn read_all_notifications(&self, known: Vec<String>) {
-        /// The unread pages read for ids: 50 a page, so up to 1,000 notifications.
-        const MAX_PAGES: usize = 20;
-        /// The marks in flight at once.
-        const PARALLEL: usize = 8;
         let gateway = self.clone();
         let mut write = self.begin_write(nexus_client::notifications::INBOX);
         let client = write.client();
         self.inner.runtime.spawn_boxed(async move {
-            use futures::StreamExt;
-            let mut results = Vec::new();
-            let mut ids = known;
-            let mut cursor: Option<String> = None;
-            for _ in 0..MAX_PAGES {
-                let path = match &cursor {
-                    Some(cursor) => nexus_client::notifications::unread_after(cursor),
-                    None => nexus_client::notifications::UNREAD.to_string(),
-                };
-                match client.get(&path).await {
-                    Ok(value) => {
-                        let page = crate::inbox::Page::from_json(&value);
-                        ids.extend(page.items.into_iter().filter(|item| !item.read).map(|item| item.id));
-                        cursor = page.next_cursor;
-                    }
-                    Err(error) => {
-                        results.push(Err(error.to_string()));
-                        break;
-                    }
-                }
-                if cursor.is_none() {
-                    break;
-                }
-            }
-            let mut seen = std::collections::HashSet::new();
-            ids.retain(|id| seen.insert(id.clone()));
-            let marks = futures::stream::iter(ids)
-                .map(|id| {
-                    let client = client.clone();
-                    async move {
-                        let path = nexus_client::notifications::mark(&id, crate::inbox::Mark::Read.path());
-                        client
-                            .post(&path, json!({}))
-                            .await
-                            .map_err(|error| error.to_string())
-                            .and_then(|item| {
-                                crate::inbox::Item::from_json(&item).ok_or_else(|| "Gateway sent no item.".into())
-                            })
-                    }
-                })
-                .buffer_unordered(PARALLEL)
-                .collect::<Vec<_>>()
-                .await;
-            results.extend(marks);
+            let marks = nexus_client::notifications::mark_all_read(&client, known).await;
+            let results = marks.into_iter().map(|item| {
+                item.map_err(|error| error.to_string())
+                    .and_then(|item| crate::inbox::Item::from_json(&item).ok_or_else(|| "Gateway sent no item.".into()))
+            });
+            let results = results.collect();
             write.finish();
             let (epoch, expected) = write.scope();
             gateway.send_read(epoch, expected, Event::NotificationsRead(results));

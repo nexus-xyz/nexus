@@ -86,7 +86,6 @@ pub(super) enum Go {
 }
 
 const PAGES: &[Entry] = &[
-    entry("Chat", None, "home new session", Lucide::MessageSquare, Go::NewChat),
     entry(
         "Artifacts",
         None,
@@ -205,7 +204,7 @@ pub(super) const ACTIONS: &[Entry] = &[
     entry(
         "New session",
         None,
-        "new chat session ask start conversation",
+        "new chat session ask start conversation home",
         Lucide::SquarePen,
         Go::NewChat,
     ),
@@ -455,8 +454,7 @@ impl Workspace {
             pages: PAGES
                 .iter()
                 .filter(|entry| {
-                    self.account_gateway().is_some()
-                        || matches!(entry.go, Go::Page("settings/preferences") | Go::NewChat)
+                    self.account_gateway().is_some() || matches!(entry.go, Go::Page("settings/preferences"))
                 })
                 .copied()
                 .collect(),
@@ -639,10 +637,10 @@ impl Workspace {
                 rows.push(app_row(Lucide::Trash, "session.delete", SessionAction::Delete));
                 rows
             }
-            // "This chat": Share, Find and Copy first, the three the default list shows.
+            // A session with Nexus: Share, Find and Copy first, the three the default list shows.
             View::Chat if self.open_chat.head(cx).id().is_some() => {
                 let chat_row = |icon: Lucide, title: &str, action: SessionAction, keys: Option<String>| Row {
-                    group: "This chat".into(),
+                    group: "This session".into(),
                     keys: keys.map(|keys| crate::shortcut_label::keys(&keys).join(" ").into()),
                     ..row(icon, title, action)
                 };
@@ -651,14 +649,14 @@ impl Workspace {
                     if self.chat_turns.asking.is_none() {
                         rows.push(chat_row(
                             Lucide::Share,
-                            "Share chat",
+                            "Share session",
                             SessionAction::Share,
                             Some(super::chat_menu::SHARE_KEYS.into()),
                         ));
                     }
                     rows.push(chat_row(
                         Lucide::Search,
-                        "Find in this chat",
+                        "Find in this session",
                         SessionAction::Find,
                         crate::key_bindings::keystroke("find-in-session"),
                     ));
@@ -670,23 +668,23 @@ impl Workspace {
                     ));
                     rows.push(chat_row(
                         Lucide::Download,
-                        "Download chat as .md",
+                        "Download session as .md",
                         SessionAction::Download,
                         None,
                     ));
                 }
                 let row = |icon: Lucide, title: &str, action: SessionAction| chat_row(icon, title, action, None);
-                rows.push(row(Lucide::Pencil, "Rename chat", SessionAction::Rename));
+                rows.push(row(Lucide::Pencil, "Rename session", SessionAction::Rename));
                 rows.push(if self.open_chat.head(cx).archived() {
                     row(
                         Lucide::ArchiveRestore,
-                        "Restore chat from the archive",
+                        "Restore session from the archive",
                         SessionAction::Archive(false),
                     )
                 } else {
-                    row(Lucide::Archive, "Archive chat", SessionAction::Archive(true))
+                    row(Lucide::Archive, "Archive session", SessionAction::Archive(true))
                 });
-                rows.push(row(Lucide::Trash, "Delete chat…", SessionAction::Delete));
+                rows.push(row(Lucide::Trash, "Delete session…", SessionAction::Delete));
                 rows
             }
             _ => Vec::new(),
