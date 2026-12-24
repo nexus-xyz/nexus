@@ -1,3 +1,5 @@
+#![allow(unsafe_code)]
+
 use std::{
     fs::File,
     io::{self, ErrorKind},
