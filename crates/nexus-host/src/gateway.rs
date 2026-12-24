@@ -1023,6 +1023,11 @@ impl Host for HeadlessHost {
                 None
             };
             plan_logins.started(&request.thread_id, request.agent, plan_login.as_ref());
+            if let (Some(secrets), Some(login)) = (&history_secrets, &plan_login) {
+                secrets.remember([login.token.as_str()]);
+            }
+            // Codex gets it from the process in front of it, which asks for it again itself.
+            let codex_login = plan_login.is_some() && request.agent == SessionAgent::Codex;
             // A plan launch on a cloud machine never starts signed out: it waits for the app's `agent.env`, then is
             // refused with what to do. Runs paid by Nexus do not wait.
             if on_own_plan && plan_login.is_none() {
@@ -1051,11 +1056,10 @@ impl Host for HeadlessHost {
                         .plan_account_token(request.agent, dir)
                         .ok_or_else(|| AgentFiles::no_plan_sign_in(request.agent))?,
                 ),
-                None => plan_login.map(|login| (nexus_credentials::plan_sign_in::ANTHROPIC_TOKEN_ENV, login.token)),
+                None => plan_login
+                    .filter(|_| request.agent == SessionAgent::Claude)
+                    .map(|login| (nexus_credentials::plan_sign_in::ANTHROPIC_TOKEN_ENV, login.token)),
             };
-            if let (Some(secrets), Some((_, token))) = (&history_secrets, &account_token) {
-                secrets.remember([token.as_str()]);
-            }
             // Inside a native session, the agent starts only while this machine holds the session, with its fence in the
             // environment for the Nexus MCP server's connector changes.
             let fence = match &runners {
@@ -1375,7 +1379,13 @@ impl Host for HeadlessHost {
                 }
             });
             match started.await {
-                Ok(launch) => Ok(launch),
+                Ok(mut launch) => {
+                    if codex_login {
+                        let host = std::env::current_exe().map_err(|error| error.to_string())?;
+                        crate::codex_login::wrap(&mut launch.spawn, &host, data);
+                    }
+                    Ok(launch)
+                }
                 Err(error) => offline::after(offline, error).await,
             }
         };
@@ -1408,6 +1418,10 @@ impl Host for HeadlessHost {
             self.prepare_desktop_nexus_state(spawn, home, nexus_desktop_core::agent_sandbox::enabled())
                 .await
         })
+    }
+
+    fn signs_in(&self, spawn: &process::Spawn) -> bool {
+        crate::codex_login::wraps(spawn)
     }
 
     fn plan_login_refused(&self, thread_id: &str, error: &str) -> Option<String> {
@@ -2506,6 +2520,26 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nh-cloud-plan-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("cloud.json"), r#"{"machineId":"bx_1"}"#);
+        // The machine asks with its own key which login its session names; this server says that it names none.
+        nexus_client::install_tls();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let key = json!({
+            "gateway": format!("http://{}", server.local_addr().expect("address")),
+            "token": "nx_test",
+            "label": "bx_1",
+        });
+        nexus_client::config::write_private(
+            &dir.join(nexus_credentials::machine_key::CREDENTIALS_FILE),
+            key.to_string().as_bytes(),
+        )
+        .expect("the machine's key");
+        std::thread::spawn(move || {
+            use std::io::{Read as _, Write as _};
+            for mut stream in server.incoming().flatten() {
+                let _ = stream.read(&mut [0; 16 * 1024]);
+                let _ = stream.write_all(b"HTTP/1.1 404 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}");
+            }
+        });
         let credentials = crate::files::Credentials {
             gateway: "https://gateway.invalid".into(),
             token: "nx_test".into(),
