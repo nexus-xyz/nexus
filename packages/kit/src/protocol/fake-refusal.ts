@@ -35,6 +35,9 @@ const ERROR_TYPES: Record<string, string> = {
   owner_only: "permission_error",
   feature_required: "permission_error",
   start_refused: "invalid_request_error",
+  sign_in_running: "invalid_request_error",
+  sign_in_not_open: "invalid_request_error",
+  no_reset_left: "invalid_request_error",
   client_scope: "permission_error",
 };
 

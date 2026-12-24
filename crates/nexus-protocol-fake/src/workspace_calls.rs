@@ -2,6 +2,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use nexus_protocol::delete_file::DeleteSessionFileArgs;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::terminals::{
     ChangeTerminalArgs, CloseTerminalArgs, ListAgentInputsArgs, ListTerminalsArgs, OpenTerminalArgs,
@@ -174,6 +175,13 @@ impl FakeServer {
     pub(crate) fn change_workspace(&mut self, name: &str, args: &Value, after: &mut Vec<Effect>) -> Answer {
         let (at, limits) = (self.now(), self.limits);
         match name {
+            "deleteSessionFile" => {
+                let args: DeleteSessionFileArgs = parse(args)?;
+                let workspace = &mut self.session_mut(&args.session)?.workspace;
+                workspace.delete(&args.path, &args.base_sha256)?;
+                after.push(Effect::Changed { session: args.session });
+                Ok(json!({}))
+            }
             "writeSessionFile" => {
                 let args: WriteSessionFileArgs = parse(args)?;
                 let bytes = match args.encoding {

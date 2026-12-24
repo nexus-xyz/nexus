@@ -186,11 +186,28 @@ fn service(root: &Path, gateway: &str, idle_exit: Duration, version: Option<&str
     }
 }
 
-/// Stops the service when the test ends, passed or not.
+/// Stops the service when the test ends, passed or not. A test that failed first says what the service was at.
 struct StopService(LocalService);
+
+impl StopService {
+    fn says_what_it_was_at(&self) {
+        let pid = self.0.running();
+        let log = std::fs::read_to_string(self.0.log()).unwrap_or_else(|error| error.to_string());
+        eprintln!("the service: {pid:?}, socket: {}, log:\n{log}", self.0.socket.exists());
+        // Where each of its threads waits (Linux).
+        let threads = pid.and_then(|pid| std::fs::read_dir(format!("/proc/{pid}/task")).ok());
+        for thread in threads.into_iter().flatten().flatten() {
+            let read = |name: &str| std::fs::read_to_string(thread.path().join(name)).unwrap_or_default();
+            eprintln!("{} waits in {:?}", read("comm").trim(), read("wchan").trim());
+        }
+    }
+}
 
 impl Drop for StopService {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.says_what_it_was_at();
+        }
         if let Some(pid) = self.0.running() {
             let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGTERM);
             for _ in 0..300 {

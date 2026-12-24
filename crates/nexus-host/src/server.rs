@@ -94,6 +94,8 @@ pub struct Hub {
     beat: Arc<tokio::sync::Notify>,
     /// The clients that speak version 2 of the protocol.
     pub(crate) v2: crate::v2::ui::Clients,
+    /// What those clients know of the agents of this computer.
+    pub(crate) agents: crate::v2::agents::Agents,
     /// What changed, for the watches of those clients ([`Hub::moves`]).
     moves: broadcast::Sender<Moved>,
     /// How many apps are connected ([`Hub::app_joined`]).
@@ -332,6 +334,7 @@ impl Hub {
             activity: Arc::new(Mutex::new(Activity::new(now_ms()))),
             beat: Arc::new(tokio::sync::Notify::new()),
             v2: crate::v2::ui::Clients::default(),
+            agents: crate::v2::agents::Agents::default(),
             moves: broadcast::channel(PUSH_QUEUE).0,
             apps: watch::Sender::new(0),
             stop: Arc::new(tokio::sync::Notify::new()),
@@ -945,6 +948,7 @@ impl Server {
         }
         let choices = parse_choices(args)?;
         self.api.workbench().apply_account_choices(&choices);
+        self.hub.agents.moved();
         Ok(())
     }
 
@@ -1081,6 +1085,7 @@ impl Server {
         let workbench = self.api.workbench();
         if let Some(choices) = &body.accounts {
             workbench.apply_account_choices(choices);
+            self.hub.agents.moved();
         }
         if let Some(prefix) = &body.branch_prefix
             && let Err(error) = workbench.set_branch_prefix(prefix)
@@ -1488,6 +1493,7 @@ where
                 tools.set_servers(mcp);
             }
             server.api.workbench().apply_account_choices(&accounts);
+            server.hub.agents.moved();
         }
         // A client that is not an app works on the service's own sign-in.
         None => server.own_first_try().await,

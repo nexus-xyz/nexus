@@ -6531,7 +6531,6 @@ dependencies = [
  "gpui",
  "gpui-kit",
  "iana-time-zone",
- "libc",
  "log",
  "nexus-agent-memory",
  "nexus-assistant",
