@@ -1,10 +1,18 @@
 use nexus_desktop_core::settings::Settings;
+use nexus_workbench::agent_login::{Way, way};
+use nexus_workbench::event::SessionAgent;
 
 use super::Mode;
 use super::{AgentUi, ServerSetup};
 
 /// OpenAI's Codex.
 pub(super) struct Codex;
+
+impl Codex {
+    fn way(&self) -> Way {
+        way(SessionAgent::Codex).expect("Nexus keeps its accounts")
+    }
+}
 
 impl AgentUi for Codex {
     fn settings_anchor(&self) -> &'static str {
@@ -79,31 +87,27 @@ impl AgentUi for Codex {
     }
 
     fn sign_out_args(&self) -> Option<&'static [&'static str]> {
-        Some(&["logout"])
+        Some(self.way().sign_out)
     }
 
     fn banks_resets(&self) -> bool {
-        true
+        self.way().banks_resets
     }
 
-    fn login_args(&self, _email: Option<&str>, mode: Mode) -> Result<Vec<String>, String> {
-        Ok(match mode {
-            Mode::Browser => vec!["login".into()],
-            Mode::DeviceCode => vec!["login".into(), "--device-auth".into()],
-        })
+    fn login_args(&self, email: Option<&str>, mode: Mode) -> Result<Vec<String>, String> {
+        Ok((self.way().args)(email, mode))
     }
 
     fn device_code(&self) -> bool {
-        true
+        self.way().device_code
     }
 
     fn pastes_code(&self) -> bool {
-        false
+        self.way().pastes_code
     }
 
-    /// Codex reads a ChatGPT login with no plan tier as signed in; it has nothing to pay with.
     fn plan_needs_tier(&self) -> bool {
-        true
+        self.way().needs_tier
     }
 
     fn extra_account_starts(&self) -> bool {

@@ -22,6 +22,7 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
@@ -229,7 +230,7 @@ impl LocalService {
         let found = nexus_task::spawn_blocking(move || local.observe());
         match found.await.map_err(|error| error.to_string())?? {
             Availability::Ready(access) => Ok(access),
-            Availability::Waiting => Err("The background service is not ready.".into()),
+            Availability::Waiting | Availability::Ended => Err("The background service is not ready.".into()),
             #[cfg(unix)]
             Availability::Mismatch(error) => Err(error.into()),
         }
@@ -247,22 +248,30 @@ impl LocalService {
             paths.socket()?;
         }
         let local = self.clone();
-        nexus_task::spawn_blocking(move || {
-            if !local.is_running() {
-                local.spawn()?;
+        let ended = nexus_task::spawn_blocking(move || {
+            if local.is_running() {
+                return Ok(Arc::<AtomicBool>::default());
             }
-            Ok::<_, String>(())
+            local.spawn()
         })
         .await
         .map_err(|error| error.to_string())??;
 
         let probe = self.clone();
         let access = wait_for_access(move || {
-            let local = probe.clone();
+            let (local, ended) = (probe.clone(), ended.clone());
             async move {
-                nexus_task::spawn_blocking(move || local.observe())
-                    .await
-                    .map_err(|error| error.to_string())?
+                nexus_task::spawn_blocking(move || {
+                    // Read first, so a service that ends after it was seen to run is not missed.
+                    let ended = ended.load(Ordering::SeqCst);
+                    match local.observe()? {
+                        // Another app's service may run in its place.
+                        Availability::Waiting if ended && !local.is_running() => Ok(Availability::Ended),
+                        found => Ok(found),
+                    }
+                })
+                .await
+                .map_err(|error| error.to_string())?
             }
         })
         .await?;
@@ -277,7 +286,8 @@ impl LocalService {
         Ok(access)
     }
 
-    fn spawn(&self) -> Result<()> {
+    /// Starts the service. What it answers turns true when that process ends.
+    fn spawn(&self) -> Result<Arc<AtomicBool>> {
         create_data(&self.data)?;
         let log = open_log(&self.log())?;
         // No console window on Windows (`process::command`).
@@ -292,10 +302,13 @@ impl LocalService {
         let mut child =
             spawn_detached(&mut command).map_err(|e| format!("Could not start the background service: {e}"))?;
         // Reaped when it ends while the app still runs; after the app is gone, the system reaps it.
+        let ended = Arc::<AtomicBool>::default();
+        let ends = ended.clone();
         std::thread::spawn(move || {
             let _ = child.wait();
+            ends.store(true, Ordering::SeqCst);
         });
-        Ok(())
+        Ok(ended)
     }
 
     /// Stops the running service and waits for it: its agents, their MCP servers and shells end first. True when one
@@ -403,11 +416,14 @@ impl SocketAccess {
 
 enum Availability {
     Waiting,
+    /// The service that was started ended, and none runs.
+    Ended,
     #[cfg(unix)]
     Mismatch(&'static str),
     Ready(SocketAccess),
 }
 
+/// None: the service did not start in time, or it ended before it listened.
 async fn wait_for_access<F, Fut>(mut observe: F) -> Result<Option<SocketAccess>>
 where
     F: FnMut() -> Fut,
@@ -419,6 +435,7 @@ where
     while started.elapsed() < START_TIMEOUT {
         match observe().await? {
             Availability::Ready(access) => return Ok(Some(access)),
+            Availability::Ended => return Ok(None),
             #[cfg(unix)]
             Availability::Mismatch(error) => {
                 let since = mismatch.get_or_insert_with(tokio::time::Instant::now);
@@ -778,6 +795,20 @@ mod tests {
         assert!(held(&local.lock()));
         drop(lock);
         assert!(local.stop_for_sign_out().await.is_ok());
+    }
+
+    /// A probe can hold the lock for longer than a new service waits for it, for one. The next try starts another.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_service_that_ends_as_it_starts_is_said_at_once() {
+        let temp = tempfile::tempdir().expect("a folder");
+        let mut local = service(temp.path().join("data"));
+        local.program = PathBuf::from("/bin/sh");
+        local.command = vec!["-c".into(), "echo 'No room.' >&2; exit 1".into()];
+        let started = std::time::Instant::now();
+        let error = local.start().await.expect_err("it ended");
+        assert_eq!(error, "The background service did not start: No room.");
+        assert!(started.elapsed() < START_TIMEOUT / 2, "{:?}", started.elapsed());
     }
 
     #[tokio::test]

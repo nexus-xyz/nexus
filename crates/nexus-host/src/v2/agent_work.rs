@@ -10,6 +10,7 @@ use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::wire::Bytes;
+use nexus_workbench::WentBack;
 use nexus_workbench::session_feed::Moved;
 
 use super::calls::{Answer, Client, args, ok};
@@ -34,6 +35,9 @@ pub(super) const SLOW: &[&str] = &[
     ops::RestoreSessionFiles::INFO.name,
     ops::ChangeSessionWorktree::INFO.name,
 ];
+
+/// The most paths that an answer names of the files that stay.
+const MOST_STAYED: usize = 200;
 
 fn refused(reason: String) -> ErrorObject {
     ErrorObject::new("invalid_request", reason)
@@ -100,7 +104,7 @@ impl Client {
                 } = args::<ops::RestoreSessionFiles>(call.args)?;
                 self.held(&session).await?;
                 let turn = i64::try_from(after.0).unwrap_or(i64::MAX);
-                let files = if dry_run {
+                let restored = if dry_run {
                     api.revert_preview(&session, turn).await
                 } else {
                     let restored = api.revert_to_turn(&session, turn).await;
@@ -108,8 +112,13 @@ impl Client {
                     self.server.hub.moved(Moved::Session(session));
                     restored
                 };
+                let WentBack { files, mut stayed } = restored.map_err(refused)?;
+                let stayed_count = u32::try_from(stayed.len()).unwrap_or(u32::MAX);
+                stayed.truncate(MOST_STAYED);
                 ok::<ops::RestoreSessionFiles>(&RestoreSessionFilesAnswer {
-                    files: files.map_err(refused)?,
+                    files,
+                    stayed,
+                    stayed_count,
                 })
             }
             _ => {

@@ -1099,11 +1099,13 @@ pub fn detect_all(env: &dyn Fn(&str) -> Option<String>) -> Vec<LocalAgent> {
 
 /// Read status and installation methods for agents that Settings can set up locally.
 pub fn detect_setup_agents(env: &dyn Fn(&str) -> Option<String>) -> Vec<LocalAgent> {
-    let platform = Platform::current();
-    detect_agents(env, true, |agent| {
-        let entry = agent.entry();
-        sets_up_locally(entry) && entry.session.supports_platform(platform)
-    })
+    detect_agents(env, true, |agent| sets_up_here(*agent))
+}
+
+/// Whether a person can set `agent` up on this computer.
+pub fn sets_up_here(agent: Agent) -> bool {
+    let entry = agent.entry();
+    sets_up_locally(entry) && entry.session.supports_platform(Platform::current())
 }
 
 fn detect_agents(

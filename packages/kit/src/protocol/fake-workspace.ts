@@ -260,6 +260,20 @@ export class FakeWorkspace {
     return hash(bytes);
   }
 
+  /** Deletes a file when it still has the hash the app read. */
+  delete(path: string, base: Json | undefined): void {
+    const cut = path.lastIndexOf("/");
+    const folder = this.resolve(path.slice(0, Math.max(cut, 0)));
+    const notAFile = () => new Refusal("invalid_request", `${path} is not a file.`, "path");
+    if (this.links.has(join(folder, path.slice(cut + 1)))) throw notAFile();
+    const name = this.resolve(path);
+    if (inGit(name)) throw new Refusal("path_protected", `${path} is inside .git.`, "path");
+    const file = this.files.get(name);
+    if (!file?.now) throw this.isFolder(name) ? notAFile() : missing(path);
+    if (hash(file.now) !== base) throw new Refusal("file_changed", `${path} changed since.`, "baseSha256");
+    this.files.set(name, { ...file, now: undefined });
+  }
+
   /** What an agent's tool does: it writes or deletes a file with no check. */
   agentWrites(path: string, text?: string): void {
     const file = this.files.get(path) ?? { ignored: false };

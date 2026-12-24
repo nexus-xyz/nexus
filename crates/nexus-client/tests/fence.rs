@@ -200,8 +200,14 @@ async fn a_runner_takes_renews_and_fences_its_changes() {
         let a = a.clone();
         async move { a.hold_every(Duration::from_millis(20)).await }
     });
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(shared.lock().expect("s").renewals >= 3, "the loop renews");
+    let renews = async {
+        while shared.lock().expect("s").renewals < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), renews)
+        .await
+        .expect("the loop renews");
     assert!(!holding.is_finished());
     holding.abort();
     let keys = shared.lock().expect("s").keys.clone();
