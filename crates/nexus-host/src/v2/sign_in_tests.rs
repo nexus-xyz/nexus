@@ -70,6 +70,24 @@ async fn an_app_moves_the_service_to_an_account_and_its_settings_stay() {
     assert_eq!(host.scope(), "https://gateway.invalid|other");
 }
 
+/// The service's own try to sign in can take seconds on a slow network. An app that signs it in does not wait for it,
+/// and a call for the sessions does.
+#[tokio::test(start_paused = true)]
+async fn an_apps_sign_in_does_not_wait_for_the_services_own() {
+    let server = Arc::new(local_service(true));
+    server.local.as_ref().expect("the service").own_account().begins();
+    let app = client(&server, Peer::Local);
+    let list = || serde_json::from_value(json!({"id": 1, "call": "listSessions", "args": {}})).expect("a call");
+    let soon = std::time::Duration::from_secs(1);
+    let early = tokio::time::timeout(soon, app.answer(list())).await;
+    assert!(early.is_err(), "whose sessions? {early:?}");
+
+    let signed_in = tokio::time::timeout(soon, app.answer(sign_in("nx_first", "acme"))).await;
+    assert_eq!(signed_in.expect("at once"), Ok(Default::default()));
+    let listed = tokio::time::timeout(soon, app.answer(list())).await;
+    assert!(listed.expect("at once").is_ok());
+}
+
 #[tokio::test]
 async fn only_an_app_on_the_computer_says_that_the_person_picked_a_folder() {
     let server = Arc::new(local_service(true));

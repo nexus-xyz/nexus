@@ -2188,6 +2188,77 @@ async fn a_start_resolves_from_the_project_and_names_what_it_refuses() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A session with no project works in a folder that the engine makes, and no app sees that folder as a project. A
+/// person's own repository with the folder's name is left alone.
+#[tokio::test]
+async fn a_session_starts_with_no_project() {
+    use nexus_protocol::args::WatchSessionsArgs;
+    use nexus_protocol::start::{CreateSessionArgs, StartIntent};
+    use nexus_workbench::start_resolver::NotStarted;
+
+    let s = setup("start-no-project");
+    let intent = |asks: Value| {
+        let mut intent = json!({ "text": "Plan the trip" });
+        for (name, ask) in asks.as_object().expect("fields") {
+            intent[name] = ask.clone();
+        }
+        intent
+    };
+    let resolve = async |asks: Value| {
+        let intent: StartIntent = serde_json::from_value(intent(asks)).expect("an intent");
+        s.api.resolve_session_start(&intent).await
+    };
+    let shown = resolve(json!({})).await.expect("resolved");
+    assert_eq!((shown.start.worktree.value, shown.choices.base.len()), (false, 0));
+    assert!(!s.root.join("home/nexus").exists(), "a preview makes nothing");
+    let refused = resolve(json!({ "worktree": true })).await.expect_err("no repository");
+    let NotStarted::Refused(refused) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(refused.param.as_deref(), Some("worktree"));
+
+    let create = async |key: &str| {
+        let args = intent(json!({ "idempotencyKey": key }));
+        let args: CreateSessionArgs = serde_json::from_value(args).expect("arguments");
+        s.api.create_session(args).await.expect("started").session
+    };
+    let first = create("k-1").await;
+    assert!(s.root.join("home/nexus").is_dir());
+    let place = serde_json::from_value(json!({ "kind": "local" })).expect("a place");
+    let project_of = |session: &str| {
+        let row = s
+            .api
+            .workbench()
+            .session_now(session, &place)
+            .expect("read")
+            .expect("a session")
+            .row;
+        row.project
+    };
+    assert_eq!(project_of(&first), None);
+    let rows = s
+        .api
+        .workbench()
+        .every_session_row(&WatchSessionsArgs::default(), &place)
+        .expect("rows");
+    assert_eq!(rows.iter().map(|row| &row.project).collect::<Vec<_>>(), [&None]);
+    assert!(s.api.workbench().listed_projects().expect("projects").is_empty());
+
+    // The person's own repository is there now.
+    let config = s.root.join("home/nexus/.git/config");
+    std::fs::create_dir_all(config.parent().expect("a folder")).expect("a folder");
+    std::fs::write(config.with_file_name("HEAD"), "ref: refs/heads/main\n").expect("a file");
+    std::fs::write(config, "[remote \"origin\"]\n\turl = git@github.com:acme/nexus.git\n").expect("a file");
+    let listed = s.api.workbench().listed_projects().expect("projects");
+    assert_eq!(listed[0].repositories, ["github.com/acme/nexus"]);
+    let second = create("k-2").await;
+    assert_eq!(project_of(&second), None);
+    assert!(s.root.join("home/nexus-sessions").is_dir());
+    assert_eq!(project_of(&first).as_ref(), Some(&listed[0].id));
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// The protocol's `createSession` starts what `resolveSessionStart` shows, with a file sent before the session existed.
 #[tokio::test]
 async fn a_session_starts_as_its_preview_says_and_once_for_its_key() {

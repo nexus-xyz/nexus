@@ -241,6 +241,19 @@ pub struct Ready {
     pub token: String,
     /// How it was started now (`systemd`, `nohup`), or `already` when it was running.
     pub started: String,
+    /// The channel's latest, when the machine's host serves for an unpublished version and is older. The connection
+    /// replaces it only once the host agrees (`host_reserve`): a busy host serves as it is.
+    pub floor: Option<String>,
+}
+
+impl Ready {
+    /// The version the connection would replace the host with: this app's own, or the floor of a kept older host.
+    pub fn wanted(&self) -> Option<String> {
+        match self.exact {
+            true => Some(self.version.clone()),
+            false => self.floor.clone(),
+        }
+    }
 }
 
 /// The prelude every script shares: the host's folder, the architecture, and `start`, which starts `$1` detached and
@@ -772,27 +785,32 @@ impl Installer {
             let (dir, fields) = self.install_latest(&want, &problem, cloud).await?;
             return Installer::ready(&want, &dir, &fields, self.target.name());
         }
+        let mut floor = None;
         if fields.get("reused").map(String::as_str) == Some("yes") {
             let version = fields.get("binary").map(String::as_str).unwrap_or("unknown");
             let dir = fields.get("dir").map(String::as_str).unwrap_or("");
-            // The floor: a host older than the channel's latest does not serve. Unknown when the channel's manifest
-            // cannot be read: nothing to compare.
+            // The floor: a host older than the channel's latest is replaced, but only by the connection, which
+            // reserves the host first. Replacing it here would stop whatever runs on it, a bot's conversation
+            // included. Unknown when the channel's manifest cannot be read: nothing to compare.
             if let Ok((latest, _)) = self.latest().await
                 && older(version, &latest)
             {
                 eprintln!(
-                    "nexus-remote: {}: the host {dir} ({version}) on the machine is older than the channel's latest {latest}; replacing it",
+                    "nexus-remote: {}: the host {dir} ({version}) on the machine is older than the channel's latest {latest}; it serves until it can be replaced",
                     self.target.name()
                 );
-                return self.update().await;
+                floor = Some(latest);
+            } else {
+                eprintln!(
+                    "nexus-remote: {}: this app's host {want} is not published; the host {dir} ({version}) on the machine serves",
+                    self.target.name()
+                );
             }
-            eprintln!(
-                "nexus-remote: {}: this app's host {want} is not published; the host {dir} ({version}) on the machine serves",
-                self.target.name()
-            );
         }
         let dir = fields.get("dir").cloned().unwrap_or_else(|| want.clone());
-        Installer::ready(&want, &dir, &fields, self.target.name())
+        let mut ready = Installer::ready(&want, &dir, &fields, self.target.name())?;
+        ready.floor = floor;
+        Ok(ready)
     }
 
     fn ready(want: &str, dir: &str, fields: &HashMap<String, String>, name: &str) -> Result<Ready> {
@@ -816,6 +834,7 @@ impl Installer {
             version: get("binary"),
             token,
             started: get("started"),
+            floor: None,
         })
     }
 
@@ -1614,16 +1633,18 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_machines_host_older_than_the_channels_latest_is_replaced() {
+        async fn a_machines_host_older_than_the_channels_latest_waits_for_the_connection_to_replace_it() {
+            // The connection replaces it once the host agrees (`host_reserve`); here it would stop a bot's turn.
             let home = home("floor");
             install(&home, "0.8.0", "0.8.0+aaaaaaa");
             let mut answers = published(&home, "0.9.0+5576d15");
             answers.push(channel("0.9.0"));
             let (installer, _) = app(&home, answers);
             let ready = installer.ensure().await.unwrap_or_else(|e| panic!("{e}"));
-            assert_eq!(ready.dir, "0.9.0");
-            assert_eq!(ready.version, "0.9.0+5576d15");
-            assert!(!ready.exact);
+            assert_eq!(ready.dir, "0.8.0");
+            assert_eq!(ready.version, "0.8.0+aaaaaaa");
+            assert_eq!(ready.wanted().as_deref(), Some("0.9.0"));
+            assert!(!home.join(".nexus/host/0.9.0/nexus-host").exists());
             let _ = std::fs::remove_dir_all(&home);
         }
 

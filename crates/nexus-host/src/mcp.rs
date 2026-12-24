@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use nexus_client::{Client, Method, Result, Transport};
 use nexus_workbench::mcp_bridge::{app_socket_env, gemini_schema, relay_to_app, serve_lines};
-use nexus_workbench::mcp_servers::{ANTIGRAVITY_CLIENT, CLIENT_VAR, SERVE_ARG, TOKEN_VAR, URL_VAR};
+use nexus_workbench::mcp_servers::{ANTIGRAVITY_CLIENT, CLIENT_VAR, NEXUS_OFF_VAR, SERVE_ARG, TOKEN_VAR, URL_VAR};
 use serde_json::Value;
 
 use crate::files::Paths;
@@ -46,6 +46,10 @@ pub fn serve(args: &[String]) -> Option<i32> {
 /// The built-in `nexus` server on stdin and stdout, as the desktop app's `--mcp` serves it.
 fn builtin(redaction: Option<&Paths>) -> i32 {
     let (Ok(url), Ok(token)) = (std::env::var(URL_VAR), std::env::var(TOKEN_VAR)) else {
+        if std::env::var_os(NEXUS_OFF_VAR).is_some() {
+            builtin_without_nexus();
+            return 0;
+        }
         eprintln!("nexus-host {SERVE_ARG}: start it from a Nexus session ({URL_VAR} and {TOKEN_VAR}).");
         return 1;
     };
@@ -135,6 +139,26 @@ fn builtin(redaction: Option<&Paths>) -> i32 {
     );
     session.end(&plain);
     0
+}
+
+/// The built-in server of a run that started while Nexus could not be reached: the memory tools and the tools the
+/// host's socket relays. It has no key.
+fn builtin_without_nexus() {
+    let relay = app_socket_env().map(|(address, token)| move |message: &Value| relay_to_app(&address, &token, message));
+    let relay = relay.as_ref().map(|relay| relay as &dyn Fn(&Value) -> Value);
+    let memory = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| nexus_agent_memory::tools::Session::from_mcp_env(&cwd, &|name| std::env::var(name).ok()));
+    let local = memory
+        .as_ref()
+        .map(nexus_workbench::memory::local_tools)
+        .unwrap_or_default();
+    serve_lines(
+        std::io::stdin().lock(),
+        &mut |line| println!("{line}"),
+        &|message| nexus_client::mcp::handle_without_nexus(&local, crate::VERSION, message),
+        relay,
+    );
 }
 
 async fn call_gateway(

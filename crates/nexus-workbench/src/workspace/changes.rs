@@ -10,6 +10,7 @@ use nexus_protocol::workspace::{
     GetSessionDiffAnswer, Hunk, ListSessionDiffsAnswer, ListSessionDiffsArgs, WatchSessionChangesArgs,
 };
 
+use super::git_moves::GitMoves;
 use super::path::resolve_link;
 use super::{Found, Problem, page, page_size};
 use crate::changes_source::{checkpoint_prefix, session_refs, turn_refs};
@@ -569,7 +570,8 @@ impl Workbench {
     }
 }
 
-/// The changed files of a session, for a watch: the whole list, again after each change of it.
+/// The changed files of a session, for a watch: the whole list, again after each change of it and after each move of
+/// git's own state, such as a push.
 pub struct ChangesFeed {
     args: WatchSessionChangesArgs,
     /// The state of the last look, when it was read whole.
@@ -577,6 +579,9 @@ pub struct ChangesFeed {
     /// What the list this gave last compared ([`Compared::contents`]). An edit can keep every count, so equal lists can
     /// hide a change.
     shown: Option<String>,
+    git: GitMoves,
+    /// Git's state moved since the last list this gave.
+    git_moved: bool,
 }
 
 impl ChangesFeed {
@@ -585,26 +590,33 @@ impl ChangesFeed {
             args,
             state: None,
             shown: None,
+            git: GitMoves::default(),
+            git_moved: false,
         }
     }
 
-    /// The list, when some file changed since this gave the last one. It reads files and runs git, so it blocks.
+    /// The list, when some file or git's own state changed since this gave the last one. It reads files and runs git,
+    /// so it blocks.
     pub fn next(&mut self, workbench: &Workbench) -> Found<Option<Vec<ChangedFile>>> {
         let WatchSessionChangesArgs { session, against, repo } = &self.args;
         let root = workbench.session_folder(session)?;
+        self.git_moved |= self.git.moved(&repo_folder(&root, repo.as_deref())?, || {
+            let record = workbench.record(session).ok().filter(|_| repo.is_none());
+            record?.summary.worktree.map(|worktree| worktree.base)
+        });
         let compared = workbench.compared(session, &root, against, repo.as_deref())?;
         let state = match &compared {
             Some(compared) => compared.state()?,
             None => String::new(),
         };
-        if self.state.as_ref() == Some(&state) {
+        if self.state.as_ref() == Some(&state) && !self.git_moved {
             return Ok(None);
         }
         let (contents, files) = match &compared {
             Some(compared) => {
                 let trees = compared.trees()?;
                 let contents = compared.contents(&trees)?;
-                let files = match self.shown.as_ref() == Some(&contents) {
+                let files = match self.shown.as_ref() == Some(&contents) && !self.git_moved {
                     true => Vec::new(),
                     false => {
                         let files = compared.files(&trees.0, &trees.1)?.into_iter();
@@ -617,9 +629,10 @@ impl ChangesFeed {
         };
         // Read before the list, so a change meanwhile makes the next state another one.
         self.state = Some(state);
-        if self.shown.as_ref() == Some(&contents) {
+        if self.shown.as_ref() == Some(&contents) && !self.git_moved {
             return Ok(None);
         }
+        self.git_moved = false;
         self.shown = Some(contents);
         Ok(Some(files))
     }
