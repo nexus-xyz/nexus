@@ -11,6 +11,8 @@
 //! - An idle service of another version is replaced, and a service with no app stops by itself, once its turn, its
 //!   queued message and its waiting question are done.
 //! - Its agents get the built-in Nexus server, and their calls of the app's tools reach the app and come back.
+//! - The person's sandbox settings apply: agents that need the agent sandbox are refused with the reason, and agy starts
+//!   in its own sandbox when its switch is on.
 //! - Given the app's device key, it syncs as the app's computer; without one, it syncs nothing.
 
 // nexus-remote's `LocalService` and the service's socket and signals are Unix only.
@@ -1229,5 +1231,117 @@ async fn given_the_apps_device_key_it_syncs_as_this_computer() {
     app.close();
     assert_eq!(local.stop().await, Ok(true));
     drop(_stop);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_needs_the_agent_sandbox_does_not_start() {
+    let root = common::root("svc-sandbox");
+    let gateway = Gateway::start().await;
+    let record = root.join("launch.json");
+    let mut local = service(&root, &gateway.url, Duration::from_secs(600), None);
+    local.env.extend([
+        ("FAKE_LAUNCH_RECORD".into(), record.to_string_lossy().into_owned()),
+        ("NEXUS_DESKTOP_AGENT_SANDBOX".into(), "on".into()),
+    ]);
+    let _stop = StopService(local.clone());
+    let (app, mut heard, mut view) = connected(&local).await;
+
+    started(&root, &app, &mut heard, &mut view, "hello", "turnEnd").await;
+
+    assert_eq!(ends(&view), ["error"]);
+    let error = view.events.values().map(|e| &e["event"]).find(|e| e["kind"] == "error");
+    let error = error.unwrap_or_else(|| panic!("no reason in {:?}", view.events));
+    assert_eq!(error["code"], "agent_sandbox_unavailable", "{error}");
+    assert!(!record.exists(), "the agent started");
+    drop(app);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agy_starts_as_its_sandbox_switch_says() {
+    agy_follows_its_switch("svc-agy", false).await;
+}
+
+/// The settings that an app names with `--settings` count, and not those of the Nexus app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agy_starts_as_the_switch_in_the_named_settings_says() {
+    agy_follows_its_switch("svc-agy-named", true).await;
+}
+
+async fn agy_follows_its_switch(name: &str, named: bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = common::root(name);
+    let gateway = Gateway::start().await;
+    // An `agy` that writes its arguments and ends.
+    let agy = root.join("agy");
+    let record = root.join("agy-args");
+    let script = format!("#!/bin/sh\necho \"$@\" >> '{}'\n", record.display());
+    std::fs::write(&agy, script).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap_or_else(|e| panic!("{e}"));
+    let home = root.join("home");
+    let config = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        home.join(".config")
+    };
+    let config = config.join(nexus_desktop_core::settings::APP_IDENTIFIER);
+    std::fs::create_dir_all(&config).unwrap_or_else(|e| panic!("{e}"));
+    let mut local = service(&root, &gateway.url, Duration::from_secs(600), None);
+    local.env.extend([
+        ("NEXUS_ANTIGRAVITY_BIN".into(), agy.to_string_lossy().into_owned()),
+        (
+            "XDG_CONFIG_HOME".into(),
+            home.join(".config").to_string_lossy().into_owned(),
+        ),
+    ]);
+    let settings = if named {
+        root.join("named.json")
+    } else {
+        config.join("settings.json")
+    };
+    if named {
+        local
+            .command
+            .extend(["--settings".into(), settings.to_string_lossy().into_owned()]);
+    }
+    let _stop = StopService(local.clone());
+    let (app, _heard, _view) = connected(&local).await;
+    let repo = root.join("repo");
+    let _ = std::fs::create_dir_all(&repo);
+    let project = call(&app, "wb_project_add", json!({ "path": repo })).await;
+
+    // Read at each start, so the same service follows a change.
+    for on in [true, false] {
+        let switch = |on: bool| json!({ "antigravitySandbox": on }).to_string();
+        if named {
+            std::fs::write(config.join("settings.json"), switch(!on)).unwrap_or_else(|e| panic!("{e}"));
+        }
+        std::fs::write(&settings, switch(on)).unwrap_or_else(|e| panic!("{e}"));
+        let _ = std::fs::remove_file(&record);
+        call(
+            &app,
+            "wb_thread_create",
+            json!({
+                "projectId": project["id"], "agent": "antigravity", "model": null, "permissionMode": "default",
+                "effort": null, "via": "subscription", "text": "hello", "images": [], "worktree": null,
+            }),
+        )
+        .await;
+        let start = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let seen = std::fs::read_to_string(&record).unwrap_or_default();
+                if let Some(line) = seen.lines().find(|line| line.ends_with("acp")) {
+                    return line.to_string();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("agy did not start: {:?}", std::fs::read_to_string(&record)));
+        assert_eq!(start.contains("--sandbox"), on, "{start}");
+    }
+    drop(app);
     let _ = std::fs::remove_dir_all(&root);
 }

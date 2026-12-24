@@ -323,6 +323,7 @@ impl Driver {
             Out::Event(WbEvent::Error {
                 text: error,
                 detail: None,
+                code: None,
             }),
             Out::Close,
         ]);
