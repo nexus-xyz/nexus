@@ -1535,6 +1535,63 @@
       }
     },
     {
+      "name": "getGitIdentity",
+      "summary": "The name and email that a commit in the session's folder has.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "gitSetup",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/GetSessionGitArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/GitIdentity"
+      }
+    },
+    {
+      "name": "setGitIdentity",
+      "summary": "Saves the person's name and email for git on that computer.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "gitSetup",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SetGitIdentityArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "draftSessionText",
+      "summary": "A model writes the message of a commit, or the title and text of a pull request, from the changes.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "gitSetup",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/DraftSessionTextArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/DraftSessionTextAnswer"
+      }
+    },
+    {
       "name": "getProjectCommands",
       "summary": "The shell commands that the person keeps for a project.",
       "level": "internal",
@@ -1981,6 +2038,11 @@
       "code": "code_host_failed",
       "type": "invalid_request_error",
       "meaning": "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`."
+    },
+    {
+      "code": "draft_failed",
+      "type": "server_error",
+      "meaning": "The model wrote no text. The message says why, for the person."
     },
     {
       "code": "watch_elsewhere",
@@ -4105,6 +4167,54 @@
       ],
       "description": "Files changed, with the lines added and removed in them. It counts only what the caller may read."
     },
+    "DraftKind": {
+      "type": "string",
+      "enum": [
+        "commit",
+        "pullRequest"
+      ],
+      "x-nexus-open": true
+    },
+    "DraftSessionTextAnswer": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "The whole message of a commit, or the title of a pull request."
+        },
+        "body": {
+          "type": "string",
+          "description": "The description of a pull request, in Markdown."
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "description": "Words for the person to read and change. Nothing is committed or opened."
+    },
+    "DraftSessionTextArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/DraftKind",
+          "description": "`commit` is a commit of every change. `pullRequest` is the pull request of the session's own branch, with what is\nnot committed yet."
+        },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "For a commit: a repository inside the session's folder, by its path in `repositories` of `getSessionGit`."
+        }
+      },
+      "required": [
+        "session",
+        "kind"
+      ]
+    },
     "Empty": {
       "type": "object",
       "description": "No fields: `{}`."
@@ -4222,6 +4332,7 @@
         "pullRequestWatch",
         "deleteFile",
         "machines",
+        "gitSetup",
         "agents",
         "agentAccounts"
       ],
@@ -4752,6 +4863,19 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "init"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Makes a repository of a folder that is in none, with no commit yet. Only for a server with the `gitSetup`\nfeature."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "createBranch"
             },
             "name": {
@@ -4782,6 +4906,49 @@
         }
       ],
       "description": "What git should do."
+    },
+    "GitIdentity": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "Whose name a commit in the session's folder has. Both absent: git knows no name, and refuses to commit."
+    },
+    "GitRemote": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Absent, as `repository`, for a remote that is a folder or has another kind of URL."
+        },
+        "repository": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "A remote of a repository, such as `origin` at `owner/name` on `github.com`. It never has the URL, which can hold a\npassword."
     },
     "HandoffFrom": {
       "type": "object",
@@ -8844,6 +9011,16 @@
           },
           "description": "The repositories right inside the folder, when the folder itself has none. The ones with changes come first."
         },
+        "remotes": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/GitRemote"
+          },
+          "description": "The repository's remotes, `origin` first. Empty: there is nowhere to push. Absent: there is no repository,\nthe server has no `gitSetup` feature, or the caller is not the owner."
+        },
         "folder": {
           "type": [
             "string",
@@ -9597,6 +9774,26 @@
         }
       },
       "description": "`sessionsChanged`: the first pushes carry `reset` and the whole list, in pages, with `more` until the last page.\nLater pushes carry `rows` to add or replace and `removed` ids."
+    },
+    "SetGitIdentityArgs": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "email",
+        "idempotencyKey"
+      ],
+      "description": "The name and email for every repository on the computer that has none of its own."
     },
     "SetProjectCommandsArgs": {
       "type": "object",
