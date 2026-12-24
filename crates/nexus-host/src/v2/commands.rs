@@ -24,7 +24,7 @@ use nexus_workbench::start_resolver::{NotStarted, Started};
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
-use super::calls::{Answer, Client, args, failed, no_session, ok, project, read};
+use super::calls::{Answer, Client, args, failed, no_session, ok, read};
 use super::{agent_work, agents, extras, project_settings, projects, pull_requests, schedules};
 use crate::server::Peer;
 
