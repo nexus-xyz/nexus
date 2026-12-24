@@ -1049,6 +1049,22 @@ impl Workspace {
         self.render_minimap(map, &|row| minimap_preview(&view.blocks, &rows, row), palette, cx)
     }
 
+    /// An answer's citations were checked (`side_chat/pdf_follow.rs`): the text views that show it draw its links.
+    pub(super) fn show_cited_in_session(&mut self, raw: &str, cx: &mut Context<Self>) {
+        let View::Code(view) = &self.view else {
+            return;
+        };
+        for (ix, block) in view.blocks.iter().enumerate() {
+            if let Block::Text(markdown) = block.inner()
+                && markdown.as_str() == raw
+                && let Some(Some(entity)) = view.texts.get(ix)
+            {
+                let drawn = short_links(&crate::ui::cited_answers::show(markdown, cx)).to_string();
+                entity.update(cx, |state, cx| state.set_text(&drawn, cx));
+            }
+        }
+    }
+
     /// One item of the transcript's list, in the centered column: a block, or the tail after the last one.
     fn render_code_item(
         &mut self,
@@ -1064,7 +1080,15 @@ impl Workspace {
             && let Some(text) = view.texts.get_mut(ix)
             && text.is_none()
         {
-            let entity = cx.new(|cx| TextViewState::markdown(&short_links(markdown), cx));
+            // A finished answer's page citations are checked against the PDF an Ask named, and draw as links once
+            // they are (`side_chat/pdf_follow.rs`); the stored text stays.
+            let named = view.blocks.iter().find_map(|block| match block.inner() {
+                Block::User { text, .. } if crate::side::file_view::ask_path(text).is_some() => Some(text.clone()),
+                _ => None,
+            });
+            crate::ui::cited_answers::want(named, markdown, window, cx);
+            let shown = crate::ui::cited_answers::show(markdown, cx);
+            let entity = cx.new(|cx| TextViewState::markdown(&short_links(&shown), cx));
             view.cite.observers.insert(
                 entity.entity_id(),
                 cx.observe_in(&entity, window, |this, _, window, cx| this.refresh_cite(window, cx)),

@@ -1468,6 +1468,9 @@ impl Workspace {
             onboarding: onboarding::Onboarding::new(cx),
         };
         workspace.side.side_chat_arc = Some(cx.new(|_| side_chat_status::TurningMark));
+        if !panel {
+            side_chat::install_pdf_follow(cx);
+        }
         if remembered_local
             && matches!(workspace.auth, Auth::Restoring)
             && workspace.gateway.saved_sign_in() == Some(false)
