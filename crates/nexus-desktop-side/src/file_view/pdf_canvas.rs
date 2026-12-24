@@ -442,6 +442,7 @@ impl Canvas {
         let text = reader::text_across(a, b, |page| reader::Page {
             glyphs: self.texts.get(&page).map_or(&[], |text| text.glyphs.as_slice()),
             height: self.sizes.get(page).map_or(0., |size| size.1),
+            ink: self.texts.get(&page).map_or(&[], |text| text.ink.as_slice()),
         });
         Some(Ok((text, (first + 1, last + 1))))
     }
