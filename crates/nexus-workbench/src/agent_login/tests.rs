@@ -124,7 +124,10 @@ fn a_non_json_opening_brace_does_not_swallow_later_output() {
             parser.feed("Login server error: x", now),
             [Event::Line("Login server error: x".into())]
         );
-        assert_eq!(parser.feed(CODEX_LINK, now), [Event::Link(vetted(CODEX_LINK).unwrap())]);
+        assert_eq!(
+            parser.feed(CODEX_LINK, now),
+            [Event::Link(vetted(CODEX_LINK).expect("a link"))]
+        );
         assert_eq!(
             parser.feed("Login cancelled", now),
             [Event::Line("Login cancelled".into())]
@@ -213,7 +216,7 @@ fn a_rejected_exchange_keeps_the_reason_without_the_request_id() {
 fn a_browser_open_failure_still_offers_the_link() {
     assert_eq!(
         feed(&format!("Failed to open browser. Visit {CLAUDE_LINK}"), Instant::now()),
-        [Event::Link(vetted(CLAUDE_LINK).unwrap())]
+        [Event::Link(vetted(CLAUDE_LINK).expect("a link"))]
     );
 }
 
@@ -241,16 +244,19 @@ fn diagnostics_do_not_expose_credentials_or_overflow_the_card() {
 #[test]
 fn builds_each_agents_login() {
     assert_eq!(
-        args(SessionAgent::Claude, None, Mode::DeviceCode).unwrap(),
+        args(SessionAgent::Claude, None, Mode::DeviceCode).expect("arguments"),
         ["auth", "login", "--claudeai"]
     );
     assert_eq!(
-        args(SessionAgent::Claude, Some("ana@acme.dev"), Mode::Browser).unwrap(),
+        args(SessionAgent::Claude, Some("ana@acme.dev"), Mode::Browser).expect("arguments"),
         ["auth", "login", "--claudeai", "--email", "ana@acme.dev"]
     );
-    assert_eq!(args(SessionAgent::Codex, None, Mode::Browser).unwrap(), ["login"]);
     assert_eq!(
-        args(SessionAgent::Codex, None, Mode::DeviceCode).unwrap(),
+        args(SessionAgent::Codex, None, Mode::Browser).expect("arguments"),
+        ["login"]
+    );
+    assert_eq!(
+        args(SessionAgent::Codex, None, Mode::DeviceCode).expect("arguments"),
         ["login", "--device-auth"]
     );
     assert!(args(SessionAgent::Antigravity, None, Mode::Browser).is_err());
@@ -616,10 +622,13 @@ fn browser_login_starts_both_native_providers_with_the_selected_profile() {
         };
         assert_eq!(args, expected);
         assert_eq!(
-            PathBuf::from(std::env::var_os(variable).unwrap())
+            PathBuf::from(std::env::var_os(variable).expect("the variable"))
                 .canonicalize()
-                .unwrap(),
-            std::env::current_dir().unwrap().canonicalize().unwrap()
+                .expect("the folder"),
+            std::env::current_dir()
+                .expect("the current folder")
+                .canonicalize()
+                .expect("the folder")
         );
         println!("\n{transcript}");
         return;
@@ -634,9 +643,9 @@ fn browser_login_starts_both_native_providers_with_the_selected_profile() {
         ),
         (SessionAgent::Codex, CODEX_LINK, "CODEX_HOME", "Codex_Home"),
     ] {
-        let home = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().expect("home");
         let profile = home.path().join("Work account");
-        std::fs::create_dir(&profile).unwrap();
+        std::fs::create_dir(&profile).expect("profile");
         let mut env: HashMap<String, String> = ["SystemRoot", "PATH", "DYLD_FALLBACK_LIBRARY_PATH", "LD_LIBRARY_PATH"]
             .into_iter()
             .filter_map(|name| std::env::var(name).ok().map(|value| (name.into(), value)))
@@ -647,10 +656,10 @@ fn browser_login_starts_both_native_providers_with_the_selected_profile() {
         }
         env.insert(PROVIDER.into(), agent.as_str().into());
         env.insert(mixed.into(), home_path.clone());
-        let test = std::thread::current().name().unwrap().to_string();
+        let test = std::thread::current().name().expect("a test name").to_string();
         let options = Options {
             agent,
-            program: std::env::current_exe().unwrap(),
+            program: std::env::current_exe().expect("this program"),
             program_args: vec!["--exact".into(), test, "--nocapture".into(), "--".into()],
             env,
             dir: Some(profile.clone()),
@@ -671,7 +680,7 @@ fn browser_login_starts_both_native_providers_with_the_selected_profile() {
         let (_runner, events) = Runner::start(options);
         let seen = futures::executor::block_on(events.collect::<Vec<_>>());
         assert_eq!(seen.first(), Some(&Event::Started(Mode::Browser)), "{seen:?}");
-        assert!(seen.contains(&Event::Link(vetted(url).unwrap())), "{seen:?}");
+        assert!(seen.contains(&Event::Link(vetted(url).expect("a link"))), "{seen:?}");
         assert_eq!(seen.last(), Some(&Event::Exited(Exit::Status(Some(0)))), "{seen:?}");
     }
 }
@@ -686,15 +695,15 @@ fn a_missing_default_store_stops_only_claude() {
         assert!(super::check_login_storage(SessionAgent::Codex).is_ok());
         return;
     }
-    let home = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().expect("home");
     let thread = std::thread::current();
-    let output = crate::process::command(std::env::current_exe().unwrap())
-        .args(["--exact", thread.name().unwrap()])
+    let output = crate::process::command(std::env::current_exe().expect("this program"))
+        .args(["--exact", thread.name().expect("a test name")])
         .env(CHILD, "1")
         .env("HOME", home.path())
         .env("CFFIXED_USER_HOME", home.path())
         .output()
-        .unwrap();
+        .expect("output");
     let report = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success() && report.contains("1 passed"), "{report}");
 }
