@@ -14,12 +14,12 @@ use nexus_client::agents;
 use nexus_client::commit_trailer::{self, Surface};
 use nexus_client::local_agents::remove_env_var;
 use nexus_client::{Client, ClientOptions};
+use nexus_workbench::acp_profile::LocalScope;
 use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
 use nexus_workbench::agent_launch::{
     AutoContext, Catalog, LocalLaunch, SessionKeyPolicy, ToolsKey, admit_local_launch, agent_tools_key_for,
     agent_tools_key_within, offline, reach, refresh_catalog, session_end,
 };
-use nexus_workbench::acp_profile::LocalScope;
 use nexus_workbench::api::{AgentInfo, Machine};
 use nexus_workbench::app_actions::acp_setup;
 use nexus_workbench::driver::label;

@@ -87,7 +87,9 @@ pub(crate) struct ServiceAccess {
 
 impl Access for ServiceAccess {
     fn current(&self) -> bool {
-        self.host.upgrade().is_some_and(|host| host.signed_in() == self.signed_in)
+        self.host
+            .upgrade()
+            .is_some_and(|host| host.signed_in() == self.signed_in)
     }
 
     fn renew(&mut self, next: &Self) -> bool {
@@ -311,9 +313,7 @@ impl ServiceAgents {
 
     async fn release(&self, workbench: &Workbench, bound: &mut Option<SignedIn>) {
         *bound = None;
-        let left = self
-            .adapter
-            .set_account(None, || workbench.request_stop_local_acp());
+        let left = self.adapter.set_account(None, || workbench.request_stop_local_acp());
         if let Some(epoch) = left
             && let Err(error) = self.adapter.clone().transition(workbench.clone(), epoch).await
         {
@@ -325,7 +325,10 @@ impl ServiceAgents {
     /// Runs the agents of whoever is signed in now. Quick while that is who they run for already.
     async fn bind(&self, workbench: &Workbench) -> Result<(), Refused> {
         let mut bound = self.bound.lock().await;
-        let host = self.host.upgrade().ok_or_else(|| unavailable("The engine is stopping."))?;
+        let host = self
+            .host
+            .upgrade()
+            .ok_or_else(|| unavailable("The engine is stopping."))?;
         let now = host.signed_in();
         if bound.as_ref() == Some(&now) {
             return Ok(());
@@ -335,7 +338,9 @@ impl ServiceAgents {
             return Err(unavailable("Sign in to Nexus first."));
         }
         if !(self.allowed)() {
-            return Err(unavailable("Agents of your own are off in this organization-managed install."));
+            return Err(unavailable(
+                "Agents of your own are off in this organization-managed install.",
+            ));
         }
         let client = host.client().ok_or_else(|| unavailable("Sign in to Nexus first."))?;
         let me = client.get(TENANT).await.map_err(|error| {
@@ -614,7 +619,11 @@ fn tools(declared: &Declaration) -> Vec<String> {
 }
 
 fn title(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
     line.chars().take(TITLE).collect()
 }
 

@@ -51,9 +51,10 @@ async fn service(organization: &'static str) -> (Host, Arc<ServiceAgents>) {
     let setup: Setup = serde_json::from_value(setup).expect("a setup");
     let mut host = Host::new("t");
     host.setup(&setup).await;
-    let (gateway, _requests) = test_http::gateway(1000, move |_, _| {
-        json!({"tenant": {"id": organization}, "user": {"id": "pe_1"}})
-    })
+    let (gateway, _requests) = test_http::gateway(
+        1000,
+        move |_, _| json!({"tenant": {"id": organization}, "user": {"id": "pe_1"}}),
+    )
     .await;
     let home = host.folder().parent().expect("the host's folder").to_path_buf();
     let server = Arc::get_mut(&mut host.server).expect("no client yet");
@@ -99,12 +100,7 @@ async fn until<T, F: Future<Output = Option<T>>>(what: &str, mut read: impl FnMu
 async fn ready() -> (Host, Arc<ServiceAgents>) {
     let (mut host, agents) = service("org_1").await;
     let features = app(&mut host, Peer::Local, &["customAgents"]).await;
-    assert!(
-        features
-            .as_array()
-            .expect("features")
-            .contains(&json!("customAgents"))
-    );
+    assert!(features.as_array().expect("features").contains(&json!("customAgents")));
     until("the sign-in", || async { agents.bound().await.then_some(()) }).await;
     (host, agents)
 }
@@ -183,7 +179,11 @@ async fn nothing_runs_before_the_person_approves_and_nothing_starts_after_a_revo
     let reviewed = review(&mut host, &request).await;
     assert_eq!(approved(&mut host).await, Vec::<Value>::new());
     let made_up = uuid::Uuid::new_v4().to_string();
-    for id in [request.as_str(), reviewed["review"].as_str().expect("a review"), &made_up] {
+    for id in [
+        request.as_str(),
+        reviewed["review"].as_str().expect("a review"),
+        &made_up,
+    ] {
         let answer = ask(&mut host, "startCustomAgent", start(id)).await;
         refused(&answer, "custom_agent_not_found");
     }
@@ -248,7 +248,10 @@ async fn a_review_names_the_environment_and_then_only_a_decline_is_left() {
     profile["env"] = json!(["ACP_SAMPLE"]);
     let proposed = agents.proposes("a", &profile.to_string(), Arc::new(AtomicBool::new(true)));
     assert!(matches!(proposed, Outcome::Pending));
-    let request = requests(&mut host, "a", 1).await[0]["id"].as_str().expect("an id").to_owned();
+    let request = requests(&mut host, "a", 1).await[0]["id"]
+        .as_str()
+        .expect("an id")
+        .to_owned();
     let review = review(&mut host, &request).await;
     assert_eq!(review["proposed"]["environment"], json!(["ACP_SAMPLE"]), "{review}");
     assert_eq!(review["review"], Value::Null, "{review}");
@@ -304,12 +307,7 @@ async fn only_an_app_on_the_computer_that_shows_reviews_may_ask() {
     has_none(&mut host, "an app that lists no customAgents").await;
 
     let features = app(&mut host, Peer::Relayed, &["customAgents"]).await;
-    assert!(
-        !features
-            .as_array()
-            .expect("features")
-            .contains(&json!("customAgents"))
-    );
+    assert!(!features.as_array().expect("features").contains(&json!("customAgents")));
     has_none(&mut host, "an app that Gateway relays").await;
 
     // What the agent holds opens no connection, so it can approve nothing.
@@ -331,12 +329,7 @@ async fn a_server_has_none() {
     let mut host = Host::new("t");
     for peer in [Peer::Local, Peer::Relayed] {
         let features = app(&mut host, peer, &["customAgents"]).await;
-        assert!(
-            !features
-                .as_array()
-                .expect("features")
-                .contains(&json!("customAgents"))
-        );
+        assert!(!features.as_array().expect("features").contains(&json!("customAgents")));
         has_none(&mut host, "a server").await;
     }
     let engine = host.server.tools_host.as_ref().expect("the engine");
@@ -360,7 +353,10 @@ async fn an_agent_proposes_only_while_an_app_can_show_it() {
     until("the sign-in", || async { agents.bound().await.then_some(()) }).await;
     proposed(&mut host, &agents, &proposal).await;
     app(&mut host, Peer::Local, &[]).await;
-    until("the end of the review", || async { own.acp_setup().is_err().then_some(()) }).await;
+    until("the end of the review", || async {
+        own.acp_setup().is_err().then_some(())
+    })
+    .await;
     requests(&mut host, "a", 0).await;
 }
 
@@ -445,7 +441,10 @@ async fn a_sign_out_ends_the_agents_and_starts_none() {
         (!agents.works(&workbench)).then_some(())
     })
     .await;
-    refused(&ask(&mut host, "startCustomAgent", start).await, "custom_agents_unavailable");
+    refused(
+        &ask(&mut host, "startCustomAgent", start).await,
+        "custom_agents_unavailable",
+    );
     let answer = ask(&mut host, "listCustomAgents", json!({})).await;
     refused(&answer, "custom_agents_unavailable");
     follows.abort();

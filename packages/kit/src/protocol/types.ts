@@ -216,6 +216,17 @@ export type AppAction = {
   };
 };
 
+export type ApproveCustomAgentAnswer = {
+  /** The approved agent's `id`. */
+  agent: string;
+};
+
+export type ApproveCustomAgentArgs = {
+  /** The `review` that the person saw. */
+  review: string;
+  idempotencyKey: string;
+};
+
 /** The app action that an agent wants to run. */
 export type AskedAction = {
   /** The action's id, such as `session.delete`. */
@@ -594,7 +605,25 @@ export type CreateSessionArgs = {
   idempotencyKey: string;
 };
 
+/** An agent that the person approved. */
+export type CustomAgent = {
+  id: string;
+  name: string;
+  /** The program's file name and its arguments, on one line. */
+  command: string;
+  /** Why it cannot start now, for people. Absent: it can. */
+  problem?: string | null;
+};
+
+export type CustomAgentFolder = "project" | (string & {});
+
 export type Decision = "allow" | "allowSession" | "allowAlways" | "deny" | (string & {});
+
+export type DeclineCustomAgentArgs = {
+  /** The request's `id`. */
+  request: string;
+  idempotencyKey: string;
+};
 
 export type DeleteSessionAnswer = {
   /** What could not be deleted from the disk, in words for the person. */
@@ -675,7 +704,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "agents" | "agentAccounts" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "agents" | "agentAccounts" | "customAgents" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -961,6 +990,11 @@ export type ListAgentInputsArgs = {
 
 export type ListAppActionsAnswer = {
   actions: AppAction[];
+};
+
+/** The approved agents of the person who is signed in. */
+export type ListCustomAgentsAnswer = {
+  agents: CustomAgent[];
 };
 
 export type ListFoldersAnswer = {
@@ -1476,6 +1510,25 @@ export type PromptQuestion = {
   secret: boolean;
 };
 
+/** The agent that a session's agent proposes. */
+export type ProposedAgent = {
+  name: string;
+  /** The command as the proposal has it. Absent with a `problem`: `profile` still has it. */
+  command?: string | null;
+  /** The file that runs, with every link followed. */
+  program?: string | null;
+  /** Each argument, as the program gets it. No shell reads them. */
+  args: string[];
+  /** Where it runs. */
+  folder: CustomAgentFolder;
+  /** The names of the environment variables that it asks for. Never a value. */
+  environment: string[];
+  /** The groups of Nexus tools that it gets, such as `memory`. */
+  tools: string[];
+  /** The whole proposal, as the agent wrote it. */
+  profile: string;
+};
+
 /** A pull request, or a merge request, of the session's branch. */
 export type PullRequest = {
   number: number;
@@ -1777,6 +1830,24 @@ export type RestoreSessionFilesArgs = {
   idempotencyKey: string;
 };
 
+/** A proposal as it is now. Show all of it before the person decides. */
+export type ReviewCustomAgentAnswer = {
+  /**
+   * `approveCustomAgent` takes it, and approves exactly what this answer shows. A later review replaces it. Absent:
+   * the person can only decline, and `problem` says why.
+   */
+  review?: string | null;
+  problem?: string | null;
+  proposed: ProposedAgent;
+  /** What the person must know of an agent of their own. Show it with the review. */
+  warning: string;
+};
+
+export type ReviewCustomAgentArgs = {
+  /** The `id` of a session's request with the kind `customAgent`. */
+  request: string;
+};
+
 export type ReviewDecision = "approved" | "changesRequested" | "required" | (string & {});
 
 export type ReviewState = "approved" | "changesRequested" | "commented" | "dismissed" | "pending" | (string & {});
@@ -1801,6 +1872,12 @@ export type ReviewThread = {
 export type ReviewedPull = {
   number: number;
   url: string;
+};
+
+export type RevokeCustomAgentArgs = {
+  /** The agent's `id`. */
+  agent: string;
+  idempotencyKey: string;
 };
 
 export type RewindSessionArgs = {
@@ -2153,7 +2230,7 @@ export type SessionRequestAnswer = {
   kind: "decline";
 };
 
-export type SessionRequestKind = "startSession" | "runAction" | (string & {});
+export type SessionRequestKind = "startSession" | "runAction" | "customAgent" | (string & {});
 
 /**
  * What a session's agent waits for the person to answer, and what it changed in the app that can still be undone.
@@ -2383,6 +2460,19 @@ export type StartChoices = {
   base: Choice[];
   /** The repository has more branches than `base` lists. The caller may name those too. */
   moreBases?: boolean;
+};
+
+export type StartCustomAgentAnswer = {
+  session: string;
+};
+
+export type StartCustomAgentArgs = {
+  /** The agent's `id`. */
+  agent: string;
+  project: string;
+  /** The first message. */
+  text: string;
+  idempotencyKey: string;
 };
 
 /** A field of the start that is on or off, and where its value came from. */
@@ -2916,6 +3006,18 @@ export interface Operations {
 
   changeAgent: { args: ChangeAgentArgs; answer: Empty };
 
+  listCustomAgents: { args: Empty; answer: ListCustomAgentsAnswer };
+
+  reviewCustomAgent: { args: ReviewCustomAgentArgs; answer: ReviewCustomAgentAnswer };
+
+  approveCustomAgent: { args: ApproveCustomAgentArgs; answer: ApproveCustomAgentAnswer };
+
+  declineCustomAgent: { args: DeclineCustomAgentArgs; answer: Empty };
+
+  revokeCustomAgent: { args: RevokeCustomAgentArgs; answer: Empty };
+
+  startCustomAgent: { args: StartCustomAgentArgs; answer: StartCustomAgentAnswer };
+
   listSessions: { args: ListSessionsArgs; answer: ListSessionsAnswer };
 
   watchSessions: { args: WatchSessionsArgs; answer: WatchAnswer };
@@ -3307,6 +3409,72 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "agentAccounts",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "listCustomAgents",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "customAgents",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "reviewCustomAgent",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "customAgents",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "approveCustomAgent",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "customAgents",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "declineCustomAgent",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "customAgents",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "revokeCustomAgent",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "customAgents",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "startCustomAgent",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "customAgents",
     "idempotencyKey": true,
     "pushes": []
   },
@@ -4383,6 +4551,26 @@ export const ERROR_CODES = [
     "code": "action_not_found",
     "type": "not_found",
     "meaning": "This server offers no such app action."
+  },
+  {
+    "code": "custom_agent_not_found",
+    "type": "not_found",
+    "meaning": "The person has no such approved agent of their own."
+  },
+  {
+    "code": "custom_agent_exists",
+    "type": "invalid_request_error",
+    "meaning": "An approved agent has this name or this command already."
+  },
+  {
+    "code": "custom_agents_unavailable",
+    "type": "invalid_request_error",
+    "meaning": "The engine cannot run the person's own agents now. The message says why."
+  },
+  {
+    "code": "review_changed",
+    "type": "invalid_request_error",
+    "meaning": "This is not the last review of the proposal, or the proposal changed after it. Review it again."
   },
   {
     "code": "policy_locked",
