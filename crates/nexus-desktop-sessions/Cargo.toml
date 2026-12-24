@@ -101,7 +101,7 @@ url = "=2.5.9"
 tempfile = "=3.27.0"
 # "Keep agents running when Nexus quits": this binary is the background service too (`nexus-desktop-gpui service`,
 # `src/service.rs`).
-nexus-host = { path = "../nexus-host" }
+nexus-host = { path = "../nexus-host", default-features = false }
 
 # The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` in memory.
 [dev-dependencies]
