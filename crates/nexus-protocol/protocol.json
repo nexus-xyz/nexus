@@ -4144,6 +4144,7 @@
         "pullRequests",
         "deleteFile",
         "machines",
+        "mergeBack",
         "agents",
         "agentAccounts"
       ],
@@ -8690,7 +8691,7 @@
         },
         "into": {
           "type": "string",
-          "description": "The branch of its parent."
+          "description": "The branch that has its work now: of its parent, or the one the session's branch was made from."
         },
         "commit": {
           "type": [
