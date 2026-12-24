@@ -1,21 +1,26 @@
 //! The agents of this computer on version 2: when the host reads them, and what an app sees of a read. A stand-in
 //! answers each read, so nothing starts here. `tests/agents.rs` reads real processes.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nexus_client::local_agents::{LocalAgent, Login};
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use nexus_client::local_agents::{self, LocalAgent};
+use nexus_desktop_core::settings::Settings;
 use nexus_protocol::conformance::{AsyncTarget, Received};
+use nexus_workbench::agent_login::{Command, Event, Runner};
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::plans::{Limit, NoReading, PlanUsage, Resets};
+use nexus_workbench::plans::{Limit, NoReading, PlanUsage, ResetOutcome, Resets};
 use serde_json::{Value, json};
 
-use super::agents::{Agents, Ask, Reading};
+use super::agents::{Agents, Ask, Login, Programs, Reading};
 use super::conformance_tests::{Host, on_a_still_clock};
 use super::watch_tests::{call, frame, made};
-use crate::server::Peer;
+use crate::pull_watch::WatchSettings;
+use crate::server::{Peer, Server};
 
-fn local(agent: SessionAgent, login: Option<Login>) -> LocalAgent {
+fn local(agent: SessionAgent, login: Option<local_agents::Login>) -> LocalAgent {
     LocalAgent {
         agent: agent.as_str().into(),
         installed: login.is_some(),
@@ -37,10 +42,12 @@ fn missing(agent: SessionAgent) -> Reading {
 
 /// A computer that has none of the agents.
 pub(super) fn none_installed() -> Agents {
-    Agents::read_by(Arc::new(|_, agent, _| missing(agent)))
+    let none = Codex::default();
+    none.0.lock().expect("the stand-in").missing = true;
+    Agents::of(Arc::new(none))
 }
 
-fn plan(account: Option<&str>, email: &str, used: &[f64]) -> PlanUsage {
+pub(super) fn plan(account: Option<&str>, email: &str, used: &[f64]) -> PlanUsage {
     let limits = used.iter().map(|used| Limit {
         models: Vec::new(),
         label: "Weekly".into(),
@@ -52,17 +59,106 @@ fn plan(account: Option<&str>, email: &str, used: &[f64]) -> PlanUsage {
     serde_json::from_value(read).expect("a reading")
 }
 
-/// What Codex answers next, and each read that asked it.
+/// A login that this host started.
+pub(super) struct Started {
+    pub(super) login: Login,
+    pub(super) says: UnboundedSender<Event>,
+    pub(super) told: UnboundedReceiver<Command>,
+}
+
+#[derive(Default)]
+pub(super) struct Played {
+    missing: bool,
+    plans: Vec<PlanUsage>,
+    asked: Vec<Ask>,
+    pub(super) folder: Option<PathBuf>,
+    pub(super) browser: bool,
+    pub(super) settings: Option<Arc<Kept>>,
+    pub(super) logins: Vec<Started>,
+    pub(super) signed_out: Vec<Option<String>>,
+    pub(super) resets: Vec<String>,
+    pub(super) reset: Option<Result<ResetOutcome, String>>,
+}
+
+/// The person's settings, in memory.
+#[derive(Default)]
+pub(super) struct Kept(pub(super) Mutex<Settings>);
+
+impl WatchSettings for Kept {
+    fn load(&self) -> Settings {
+        self.0.lock().expect("settings").clone()
+    }
+
+    fn update(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<Settings, String> {
+        let mut settings = self.0.lock().expect("settings");
+        change(&mut settings);
+        Ok(settings.clone())
+    }
+}
+
+/// What Codex answers next, and what it was asked. No other agent is here.
 #[derive(Clone, Default)]
-struct Codex(Arc<Mutex<(Vec<PlanUsage>, Vec<Ask>)>>);
+pub(super) struct Codex(pub(super) Arc<Mutex<Played>>);
+
+impl Programs for Codex {
+    fn read(&self, _: &Server, agent: SessionAgent, ask: Ask) -> Reading {
+        let mut played = self.0.lock().expect("the stand-in");
+        if agent != SessionAgent::Codex || played.missing {
+            return missing(agent);
+        }
+        played.asked.push(ask);
+        Reading {
+            local: local(agent, Some(local_agents::Login::Plan)),
+            plans: played.plans.clone(),
+        }
+    }
+
+    fn own_folder(&self, _: &Server, _: SessionAgent) -> Option<PathBuf> {
+        self.0.lock().expect("the stand-in").folder.clone()
+    }
+
+    fn sign_in(&self, _: &Arc<Server>, login: Login) -> (Runner, UnboundedReceiver<Event>) {
+        let (runner, told) = Runner::fake();
+        let (says, events) = unbounded();
+        let started = Started { login, says, told };
+        self.0.lock().expect("the stand-in").logins.push(started);
+        (runner, events)
+    }
+
+    fn read_login(&self, _: &Server, login: &Login) -> Option<PlanUsage> {
+        let played = self.0.lock().expect("the stand-in");
+        played.plans.iter().find(|plan| plan.account == login.account).cloned()
+    }
+
+    fn sign_out(&self, _: &Server, _: SessionAgent, account: Option<&str>) -> Result<(), String> {
+        let mut played = self.0.lock().expect("the stand-in");
+        played.signed_out.push(account.map(str::to_owned));
+        Ok(())
+    }
+
+    fn use_reset(&self, _: &Server, _: SessionAgent, _: Option<&str>, attempt: &str) -> Result<ResetOutcome, String> {
+        let mut played = self.0.lock().expect("the stand-in");
+        played.resets.push(attempt.to_owned());
+        played.reset.take().unwrap_or(Ok(ResetOutcome::Reset))
+    }
+
+    fn settings(&self) -> Option<Arc<dyn WatchSettings>> {
+        let kept = self.0.lock().expect("the stand-in").settings.clone();
+        kept.map(|kept| kept as Arc<dyn WatchSettings>)
+    }
+
+    fn has_browser(&self, _: &Server) -> bool {
+        self.0.lock().expect("the stand-in").browser
+    }
+}
 
 impl Codex {
-    fn says(&self, plans: Vec<PlanUsage>) {
-        self.0.lock().expect("the stand-in").0 = plans;
+    pub(super) fn says(&self, plans: Vec<PlanUsage>) {
+        self.0.lock().expect("the stand-in").plans = plans;
     }
 
     fn asked(&self) -> Vec<Ask> {
-        std::mem::take(&mut self.0.lock().expect("the stand-in").1)
+        std::mem::take(&mut self.0.lock().expect("the stand-in").asked)
     }
 
     /// A host with this Codex and no other agent, and an app that said hello.
@@ -76,25 +172,14 @@ impl Codex {
         host
     }
 
-    fn moves_in(&self, host: &mut Host) {
-        let codex = self.clone();
+    pub(super) fn moves_in(&self, host: &mut Host) {
         let server = Arc::get_mut(&mut host.server).expect("no client yet");
-        server.hub.agents = Agents::read_by(Arc::new(move |_, agent, ask| {
-            if agent != SessionAgent::Codex {
-                return missing(agent);
-            }
-            let mut held = codex.0.lock().expect("the stand-in");
-            held.1.push(ask);
-            Reading {
-                local: local(agent, Some(Login::Plan)),
-                plans: held.0.clone(),
-            }
-        }));
+        server.hub.agents = Agents::of(Arc::new(self.clone()));
     }
 }
 
 /// The last list that the app got, once no other comes.
-async fn agents(host: &mut Host) -> Vec<Value> {
+pub(super) async fn agents(host: &mut Host) -> Vec<Value> {
     let mut last = None;
     while let Received::Frame(mut push) = host.receive().await {
         if push["event"] == "agentsChanged" {
@@ -105,7 +190,7 @@ async fn agents(host: &mut Host) -> Vec<Value> {
     last.as_array().expect("a list").clone()
 }
 
-fn named<'a>(agents: &'a [Value], name: &str) -> &'a Value {
+pub(super) fn named<'a>(agents: &'a [Value], name: &str) -> &'a Value {
     let found = agents.iter().find(|agent| agent["agent"] == name);
     found.unwrap_or_else(|| panic!("no {name} in {agents:?}"))
 }

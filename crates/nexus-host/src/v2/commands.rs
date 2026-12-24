@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, project, read};
-use super::{agent_work, extras, project_settings};
+use super::{agent_work, agents, extras, project_settings};
 use crate::server::Peer;
 
 /// The operations this host offers that change something.
@@ -106,6 +106,7 @@ pub(super) fn is_command(name: &str) -> bool {
         extras::COMMANDS,
         agent_work::COMMANDS,
         project_settings::COMMANDS,
+        agents::COMMANDS,
     ]
     .iter()
     .any(|commands| commands.contains(&name))
@@ -126,6 +127,9 @@ fn lane(call: &Call) -> String {
         "project commands".to_owned()
     } else if ACTIONS.contains(&call.call.as_str()) {
         "actions".to_owned()
+    } else if agents::COMMANDS.contains(&call.call.as_str()) {
+        // A cancel names its sign-in alone, so it never waits behind a slow change of the agent.
+        format!("agent\n{}\n{}", field("agent"), field("signIn"))
     } else if REQUESTS.contains(&call.call.as_str()) {
         // So an answer never waits behind a message that starts the agent.
         format!("request\n{}", field("session"))
@@ -364,6 +368,12 @@ impl Client {
             // Before the key: this refusal is no answer to keep.
             self.offers_actions(&call.call)?;
         }
+        if agents::COMMANDS.contains(&call.call.as_str()) && !agents::offered(&self.server, self.peer) {
+            return Err(ErrorObject::new(
+                "unknown_call",
+                format!("This Nexus host does not offer {} here.", call.call),
+            ));
+        }
         let key = key(&call)?;
         if !QUIET.contains(&call.call.as_str()) {
             // The person is at work here: an idle machine stays up.
@@ -556,6 +566,7 @@ impl Client {
             name if extras::COMMANDS.contains(&name) => self.change_extras(call).await,
             name if agent_work::COMMANDS.contains(&name) => self.change_agent_work(call).await,
             name if project_settings::COMMANDS.contains(&name) => self.change_project(call).await,
+            name if agents::COMMANDS.contains(&name) => self.change_agents(call).await,
             name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
             name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,
             name if name == ops::UndoAppAction::INFO.name => self.undo_action(call).await,

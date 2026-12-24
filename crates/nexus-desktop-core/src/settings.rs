@@ -383,6 +383,24 @@ impl Settings {
         }
     }
 
+    /// Where new plan sessions of each agent start, and whether they switch accounts near a limit, for the workbench
+    /// that runs them ([`nexus_workbench::Workbench::apply_account_choices`]).
+    pub fn account_choices(&self) -> Vec<nexus_workbench::accounts::Choice> {
+        use nexus_workbench::event::SessionAgent;
+        [
+            (SessionAgent::Claude, &self.claude_account, self.rotate_accounts),
+            (SessionAgent::Codex, &self.codex_account, self.rotate_codex_accounts),
+        ]
+        .into_iter()
+        .map(|(agent, account, rotation)| nexus_workbench::accounts::Choice {
+            agent,
+            account: account.clone(),
+            rotate: rotation.unwrap_or_else(|| nexus_workbench::rotate::auto_rotate_by_default(agent)),
+            skip: self.rotation_skips_of(agent.as_str()),
+        })
+        .collect()
+    }
+
     /// The account `org` chose for `agent`: `Some(None)` for its own login, `None` when it chose none yet.
     pub fn org_account(&self, org: &str, agent: &str) -> Option<Option<String>> {
         let pick = self.org_accounts.get(org)?.get(agent)?;

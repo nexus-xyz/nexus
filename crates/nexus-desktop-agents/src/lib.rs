@@ -23,16 +23,8 @@ mod opencode;
 #[cfg(feature = "vibe")]
 mod vibe;
 
+pub use nexus_workbench::agent_login::Mode;
 pub use nexus_workbench::plans::tier_name;
-
-/// How the login reaches the browser. Claude has only the browser.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    /// The login opens the browser, and the vendor calls it back.
-    Browser,
-    /// Codex prints a link and a one-time code to enter there.
-    DeviceCode,
-}
 
 /// What a person runs on a server to set an agent up there. Nexus never sees these sign-ins.
 pub struct ServerSetup {

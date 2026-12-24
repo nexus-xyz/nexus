@@ -6,10 +6,10 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::event::SessionAgent;
 use futures::StreamExt;
 #[cfg(unix)]
 use futures::channel::mpsc::UnboundedReceiver;
-use nexus_workbench::event::SessionAgent;
 
 use super::{Event, Exit, Mode, Options, Parser, Runner, args, port_error, strip_ansi, vetted};
 
@@ -256,14 +256,14 @@ fn builds_each_agents_login() {
     assert!(args(SessionAgent::Antigravity, None, Mode::Browser).is_err());
 }
 
-fn claude_login(account: Option<&str>, email: &str) -> nexus_workbench::plans::PlanUsage {
+fn claude_login(account: Option<&str>, email: &str) -> crate::plans::PlanUsage {
     let init = serde_json::json!({"account": {"email": email, "subscriptionType": "Claude Max"}});
-    nexus_workbench::plans::read_claude(account.map(String::from), &init, None)
+    crate::plans::read_claude(account.map(String::from), &init, None)
 }
 
-fn codex_login(account: Option<&str>, email: &str, plan: Option<&str>) -> nexus_workbench::plans::PlanUsage {
+fn codex_login(account: Option<&str>, email: &str, plan: Option<&str>) -> crate::plans::PlanUsage {
     let answer = serde_json::json!({"account": {"type": "chatgpt", "email": email, "planType": plan}});
-    nexus_workbench::plans::read_codex(account.map(String::from), &answer, None)
+    crate::plans::read_codex(account.map(String::from), &answer, None)
 }
 
 #[test]
@@ -290,7 +290,7 @@ fn a_login_with_no_plan_is_kept_and_said() {
     let free = codex_login(Some("a_4"), "cy@acme.dev", None);
     assert_eq!(finish(&free, &[], true, false), Finish::NoPlan("cy@acme.dev".into()));
     // An API key reads as signed out: after the login ended, that is no plan; before, not yet.
-    let key = nexus_workbench::plans::read_codex(
+    let key = crate::plans::read_codex(
         Some("a_5".into()),
         &serde_json::json!({"account": {"type": "apiKey"}}),
         None,
@@ -303,7 +303,7 @@ fn a_login_with_no_plan_is_kept_and_said() {
 fn a_check_that_failed_after_the_login_is_not_no_plan() {
     use super::{Finish, finish};
     // The login exited 0, then Claude Code did not answer the check: that says nothing about the plan.
-    let unread = nexus_workbench::plans::PlanUsage {
+    let unread = crate::plans::PlanUsage {
         signed_in: false,
         error: Some("Claude Code did not answer.".into()),
         ..claude_login(Some("a_6"), "dee@acme.dev")
@@ -688,7 +688,7 @@ fn a_missing_default_store_stops_only_claude() {
     }
     let home = tempfile::tempdir().unwrap();
     let thread = std::thread::current();
-    let output = nexus_workbench::process::command(std::env::current_exe().unwrap())
+    let output = crate::process::command(std::env::current_exe().unwrap())
         .args(["--exact", thread.name().unwrap()])
         .env(CHILD, "1")
         .env("HOME", home.path())
@@ -697,4 +697,26 @@ fn a_missing_default_store_stops_only_claude() {
         .unwrap();
     let report = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success() && report.contains("1 passed"), "{report}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sign_out_of_the_agents_own_login_reports_failure_and_keeps_its_folder() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let config = folder.path().join("config.toml");
+    std::fs::write(&config, "keep this configuration").expect("a configuration");
+    for (code, succeeds) in [(0, true), (1, false)] {
+        let logout = crate::process::Spawn {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), format!("exit {code}")],
+            env: std::collections::HashMap::new(),
+            cwd: folder.path().into(),
+        };
+        let done = super::finish_sign_out(SessionAgent::Claude, &logout).await;
+        assert_eq!(done.is_ok(), succeeds);
+        assert_eq!(
+            std::fs::read_to_string(&config).expect("kept"),
+            "keep this configuration"
+        );
+    }
 }

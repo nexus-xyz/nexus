@@ -14,6 +14,8 @@
 mod actions;
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod agent_accounts_tests;
 mod agent_work;
 #[cfg(test)]
 mod agent_work_tests;
@@ -242,6 +244,9 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     };
     if actions::offered(server, peer) {
         ours.features.push(Feature::Actions);
+    }
+    if agents::offered(server, peer) {
+        ours.features.push(Feature::AgentAccounts);
     }
     Ok(Welcome {
         ours,

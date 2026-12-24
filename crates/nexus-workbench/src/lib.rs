@@ -15,6 +15,7 @@ pub mod acp;
 pub mod acp_profile;
 pub mod agent_cli_config;
 pub mod agent_launch;
+pub mod agent_login;
 pub mod agent_models;
 mod agent_notices;
 pub mod agent_sandbox;

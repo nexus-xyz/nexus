@@ -3,12 +3,12 @@
 //! seconds. One read serves every app, and what it found stays for the next one.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use futures::StreamExt;
-use nexus_client::local_agents::{self, LocalAgent, Login};
+use futures::channel::mpsc::UnboundedReceiver;
+use nexus_client::local_agents::{self, LocalAgent};
 use nexus_protocol::agents::{
     AccountState, AgentAccount, AgentInstall, AgentStatus, AgentsChanged, CheckAgentsArgs, InstallState, PlanLimit,
     PlanResets, WatchAgentsArgs,
@@ -18,17 +18,22 @@ use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops;
 use nexus_protocol::wire::Time;
+use nexus_workbench::agent_login::{Event, Runner};
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::harness::harness;
-use nexus_workbench::plans::{NoReading, PlanUsage, tier_name};
-use nexus_workbench::process::Shell;
-use nexus_workbench::{accounts, usage};
+use nexus_workbench::plans::{NoReading, PlanUsage, ResetOutcome, tier_name};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::calls::{Answer, Client, args, ok};
 use super::watch::{Over, Pushes};
+use crate::pull_watch::WatchSettings;
 use crate::server::Server;
+
+mod machine;
+mod sign_in;
+use sign_in::SignIn;
+pub(super) use sign_in::{COMMANDS, Login, offered};
 
 /// An app that begins to watch gets a new read when the last one is older.
 const FRESH: Duration = Duration::from_secs(60);
@@ -52,21 +57,46 @@ pub(crate) struct Reading {
     pub(crate) plans: Vec<PlanUsage>,
 }
 
-/// Reads one agent, off the async threads.
-type Read = Arc<dyn Fn(&Server, SessionAgent, Ask) -> Reading + Send + Sync>;
+/// What this host asks of the agents themselves. [`machine::Machine`] starts them; a test plays them. Every method but
+/// `sign_in` blocks.
+pub(super) trait Programs: Send + Sync {
+    fn read(&self, server: &Server, agent: SessionAgent, ask: Ask) -> Reading;
+    /// The folder of the agent's own login, which an extra account shares what it can of.
+    fn own_folder(&self, server: &Server, agent: SessionAgent) -> Option<PathBuf>;
+    /// Starts the agent's own login. Its events end with one `Exited`.
+    fn sign_in(&self, server: &Arc<Server>, login: Login) -> (Runner, UnboundedReceiver<Event>);
+    /// Whether the login that signs in is signed in now. None: the agent did not say.
+    fn read_login(&self, server: &Server, login: &Login) -> Option<PlanUsage>;
+    /// Signs `account` out. An extra one goes away with its folder.
+    fn sign_out(&self, server: &Server, agent: SessionAgent, account: Option<&str>) -> Result<(), String>;
+    /// Clears the limits of a login, with one of its resets. `attempt` names the try.
+    fn use_reset(
+        &self,
+        server: &Server,
+        agent: SessionAgent,
+        account: Option<&str>,
+        attempt: &str,
+    ) -> Result<ResetOutcome, String>;
+    /// The person's settings, when this host may change them.
+    fn settings(&self) -> Option<Arc<dyn WatchSettings>>;
+    /// Whether a login that starts here can open the person's browser.
+    fn has_browser(&self, server: &Server) -> bool;
+}
 
 /// What this host knows of its agents.
 #[derive(Clone)]
 pub(crate) struct Agents {
-    read: Read,
+    pub(super) programs: Arc<dyn Programs>,
     held: Arc<Mutex<HashMap<SessionAgent, Held>>>,
     moved: watch::Sender<()>,
 }
 
 #[derive(Default)]
-struct Held {
+pub(super) struct Held {
     install: Option<AgentInstall>,
-    accounts: Vec<AgentAccount>,
+    pub(super) accounts: Vec<AgentAccount>,
+    /// The sign-in that runs, or the last one.
+    pub(super) sign_in: Option<SignIn>,
     checked_at: Option<Time>,
     read_at: Option<Instant>,
     reads: bool,
@@ -76,14 +106,14 @@ struct Held {
 
 impl Default for Agents {
     fn default() -> Agents {
-        Agents::read_by(Arc::new(read))
+        Agents::of(Arc::new(machine::Machine))
     }
 }
 
 impl Agents {
-    pub(crate) fn read_by(read: Read) -> Agents {
+    pub(super) fn of(programs: Arc<dyn Programs>) -> Agents {
         Agents {
-            read,
+            programs,
             held: Arc::default(),
             moved: watch::Sender::new(()),
         }
@@ -94,12 +124,18 @@ impl Agents {
         self.moved.send_replace(());
     }
 
-    fn held(&self) -> MutexGuard<'_, HashMap<SessionAgent, Held>> {
+    pub(super) fn held(&self) -> MutexGuard<'_, HashMap<SessionAgent, Held>> {
         self.held.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Reads `agents` whose last read is older than `older`. Answers at once.
-    fn refresh(&self, server: &Arc<Server>, agents: impl IntoIterator<Item = SessionAgent>, ask: Ask, older: Duration) {
+    pub(super) fn refresh(
+        &self,
+        server: &Arc<Server>,
+        agents: impl IntoIterator<Item = SessionAgent>,
+        ask: Ask,
+        older: Duration,
+    ) {
         let mut starts = Vec::new();
         {
             let mut all = self.held();
@@ -124,9 +160,11 @@ impl Agents {
 
     async fn reads(self, server: Arc<Server>, agent: SessionAgent, mut ask: Ask) {
         loop {
-            let (read, on) = (self.read.clone(), server.clone());
+            let (programs, on) = (self.programs.clone(), server.clone());
             // A read that broke counts as one that found nothing new, so it does not start over at once.
-            let reading = nexus_task::spawn_blocking(move || read(&on, agent, ask)).await.ok();
+            let reading = nexus_task::spawn_blocking(move || programs.read(&on, agent, ask))
+                .await
+                .ok();
             if let Some(Reading { plans, .. }) = &reading
                 && !plans.is_empty()
             {
@@ -151,13 +189,27 @@ impl Agents {
     }
 
     /// Every agent that can run here, as an app sees it now.
-    fn shown(&self, server: &Server) -> Vec<AgentStatus> {
+    fn shown(&self, client: &Client) -> Vec<AgentStatus> {
+        let server = &client.server;
+        let settings = self.programs.settings().is_some();
         let all = self.held();
         let none = Held::default();
-        let agents = here(server).into_iter();
-        agents
-            .map(|agent| all.get(&agent).unwrap_or(&none).shown(server, agent))
-            .collect()
+        let shown = |agent: SessionAgent| {
+            let held = all.get(&agent).unwrap_or(&none);
+            let mut shown = held.shown(server, agent);
+            if offered(server, client.peer) {
+                shown.can = held.can(server, agent, settings);
+            }
+            shown
+        };
+        here(server).into_iter().map(shown).collect()
+    }
+
+    /// Whether a sign-in runs. The service stays up for it: the person can be in the browser, with the app closed.
+    pub(crate) fn signs_in(&self) -> bool {
+        self.held()
+            .values()
+            .any(|held| held.sign_in.as_ref().is_some_and(SignIn::runs))
     }
 }
 
@@ -172,7 +224,7 @@ fn here(server: &Server) -> Vec<SessionAgent> {
 }
 
 impl Held {
-    fn took(&mut self, reading: &Reading, now: Time) {
+    pub(super) fn took(&mut self, reading: &Reading, now: Time) {
         let Reading { local, plans } = reading;
         self.install = Some(AgentInstall {
             state: match local.installed {
@@ -209,6 +261,9 @@ impl Held {
         let entry = agent.coding().map(|coding| coding.entry());
         let choice = server.api.workbench().account_choice_of(agent);
         let mut accounts = self.accounts.clone();
+        // An account that the person adds is there once it is signed in.
+        let hidden = self.sign_in.as_ref().and_then(SignIn::adds);
+        accounts.retain(|account| Some(account.id.as_str()) != hidden);
         for account in &mut accounts {
             let id = (!account.id.is_empty()).then(|| account.id.clone());
             match &choice {
@@ -241,7 +296,7 @@ impl Held {
             accounts,
             switches_accounts: choice.map(|choice| choice.rotate),
             can: Vec::new(),
-            sign_in: None,
+            sign_in: self.sign_in.as_ref().map(|sign_in| sign_in.shown.clone()),
         }
     }
 }
@@ -249,10 +304,10 @@ impl Held {
 /// The accounts of a read: each plan login, or the one sign-in of an agent that reports no plan.
 fn accounts_of(Reading { local, plans }: &Reading) -> Vec<AgentAccount> {
     let own = match local.login {
-        Some(Login::Plan) => Some(AccountState::SignedIn),
-        Some(Login::ApiKey) => Some(AccountState::ApiKey),
-        Some(Login::SignedOut) => Some(AccountState::SignedOut),
-        Some(Login::Unknown) => Some(AccountState::Unknown),
+        Some(local_agents::Login::Plan) => Some(AccountState::SignedIn),
+        Some(local_agents::Login::ApiKey) => Some(AccountState::ApiKey),
+        Some(local_agents::Login::SignedOut) => Some(AccountState::SignedOut),
+        Some(local_agents::Login::Unknown) => Some(AccountState::Unknown),
         None => None,
     };
     if plans.is_empty() {
@@ -321,66 +376,15 @@ fn at(ms: i64) -> Option<Time> {
     Some(Time(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)))
 }
 
-/// Asks the agent itself. It gets no prompt, so no model runs.
-fn read(server: &Server, agent: SessionAgent, ask: Ask) -> Reading {
-    let shell = server
-        .tools_host
-        .as_ref()
-        .map_or(Shell::Login, |host| host.shell().clone());
-    let program = crate::gateway::find(agent, &shell);
-    let env = crate::gateway::agent_env(&shell);
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    // The app's own service lists the logins that the person made outside Nexus, as the app does.
-    let own_computer = server.local.is_some();
-    let root = server.api.workbench().accounts_root().ok();
-    let coding = agent.coding().expect("only coding agents are read");
-    let (local, plans) = std::thread::scope(|threads| {
-        let plans = threads.spawn(|| {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .ok()?;
-            let reads = usage::prepare(
-                [agent].into_iter().filter(|agent| harness(*agent).reads_plan_usage()),
-                |_| program.clone(),
-                |root, agent| {
-                    if own_computer {
-                        adopt(root, agent, &env);
-                    }
-                },
-                |agent| crate::gateway::plan_env(agent, &shell),
-                root.as_deref(),
-                ask == Ask::Check,
-            );
-            let (_, reads) = reads.into_parts();
-            let mut plans: Vec<(usize, PlanUsage)> = runtime.block_on(reads.collect());
-            plans.sort_by_key(|(index, _)| *index);
-            Some(plans.into_iter().map(|(_, plan)| plan).collect::<Vec<_>>())
-        });
-        let local = local_agents::local_with(coding, program.as_deref(), &env, &cwd);
-        (local, plans.join().ok().flatten().unwrap_or_default())
-    });
-    Reading { local, plans }
-}
-
-/// Links the agent's logins that the person made outside Nexus (`~/.claude-work` beside `~/.claude`). One that they
-/// removed stays removed.
-fn adopt(root: &Path, agent: SessionAgent, env: &HashMap<String, String>) {
-    let Some(home) = env.get("HOME").or_else(|| env.get("USERPROFILE")).map(PathBuf::from) else {
-        return;
-    };
-    let Some(own) = accounts::profile_dir(agent, &home, &|name| env.get(name).cloned()) else {
-        return;
-    };
-    for profile in accounts::discover(agent, &home, &own, &[]) {
-        if let Err(error) = accounts::adopt(root, agent, &profile) {
-            eprintln!("nexus-host: could not list {}: {error}", profile.display());
-        }
-    }
+pub(super) fn named(server: &Server, name: &str) -> Answer<SessionAgent> {
+    let agent = here(server).into_iter().find(|agent| agent.as_str() == name);
+    agent.ok_or_else(|| {
+        ErrorObject::new("invalid_request", format!("This Nexus host has no agent {name}.")).with_param("agent")
+    })
 }
 
 /// This host has the agents of its own computer only.
-fn no_machine(machine: Option<&String>) -> Answer<()> {
+pub(super) fn no_machine(machine: Option<&String>) -> Answer<()> {
     match machine {
         Some(_) => Err(
             ErrorObject::new("invalid_request", "A Nexus host has only its own computer's agents.")
@@ -394,14 +398,10 @@ impl Client {
     pub(super) fn check_agents(&self, call: Call) -> Answer {
         let CheckAgentsArgs { machine, agent } = args::<ops::CheckAgents>(call.args)?;
         no_machine(machine.as_ref())?;
-        let mut agents = here(&self.server);
-        if let Some(name) = &agent {
-            agents.retain(|agent| agent.as_str() == name);
-            if agents.is_empty() {
-                let error = ErrorObject::new("invalid_request", format!("This Nexus host has no agent {name}."));
-                return Err(error.with_param("agent"));
-            }
-        }
+        let agents = match &agent {
+            Some(name) => vec![named(&self.server, name)?],
+            None => here(&self.server),
+        };
         let known = &self.server.hub.agents;
         known.refresh(&self.server, agents, Ask::Check, Duration::ZERO);
         ok::<ops::CheckAgents>(&Empty {})
@@ -430,7 +430,7 @@ pub(super) async fn watch(client: &Client, call: Call, pushes: &Pushes) -> Resul
         if let Err(error) = client.reachable() {
             return Err(pushes.end(error).await);
         }
-        let agents = known.shown(server);
+        let agents = known.shown(client);
         if sent.as_ref() != Some(&agents) {
             pushes
                 .send("agentsChanged", &AgentsChanged { agents: agents.clone() })
