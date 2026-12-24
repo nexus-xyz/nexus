@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::model::DEFAULT;
-use super::{AgentFacts, ProjectFacts, SavedProvider, StartFacts, resolve};
+use super::{AgentFacts, ProjectFacts, SavedProvider, StartFacts, named, resolve};
 use crate::Result;
 use crate::agent_models::Model;
 use crate::api::{AgentInfo, Api};
@@ -116,7 +116,7 @@ impl Api {
     pub(super) async fn start_facts(&self, intent: &StartIntent, person: PersonPicks, ask: Ask) -> Result<StartFacts> {
         let wb = self.workbench().clone();
         let scope = wb.config().scope;
-        let id = intent.project.clone();
+        let id = named(intent).map_err(|refused| refused.message)?.to_owned();
         // Its git commands take as long as the look at the agent, so the two run side by side.
         let project = async {
             let read = nexus_task::spawn_blocking(move || {

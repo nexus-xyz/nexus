@@ -75,7 +75,12 @@ impl nexus_host::pull_watch::WatchSettings for SettingsFile {
     }
 
     fn update(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<Settings, String> {
-        nexus_desktop_core::settings::change_only(&self.0, change)
+        use nexus_desktop_core::settings_file::{self, Lock};
+        let saved = settings_file::change(&self.0, Lock::Needed, |settings| {
+            change(settings);
+            Ok(())
+        });
+        saved.map(|(settings, ())| settings)
     }
 }
 

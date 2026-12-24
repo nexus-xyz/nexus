@@ -37,12 +37,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use nexus_protocol::hello::Feature;
 use nexus_workbench::app_actions::{WindowCall, window};
 use nexus_workbench::app_socket::{
     self, CALL_EVENT, Checked, Grant, Grants, Launchables, RUN_ENDED_EVENT, Relayed, WINDOW_EVENT, WindowRelayed,
     read_request, relayed,
 };
 use nexus_workbench::app_tools::{SECRET_MAX_NAME, SECRET_MAX_REASON, SECRET_TOOL_NAME, SECRET_TTL};
+use nexus_workbench::browser_routing;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::linked::OrchError;
 use nexus_workbench::mcp_servers::{
@@ -340,6 +342,9 @@ impl AppRelay {
             // A browser call (no `tools`) on a cloud machine runs on the machine's own browser.
             Checked::Call(grant) => match self.browser.get() {
                 Some(browsers) if input["tools"].is_null() => browsers.answer(&grant.thread, &input["message"]),
+                _ if input["tools"].is_null() && self.nobody_answers() && self.hub.v2.offers(&Feature::Browser) => {
+                    self.browse_in_app(&grant, &input["message"])
+                }
                 _ => self
                     .alone
                     .get()
@@ -512,6 +517,7 @@ impl AppRelay {
                 }
                 None => "The Nexus app sent no secret. Ask again if you still need it.".to_owned(),
             },
+            Err(Unanswered::Failed(why)) => format!("The Nexus app could not ask for the secret: {why}"),
             Err(Unanswered::Denied) => {
                 "The person declined to give this secret. Continue without it, or say what you cannot do.".to_owned()
             }
@@ -523,6 +529,46 @@ impl AppRelay {
             Err(Unanswered::Refused(reason)) => reason,
         };
         Some(secret_error(message, &text))
+    }
+
+    /// A browser call runs in a version 2 app that offers `browser`, in the session's own tabs. A version 1 app that is
+    /// here goes first.
+    fn browse_in_app(&self, grant: &Grant, message: &Value) -> Value {
+        const GONE: &str = "ui_unavailable: the Nexus app closed before its browser answered. The page may have \
+            changed: read it before you try again.";
+        let Some((server, runtime)) = self
+            .server
+            .get()
+            .and_then(|(server, runtime)| Some((server.upgrade()?, runtime)))
+        else {
+            return relayed(message, Err(GONE.into()));
+        };
+        let ask = |command: String, args: Value| async move {
+            let known = |tool: &Value| tool["name"] == command.as_str();
+            if !browser_routing::tool_definitions().iter().any(known) {
+                return Err("Unknown browser tool.".to_owned());
+            }
+            let ask = UiAsk {
+                id: format!("ui_{}", uuid::Uuid::now_v7().simple()),
+                feature: "browser".into(),
+                summary: command.clone(),
+                command,
+                args,
+            };
+            let asked = self
+                .hub
+                .v2
+                .ask(server.api.workbench(), &grant.thread, ask, BROWSER_WAIT);
+            asked.await.map_err(|why| match why {
+                Unanswered::Failed(why) | Unanswered::Refused(why) => why,
+                Unanswered::Denied => "The person said no.".to_owned(),
+                Unanswered::Unavailable => GONE.to_owned(),
+                Unanswered::Ended => "The run ended.".to_owned(),
+            })
+        };
+        // This runs on the socket's own thread, never the runtime's.
+        let answer = runtime.block_on(browser_routing::server::handle(message, crate::VERSION, ask));
+        answer.unwrap_or(Value::Null)
     }
 
     /// Whether an app is connected now to take a window command.

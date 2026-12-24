@@ -1,8 +1,8 @@
 //! Work that an agent's tool needs an app for (docs/protocol, "Requests to an app"): the connected version 2 apps, what
 //! each offers, and the requests that wait for one of them.
 //!
-//! A request waits as an open prompt of its session ([`nexus_workbench::ui_prompts`]). One app that offers its feature
-//! gets it, the one that connected last. When that app leaves, the next one gets it.
+//! A request that waits for a person is an open prompt of its session ([`nexus_workbench::ui_prompts`]). One app that
+//! offers its feature gets it, the one that connected last. When that app leaves, the next one gets it.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -95,6 +95,8 @@ impl Drop for Waits {
 /// Why a request got no answer.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Unanswered {
+    /// The app could not do it, and why.
+    Failed(String),
     /// The person said no.
     Denied,
     /// No app took it in time.
@@ -114,8 +116,17 @@ impl Clients {
         self.lock().connected.len()
     }
 
+    /// Ends when no connected app has offered `feature` for [`NO_APP_WAIT`].
+    async fn nobody_does(&self, feature: &Feature) {
+        let mut alone = 0;
+        while alone < NO_APP_WAIT.as_secs() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            alone = if self.offers(feature) { 0 } else { alone + 1 };
+        }
+    }
+
     /// Whether a connected app offers `feature`.
-    pub(super) fn offers(&self, feature: &Feature) -> bool {
+    pub(crate) fn offers(&self, feature: &Feature) -> bool {
         self.lock().connected.iter().any(|app| app.offers.contains(feature))
     }
 
@@ -172,22 +183,57 @@ impl Clients {
             command: ask.command.clone(),
             args: ask.args.clone(),
         };
-        let mut answers = workbench.open_ui_prompt(session, ask).map_err(Unanswered::Refused)?;
+        let prompts = request.feature.opens_prompt();
+        let opened = match prompts {
+            true => workbench.open_ui_prompt(session, ask),
+            false => workbench.open_app_work(session, &ask.id),
+        };
+        let mut answers = opened.map_err(Unanswered::Refused)?;
+        let feature = request.feature.clone();
         let waits = self.waits(request);
-        let answer = match tokio::time::timeout(wait, &mut answers).await {
-            Ok(answer) => answer,
-            Err(_) => {
+        let too_long = async {
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                () = self.nobody_does(&feature), if !prompts => {}
+            }
+        };
+        let answered = tokio::select! {
+            biased;
+            answer = &mut answers => Some(answer),
+            () = too_long => None,
+        };
+        let answer = match answered {
+            Some(answer) => answer,
+            None => {
                 // An answer that came just now wins, and then this closes nothing.
-                let _ = workbench.close_ui_prompt(session, &waits.id, UiAnswer::Unavailable);
+                let _ = close(workbench, session, &waits.id, prompts, UiAnswer::Unavailable);
                 answers.await
             }
         };
         match answer {
             Ok(UiAnswer::Done(answer)) => Ok(answer),
+            Ok(UiAnswer::Failed(why)) => Err(Unanswered::Failed(why)),
             Ok(UiAnswer::Denied) => Err(Unanswered::Denied),
             Ok(UiAnswer::Unavailable) => Err(Unanswered::Unavailable),
             Err(_) => Err(Unanswered::Ended),
         }
+    }
+}
+
+/// How long work that no person does waits for an app that offers its feature: time for one to connect again.
+const NO_APP_WAIT: Duration = Duration::from_secs(30);
+
+/// Gives request `id` its answer. False: it had one, or its run ended.
+fn close(
+    workbench: &Workbench,
+    session: &str,
+    id: &str,
+    prompts: bool,
+    answer: UiAnswer,
+) -> nexus_workbench::Result<bool> {
+    match prompts {
+        true => workbench.close_ui_prompt(session, id, answer),
+        false => Ok(workbench.close_app_work(session, id, answer)),
     }
 }
 
@@ -232,15 +278,14 @@ impl Client {
     }
 
     pub(super) async fn answer_ui(&self, call: Call) -> Answer {
-        let AnswerUiRequestArgs { request, answer } = args::<ops::AnswerUiRequest>(call.args)?;
+        let AnswerUiRequestArgs { request, answer, error } = args::<ops::AnswerUiRequest>(call.args)?;
         let (session, feature) = self.server.hub.v2.waiting(&request).ok_or_else(not_open)?;
         self.offers(&feature)?;
         // The person is at work here: an idle machine stays up.
         self.server.hub.interacted(chrono::Utc::now().timestamp_millis());
         let closed = read(self.workbench(), move |workbench| {
-            workbench
-                .close_ui_prompt(&session, &request, UiAnswer::Done(answer))
-                .map_err(failed)
+            let answer = error.map_or(UiAnswer::Done(answer), UiAnswer::Failed);
+            close(workbench, &session, &request, feature.opens_prompt(), answer).map_err(failed)
         });
         match closed.await? {
             true => ok::<ops::AnswerUiRequest>(&Empty {}),

@@ -57,5 +57,11 @@
     {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "Very long"}}}},
     {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_2", "text": "Sub-agent", "parent": "tool_1"}}}},
     {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 2, "at": "2026-12-21T07:00:02Z", "turn": "tu_1", "event": {"kind": "omitted", "bytes": 9000000, "reason": "The event is too large to send."}}, {"seq": 3, "at": "2026-12-21T07:00:03Z", "turn": "tu_1", "event": {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": null, "durationMs": 1000, "error": null}}]}}, "applied": "changed", "expect": {"partials": [["m_2", "Sub-agent"]]}}
+  ]},
+  {"name": "an item keeps what it is while its text grows", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [{"id": "m_1", "text": "Reading the", "kind": "thinking"}], "prompts": [], "turn": null}}, "expect": {"partialKinds": ["thinking"]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": " tests", "offset": 11, "kind": "thinking"}}}, "applied": "changed", "expect": {"partials": [["m_1", "Reading the tests"]], "partialKinds": ["thinking"]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_2", "text": "The tests"}}}, "applied": "changed", "expect": {"partialKinds": ["thinking", null]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_2", "text": "The tests pass", "kind": "text"}}}, "applied": "changed", "expect": {"partialKinds": ["thinking", "text"]}}
   ]}
 ]

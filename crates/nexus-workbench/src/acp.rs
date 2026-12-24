@@ -887,13 +887,10 @@ impl Driver {
         self.settling = settings.len();
         out.extend(settings);
         if self.reverted {
-            out.push(Out::Event(WbEvent::Notice {
-                kind: None,
-                text: format!(
-                    "{} keeps the reverted turns in its conversation, so it may still refer to them.",
-                    self.profile.name
-                ),
-            }));
+            out.push(Out::Event(WbEvent::notice(format!(
+                "{} keeps the reverted turns in its conversation, so it may still refer to them.",
+                self.profile.name
+            ))));
         }
         if self.profile.mode_option.is_some() {
             out.extend(self.start_mode_option(None, self.mode));
@@ -1590,13 +1587,10 @@ impl Driver {
                         }
                     }
                     (Some(request_id), error) => out.push(Out::Ack { request_id, error }),
-                    (None, Some(error)) => out.push(Out::Event(WbEvent::Notice {
-                        kind: None,
-                        text: format!(
-                            "{} did not take this session's permission mode: {error}",
-                            self.profile.name
-                        ),
-                    })),
+                    (None, Some(error)) => out.push(Out::Event(WbEvent::notice(format!(
+                        "{} did not take this session's permission mode: {error}",
+                        self.profile.name
+                    )))),
                 }
                 if opening {
                     out.extend(self.settled());

@@ -120,6 +120,11 @@ pub const CODES: &[CodeInfo] = &[
         "The caller may not use this value for a new session. `param` names the field.",
     ),
     code(
+        "clone_failed",
+        "invalid_request_error",
+        "The repository could not be cloned. The message has git's reason.",
+    ),
+    code(
         "sign_in_running",
         "invalid_request_error",
         "A sign-in of this agent runs already. Cancel it first.",

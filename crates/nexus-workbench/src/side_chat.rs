@@ -179,14 +179,11 @@ impl Workbench {
             .iter()
             .filter(|stored| matches!(stored.event, WbEvent::TurnEnd { .. }))
             .count();
-        let notice = WbEvent::Notice {
-            kind: None,
-            text: format!(
-                "Side chat on \"{}\" after {turn_count} {}. It reads the session's folder and changes nothing.",
-                s.title,
-                if turn_count == 1 { "turn" } else { "turns" }
-            ),
-        };
+        let notice = WbEvent::notice(format!(
+            "Side chat on \"{}\" after {turn_count} {}. It reads the session's folder and changes nothing.",
+            s.title,
+            if turn_count == 1 { "turn" } else { "turns" }
+        ));
         let copied = events.iter().map(|stored| (stored.at, &stored.event));
         let sync_identity =
             sync_identity.filter(|identity| self.session_sync_identity(&session.scope).as_ref() == Some(identity));

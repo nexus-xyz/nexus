@@ -122,7 +122,10 @@ fn text_goes_at_a_pace_and_can_go_away() {
         let pace = Duration::from_millis(50);
         host.sessions["a"].streams("m_1", None, "é").expect("streamed");
         let whole = frame(&mut host).await;
-        assert_eq!(whole["payload"]["delta"], json!({"id": "m_1", "text": "é"}));
+        assert_eq!(
+            whole["payload"]["delta"],
+            json!({"id": "m_1", "text": "é", "kind": "text"})
+        );
         host.sessions["a"].streams("m_1", None, "é b").expect("streamed");
         // Also when the host looks for more right after it sent the first piece.
         quiet(&mut host).await;
@@ -131,13 +134,16 @@ fn text_goes_at_a_pace_and_can_go_away() {
         let rest = frame(&mut host).await;
         assert_eq!(
             rest["payload"]["delta"],
-            json!({"id": "m_1", "text": " b c", "offset": 1})
+            json!({"id": "m_1", "text": " b c", "offset": 1, "kind": "text"})
         );
 
         host.sessions["a"].takes_back("m_1").expect("taken back");
         wait(&mut host, pace).await;
         let gone = frame(&mut host).await;
-        assert_eq!(gone["payload"]["delta"], json!({"id": "m_1", "text": ""}));
+        assert_eq!(
+            gone["payload"]["delta"],
+            json!({"id": "m_1", "text": "", "kind": "text"})
+        );
         quiet(&mut host).await;
     });
 }

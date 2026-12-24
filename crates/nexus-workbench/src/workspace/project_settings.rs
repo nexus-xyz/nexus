@@ -22,6 +22,7 @@ impl Workbench {
                 id: project.id,
                 name: project.name,
                 org: None,
+                ..Project::default()
             },
         })
     }

@@ -216,6 +216,12 @@ impl SvgRenderer {
                 select_font: font_resolver,
                 select_fallback: fallback_selection,
             },
+            // Nexus: an SVG draws only what it carries. usvg's own resolver reads any file an `<image href>` names, and
+            // on Windows a network path there sends the person's sign-in to that server.
+            image_href_resolver: usvg::ImageHrefResolver {
+                resolve_string: Box::new(|_, _| None),
+                ..Default::default()
+            },
             ..Default::default()
         };
         Self {

@@ -28,13 +28,9 @@ pub(super) fn parse_spend(value: &Value) -> TeamSpend {
     }
 }
 
-/// Money as the members page writes it: `<$0.01` for a spend under a cent.
+/// Money as Usage writes it: a spend under a cent keeps its digits.
 pub(super) fn spent_text(dollars: f64) -> String {
-    if dollars > 0. && dollars < 0.005 {
-        "<$0.01".into()
-    } else {
-        super::usage::cents(dollars)
-    }
+    super::usage::spend_text(dollars)
 }
 
 /// Who is looking: `GET /v1/tenants/me`.

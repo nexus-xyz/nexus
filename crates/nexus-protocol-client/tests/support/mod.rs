@@ -13,6 +13,7 @@ use futures::{Stream, StreamExt};
 use nexus_protocol::agents::AgentsChanged;
 use nexus_protocol::conformance::{AsyncTarget, Need, Received, Scenario, Setup, bundled};
 use nexus_protocol::machines::MachinesChanged;
+use nexus_protocol::projects::ProjectsChanged;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged, SubscriptionEnded};
 use nexus_protocol::terminals::TerminalPush;
 use nexus_protocol::wire::{Bytes, Seq};
@@ -23,7 +24,13 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 /// The scenarios this target does not play: work that an app does for the agent. Take a name out when it does.
-const NOT_YET: [&str; 4] = ["tools-list", "ui-prompt", "ui-ends", "ui-who-answers"];
+const NOT_YET: [&str; 5] = [
+    "tools-list",
+    "ui-prompt",
+    "ui-ends",
+    "ui-who-answers",
+    "browser-request",
+];
 
 /// Every scenario but [`NOT_YET`]. That list holds exactly the scenarios that need what the client lacks.
 pub fn scenarios() -> Vec<Scenario> {
@@ -76,6 +83,7 @@ enum Watching {
     Account(Watch<AccountChanged>),
     Machines(Watch<MachinesChanged>),
     Agents(Watch<AgentsChanged>),
+    Projects(Watch<ProjectsChanged>),
     Terminal(Watch<TerminalPush>),
 }
 
@@ -113,6 +121,7 @@ impl Watching {
             Watching::Account(watch) => list(watch, "accountChanged", cx),
             Watching::Machines(watch) => list(watch, "machinesChanged", cx),
             Watching::Agents(watch) => list(watch, "agentsChanged", cx),
+            Watching::Projects(watch) => list(watch, "projectsChanged", cx),
             Watching::Terminal(watch) => watch.poll_next_unpin(cx).map(|item| {
                 Some(named(item?, |push| match push {
                     TerminalPush::Output(output) => ("terminalOutput", json!(output)),
@@ -322,6 +331,7 @@ impl<T: Transport> ClientTarget<T> {
                             let args = serde_json::from_value(real.clone()).expect("whose agents");
                             Watching::Agents(running.client.watch_agents(args))
                         }
+                        "watchProjects" => Watching::Projects(running.client.watch_projects()),
                         other => panic!("the client has no {other}"),
                     };
                     running.subscriptions.push(Subscription {

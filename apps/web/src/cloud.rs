@@ -571,7 +571,7 @@ impl Cloud {
 /// A start in `project`, on a cloud machine of its own. The server picks what `settings` does not name.
 fn in_the_cloud(project: String, text: String, settings: Settings) -> StartIntent {
     StartIntent {
-        project,
+        project: Some(project),
         text,
         place: Some(Place {
             kind: PlaceKind::Cloud,

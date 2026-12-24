@@ -42,6 +42,7 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
             sandbox: None,
             pid: None,
             pending: HashMap::new(),
+            app_work: HashMap::new(),
             terminal_review_due: HashMap::new(),
             turns: VecDeque::new(),
             background: HashSet::new(),
