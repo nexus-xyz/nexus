@@ -26,6 +26,10 @@ pub struct UpdateProjectArgs {
     /// As in [`ProjectSettings::setup`]. A blank one takes the script away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<String>,
+    /// Makes the folder the person's own copy of this project of their organization, under the `cloudProjects` feature.
+    /// A blank one takes the folder out of its project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<String>,
     pub idempotency_key: String,
 }
 

@@ -3,9 +3,11 @@
 
 use nexus_protocol::args::Empty;
 use nexus_protocol::envelope::Call;
+use nexus_protocol::error::ErrorObject;
 use nexus_protocol::folders::ListFoldersArgs;
 use nexus_protocol::ops::{self, Operation};
-use nexus_protocol::project_settings::{GetProjectSettingsArgs, RemoveProjectArgs};
+use nexus_protocol::project_settings::{GetProjectSettingsArgs, ProjectSettings, RemoveProjectArgs};
+use nexus_workbench::project_links::CloudChange;
 
 use super::calls::{Answer, Client, args, ok};
 use super::workspace::refused;
@@ -22,14 +24,35 @@ impl Client {
     pub(super) async fn project_settings(&self, call: Call) -> Answer {
         let GetProjectSettingsArgs { project } = args::<ops::GetProjectSettings>(call.args)?;
         let settings = self.workbench().project_settings(project).await;
-        ok::<ops::GetProjectSettings>(&settings.map_err(refused)?)
+        ok::<ops::GetProjectSettings>(&self.settings(settings.map_err(refused)?).await?)
+    }
+
+    async fn settings(&self, settings: ProjectSettings) -> Answer<ProjectSettings> {
+        let project = self.linked(settings.project).await?;
+        Ok(ProjectSettings { project, ..settings })
+    }
+
+    async fn cloud_change(&self, cloud: &str) -> Answer<CloudChange> {
+        let host = self.server.local.as_ref().filter(|host| host.links_projects());
+        let host = host.ok_or_else(|| {
+            let message = "This Nexus host links no folder to an organization's project.";
+            ErrorObject::new("invalid_request", message).with_param("cloud")
+        })?;
+        let signed = host
+            .signed()
+            .ok_or_else(|| ErrorObject::new("engine_signed_out", "Sign in to Nexus first."))?;
+        crate::cloud_projects::change(signed, cloud).await
     }
 
     pub(super) async fn change_project(&self, call: Call) -> Answer {
         if call.call == ops::UpdateProject::INFO.name {
             let args = args::<ops::UpdateProject>(call.args)?;
-            let settings = self.workbench().change_project(args).await;
-            return ok::<ops::UpdateProject>(&settings.map_err(refused)?);
+            let cloud = match &args.cloud {
+                Some(cloud) => Some(self.cloud_change(cloud).await?),
+                None => None,
+            };
+            let settings = self.workbench().change_project(args, cloud).await;
+            return ok::<ops::UpdateProject>(&self.settings(settings.map_err(refused)?).await?);
         }
         let RemoveProjectArgs { project, .. } = args::<ops::RemoveProject>(call.args)?;
         self.workbench().take_project_off(project).await.map_err(refused)?;

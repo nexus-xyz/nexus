@@ -4,6 +4,8 @@ use nexus_protocol::project_settings::{ProjectSettings, UpdateProjectArgs};
 
 use super::{Found, Problem};
 use crate::Workbench;
+use crate::project_links::CloudChange;
+use crate::session_feed::Moved;
 
 fn failed(reason: String) -> Problem {
     Problem::failed(reason)
@@ -26,8 +28,8 @@ impl Workbench {
         self.off_thread(move |workbench| workbench.settings_of(&project)).await
     }
 
-    /// `updateProject`.
-    pub async fn change_project(&self, args: UpdateProjectArgs) -> Found<ProjectSettings> {
+    /// `updateProject`. The host reads `args.cloud` and gives the change it makes: only it knows who is signed in.
+    pub async fn change_project(&self, args: UpdateProjectArgs, cloud: Option<CloudChange>) -> Found<ProjectSettings> {
         self.off_thread(move |workbench| {
             let id = &args.project;
             // All that can be refused comes before the first change.
@@ -44,6 +46,13 @@ impl Workbench {
             }
             if let Some(setup) = &args.setup {
                 workbench.set_project_setup(id, Some(setup)).map_err(failed)?;
+            }
+            if let Some(change) = &cloud {
+                let repository = before.project.repositories.first();
+                let repository = repository.map(|name| name.to_lowercase()).unwrap_or_default();
+                let changed = workbench.store().change_cloud(id, &repository, change);
+                changed.map_err(failed)?;
+                workbench.inner.host.moved(Moved::Projects);
             }
             workbench.settings_of(id)
         })

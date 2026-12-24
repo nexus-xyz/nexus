@@ -736,7 +736,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "cloudProjects" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1572,6 +1572,11 @@ export type Project = {
   pinned?: boolean;
   /** Out of the list. Its sessions and files stay. */
   archived?: boolean;
+  /**
+   * The id of the organization's project that this folder is the person's own copy of. An engine with the
+   * `cloudProjects` feature sends it, for the organization the person is signed in to.
+   */
+  cloud?: string | null;
 };
 
 export type ProjectAnswer = {
@@ -3044,6 +3049,11 @@ export type UpdateProjectArgs = {
   archived?: boolean | null;
   /** As in [`ProjectSettings::setup`]. A blank one takes the script away. */
   setup?: string | null;
+  /**
+   * Makes the folder the person's own copy of this project of their organization, under the `cloudProjects` feature.
+   * A blank one takes the folder out of its project.
+   */
+  cloud?: string | null;
   idempotencyKey: string;
 };
 

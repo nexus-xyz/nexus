@@ -492,6 +492,10 @@ pub trait Host: Send + Sync + 'static {
     fn agent_context(&self, _agent: SessionAgent) -> BoxFuture<'static, Option<String>> {
         Box::pin(async { None })
     }
+    /// What Nexus keeps for every agent in a project of a scope's organization, by both ids. It never stops a start.
+    fn cloud_instructions(&self, _: &str, _: &str) -> BoxFuture<'static, project_links::CloudInstructions> {
+        Box::pin(async { Default::default() })
+    }
     /// The plans a session on the person's plan can run on: each agent's own login and each extra account, with their
     /// limits ([`plans`]), for [`rotate`]. A host may answer for Claude only. None by default: sessions stay where they
     /// are.
@@ -6822,10 +6826,16 @@ impl Workbench {
             .instructions
             .as_deref()
             .filter(|_| !matches!(instruction_channel, harness::Instructions::SessionFile(_)));
-        let after: Vec<&str> = [place.as_deref(), inline_project, footer.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect();
+        let cloud = startup_memory::cloud(self, &record, instruction_channel, review).await;
+        let after: Vec<&str> = [
+            place.as_deref(),
+            inline_project,
+            cloud.inline.as_deref(),
+            footer.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let after = (!after.is_empty()).then(|| after.join("\n\n"));
         let inline_memory = memory.as_ref().and_then(startup_memory::LaunchMemory::before_launch);
         // Windows uses an agent-only policy so the prompt and grant can agree before the host builds the spawn.
@@ -7441,6 +7451,7 @@ impl Workbench {
         let session_memory = memory
             .as_ref()
             .and_then(|memory| memory.after_launch(&launch.session_mcp));
+        let session_memory = startup_memory::with_cloud(session_memory, instruction_channel, cloud.session);
         // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode {

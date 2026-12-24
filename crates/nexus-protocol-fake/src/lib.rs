@@ -253,6 +253,7 @@ impl FakeServer {
                 Feature::AgentWork,
                 Feature::SessionDetails,
                 Feature::ProjectSettings,
+                Feature::CloudProjects,
                 Feature::NestedSessions,
                 Feature::PullRequests,
                 Feature::Folders,

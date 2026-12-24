@@ -503,7 +503,7 @@ impl Client {
                 let picked = picked && self.peer == Peer::Local;
                 let added = api.project_add(folder, picked).await.map_err(refused)?;
                 ok::<ops::AddProject>(&ProjectAnswer {
-                    project: project_row(added),
+                    project: self.linked(project_row(added)).await?,
                 })
             }
             name if name == ops::SendSessionMessage::INFO.name => {

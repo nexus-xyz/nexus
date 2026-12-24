@@ -209,7 +209,7 @@ operations! {
     GetProjectSettings = "getProjectSettings" (GetProjectSettingsArgs => ProjectSettings) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: false, pushes: []
     }
-    /// Renames a project, pins it, archives it, or changes its setup script.
+    /// Renames a project, pins it, archives it, links it to a project of the organization, or changes its setup script.
     UpdateProject = "updateProject" (UpdateProjectArgs => ProjectSettings) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: true, pushes: []
     }

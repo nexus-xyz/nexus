@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 use crate::FakeServer;
 use crate::calls::{Answer, parse};
 
+/// The one project of the organization that the fake's person is in.
+const CLOUD_PROJECT: &str = "prj_website";
+
 /// What a person set of a project besides its name.
 #[derive(Debug, Default)]
 pub(crate) struct Kept {
@@ -48,6 +51,16 @@ impl FakeServer {
         let name = args.name.map(|name| name.trim().to_owned());
         if name.as_ref().is_some_and(String::is_empty) {
             return Err(refused("name", "A project needs a name."));
+        }
+        let cloud = args.cloud.map(|cloud| cloud.trim().to_owned());
+        if cloud
+            .as_ref()
+            .is_some_and(|cloud| !cloud.is_empty() && cloud != CLOUD_PROJECT)
+        {
+            return Err(refused("cloud", "You are in no such project of your organization."));
+        }
+        if let Some(cloud) = cloud {
+            project.cloud = Some(cloud).filter(|cloud| !cloud.is_empty());
         }
         project.name = name.unwrap_or_else(|| project.name.clone());
         let kept = self.kept_projects.entry(args.project.clone()).or_default();

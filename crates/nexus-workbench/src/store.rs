@@ -1213,6 +1213,22 @@ impl Store {
         crate::project_links::drop_manual(&self.db, gateway, local, rev, at)
     }
 
+    /// The project of `scope`'s organization that each folder is the person's own copy of
+    /// (`project_links::cloud_projects`).
+    pub fn cloud_projects(&self, scope: &str) -> Result<HashMap<String, String>> {
+        crate::project_links::cloud_projects(&self.db, scope)
+    }
+
+    /// Changes which project of an organization local project `local` is the copy of (`project_links::change_cloud`).
+    pub(crate) fn change_cloud(
+        &self,
+        local: &str,
+        repo_key: &str,
+        change: &crate::project_links::CloudChange,
+    ) -> Result<()> {
+        crate::project_links::change_cloud(&self.db, local, repo_key, change, crate::now_ms())
+    }
+
     /// Save the person's pick `link` in `gateway`, unless the store has a newer pick or drop for its folder
     /// (`project_links::put_manual`). Answers whether it applied.
     pub fn put_manual_link(&self, gateway: &str, link: &crate::project_links::ProjectLink) -> Result<bool> {

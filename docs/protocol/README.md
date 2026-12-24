@@ -135,6 +135,8 @@ The server answers:
 - A server lists `agentWork` when it offers the operations on the work of a session's agent.
 - A server lists `pullRequests` when it offers `getPullRequest`, `changePullRequest` and `mergePullRequest`.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
+- An engine lists `cloudProjects` when `updateProject` takes `cloud`, and when it sends `cloud` in a project.
+  An app sends `cloud` only to an engine that lists it. Another engine ignores the field and changes nothing.
 - An engine lists `folders` when it offers `listFolders`.
 - A server lists `projects` when it offers `watchProjects`, sends the optional facts of a project and takes `archived` in
   `listProjects`. An engine that lists it also offers `cloneProject`.
@@ -186,6 +188,14 @@ Local engine:
 - With `projectSettings`, that app also reads a project with `getProjectSettings`, changes it with `updateProject` and
   takes it off the list with `removeProject`. An update keeps every field it leaves out, and a refused one changes
   nothing. The `setup` script runs in each new worktree of the project, as the person. The folder itself stays as it is.
+- With `cloudProjects`, a folder can be the person's own copy of a project of their organization.
+  - `cloud` in `updateProject` is the project's id at Gateway. A blank one takes the folder out of its project.
+    The engine asks Gateway first, with the person's sign-in. It refuses a project that the person is not in.
+  - A project has `cloud` only while the engine is signed in to the organization that the project belongs to.
+  - A new agent in the folder gets the project's instructions from Gateway. A session that runs keeps what it has.
+    With no connection, the agent gets the last instructions that this engine read, and the session says so.
+  - The link gives no secrets: Gateway sends no secret's value to a person's computer.
+  - The link runs no setup script of the organization on the person's computer.
 - With `folders`, that app also shows the folders of the engine's computer with `listFolders`, for the person who looks
   for one to add. It reads names, branches and projects, and no file's content.
 - With `projects`, that app also clones a repository into a new folder with `cloneProject`, and the clone becomes a project.
@@ -248,7 +258,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `addProject` | Adds a folder on the engine's computer as a project. A folder that is one already gives that project. | engine | none | internal |
 | `listFolders` | The folders in a folder of the engine's computer, for the person who looks for one to add as a project. | engine | none | internal |
 | `getProjectSettings` | A project's name, whether it is pinned or archived, and its setup script. | engine | none | internal |
-| `updateProject` | Renames a project, pins it, archives it, or changes its setup script. | engine | none | internal |
+| `updateProject` | Renames a project, pins it, archives it, links it to a project of the organization, or changes its setup script. | engine | none | internal |
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
 | `getEngineSettings` | What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools. | engine | none | internal |
 | `updateEngineSettings` | Changes some of these settings. It keeps every setting that the call leaves out. | engine | none | internal |

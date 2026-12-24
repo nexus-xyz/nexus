@@ -1,0 +1,24 @@
+{
+  "name": "cloud-projects",
+  "about": "The person makes a folder their own copy of a project of their organization. The project shows it everywhere. A project they are not in is refused, and the same call changes nothing else. A call without cloud keeps the link, and a blank one takes it away.",
+  "covers": ["projects", "errors"],
+  "needs": ["ownComputer"],
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "addProject", "args": {"folder": "$var:folder", "picked": true, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "ok": {"project": {"id": "$save:project", "name": "$save:name", "cloud": "$absent"}}}},
+    {"send": {"id": 2, "call": "updateProject", "args": {"project": "$var:project", "cloud": "prj_website", "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 2, "ok": {"project": {"id": "$var:project", "name": "$var:name", "org": null, "cloud": "prj_website"}}}},
+    {"send": {"id": 3, "call": "updateProject", "args": {"project": "$var:project", "name": "Other", "cloud": "prj_elsewhere", "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 3, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "cloud"}}},
+    {"send": {"id": 4, "call": "updateProject", "args": {"project": "$var:project", "pinned": true, "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 4, "ok": {"project": {"name": "$var:name", "cloud": "prj_website"}, "pinned": true}}},
+    {"send": {"id": 5, "call": "listProjects", "args": {}}},
+    {"expect": {"id": 5, "ok": {"projects": [{"id": "$var:project", "cloud": "prj_website"}]}}},
+    {"send": {"id": 6, "call": "updateProject", "args": {"project": "$var:project", "cloud": " ", "idempotencyKey": "k-5"}}},
+    {"expect": {"id": 6, "ok": {"project": {"id": "$var:project", "cloud": "$absent"}, "pinned": true}}},
+    {"send": {"id": 7, "call": "getProjectSettings", "args": {"project": "$var:project"}}},
+    {"expect": {"id": 7, "ok": {"project": {"id": "$var:project", "cloud": "$absent"}}}}
+  ]
+}

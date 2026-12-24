@@ -220,7 +220,7 @@
     },
     {
       "name": "updateProject",
-      "summary": "Renames a project, pins it, archives it, or changes its setup script.",
+      "summary": "Renames a project, pins it, archives it, links it to a project of the organization, or changes its setup script.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -4552,6 +4552,7 @@
         "agentWork",
         "sessionDetails",
         "projectSettings",
+        "cloudProjects",
         "folders",
         "schedules",
         "nestedSessions",
@@ -7262,6 +7263,13 @@
         "archived": {
           "type": "boolean",
           "description": "Out of the list. Its sessions and files stay."
+        },
+        "cloud": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The id of the organization's project that this folder is the person's own copy of. An engine with the\n`cloudProjects` feature sends it, for the organization the person is signed in to."
         }
       },
       "required": [
@@ -12125,6 +12133,13 @@
             "null"
           ],
           "description": "As in [`ProjectSettings::setup`]. A blank one takes the script away."
+        },
+        "cloud": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Makes the folder the person's own copy of this project of their organization, under the `cloudProjects` feature.\nA blank one takes the folder out of its project."
         },
         "idempotencyKey": {
           "type": "string"

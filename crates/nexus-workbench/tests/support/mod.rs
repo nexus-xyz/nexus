@@ -74,6 +74,9 @@ pub struct TestHost {
     pub session_mcp: Mutex<nexus_workbench::mcp_servers::SessionMcp>,
     /// What the host answers when the workbench brings the person's agent context before a launch.
     pub agent_context_notice: Mutex<Option<String>>,
+    /// What the host answers as an organization's project's instructions, and the (scope, project) of each ask.
+    pub cloud_instructions: Mutex<nexus_workbench::project_links::CloudInstructions>,
+    pub cloud_instructions_asks: Mutex<Vec<(String, String)>>,
     /// The agents the workbench brought agent context for, in order.
     pub agent_context_calls: Mutex<Vec<SessionAgent>>,
     /// The host reads its agents' choices for a phone: none to offer, and no error (`tests/device_link/away.rs`).
@@ -177,6 +180,20 @@ impl Host for TestHost {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         Box::pin(async move { notice })
+    }
+    fn cloud_instructions(
+        &self,
+        scope: &str,
+        project: &str,
+    ) -> BoxFuture<'static, nexus_workbench::project_links::CloudInstructions> {
+        let mut asks = self.cloud_instructions_asks.lock().unwrap_or_else(|p| p.into_inner());
+        asks.push((scope.into(), project.into()));
+        let kept = self
+            .cloud_instructions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(async move { kept })
     }
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
         let n = {

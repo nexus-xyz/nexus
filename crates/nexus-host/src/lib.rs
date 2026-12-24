@@ -29,6 +29,7 @@ pub mod client;
 pub mod cloud;
 pub mod cloud_browser;
 pub mod cloud_history;
+mod cloud_projects;
 pub mod cloud_tools;
 pub mod custom_agents;
 mod engine_settings;
