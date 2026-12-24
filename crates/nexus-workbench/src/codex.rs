@@ -76,11 +76,13 @@ fn thread_refused(what: &str, error: String) -> WbEvent {
                    send your message again. Or fork this session to keep working in Nexus."
                 .into(),
             detail: Some(error),
+            code: None,
         }
     } else {
         WbEvent::Error {
             text: format!("Codex could not {what}: {error}"),
             detail: None,
+            code: None,
         }
     }
 }
@@ -3031,7 +3033,7 @@ mod tests {
             &[json!({"id":2,"error":{"code":-32600,"message":"thread thr_1 already has an active writer"}})],
         );
         assert!(
-            matches!(out.as_slice(), [Out::Event(WbEvent::Error { text, detail: Some(detail) }), Out::Close]
+            matches!(out.as_slice(), [Out::Event(WbEvent::Error { text, detail: Some(detail), .. }), Out::Close]
                 if text.contains("open in another Codex app") && text.contains("fork") && detail.contains("active writer")),
             "{out:?}"
         );

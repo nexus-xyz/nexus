@@ -342,6 +342,7 @@ impl Workbench {
                     WbEvent::Error {
                         text: "Nexus could not resume the turn.".into(),
                         detail: Some(error.to_string()),
+                        code: None,
                     },
                 );
             }
@@ -413,6 +414,7 @@ impl Workbench {
                     WbEvent::Error {
                         text: "Nexus could not resume the turn.".into(),
                         detail: Some(error.to_string()),
+                        code: None,
                     },
                 );
                 let status = this.change(&id, |record| record.summary.status = ThreadStatus::Error);
