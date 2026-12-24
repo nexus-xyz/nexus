@@ -208,6 +208,8 @@ pub struct AccountFolders {
     pub auto_rotate_by_default: bool,
     /// Whether an existing conversation can move to another account.
     pub moves_running_session: bool,
+    /// How Nexus signs one of them in and out.
+    pub sign_in: crate::agent_login::Way,
 }
 
 #[derive(Clone, Copy)]

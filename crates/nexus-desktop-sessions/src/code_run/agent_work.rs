@@ -5,8 +5,8 @@
 //! (`related_sessions.rs`).
 
 use nexus_protocol::agent_work::{
-    ChangeSessionWorktreeArgs, ChangeTaskArgs, CompactSessionArgs, ReadTaskOutputArgs, RestoreSessionFilesArgs,
-    TaskChange, WorktreeChange,
+    ChangeSessionWorktreeArgs, ChangeTaskArgs, CompactSessionArgs, ReadTaskOutputArgs, RestoreSessionFilesAnswer,
+    RestoreSessionFilesArgs, TaskChange, WorktreeChange,
 };
 use nexus_protocol::args::{SessionArgs, SessionCommandArgs};
 use nexus_protocol::ops::{
@@ -80,16 +80,16 @@ impl SessionLogs {
         }
     }
 
-    /// How many files of session `id` changed since the turn that ended at event `turn`. Without `dry_run` they go back.
-    pub(super) async fn restore_files(&self, id: &str, turn: i64, dry_run: bool) -> Older<u32> {
+    /// What changes when the files of session `id` go back to the end of the turn at event `turn`. Without `dry_run` they
+    /// go back.
+    pub(super) async fn restore_files(&self, id: &str, turn: i64, dry_run: bool) -> Older<RestoreSessionFilesAnswer> {
         let args = RestoreSessionFilesArgs {
             session: id.into(),
             after: Seq(u64::try_from(turn).ok()?),
             dry_run,
             idempotency_key: Client::new_key(),
         };
-        let restored = self.in_turn::<RestoreSessionFiles>(id, &args).await?;
-        Some(restored.map(|answer| answer.files))
+        self.in_turn::<RestoreSessionFiles>(id, &args).await
     }
 
     pub(super) async fn remove_worktree(&self, id: &str) -> Older<()> {

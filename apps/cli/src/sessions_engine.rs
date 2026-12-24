@@ -12,7 +12,7 @@
 //!   `nexus auth logout` stops the engine.
 //! - The engine stops by itself when nothing runs (`nexus_host::lifetime`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -345,7 +345,10 @@ fn list(ctx: &Context, config: &Config, args: &Args, json: bool, style: &Style) 
     let read = if filtered { usize::MAX } else { limit };
     let mut sessions = Cloud::on_engine(link).list(args.has("archived") || key.is_some(), read)?;
     if let Some(project) = &project {
-        sessions.retain(|session| session["project"]["id"] == project.as_str());
+        // The row of a session with no project names none, and the store has its folder as a project.
+        let in_it = threads.iter().filter(|thread| thread.project_id == *project);
+        let in_it: HashSet<&str> = in_it.map(|thread| thread.id.as_str()).collect();
+        sessions.retain(|session| s(session, "id").is_some_and(|id| in_it.contains(id)));
     }
     if let Some(key) = &key {
         let mut rows: HashMap<String, Value> = sessions

@@ -148,7 +148,7 @@ pub struct Ask {
     pub request_id: String,
     /// What it asks, in one line (`agents_tool::model::need_line`).
     pub line: String,
-    /// A tool's request, answered with Allow, Allow for this session or Deny; not a question or a plan.
+    /// `line` says all of what runs: answered with Allow, Allow for this session or Deny. Else in its session.
     pub inline: bool,
     /// The session rule its agent offers, sent with "Allow for this session"; none, and that answer does not show.
     pub for_session: Option<usize>,
@@ -161,6 +161,8 @@ pub struct Look {
     pub open: bool,
     pub prompt_open: bool,
     pub step: bool,
+    /// The request it shows: its line takes as many rows as it needs.
+    pub request: Option<String>,
     pub said: bool,
     pub tools: bool,
     pub plan: usize,

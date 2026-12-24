@@ -31,7 +31,7 @@ fn message(value: &Value) -> Option<&str> {
 }
 
 /// Keep one short sentence. Do not echo URLs, credentials or stray JSON fragments.
-pub(crate) fn sentence(line: &str) -> Option<String> {
+pub fn sentence(line: &str) -> Option<String> {
     let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut text = line.as_str();
     for prefix in [

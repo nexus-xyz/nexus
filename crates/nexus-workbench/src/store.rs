@@ -586,6 +586,27 @@ impl Reader {
         self.with(|db| crate::project_links::read(db, gateway))
     }
 
+    /// The project of each session, by the session's id.
+    pub fn projects_of_threads(&self) -> Result<std::collections::HashMap<String, String>> {
+        self.with(|db| {
+            db.prepare_cached("select id, project_id from threads")
+                .map_err(sql)?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(sql)?
+                .collect::<std::result::Result<_, _>>()
+                .map_err(sql)
+        })
+    }
+
+    /// The project on folder `path`.
+    pub(crate) fn project_at(&self, path: &Path) -> Result<Option<String>> {
+        self.with(|db| {
+            db.query_row(PROJECT_BY_PATH, [path.to_string_lossy()], |row| row.get(0))
+                .optional()
+                .map_err(sql)
+        })
+    }
+
     /// Indexed project locator, without reading Git metadata or scanning other projects.
     pub fn project_path(&self, id: &str) -> Result<Option<String>> {
         self.with(|db| {
@@ -834,6 +855,8 @@ pub struct Store {
     /// Where `open_sessions` lives when it is not in `db`.
     ledger: Option<Connection>,
     persistent: bool,
+    /// Moves when a schedule changed, or the name of a project that can have some.
+    schedule_news: tokio::sync::watch::Sender<()>,
 }
 
 impl Store {
@@ -877,6 +900,7 @@ impl Store {
             target: Arc::new(target),
             ledger: None,
             persistent: true,
+            schedule_news: Default::default(),
         })
     }
 
@@ -1098,6 +1122,7 @@ impl Store {
             target: Arc::new(target),
             ledger,
             persistent,
+            schedule_news: Default::default(),
         })
     }
 
@@ -1119,6 +1144,7 @@ impl Store {
             target: self.target.clone(),
             ledger: None,
             persistent: self.persistent,
+            schedule_news: self.schedule_news.clone(),
         })
     }
 
@@ -1159,6 +1185,16 @@ impl Store {
     /// Where `gateway`'s projects are on this computer (`project_links.rs`).
     pub fn project_links(&self, gateway: &str) -> Result<Vec<crate::project_links::ProjectLink>> {
         crate::project_links::read(&self.db, gateway)
+    }
+
+    /// The links to any of `projects` (Gateway project ids) on Gateway `gateway` (its URL), in any organization
+    /// (`project_links::to_projects`).
+    pub fn project_links_to(
+        &self,
+        gateway: &str,
+        projects: &[String],
+    ) -> Result<Vec<crate::project_links::ProjectLink>> {
+        crate::project_links::to_projects(&self.db, gateway, projects)
     }
 
     /// Replace `gateway`'s automatic links; manual ones stay (`project_links.rs`).
@@ -1262,6 +1298,7 @@ impl Store {
         self.db
             .execute("delete from schedules where project_id = ?1", [id])
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
     }
 
@@ -1290,6 +1327,7 @@ impl Store {
         self.db
             .execute("update projects set name = ?2 where id = ?1", params![id, name])
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
     }
 
@@ -1564,7 +1602,17 @@ impl Store {
                 [id],
             )
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
+    }
+
+    /// Tells whoever follows the schedules ([`Store::schedule_news`]) to read them again.
+    pub(crate) fn schedules_moved(&self) {
+        self.schedule_news.send_replace(());
+    }
+
+    pub(crate) fn schedule_news(&self) -> tokio::sync::watch::Receiver<()> {
+        self.schedule_news.subscribe()
     }
 
     /// The local bot runs this app holds in `scope` ([`crate::schedules::local_bots`]), oldest claim first.
@@ -1622,6 +1670,7 @@ impl Store {
                 params![schedule.id, scope, schedule.project_id, body],
             )
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
     }
 
@@ -1629,6 +1678,7 @@ impl Store {
         self.db
             .execute("delete from schedules where id = ?1", [id])
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
     }
 
@@ -3876,6 +3926,7 @@ mod tests {
             target: Arc::new(Target::Memory(String::new())),
             ledger: None,
             persistent: false,
+            schedule_news: Default::default(),
         };
         old.insert_thread(&record("a", "org1"))?;
         // Written straight to the log, the way a version without the index did.
