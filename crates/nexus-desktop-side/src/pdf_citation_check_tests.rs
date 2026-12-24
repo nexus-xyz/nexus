@@ -145,6 +145,30 @@ fn a_near_match_of_prose_is_verified_from_four_words_and_eighty_percent() {
 }
 
 #[test]
+fn a_long_quote_with_real_ends_and_an_invented_middle_is_never_verified() {
+    let head = "the training data are a finite sample from the true distribution and the model sees only these points";
+    let middle = "so the loss it measures on them says little about how it behaves anywhere else in the input space \
+                  while a larger model fits the noise in those points as readily as it fits their underlying pattern";
+    let invented = "which is why every deep network always generalises perfectly to every possible input we can find \
+                    because depth by itself removes all variance and bias from any estimate one could ever make here";
+    let tail = "and so we measure the test error on a second set of examples that the model never saw while learning";
+    let page = format!("{head} {middle} {tail}");
+    let doc = doc(&[&page]);
+    let real = check(
+        &format!(r#"[p.1: "{head} {middle} {tail}"]"#),
+        &doc,
+        &PageLabels::default(),
+    );
+    assert!(real[0].state.verified().is_some(), "{:?}", real[0].state);
+    let made_up = check(
+        &format!(r#"[p.1: "{head} {invented} {tail}"]"#),
+        &doc,
+        &PageLabels::default(),
+    );
+    assert!(made_up[0].state.verified().is_none(), "{:?}", made_up[0].state);
+}
+
+#[test]
 fn a_near_match_is_not_made_of_fewer_than_four_words_of_prose() {
     // Four words with a letter wrong: near. Three words with a letter wrong: exact only.
     assert_eq!(verified_on(r#"[p.1: "clips negative vallues to zero"]"#), Some(4));

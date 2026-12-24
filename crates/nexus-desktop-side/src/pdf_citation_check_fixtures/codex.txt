@@ -81,7 +81,7 @@ That’s what makes **SELU** interesting here. Within a certain range of inputs,
 
 🧠 To see it for yourself, draw a horizontal line at \(y=0\). It crosses each straight segment once. The crossings have three different \(x\)-coordinates, but they all have the same height, so the network returns \(0\) for all three inputs.
 
-:codex-file-citation{path="/Users/maeda/udl-eval-run/book/UnderstandingDeepLearning.pdf" purpose="source"}
+:codex-file-citation{path="/books/UnderstandingDeepLearning.pdf" purpose="source"}
 =====[Q12]=====
 **Figure 4.2 gives 13 linear regions.** [p.44: "a total of 13 linear regions"]
 

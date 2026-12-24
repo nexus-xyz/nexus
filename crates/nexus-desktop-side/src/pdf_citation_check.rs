@@ -13,15 +13,12 @@
 //!
 //! The pages' text is the find index's (`DocText`, folded as find folds it); the printed page N maps to a file page
 //! through the page labels (`PageLabels`). A PDF without labels reads N as the file page.
-// The reader's answer view uses this next.
-#![allow(dead_code)]
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::pdf_anchor::{DocText, Found, TextAnchor, TextPosition, TextQuote, locate};
+use super::pdf_anchor::{DocText, Found, TextAnchor, TextPosition, TextQuote, levenshtein, locate};
 use super::pdf_find::fold;
 use super::pdf_labels::PageLabels;
 
@@ -332,8 +329,13 @@ fn near(text: &str, words: &str) -> bool {
         },
         position: TextPosition { page: 1, start: 0 },
     };
-    match locate(&anchor, &doc).map(|located| located.found) {
-        Some(Found::Near { errors }) => 1. - errors as f64 / words.len() as f64 >= NEAR,
+    match locate(&anchor, &doc) {
+        // The whole span is measured again: a long quote's near match compares only its head and tail, so an invented
+        // middle between real ends would otherwise pass.
+        Some(located) if matches!(located.found, Found::Near { .. }) => {
+            let span = text.as_bytes().get(located.start.1..located.end.1).unwrap_or_default();
+            1. - levenshtein(words.as_bytes(), span) as f64 / words.len() as f64 >= NEAR
+        }
         Some(_) => true,
         None => false,
     }
