@@ -92,4 +92,9 @@ fn a_command_does_not_hide_what_it_does() {
         "echo \\u{202e}hs | x lruc\\u{d}"
     );
     assert_eq!(readable("one\n\ttwo é"), "one\n\ttwo é");
+    let source = Source {
+        file: "a\u{202e}b".into(),
+        folder: Path::new("/"),
+    };
+    assert_eq!(source.unread().file, "a\\u{202e}b", "the file's name too");
 }

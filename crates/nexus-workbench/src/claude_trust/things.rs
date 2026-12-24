@@ -136,7 +136,7 @@ impl Source<'_> {
             id: digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect(),
             kind,
             text: readable(&text.into()),
-            file: self.file.clone(),
+            file: readable(&self.file),
             names,
         }
     }
@@ -147,7 +147,7 @@ impl Source<'_> {
             id: String::new(),
             kind: Kind::Setting,
             text: "Nexus cannot read this file or folder".into(),
-            file: self.file.clone(),
+            file: readable(&self.file),
             names: Vec::new(),
         }
     }
