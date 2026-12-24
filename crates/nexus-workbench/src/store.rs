@@ -1215,7 +1215,7 @@ impl Store {
 
     /// The project of `scope`'s organization that each folder is the person's own copy of
     /// (`project_links::cloud_projects`).
-    pub fn cloud_projects(&self, scope: &str) -> Result<HashMap<String, String>> {
+    pub fn cloud_projects(&self, scope: &str) -> Result<std::collections::HashMap<String, String>> {
         crate::project_links::cloud_projects(&self.db, scope)
     }
 
