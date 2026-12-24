@@ -27,7 +27,7 @@
 //!   project (the fake has none), is refused as Gateway refuses it.
 //! - [`FakeGateway::host_online`] brings a machine's host online: the machine says `hostOnline`, and `GET …/{id}/connect`
 //!   upgrades to a host that takes every call ([`FakeGateway::host_calls`]). Before it, the machine has no
-//!   `hostOnline`, as a Gateway without the relay.
+//!   `hostOnline`, as a Gateway without the relay, or `hostOnline: false` after [`FakeGateway::host_offline`].
 //! - The connector routes: `GET /v1/connections` lists the person's connected accounts
 //!   ([`FakeGateway::set_connections`]), and `GET /v1/connections/github/repositories` pages their own repositories
 //!   ([`FakeGateway::set_own_repositories`]). Without a connection the route is 409 `github_connection_required`, as
@@ -54,6 +54,10 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+
+#[path = "fake_gateway_bot_conversation.rs"]
+mod bot_conversation;
+pub use bot_conversation::WORKER_SESSION;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
 use crate::boat::Boat;
@@ -135,6 +139,12 @@ struct Shared {
     own_repos: Mutex<Vec<Vec<Value>>>,
     /// The machines whose host is online here.
     hosts_online: Mutex<HashSet<String>>,
+    /// The machines whose host is not online yet, as a Gateway with the relay says ([`FakeGateway::host_offline`]).
+    hosts_offline: Mutex<HashSet<String>>,
+    /// The machines a bot runs on, and their `managedBy` ([`FakeGateway::manage`]).
+    managed: Mutex<HashMap<String, String>>,
+    /// The plan bots' conversation sign-ins, once served ([`FakeGateway::serve_bot_conversations`]).
+    conversations: Mutex<Option<bot_conversation::Conversations>>,
     /// Each call a host took through `/connect`: the machine, the call and its arguments.
     host_calls: Mutex<Vec<(String, String, Value)>>,
     /// What a host answers to every call.
@@ -225,6 +235,9 @@ impl FakeGateway {
             connections: Mutex::new(Vec::new()),
             own_repos: Mutex::new(Vec::new()),
             hosts_online: Mutex::new(HashSet::new()),
+            hosts_offline: Mutex::new(HashSet::new()),
+            managed: Mutex::new(HashMap::new()),
+            conversations: Mutex::new(None),
             host_calls: Mutex::new(Vec::new()),
             host_answer: Mutex::new(json!({})),
             plan_runs: Mutex::new(None),
@@ -373,10 +386,25 @@ impl FakeGateway {
             .and_then(|record| record.thread.clone())
     }
 
+    /// A bot runs on machine `id`: Gateway lists it with `managedBy: by`.
+    pub fn manage(&self, id: &str, by: &str) {
+        if let Ok(mut managed) = self.shared.managed.lock() {
+            managed.insert(id.to_string(), by.to_string());
+        }
+    }
+
     /// Machine `id`'s host is online: the machine says so, and `/connect` reaches it.
     pub fn host_online(&self, id: &str) {
         if let Ok(mut online) = self.shared.hosts_online.lock() {
             online.insert(id.to_string());
+        }
+    }
+
+    /// Machine `id`'s host is not online yet, and the machine says so (`hostOnline: false`) until
+    /// [`FakeGateway::host_online`].
+    pub fn host_offline(&self, id: &str) {
+        if let Ok(mut offline) = self.shared.hosts_offline.lock() {
+            offline.insert(id.to_string());
         }
     }
 
@@ -519,7 +547,9 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
     let sessions = path.strip_prefix("/v1/sessions");
     let connections = path.strip_prefix(nexus_client::connectors::CONNECTIONS);
     let plan_claim = path.strip_prefix(PLAN_CLAIM);
-    let Some(route) = machines.or(sessions).or(connections).or(plan_claim) else {
+    // The conversation routes under `/v1/bots`, recorded as `/bots/…`.
+    let bots = path.strip_prefix("/v1/bots").filter(|_| plan_claim.is_none());
+    let Some(route) = machines.or(sessions).or(connections).or(plan_claim).or(bots) else {
         return reply(404, refusal(404, "not_found", "No such route.").1);
     };
     // A session's calls are recorded under `/sessions` and a connector's under `/connections`, so they are told
@@ -528,6 +558,7 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
         (true, _) => format!("/sessions{route}"),
         (false, true) => format!("/connections{route}"),
         _ if plan_claim.is_some() => "/bots/plan/claim".to_string(),
+        _ if bots.is_some() => format!("/bots{route}"),
         _ => route.to_string(),
     };
     if let Ok(mut calls) = shared.calls.lock() {
@@ -582,6 +613,7 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
     let (status, body) = match (method.as_str(), segments.as_slice()) {
         ("GET", [id, "history", thread, "events"]) => history_page(shared, id, thread, &query),
         _ if plan_claim.is_some() => claim_plan_run(shared, &body).await,
+        _ if bots.is_some() => bot_conversation::call(shared, &method, &segments, &body).await,
         _ if sessions.is_some() => session_call(shared, &method, &segments, &body, idempotency_key).await,
         _ => route_call(shared, &method, &segments, body).await,
     };
@@ -694,6 +726,11 @@ async fn machine_json(shared: &Shared, id: &str) -> (u16, Value) {
         "queuedUntil": null, "stopReason": stop_reason });
     if shared.hosts_online.lock().is_ok_and(|online| online.contains(id)) {
         answer["hostOnline"] = json!(true);
+    } else if shared.hosts_offline.lock().is_ok_and(|offline| offline.contains(id)) {
+        answer["hostOnline"] = json!(false);
+    }
+    if let Some(by) = shared.managed.lock().ok().and_then(|managed| managed.get(id).cloned()) {
+        answer["managedBy"] = json!(by);
     }
     (200, answer)
 }

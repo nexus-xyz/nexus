@@ -68,11 +68,12 @@ pub fn skip_run(bot_id: &str, run_id: &str) -> String {
 /// The 409 code [`skip_run`] answers while another write holds the bot for a moment: try again.
 pub const BOT_BUSY: &str = "bot_busy";
 
-/// The body of [`sign_in`]. `account_id` is the cloud account the bot runs on here (`c_0` for the main one).
+/// The body of [`sign_in`]: `{accountId}` only, and Gateway refuses any other field. `account_id` is the cloud account
+/// the bot runs on here (`c_0` for the main one). The computer is not part of it: a sign-in is the owner's, whichever of
+/// their apps sends it. The computer reports itself only through [`sign_ins`]' heartbeat.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SignInRequest {
-    pub computer_id: String,
     pub account_id: String,
 }
 
@@ -138,7 +139,8 @@ pub struct SignInEntry {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SignIns {
-    #[serde(deserialize_with = "objects")]
+    /// Gateway's `entries`.
+    #[serde(rename = "entries", deserialize_with = "objects")]
     pub sign_ins: Vec<SignInEntry>,
     /// This sign-in has runs from before the conversation that wait for its plan: only then does the app claim them.
     pub legacy_waiting: bool,
