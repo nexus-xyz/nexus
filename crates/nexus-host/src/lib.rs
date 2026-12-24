@@ -16,6 +16,7 @@
 //! - [`session_sync`]: the server as a trusted device, and its sessions synced, encrypted, through Gateway.
 //!   [`local_sync`]: the desktop app's service syncs as the app's computer.
 //! - [`in_app`]: the core protocol for an app that runs the workbench itself, with no socket.
+//! - [`custom_agents`]: a person's own agent programs, which run on their own computer only.
 //! - [`local`]: the same host as the desktop app's own background service on this computer, so its agents keep
 //!   running when the app quits. [`app_relay`]: its agents' built-in Nexus server and the app's socket.
 
@@ -29,6 +30,7 @@ pub mod cloud;
 pub mod cloud_browser;
 pub mod cloud_history;
 pub mod cloud_tools;
+pub mod custom_agents;
 pub mod files;
 pub mod gateway;
 pub mod git_push;

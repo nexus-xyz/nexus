@@ -299,12 +299,7 @@ async fn outside_tools_refuse_custom_sessions_without_a_local_runner() {
     let fixture = SessionFixture::new().await;
     let profile = fixture.approve("fresh", false).await;
     let id = fixture.start(profile, "session-id").await;
-    let opted_in = crate::code_run::acp_proposals::Adapter::enabled(
-        fixture.bound.dir.path(),
-        true,
-        fixture.bound.host.mcp_setup.clone(),
-    )
-    .is_ok();
+    let opted_in = crate::code_run::acp_account::enabled(fixture.bound.dir.path(), true).is_ok();
     for (enabled, keep_running) in [(opted_in, false), (true, true)] {
         let client = Client::new(fixture.outside(enabled, keep_running), Scope::Act);
         let catalog = client.request("tools/list", json!({})).await;

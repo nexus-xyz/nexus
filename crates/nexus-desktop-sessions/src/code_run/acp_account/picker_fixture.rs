@@ -2,13 +2,14 @@
 
 use futures::channel::mpsc::UnboundedReceiver;
 use nexus_desktop_gateway::{Gateway, account::AccountGateway, backend::ExecutionAuthority};
-use nexus_workbench::acp_profile::{LocalProfile, Profile};
+use nexus_workbench::acp_profile::{LocalProfile, Profile, ProfileId};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::AtomicU64;
 
 use super::*;
-use crate::code_run::{CodeEvent, CodeRunner, runtime, test_loops};
+use crate::code_run::{runtime, test_loops};
 
 pub struct PickerFixture {
     pub runner: CodeRunner,
@@ -24,29 +25,21 @@ impl PickerFixture {
         let gateway = "https://gateway.invalid";
         nexus_workbench::local_acp::install_launch_setup(|| Ok(()), || None);
         std::fs::create_dir_all(crate::paths::test_root().join("home")).unwrap();
-        let (runner, events) = CodeRunner::start_in_with_acp(
-            data.to_owned(),
-            gateway,
-            Self::SCOPE,
-            test_loops(data),
-            |data, _, composer| {
-                let mut adapter = Adapter::new(data.to_owned(), composer);
-                adapter.runtime_owner.test_policy = Some(AtomicBool::new(true));
-                Ok(Arc::new(adapter))
-            },
-        )
-        .unwrap()
-        .unwrap();
+        let (runner, events) =
+            CodeRunner::start_in_with_acp(data.to_owned(), gateway, Self::SCOPE, test_loops(data), |data, _| {
+                Ok(Arc::new(Adapter::new(setup(data, Arc::new(|| true)))))
+            })
+            .unwrap()
+            .unwrap();
         let wb = runner.api.workbench();
         let adapter = runner.host.acp_proposals.as_ref().unwrap();
-        let binding = AccountBinding {
-            scope: Self::SCOPE.into(),
-            user: local_acp::person_id("picker-test-person"),
-            organization: "picker-test-org".into(),
+        let access = DesktopAccess {
+            composer: runner.host.mcp_setup.clone(),
             composer_account: AccountGateway::fixture(Arc::new(Gateway::for_view_test_at(runtime(), gateway))),
             execution: ExecutionAuthority::from_read(Arc::new(AtomicU64::new(1)), 1),
-            installation: None,
         };
+        let person = local_acp::person_id("picker-test-person");
+        let binding = AccountBinding::new(Self::SCOPE.into(), person, "picker-test-org".into(), access);
         let epoch = adapter.set_account(Some(binding), || {}).unwrap();
         adapter.clone().transition(wb.clone(), epoch).await.unwrap();
         let project = wb.add_project(data).unwrap().id;

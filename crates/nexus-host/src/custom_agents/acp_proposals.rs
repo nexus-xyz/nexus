@@ -1,12 +1,8 @@
-//! Desktop authority and review surface for agent-assisted local ACP setup.
+//! The person's authority and review surface for agent-assisted local ACP setup.
 
-use std::{
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 use futures::channel::mpsc;
-use nexus_desktop_gateway::{Account, account::AccountGateway, backend::ExecutionAuthority};
 use nexus_task::SpawnBoxed;
 use nexus_workbench::{
     acp_profile::{
@@ -17,17 +13,13 @@ use nexus_workbench::{
 };
 use uuid::Uuid;
 
-use super::{CodeRunner, mcp_setup};
-use crate::services::{config, local_acp};
+use super::{Access, Setup};
 
 mod decline;
 mod origin;
 mod queue;
-pub(super) mod runtime_owner;
-#[cfg(all(feature = "test-support", target_os = "linux"))]
-pub use runtime_owner::picker_fixture::PickerFixture;
+mod runtime_owner;
 mod save;
-use crate::backend::SESSION_AUTH_TRANSITION;
 pub use decline::AcpProposalDecline;
 pub use origin::AcpProposalOrigin;
 use queue::{Receipts, Run, message};
@@ -38,12 +30,12 @@ const STALE: &str = "This proposal is no longer available. Ask the current sessi
 
 type Signal = Arc<Mutex<mpsc::Sender<()>>>;
 
-struct AccountBinding {
+/// The account whose agents these are.
+pub struct AccountBinding<A> {
     scope: String,
     user: Uuid,
     organization: String,
-    composer_account: AccountGateway,
-    execution: ExecutionAuthority,
+    access: A,
     installation: Option<Uuid>,
 }
 
@@ -53,18 +45,29 @@ struct Surface {
     receiver_check: mpsc::Sender<()>,
 }
 
-struct Control {
+struct Control<A> {
     epoch: Uuid,
-    account: Option<AccountBinding>,
+    account: Option<AccountBinding<A>>,
     surface: Option<Surface>,
     runtime: runtime_owner::Admission,
     receipts: Receipts,
     runs: super::acp_runs::Runs,
 }
 
-impl AccountBinding {
+impl<A: Access> AccountBinding<A> {
+    /// `scope` is the engine's scope of `user`'s sessions, and `organization` the lasting id of its organization.
+    pub fn new(scope: String, user: Uuid, organization: String, access: A) -> Self {
+        Self {
+            scope,
+            user,
+            organization,
+            access,
+            installation: None,
+        }
+    }
+
     fn current(&self) -> bool {
-        self.execution.current() && self.composer_account.current()
+        self.access.current()
     }
 
     fn local_scope(&self) -> Option<LocalScope> {
@@ -75,7 +78,7 @@ impl AccountBinding {
     }
 }
 
-impl Control {
+impl<A: Access> Control<A> {
     fn owner(&self) -> Option<OwnerEpoch> {
         Some(OwnerEpoch::new(self.account.as_ref()?.local_scope()?, self.epoch))
     }
@@ -106,22 +109,19 @@ impl Control {
         ))
     }
 
-    fn replace_account(&mut self, account: Option<AccountBinding>) {
+    fn replace_account(&mut self, account: Option<AccountBinding<A>>) {
         if let Some((current, next)) = self.account.as_mut().zip(account.as_ref())
-            && current.execution.current()
-            && next.execution.current()
             && current.scope == next.scope
             && current.user == next.user
             && current.organization == next.organization
-            && current.composer_account.same_sign_in(&next.composer_account)
+            && current.access.renew(&next.access)
         {
-            current.execution = next.execution.clone();
             return;
         }
         self.reset_account(account);
     }
 
-    fn reset_account(&mut self, account: Option<AccountBinding>) {
+    fn reset_account(&mut self, account: Option<AccountBinding<A>>) {
         self.runs.clear();
         self.account = account;
         self.runtime = runtime_owner::Admission::Pending;
@@ -129,7 +129,8 @@ impl Control {
     }
 }
 
-fn startup_blocker(supported: bool, enabled: bool, service: bool) -> Option<Unavailable> {
+/// Why this program offers no custom agents, or None.
+pub fn startup_blocker(supported: bool, enabled: bool, service: bool) -> Option<Unavailable> {
     if !supported {
         Some(Unavailable::Platform)
     } else if !enabled {
@@ -141,48 +142,26 @@ fn startup_blocker(supported: bool, enabled: bool, service: bool) -> Option<Unav
     }
 }
 
-fn desktop_setup_blocker(service: bool) -> Option<Unavailable> {
-    startup_blocker(config::LOCAL_ACP_SUPPORTED, config::local_acp_enabled(), service)
-}
-
-pub(crate) fn desktop_service_blocker() -> Unavailable {
-    desktop_setup_blocker(true).unwrap_or(Unavailable::ServiceMode)
-}
-
-pub(super) struct Adapter {
-    dir: PathBuf,
-    composer: mcp_setup::Slot,
-    control: Mutex<Control>,
+/// One engine's custom agents: what waits for a review, who is signed in, and what runs.
+pub struct Adapter<A> {
+    setup: Setup,
+    control: Mutex<Control<A>>,
     proposals: Proposals<Arc<Run>>,
     runtime_owner: runtime_owner::Owner,
 }
 
-impl Adapter {
-    pub(super) fn enabled(data: &Path, disk: bool, composer: mcp_setup::Slot) -> Result<Arc<Self>, Unavailable> {
-        if let Some(reason) = desktop_setup_blocker(false) {
-            return Err(reason);
-        }
-        if !disk {
-            return Err(if local_acp::allowed_policy() {
-                Unavailable::LocalStorage
-            } else {
-                Unavailable::ManagedInstall
-            });
-        }
-        Ok(Arc::new(Self::new(data.to_path_buf(), composer)))
-    }
-
-    pub(super) fn review(self: &Arc<Self>) -> Result<Arc<dyn Review>, Unavailable> {
-        if !self.runtime_owner.allowed_policy() {
+impl<A: Access> Adapter<A> {
+    /// What an agent may ask for. Refused under a managed policy.
+    pub fn review(self: &Arc<Self>) -> Result<Arc<dyn Review>, Unavailable> {
+        if !(self.setup.allowed)() {
             return Err(Unavailable::ManagedInstall);
         }
         Ok(self.clone())
     }
 
-    fn new(dir: PathBuf, composer: mcp_setup::Slot) -> Self {
+    pub fn new(setup: Setup) -> Self {
         Self {
-            dir,
-            composer,
+            setup,
             control: Mutex::new(Control {
                 epoch: Uuid::new_v4(),
                 account: None,
@@ -196,7 +175,9 @@ impl Adapter {
         }
     }
 
-    fn set_account(&self, account: Option<AccountBinding>, withdraw: impl FnOnce()) -> Option<Uuid> {
+    /// Bind the account that signed in, or none. An answer needs [`Adapter::transition`] before its agents run.
+    /// `withdraw` runs when the account before it leaves.
+    pub fn set_account(&self, account: Option<AccountBinding<A>>, withdraw: impl FnOnce()) -> Option<Uuid> {
         let (mut control, poisoned) = match self.control.lock() {
             Ok(control) => (control, false),
             Err(error) => (error.into_inner(), true),
@@ -226,7 +207,8 @@ impl Adapter {
         Some(control.epoch)
     }
 
-    fn prepare(self: &Arc<Self>, runtime: &tokio::runtime::Handle) {
+    /// Read this installation's identity in the background once an account and a review surface are here.
+    pub fn prepare(self: &Arc<Self>, runtime: &tokio::runtime::Handle) {
         let Some(epoch) = self.control.lock().ok().and_then(|control| {
             control.surface.as_ref()?;
             let account = control.account.as_ref()?;
@@ -243,10 +225,10 @@ impl Adapter {
     }
 
     fn prepare_installation(&self, epoch: Uuid) -> Result<(), String> {
-        if !self.runtime_owner.allowed_policy() {
+        if !(self.setup.allowed)() {
             return Err(UNAVAILABLE.into());
         }
-        let installation = local_acp::installation(&self.dir)?;
+        let installation = self.setup.registry.installation(&self.setup.data)?;
         let mut control = self.control.lock().map_err(|_| UNAVAILABLE)?;
         if control.epoch == epoch
             && let Some(account) = control.account.as_mut().filter(|account| account.current())
@@ -319,7 +301,7 @@ impl Adapter {
     ) -> Result<T, SaveError> {
         run.authorize(authority, || {
             const BUSY: SaveError = SaveError::Retryable("Review is busy. Try again.");
-            let _auth = SESSION_AUTH_TRANSITION.try_read().map_err(|_| BUSY)?;
+            let _auth = self.setup.account_switch.try_read().map_err(|_| BUSY)?;
             let control = self.control.try_lock().map_err(|_| BUSY)?;
             let (current, active) = control.current().ok_or(SaveError::Stale)?;
             if active.id != surface || !current.same_epoch(authority) {
@@ -357,7 +339,7 @@ impl Adapter {
     }
 }
 
-impl Adapter {
+impl<A: Access> Adapter<A> {
     fn check_proposal(&self, authority: &Authority, proposal: Proposal) -> Result<Proposal, Outcome> {
         let (_, profiles) = self
             .read_profiles(authority.epoch, authority.local_scope.installation)
@@ -376,21 +358,23 @@ impl Adapter {
         proposal: Result<Proposal, Outcome>,
     ) -> Option<(Outcome, Signal)> {
         // The active Workbench turn is locked here. Refuse a busy local queue.
-        let _auth = SESSION_AUTH_TRANSITION.try_read().ok()?;
+        let _auth = self.setup.account_switch.try_read().ok()?;
         let mut control = self.control.try_lock().ok()?;
         let (current, surface) = control.current()?;
         if !current.same_epoch(authority) {
             return None;
         }
         let signal = surface.signal.clone();
-        let account = control.account.as_ref()?.composer_account.clone();
-        self.composer
-            .with_composer_authority(&account, &current.scope, |current_composer| {
+        let Control { account, receipts, .. } = &mut *control;
+        account
+            .as_ref()?
+            .access
+            .with_composer_authority(&current.scope, |current_composer| {
                 if current_composer != expected_composer {
                     return None;
                 }
                 let outcome = match proposal {
-                    Ok(proposal) => control.receipts.submit(&self.proposals, &current, run, proposal),
+                    Ok(proposal) => receipts.submit(&self.proposals, &current, run, proposal),
                     Err(refusal) => refusal,
                 };
                 Some((outcome, signal))
@@ -398,14 +382,12 @@ impl Adapter {
     }
 }
 
-impl Review for Adapter {
+impl<A: Access> Review for Adapter<A> {
     fn authority(&self) -> Result<Authority, Unavailable> {
         let control = self.control.lock().map_err(|_| Unavailable::NotReady)?;
         let (mut authority, _) = control.review_authority()?;
-        let account = &control.account.as_ref().ok_or(Unavailable::Account)?.composer_account;
-        authority.composer_authority = self
-            .composer
-            .with_composer_authority(account, &authority.scope, str::to_owned);
+        let account = control.account.as_ref().ok_or(Unavailable::Account)?;
+        authority.composer_authority = account.access.with_composer_authority(&authority.scope, str::to_owned);
         Ok(authority)
     }
 
@@ -460,7 +442,7 @@ impl Review for Adapter {
     }
 }
 
-impl Adapter {
+impl<A: Access> Adapter<A> {
     fn status_for(&self, authority: &Authority, origin: &queue::Origin) -> Outcome {
         let Ok(control) = self.control.lock() else {
             return Outcome::Unavailable;
@@ -536,15 +518,34 @@ impl AcpProposalReview {
     }
 }
 
-/// Hold while Desktop can present and resolve proposals. Dropping it withdraws the authority.
-pub struct AcpProposalSurface {
-    adapter: Arc<Adapter>,
+/// Hold while the app can present and resolve proposals. Dropping it withdraws the authority.
+pub struct AcpProposalSurface<A: Access> {
+    adapter: Arc<Adapter<A>>,
     runtime: tokio::runtime::Handle,
     workbench: nexus_workbench::Workbench,
     id: Uuid,
 }
 
-impl AcpProposalSurface {
+impl<A: Access> AcpProposalSurface<A> {
+    /// The one surface of `adapter`, and a signal when a proposal waits. None while another is mounted.
+    pub fn mount(
+        adapter: &Arc<Adapter<A>>,
+        runtime: &tokio::runtime::Handle,
+        workbench: &nexus_workbench::Workbench,
+    ) -> Option<(Self, mpsc::Receiver<()>)> {
+        let (id, receiver) = adapter.mount()?;
+        adapter.prepare(runtime);
+        Some((
+            Self {
+                adapter: adapter.clone(),
+                runtime: runtime.clone(),
+                workbench: workbench.clone(),
+                id,
+            },
+            receiver,
+        ))
+    }
+
     /// Release the surface even when a background task still holds its handle.
     pub fn deactivate(&self) {
         self.adapter.unmount(self.id);
@@ -552,7 +553,7 @@ impl AcpProposalSurface {
 
     async fn work<T: Send + 'static>(
         &self,
-        action: impl FnOnce(&Adapter, Uuid) -> Result<T, &'static str> + Send + 'static,
+        action: impl FnOnce(&Adapter<A>, Uuid) -> Result<T, &'static str> + Send + 'static,
     ) -> Result<T, String> {
         let adapter = self.adapter.clone();
         let surface = self.id;
@@ -605,72 +606,9 @@ impl AcpProposalSurface {
     }
 }
 
-impl Drop for AcpProposalSurface {
+impl<A: Access> Drop for AcpProposalSurface<A> {
     fn drop(&mut self) {
         self.deactivate();
-    }
-}
-
-impl CodeRunner {
-    pub fn install_acp_proposal_review(&self) -> Option<(AcpProposalSurface, mpsc::Receiver<()>)> {
-        let adapter = self.host.acp_proposals.as_ref().ok()?;
-        let (id, receiver) = adapter.mount()?;
-        adapter.prepare(&self.runtime);
-        Some((
-            AcpProposalSurface {
-                adapter: adapter.clone(),
-                runtime: self.runtime.clone(),
-                workbench: self.api.workbench().clone(),
-                id,
-            },
-            receiver,
-        ))
-    }
-
-    /// Accept the trusted account read for the runner's current Gateway and scope.
-    pub fn set_acp_proposal_account(
-        &self,
-        account: &Account,
-        gateway: &str,
-        accepted: Option<(ExecutionAuthority, AccountGateway)>,
-    ) {
-        let Ok(adapter) = &self.host.acp_proposals else {
-            return;
-        };
-        // Verify the execution epoch against the backend that owns this account handle.
-        let accepted = accepted.filter(|(execution, account)| account.execution_window(execution).is_some());
-        {
-            let Ok(sign_in) = self.host.sign_in.read() else { return };
-            let Ok(scope) = self.host.scope.read() else { return };
-            let binding = || {
-                let expected = format!("{gateway}|{}", account.org);
-                let (execution, composer_account) = accepted.filter(|(execution, composer_account)| {
-                    execution.current()
-                        && composer_account.current()
-                        && composer_account.url() == gateway
-                        && sign_in.gateway == gateway
-                        && scope.as_str() == expected
-                })?;
-                let person = account.person_id.as_ref().filter(|id| !id.is_empty())?;
-                let organization = account.org_id.clone().filter(|id| !id.is_empty())?;
-                Some(AccountBinding {
-                    scope: expected,
-                    user: local_acp::person_id(person),
-                    organization,
-                    composer_account,
-                    execution,
-                    installation: None,
-                })
-            };
-            self.update_acp_account(adapter, binding());
-        }
-        adapter.prepare(&self.runtime);
-    }
-
-    pub fn clear_acp_proposal_account(&self) {
-        if let Ok(adapter) = &self.host.acp_proposals {
-            self.update_acp_account(adapter, None);
-        }
     }
 }
 
