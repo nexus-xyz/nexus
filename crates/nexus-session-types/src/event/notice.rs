@@ -45,7 +45,7 @@ pub enum NoticeKind {
     Omitted,
     /// A watched command ended (`terminal::watch`).
     Watch(WatchNotice),
-    /// An agent changed the app through an app action, or the person undid such a change (`app_actions::undo`).
+    /// An agent changed the app through an app action, or undid such a change (`app_actions::undo`).
     AppAction(AppActionNotice),
 }
 

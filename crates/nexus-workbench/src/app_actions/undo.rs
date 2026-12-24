@@ -197,7 +197,9 @@ impl Workbench {
         undoes: Option<&str>,
     ) {
         let row = self.action_row(action.id, result, undo.clone(), undoes);
-        self.append_action_row(caller, row);
+        if let Err(error) = self.append(caller, row) {
+            eprintln!("nexus-workbench: {caller}: {error}");
+        }
         self.inner.host.emit(crate::Emit::AppAction(Notice {
             thread_id: caller.into(),
             action: action.id.into(),
@@ -233,12 +235,6 @@ impl Workbench {
             at_ms: crate::now_ms(),
         })
         .notice(audit_text(action, result))
-    }
-
-    fn append_action_row(&self, caller: &str, row: WbEvent) {
-        if let Err(error) = self.append(caller, row) {
-            eprintln!("nexus-workbench: {caller}: {error}");
-        }
     }
 
     /// Keeps `steps`, which undo what session `caller` did with `action` and its `result`, and answers their token.
@@ -329,16 +325,6 @@ impl Workbench {
             };
             undone.push(json!({"id": step.id, "result": outcome.result}));
         }
-        let result = json!({ "undone": undone });
-        // The person's undo: the session that made the change keeps a record of it, so its agent knows, and the
-        // change's row reads as undone. An agent's own undo leaves its row through `tell_app_action`.
-        if caller.is_none() && !kept.caller.is_empty() {
-            let mut row = self.action_row(UNDO, &result, None, Some(token));
-            if let WbEvent::Notice { text, .. } = &mut row {
-                *text = format!("The person undid app action {}: {}.", kept.action, kept.text);
-            }
-            self.append_action_row(&kept.caller, row);
-        }
-        Ok(result)
+        Ok(json!({ "undone": undone }))
     }
 }

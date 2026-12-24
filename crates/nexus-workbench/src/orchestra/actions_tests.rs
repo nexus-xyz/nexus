@@ -268,12 +268,6 @@ async fn the_person_sees_a_notice_naming_the_session_and_undoes_it() {
     assert!(bench.workbench.undo_session_action("other", &token).is_err());
     let undone = bench.workbench.undo_session_action("lead", &token).expect("undone");
     assert_eq!(undone["undone"][0]["id"], "session.pin");
-    // The session keeps a record of the person's undo, so its agent knows and the change's row reads as undone.
-    assert_eq!(
-        bench.notices("lead")[1],
-        "The person undid app action session.pin: pinned 2 sessions."
-    );
-    assert_eq!(bench.action_rows("lead")[1].undoes.as_deref(), Some(token.as_str()));
     assert!(!bench.workbench.record("other").expect("a session").summary.pinned);
     assert!(bench.workbench.undo_app_action(&token, None).is_err());
 }

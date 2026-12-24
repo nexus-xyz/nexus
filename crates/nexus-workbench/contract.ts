@@ -1274,7 +1274,7 @@ export type WbEvent =
  * - `moved`: the session moved into a new worktree. `spendStop`: the crew spend cap stopped an automatic turn.
  * - `compacted`: the agent compacted its conversation. `omitted`: Gateway's history did not keep this event.
  * - `watch`: a watched command ended. `delivered`: false when the agent was not told.
- * - `appAction`: an agent ran an app action, or the person undid one. `done` reads after a name ("archived 2
+ * - `appAction`: an agent ran an app action, or undid one with `app.undo`. `done` reads after a name ("archived 2
  *   sessions"). `targets` carry the titles they had then. `undo` is the token `wb_app_action_undo` takes, and lasts
  *   30 min from `atMs`. `undoes` names the token of the change this row undid.
  */
