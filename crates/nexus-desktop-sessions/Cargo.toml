@@ -74,7 +74,7 @@ serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 regex = "=1.13.1"
 # The web host process's protocol (`src/web/protocol.rs`), typed on both sides.
 serde = { version = "1", features = ["derive"] }
-# `process`, `io-util` and `macros`: Nexus runs the agent's sign-in and reads it (`pages/subscriptions/login.rs`).
+# `process`, `io-util` and `macros`: Nexus runs the agent's sign-in and reads it (`nexus_workbench::agent_login`).
 tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
 futures = "=0.3.34"
 # Schedules' times in this computer's time zone (`src/pages/schedules.rs`), as nexus-workbench reads them.

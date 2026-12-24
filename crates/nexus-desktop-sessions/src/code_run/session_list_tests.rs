@@ -1,5 +1,6 @@
 //! The sidebar's list from the engine is the one from the store.
 
+use std::path::Path;
 use std::time::Duration;
 
 use futures::StreamExt as _;
@@ -44,6 +45,10 @@ fn shown((projects, archived): Overview) -> (Vec<CodeProject>, Vec<CodeSession>)
 }
 
 fn plays(app: &App, id: &str, parent: Option<&str>, at: i64, summary: Value) -> PlayedSession {
+    plays_in(app.folder(), app, id, parent, at, summary)
+}
+
+fn plays_in(folder: &Path, app: &App, id: &str, parent: Option<&str>, at: i64, summary: Value) -> PlayedSession {
     let Value::Object(summary) = summary else {
         panic!("a summary has fields")
     };
@@ -55,7 +60,7 @@ fn plays(app: &App, id: &str, parent: Option<&str>, at: i64, summary: Value) -> 
         created_at: at,
         updated_at: at + 5,
         summary,
-        folder: app.folder().to_path_buf(),
+        folder: folder.to_path_buf(),
     };
     app.api.workbench().play_session(&facts, &[]).expect("a session")
 }
@@ -128,14 +133,18 @@ async fn the_engines_list_is_the_stores_list() {
     for (at, (id, parent, summary)) in (10..).step_by(10).zip(made) {
         played.push(plays(&app, id, parent, at, summary));
     }
+    // The protocol says no project for a session in this folder, and the sidebar still files it there.
+    let own_folder = app.folder().join("nexus");
+    std::fs::create_dir(&own_folder).expect("a folder");
+    plays_in(&own_folder, &app, "no-project", None, 200, json!({}));
     app.serves(ReplyStreaming::default());
     let overview = || async { shown(app.reader.sidebar_overview(Some(app.logs()), None).await) };
     let told = || app.logs().sessions(|rows| Some(rows.count()));
     assert_eq!(told(), None, "the store is read until the engine has said all of it");
-    until("the list", || told() == Some(9)).await;
+    until("the list", || told() == Some(10)).await;
 
     let stored = shown(app.reader.overview());
-    assert_eq!(stored.0.iter().map(|project| project.sessions.len()).sum::<usize>(), 8);
+    assert_eq!(stored.0.iter().map(|project| project.sessions.len()).sum::<usize>(), 9);
     assert_eq!(overview().await, stored);
 
     // A turn of a side chat, and one of a session, show without another read of the whole list.

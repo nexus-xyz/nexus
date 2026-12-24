@@ -124,6 +124,21 @@ pub const CODES: &[CodeInfo] = &[
         "invalid_request_error",
         "The repository could not be cloned. The message has git's reason.",
     ),
+    code(
+        "sign_in_running",
+        "invalid_request_error",
+        "A sign-in of this agent runs already. Cancel it first.",
+    ),
+    code(
+        "sign_in_not_open",
+        "invalid_request_error",
+        "The agent's sign-in is over.",
+    ),
+    code(
+        "no_reset_left",
+        "invalid_request_error",
+        "The account has no reset to use.",
+    ),
     code("name_taken", "invalid_request_error", "Another session has this name."),
     code(
         "engine_signed_out",
@@ -171,6 +186,26 @@ pub const CODES: &[CodeInfo] = &[
         "git_failed",
         "invalid_request_error",
         "Git refused the action. `nexus.output` holds its message.",
+    ),
+    code(
+        "pull_request_not_found",
+        "not_found",
+        "No such pull request is linked to the session.",
+    ),
+    code(
+        "pull_request_changed",
+        "invalid_request_error",
+        "The pull request changed after the app read it. Show it again before a merge.",
+    ),
+    code(
+        "merge_blocked",
+        "invalid_request_error",
+        "The pull request cannot merge now. The message says why.",
+    ),
+    code(
+        "code_host_failed",
+        "invalid_request_error",
+        "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`.",
     ),
     code("terminal_not_found", "not_found", "No such terminal in the session."),
     code(

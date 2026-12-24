@@ -1,14 +1,18 @@
 //! Commands beyond the shared scenarios: the queue, files and questions.
 
+use std::sync::Arc;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures::FutureExt;
 use nexus_protocol::conformance::{AsyncTarget, Received};
+use nexus_protocol::ops::{self, Level};
 use serde_json::{Value, json};
 
-use super::commands::Lanes;
-use super::conformance_tests::{Host, on_a_still_clock};
+use super::commands::{Lanes, Running};
+use super::conformance_tests::{Host, SCOPE, on_a_still_clock};
 use super::watch_tests::{call, frame, host};
+use crate::app_relay::AppRelay;
 
 async fn command(host: &mut Host, name: &str, mut args: Value) -> Value {
     static KEYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -390,6 +394,25 @@ fn an_interrupt_does_not_wait_behind_a_pull() {
     drop(pull);
 }
 
+/// The request goes from the list before the command ends, so a watch can read the new list before the answer is sent.
+#[test]
+fn what_a_command_on_a_request_changed_waits_for_its_answer() {
+    let running = Running::new();
+    let starts = |name: &str| {
+        let call = json!({"id": 1, "call": name, "args": {"session": "a"}});
+        running.starts(&serde_json::from_value(call).expect("a call"))
+    };
+    let answered = || running.answered("a").now_or_never().is_some();
+    for name in ["answerSessionRequest", "undoSessionAction"] {
+        let runs = starts(name);
+        assert!(!answered(), "{name}");
+        drop(runs);
+        assert!(answered(), "{name}");
+    }
+    let _message = starts("sendSessionMessage");
+    assert!(answered(), "a message can wait for its agent to start");
+}
+
 #[test]
 fn only_a_call_that_ends_a_terminal_stops_waiting_for_the_keys_before_it() {
     on_a_still_clock(async {
@@ -472,4 +495,23 @@ fn a_session_changes_who_pays_only_with_its_agent() {
         let summary = host.server.api.workbench().threads().expect("sessions").remove(0);
         assert!(!summary.orchestration, "{summary:?}");
     });
+}
+
+/// Only the person's app merges a session's branch. What an agent holds is the credential of its tools, which opens no
+/// connection of an app, and no third-party token can have the operation.
+#[test]
+fn an_agent_cannot_merge_a_session_back() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let relay = AppRelay::bind(host.server.hub.clone(), Arc::new(Default::default)).expect("the agents' socket");
+        let held = relay.grant("a", SCOPE, "run", "me");
+        host.connect().await;
+        host.send(json!({"hello": {"protocol": 2, "token": held}})).await;
+        let refused = frame(&mut host).await;
+        assert_eq!(refused["error"]["code"], "invalid_token", "{refused}");
+        relay.close();
+    });
+    let finish = ops::TABLE.iter().find(|entry| entry.info.name == "finishSession");
+    let info = &finish.expect("finishSession").info;
+    assert_eq!((info.level, info.scope), (Level::Internal, None));
 }

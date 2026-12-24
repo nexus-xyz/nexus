@@ -21,8 +21,8 @@ pub use nexus_workbench::app_socket::relayed;
 /// The servers' formatting for the agents and the built-in server: `nexus_workbench::mcp_servers`, which nexus-host
 /// uses too. `McpServer` is the server in settings.json.
 pub use nexus_workbench::mcp_servers::{
-    APP_ADDRESS_VAR, APP_TOKEN_VAR, Handed, McpServer, PULL_REQUEST_TOOLS, REPLY_WAIT, SERVE_ARG, SERVICE_CALL,
-    TOKEN_VAR, URL_VAR, Values, builtin, launch, with_app_tools,
+    APP_ADDRESS_VAR, APP_TOKEN_VAR, Handed, McpServer, NEXUS_OFF_VAR, PULL_REQUEST_TOOLS, REPLY_WAIT, SERVE_ARG,
+    SERVICE_CALL, TOKEN_VAR, URL_VAR, Values, builtin, builtin_without_nexus, launch, with_app_tools,
 };
 
 /// A server as Settings shows it: which of its secrets have a value saved (never the values).

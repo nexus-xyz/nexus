@@ -15,6 +15,8 @@ export type AccountChanged = {
   removedProjects?: string[];
 };
 
+export type AccountState = "signedIn" | "apiKey" | "signedOut" | "unknown" | (string & {});
+
 export type ActionTier = "read" | "reversible" | "confirm" | (string & {});
 
 export type AddProjectArgs = {
@@ -26,6 +28,42 @@ export type AddProjectArgs = {
    * on its own computer.
    */
   picked?: boolean;
+  idempotencyKey: string;
+};
+
+/**
+ * `agent`, `model`, `effort`, `mode` and `provider` are as in `StartIntent`: the same rules fill in the agent, the mode
+ * and the provider, and refuse what the caller may not use with `start_refused`. A provider saved on the computer is
+ * refused too.
+ */
+export type AddScheduleArgs = {
+  project: string;
+  /** The first message of each run's session. */
+  prompt: string;
+  when: ScheduleTimes;
+  /** Absent or blank: the prompt's first line. */
+  title?: string | null;
+  agent?: string | null;
+  /** Absent or `default`: the agent's own at each run. */
+  model?: string | null;
+  /** Absent or `default`: the model's own at each run. */
+  effort?: string | null;
+  mode?: string | null;
+  provider?: string | null;
+  /** Each run in a new git worktree, where the project has a repository. Absent: yes. */
+  worktree?: boolean | null;
+  /** As in [`Schedule::repo`]. */
+  repo?: string | null;
+  /** Absent: on. */
+  enabled?: boolean | null;
+  /** The most runs in one day, 1 to 48. Absent: 12. */
+  runsPerDay?: number | null;
+  /** Run once after a time that Nexus missed because it was closed. Absent: yes. */
+  catchUp?: boolean | null;
+  /** Absent: `skip`. */
+  overlap?: ScheduleOverlap | null;
+  /** A run that still works after so many minutes is stopped, 1 to 1440. Absent or `0`: no limit. */
+  timeoutMinutes?: number | null;
   idempotencyKey: string;
 };
 
@@ -51,9 +89,62 @@ export type Against = {
   id: string;
 };
 
+export type AgentAbility = "signIn" | "addAccount" | "deviceCode" | "signOut" | "startOn" | "switchAccounts" | "useReset" | (string & {});
+
+/** An account that an agent can run on. */
+export type AgentAccount = {
+  /** As in the `account` of `configureSession`. Empty: the agent's own sign-in. */
+  id: string;
+  state: AccountState;
+  email?: string | null;
+  /** The plan that it is on, for people, such as `Claude Max`. */
+  plan?: string | null;
+  /** New sessions start on it while it has room. */
+  starts?: boolean;
+  /** No session moves to it near a limit. */
+  skipped?: boolean;
+  limits?: PlanLimit[];
+  /** When the agent's maker reported `limits`. Absent: the server does not know. */
+  limitsAt?: Time | null;
+  /** Resets that the person can use to clear the limits now. */
+  resets?: PlanResets | null;
+  /** Why the server could not read the account or its limits, for people. */
+  problem?: string | null;
+  /** When the sign-in ends, and the person must sign in again. */
+  endsAt?: Time | null;
+};
+
+/** What the person changes of an agent. An empty `account` is the agent's own. */
+export type AgentChange = {
+  kind: "startOn";
+  account: string;
+} | {
+  kind: "switchAccounts";
+  on: boolean;
+} | {
+  kind: "skipAccount";
+  account: string;
+  skip: boolean;
+} | {
+  kind: "signOut";
+  account: string;
+} | {
+  kind: "useReset";
+  account: string;
+};
+
 /** One time that the agent typed. It says what the agent sent, not that a command ran. */
 export type AgentInput = {
   text: string;
+};
+
+export type AgentInstall = {
+  state: InstallState;
+  version?: string | null;
+  /** The shell command that installs it, as its maker gives it. Absent when it is installed. */
+  command?: string | null;
+  /** Why it does not answer, for people. */
+  problem?: string | null;
 };
 
 /** An agent the person can pick, and its models. */
@@ -62,6 +153,55 @@ export type AgentModels = {
   agent: string;
   name: string;
   models: Model[];
+};
+
+/** One sign-in of an agent. An agent has one at a time. */
+export type AgentSignIn = {
+  id: string;
+  /** The account that it signs in. Absent: a new one, until it is signed in. */
+  account?: string | null;
+  mode: SignInMode;
+  state: SignInState;
+  /** The page to sign in on. It is always one of the agent's maker. */
+  link?: string | null;
+  /** The agent opened the page itself, in the browser of the server's computer. Else the app opens `link`. */
+  opened?: boolean;
+  /** The code that the person types on the page, in `deviceCode` mode. */
+  code?: string | null;
+  /** When `code` ends. */
+  codeEndsAt?: Time | null;
+  /** The page can show a code that the person gives back, with `continueAgentSignIn`. */
+  takesCode?: boolean;
+  /** What the agent said last, for people. After `failed`: why. */
+  message?: string | null;
+};
+
+/** An agent as the server has it. */
+export type AgentStatus = {
+  /** As in a session's `agent`. */
+  agent: string;
+  /** Its name, for people, such as `Claude Code`. */
+  name: string;
+  /** The plan that its accounts are on, for people, such as `Claude`. Absent: it runs on no plan of its own. */
+  plan?: string | null;
+  install: AgentInstall;
+  /** The server reads the agent and its accounts now. Until it is done, the rest is what it read before. */
+  checking?: boolean;
+  /** When the server last read it. Absent: it did not yet, so `install` and `accounts` say nothing. */
+  checkedAt?: Time | null;
+  /** The agent's own account comes first. */
+  accounts?: AgentAccount[];
+  /** Sessions move to another account near a limit. Absent: this agent's sessions never do. */
+  switchesAccounts?: boolean | null;
+  /** What this server can do for the agent now. Only from a server with the `agentAccounts` feature. */
+  can?: AgentAbility[];
+  /** The sign-in that runs, or the last one that ended. */
+  signIn?: AgentSignIn | null;
+};
+
+/** `agentsChanged`: every agent, each time. Replace what you have. */
+export type AgentsChanged = {
+  agents: AgentStatus[];
 };
 
 export type AnswerSessionPromptArgs = {
@@ -204,6 +344,12 @@ export type Auth = {
   expiresAt?: Time | null;
 };
 
+export type AutomaticMerge = {
+  method: MergeMethod;
+  /** Who chose it. */
+  by: string;
+};
+
 /** What a session's agent left running past its turn. */
 export type Background = {
   /** The agent waits on some of it, so the session goes on by itself. False: only commands such as a dev server run. */
@@ -246,9 +392,24 @@ export type Call = {
   };
 };
 
+export type ChangeAgentArgs = {
+  /** As in [`WatchAgentsArgs`]. */
+  machine?: string | null;
+  agent: string;
+  change: AgentChange;
+  idempotencyKey: string;
+};
+
 export type ChangeMachineArgs = {
   machine: string;
   change: MachineChange;
+  idempotencyKey: string;
+};
+
+export type ChangePullRequestArgs = {
+  session: string;
+  url: string;
+  change: PullRequestChange;
   idempotencyKey: string;
 };
 
@@ -304,6 +465,15 @@ export type ChangedFile = {
   removed: number;
   binary?: boolean;
 };
+
+export type CheckAgentsArgs = {
+  /** As in [`WatchAgentsArgs`]. */
+  machine?: string | null;
+  /** Only this agent. Absent: all of them. */
+  agent?: string | null;
+};
+
+export type CheckState = "pending" | "passed" | "failed" | "skipped" | (string & {});
 
 /** A value to pick, and its name for people. */
 export type Choice = {
@@ -369,6 +539,8 @@ export type CloseTerminalArgs = {
   idempotencyKey: string;
 };
 
+export type CodeHost = "github" | "gitlab" | (string & {});
+
 export type Commit = {
   id: string;
   subject: string;
@@ -404,6 +576,14 @@ export type ConfigureSessionArgs = {
   account?: string | null;
   /** Whether the agent may start sessions of its own. */
   orchestration?: boolean | null;
+  idempotencyKey: string;
+};
+
+export type ContinueAgentSignInArgs = {
+  /** As in [`WatchAgentsArgs`]. */
+  machine?: string | null;
+  signIn: string;
+  step: SignInStep;
   idempotencyKey: string;
 };
 
@@ -475,6 +655,15 @@ export type DeleteSessionArgs = {
   idempotencyKey: string;
 };
 
+export type DeleteSessionFileArgs = {
+  session: string;
+  /** The file itself: never a folder or a link. */
+  path: string;
+  /** The hash of the file that the person looked at, as `readSessionFile` gives it. */
+  baseSha256: string;
+  idempotencyKey: string;
+};
+
 /**
  * Text of one item (an answer or a thinking block) before its final event, which carries the same `id`.
  *
@@ -542,7 +731,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "machines" | "engineSettings" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "engineSettings" | "mergeBack" | "agents" | "agentAccounts" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -613,6 +802,21 @@ export type GetProjectCommandsArgs = {
 
 export type GetProjectSettingsArgs = {
   project: string;
+};
+
+export type GetPullRequestArgs = {
+  session: string;
+  /** One that is linked to the session. Absent: its latest. */
+  url?: string | null;
+};
+
+export type GetScheduleAnswer = {
+  schedule: Schedule;
+  prompt: string;
+};
+
+export type GetScheduleArgs = {
+  schedule: string;
 };
 
 export type GetSessionAnswer = {
@@ -772,6 +976,8 @@ export type Hunk = {
   lines: string[];
 };
 
+export type InstallState = "installed" | "missing" | "unknown" | (string & {});
+
 /** `lagged`: the server ended this subscription because the app fell behind. Watch again from `after`. */
 export type Lagged = {
   /** The session, for a subscription to one session. */
@@ -898,6 +1104,11 @@ export type ListProjectsArgs = {
    * feature.
    */
   archived?: boolean;
+};
+
+export type ListSchedulesAnswer = {
+  /** The oldest first. */
+  schedules: Schedule[];
 };
 
 /** The changed files with their hunks. `getSessionChanges` gives the totals. */
@@ -1113,12 +1324,54 @@ export type MachinesChanged = {
   removed?: string[];
 };
 
+export type MergeHow = "now" | "automatic" | "queue" | (string & {});
+
+export type MergeMethod = "merge" | "squash" | "rebase" | (string & {});
+
+/** What a merge does now, or why there is none. */
+export type MergeOffer = {
+  /** What `mergePullRequest` takes as `how`. Absent: nothing can merge now. */
+  how?: MergeHow | null;
+  /**
+   * Why nothing can merge, in sentences for the person. Empty also for one that is merged or closed, waits in the
+   * queue, or merges by itself.
+   */
+  blocked: string[];
+  /** The methods the repository allows. */
+  methods: MergeMethod[];
+  /** The one to offer first. */
+  method?: MergeMethod | null;
+  /** Somebody chose that it merges by itself once its checks pass. */
+  automatic?: AutomaticMerge | null;
+  /** It waits in the base branch's merge queue. */
+  queued?: boolean;
+  /** Its place in that queue, from 1. */
+  position?: number | null;
+};
+
+/** A merge, as the person saw and confirmed it. Any difference by now refuses it. */
+export type MergePullRequestArgs = {
+  session: string;
+  url: string;
+  /** The `head` of the page that the person saw. */
+  head: string;
+  how: MergeHow;
+  method: MergeMethod;
+  idempotencyKey: string;
+};
+
 /** One model of an agent. */
 export type Model = {
   id: string;
   name: string;
   /** The agent's default model. */
   default?: boolean;
+};
+
+/** A webhook with its token. Only this answer has the token, so show it to the person now. */
+export type NewScheduleWebhook = {
+  url: string;
+  token: string;
 };
 
 /**
@@ -1216,6 +1469,23 @@ export type PlaceChoice = {
 };
 
 export type PlaceKind = "cloud" | "local" | "server" | (string & {});
+
+/** One limit of a plan. */
+export type PlanLimit = {
+  /** For people, such as `Weekly`. */
+  label: string;
+  /** The models that it covers. Empty: the whole plan. */
+  models?: string[];
+  /** From 0 to 100. */
+  usedPercent: number;
+  resetsAt?: Time | null;
+};
+
+export type PlanResets = {
+  available: number;
+  /** When the first one expires. */
+  expiresAt?: Time | null;
+};
 
 /** A project. On an engine, a local project is a folder. A server with the `projects` feature sends the optional facts. */
 export type Project = {
@@ -1328,10 +1598,90 @@ export type PullRequest = {
   state: PullRequestState;
 };
 
+/** What the person does on a pull request, under their own name on the host. */
+export type PullRequestChange = {
+  kind: "comment";
+  body: string;
+} | {
+  kind: "reply";
+  thread: string;
+  body: string;
+} | {
+  kind: "resolve";
+  thread: string;
+} | {
+  kind: "reopen";
+  thread: string;
+} | {
+  kind: "stopAutomaticMerge";
+};
+
+export type PullRequestCheck = {
+  name: string;
+  state: CheckState;
+  /** Its page on the web. */
+  url?: string | null;
+  /** A merge needs it. Only `getPullRequest` says so. */
+  required?: boolean;
+};
+
+export type PullRequestComment = {
+  id: string;
+  author: string;
+  /** Markdown. */
+  body: string;
+  at?: Time | null;
+  url?: string | null;
+};
+
+/** One pull request, or a merge request of GitLab. */
+export type PullRequestFacts = {
+  url: string;
+  codeHost: CodeHost;
+  number: number;
+  title: string;
+  /** `draft` is an open one that is not ready for review. */
+  state: PullRequestState;
+  /** The branch it merges from. Absent: the host did not say. */
+  branch?: string | null;
+  /** The branch it merges into. */
+  base?: string | null;
+  /** What its reviews say together. Absent: the repository asks for no review. */
+  review?: ReviewDecision | null;
+  /** Whether it has conflicts with its base branch. Absent: the host still works it out. */
+  conflicts?: boolean | null;
+  /** The latest run of each check. */
+  checks: PullRequestCheck[];
+  /** The latest review of each reviewer. */
+  reviews: PullRequestReview[];
+};
+
 export type PullRequestFooter = {
   text: string;
   /** Leave it out on a repository that is not the person's own. */
   ownReposOnly?: boolean;
+};
+
+/** A pull request with its talk and its merge, read from the host for this call. */
+export type PullRequestPage = {
+  pullRequest: PullRequestFacts;
+  /** The id of its last commit. `mergePullRequest` takes it. */
+  head: string;
+  /** The comments on the whole pull request, oldest first: the last 100. */
+  comments: PullRequestComment[];
+  /** The comments on places in its diff: the first 100 threads. */
+  threads: ReviewThread[];
+  merge: MergeOffer;
+};
+
+export type PullRequestReview = {
+  /** The next review of the same person has another id. */
+  id: string;
+  author: string;
+  state: ReviewState;
+  /** Markdown. Empty for a review with no words. */
+  body: string;
+  at?: Time | null;
 };
 
 export type PullRequestState = "draft" | "open" | "merged" | "closed" | (string & {});
@@ -1523,15 +1873,42 @@ export type ResolveSessionStartAnswer = {
 export type RestoreSessionFilesAnswer = {
   /** How many files changed, or would change. */
   files: number;
+  /**
+   * New files that stay, for nothing shows that the agent made them as they are: their paths in the session's
+   * folder, 200 at most. Without it, none stays.
+   */
+  stayed?: string[];
+  /** How many stay. */
+  stayedCount?: number;
 };
 
 export type RestoreSessionFilesArgs = {
   session: string;
   /** The `turnEnd` event whose files come back: its `seq`. */
   after: Seq;
-  /** Only counts the files. */
+  /** Only counts the files, and names those that would stay. */
   dryRun?: boolean;
   idempotencyKey: string;
+};
+
+export type ReviewDecision = "approved" | "changesRequested" | "required" | (string & {});
+
+export type ReviewState = "approved" | "changesRequested" | "commented" | "dismissed" | "pending" | (string & {});
+
+export type ReviewThread = {
+  id: string;
+  /** The file, from the top of the repository. */
+  path?: string | null;
+  line?: number | null;
+  resolved: boolean;
+  /** Its lines changed since. */
+  outdated: boolean;
+  /** The person may answer it. */
+  canReply: boolean;
+  /** The person may resolve it, or open it again when it is resolved. */
+  canResolve: boolean;
+  /** Oldest first: the first 50. */
+  comments: PullRequestComment[];
 };
 
 /** A pull request that a session reviews. */
@@ -1574,6 +1951,102 @@ export type RunSessionGitArgs = {
   /** A repository inside the session's folder, by its path in `repositories` of `getSessionGit`. */
   repo?: string | null;
   idempotencyKey: string;
+};
+
+/** A schedule, without its prompt: a prompt can be long, and `getSchedule` has it. */
+export type Schedule = {
+  id: string;
+  project: string;
+  /** Absent: the project is closed. */
+  projectName?: string | null;
+  title: string;
+  agent: string;
+  /** Absent: the agent's own. */
+  model?: string | null;
+  /** Absent: the model's own. */
+  effort?: string | null;
+  mode: string;
+  provider: string;
+  worktree: boolean;
+  /** In a project that is a folder of repositories: the one that each run's worktree comes from, by its folder's name. */
+  repo?: string | null;
+  /** Absent: this version of the engine cannot read it. See `newer`. */
+  when?: ScheduleTimes | null;
+  enabled: boolean;
+  runsPerDay: number;
+  catchUp: boolean;
+  overlap: ScheduleOverlap;
+  timeoutMinutes?: number | null;
+  /** Absent: it is off, or it runs only when started. */
+  nextRunAt?: Time | null;
+  /** The last runs, the newest first. */
+  runs: ScheduleRun[];
+  /** Absent: its webhook is off. */
+  webhook?: ScheduleWebhook | null;
+  createdAt: Time;
+  /** The session whose agent added it. Absent: the person did. */
+  createdBy?: string | null;
+  /** An agent added it, and it does not run before the person turns it on. */
+  waitsForPerson?: boolean;
+  /** A newer Nexus wrote it. This one can only turn it off or delete it, and some of its facts can be missing. */
+  newer?: boolean;
+  /** The bot that runs it now. It is off here, and stays in the list so the person can find that bot. */
+  movedToBot?: string | null;
+};
+
+export type ScheduleAnswer = {
+  schedule: Schedule;
+};
+
+/** The arguments of `deleteSchedule` and `runSchedule`. */
+export type ScheduleCommandArgs = {
+  schedule: string;
+  idempotencyKey: string;
+};
+
+export type ScheduleOverlap = "skip" | "queue" | "allow" | (string & {});
+
+/** One run, or one that did not start. */
+export type ScheduleRun = {
+  at: Time;
+  trigger: ScheduleTrigger;
+  status: ScheduleRunStatus;
+  /** The session it started. */
+  session?: string | null;
+  /** Why it was skipped or failed, for the person. */
+  note?: string | null;
+};
+
+export type ScheduleRunStatus = "started" | "skipped" | "failed" | (string & {});
+
+/** When a schedule runs. Its days and its clock are those of the engine's computer. */
+export type ScheduleTimes = {
+  kind: "interval";
+  minutes: number;
+} | {
+  kind: "weekly";
+  /** `0` is Sunday and `6` is Saturday. At least one. */
+  days: number[];
+  /** Minutes after midnight: `540` is 09:00. */
+  minute: number;
+} | {
+  kind: "manual";
+};
+
+export type ScheduleTrigger = "time" | "webhook" | "now" | (string & {});
+
+/** A webhook that is on. A `POST` to its address with `Authorization: Bearer <token>` starts a run. */
+export type ScheduleWebhook = {
+  /** An address on the engine's computer, which only a program there can call. Absent: the engine does not listen yet. */
+  url?: string | null;
+};
+
+/** `schedulesChanged`: schedules in the same way as `sessionsChanged`, in one push. */
+export type SchedulesChanged = {
+  reset?: boolean;
+  schedules?: Schedule[];
+  /** The ids of schedules that are gone. */
+  removed?: string[];
 };
 
 export type SearchBy = "name" | "text" | (string & {});
@@ -1689,7 +2162,9 @@ export type SessionArgs = {
 
 /**
  * `sessionChanges`: the whole list, in pages. The first page carries `reset`, and each page but the last `more`.
- * After a change, the list comes again from a page with `reset`.
+ * After a change, the list comes again from a page with `reset`. It also comes again, maybe with nothing new in it,
+ * when git's state changed: the branch, its commits, how it stands against other branches, or the local branches.
+ * Then read `getSessionGit` again.
  */
 export type SessionChanges = {
   session: string;
@@ -1833,7 +2308,7 @@ export type SessionMerge = {
   kind: SessionMergeKind;
   /** The session's branch. */
   branch: string;
-  /** The branch of its parent. */
+  /** The branch that has its work now: of its parent, or the one the session's branch was made from. */
   into: string;
   /** The merge commit. After `merged`. */
   commit?: string | null;
@@ -2040,6 +2515,17 @@ export type SetProjectCommandsArgs = {
   idempotencyKey: string;
 };
 
+export type SetScheduleWebhookAnswer = {
+  /** Absent: the webhook is off now. */
+  webhook?: NewScheduleWebhook | null;
+};
+
+export type SetScheduleWebhookArgs = {
+  schedule: string;
+  /** `true` makes a new token each time, and the token before it stops working. */
+  on: boolean;
+};
+
 /** A chat beside a session. */
 export type SideChat = {
   id: string;
@@ -2052,6 +2538,24 @@ export type SideChat = {
   limited?: Limited | null;
 };
 
+export type SignInAgentAnswer = {
+  /** The `id` of the agent's `signIn`. */
+  signIn: string;
+};
+
+export type SignInAgentArgs = {
+  /** As in [`WatchAgentsArgs`]. */
+  machine?: string | null;
+  agent: string;
+  /** The account to sign in, or to sign in again. Empty or absent: the agent's own. */
+  account?: string | null;
+  /** Adds an account. It takes no `account`. */
+  new?: boolean;
+  /** Absent: the server picks what works on its computer. */
+  mode?: SignInMode | null;
+  idempotencyKey: string;
+};
+
 /** Whose account the engine works for from now on. */
 export type SignInEngineArgs = {
   /** Gateway's address, such as `https://gateway.example.com`. */
@@ -2060,6 +2564,20 @@ export type SignInEngineArgs = {
   token: string;
   /** The organization's slug, or its id when it has no slug. New sessions belong to it. */
   org: string;
+};
+
+export type SignInMode = "browser" | "deviceCode" | (string & {});
+
+export type SignInState = "starting" | "waiting" | "reading" | "done" | "noPlan" | "duplicate" | "cancelled" | "timedOut" | "failed" | (string & {});
+
+/** What the person does in a sign-in that is not final. */
+export type SignInStep = {
+  kind: "code";
+  code: string;
+} | {
+  kind: "deviceCode";
+} | {
+  kind: "cancel";
 };
 
 export type SleepReason = "idle" | "budget" | "longestRun" | "notEnabled" | "resize" | (string & {});
@@ -2460,6 +2978,35 @@ export type UpdateProjectArgs = {
   idempotencyKey: string;
 };
 
+/** Each absent field keeps what it has. The engine refuses the whole change or makes all of it. */
+export type UpdateScheduleArgs = {
+  schedule: string;
+  /** `false` alone always works, also with a closed project and for a schedule that a newer Nexus wrote. */
+  enabled?: boolean | null;
+  project?: string | null;
+  prompt?: string | null;
+  when?: ScheduleTimes | null;
+  /** A blank one gives the prompt's first line. */
+  title?: string | null;
+  /** Another agent does not keep the model and the effort: those were for the agent before it. */
+  agent?: string | null;
+  /** `default` gives the agent's own. */
+  model?: string | null;
+  /** `default` gives the model's own. */
+  effort?: string | null;
+  mode?: string | null;
+  provider?: string | null;
+  worktree?: boolean | null;
+  /** A blank one takes it away. */
+  repo?: string | null;
+  runsPerDay?: number | null;
+  catchUp?: boolean | null;
+  overlap?: ScheduleOverlap | null;
+  /** `0` takes the limit away. */
+  timeoutMinutes?: number | null;
+  idempotencyKey: string;
+};
+
 export type UpdateSessionArgs = {
   session: string;
   title?: string | null;
@@ -2510,6 +3057,14 @@ export type Wake = {
   setAt: Time;
   /** Why, in the agent's words. Empty: it gave no reason. */
   reason: string;
+};
+
+export type WatchAgentsArgs = {
+  /**
+   * The machine whose agents these are, as in a session's `where.machine`. Gateway needs it. An engine has only the
+   * agents of its own computer, and takes none.
+   */
+  machine?: string | null;
 };
 
 /** The answer to every `watch…` call: the new subscription's number. */
@@ -2680,11 +3235,37 @@ export interface Operations {
 
   updateEngineSettings: { args: UpdateEngineSettingsArgs; answer: EngineSettings };
 
+  listSchedules: { args: Empty; answer: ListSchedulesAnswer };
+
+  watchSchedules: { args: Empty; answer: WatchAnswer };
+
+  getSchedule: { args: GetScheduleArgs; answer: GetScheduleAnswer };
+
+  addSchedule: { args: AddScheduleArgs; answer: ScheduleAnswer };
+
+  updateSchedule: { args: UpdateScheduleArgs; answer: ScheduleAnswer };
+
+  deleteSchedule: { args: ScheduleCommandArgs; answer: Empty };
+
+  runSchedule: { args: ScheduleCommandArgs; answer: RowAnswer };
+
+  setScheduleWebhook: { args: SetScheduleWebhookArgs; answer: SetScheduleWebhookAnswer };
+
   watchAccount: { args: Empty; answer: WatchAnswer };
 
   watchMachines: { args: Empty; answer: WatchAnswer };
 
   changeMachine: { args: ChangeMachineArgs; answer: MachineAnswer };
+
+  watchAgents: { args: WatchAgentsArgs; answer: WatchAnswer };
+
+  checkAgents: { args: CheckAgentsArgs; answer: Empty };
+
+  signInAgent: { args: SignInAgentArgs; answer: SignInAgentAnswer };
+
+  continueAgentSignIn: { args: ContinueAgentSignInArgs; answer: Empty };
+
+  changeAgent: { args: ChangeAgentArgs; answer: Empty };
 
   listSessions: { args: ListSessionsArgs; answer: ListSessionsAnswer };
 
@@ -2768,6 +3349,8 @@ export interface Operations {
 
   writeSessionFile: { args: WriteSessionFileArgs; answer: WriteSessionFileAnswer };
 
+  deleteSessionFile: { args: DeleteSessionFileArgs; answer: Empty };
+
   readSessionOutput: { args: ReadSessionOutputArgs; answer: ReadSessionFileAnswer };
 
   getSessionChanges: { args: GetSessionChangesArgs; answer: GetSessionChangesAnswer };
@@ -2789,6 +3372,12 @@ export interface Operations {
   getSessionPullRequests: { args: SessionArgs; answer: SessionPullRequests };
 
   changeSessionPullRequests: { args: ChangeSessionPullRequestsArgs; answer: SessionPullRequests };
+
+  getPullRequest: { args: GetPullRequestArgs; answer: PullRequestPage };
+
+  changePullRequest: { args: ChangePullRequestArgs; answer: Empty };
+
+  mergePullRequest: { args: MergePullRequestArgs; answer: Empty };
 
   getProjectCommands: { args: GetProjectCommandsArgs; answer: ProjectCommands };
 
@@ -2990,6 +3579,98 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "listSchedules",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "watchSchedules",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": false,
+    "pushes": [
+      "schedulesChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "getSchedule",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "addSchedule",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "updateSchedule",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "deleteSchedule",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "runSchedule",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "setScheduleWebhook",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
     "name": "watchAccount",
     "level": "beta",
     "scope": "org.read",
@@ -3027,6 +3708,70 @@ export const OPERATIONS = [
       "gateway"
     ],
     "feature": "machines",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "watchAgents",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agents",
+    "idempotencyKey": false,
+    "pushes": [
+      "agentsChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "checkAgents",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agents",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "signInAgent",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentAccounts",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "continueAgentSignIn",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentAccounts",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "changeAgent",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentAccounts",
     "idempotencyKey": true,
     "pushes": []
   },
@@ -3533,6 +4278,18 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "deleteSessionFile",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "deleteFile",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
     "name": "readSessionOutput",
     "level": "internal",
     "scope": null,
@@ -3665,6 +4422,42 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "workspaceExtras",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "getPullRequest",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "pullRequests",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "changePullRequest",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "pullRequests",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "mergePullRequest",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "pullRequests",
     "idempotencyKey": true,
     "pushes": []
   },
@@ -3816,9 +4609,13 @@ export interface Pushes {
 
   projectsChanged: ProjectsChanged;
 
+  schedulesChanged: SchedulesChanged;
+
   accountChanged: AccountChanged;
 
   machinesChanged: MachinesChanged;
+
+  agentsChanged: AgentsChanged;
 
   sessionChanges: SessionChanges;
 
@@ -3880,6 +4677,21 @@ export const ERROR_CODES = [
     "meaning": "The repository could not be cloned. The message has git's reason."
   },
   {
+    "code": "sign_in_running",
+    "type": "invalid_request_error",
+    "meaning": "A sign-in of this agent runs already. Cancel it first."
+  },
+  {
+    "code": "sign_in_not_open",
+    "type": "invalid_request_error",
+    "meaning": "The agent's sign-in is over."
+  },
+  {
+    "code": "no_reset_left",
+    "type": "invalid_request_error",
+    "meaning": "The account has no reset to use."
+  },
+  {
     "code": "name_taken",
     "type": "invalid_request_error",
     "meaning": "Another session has this name."
@@ -3938,6 +4750,26 @@ export const ERROR_CODES = [
     "code": "git_failed",
     "type": "invalid_request_error",
     "meaning": "Git refused the action. `nexus.output` holds its message."
+  },
+  {
+    "code": "pull_request_not_found",
+    "type": "not_found",
+    "meaning": "No such pull request is linked to the session."
+  },
+  {
+    "code": "pull_request_changed",
+    "type": "invalid_request_error",
+    "meaning": "The pull request changed after the app read it. Show it again before a merge."
+  },
+  {
+    "code": "merge_blocked",
+    "type": "invalid_request_error",
+    "meaning": "The pull request cannot merge now. The message says why."
+  },
+  {
+    "code": "code_host_failed",
+    "type": "invalid_request_error",
+    "meaning": "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`."
   },
   {
     "code": "terminal_not_found",
