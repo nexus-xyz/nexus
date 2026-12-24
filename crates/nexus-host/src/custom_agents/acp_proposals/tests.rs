@@ -1,5 +1,12 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::{
+    path::PathBuf,
+    sync::{
+        RwLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
 
+use nexus_desktop_core::local_acp::{Registry as Folder, person_id};
 use nexus_workbench::acp_profile::setup::validate;
 
 use super::{queue::fixture_run, *};
@@ -29,26 +36,51 @@ fn proposal(name: &str) -> Proposal {
         .expect("portable proposal")
 }
 
+type Composer = Arc<Mutex<Option<String>>>;
+
+/// An account that stays current until the next read of it.
+struct FakeAccess {
+    read: Arc<AtomicU64>,
+    at: u64,
+    composer: Composer,
+}
+
+impl Access for FakeAccess {
+    fn current(&self) -> bool {
+        self.read.load(Ordering::SeqCst) == self.at
+    }
+
+    fn renew(&mut self, next: &Self) -> bool {
+        self.current() && next.current()
+    }
+
+    fn with_composer_authority<T>(&self, _: &str, action: impl FnOnce(&str) -> T) -> Option<T> {
+        self.composer.lock().unwrap().as_deref().map(action)
+    }
+}
+
 struct Fixture {
-    adapter: Arc<Adapter>,
+    adapter: Arc<Adapter<FakeAccess>>,
     read: Arc<AtomicU64>,
     installation: Uuid,
-    composer_account: AccountGateway,
+    composer: Composer,
     receiver: mpsc::Receiver<()>,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let adapter = Arc::new(Adapter::new(PathBuf::new(), mcp_setup::Slot::default()));
+        let adapter = Arc::new(Adapter::new(Setup {
+            data: PathBuf::new(),
+            registry: Folder::at(None),
+            allowed: Arc::new(|| true),
+            account_switch: Box::leak(Box::new(RwLock::new(()))),
+        }));
         let (_, receiver) = adapter.mount().unwrap();
         let fixture = Self {
             adapter,
             read: Arc::new(AtomicU64::new(1)),
             installation: Uuid::new_v4(),
-            composer_account: AccountGateway::fixture(Arc::new(nexus_desktop_gateway::Gateway::for_view_test_at(
-                super::super::runtime(),
-                "https://gateway.invalid",
-            ))),
+            composer: Composer::default(),
             receiver,
         };
         fixture.account("a");
@@ -59,14 +91,21 @@ impl Fixture {
         let _epoch = self.adapter.set_account(
             Some(AccountBinding {
                 scope: format!("https://gateway.invalid|{name}"),
-                user: local_acp::person_id(name),
+                user: person_id(name),
                 organization: name.into(),
-                composer_account: self.composer_account.clone(),
-                execution: ExecutionAuthority::from_read(self.read.clone(), self.read.load(Ordering::SeqCst)),
+                access: FakeAccess {
+                    read: self.read.clone(),
+                    at: self.read.load(Ordering::SeqCst),
+                    composer: self.composer.clone(),
+                },
                 installation: Some(self.installation),
             }),
             || {},
         );
+    }
+
+    fn composer_is(&self, id: Option<&str>) {
+        *self.composer.lock().unwrap() = id.map(str::to_owned);
     }
 
     fn authority(&self) -> Authority {
@@ -286,63 +325,23 @@ fn a_late_discard_or_completion_cannot_replace_the_same_origins_new_receipt() {
 }
 
 #[test]
-fn composer_provenance_matches_the_sign_in_and_does_not_gate_an_existing_review() {
-    const CHILD: &str = "ACP_PROPOSAL_COMPOSER_FIXTURE";
-    if std::env::var_os(CHILD).is_none() {
-        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
-            .args(["--exact", "code_run::acp_proposals::tests::composer_provenance_matches_the_sign_in_and_does_not_gate_an_existing_review"])
-            .env(CHILD, "1")
-            .output()
-            .expect("run fixture in isolation from other settings tests");
-        assert!(
-            output.status.success(),
-            "{}
-{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
-        return;
-    }
+fn a_message_box_that_left_refuses_a_new_proposal_but_not_an_existing_review() {
     let mut fixture = Fixture::new();
-    let (gateway, _) = nexus_desktop_gateway::Gateway::for_authenticated_view_test_at(
-        super::super::runtime(),
-        "https://gateway.invalid",
-        "test-auth-a",
-    );
-    let (first, _) = gateway.window();
-    let (second, _) = gateway.window();
-    let canonical: Arc<dyn crate::backend::Backend> = Arc::new(gateway);
-    // Desktop uses the app backend for both handles, even for reads from different window sides.
-    let account_for = |side: &nexus_desktop_gateway::Gateway| {
-        AccountGateway::for_credential(canonical.clone(), side.account_credential().unwrap()).unwrap()
-    };
-    fixture.composer_account = account_for(&first);
-    fixture.account("a");
-    let authority = fixture.authority();
-    let slot = &fixture.adapter.composer;
-    assert!(authority.composer_authority.is_none());
-    let foreign = AccountGateway::fixture(Arc::new(second.clone()));
-    assert!(foreign.current() && fixture.composer_account.current());
-    assert_eq!(foreign.url(), fixture.composer_account.url());
-    slot.set(&authority.scope, Some((foreign, "Personal".into())));
-    assert!(fixture.authority().composer_authority.is_none());
-    slot.set(
-        "https://gateway.invalid|other",
-        Some((fixture.composer_account.clone(), "Personal".into())),
-    );
-    assert!(fixture.authority().composer_authority.is_none());
-    slot.set(&authority.scope, Some((account_for(&second), "Personal".into())));
-    assert!(!crate::desktop_settings::writable());
+    fixture.composer_is(Some("box"));
     let admitted = fixture.authority();
-    assert!(admitted.composer_authority.is_some());
-    assert_eq!(admitted.composer_authority, slot.authority());
+    assert_eq!(admitted.composer_authority.as_deref(), Some("box"));
 
     let run = fixture_run("lead", "run", |_| true);
-    let composer = admitted.composer_authority.as_deref().unwrap();
+    let refused = fixture_run("lead", "other", |_| true);
+    assert!(
+        fixture
+            .adapter
+            .enqueue(&admitted, "another box", refused, Ok(proposal("Draft")))
+            .is_none()
+    );
     let (outcome, signal) = fixture
         .adapter
-        .enqueue(&admitted, composer, run.clone(), Ok(proposal("Draft")))
+        .enqueue(&admitted, "box", run.clone(), Ok(proposal("Draft")))
         .unwrap();
     assert!(matches!(notify_pending(outcome, &signal), Outcome::Pending));
     fixture
@@ -350,10 +349,17 @@ fn composer_provenance_matches_the_sign_in_and_does_not_gate_an_existing_review(
         .try_recv()
         .expect("the holder receives its pending proposal");
     let review = fixture.review();
-    slot.clear();
+    fixture.composer_is(None);
     let after = fixture.authority();
     assert!(after.composer_authority.is_none());
     assert!(after.same_epoch(&admitted));
+    let late = fixture_run("lead", "late", |_| true);
+    assert!(
+        fixture
+            .adapter
+            .enqueue(&admitted, "box", late, Ok(proposal("Late")))
+            .is_none()
+    );
     fixture.decline(fixture.surface(), &review).unwrap();
     assert!(matches!(fixture.status(&run), Outcome::Declined));
 }
