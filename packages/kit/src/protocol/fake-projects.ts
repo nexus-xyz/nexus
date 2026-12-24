@@ -70,7 +70,7 @@ export class FakeProjects {
 
   /** The same project again gets the folder it has. */
   private cloudCloneEnds(id: string, clone: JsonObject): void {
-    const { source, cloud } = clone;
+    const { source = "", cloud = "" } = clone;
     if (!this.all.some((kept) => kept.project.id === "pr_website")) {
       this.all.push({ project: { id: "pr_website", name: source, org: null, git: false, cloud }, pinned: false, archived: false, setup: "" });
     }
