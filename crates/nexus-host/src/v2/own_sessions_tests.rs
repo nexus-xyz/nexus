@@ -193,15 +193,11 @@ async fn a_watch_gets_the_log_and_then_what_happens() {
         events.is_some_and(|events| events.iter().any(|event| event["event"]["kind"] == "turnEnd"))
     };
     let after = pushes(&mut host, "the end of the turn", ends_turn).await;
-    let mut last = live["head"].as_u64().expect("a head");
-    for event in after
-        .iter()
-        .filter_map(|push| push["payload"]["events"].as_array())
-        .flatten()
-    {
-        assert_eq!(event["seq"], last + 1, "in order, with no gaps: {after:?}");
-        last += 1;
-    }
+    let head = live["head"].as_u64().expect("a head");
+    let events = after.iter().filter_map(|push| push["payload"]["events"].as_array());
+    let seqs: Vec<_> = events.flatten().map(|event| event["seq"].clone()).collect();
+    let next: Vec<_> = (head + 1..).take(seqs.len()).map(Value::from).collect();
+    assert_eq!(seqs, next, "in order, with no gaps");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -173,7 +173,7 @@ impl ServiceAgents {
         home: PathBuf,
         allowed: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Arc<ServiceAgents> {
-        // One per engine, and a program runs one engine.
+        // Each call leaks this one lock. That is fine: an engine calls it once in its process.
         let switch: &'static RwLock<()> = Box::leak(Box::default());
         let setup = Setup {
             data,
