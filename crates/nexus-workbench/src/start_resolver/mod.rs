@@ -16,6 +16,7 @@ mod gather;
 mod model;
 mod payer;
 pub mod rules;
+mod scheduled;
 mod workspace;
 
 pub use create::{NotStarted, Started, request_id};
@@ -29,6 +30,7 @@ use nexus_protocol::start::{
 };
 pub use payer::route_id;
 use rules::{first_agent, saved_agent, saved_mode};
+pub(crate) use scheduled::{Asked, Runner};
 
 use crate::event::{PermissionMode, SessionAgent};
 use crate::harness::{EVERY_MODE, harness};

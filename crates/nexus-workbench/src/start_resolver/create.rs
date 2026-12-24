@@ -58,7 +58,7 @@ pub fn request_id(scope: &str, key: &str) -> String {
 }
 
 /// How the engine's own start names who pays.
-fn payer(provider: Option<&str>, agent: SessionAgent) -> (Via, Option<InstanceId>) {
+pub(super) fn payer(provider: Option<&str>, agent: SessionAgent) -> (Via, Option<InstanceId>) {
     let plan = agent.coding().map(InstanceId::subscription_own);
     match provider {
         None => (Via::Nexus, None),
@@ -80,7 +80,7 @@ impl Api {
 
     /// The start of `intent` for `account`, by what `ask` reads from Gateway. `bound`: a session is on the plan account
     /// that it names already, so that account is not asked to take a new one.
-    async fn resolved(
+    pub(super) async fn resolved(
         &self,
         intent: &StartIntent,
         account: &StartAuthority,

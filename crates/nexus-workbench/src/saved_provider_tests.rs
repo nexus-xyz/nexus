@@ -223,6 +223,14 @@ async fn prove_engine_start(wb: &Workbench, project: &str, enabled: bool) {
     assert_eq!(param(gone).as_deref(), Some("provider"));
     let why = start("key:test").await.expect_err("the fixture starts no agent");
     if enabled {
+        let schedule = serde_json::json!({"project": project, "prompt": "go", "when": {"kind": "manual"},
+            "agent": "claude", "provider": "key:test", "idempotencyKey": "schedule"});
+        let schedule = engine
+            .add_schedule(serde_json::from_value(schedule).expect("a schedule"))
+            .await;
+        // A schedule keeps no saved provider, so its runs would go to another payer.
+        assert_eq!(param(schedule.expect_err("a refusal")).as_deref(), Some("provider"));
+        assert!(wb.schedules().expect("schedules").is_empty());
         // It got as far as the launch, whose fixture checks the provider. The draft comes back, as from the form.
         let failed = "The local provider could not start. Check it in Settings.";
         assert!(

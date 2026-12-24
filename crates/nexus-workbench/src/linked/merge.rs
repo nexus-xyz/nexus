@@ -67,16 +67,27 @@ pub fn merged_notice(title: &str, branch: &str, into: &str) -> String {
     format!("Merged subsession \"{title}\" ({branch}) into {into}.")
 }
 
-/// Where a merge goes: the folder where the parent works, and the repository the subsession's branch lives in, which
-/// must be the same one.
-struct Target {
-    dir: PathBuf,
-    branch: String,
-    child_dir: Option<PathBuf>,
-    title: String,
+/// Where a merge goes: the folder where the parent works, or the project's, and the repository the session's branch
+/// lives in, which must be the same one.
+pub(super) struct Target {
+    pub(super) dir: PathBuf,
+    pub(super) branch: String,
+    pub(super) child_dir: Option<PathBuf>,
+    pub(super) title: String,
+    /// Whose folder `dir` is, as a refusal starts: `The parent's folder`.
+    pub(super) folder: &'static str,
+    /// The one branch that may be checked out in `dir`. None: any.
+    pub(super) onto: Option<String>,
+    pub(super) message: String,
 }
 
 impl Workbench {
+    /// Merges the branch of session `id`, which has no parent, into the one it was made from. What it refuses changes
+    /// nothing. See the module `merge_back`.
+    pub async fn merge_back(&self, id: &str) -> Result<MergeOutcome> {
+        super::merge_back::merge_back(self, id).await
+    }
+
     /// Merges subsession `child_id`'s branch into the branch checked out where its parent works: the parent's
     /// worktree, else the repository the subsession's worktree was made from (its project's folder, or the repository
     /// chosen in a folder of several). Refusals change nothing; a conflict is aborted. See the module's doc.
@@ -158,7 +169,7 @@ impl Workbench {
     }
 
     /// Whether session `id`'s agent is in a turn: running, starting, or waiting on an approval.
-    fn in_turn(&self, id: &str) -> Result<bool> {
+    pub(super) fn in_turn(&self, id: &str) -> Result<bool> {
         let live = self.live(id).is_some_and(|live| !live.state().turns.is_empty());
         Ok(live || self.record(id)?.summary.status.busy())
     }
@@ -220,6 +231,9 @@ impl Workbench {
             branch: worktree.branch.clone(),
             child_dir: (!worktree.removed).then(|| PathBuf::from(&worktree.path)),
             title: summary.title.clone(),
+            folder: "The parent's folder",
+            onto: None,
+            message: merge_message(&summary.title, &worktree.branch),
         })
     }
 }
@@ -261,14 +275,22 @@ fn merging(dir: &Path) -> bool {
     git::git(dir, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok_and(|head| !head.is_empty())
 }
 
+/// A folder's name inside a sentence.
+fn lower(folder: &str) -> String {
+    folder.replacen("The", "the", 1)
+}
+
 /// The merge itself, on a blocking thread: the checks only git can answer, then `git merge --no-ff`.
-fn merge_into(target: &Target) -> Result<MergeOutcome> {
+pub(super) fn merge_into(target: &Target) -> Result<MergeOutcome> {
     let _one = MERGING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Target {
         dir,
         branch,
         child_dir,
         title,
+        folder,
+        onto,
+        message,
     } = target;
     git::check_ref_arg("branch", branch)?;
     if let Some(child_dir) = child_dir.as_deref().filter(|dir| dir.exists()) {
@@ -282,22 +304,30 @@ fn merge_into(target: &Target) -> Result<MergeOutcome> {
         }
     }
     if !dir.exists() {
-        return Err("The parent's folder is gone.".into());
+        return Err(format!("{folder} is gone."));
     }
-    let into = git::checked_out(dir).ok_or_else(|| {
-        "The parent's folder has no branch checked out (a detached HEAD). Check one out, then merge.".to_string()
-    })?;
+    let into = git::checked_out(dir)
+        .ok_or_else(|| format!("{folder} has no branch checked out (a detached HEAD). Check one out, then merge."))?;
     if &into == branch {
-        return Err(format!("The parent's folder has {branch} itself checked out."));
+        return Err(format!("{folder} has {branch} itself checked out."));
+    }
+    if let Some(onto) = onto.as_ref().filter(|onto| **onto != into) {
+        return Err(format!(
+            "This session's work goes into {onto}, and {} has {into} checked out. Switch it to {onto}, then merge.",
+            lower(folder)
+        ));
     }
     if merging(dir) {
-        return Err("A merge is already under way in the parent's folder. Finish or abort it first.".into());
+        return Err(format!(
+            "A merge is already under way in {}. Finish or abort it first.",
+            lower(folder)
+        ));
     }
     let changed = git::git(dir, &["diff-index", "--name-only", "HEAD", "--"])?;
     let changed = changed.lines().filter(|line| !line.is_empty()).count();
     if changed > 0 {
         return Err(format!(
-            "The parent's folder has uncommitted changes in {changed} {}. Commit or stash them, then merge.",
+            "{folder} has uncommitted changes in {changed} {}. Commit or stash them, then merge.",
             if changed == 1 { "file" } else { "files" }
         ));
     }
@@ -310,8 +340,7 @@ fn merge_into(target: &Target) -> Result<MergeOutcome> {
             into,
         });
     }
-    let message = merge_message(title, branch);
-    match git::git(dir, &["merge", "--no-ff", "--no-edit", "-m", &message, &local]) {
+    match git::git(dir, &["merge", "--no-ff", "--no-edit", "-m", message, &local]) {
         Ok(_) => {
             let commit = git::git(dir, &["rev-parse", "HEAD"])?;
             Ok(MergeOutcome::Merged {
@@ -327,7 +356,7 @@ fn merge_into(target: &Target) -> Result<MergeOutcome> {
                 .filter(|line| !line.is_empty())
                 .map(String::from)
                 .collect();
-            abort(dir)?;
+            abort(dir, folder)?;
             if paths.is_empty() {
                 Err(format!("git refused the merge: {error}"))
             } else {
@@ -342,7 +371,7 @@ fn merge_into(target: &Target) -> Result<MergeOutcome> {
 }
 
 /// Leaves `dir` as it was before a merge that failed: `git merge --abort`, else `git reset --merge`.
-fn abort(dir: &Path) -> Result<()> {
+fn abort(dir: &Path, folder: &str) -> Result<()> {
     if !merging(dir) {
         return Ok(());
     }
@@ -350,7 +379,10 @@ fn abort(dir: &Path) -> Result<()> {
         return Ok(());
     }
     git::git(dir, &["reset", "--merge"]).map(|_| ()).map_err(|error| {
-        format!("The merge failed and could not be undone: {error}. Run git merge --abort in the parent's folder.")
+        format!(
+            "The merge failed and could not be undone: {error}. Run git merge --abort in {}.",
+            lower(folder)
+        )
     })
 }
 
