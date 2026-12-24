@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -294,6 +295,7 @@ pub(super) struct Host {
     stop: watch::Sender<bool>,
     root: tempfile::TempDir,
     folder: std::path::PathBuf,
+    claude: Arc<AtomicBool>,
 }
 
 /// The folder that a scenario adds as a project. No session works there: the sessions here have no project.
@@ -303,6 +305,11 @@ impl Host {
     /// Where every session's agent works.
     pub(super) fn folder(&self) -> &std::path::Path {
         &self.folder
+    }
+
+    /// The computer has Claude Code from here on. A schedule needs an agent that is installed.
+    pub(super) fn install_claude(&self) {
+        self.claude.store(true, Ordering::Relaxed);
     }
 
     fn shells(&self) -> &Shells {
@@ -326,6 +333,8 @@ impl Host {
         let config = Config {
             scope: SCOPE.into(),
             terminal: true,
+            // A free port, so a schedule can have a webhook.
+            trigger_port: Some(0),
             accounts: Some(root.path().join("accounts")),
             ..Config::default()
         };
@@ -335,14 +344,13 @@ impl Host {
         let folder = home.join("folder");
         std::fs::create_dir(&folder).expect("a folder");
         std::fs::create_dir(home.join(NEW_PROJECT)).expect("a folder");
+        let machine = BareMachine::new(HeadlessMachine {
+            home: home.clone(),
+            host: host.clone(),
+        });
+        let claude = machine.claude();
         let server = Server {
-            api: Api::new(
-                workbench,
-                Arc::new(BareMachine::new(HeadlessMachine {
-                    home: home.clone(),
-                    host: host.clone(),
-                })),
-            ),
+            api: Api::new(workbench, Arc::new(machine)),
             hub,
             token: token.into(),
             info: HostInfo {
@@ -369,6 +377,7 @@ impl Host {
             stop: watch::channel(false).0,
             folder,
             root,
+            claude,
         }
     }
 
@@ -664,6 +673,9 @@ fn the_host_plays_every_scenario_it_offers() {
         scenario.steps = without_older(scenario.steps);
         on_a_still_clock(async {
             let mut host = Host::new(scenario.setup.token.as_deref().unwrap_or("the-token"));
+            if scenario.name == "schedules" {
+                host.install_claude();
+            }
             if let Err(error) = play(&scenario, &mut host).await {
                 failures.push(error);
             }

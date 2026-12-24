@@ -164,6 +164,7 @@ impl Client {
             name if name == ops::GetPullRequest::INFO.name => self.pull_request(call).await,
             name if name == ops::ListFolders::INFO.name => self.folders(call).await,
             name if name == ops::GetProjectSettings::INFO.name => self.project_settings(call).await,
+            name if super::schedules::CALLS.contains(&name) => self.schedules(call).await,
             name if super::extras::READS.contains(&name) => self.read_extras(call).await,
             name if super::workspace::is_read(name) => self.read_workspace(call).await,
             name => Err(ErrorObject::new(

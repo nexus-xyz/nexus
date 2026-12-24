@@ -855,6 +855,8 @@ pub struct Store {
     /// Where `open_sessions` lives when it is not in `db`.
     ledger: Option<Connection>,
     persistent: bool,
+    /// Moves when a schedule changed, or the name of a project that can have some.
+    schedule_news: tokio::sync::watch::Sender<()>,
 }
 
 impl Store {
@@ -898,6 +900,7 @@ impl Store {
             target: Arc::new(target),
             ledger: None,
             persistent: true,
+            schedule_news: Default::default(),
         })
     }
 
@@ -1119,6 +1122,7 @@ impl Store {
             target: Arc::new(target),
             ledger,
             persistent,
+            schedule_news: Default::default(),
         })
     }
 
@@ -1140,6 +1144,7 @@ impl Store {
             target: self.target.clone(),
             ledger: None,
             persistent: self.persistent,
+            schedule_news: self.schedule_news.clone(),
         })
     }
 
@@ -1293,6 +1298,7 @@ impl Store {
         self.db
             .execute("delete from schedules where project_id = ?1", [id])
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
     }
 
@@ -1321,6 +1327,7 @@ impl Store {
         self.db
             .execute("update projects set name = ?2 where id = ?1", params![id, name])
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
     }
 
@@ -1595,7 +1602,17 @@ impl Store {
                 [id],
             )
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
+    }
+
+    /// Tells whoever follows the schedules ([`Store::schedule_news`]) to read them again.
+    pub(crate) fn schedules_moved(&self) {
+        self.schedule_news.send_replace(());
+    }
+
+    pub(crate) fn schedule_news(&self) -> tokio::sync::watch::Receiver<()> {
+        self.schedule_news.subscribe()
     }
 
     /// The local bot runs this app holds in `scope` ([`crate::schedules::local_bots`]), oldest claim first.
@@ -1653,6 +1670,7 @@ impl Store {
                 params![schedule.id, scope, schedule.project_id, body],
             )
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
     }
 
@@ -1660,6 +1678,7 @@ impl Store {
         self.db
             .execute("delete from schedules where id = ?1", [id])
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
     }
 
@@ -3907,6 +3926,7 @@ mod tests {
             target: Arc::new(Target::Memory(String::new())),
             ledger: None,
             persistent: false,
+            schedule_news: Default::default(),
         };
         old.insert_thread(&record("a", "org1"))?;
         // Written straight to the log, the way a version without the index did.
