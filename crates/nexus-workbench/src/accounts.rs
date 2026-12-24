@@ -455,6 +455,20 @@ pub fn remove_with_sign_out(
     std::fs::remove_dir_all(dir).map_err(|error| format!("Could not remove the account's folder: {error}"))
 }
 
+impl crate::Workbench {
+    /// The accounts and rotation of `agent` as they are now. None: its sessions know one login only.
+    pub fn account_choice_of(&self, agent: SessionAgent) -> Option<Choice> {
+        self.accounts_root().ok()?;
+        let rotation = self.rotation_of(agent)?;
+        Some(Choice {
+            agent,
+            account: rotation.active.clone(),
+            rotate: !rotation.manual,
+            skip: rotation.skip.clone(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

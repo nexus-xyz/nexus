@@ -407,10 +407,12 @@ impl AgentFiles {
     /// ([`nexus_credentials::machine_key::CLI_REDACTION_FIELD`]): the CLI then has the host redact the known secret
     /// values in each write's body before it sends it, and refuses the write when the host cannot.
     ///
+    /// Without a `token`, the CLI is signed out: Gateway refused the session's tools key.
+    ///
     /// It does nothing on a person's own server, when `NEXUS_CONFIG` is set, or when the person signed the CLI in
     /// on the machine themselves (`~/.nexus/factory/config.json` has a key). The file is written at each start, so a
     /// replaced key applies to the next session. The CLI's own fields in it (its chat session) stay.
-    pub fn nexus_cli(&self, gateway: &str, token: &str, env: &mut HashMap<String, String>) {
+    pub fn nexus_cli(&self, gateway: &str, token: Option<&str>, env: &mut HashMap<String, String>) {
         use nexus_client::config;
         if crate::cloud::CloudFile::load(&self.root.join(CLOUD_FILE)).is_none()
             || env.get(NEXUS_CONFIG).is_some_and(|path| !path.is_empty())
@@ -425,7 +427,7 @@ impl AgentFiles {
         let path = self.root.join(CLI_CONFIG_PATH);
         let mut cli = config::load_config(&path, &|_| None);
         cli.url = gateway.trim_end_matches('/').to_string();
-        cli.api_key = Some(token.to_string());
+        cli.api_key = token.map(String::from);
         cli.kind = Some("api".into());
         if self.cli_redaction && self.history_secrets.is_some() {
             cli.extra.insert(
@@ -1046,7 +1048,7 @@ mod tests {
         let files = AgentFiles::new(dir.join("host"));
         let launch = |files: &AgentFiles, token: &str| {
             let mut env = HashMap::from([("HOME".to_string(), home.to_string_lossy().into_owned())]);
-            files.nexus_cli("https://gw.test/", token, &mut env);
+            files.nexus_cli("https://gw.test/", Some(token), &mut env);
             env
         };
         assert!(
@@ -1085,8 +1087,14 @@ mod tests {
             (Some("nk_2"), Some("chat_1"))
         );
 
+        // Gateway refused the session's tools key: the file from the last start loses its key.
+        let mut signed_out = HashMap::from([("HOME".to_string(), home.to_string_lossy().into_owned())]);
+        files.nexus_cli("https://gw.test", None, &mut signed_out);
+        assert!(signed_out.contains_key("NEXUS_CONFIG"));
+        assert!(!std::fs::read_to_string(&path).unwrap_or_default().contains("nk_2"));
+
         let mut set = HashMap::from([("NEXUS_CONFIG".to_string(), "/elsewhere.json".to_string())]);
-        files.nexus_cli("https://gw.test", "nk_3", &mut set);
+        files.nexus_cli("https://gw.test", Some("nk_3"), &mut set);
         assert_eq!(set["NEXUS_CONFIG"], "/elsewhere.json");
 
         let _ = std::fs::create_dir_all(home.join(".nexus/factory"));
@@ -1114,7 +1122,7 @@ mod tests {
         let home = dir.join("home").to_string_lossy().into_owned();
         let saved = |files: &AgentFiles| {
             let mut env = HashMap::from([("HOME".to_string(), home.clone())]);
-            files.nexus_cli("https://gw.test", "nk_1", &mut env);
+            files.nexus_cli("https://gw.test", Some("nk_1"), &mut env);
             let text = std::fs::read_to_string(root.join(CLI_CONFIG_PATH)).unwrap_or_default();
             serde_json::from_str::<Value>(&text).unwrap_or_default()
         };

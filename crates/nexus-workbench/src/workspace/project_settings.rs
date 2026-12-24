@@ -1,7 +1,6 @@
 //! The core protocol's `projectSettings` operations. The handlers of the older `wb_project_*` calls do the work.
 
 use nexus_protocol::project_settings::{ProjectSettings, UpdateProjectArgs};
-use nexus_protocol::rows::Project;
 
 use super::{Found, Problem};
 use crate::Workbench;
@@ -18,12 +17,7 @@ impl Workbench {
             setup: self.project_setup(id).map_err(failed)?,
             pinned: project.pinned,
             archived: project.archived,
-            project: Project {
-                id: project.id,
-                name: project.name,
-                org: None,
-                ..Project::default()
-            },
+            project: crate::project_rows::project_row(project),
         })
     }
 

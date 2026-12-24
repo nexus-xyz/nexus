@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::agent_work::*;
+use crate::agents::*;
 use crate::args::*;
 use crate::delete_file::*;
 use crate::extras::*;
@@ -13,6 +14,7 @@ use crate::folders::*;
 use crate::machines::*;
 use crate::project_settings::*;
 use crate::projects::*;
+use crate::pull_requests::*;
 use crate::related::*;
 use crate::requests::*;
 use crate::start::*;
@@ -143,11 +145,14 @@ const WORKSPACE: Option<&str> = Some("workspace");
 const FULL_WORKSPACE: Option<&str> = Some("fullWorkspace");
 const WORKSPACE_EXTRAS: Option<&str> = Some("workspaceExtras");
 const AGENT_WORK: Option<&str> = Some("agentWork");
+const PULL_REQUESTS: Option<&str> = Some("pullRequests");
 const DELETE_FILE: Option<&str> = Some("deleteFile");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
 const PROJECTS: Option<&str> = Some("projects");
 const MACHINES: Option<&str> = Some("machines");
+const AGENTS: Option<&str> = Some("agents");
+const AGENT_ACCOUNTS: Option<&str> = Some("agentAccounts");
 const TERMINALS: Option<&str> = Some("terminals");
 const SESSION_CARDS: Option<&str> = Some("sessionCards");
 const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
@@ -219,6 +224,28 @@ operations! {
     /// Wakes a cloud machine, puts it to sleep, or keeps it awake.
     ChangeMachine = "changeMachine" (ChangeMachineArgs => MachineAnswer) {
         scope: None, level: Internal, servers: Gateway, feature: MACHINES, changes_state: true, pushes: []
+    }
+    /// The coding agents of the server, their accounts and what is left of their plans, then each change.
+    WatchAgents = "watchAgents" (WatchAgentsArgs => WatchAnswer) {
+        scope: None, level: Internal, servers: Both, feature: AGENTS, changes_state: false,
+        pushes: ["agentsChanged", "lagged", "subscriptionEnded"]
+    }
+    // It changes nothing that the person has. The server reads again what it can read at any time.
+    /// Reads the agents and their accounts again now.
+    CheckAgents = "checkAgents" (CheckAgentsArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: AGENTS, changes_state: false, pushes: []
+    }
+    /// Starts the sign-in of an agent's account. The agent's `signIn` says how it goes.
+    SignInAgent = "signInAgent" (SignInAgentArgs => SignInAgentAnswer) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_ACCOUNTS, changes_state: true, pushes: []
+    }
+    /// Gives a sign-in the code from its page, starts it again with a device code, or cancels it.
+    ContinueAgentSignIn = "continueAgentSignIn" (ContinueAgentSignInArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_ACCOUNTS, changes_state: true, pushes: []
+    }
+    /// Picks the account of new sessions, sets how sessions move between accounts, signs one out, or uses a reset.
+    ChangeAgent = "changeAgent" (ChangeAgentArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_ACCOUNTS, changes_state: true, pushes: []
     }
     /// A page of session rows.
     ListSessions = "listSessions" (ListSessionsArgs => ListSessionsAnswer) {
@@ -423,7 +450,7 @@ operations! {
         scope: Some("workspace.read"), level: Beta, servers: Both, feature: FULL_WORKSPACE, changes_state: false,
         pushes: []
     }
-    /// The changed files, then the list again on each change.
+    /// The changed files, then the list again after each change of a file or of git's state, such as a push.
     WatchSessionChanges = "watchSessionChanges" (WatchSessionChangesArgs => WatchAnswer) {
         scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
         pushes: ["sessionChanges", "lagged", "subscriptionEnded"]
@@ -456,6 +483,21 @@ operations! {
     /// Links pull requests to a session, takes them off, or says that one merged.
     ChangeSessionPullRequests = "changeSessionPullRequests" (ChangeSessionPullRequestsArgs => SessionPullRequests) {
         scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: true,
+        pushes: []
+    }
+    /// A session's pull request on its code host now: checks, reviews, comments, and what a merge does.
+    GetPullRequest = "getPullRequest" (GetPullRequestArgs => PullRequestPage) {
+        scope: None, level: Internal, servers: Both, feature: PULL_REQUESTS, changes_state: false,
+        pushes: []
+    }
+    /// Comments, answers, resolves or opens a review thread, or stops an automatic merge.
+    ChangePullRequest = "changePullRequest" (ChangePullRequestArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: PULL_REQUESTS, changes_state: true,
+        pushes: []
+    }
+    /// Merges a pull request as the person confirmed it. Only the person's own app may call it.
+    MergePullRequest = "mergePullRequest" (MergePullRequestArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: PULL_REQUESTS, changes_state: true,
         pushes: []
     }
     /// The shell commands that the person keeps for a project.
@@ -552,6 +594,7 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
         g.subschema_for::<crate::session::AccountChanged>()
     }),
     ("machinesChanged", |g| g.subschema_for::<MachinesChanged>()),
+    ("agentsChanged", |g| g.subschema_for::<AgentsChanged>()),
     ("sessionChanges", |g| g.subschema_for::<SessionChanges>()),
     ("terminalOutput", |g| g.subschema_for::<TerminalOutput>()),
     ("terminalExit", |g| g.subschema_for::<TerminalExit>()),

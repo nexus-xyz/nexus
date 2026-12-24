@@ -1,0 +1,267 @@
+//! The agents of this computer on version 2: when the host reads them, and what an app sees of a read. A stand-in
+//! answers each read, so nothing starts here. `tests/agents.rs` reads real processes.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use nexus_client::local_agents::{LocalAgent, Login};
+use nexus_protocol::conformance::{AsyncTarget, Received};
+use nexus_workbench::event::SessionAgent;
+use nexus_workbench::plans::{Limit, NoReading, PlanUsage, Resets};
+use serde_json::{Value, json};
+
+use super::agents::{Agents, Ask, Reading};
+use super::conformance_tests::{Host, on_a_still_clock};
+use super::watch_tests::{call, frame, made};
+use crate::server::Peer;
+
+fn local(agent: SessionAgent, login: Option<Login>) -> LocalAgent {
+    LocalAgent {
+        agent: agent.as_str().into(),
+        installed: login.is_some(),
+        path: None,
+        version: login.is_some().then(|| "2.1.0".into()),
+        installation: None,
+        login,
+        plan: None,
+        problem: None,
+    }
+}
+
+fn missing(agent: SessionAgent) -> Reading {
+    Reading {
+        local: local(agent, None),
+        plans: Vec::new(),
+    }
+}
+
+/// A computer that has none of the agents.
+pub(super) fn none_installed() -> Agents {
+    Agents::read_by(Arc::new(|_, agent, _| missing(agent)))
+}
+
+fn plan(account: Option<&str>, email: &str, used: &[f64]) -> PlanUsage {
+    let limits = used.iter().map(|used| Limit {
+        models: Vec::new(),
+        label: "Weekly".into(),
+        used_percent: *used,
+        resets_at: Some(1_766_000_000_000),
+    });
+    let read = json!({"agent": "codex", "account": account, "email": email, "plan": "plus", "signedIn": true,
+        "active": false, "limits": limits.collect::<Vec<_>>(), "error": null});
+    serde_json::from_value(read).expect("a reading")
+}
+
+/// What Codex answers next, and each read that asked it.
+#[derive(Clone, Default)]
+struct Codex(Arc<Mutex<(Vec<PlanUsage>, Vec<Ask>)>>);
+
+impl Codex {
+    fn says(&self, plans: Vec<PlanUsage>) {
+        self.0.lock().expect("the stand-in").0 = plans;
+    }
+
+    fn asked(&self) -> Vec<Ask> {
+        std::mem::take(&mut self.0.lock().expect("the stand-in").1)
+    }
+
+    /// A host with this Codex and no other agent, and an app that said hello.
+    async fn host(&self) -> Host {
+        let mut host = made(&[], json!({})).await;
+        self.moves_in(&mut host);
+        host.connect().await;
+        host.send(json!({"hello": {"protocol": 2, "token": "t"}})).await;
+        let features = frame(&mut host).await["hello"]["features"].take();
+        assert!(features.as_array().expect("features").contains(&json!("agents")));
+        host
+    }
+
+    fn moves_in(&self, host: &mut Host) {
+        let codex = self.clone();
+        let server = Arc::get_mut(&mut host.server).expect("no client yet");
+        server.hub.agents = Agents::read_by(Arc::new(move |_, agent, ask| {
+            if agent != SessionAgent::Codex {
+                return missing(agent);
+            }
+            let mut held = codex.0.lock().expect("the stand-in");
+            held.1.push(ask);
+            Reading {
+                local: local(agent, Some(Login::Plan)),
+                plans: held.0.clone(),
+            }
+        }));
+    }
+}
+
+/// The last list that the app got, once no other comes.
+async fn agents(host: &mut Host) -> Vec<Value> {
+    let mut last = None;
+    while let Received::Frame(mut push) = host.receive().await {
+        if push["event"] == "agentsChanged" {
+            last = Some(push["payload"]["agents"].take());
+        }
+    }
+    let last = last.expect("a list of agents");
+    last.as_array().expect("a list").clone()
+}
+
+fn named<'a>(agents: &'a [Value], name: &str) -> &'a Value {
+    let found = agents.iter().find(|agent| agent["agent"] == name);
+    found.unwrap_or_else(|| panic!("no {name} in {agents:?}"))
+}
+
+async fn quiet(host: &mut Host) {
+    let next = host.receive().await;
+    assert!(matches!(next, Received::Quiet), "{next:?}");
+}
+
+#[test]
+fn an_app_sees_what_is_installed_who_is_signed_in_and_what_is_left() {
+    on_a_still_clock(async {
+        let codex = Codex::default();
+        let mut own = plan(None, "ana@example.com", &[99.7]);
+        own.resets = Some(Resets {
+            available: 2,
+            expires_at: None,
+        });
+        let mut extra = plan(Some("a_1"), "", &[]);
+        (extra.email, extra.plan, extra.signed_in) = (None, None, false);
+        extra.no_reading = Some(NoReading::SignedOut);
+        codex.says(vec![own, extra]);
+        let mut host = codex.host().await;
+        assert_eq!(call(&mut host, "watchAgents", json!({})).await["ok"], json!({"sub": 1}));
+
+        let agents = agents(&mut host).await;
+        let codex = named(&agents, "codex");
+        assert_eq!(codex["plan"], "ChatGPT");
+        assert_eq!(codex["install"], json!({"state": "installed", "version": "2.1.0"}));
+        assert!(codex["checkedAt"].is_string() && codex["checking"].is_null(), "{codex}");
+        let own = &codex["accounts"][0];
+        assert_eq!(
+            (&own["id"], &own["state"], &own["starts"]),
+            (&json!(""), &json!("signedIn"), &json!(true))
+        );
+        assert_eq!(
+            (&own["email"], &own["plan"]),
+            (&json!("ana@example.com"), &json!("ChatGPT Plus"))
+        );
+        // Something is left, so it is not 100.
+        let limit = json!([{"label": "Weekly", "usedPercent": 99, "resetsAt": "2025-12-17T19:33:20.000Z"}]);
+        assert_eq!((&own["limits"], &own["resets"]), (&limit, &json!({"available": 2})));
+        let extra = json!({"id": "a_1", "state": "signedOut"});
+        assert_eq!(codex["accounts"][1], extra);
+
+        let claude = named(&agents, "claude");
+        assert_eq!(claude["install"]["state"], "missing");
+        assert!(
+            claude["install"]["command"]
+                .as_str()
+                .is_some_and(|command| !command.is_empty())
+        );
+        assert_eq!(claude["accounts"], Value::Null);
+    });
+}
+
+/// Claude Code says nothing of its limits during a turn, and a check can fail. That is no plan with room.
+#[test]
+fn a_read_that_brings_no_limits_keeps_the_last_ones() {
+    on_a_still_clock(async {
+        let codex = Codex::default();
+        codex.says(vec![plan(None, "ana@example.com", &[80.0])]);
+        let mut host = codex.host().await;
+        call(&mut host, "watchAgents", json!({})).await;
+        let before = named(&agents(&mut host).await, "codex").clone();
+
+        let mut silent = plan(None, "ana@example.com", &[]);
+        silent.unavailable = true;
+        codex.says(vec![silent.clone()]);
+        call(&mut host, "checkAgents", json!({"agent": "codex"})).await;
+        let after = named(&agents(&mut host).await, "codex").clone();
+        assert_eq!(after["accounts"][0]["limits"], before["accounts"][0]["limits"]);
+        assert_eq!(
+            after["accounts"][0]["limitsAt"], before["checkedAt"],
+            "it says how old they are"
+        );
+
+        // Another person's limits are not these.
+        silent.email = Some("ben@example.com".into());
+        codex.says(vec![silent]);
+        call(&mut host, "checkAgents", json!({"agent": "codex"})).await;
+        let other = named(&agents(&mut host).await, "codex").clone();
+        assert_eq!(other["accounts"][0]["limits"], Value::Null, "{other}");
+    });
+}
+
+#[test]
+fn the_host_reads_them_while_an_app_watches_and_when_the_person_asks() {
+    on_a_still_clock(async {
+        let codex = Codex::default();
+        codex.says(vec![plan(None, "ana@example.com", &[1.0])]);
+        let mut host = codex.host().await;
+        host.settle().await;
+        assert_eq!(codex.asked(), [], "nobody watches");
+
+        call(&mut host, "watchAgents", json!({})).await;
+        agents(&mut host).await;
+        assert_eq!(codex.asked(), [Ask::Watch]);
+        // A second app soon after gets the same read.
+        call(&mut host, "watchAgents", json!({})).await;
+        agents(&mut host).await;
+        assert_eq!(codex.asked(), []);
+
+        call(&mut host, "checkAgents", json!({})).await;
+        agents(&mut host).await;
+        assert_eq!(codex.asked(), [Ask::Check]);
+
+        host.advance(Duration::from_secs(301).as_millis() as u64).await;
+        host.settle().await;
+        assert_eq!(codex.asked(), [Ask::Watch], "one read for both");
+        agents(&mut host).await;
+
+        for sub in [1, 2] {
+            call(&mut host, "unwatch", json!({"sub": sub})).await;
+        }
+        host.advance(Duration::from_secs(900).as_millis() as u64).await;
+        host.settle().await;
+        assert_eq!(codex.asked(), [], "nobody watches");
+        quiet(&mut host).await;
+    });
+}
+
+#[test]
+fn a_host_has_the_agents_of_its_own_computer_only() {
+    on_a_still_clock(async {
+        let mut host = Codex::default().host().await;
+        for (name, args, param) in [
+            ("watchAgents", json!({"machine": "cm_1"}), "machine"),
+            ("checkAgents", json!({"machine": "cm_1"}), "machine"),
+            ("checkAgents", json!({"agent": "never"}), "agent"),
+        ] {
+            let error = call(&mut host, name, args).await["error"].take();
+            assert_eq!(
+                (&error["code"], &error["param"]),
+                (&json!("invalid_request"), &json!(param))
+            );
+        }
+        quiet(&mut host).await;
+    });
+}
+
+#[test]
+fn an_app_through_gateway_sees_none_of_a_signed_out_service() {
+    on_a_still_clock(async {
+        let codex = Codex::default();
+        let mut host = made(&[], json!({})).await;
+        codex.moves_in(&mut host);
+        host.signs_out();
+        host.peer = Peer::Relayed;
+        host.connect().await;
+        host.send(json!({"hello": {"protocol": 2, "token": "t"}})).await;
+        frame(&mut host).await;
+        for name in ["watchAgents", "checkAgents"] {
+            let answer = call(&mut host, name, json!({})).await;
+            assert_eq!(answer["error"]["code"], "engine_signed_out", "{answer}");
+        }
+        assert_eq!(codex.asked(), []);
+    });
+}
