@@ -35,6 +35,7 @@ import {
   type ServerHello,
   type SessionChanges,
   type SessionsChanged,
+  type SharedMemoryChanged,
   type UiRequest,
   type WatchAgentsArgs,
   type WatchSessionChangesArgs,
@@ -103,7 +104,7 @@ export type Status =
 /** Calls about the connection they go out on. On the next one they mean something else, or nothing. */
 const OF_ONE_CONNECTION = new Set<string>([
   "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchAgents", "watchMachines", "watchProjects",
-  "watchSession", "watchSessionChanges", "watchSessions", "watchTerminal",
+  "watchSession", "watchSessionChanges", "watchSessions", "watchSharedMemory", "watchTerminal",
 ] satisfies OperationName[]);
 const READS = new Set<string>(
   OPERATIONS.filter((operation) => !operation.idempotencyKey && !OF_ONE_CONNECTION.has(operation.name)).map(({ name }) => name),
@@ -216,6 +217,14 @@ export class Client {
   /** Watches the coding agents of a server. Each push brings them all. */
   watchAgents(args: WatchAgentsArgs, onItem: (item: WatchItem<AgentsChanged>) => void): Watch {
     return this.#watch(onItem, (give) => ({ call: "watchAgents", push: "agentsChanged", args: { ...args }, give }));
+  }
+
+  /**
+   * Watches the notes that the person's agents share, and whether shared memory is on. After a reconnect they all come
+   * again, with `reset`. Only on an engine with the `sharedMemory` feature.
+   */
+  watchSharedMemory(onItem: (item: WatchItem<SharedMemoryChanged>) => void): Watch {
+    return this.#watch(onItem, (give) => ({ call: "watchSharedMemory", push: "sharedMemoryChanged", args: {}, give }));
   }
 
   /** Watches the files a session changed. Each change brings the whole list again, in pages, with `reset` on the first. */

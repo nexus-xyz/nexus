@@ -135,6 +135,8 @@ The server answers:
 - A server lists `pullRequests` when it offers `getPullRequest`, `changePullRequest` and `mergePullRequest`.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
 - An engine lists `folders` when it offers `listFolders`.
+- An engine lists `sharedMemory` when it offers `watchSharedMemory`, the operations on notes, and `sharedMemory` in the
+  settings of a project. See [Shared memory](#shared-memory).
 - A server lists `projects` when it offers `watchProjects`, sends the optional facts of a project and takes `archived` in
   `listProjects`. An engine that lists it also offers `cloneProject`.
 - A server lists `noProject` when `resolveSessionStart` and `createSession` take an intent with no `project`.
@@ -200,6 +202,7 @@ Internal is for Nexus apps only, and a third-party token gets `client_scope`.
 A call that changes state takes `idempotencyKey` in `args`, a string the app makes.
 The same key with the same arguments gets the first answer again.
 The same key with other arguments gets `idempotency_key_reused`.
+`note_changed` and `shared_memory_off` are no first answer: the same call with the same key runs again.
 
 The Scope column names the OAuth scope that a third-party token needs.
 A Nexus app's token carries the person's own permissions.
@@ -556,6 +559,7 @@ Later pushes carry `rows`, to add or replace, and `removed`, a list of ids.
 After a reconnect, watch again and replace your list.
 `watchProjects` sends `projectsChanged` pushes in the same way, with `projects` in place of `rows`. It has archived projects
 too, so an app filters them itself.
+`watchSharedMemory` sends `sharedMemoryChanged` pushes in the same way, with `notes` in place of `rows`.
 
 `watchMachines` sends `machinesChanged` pushes in the same way. See [Cloud machines](#cloud-machines).
 
@@ -1023,7 +1027,36 @@ Access:
 - Untracked files that git does not ignore stay readable for that person.
   They are usually the agent's new files, and they show in the session's changes.
 
-## App actions
+## Shared memory
+
+Agents save notes for later sessions, and other agents read them. The notes are files on the person's computer.
+With `sharedMemory`, an app shows them to the person and changes them:
+
+- `watchSharedMemory` says whether shared memory is on, which notes there are, and each later change.
+  A change by an agent or by another app comes too, usually within a second.
+- `listNotes` finds notes by their words and their place, in pages. `getNote` answers the whole text of one note.
+- `addNote` saves a note as the person. `changeNote` edits a note, moves it or copies it.
+- `deleteNotes` deletes the notes that it names. `clearNotes` deletes every note of a place, or every note.
+- `listNoteRepositories` answers the repositories that a note can be for. With `gone`, the repository is no longer on the
+  computer. `moveNotes` then gives its notes to another repository.
+- `importNotes` and `exportNotes` copy notes from and to the memory of Claude Code and Codex.
+  `exportNotes` also writes a Markdown file.
+- `setSharedMemory` turns shared memory on or off for all projects. When it is off, no agent reads or saves a note.
+  The notes stay on the computer. Every operation on notes gets `shared_memory_off`.
+- `sharedMemory` in `updateProject` sets what the agents of one project share.
+
+An agent can change a note while the person reads it:
+
+- `changeNote` and `deleteNotes` name the `version` that the person saw. If the note is another one now, the server
+  changes nothing and answers `note_changed`. `nexus.current` has the note as it is now.
+  For `deleteNotes`, `nexus.changed` has the notes that changed, at most 200. Show them to the person, who decides again.
+- `clearNotes` names the `count` that the person agreed to. With another number of notes, it deletes nothing and answers
+  `confirmation_required`, with the number in `nexus.notes`.
+- No delete has an undo. Ask the person first.
+
+Only the app's own service offers these operations, and only to a client on the same computer.
+They are the person's own notes: a guest, a third-party app through Gateway and an agent's token get `unknown_call` or
+no connection. An agent uses the tools of its session.
 
 - `listAppActions` answers each action's `id`, `title`, `args` (a JSON Schema) and `tier`.
 - `tier` is `read`, `reversible` or `confirm`.
@@ -1212,4 +1245,8 @@ An error is the object that Gateway's REST API returns under `error`:
 - Starting a session on a person's computer from another device.
 - Isolated environments for agents, and batch jobs across machines.
   Version 2 leaves room: `where.kind` is open, rows carry `parent`, and a new feature can add operations.
+- Notes that go with a cloud session. Its start needs a word for the notes that the person agrees to send, by id and
+  version. The machine needs to say which notes it got, and what its agents wrote there.
+- The memory of a project that people share. It needs a store on Gateway, with an author for each note. It also needs
+  rules for who can read, change and delete a note.
 - Worktrees, project settings, pull request links, schedules, voice and presence.

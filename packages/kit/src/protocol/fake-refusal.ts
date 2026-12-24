@@ -39,6 +39,10 @@ const ERROR_TYPES: Record<string, string> = {
   sign_in_not_open: "invalid_request_error",
   no_reset_left: "invalid_request_error",
   client_scope: "permission_error",
+  confirmation_required: "permission_error",
+  shared_memory_off: "invalid_request_error",
+  note_not_found: "not_found",
+  note_changed: "invalid_request_error",
 };
 
 export type Answer = { ok: JsonObject } | { error: JsonObject };

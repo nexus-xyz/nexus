@@ -15,6 +15,7 @@ use nexus_protocol::conformance::{AsyncTarget, Need, Received, Scenario, Setup, 
 use nexus_protocol::machines::MachinesChanged;
 use nexus_protocol::projects::ProjectsChanged;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged, SubscriptionEnded};
+use nexus_protocol::shared_memory::SharedMemoryChanged;
 use nexus_protocol::terminals::TerminalPush;
 use nexus_protocol::wire::{Bytes, Seq};
 use nexus_protocol::workspace::SessionChanges;
@@ -84,6 +85,7 @@ enum Watching {
     Machines(Watch<MachinesChanged>),
     Agents(Watch<AgentsChanged>),
     Projects(Watch<ProjectsChanged>),
+    SharedMemory(Watch<SharedMemoryChanged>),
     Terminal(Watch<TerminalPush>),
 }
 
@@ -122,6 +124,7 @@ impl Watching {
             Watching::Machines(watch) => list(watch, "machinesChanged", cx),
             Watching::Agents(watch) => list(watch, "agentsChanged", cx),
             Watching::Projects(watch) => list(watch, "projectsChanged", cx),
+            Watching::SharedMemory(watch) => list(watch, "sharedMemoryChanged", cx),
             Watching::Terminal(watch) => watch.poll_next_unpin(cx).map(|item| {
                 Some(named(item?, |push| match push {
                     TerminalPush::Output(output) => ("terminalOutput", json!(output)),
@@ -332,6 +335,7 @@ impl<T: Transport> ClientTarget<T> {
                             Watching::Agents(running.client.watch_agents(args))
                         }
                         "watchProjects" => Watching::Projects(running.client.watch_projects()),
+                        "watchSharedMemory" => Watching::SharedMemory(running.client.watch_shared_memory()),
                         other => panic!("the client has no {other}"),
                     };
                     running.subscriptions.push(Subscription {

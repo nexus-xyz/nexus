@@ -15,7 +15,7 @@ import { FakeClock, type Side, type Wire } from "./wires";
 type Item = WatchItem<{ event: string; payload: unknown }>;
 
 /** The lists: the client gives their pushes without the name. */
-const LISTS = { watchAccount: "accountChanged", watchAgents: "agentsChanged", watchMachines: "machinesChanged", watchProjects: "projectsChanged", watchSessionChanges: "sessionChanges", watchSessions: "sessionsChanged" };
+const LISTS = { watchAccount: "accountChanged", watchAgents: "agentsChanged", watchMachines: "machinesChanged", watchProjects: "projectsChanged", watchSessionChanges: "sessionChanges", watchSessions: "sessionsChanged", watchSharedMemory: "sharedMemoryChanged" };
 
 interface Subscription {
   /** The `watch…` call and its arguments, without the place it starts from. */
@@ -197,6 +197,9 @@ export class ClientTarget implements Target {
         return;
       case "watchAgents":
         subscription.watch = client.watchAgents(args as WatchAgentsArgs, named(LISTS[call]));
+        return;
+      case "watchSharedMemory":
+        subscription.watch = client.watchSharedMemory(named(LISTS[call]));
         return;
       default:
         throw new Error(`the client has no ${call}`);

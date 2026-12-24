@@ -706,7 +706,7 @@ fn between_steps() {
     }
 }
 
-fn matches_query(entry: &Entry, query: &str) -> bool {
+pub(crate) fn matches_query(entry: &Entry, query: &str) -> bool {
     let name = entry
         .name
         .as_deref()

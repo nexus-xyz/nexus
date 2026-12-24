@@ -12,6 +12,7 @@ import { type Answer, Refusal } from "./fake-refusal";
 import { FakeAsks } from "./fake-requests";
 import { refused, resolveStart } from "./fake-start";
 import { changeQueue, goOn, isHeld, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
+import { FakeSharedMemory, notesChange, type ToldNotes } from "./fake-shared-memory";
 import { FakeTerminal } from "./fake-terminals";
 import { type Ask, askOf, decode, FakeWorkspace, page, repoOf, total } from "./fake-workspace";
 import { QUESTION_TOOL, questionsOf } from "./store/prompts";
@@ -69,6 +70,18 @@ const INTERNAL = new Set([
   "signInAgent",
   "continueAgentSignIn",
   "changeAgent",
+  "watchSharedMemory",
+  "listNotes",
+  "getNote",
+  "listNoteRepositories",
+  "setSharedMemory",
+  "addNote",
+  "changeNote",
+  "deleteNotes",
+  "clearNotes",
+  "moveNotes",
+  "importNotes",
+  "exportNotes",
   "deleteSession",
   "startFromSession",
   "finishSession",
@@ -105,6 +118,18 @@ const INTERNAL = new Set([
   "listAgentInputs",
 ]);
 
+/** The changes of the notes that agents share. */
+const MEMORY_CHANGES = new Set([
+  "setSharedMemory",
+  "addNote",
+  "changeNote",
+  "deleteNotes",
+  "clearNotes",
+  "moveNotes",
+  "importNotes",
+  "exportNotes",
+]);
+
 /** The operations that change state: each needs idempotencyKey. */
 const CHANGES_STATE = new Set([
   "cloneProject",
@@ -115,6 +140,7 @@ const CHANGES_STATE = new Set([
   "signInAgent",
   "continueAgentSignIn",
   "changeAgent",
+  ...MEMORY_CHANGES,
   "sendSessionMessage",
   "changeQueuedMessage",
   "answerSessionPrompt",
@@ -154,6 +180,9 @@ const CHANGES_STATE = new Set([
   "changeTerminal",
 ]);
 
+/** The refusals that are no first answer: the same call can go well later. */
+const AGAIN = new Set(["invalid_request", "note_changed", "shared_memory_off"]);
+
 /** The most ended commands in one page of `listTerminals`. */
 const COMMANDS = 200;
 
@@ -169,6 +198,18 @@ const REQUIRED: Record<string, string[]> = {
   signInAgent: ["agent"],
   continueAgentSignIn: ["signIn", "step"],
   changeAgent: ["agent", "change"],
+  watchSharedMemory: [],
+  setSharedMemory: ["on"],
+  listNotes: [],
+  getNote: ["note"],
+  listNoteRepositories: [],
+  addNote: ["text", "place"],
+  changeNote: ["note", "version", "change"],
+  deleteNotes: ["notes"],
+  clearNotes: ["count"],
+  moveNotes: ["repository", "folder"],
+  importNotes: ["agent"],
+  exportNotes: ["to"],
   listProjects: [],
   watchProjects: [],
   cloneProject: ["source"],
@@ -374,6 +415,7 @@ interface Watch {
     | { kind: "projects"; told: Told }
     | { kind: "machines" }
     | { kind: "agents" }
+    | { kind: "notes"; told: ToldNotes }
     | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
     | ({ kind: "sessions" } & ListWatch);
@@ -457,6 +499,7 @@ export class FakeServer implements Target {
   private projects = new FakeProjects([]);
   private machines = new FakeMachines([]);
   private agents = new FakeAgents([]);
+  private memory = new FakeSharedMemory(undefined, "");
   private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
@@ -477,6 +520,7 @@ export class FakeServer implements Target {
     this.projects = new FakeProjects(setup.projects ?? []);
     this.machines = new FakeMachines(setup.machines ?? []);
     this.agents = new FakeAgents(setup.agents ?? []);
+    this.memory = new FakeSharedMemory(setup.notes, this.now());
     this.connectsOut = setup.connectsOut ?? false;
     for (const session of setup.sessions ?? []) this.add(session);
   }
@@ -609,6 +653,7 @@ export class FakeServer implements Target {
 
   emit(emit: JsonObject): void {
     if (emit.computer !== undefined) this.computer(emit.computer as JsonObject);
+    else if (emit.note !== undefined) this.memory.agentWrites(emit.note as JsonObject, this.now());
     else if (emit.event === undefined) this.act(emit);
     else this.happen(emit);
     this.sendChanges();
@@ -671,7 +716,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "agents", "agentAccounts", "pullRequests", "deleteFile"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "agents", "agentAccounts", "pullRequests", "deleteFile", "sharedMemory"],
       limits: this.limits,
       now: this.now(),
     };
@@ -779,7 +824,7 @@ export class FakeServer implements Target {
     if ("error" in reached) return reached;
     const answer = Refusal.answer(() => this.change(name, args, after));
     // An answer that names a wrong argument is not a first answer: the app fixes the call and sends it again.
-    if (!("error" in answer && answer.error.code === "invalid_request")) {
+    if (!("error" in answer && AGAIN.has(String(answer.error.code)))) {
       this.remembered.set(key, { call: name, args: fingerprint, answer });
     }
     return answer;
@@ -831,6 +876,20 @@ export class FakeServer implements Target {
         });
         return { sub };
       }
+      case "watchSharedMemory": {
+        const sub = this.newSub();
+        after.push(() => {
+          const told = this.memory.told();
+          this.app.watches.set(sub, { session: "", follows: { kind: "notes", told }, read: 0 });
+          const all = notesChange(undefined, told);
+          if (all) this.sendTo(sub, "sharedMemoryChanged", all);
+        });
+        return { sub };
+      }
+      case "listNotes":
+      case "getNote":
+      case "listNoteRepositories":
+        return this.memory.read(name, args);
       case "checkAgents": {
         ownComputer(args);
         const answer = this.agents.check(args);
@@ -921,6 +980,7 @@ export class FakeServer implements Target {
       after.push(() => this.tellAgents());
       return answer;
     }
+    if (MEMORY_CHANGES.has(name)) return this.memory.change(name, args, this.now());
     if (name === "updateProject") return this.projects.update(args);
     if (name === "removeProject") return this.projects.remove(args);
     if (name === "setProjectCommands") return this.commands.set(this.namedProject(args), args.commands);
@@ -1404,6 +1464,7 @@ export class FakeServer implements Target {
     this.sendAsks();
     this.sendLists();
     this.sendProjects();
+    this.sendNotes();
   }
 
   /** The connection is one of the owner's Nexus apps. */
@@ -1419,6 +1480,18 @@ export class FakeServer implements Target {
         const change = projectsChange(follows.told, now, false);
         follows.told = now;
         if (change) this.sendTo(sub, "projectsChanged", change);
+      }
+    });
+  }
+
+  private sendNotes(): void {
+    this.each(() => {
+      for (const [sub, { follows }] of [...this.app.watches]) {
+        if (follows.kind !== "notes") continue;
+        const now = this.memory.told();
+        const change = notesChange(follows.told, now);
+        follows.told = now;
+        if (change) this.sendTo(sub, "sharedMemoryChanged", change);
       }
     });
   }

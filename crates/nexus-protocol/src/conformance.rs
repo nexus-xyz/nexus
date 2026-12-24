@@ -25,6 +25,7 @@ use serde_json::{Map, Value};
 use crate::agents::AgentStatus;
 use crate::machines::Machine;
 use crate::rows::{Org, Project};
+use crate::shared_memory::NotePlace;
 
 /// One scenario file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109,12 +110,22 @@ pub struct Setup {
     /// The agents of the server.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<AgentStatus>,
+    /// The notes that agents saved on the person's computer, oldest first. Absent: shared memory was never on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<Vec<SetupNote>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<SetupStart>,
     /// The server is a computer's engine, with remote control on, and it opened the connection itself. The scenario is
     /// Gateway. `token` stays the one that apps on the computer use.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub connects_out: bool,
+}
+
+/// A note that Claude Code saved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupNote {
+    pub text: String,
+    pub place: NotePlace,
 }
 
 /// What new sessions follow. A start's field comes from the intent, then the project, then the person. Fields have
@@ -277,6 +288,7 @@ pub enum Step {
     /// `base64`), and `{session, exit: {terminal, exitCode}}` ends a terminal. `{session, ui: {id, feature, command,
     /// args, summary, waitMs}}` is a tool that asks an app, and waits that long. `{computer: {machine, online}}`
     /// connects or drops a person's computer, and `{computer: {machine, off: true}}` turns its remote control off.
+    /// `{note: {text, was?}}` is an agent that saves a note for every project, or puts `text` in the one that has `was`.
     Emit(Value),
     /// The engine streams text: `{session, delta}`.
     EmitDelta(Value),
@@ -634,6 +646,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "engine/05-list-folders",
     "engine/06-watch-projects",
     "engine/07-clone-project",
+    "engine/11-shared-memory",
     "start/01-resolve",
     "start/02-refused",
     "start/03-narrowed",

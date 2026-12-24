@@ -111,6 +111,7 @@ pub(super) fn is_watch(name: &str) -> bool {
         ops::WatchTerminal::INFO.name,
         ops::WatchAgents::INFO.name,
         ops::WatchProjects::INFO.name,
+        ops::WatchSharedMemory::INFO.name,
     ]
     .contains(&name)
 }
@@ -174,6 +175,8 @@ pub(super) async fn run(client: Arc<Client>, call: Call, sub: SubId, outbox: mps
         super::agents::watch(&client, call, &pushes).await
     } else if call.call == ops::WatchProjects::INFO.name {
         super::projects::watch(&client, call, &pushes, moves).await
+    } else if call.call == ops::WatchSharedMemory::INFO.name {
+        super::shared_memory::watch(&client, call, &pushes).await
     } else {
         sessions(&client, call, &pushes, moves).await
     };

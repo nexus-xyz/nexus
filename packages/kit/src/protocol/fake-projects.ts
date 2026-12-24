@@ -11,6 +11,7 @@ interface Kept {
   pinned: boolean;
   archived: boolean;
   setup: string;
+  sharedMemory: string;
 }
 
 /** What a watch on the projects sent last, each by its id. */
@@ -34,6 +35,7 @@ export class FakeProjects {
       pinned: pinned === true,
       archived: archived === true,
       setup: "",
+      sharedMemory: "shared",
     }));
   }
 
@@ -66,7 +68,7 @@ export class FakeProjects {
       return;
     }
     const repositories = [`github.com/${source.toLowerCase()}`];
-    this.all.push({ project: { id: project, name, org: null, git: true, repositories }, pinned: false, archived: false, setup: "" });
+    this.all.push({ project: { id: project, name, org: null, git: true, repositories }, pinned: false, archived: false, setup: "", sharedMemory: "shared" });
     this.clones.set(id, { id, source, state: "done", project });
   }
 
@@ -91,7 +93,7 @@ export class FakeProjects {
   add({ folder }: JsonObject): JsonObject {
     if (folder !== FOLDER) throw refused(`${String(folder)} is not a folder.`, "folder");
     const known = this.all.find(({ project }) => project.id === "pr_folder");
-    const kept = known ?? { project: { id: "pr_folder", name: "folder", org: null, git: false }, pinned: false, archived: false, setup: "" };
+    const kept = known ?? { project: { id: "pr_folder", name: "folder", org: null, git: false }, pinned: false, archived: false, setup: "", sharedMemory: "shared" };
     if (!known) this.all.push(kept);
     kept.archived = false;
     return { project: this.told(kept) };
@@ -107,12 +109,16 @@ export class FakeProjects {
 
   settings(id: unknown): JsonObject {
     const kept = this.kept(id);
-    const { pinned, archived, setup } = kept;
-    return { project: this.told(kept), pinned, archived, ...(setup && { setup }) };
+    const { pinned, archived, setup, sharedMemory } = kept;
+    return { project: this.told(kept), pinned, archived, ...(setup && { setup }), sharedMemory };
   }
 
-  update({ project: id, name, pinned, archived, setup }: JsonObject): JsonObject {
+  update({ project: id, name, pinned, archived, setup, sharedMemory }: JsonObject): JsonObject {
     const kept = this.kept(id);
+    if (sharedMemory != null) {
+      if (!["shared", "repository", "off"].includes(String(sharedMemory))) throw refused("There is no such choice.", "sharedMemory");
+      kept.sharedMemory = String(sharedMemory);
+    }
     if (name !== undefined) {
       if (!String(name).trim()) throw refused("A project needs a name.", "name");
       kept.project = { ...kept.project, name: String(name).trim() };

@@ -25,6 +25,7 @@ const OF_ONE_CONNECTION: &[&str] = &[
     "watchProjects",
     "watchSession",
     "watchSessions",
+    "watchSharedMemory",
 ];
 
 type Answer = Result<Map<String, Value>, Box<ErrorObject>>;

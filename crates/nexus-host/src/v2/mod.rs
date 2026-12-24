@@ -54,6 +54,9 @@ mod row_facts_tests;
 mod security_tests;
 #[cfg(test)]
 mod session_facts_tests;
+mod shared_memory;
+#[cfg(test)]
+mod shared_memory_tests;
 #[cfg(test)]
 mod sign_in_tests;
 mod terminals;
@@ -258,6 +261,9 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     }
     if agents::offered(server, peer) {
         ours.features.push(Feature::AgentAccounts);
+    }
+    if shared_memory::offered(server, peer) {
+        ours.features.push(Feature::SharedMemory);
     }
     Ok(Welcome {
         ours,
