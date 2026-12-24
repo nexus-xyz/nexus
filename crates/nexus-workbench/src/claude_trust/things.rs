@@ -269,25 +269,26 @@ pub(crate) fn markdown(dir: &Path, only: Option<&str>) -> Vec<(PathBuf, Option<V
     found
 }
 
-/// Why a skill, subagent or slash command is more than text: a field above its text that is not on `plain_keys`, or a
-/// command that runs as it loads (Claude Code and OpenCode both write it with an exclamation mark before a backtick).
-/// None: it is text.
+/// What makes a skill, subagent or slash command more than text, all of it: each field above its text that is not on
+/// `plain_keys`, and each command that runs as it loads ([`loads`]). None: it is text.
 pub(crate) fn runs(text: &str, plain_keys: &[&str]) -> Option<String> {
-    let bang = text
-        .lines()
-        .find(|line| line.contains("!`") || line.trim_start().starts_with("```!"));
-    if let Some(line) = bang {
-        return Some(line.trim().to_string());
-    }
+    let mut found = header(text, plain_keys);
+    found.extend(loads(text));
+    (!found.is_empty()).then(|| found.join("\n"))
+}
+
+/// The fields above `text` that are not on `plain_keys`.
+fn header(text: &str, plain_keys: &[&str]) -> Vec<String> {
     let body = text.trim_start_matches('\u{feff}').trim_start();
     let mut lines = body.split(['\n', '\r']);
-    if !lines.next()?.trim_end().starts_with("---") {
-        return None;
+    let mut found = Vec::new();
+    if !lines.next().is_some_and(|line| line.trim_end().starts_with("---")) {
+        return found;
     }
     let mut keyed = false;
     for line in lines {
         if line.trim_end() == "---" {
-            return None;
+            return found;
         }
         if line.trim().is_empty() || line.starts_with('#') {
             continue;
@@ -297,13 +298,60 @@ pub(crate) fn runs(text: &str, plain_keys: &[&str]) -> Option<String> {
             continue;
         }
         let key = line.split_once(':').map(|(key, _)| key.trim_end());
-        match key {
-            Some(key) if plain_keys.contains(&key) => keyed = true,
-            _ => return Some(field(line, body)),
+        keyed = true;
+        if !key.is_some_and(|key| plain_keys.contains(&key)) {
+            found.push(field(line, body));
         }
     }
-    // It has no end: nobody can say what the agent makes of it.
-    Some("a header that does not end".into())
+    // Nobody can say what the agent makes of it.
+    found.push("a header that does not end".into());
+    found
+}
+
+/// The commands in `text` that run as it loads, whole. Claude Code and OpenCode both write one with an exclamation mark
+/// before a backtick, and Claude Code also as a code block that starts with one.
+pub(crate) fn loads(text: &str) -> Vec<String> {
+    const BLOCK: &str = "```!";
+    let mut found = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let bare = without_variables(line);
+        let block = bare.contains(BLOCK);
+        if !block && !bare.contains("!`") {
+            continue;
+        }
+        let (start, end) = if block { (BLOCK, "```") } else { ("!`", "`") };
+        // Whether the last command that starts on the line, or an earlier line's, also ends on it.
+        let ends = |line: &str| line.rsplit_once(start).map_or(line, |(_, rest)| rest).contains(end);
+        let mut whole = vec![line.trim()];
+        if !ends(&bare) {
+            for line in lines.by_ref() {
+                whole.push(line);
+                if ends(&without_variables(line)) {
+                    break;
+                }
+            }
+        }
+        found.push(whole.join("\n"));
+    }
+    found
+}
+
+/// `line` without what the agent fills in before it looks for commands: `!$ARGUMENTS`x`` runs `x` when there are none.
+fn without_variables(line: &str) -> String {
+    let mut parts = line.split('$');
+    let mut bare = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let rest = part.strip_prefix('{').unwrap_or(part);
+        let rest = rest.trim_start_matches(|c: char| c.is_alphanumeric() || "_-".contains(c));
+        let rest = rest.strip_prefix('}').unwrap_or(rest);
+        let index = rest.strip_prefix('[').and_then(|rest| rest.split_once(']'));
+        bare.push_str(match index {
+            Some((index, rest)) if index.chars().all(|c| c.is_ascii_digit()) => rest,
+            _ => rest,
+        });
+    }
+    bare
 }
 
 /// The field that starts at `line` of `text`, with the lines below it that belong to it.

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::claude_things::{levels, server_text};
-use super::things::{Kind, Source, Thing, file_name, filled, plain, read, runs, setting};
+use super::things::{Kind, Source, Thing, file_name, filled, loads, plain, read, runs, setting};
 
 const CONFIGS: [&str; 2] = ["opencode.json", "opencode.jsonc"];
 
@@ -93,7 +93,11 @@ pub(crate) fn things(folder: &Path) -> Vec<Thing> {
 
 /// The project's plugins among `things`, which OpenCode runs whatever the launch says. It leaves the custom tools out.
 pub(crate) fn plugins(things: &[Thing]) -> impl Iterator<Item = &Thing> {
-    let tool = |file: &str| Path::new(file).iter().any(|part| part == "tool" || part == "tools");
+    // The folder right in `.opencode/`: one above the project can have any name.
+    let tool = |file: &str| {
+        let below = file.rsplit_once(".opencode/").map(|(_, below)| below);
+        below.is_some_and(|below| below.starts_with("tool/") || below.starts_with("tools/"))
+    };
     things
         .iter()
         .filter(move |thing| thing.kind == Kind::Plugin && !tool(&thing.file))
@@ -235,7 +239,7 @@ fn told(entry: &Value) -> bool {
     entry.as_object().is_some_and(|fields| {
         fields.iter().all(|(key, value)| {
             let text = ["prompt", "template"].contains(&key.as_str())
-                && value.as_str().is_some_and(|text| !text.contains("!`"));
+                && value.as_str().is_some_and(|text| loads(text).is_empty());
             text || PLAIN_FIELDS.contains(&key.as_str())
         })
     })

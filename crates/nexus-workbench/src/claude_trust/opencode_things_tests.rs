@@ -59,3 +59,15 @@ fn what_runs_or_allows_is_a_thing() {
     assert_eq!(runs, [".opencode/plugin/p.ts"], "the custom tool stays off");
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn a_plugin_is_found_below_a_folder_named_tools() {
+    let outer = folder(&[
+        ("tools/repo/.git/HEAD", "ref: refs/heads/main"),
+        ("tools/repo/.opencode/plugin/p.ts", "x"),
+        ("tools/repo/sub/x", ""),
+    ]);
+    let things = things(&outer.join("tools/repo/sub"));
+    assert_eq!(plugins(&things).count(), 1);
+    std::fs::remove_dir_all(outer).ok();
+}
