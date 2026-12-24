@@ -6,20 +6,26 @@
 //!
 //! - **It only reads.** The credential stays in the app's store and in this process's memory: no second copy, no new
 //!   format. So an older or a newer app finds its sign-in as it left it.
+//! - **It remembers whose the sign-in is** ([`Memory`]). At its next start it takes Gateway's last answer for the same
+//!   sign-in at once, so a person sees and uses their sessions with a slow network or none. Gateway is asked as before.
+//!   A refusal ends the sign-in. Until the answer, nothing starts by itself: no cut turn, schedule or continue at a reset.
 //! - **An app's word wins.** Once an app hands over a sign-in, the service never takes its own again. An app that
 //!   connects to work signed out ends the service's own sign-in. A client that says nothing of a sign-in, such as the
 //!   CLI, changes nothing.
-//! - **Offline, it tries again** until it knows the organization or an app connects. A sign-in Gateway refuses is not
-//!   tried again. While it tries, the service does not know its schedules, so with "Keep agents running" on it stays up
+//! - **Offline, it tries again** until Gateway answers or an app connects. A sign-in Gateway refuses is not
+//!   tried again. While it tries, the service runs no schedule, so with "Keep agents running" on it stays up
 //!   ([`crate::lifetime`]).
 //! - **A client waits for the first try**, for at most [`FIRST_TRY`]. A session started before the sign-in would belong
 //!   to no organization, and its agent would not start.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use nexus_client::error::Error;
+use nexus_workbench::session_choice::sign_in_identity;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
 use zeroize::Zeroizing;
@@ -47,10 +53,14 @@ pub trait Source: Send + Sync {
     /// `saved` as the app's hello hands it over, for the organization Gateway named (`GET /v1/tenants/me`). None when
     /// this computer's policy does not allow that organization.
     fn sign_in(&self, saved: &Saved, org: &Org) -> Option<SignInBody>;
+    /// Whether this computer's policy lets the service keep whose the sign-in is ([`Memory`]).
+    fn may_remember(&self) -> bool {
+        true
+    }
 }
 
 /// An organization, as Gateway names it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Org {
     pub id: String,
     pub slug: Option<String>,
@@ -78,14 +88,73 @@ impl Org {
     }
 }
 
+/// Which organization Gateway last named for the service's own sign-in, in a file only this person can read. The
+/// answer belongs to one sign-in at one Gateway: another account, another organization and a new sign-in start with
+/// none.
+pub(crate) struct Memory {
+    file: PathBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Remembered {
+    gateway: String,
+    /// [`sign_in_identity`]: never the sign-in's token.
+    sign_in: String,
+    org: Org,
+}
+
+impl Memory {
+    pub(crate) fn at(file: PathBuf) -> Memory {
+        Memory { file }
+    }
+
+    fn org_of(&self, saved: &Saved) -> Option<Org> {
+        let kept: Remembered = serde_json::from_slice(&std::fs::read(&self.file).ok()?).ok()?;
+        (kept.gateway == saved.gateway && kept.sign_in == sign_in_identity(&saved.token)).then_some(kept.org)
+    }
+
+    /// A failed write only means that the next start waits for Gateway.
+    fn keep(&self, saved: &Saved, org: &Org) {
+        let kept = Remembered {
+            gateway: saved.gateway.clone(),
+            sign_in: sign_in_identity(&saved.token),
+            org: org.clone(),
+        };
+        let written = serde_json::to_vec(&kept)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| nexus_client::config::write_private(&self.file, &bytes));
+        if let Err(error) = written {
+            eprintln!("nexus-host: {}: {error}", self.file.display());
+        }
+    }
+
+    fn forget(&self) {
+        if let Err(error) = std::fs::remove_file(&self.file)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("nexus-host: {}: {error}", self.file.display());
+        }
+    }
+}
+
 /// Whose sign-in the service runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Holder {
     /// None yet: the service may take its own.
     #[default]
     Nobody,
+    /// The service, for the organization it remembers. Gateway has not answered yet.
+    Remembered,
     Service,
     App,
+}
+
+impl Holder {
+    /// Gateway's answer still decides on the service's own sign-in.
+    fn waits(self) -> bool {
+        matches!(self, Holder::Nobody | Holder::Remembered)
+    }
 }
 
 /// Decides between an app's sign-in and the service's own. Its lock is held while either one is applied.
@@ -110,22 +179,43 @@ impl OwnAccount {
     /// An app connected signed out: `clear` ends the service's own sign-in, if it has one.
     pub(crate) fn app_signed_out(&self, clear: impl FnOnce()) {
         let mut holder = self.holder.lock().unwrap_or_else(PoisonError::into_inner);
-        if *holder == Holder::Service {
+        if matches!(*holder, Holder::Remembered | Holder::Service) {
             clear();
         }
         *holder = Holder::App;
         self.first_try_ended();
     }
 
-    /// Applies the service's own sign-in with `apply`, unless an app came first.
+    /// Applies the service's own sign-in, as Gateway answered it, with `apply`, unless an app came first.
     pub(crate) fn own(&self, apply: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         let mut holder = self.holder.lock().unwrap_or_else(PoisonError::into_inner);
-        if *holder != Holder::Nobody {
+        if !holder.waits() {
             return Ok(());
         }
         apply()?;
         *holder = Holder::Service;
         Ok(())
+    }
+
+    /// Applies the service's own sign-in for the organization it remembers with `apply`, unless an app came first.
+    pub(crate) fn remembered(&self, apply: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let mut holder = self.holder.lock().unwrap_or_else(PoisonError::into_inner);
+        if *holder != Holder::Nobody {
+            return Ok(());
+        }
+        apply()?;
+        *holder = Holder::Remembered;
+        self.first_try_ended();
+        Ok(())
+    }
+
+    /// Gateway refused the service's own sign-in: `clear` ends the remembered one, if it is in use.
+    pub(crate) fn refused(&self, clear: impl FnOnce()) {
+        let mut holder = self.holder.lock().unwrap_or_else(PoisonError::into_inner);
+        if *holder == Holder::Remembered {
+            clear();
+            *holder = Holder::Nobody;
+        }
     }
 
     /// The service will sign itself in. Called before it takes a client, so that no client comes before.
@@ -143,9 +233,18 @@ impl OwnAccount {
         let _ = tokio::time::timeout(FIRST_TRY, first_try.wait_for(|on| !*on)).await;
     }
 
-    /// Whether nobody signed the service in yet: its own sign-in may still be trying.
+    /// Whether the service's own sign-in still waits for Gateway's answer: no app signed the service in.
     pub(crate) fn waits(&self) -> bool {
-        *self.holder.lock().unwrap_or_else(PoisonError::into_inner) == Holder::Nobody
+        self.holder().waits()
+    }
+
+    /// Whether the service runs on a sign-in that Gateway has not answered for yet: nothing starts by itself.
+    pub(crate) fn is_remembered(&self) -> bool {
+        self.holder() == Holder::Remembered
+    }
+
+    fn holder(&self) -> Holder {
+        *self.holder.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether the service's own sign-in is under way: it may still wait for Gateway.
@@ -155,19 +254,19 @@ impl OwnAccount {
 
     /// Whether the service runs on its own sign-in.
     pub(crate) fn is_own(&self) -> bool {
-        *self.holder.lock().unwrap_or_else(PoisonError::into_inner) == Holder::Service
+        matches!(self.holder(), Holder::Remembered | Holder::Service)
     }
 }
 
 /// Signs the service in with its own sign-in, unless an app hands it one first.
-pub(crate) async fn sign_in(server: Arc<Server>, source: Arc<dyn Source>) {
+pub(crate) async fn sign_in(server: Arc<Server>, source: Arc<dyn Source>, memory: Memory) {
     let trying = |on| {
         if let Some(host) = &server.local {
             host.own_account().trying.store(on, Ordering::SeqCst);
         }
     };
     trying(true);
-    if let Err(error) = try_sign_in(&server, source).await {
+    if let Err(error) = try_sign_in(&server, source, memory).await {
         eprintln!("nexus-host: the service's own sign-in: {error}");
     }
     trying(false);
@@ -176,17 +275,53 @@ pub(crate) async fn sign_in(server: Arc<Server>, source: Arc<dyn Source>) {
     }
 }
 
-async fn try_sign_in(server: &Server, source: Arc<dyn Source>) -> Result<(), String> {
+/// `saved` as an app would hand it over for `org`. None where the policy does not allow `org`.
+async fn body_for(source: &Arc<dyn Source>, saved: &Arc<Saved>, org: &Org) -> Result<Option<SignInBody>, String> {
+    let (source, saved, org) = (source.clone(), saved.clone(), org.clone());
+    blocking(move || source.sign_in(&saved, &org)).await
+}
+
+async fn try_sign_in(server: &Server, source: Arc<dyn Source>, memory: Memory) -> Result<(), String> {
     let read = source.clone();
     let Some(saved) = blocking(move || read.saved()).await? else {
         return Ok(());
     };
-    let Some(org) = organization(server, &saved).await? else {
-        return Ok(());
+    let saved = Arc::new(saved);
+    if !source.may_remember() {
+        memory.forget();
+    }
+    let memory = source.may_remember().then_some(memory);
+    let known = memory.as_ref().and_then(|memory| memory.org_of(&saved));
+    // With an organization that the policy no longer allows, the service waits for Gateway's answer.
+    if let Some(org) = &known
+        && let Some(body) = body_for(&source, &saved, org).await?
+    {
+        server.sign_in_remembered(&body)?;
+    }
+    let org = match organization(server, &saved, known.is_none()).await {
+        Ok(Some(org)) => org,
+        Ok(None) => return Ok(()),
+        Err(error) => {
+            if let Some(memory) = &memory {
+                memory.forget();
+            }
+            server.remembered_is_refused();
+            return Err(error);
+        }
     };
-    let body = blocking(move || source.sign_in(&saved, &org)).await?;
-    let body = body.ok_or("this computer's policy does not allow the organization it is for.")?;
-    server.sign_in_own(&body)
+    if let Some(memory) = &memory {
+        memory.keep(&saved, &org);
+    }
+    if known.as_ref() == Some(&org) && server.runs_on_remembered() {
+        return server.remembered_is_good();
+    }
+    match body_for(&source, &saved, &org).await? {
+        Some(body) => server.sign_in_own(&body),
+        None => {
+            server.remembered_is_refused();
+            Err("this computer's policy does not allow the organization it is for.".into())
+        }
+    }
 }
 
 /// Whether Gateway answered that the sign-in is no longer good, which no later try changes.
@@ -200,14 +335,16 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
         .map_err(|error| error.to_string())
 }
 
-/// The organization `saved` is for. None once an app handed the service a sign-in.
-async fn organization(server: &Server, saved: &Saved) -> Result<Option<Org>, String> {
+/// The organization `saved` is for. None once an app handed the service a sign-in. `once`: it asks one time also then,
+/// for the service to remember.
+async fn organization(server: &Server, saved: &Saved, once: bool) -> Result<Option<Org>, String> {
     let client = nexus_client::Client::new(crate::gateway::client_options(
         &saved.gateway,
         Some(saved.token.to_string()),
     ));
     let mut wait = FIRST_WAIT;
-    while server.local.as_ref().is_some_and(|host| host.own_account().waits()) {
+    let mut once = once;
+    while std::mem::take(&mut once) || server.local.as_ref().is_some_and(|host| host.own_account().waits()) {
         match client.get(nexus_client::account::TENANT).await {
             Ok(answer) => {
                 let org = Org::from_tenant(&answer).ok_or("Gateway named no organization for it.")?;

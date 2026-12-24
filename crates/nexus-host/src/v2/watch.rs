@@ -159,6 +159,7 @@ impl Pushes {
 /// Answers a watch call, then runs its subscription until it ends or the client leaves.
 pub(super) async fn run(client: Arc<Client>, call: Call, sub: SubId, outbox: mpsc::Sender<Out>) {
     let pushes = Pushes { sub, outbox };
+    client.knows_whose(&call.call).await;
     // Before the first read, so nothing that moves after it is missed.
     let moves = client.server.hub.moves();
     let _over = if call.call == ops::WatchSession::INFO.name {
