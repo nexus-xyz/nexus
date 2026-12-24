@@ -31,7 +31,7 @@ use std::sync::OnceLock;
 
 use nexus_desktop_core::agent_sandbox::{self as policy, Os, Plan, this_policy as classify};
 use nexus_desktop_mcp::secret_request::FOLDER;
-use nexus_workbench::agent_sandbox::{Policy, Use};
+use nexus_workbench::agent_sandbox::{Policy, Unavailable, Use};
 use nexus_workbench::event::{SessionAgent, SessionKind};
 use nexus_workbench::process::Spawn;
 
@@ -324,9 +324,9 @@ fn sandbox_home(home: Option<&Path>) -> io::Result<&Path> {
 }
 
 fn sandbox_start_error(reason: &str) -> io::Error {
-    io::Error::other(format!(
+    io::Error::other(Unavailable(format!(
         "The agent sandbox could not start. {reason} Unset NEXUS_DESKTOP_AGENT_SANDBOX to run agents without the sandbox."
-    ))
+    )))
 }
 
 #[cfg(any(target_os = "linux", windows))]

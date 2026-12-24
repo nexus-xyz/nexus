@@ -1250,8 +1250,9 @@ async fn an_agent_that_needs_the_agent_sandbox_does_not_start() {
     started(&root, &app, &mut heard, &mut view, "hello", "turnEnd").await;
 
     assert_eq!(ends(&view), ["error"]);
-    let log = json!(view.events.values().collect::<Vec<_>>()).to_string();
-    assert!(log.contains("The agent sandbox is on"), "{log}");
+    let error = view.events.values().map(|e| &e["event"]).find(|e| e["kind"] == "error");
+    let error = error.unwrap_or_else(|| panic!("no reason in {:?}", view.events));
+    assert_eq!(error["code"], "agent_sandbox_unavailable", "{error}");
     assert!(!record.exists(), "the agent started");
     drop(app);
     let _ = std::fs::remove_dir_all(&root);

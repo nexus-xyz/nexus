@@ -584,7 +584,14 @@ impl Driver {
 
     /// The run cannot go on: say why and close the agent's input.
     fn fail(text: String) -> Vec<Out> {
-        vec![Out::Event(WbEvent::Error { text, detail: None }), Out::Close]
+        vec![
+            Out::Event(WbEvent::Error {
+                text,
+                detail: None,
+                code: None,
+            }),
+            Out::Close,
+        ]
     }
 
     /// A load takes the servers again: an ACP agent starts a conversation's servers each time it opens it.

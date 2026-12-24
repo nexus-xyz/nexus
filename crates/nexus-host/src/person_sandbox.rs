@@ -10,12 +10,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nexus_desktop_core::{agent_sandbox as policy, settings};
-use nexus_workbench::agent_sandbox::Use;
+use nexus_workbench::agent_sandbox::{Policy, Unavailable, Use};
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::process::Spawn;
 
 /// What the person reads where they start an agent.
-const REFUSED: &str = "The agent sandbox is on, and this app cannot start agents in it. Use Nexus for desktop for this session, or unset NEXUS_DESKTOP_AGENT_SANDBOX to run agents without the sandbox.";
+const REFUSED: &str =
+    "The agent sandbox is on, and this app cannot start agents in it. To start this agent, turn the sandbox off.";
 
 /// Applies both settings to this process, before it serves. What the app's binary set first stays.
 pub(crate) fn apply() {
@@ -29,9 +30,8 @@ pub(crate) fn apply() {
 
 fn refuse(_: &Spawn, _: SessionAgent, _: Option<&str>, purpose: Use<'_>) -> io::Result<Option<Spawn>> {
     match purpose {
-        Use::Agent(nexus_workbench::agent_sandbox::Policy::Exempt, _)
-        | Use::Probe(nexus_workbench::agent_sandbox::Policy::Exempt, ..) => Ok(None),
-        _ => Err(io::Error::other(REFUSED)),
+        Use::Agent(Policy::Exempt, _) | Use::Probe(Policy::Exempt, ..) => Ok(None),
+        _ => Err(io::Error::other(Unavailable(REFUSED.into()))),
     }
 }
 
