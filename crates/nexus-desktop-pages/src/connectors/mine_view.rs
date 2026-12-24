@@ -206,7 +206,7 @@ impl ConnectorsPage {
                 h_flex().child(
                     ui::ghost_button(
                         SharedString::from(format!("connector-rules-{}", connector.name)),
-                        "Change who can use it, in Integrations",
+                        "Change who can use it, in Integrations and Slack",
                         palette,
                     )
                     .on_click(move |_, window, cx| navigate(ORG_ADDRESS.to_string(), window, cx)),
@@ -248,4 +248,4 @@ impl ConnectorsPage {
 }
 
 /// The link from a person's page to the organization's, for owners and admins.
-const ORG_RULES_LINK: &str = "Who can use each one is in Integrations";
+const ORG_RULES_LINK: &str = "Who can use each one is in Integrations and Slack";

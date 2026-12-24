@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::agents::AgentStatus;
+use crate::machines::Machine;
 use crate::rows::{Org, Project};
 
 /// One scenario file.
@@ -102,6 +103,9 @@ pub struct Setup {
     /// The projects the person can see.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<Project>,
+    /// The person's cloud machines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<Machine>,
     /// The agents of the server.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<AgentStatus>,
@@ -610,6 +614,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "43-nested-sessions",
     "48-agent-asks",
     "49-start-request",
+    "50-machines",
     "51-agents",
     "52-agent-accounts",
     "computer/01-connects-out",

@@ -359,23 +359,27 @@ fn render_rules(
         list = list.child(remember_rule(
             title,
             rule.scope,
-            answer_button(
-                SharedString::from(format!("permission-rule-{request_id}-{}", rule.index)),
-                "Allow and remember",
-                false,
-                !busy,
-                palette,
-            )
-            .rounded_full()
-            .debug_selector({
-                let selector = format!("permission-rule-{request_id}-{}", rule.index);
-                move || selector
-            })
-            .when(!busy, |button| {
-                button.on_click(cx.listener(move |this, _, _, cx| {
-                    this.answer_tool_request(id.clone(), Decision::AllowSession, Some(rule.index), cx)
-                }))
-            }),
+            crate::ui::aimed::aimed(
+                &format!("rule-{}", rule.index),
+                request_id,
+                answer_button(
+                    SharedString::from(format!("permission-rule-{request_id}-{}", rule.index)),
+                    "Allow and remember",
+                    false,
+                    !busy,
+                    palette,
+                )
+                .rounded_full()
+                .debug_selector({
+                    let selector = format!("permission-rule-{request_id}-{}", rule.index);
+                    move || selector
+                })
+                .when(!busy, |button| {
+                    button.on_click(cx.listener(move |this, _, _, cx| {
+                        this.answer_tool_request(id.clone(), Decision::AllowSession, Some(rule.index), cx)
+                    }))
+                }),
+            ),
             palette,
         ));
     }
