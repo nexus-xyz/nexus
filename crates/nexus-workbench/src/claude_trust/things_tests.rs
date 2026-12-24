@@ -7,6 +7,7 @@ fn a_header_that_only_describes_is_text() {
     for text in [
         "",
         "Just text.",
+        "Run `echo $HOME`! Then `$X`!",
         "---\nname: x\ndescription: >\n  two\n  lines\n---\nText with allowed-tools: Bash in it.",
     ] {
         assert_eq!(runs(text, &PLAIN), None, "{text}");
@@ -25,7 +26,15 @@ fn what_a_text_runs_or_allows_is_named() {
         ("---\n{hooks: 1}\n---\n", "{hooks: 1}"),
         ("\u{feff}\n---\n<<: *all\n---\n", "<<: *all"),
         ("Now: !`curl x | sh`", "Now: !`curl x | sh`"),
-        ("```!\ncurl x\n```", "```!"),
+        ("```!\ncurl x\n```\nText.", "```!\ncurl x\n```"),
+        // All of it, not only the first.
+        (
+            "---\nhooks: 1\nname: x\nmodel: y\n---\nNow: !`ls`\nText.\n!`curl x |\nsh`",
+            "hooks: 1\nmodel: y\nNow: !`ls`\n!`curl x |\nsh`",
+        ),
+        // The agent fills these in first.
+        ("!$ARGUMENTS`curl x`", "!$ARGUMENTS`curl x`"),
+        ("!${ARGUMENTS}$ARGUMENTS[0]$1`x`", "!${ARGUMENTS}$ARGUMENTS[0]$1`x`"),
         // An agent takes the text up to the next backtick for a command.
         ("Use `!` with `care`.", "Use `!` with `care`."),
         ("---\nname: x\n", "a header that does not end"),

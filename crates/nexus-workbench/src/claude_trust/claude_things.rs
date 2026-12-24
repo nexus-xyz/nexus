@@ -194,6 +194,18 @@ impl Extra {
         let Some(bytes) = &self.text else {
             return Some(source.unread());
         };
+        // Claude Code writes the folder's name into the text before it looks for commands, so a name can make one.
+        let below = self.path.strip_prefix(&self.root).unwrap_or(&self.path);
+        if self.role == Role::Skill && below.to_string_lossy().contains(['!', '`']) {
+            return Some(Thing {
+                id: String::new(),
+                ..source.whole(
+                    Kind::Skill,
+                    "Nexus cannot check a skill with ! or ` in its folder's name",
+                    bytes,
+                )
+            });
+        }
         let whole = String::from_utf8_lossy(bytes);
         // A skill's folder can be a whole plugin, with hooks and servers of its own.
         let plugin = self.path.parent().map(|dir| dir.join(".claude-plugin"));
@@ -389,8 +401,7 @@ fn hooks(events: Map<String, Value>, source: &Source, keep: &mut Keep) -> Map<St
             let commands: Vec<Value> = commands
                 .into_iter()
                 .filter(|hook| {
-                    let text = hook.get("command").and_then(Value::as_str);
-                    let text = text.map_or_else(|| hook.to_string(), String::from);
+                    let text = hook_text(hook);
                     let exact = Value::Array(vec![event.clone().into(), when.clone(), hook.clone()]);
                     keep(source.thing(Kind::Hook, text, &exact))
                 })
@@ -415,6 +426,18 @@ pub(crate) fn allow_rule(folder: &Path, rule: &str) -> Thing {
         folder,
     };
     source.thing(Kind::Allow, rule, &pair("permissions.allow", &rule.into()))
+}
+
+/// A hook as the person reads it: its command alone only when nothing else in it says what runs.
+fn hook_text(hook: &Value) -> String {
+    const SAY_NOTHING: [&str; 6] = ["async", "command", "once", "statusMessage", "timeout", "type"];
+    let known = |fields: &Map<String, Value>| fields.keys().all(|key| SAY_NOTHING.contains(&key.as_str()));
+    let command = hook.get("command").and_then(Value::as_str);
+    let command = command.filter(|_| hook.get("type").is_none_or(|kind| kind == "command"));
+    match command.filter(|_| hook.as_object().is_some_and(known)) {
+        Some(command) => command.to_string(),
+        None => hook.to_string(),
+    }
 }
 
 fn permissions(rules: Map<String, Value>, source: &Source, keep: &mut Keep) -> Map<String, Value> {
