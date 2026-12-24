@@ -1189,6 +1189,13 @@ pub(crate) struct RevertStep {
     pub now: String,
 }
 
+impl RevertStep {
+    /// Not a link, and not a repository inside the folder.
+    pub fn is_plain_file(&self) -> bool {
+        self.now.starts_with("100")
+    }
+}
+
 /// What putting `dir`'s files back as they are in the checkpoint `target` would change.
 pub(crate) fn revert_steps(dir: &Path, target: &str) -> Result<Vec<RevertStep>, String> {
     let now = snapshot(dir)?;
@@ -1258,7 +1265,15 @@ pub(crate) fn restore_from<'a>(dir: &Path, target: &str, paths: impl Iterator<It
     let source = format!("--source={target}");
     let paths: Vec<&str> = paths.collect();
     for chunk in paths.chunks(500) {
-        let mut args = vec!["--literal-pathspecs", "restore", source.as_str(), "--worktree", "--"];
+        // A person's git can be set to go into submodules. What is in one is not this folder's to change.
+        let mut args = vec![
+            "--literal-pathspecs",
+            "restore",
+            source.as_str(),
+            "--worktree",
+            "--no-recurse-submodules",
+            "--",
+        ];
         args.extend(chunk);
         git(dir, &args)?;
     }
@@ -1279,11 +1294,12 @@ pub(crate) fn take_steps(dir: &Path, target: &str, steps: &[RevertStep]) -> Resu
     let (keep, gone): (Vec<_>, Vec<_>) = steps.iter().partition(|step| step.kept);
     // Deletes first, so a file the target has where a folder now is can be written. A failure leaves the folder part
     // way, but a retry plans again from the disk and finishes it.
-    for RevertStep { path, .. } in gone {
+    for step in gone {
+        let path = &step.path;
         let path_on_disk = dir.join(path);
         // A repository the agent cloned in is one entry (a gitlink), a folder on disk.
         let removed = match std::fs::symlink_metadata(&path_on_disk) {
-            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path_on_disk),
+            Ok(meta) if meta.is_dir() && !step.is_plain_file() => std::fs::remove_dir_all(&path_on_disk),
             _ => std::fs::remove_file(&path_on_disk),
         };
         match removed {

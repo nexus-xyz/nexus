@@ -2,7 +2,8 @@
 //!
 //! A checkpoint says what the folder held when a turn ended, never who wrote it. The session's log does: every agent's
 //! new file is a `Write` call. A file that a command made, one that the person made, and one that changed after the
-//! agent's last turn with it all stay, for nothing shows that the agent made what is there now.
+//! agent's last turn with it all stay, for nothing shows that the agent made what is there now. Only plain files go: a
+//! link, and a repository inside the folder with all that is in it, stay whoever made them.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -202,7 +203,11 @@ pub(crate) fn keep_others(
         as_left.extend(git::entries(dir, checkpoint, paths)?);
     }
     let goes = |step: &RevertStep| {
-        step.kept || !was_there.contains_key(&step.path) && as_left.get(&step.path) == Some(&step.now)
+        step.kept
+            || step.is_plain_file()
+                && repository_over(dir, Path::new(&step.path)).is_none()
+                && !was_there.contains_key(&step.path)
+                && as_left.get(&step.path) == Some(&step.now)
     };
     let stays = steps
         .iter()
@@ -213,12 +218,21 @@ pub(crate) fn keep_others(
     Ok(stays)
 }
 
+/// The folder over `path` in `dir` that is a repository of its own, or a worktree or a submodule.
+fn repository_over<'a>(dir: &Path, path: &'a Path) -> Option<&'a Path> {
+    let mut above = path.ancestors().skip(1).filter(|folder| !folder.as_os_str().is_empty());
+    above.find(|folder| std::fs::symlink_metadata(dir.join(folder).join(".git")).is_ok())
+}
+
 /// What stays, and is where one of `steps` must put a file. git would replace it without a word.
 fn in_the_way<'a>(dir: &Path, steps: &'a [RevertStep]) -> Option<(PathBuf, &'a str)> {
     let gone = steps.iter().filter(|step| !step.kept);
     let gone: HashSet<&Path> = gone.map(|step| Path::new(&step.path)).collect();
     steps.iter().filter(|step| step.kept).find_map(|step| {
         let path = Path::new(&step.path);
+        if let Some(repository) = repository_over(dir, path) {
+            return Some((repository.to_path_buf(), step.path.as_str()));
+        }
         let mut above: Vec<&Path> = path.ancestors().skip(1).collect();
         above.reverse();
         for folder in above.into_iter().filter(|folder| !folder.as_os_str().is_empty()) {
@@ -228,9 +242,14 @@ fn in_the_way<'a>(dir: &Path, steps: &'a [RevertStep]) -> Option<(PathBuf, &'a s
                 _ => return None,
             }
         }
-        // git leaves a repository inside the folder as it is.
-        let blocks = (!step.repository).then(|| a_file_in(dir, path, &gone)).flatten()?;
-        Some((blocks, step.path.as_str()))
+        let blocks = match step.repository {
+            // git leaves the folder of a repository as it is, and makes one where there is none.
+            true => std::fs::symlink_metadata(dir.join(path))
+                .is_ok_and(|there| !there.is_dir())
+                .then(|| path.to_path_buf()),
+            false => a_file_in(dir, path, &gone),
+        };
+        Some((blocks?, step.path.as_str()))
     })
 }
 
