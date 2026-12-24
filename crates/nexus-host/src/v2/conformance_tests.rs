@@ -330,7 +330,7 @@ impl Host {
         let server = Server {
             api: Api::new(
                 workbench,
-                Arc::new(BareMachine(HeadlessMachine {
+                Arc::new(BareMachine::new(HeadlessMachine {
                     home: home.clone(),
                     host: host.clone(),
                 })),
