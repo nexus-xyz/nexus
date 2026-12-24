@@ -1668,6 +1668,29 @@
       }
     },
     {
+      "name": "watchTerminals",
+      "summary": "The session's terminals, then each that opens, changes, ends or goes.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "terminalList",
+      "idempotencyKey": false,
+      "pushes": [
+        "terminalsChanged",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/SessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
+      }
+    },
+    {
       "name": "watchTerminal",
       "summary": "Output after a byte cursor, then live output.",
       "level": "internal",
@@ -1841,6 +1864,12 @@
       "name": "projectsChanged",
       "payload": {
         "$ref": "#/$defs/ProjectsChanged"
+      }
+    },
+    {
+      "name": "terminalsChanged",
+      "payload": {
+        "$ref": "#/$defs/TerminalsChanged"
       }
     },
     {
@@ -4333,6 +4362,7 @@
         "deleteFile",
         "machines",
         "gitSetup",
+        "terminalList",
         "agents",
         "agentAccounts"
       ],
@@ -10576,6 +10606,13 @@
           "minimum": 0,
           "description": "How many times the agent typed in it. `listAgentInputs` has the text. Only from a server with the\n`commandHistory` feature."
         },
+        "idle": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the person's own shell waits at its prompt, with no program running in it. Only for a shell that runs, from\na server with the `terminalList` feature.\n\nMissing when the server cannot tell, as on Windows. Then never close the shell as an idle one: it can run\nsomething, so ask the person first. On macOS, `true` can miss a job in the background, and everywhere it can miss\na loop of the shell's own commands."
+        },
         "startedAt": {
           "anyOf": [
             {
@@ -10888,6 +10925,42 @@
         "lost"
       ],
       "x-nexus-open": true
+    },
+    "TerminalsChanged": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "reset": {
+          "type": "boolean",
+          "default": false
+        },
+        "more": {
+          "type": "boolean",
+          "description": "More pushes of the same change follow at once.",
+          "default": false
+        },
+        "terminals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Terminal"
+          },
+          "default": []
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Closed, or a command that ended and is no longer among the last ones of the first page.",
+          "default": []
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "description": "`terminalsChanged`: the first push carries `reset` and the first page of `listTerminals`. Later pushes carry the\nterminals to add or replace, and `removed` ids. Output alone moves `head` and sends nothing."
     },
     "TextKind": {
       "type": "string",

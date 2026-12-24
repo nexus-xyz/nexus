@@ -702,7 +702,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "agents" | "agentAccounts" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "agents" | "agentAccounts" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -2656,6 +2656,15 @@ export type Terminal = {
    * `commandHistory` feature.
    */
   agentInputs?: number;
+  /**
+   * Whether the person's own shell waits at its prompt, with no program running in it. Only for a shell that runs, from
+   * a server with the `terminalList` feature.
+   *
+   * Missing when the server cannot tell, as on Windows. Then never close the shell as an idle one: it can run
+   * something, so ask the person first. On macOS, `true` can miss a job in the background, and everywhere it can miss
+   * a loop of the shell's own commands.
+   */
+  idle?: boolean | null;
   /** When its process started. */
   startedAt?: Time | null;
   endedAt?: Time | null;
@@ -2724,6 +2733,20 @@ export type TerminalOutput = {
 };
 
 export type TerminalState = "awaitingUser" | "starting" | "running" | "completed" | "failed" | "interrupted" | "declined" | "cancelled" | "denied" | "lost" | (string & {});
+
+/**
+ * `terminalsChanged`: the first push carries `reset` and the first page of `listTerminals`. Later pushes carry the
+ * terminals to add or replace, and `removed` ids. Output alone moves `head` and sends nothing.
+ */
+export type TerminalsChanged = {
+  session: string;
+  reset?: boolean;
+  /** More pushes of the same change follow at once. */
+  more?: boolean;
+  terminals?: Terminal[];
+  /** Closed, or a command that ended and is no longer among the last ones of the first page. */
+  removed?: string[];
+};
 
 export type TextKind = "text" | "thinking" | (string & {});
 
@@ -3188,6 +3211,8 @@ export interface Operations {
   listTerminals: { args: ListTerminalsArgs; answer: ListTerminalsAnswer };
 
   openTerminal: { args: OpenTerminalArgs; answer: TerminalAnswer };
+
+  watchTerminals: { args: SessionArgs; answer: WatchAnswer };
 
   watchTerminal: { args: WatchTerminalArgs; answer: WatchTerminalAnswer };
 
@@ -4261,6 +4286,22 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "watchTerminals",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "terminalList",
+    "idempotencyKey": false,
+    "pushes": [
+      "terminalsChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
     "name": "watchTerminal",
     "level": "internal",
     "scope": null,
@@ -4359,6 +4400,8 @@ export interface Pushes {
   sessionsChanged: SessionsChanged;
 
   projectsChanged: ProjectsChanged;
+
+  terminalsChanged: TerminalsChanged;
 
   pullRequestsChanged: PullRequestsChanged;
 
