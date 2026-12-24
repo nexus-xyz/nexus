@@ -5,6 +5,7 @@ use nexus_protocol::error::ErrorObject;
 use serde_json::{Value, json};
 
 use crate::calls::{Answer, Effect, parse};
+use crate::engine::Session;
 use crate::{FakeServer, Follows};
 
 /// A message that waits for its turn, by the turn's id.
@@ -12,14 +13,30 @@ use crate::{FakeServer, Follows};
 pub(crate) struct Message {
     pub(crate) id: String,
     pub(crate) text: String,
-    /// It waits until a person lets it go.
-    pub(crate) held: bool,
-    /// The end of the turn before it held it, not a person.
+    /// A person holds this one.
+    pub(crate) by_person: bool,
+    /// The turn before it was stopped or failed.
     pub(crate) by_end: bool,
+}
+
+impl Message {
+    /// It waits until a person lets it go.
+    pub(crate) fn held(&self) -> bool {
+        self.by_person || self.by_end
+    }
 }
 
 fn refused(param: &str, message: &str) -> ErrorObject {
     ErrorObject::new("invalid_request", message).with_param(param)
+}
+
+impl Session {
+    /// A person goes on: what a stopped or failed turn held waits no more.
+    pub(crate) fn go_on(&mut self) {
+        for message in &mut self.queue {
+            message.by_end = false;
+        }
+    }
 }
 
 impl FakeServer {
@@ -36,10 +53,7 @@ impl FakeServer {
         let mut effect = Effect::RunQueue(args.session.clone());
         match args.change {
             QueueChange::Edit { text, .. } => session.queue[at].text = text,
-            QueueChange::Hold { held } => {
-                session.queue[at].held = held;
-                session.queue[at].by_end = false;
-            }
+            QueueChange::Hold { held } => session.queue[at].by_person = held,
             QueueChange::Move { position: 0 } => return Err(refused("change", "A place in the queue starts at 1.")),
             QueueChange::Move { position } => {
                 let message = session.queue.remove(at);
@@ -48,12 +62,9 @@ impl FakeServer {
             }
             QueueChange::SendNow => {
                 let mut message = session.queue.remove(at);
-                message.held = false;
+                message.by_person = false;
                 session.queue.insert(0, message);
-                for message in session.queue.iter_mut().filter(|message| message.by_end) {
-                    message.held = false;
-                    message.by_end = false;
-                }
+                session.go_on();
                 session.now = session.running.is_some();
                 if session.now {
                     effect = Effect::Interrupt(args.session);
@@ -77,15 +88,14 @@ impl FakeServer {
         Ok(json!({}))
     }
 
-    /// A turn ended. In a chat, a stopped or failed answer holds what waits: the person reads it first.
+    /// A turn ended. One that was stopped or failed holds what waits: the person reads it first.
     pub(crate) fn hold_queue(&mut self, id: &str, status: &str) {
         let Ok(session) = self.session_mut(id) else { return };
         let now = std::mem::take(&mut session.now);
-        if now || status == "completed" || session.row["kind"] != "chat" {
+        if now || status == "completed" {
             return;
         }
-        for message in session.queue.iter_mut().filter(|message| !message.held) {
-            message.held = true;
+        for message in &mut session.queue {
             message.by_end = true;
         }
     }
@@ -127,7 +137,7 @@ impl FakeServer {
         if session.running.is_some() || session.offline() {
             return;
         }
-        let Some(at) = session.queue.iter().position(|message| !message.held) else {
+        let Some(at) = session.queue.iter().position(|message| !message.held()) else {
             return;
         };
         let next = session.queue.remove(at);

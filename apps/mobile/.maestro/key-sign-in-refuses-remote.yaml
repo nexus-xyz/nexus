@@ -3,14 +3,16 @@
 appId: ${APP_ID}
 ---
 # action: app.launch-signed-out
-- launchApp:
-    clearState: true
+- runFlow: common/launch-fresh.yaml
 - extendedWaitUntil:
     visible: "Sign in to Nexus"
     timeout: 300000
 
 # action: auth.key-sign-in-refused
-- openLink: nexus://dev/key-sign-in?gateway=https%3A%2F%2Fgateway.example.com&key=nxk_cccccccccc
+- runFlow:
+    file: common/open-link.yaml
+    env:
+      LINK: nexus://dev/key-sign-in?gateway=https%3A%2F%2Fgateway.example.com&key=nxk_cccccccccc
 - extendedWaitUntil:
     visible: "Only a test Gateway on this machine.*"
     timeout: 30000

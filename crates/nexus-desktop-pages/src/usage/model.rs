@@ -609,7 +609,7 @@ pub(super) fn movers(sets: &[(&str, &Report, &Report)]) -> Vec<(String, String, 
             let previous = before.groups.iter().find(|g| &g.key == key);
             let was = previous.map(|g| g.figures.spent).unwrap_or(0.);
             let is = current.map(|g| g.figures.spent).unwrap_or(0.);
-            let change = is - was;
+            let change = report_difference(is - was);
             if change.abs() < 0.01 {
                 continue;
             }

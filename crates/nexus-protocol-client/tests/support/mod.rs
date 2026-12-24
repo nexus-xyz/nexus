@@ -21,10 +21,11 @@ use serde_json::{Map, Value, json};
 
 /// The scenarios this target does not play: a subscription to a list, or work that an app does for the agent. Take a
 /// name out when it does.
-const NOT_YET: [&str; 7] = [
+const NOT_YET: [&str; 8] = [
     "session-list",
     "account",
     "session-details",
+    "nested-sessions",
     "tools-list",
     "ui-prompt",
     "ui-ends",

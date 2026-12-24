@@ -58,6 +58,7 @@ pub mod server;
 /// The boot service: a systemd unit or a launchd agent.
 #[cfg(unix)]
 pub mod service;
+pub mod session_apps;
 pub mod session_runner;
 pub mod session_sync;
 pub mod setup_check;
@@ -538,6 +539,10 @@ pub async fn serve_locked(
     // On a cloud machine (`cloud.json`), clones are shallow and blobless. The app's own service clones whole.
     if local.is_none() {
         nexus_workbench::clone::blobless_when(Some(paths.cloud()));
+        // Before the resumed fetches below: with a push grant they sign in through it.
+        if let Some(file) = cloud::CloudFile::load(&paths.cloud()) {
+            git_push::offer_to_history(&file);
+        }
         // A host that closed mid-deepen left its projects shallow: each known one picks its history up again now.
         let tool_path = nexus_workbench::api::Machine::tool_path(machine.as_ref());
         for project in workbench.projects().unwrap_or_default() {
@@ -593,6 +598,7 @@ pub async fn serve_locked(
             }
             // A cloud machine keeps its agents' note changes while no app is connected.
             if let Some(relay) = relay.as_ref().filter(|_| on_cloud) {
+                hub.session_apps.keep_in(paths.session_apps());
                 relay.keep_memory(Arc::new(memory_queue::MemoryQueue::of_machine(&paths, sessions)));
                 keep_project_memory(relay, &paths);
             }

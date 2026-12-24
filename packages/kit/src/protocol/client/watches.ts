@@ -1,5 +1,5 @@
 // Subscriptions: started on each connection, and again when the app falls behind.
-import type { ErrorObject, Pushes, Seq, StoredEvent } from "../types";
+import type { Bytes, ErrorObject, Pushes, Seq, StoredEvent } from "../types";
 import type { Answer, Calls } from "./calls";
 import { passes, retryAfter } from "./errors";
 import { LONGEST_MS } from "./limits";
@@ -10,19 +10,29 @@ import type { Waits } from "./reconnect";
 export type WatchItem<P> =
   /**
    * The server took the watch, the first time or again after a drop. A session goes on after `after`, up to `head` for
-   * its stored events. A list starts from its first page.
+   * its stored events. A list starts from its first page. A terminal's numbers are its byte cursors.
    */
   | { kind: "started"; after: Seq; head: Seq }
   | { kind: "push"; push: P }
-  /** The server has fewer events than the app (`seq_ahead`). Drop the copy of the session: it starts from 0. */
+  /**
+   * The server has fewer events than the app (`seq_ahead`), or fewer bytes of a terminal. Drop the copy of the session,
+   * or clear the terminal: it starts from 0.
+   */
   | { kind: "restarted"; error: ErrorObject }
   /** The last item: the server refused the watch or ended it. Do not watch again unless the person asks. */
   | { kind: "ended"; error: ErrorObject };
 
 type SessionPushName = "sessionEvents" | "sessionLive" | "sessionDelta" | "sessionQueue" | "lagged";
 
+type TerminalPushName = "terminalOutput" | "terminalExit" | "lagged";
+
+type Named<Names extends keyof Pushes> = { [Name in Names]: { event: Name; payload: Pushes[Name] } }[Names];
+
 /** What `watchSession` pushes. The end comes as the `ended` item. */
-export type SessionPush = { [Name in SessionPushName]: { event: Name; payload: Pushes[Name] } }[SessionPushName];
+export type SessionPush = Named<SessionPushName>;
+
+/** What `watchTerminal` pushes. `terminalExit` is the last item. */
+export type TerminalPush = Named<TerminalPushName>;
 
 /** A live subscription. It goes on through reconnects until the app ends it. */
 export interface Watch {
@@ -33,6 +43,8 @@ export interface Watch {
 /** What a subscription watches. */
 export type Subject =
   | { call: "watchSession"; session: string; after: Seq; give(item: WatchItem<SessionPush>): void }
+  | { call: "watchTerminal"; session: string; terminal: string; after: Bytes; give(item: WatchItem<TerminalPush>): void }
+  | { call: "watchSessionChanges"; push: "sessionChanges"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchSessions"; push: "sessionsChanged"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchAccount"; push: "accountChanged"; args: Fields; give(item: WatchItem<never>): void };
 
@@ -131,8 +143,7 @@ export class Watches {
     if (!this.#up) return;
     watched.retryAt = undefined;
     const { subject } = watched;
-    const args = subject.call === "watchSession" ? { session: subject.session, after: subject.after } : subject.args;
-    this.deps.calls.ask(subject.call, args, {
+    this.deps.calls.ask(subject.call, argsOf(subject), {
       deadline: this.deps.now() + this.deps.answerMs,
       reply: (answer) => this.#answered(watched, answer),
       // The client watches again after the deadline, so nobody reads the subscription that a late answer brings.
@@ -149,14 +160,15 @@ export class Watches {
     if ("error" in answer) return this.#failed(watched, answer.error);
     const { sub, head } = answer.ok;
     const { subject } = watched;
-    const session = subject.call === "watchSession";
-    if (typeof sub !== "number" || (session && typeof head !== "number")) {
+    // A session and a terminal go on from a place. A list starts over.
+    const place = "after" in subject;
+    if (typeof sub !== "number" || (place && typeof head !== "number")) {
       this.#drop(answer.ok);
       return this.#end(watched, unreadable());
     }
     watched.sub = sub;
     this.#subs.set(sub, watched);
-    subject.give({ kind: "started", after: session ? subject.after : 0, head: session ? Number(head) : 0 });
+    subject.give({ kind: "started", after: place ? subject.after : 0, head: place ? Number(head) : 0 });
   }
 
   #failed(watched: Watched, error: Extract<Answer, { error: unknown }>["error"]): void {
@@ -166,7 +178,7 @@ export class Watches {
     const refusal = error.error;
     if (!refusal) return this.#end(watched, error.kind === "tooLarge" ? own("call_too_large", error.message) : unreadable());
     const { subject } = watched;
-    if (refusal.code === "seq_ahead" && subject.call === "watchSession" && subject.after > 0) {
+    if ("after" in subject && subject.after > 0 && isPastTheEnd(subject, refusal)) {
       subject.after = 0;
       subject.give({ kind: "restarted", error: refusal });
       return this.#start(watched);
@@ -201,6 +213,21 @@ export class Watches {
   }
 }
 
+function argsOf(subject: Subject): Fields {
+  switch (subject.call) {
+    case "watchSession":
+      return { session: subject.session, after: subject.after };
+    case "watchTerminal":
+      return { session: subject.session, terminal: subject.terminal, after: subject.after };
+    default:
+      return subject.args;
+  }
+}
+
+/** Whether the app asked from a place that the server does not have. */
+const isPastTheEnd = ({ call }: Subject, { code, param }: ErrorObject) =>
+  call === "watchTerminal" ? param === "after" : code === "seq_ahead";
+
 /** Passes a push on to the app. */
 function push(subject: Subject, event: string, payload: unknown): Then {
   if (event === "subscriptionEnded") {
@@ -208,6 +235,7 @@ function push(subject: Subject, event: string, payload: unknown): Then {
     return { next: "remove" };
   }
   if (subject.call === "watchSession") return sessionPush(subject, event, payload);
+  if (subject.call === "watchTerminal") return terminalPush(subject, event, payload);
   if (event === "lagged") return { next: "watchAgain" };
   if (event !== subject.push) return {};
   if (!isObject(payload)) return broken(subject);
@@ -241,6 +269,24 @@ function sessionPush(subject: Extract<Subject, { call: "watchSession" }>, event:
       return {};
   }
 }
+
+/** Passes output on only when it goes on from `after`, or from a later byte that the server says is its first. */
+function terminalPush(subject: Extract<Subject, { call: "watchTerminal" }>, event: string, payload: unknown): Then {
+  if (event !== "terminalOutput" && event !== "terminalExit" && event !== "lagged") return {};
+  if (!isObject(payload)) return broken(subject);
+  if (event === "terminalOutput") {
+    const { at, data, truncated } = payload;
+    if (typeof at !== "number" || typeof data !== "string") return broken(subject);
+    if (at !== subject.after && !(truncated === true && at > subject.after)) return { next: "watchAgain", unwatch: true };
+    subject.after = at + bytesIn(data);
+  }
+  subject.give({ kind: "push", push: { event, payload } as unknown as TerminalPush });
+  if (event === "terminalExit") return { new: true, next: "remove" };
+  return event === "lagged" ? { next: "watchAgain" } : { new: true };
+}
+
+/** How many bytes a base64 text holds. */
+const bytesIn = (base64: string) => Math.floor((base64.replace(/=+$/, "").length * 3) / 4);
 
 const isStored = (event: unknown): event is StoredEvent => isObject(event) && typeof event.seq === "number";
 

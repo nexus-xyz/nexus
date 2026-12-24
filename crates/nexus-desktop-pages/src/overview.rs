@@ -1,10 +1,10 @@
 //! Overview (`ui/src/app/app/[org]/overview/page.tsx`): the organization's gateway today. Four figures (the budget,
 //! today's calls against yesterday's, the error rate and the agents working now), the live routes from callers through
-//! Gateway to the models, the Finish setup checklist, the newest agent sessions and the products strip. It reads again
+//! Gateway to the models, the Gateway setup checklist, the newest agent sessions and the products strip. It reads again
 //! every 30 seconds, as the web does.
 //!
 //! The routes are drawn as three columns (callers, Gateway, models) instead of the web's curves. The products open in
-//! the browser, since their pages are not drawn here. Dismissing Finish setup lasts until the app closes.
+//! the browser, since their pages are not drawn here. Dismissing Gateway setup lasts until the app closes.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -32,6 +32,10 @@ const LIVE: Duration = Duration::from_secs(30);
 
 const ROUTES_MIN_W: f32 = 600.;
 const LOGIN_COMMAND: &str = "nexus auth login";
+/// The setup card's heading: the Gateway setup, not only the CLI's.
+const SETUP_HEADING: &str = "Gateway setup";
+/// The CLI step's label; the command itself shows beside it.
+const CLI_SIGN_IN_LABEL: &str = "Sign in from the CLI";
 
 pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let _ = window;
@@ -202,7 +206,7 @@ fn product_copy(slug: &str, name: &str, description: &str) -> (String, String) {
     }
 }
 
-/// What Finish setup checks: each read's answer, or none while it runs. A failed read counts as not done.
+/// What the Gateway setup card checks: each read's answer, or none while it runs. A failed read counts as not done.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Setup {
     keys: Option<bool>,
@@ -1079,13 +1083,7 @@ impl OverviewPage {
         type Link = (PageId, &'static str, &'static str);
         let all: [(&str, &str, bool, Option<&str>, Option<Link>); 5] = [
             ("install", "Install the nexus CLI", s.cli == Some(true), None, None),
-            (
-                "cli",
-                "Sign in with nexus auth login",
-                s.cli == Some(true),
-                Some(LOGIN_COMMAND),
-                None,
-            ),
+            ("cli", CLI_SIGN_IN_LABEL, s.cli == Some(true), Some(LOGIN_COMMAND), None),
             (
                 "keys",
                 "Add a provider key",
@@ -1123,7 +1121,7 @@ impl OverviewPage {
             .flex_none()
             .debug_selector(|| "overview-setup".into())
             .child(
-                card_head("Finish setup", format!("{done}/{}", steps.len()), palette).child(
+                card_head(SETUP_HEADING, format!("{done}/{}", steps.len()), palette).child(
                     div()
                         .id("overview-setup-dismiss")
                         .debug_selector(|| "overview-setup-dismiss".into())

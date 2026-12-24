@@ -204,10 +204,12 @@ impl FakeServer {
             }
             "listSessions" => {
                 let args: ListSessionsArgs = parse(args)?;
+                self.has_within(&args.filter)?;
                 Ok(json!({"rows": self.rows(&args.filter), "next": null}))
             }
             "watchSessions" => {
                 let filter: WatchSessionsArgs = parse(args)?;
+                self.has_within(&filter)?;
                 let sub = self.new_sub()?;
                 after.push(Effect::List { sub, filter });
                 Ok(json!({"sub": sub}))
@@ -274,6 +276,7 @@ impl FakeServer {
                 session.row.insert("actedAt".into(), now.into());
                 session.row.remove("limited");
                 session.unsettle();
+                session.go_on();
                 let busy = session.running.is_some() || session.offline();
                 session.turns.insert(id.clone(), json!({"id": id, "state": "queued"}));
                 self.turn_counter += 1;
@@ -282,7 +285,7 @@ impl FakeServer {
                     session.queue.push(Message {
                         id: id.clone(),
                         text: args.text,
-                        held: false,
+                        by_person: false,
                         by_end: false,
                     });
                     return Ok(json!({"turn": id, "queued": true, "position": session.queue.len()}));
