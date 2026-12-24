@@ -102,10 +102,11 @@ enum Follows {
         queue: Value,
         asks: (Value, Value),
     },
-    /// The changed files, and the list it sent last.
+    /// The changed files, and the list and the state of git it sent last.
     Changes {
         args: WatchSessionChangesArgs,
         sent: Vec<ChangedFile>,
+        git: Value,
     },
     Terminal(String),
     /// The person's organizations and projects, which stay as the setup has them.

@@ -1282,7 +1282,7 @@
     },
     {
       "name": "watchSessionChanges",
-      "summary": "The changed files, then the list again on each change.",
+      "summary": "The changed files, then the list again after each change of a file or of git's state, such as a push.",
       "level": "beta",
       "scope": "workspace.read",
       "servers": [
@@ -7599,6 +7599,19 @@
           "format": "uint32",
           "minimum": 0,
           "description": "How many files changed, or would change."
+        },
+        "stayed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "New files that stay, for nothing shows that the agent made them as they are: their paths in the session's\nfolder, 200 at most. Without it, none stays."
+        },
+        "stayedCount": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many stay."
         }
       },
       "required": [
@@ -7617,7 +7630,7 @@
         },
         "dryRun": {
           "type": "boolean",
-          "description": "Only counts the files."
+          "description": "Only counts the files, and names those that would stay."
         },
         "idempotencyKey": {
           "type": "string"
@@ -8188,7 +8201,7 @@
         "files",
         "total"
       ],
-      "description": "`sessionChanges`: the whole list, in pages. The first page carries `reset`, and each page but the last `more`.\nAfter a change, the list comes again from a page with `reset`."
+      "description": "`sessionChanges`: the whole list, in pages. The first page carries `reset`, and each page but the last `more`.\nAfter a change, the list comes again from a page with `reset`. It also comes again, maybe with nothing new in it,\nwhen git's state changed: the branch, its commits, how it stands against other branches, or the local branches.\nThen read `getSessionGit` again."
     },
     "SessionCommandArgs": {
       "type": "object",

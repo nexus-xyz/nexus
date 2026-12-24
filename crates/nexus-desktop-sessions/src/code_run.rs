@@ -56,9 +56,22 @@ use nexus_workbench::process::Shell;
 use nexus_workbench::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
-    Config, Emit, GitState, Host, Launch, LaunchRequest, ProcessEnd, Workbench, accounts, nexus_runtime, plan_rule,
+    Config, Emit, GitState, Host, Launch, LaunchRequest, ProcessEnd, WentBack, Workbench, accounts, nexus_runtime,
+    plan_rule,
 };
 use serde_json::{Map, Value, json};
+
+/// What "Restore to here" did to the files, or would do.
+pub use nexus_protocol::agent_work::RestoreSessionFilesAnswer as Restored;
+
+fn restored(WentBack { files, stayed }: WentBack) -> Restored {
+    let stayed_count = u32::try_from(stayed.len()).unwrap_or(u32::MAX);
+    Restored {
+        files,
+        stayed,
+        stayed_count,
+    }
+}
 
 mod local_session_projection;
 mod local_sessions;
@@ -1913,17 +1926,17 @@ impl CodeRunner {
         })
     }
 
-    /// How many files [`CodeRunner::revert_to_turn`] would change (`wb_revert_preview`), for the person to confirm.
+    /// What [`CodeRunner::revert_to_turn`] would do to the files (`wb_revert_preview`), for the person to confirm.
     pub fn revert_preview(
         &self,
         thread_id: String,
         turn: i64,
-    ) -> futures::channel::oneshot::Receiver<Result<u32, String>> {
+    ) -> futures::channel::oneshot::Receiver<Result<Restored, String>> {
         let logs = self.session_logs();
         self.ask(move |api| async move {
             match logs.restore_files(&thread_id, turn, true).await {
                 Some(done) => done,
-                None => api.revert_preview(&thread_id, turn).await,
+                None => api.revert_preview(&thread_id, turn).await.map(restored),
             }
         })
     }
@@ -1933,12 +1946,12 @@ impl CodeRunner {
         &self,
         thread_id: String,
         turn: i64,
-    ) -> futures::channel::oneshot::Receiver<Result<u32, String>> {
+    ) -> futures::channel::oneshot::Receiver<Result<Restored, String>> {
         let logs = self.session_logs();
         self.ask(move |api| async move {
             match logs.restore_files(&thread_id, turn, false).await {
                 Some(done) => done,
-                None => api.revert_to_turn(&thread_id, turn).await,
+                None => api.revert_to_turn(&thread_id, turn).await.map(restored),
             }
         })
     }

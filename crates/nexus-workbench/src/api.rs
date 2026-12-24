@@ -1416,11 +1416,11 @@ impl Api {
             }
             "wb_revert_preview" => {
                 let a: TurnArgs = args_of(name, args)?;
-                json(self.revert_preview(&a.thread_id, a.turn).await)
+                json(self.revert_preview(&a.thread_id, a.turn).await.map(|back| back.files))
             }
             "wb_revert_to_turn" => {
                 let a: TurnArgs = args_of(name, args)?;
-                json(self.revert_to_turn(&a.thread_id, a.turn).await)
+                json(self.revert_to_turn(&a.thread_id, a.turn).await.map(|back| back.files))
             }
             "wb_rewind_message" => {
                 let a: SeqArgs = args_of(name, args)?;
@@ -2864,13 +2864,13 @@ impl Api {
         self.wb.diff_targets(thread_id).await
     }
 
-    /// How many files reverting to the turn ending at event `turn` would change.
-    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<u32> {
+    /// How many files reverting to the turn ending at event `turn` would change, and which new ones would stay.
+    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<crate::WentBack> {
         self.wb.revert_preview(thread_id, turn).await
     }
 
     /// Puts the session's files back as they were after that turn; the agent forgets the later turns.
-    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<u32> {
+    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<crate::WentBack> {
         self.wb.revert_to_turn(thread_id, turn).await
     }
 

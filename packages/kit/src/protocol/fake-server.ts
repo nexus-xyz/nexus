@@ -364,7 +364,7 @@ interface Waiting {
 interface Watch {
   /** The session. Empty for a watch on the list. */
   session: string;
-  /** What it follows: a session's events (with the waiting messages and the requests said last), its changed files (with the list sent last), a terminal, or the list. */
+  /** What it follows: a session's events (with the waiting messages and the requests said last), its changed files (with the list and the state of git sent last), a terminal, or the list. */
   follows:
     | { kind: "events"; queue: string; asks: string }
     | { kind: "account" }
@@ -1717,7 +1717,7 @@ export class FakeServer implements Target {
     else if (runs) this.runs(sessionId, runs);
   }
 
-  /** Sends the list of changes to each watch whose list differs now. */
+  /** Sends the list of changes to each watch whose list differs now, or whose folder has another state of git. */
   private changed(sessionId: string): void {
     this.each(() => this.changedHere(sessionId));
   }
@@ -1729,7 +1729,8 @@ export class FakeServer implements Target {
       if (watch.session !== sessionId || watch.follows.kind !== "changes") continue;
       const files = workspace.changes(watch.follows.ask, this.app.guest);
       const pages = Math.max(Math.ceil(files.length / size), 1);
-      const now = JSON.stringify(files);
+      const { branch, branches, commits } = workspace.git(watch.follows.ask.repo, this.app.guest);
+      const now = JSON.stringify([files, branch, branches, commits]);
       if (watch.follows.sent === now) continue;
       watch.follows.sent = now;
       for (let index = 0; index < pages; index += 1) {
