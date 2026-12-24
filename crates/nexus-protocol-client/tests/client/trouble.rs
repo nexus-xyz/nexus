@@ -39,7 +39,7 @@ async fn a_watch_answer_that_comes_too_late_is_unwatched() {
         side.send(json!({"id": frame["id"], "ok": {"now": "2026-12-21T07:00:00Z"}}));
     };
     side.send(json!({"id": late, "ok": {"sub": 1, "head": 9}}));
-    assert_eq!(side.call("unwatch").await.1, json!({"sub": 1}));
+    assert_eq!(side.unwatched().await, json!({"sub": 1}));
     side.send(json!({"id": next, "ok": {"sub": 2, "head": 9}}));
     side.events(1, [1]);
     side.events(2, [1, 2]);
@@ -110,7 +110,7 @@ async fn an_app_that_stops_reading_gets_the_rest_once_it_reads_again() {
     for seq in 8..=30 {
         side.send(page(seq));
     }
-    assert_eq!(side.call("unwatch").await.1, json!({"sub": 1}), "over 8 MiB wait");
+    assert_eq!(side.unwatched().await, json!({"sub": 1}), "over 8 MiB wait");
     quiet(&mut side).await;
     assert_eq!(started(&mut session).await, 0);
     for seq in 1..=8 {
