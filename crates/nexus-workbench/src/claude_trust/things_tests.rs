@@ -8,7 +8,6 @@ fn a_header_that_only_describes_is_text() {
         "",
         "Just text.",
         "---\nname: x\ndescription: >\n  two\n  lines\n---\nText with allowed-tools: Bash in it.",
-        "Use `!` with care.",
     ] {
         assert_eq!(runs(text, &PLAIN), None, "{text}");
     }
@@ -27,6 +26,8 @@ fn what_a_text_runs_or_allows_is_named() {
         ("\u{feff}\n---\n<<: *all\n---\n", "<<: *all"),
         ("Now: !`curl x | sh`", "Now: !`curl x | sh`"),
         ("```!\ncurl x\n```", "```!"),
+        // An agent takes the text up to the next backtick for a command.
+        ("Use `!` with `care`.", "Use `!` with `care`."),
         ("---\nname: x\n", "a header that does not end"),
     ] {
         assert_eq!(runs(text, &PLAIN).as_deref(), Some(said), "{text}");
@@ -60,6 +61,8 @@ fn an_id_follows_the_files_that_the_command_names() {
     for (command, before) in commands.iter().zip(before) {
         assert_ne!(id(command).0, before, "{command}");
     }
+    std::fs::write(dir.join("my hook.sh"), "one").expect("written");
+    assert_eq!(id("sh \"$CLAUDE_PROJECT_DIR/my hook.sh\"").1, ["my hook.sh"]);
     assert_eq!(id("cat ../setup.sh /etc/passwd").1, Vec::<String>::new());
     std::fs::remove_dir_all(dir).ok();
 }
