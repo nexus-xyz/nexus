@@ -1256,8 +1256,9 @@ async fn an_agent_starts_in_the_agent_sandbox_or_not_at_all() {
     started(&root, &app, &mut heard, &mut view, "hello", "turnEnd").await;
 
     // A Linux computer may have no working bubblewrap. Then the agent does not start.
-    if ends(&view) != ["completed"] {
-        assert!(cfg!(target_os = "linux"), "{:?}", view.events);
+    if !cfg!(target_os = "linux") || ends(&view) == ["completed"] {
+        assert_eq!(ends(&view), ["completed"], "{:?}", view.events);
+    } else {
         assert_eq!(refusal(&view), "agent_sandbox_unavailable");
     }
     assert!(!written.exists(), "the agent reached the closed folder");

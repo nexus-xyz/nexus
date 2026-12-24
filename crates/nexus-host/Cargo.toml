@@ -99,6 +99,10 @@ tokio = { version = "=1.53.3", features = ["test-util"] }
 # The protocol's scenarios act on a session with no agent process (src/v2/conformance_tests.rs).
 nexus-workbench = { path = "../nexus-workbench", features = ["core-test-support"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+# The tests of Claude Code's settings in the agent sandbox run on Linux too.
+libc = "=0.2.191"
+
 [lints.rust]
 unsafe_code = "forbid"
 

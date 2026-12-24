@@ -27,7 +27,7 @@ nexus-browser = { path = "../nexus-browser" }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 # The agent sandbox, which the engine shares (`src/agent_sandbox.rs`).
-nexus-host = { path = "../nexus-host" }
+nexus-host = { path = "../nexus-host", default-features = false }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 nexus-desktop-mcp = { path = "../nexus-desktop-mcp" }
 nexus-resources = { path = "../nexus-resources" }

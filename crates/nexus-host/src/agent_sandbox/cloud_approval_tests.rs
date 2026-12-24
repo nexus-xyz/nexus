@@ -101,7 +101,7 @@ fn desktop(cancel: bool) {
         return;
     }
     nexus_workbench::agent_sandbox::install(wrap, classify);
-    let home = home().expect("fixture home");
+    let home = places().home.expect("fixture home");
     std::fs::create_dir(home.join(".nexus")).expect("create protected folder");
     std::fs::write(home.join(".nexus/approval-fixture"), b"protected").expect("write protected file");
     // Claude's own macOS setting must not leave the setup-token process outside Desktop's sandbox.
@@ -198,7 +198,7 @@ test "$1" = setup-token && test -t 0 && exec "$FIXTURE" --exact "$FIXTURE_TEST" 
 
 #[cfg(unix)]
 fn callback() {
-    let home = home().expect("fixture home");
+    let home = places().home.expect("fixture home");
     assert!(std::fs::read(home.join(".nexus/approval-fixture")).is_err());
     let account = PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").expect("named account environment"));
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("listen on localhost inside the sandbox");
