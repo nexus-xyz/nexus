@@ -349,7 +349,7 @@ fn the_person_picks_where_sessions_start_and_signs_out() {
             "{now}"
         );
         {
-            let settings = kept.0.lock().expect("settings");
+            let settings = kept.load();
             assert_eq!(settings.codex_account.as_ref(), Some(&ben));
             assert_eq!(settings.rotate_codex_accounts, Some(true));
             assert_eq!(settings.claude_account, None, "the other agent's stay");
@@ -370,7 +370,7 @@ fn the_person_picks_where_sessions_start_and_signs_out() {
         let now = codex_now(&mut host).await;
         assert_eq!(now["accounts"].as_array().map(Vec::len), Some(1), "{now}");
         assert_eq!(now["accounts"][0]["starts"], true);
-        assert_eq!(kept.0.lock().expect("settings").codex_account, None);
+        assert_eq!(kept.load().codex_account, None);
     });
 }
 

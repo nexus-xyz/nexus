@@ -3,11 +3,13 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures::stream::{SplitSink, SplitStream};
 use futures::{FutureExt, SinkExt, StreamExt};
+use nexus_desktop_core::settings_file::SettingsFile;
 use nexus_protocol::conformance::{AsyncTarget, Received, Scenario, Setup, Step, Vars, bundled, play};
 use nexus_protocol::hello::Limits;
 use nexus_workbench::api::Api;
@@ -26,6 +28,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
 use super::bare_machine::BareMachine;
+use crate::engine_settings::EngineSettings;
 use crate::gateway::{HeadlessHost, HeadlessMachine};
 use crate::provision::Places;
 use crate::server::{HostInfo, Hub, PROTOCOL, Peer, Server, serve_socket};
@@ -48,6 +51,7 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-extras-owner-only", GUEST),
     ("delete-file-owner-only", GUEST),
     ("agent-work-owner-only", GUEST),
+    ("rewind-with-files-owner-only", GUEST),
     (
         "agents",
         "the host reads the agents of its own computer (agents_tests.rs plays them)",
@@ -107,6 +111,12 @@ const SKIPPED: &[(&str, &str)] = &[
         "nested-sessions",
         "the engine's list has every session already, so it takes no `within`",
     ),
+    (
+        "merge-back",
+        "this test's sessions have no project on disk (the workbench's `linked_merge.rs` merges real ones)",
+    ),
+    ("merge-back-owner-only", GUEST),
+    ("merge-back-third-party", GUEST),
     (
         "machines",
         "Gateway has the person's cloud machines, and an engine knows none",
@@ -288,6 +298,7 @@ pub(super) struct Host {
     stop: watch::Sender<bool>,
     root: tempfile::TempDir,
     folder: std::path::PathBuf,
+    claude: Arc<AtomicBool>,
 }
 
 /// The folder that a scenario adds as a project. No session works there: the sessions here have no project.
@@ -297,6 +308,11 @@ impl Host {
     /// Where every session's agent works.
     pub(super) fn folder(&self) -> &std::path::Path {
         &self.folder
+    }
+
+    /// The computer has Claude Code from here on. A schedule needs an agent that is installed.
+    pub(super) fn install_claude(&self) {
+        self.claude.store(true, Ordering::Relaxed);
     }
 
     fn shells(&self) -> &Shells {
@@ -320,6 +336,8 @@ impl Host {
         let config = Config {
             scope: SCOPE.into(),
             terminal: true,
+            // A free port, so a schedule can have a webhook.
+            trigger_port: Some(0),
             accounts: Some(root.path().join("accounts")),
             // Never the notes of the person who runs the tests.
             memory: Some(nexus_agent_memory::Store::new(root.path().join("memory"))),
@@ -331,14 +349,13 @@ impl Host {
         let folder = home.join("folder");
         std::fs::create_dir(&folder).expect("a folder");
         std::fs::create_dir(home.join(NEW_PROJECT)).expect("a folder");
+        let machine = BareMachine::new(HeadlessMachine {
+            home: home.clone(),
+            host: host.clone(),
+        });
+        let claude = machine.claude();
         let server = Server {
-            api: Api::new(
-                workbench,
-                Arc::new(BareMachine::new(HeadlessMachine {
-                    home: home.clone(),
-                    host: host.clone(),
-                })),
-            ),
+            api: Api::new(workbench, Arc::new(machine)),
             hub,
             token: token.into(),
             info: HostInfo {
@@ -365,7 +382,30 @@ impl Host {
             stop: watch::channel(false).0,
             folder,
             root,
+            claude,
         }
+    }
+
+    /// Gives the service the settings that the person's apps share. Answers their file.
+    pub(super) fn keeps_settings(&self, policy: fn() -> nexus_desktop_core::policy::Policy) -> SettingsFile {
+        let file = SettingsFile {
+            path: self.root.path().join("settings.json"),
+        };
+        let settings = EngineSettings::new(file.clone(), self.root.path().to_path_buf()).with_policy(policy);
+        self.server.local.as_ref().expect("the service").set_settings(settings);
+        file
+    }
+
+    /// Gives the service the list of MCP servers in the shared settings. Answers their file, and the store of the
+    /// values.
+    pub(super) fn keeps_servers(&self) -> (SettingsFile, nexus_desktop_core::secrets::Vault) {
+        let file = SettingsFile {
+            path: self.root.path().join("settings.json"),
+        };
+        let vault = nexus_desktop_core::secrets::Vault::Memory(Default::default());
+        let own = crate::own_mcp::OwnServers::new(file.clone(), vault.clone());
+        self.server.local.as_ref().expect("the service").set_own_servers(own);
+        (file, vault)
     }
 
     /// Makes it the service on a person's computer that nobody signed in.
@@ -671,6 +711,18 @@ fn the_host_plays_every_scenario_it_offers() {
         scenario.steps = without_older(scenario.steps);
         on_a_still_clock(async {
             let mut host = Host::new(scenario.setup.token.as_deref().unwrap_or("the-token"));
+            if scenario.name == "engine-settings" {
+                // A cloud machine has none of these settings.
+                host.signs_out();
+                host.keeps_settings(nexus_desktop_core::policy::Policy::default);
+            }
+            if scenario.name == "mcp-servers" {
+                host.signs_out();
+                host.keeps_servers();
+            }
+            if scenario.name == "schedules" {
+                host.install_claude();
+            }
             if let Err(error) = play(&scenario, &mut host).await {
                 failures.push(error);
             }

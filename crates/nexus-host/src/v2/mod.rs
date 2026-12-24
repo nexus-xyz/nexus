@@ -30,6 +30,9 @@ mod commands;
 mod commands_tests;
 #[cfg(test)]
 mod conformance_tests;
+mod engine_settings;
+#[cfg(test)]
+mod engine_settings_tests;
 mod extras;
 #[cfg(test)]
 mod extras_tests;
@@ -39,6 +42,9 @@ mod full_workspace_tests;
 mod fuzz_tests;
 #[cfg(test)]
 mod independence_tests;
+mod mcp_servers;
+#[cfg(test)]
+mod mcp_servers_tests;
 #[cfg(test)]
 mod played_folder;
 mod project_settings;
@@ -50,6 +56,9 @@ mod pull_requests;
 mod requests_tests;
 #[cfg(test)]
 mod row_facts_tests;
+mod schedules;
+#[cfg(test)]
+mod schedules_tests;
 #[cfg(test)]
 mod security_tests;
 #[cfg(test)]
@@ -179,6 +188,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::FullWorkspace,
         Feature::SessionLifecycle,
         Feature::RelatedSessions,
+        Feature::MergeBack,
         Feature::SessionCards,
         Feature::SessionRequests,
         Feature::WorkspaceExtras,
@@ -187,10 +197,14 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::PullRequests,
         Feature::ProjectSettings,
         Feature::Folders,
+        Feature::Schedules,
         Feature::Projects,
         Feature::NoProject,
+        Feature::PlanAccount,
         Feature::Agents,
         Feature::DeleteFile,
+        Feature::RewindFiles,
+        Feature::MessageDelivery,
     ];
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {
@@ -258,6 +272,12 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     };
     if actions::offered(server, peer) {
         ours.features.push(Feature::Actions);
+    }
+    if engine_settings::offered(server, peer).is_some() {
+        ours.features.push(Feature::EngineSettings);
+    }
+    if mcp_servers::offered(server, peer).is_some() {
+        ours.features.push(Feature::McpServers);
     }
     if agents::offered(server, peer) {
         ours.features.push(Feature::AgentAccounts);

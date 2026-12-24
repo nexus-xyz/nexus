@@ -1,16 +1,19 @@
 // An in-memory core protocol server with a fake clock and a fake engine, for tests. It is the twin of the Rust fake
 // (crates/nexus-protocol-fake): both play every scenario in crates/nexus-protocol/conformance. It keeps no byte
 // limit and does not merge waiting deltas: a queue fills by message count only.
-import type { Json, JsonObject, Received, Setup, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
+import type { Json, JsonObject, Received, Setup, SetupSchedule, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { changeAgentWork, readAgentWork } from "./fake-agent-work";
+import { FakeEngineSettings } from "./fake-engine-settings";
 import { FakeAgents, ownComputer } from "./fake-agents";
 import { FakeCodeHost } from "./fake-pull-requests";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { FakeMachines } from "./fake-machines";
 import { FakeProjects, projectsChange, type Told } from "./fake-projects";
+import { FakeMcpServers } from "./fake-mcp-servers";
 import { type Answer, Refusal } from "./fake-refusal";
 import { FakeAsks } from "./fake-requests";
-import { refused, resolveStart } from "./fake-start";
+import { FakeSchedules, schedulesChange } from "./fake-schedules";
+import { refused, startOf } from "./fake-start";
 import { changeQueue, goOn, isHeld, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
 import { FakeSharedMemory, notesChange, type ToldNotes } from "./fake-shared-memory";
 import { FakeTerminal } from "./fake-terminals";
@@ -62,6 +65,18 @@ const INTERNAL = new Set([
   "getProjectSettings",
   "updateProject",
   "removeProject",
+  "getEngineSettings",
+  "updateEngineSettings",
+  "listMcpServers",
+  "changeMcpServer",
+  "listSchedules",
+  "watchSchedules",
+  "getSchedule",
+  "addSchedule",
+  "updateSchedule",
+  "deleteSchedule",
+  "runSchedule",
+  "setScheduleWebhook",
   "signInEngine",
   "watchMachines",
   "changeMachine",
@@ -107,6 +122,7 @@ const INTERNAL = new Set([
   "getSessionConnection",
   "stopSessionSetup",
   "restoreSessionFiles",
+  "rewindSessionWithFiles",
   "changeSessionWorktree",
   "listTerminals",
   "openTerminal",
@@ -137,6 +153,12 @@ const CHANGES_STATE = new Set([
   "changeMachine",
   "updateProject",
   "removeProject",
+  "updateEngineSettings",
+  "changeMcpServer",
+  "addSchedule",
+  "updateSchedule",
+  "deleteSchedule",
+  "runSchedule",
   "signInAgent",
   "continueAgentSignIn",
   "changeAgent",
@@ -172,6 +194,7 @@ const CHANGES_STATE = new Set([
   "compactSession",
   "stopSessionSetup",
   "restoreSessionFiles",
+  "rewindSessionWithFiles",
   "changeSessionWorktree",
   "openTerminal",
   "writeTerminal",
@@ -218,6 +241,18 @@ const REQUIRED: Record<string, string[]> = {
   getProjectSettings: ["project"],
   updateProject: ["project"],
   removeProject: ["project"],
+  getEngineSettings: [],
+  updateEngineSettings: [],
+  listMcpServers: [],
+  changeMcpServer: [],
+  listSchedules: [],
+  watchSchedules: [],
+  getSchedule: ["schedule"],
+  addSchedule: ["project", "prompt", "when"],
+  updateSchedule: ["schedule"],
+  deleteSchedule: ["schedule"],
+  runSchedule: ["schedule"],
+  setScheduleWebhook: ["schedule", "on"],
   signInEngine: ["gateway", "token", "org"],
   listSessions: [],
   watchSessions: [],
@@ -269,6 +304,7 @@ const REQUIRED: Record<string, string[]> = {
   getSessionConnection: ["session"],
   stopSessionSetup: ["session"],
   restoreSessionFiles: ["session", "after"],
+  rewindSessionWithFiles: ["session", "to", "after"],
   changeSessionWorktree: ["session", "change"],
   listTerminals: ["session"],
   openTerminal: ["session", "cols", "rows"],
@@ -354,6 +390,15 @@ function opensPrompt({ feature }: JsonObject): boolean {
   return feature !== "browser" && feature !== "window";
 }
 
+/** The agents that take a person's message in the middle of a turn. */
+const STEERS = new Set(["claude", "codex", "muse"]);
+
+/** Turn `id`. A message that joined a turn has its own id, and the state of that turn. */
+function turnOf(session: Session | undefined, id: string): Turn | undefined {
+  const turn = session?.turns.get(session.joined.get(id) ?? id);
+  return turn && { ...turn, id };
+}
+
 /** A tool that waits for an app. Its prompt, when it has one, has the same id. */
 interface UiWait {
   session: string;
@@ -371,6 +416,8 @@ interface Session {
   running?: string;
   /** The messages that wait, in order. */
   queue: QueuedMessage[];
+  /** The turn that each steered message joined, by the message's own turn id. */
+  joined: Map<string, string>;
   /** A person sent a waiting message now: the queue goes on, however the turn ends. */
   now?: boolean;
   /** The turn that failed last, and the reason in its `turnEnd`, while its reason can still come. */
@@ -414,6 +461,7 @@ interface Watch {
     | { kind: "account" }
     | { kind: "projects"; told: Told }
     | { kind: "machines" }
+    | { kind: "schedules"; told: JsonObject[] }
     | { kind: "agents" }
     | { kind: "notes"; told: ToldNotes }
     | { kind: "changes"; ask: Ask; sent: string }
@@ -498,6 +546,9 @@ export class FakeServer implements Target {
   private account: Pick<Setup, "orgs" | "projects"> = {};
   private projects = new FakeProjects([]);
   private machines = new FakeMachines([]);
+  private settings = new FakeEngineSettings();
+  private mcp = new FakeMcpServers();
+  private schedules = this.schedulesOf([]);
   private agents = new FakeAgents([]);
   private memory = new FakeSharedMemory(undefined, "");
   private uiWaits: UiWait[] = [];
@@ -519,10 +570,17 @@ export class FakeServer implements Target {
     this.account = { orgs: setup.orgs ?? [], projects: setup.projects ?? [] };
     this.projects = new FakeProjects(setup.projects ?? []);
     this.machines = new FakeMachines(setup.machines ?? []);
+    this.settings = new FakeEngineSettings();
+    this.mcp = new FakeMcpServers();
+    this.schedules = this.schedulesOf(setup.schedules ?? []);
     this.agents = new FakeAgents(setup.agents ?? []);
     this.memory = new FakeSharedMemory(setup.notes, this.now());
     this.connectsOut = setup.connectsOut ?? false;
     for (const session of setup.sessions ?? []) this.add(session);
+  }
+
+  private schedulesOf(schedules: SetupSchedule[]): FakeSchedules {
+    return new FakeSchedules([...schedules], () => this.now(), (id) => this.projects.nameOf(id));
   }
 
   /** One more session. Each watch on the list hears of it. */
@@ -559,6 +617,7 @@ export class FakeServer implements Target {
       tools: [],
       notIncluded: false,
       pullRequests: [],
+      joined: new Map(),
     };
   }
 
@@ -668,7 +727,8 @@ export class FakeServer implements Target {
     this.fanOut(sessionId, "sessionEvents", { session: sessionId, events: [stored] }, Number(stored.seq));
     const event = emit.event as JsonObject;
     if (event.kind === "turnEnd") {
-      this.answerWaits((wait) => wait.session === sessionId && wait.turn === String(event.turnId));
+      const ended = (turn: string) => (session.joined.get(turn) ?? turn) === String(event.turnId);
+      this.answerWaits((wait) => wait.session === sessionId && ended(wait.turn));
       // A turn that was stopped or failed holds what waits: the person reads it first.
       if (!session.now && event.status !== "completed") {
         session.queue = session.queue.map((queued) => ({ ...queued, byEnd: true }));
@@ -716,7 +776,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "agents", "agentAccounts", "pullRequests", "deleteFile", "sharedMemory"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory"],
       limits: this.limits,
       now: this.now(),
     };
@@ -867,6 +927,21 @@ export class FakeServer implements Target {
         });
         return { sub };
       }
+      case "watchSchedules": {
+        const sub = this.newSub();
+        after.push(() => {
+          const told = this.schedules.list();
+          this.app.watches.set(sub, { session: "", follows: { kind: "schedules", told }, read: 0 });
+          this.sendTo(sub, "schedulesChanged", { reset: true, schedules: told, removed: [] });
+        });
+        return { sub };
+      }
+      case "listSchedules":
+        return { schedules: this.schedules.list() };
+      case "getSchedule":
+        return this.schedules.get(args);
+      case "setScheduleWebhook":
+        return this.schedules.webhook(args);
       case "watchAgents": {
         ownComputer(args);
         const sub = this.newSub();
@@ -939,7 +1014,7 @@ export class FakeServer implements Target {
         return { tools: items, ...next };
       }
       case "resolveSessionStart":
-        return resolveStart(this.start, args, this.app.thirdParty);
+        return this.startOf(args);
       case "answerUiRequest":
         return this.answerRequest(args, after);
       case "getSessionPullRequests":
@@ -950,6 +1025,10 @@ export class FakeServer implements Target {
         return this.projects.folders(args);
       case "getProjectSettings":
         return this.projects.settings(args.project);
+      case "getEngineSettings":
+        return this.settings.now();
+      case "listMcpServers":
+        return this.mcp.now();
       case "getProjectCommands":
         return this.commands.of(this.namedProject(args));
       case "readTaskOutput":
@@ -982,7 +1061,17 @@ export class FakeServer implements Target {
     }
     if (MEMORY_CHANGES.has(name)) return this.memory.change(name, args, this.now());
     if (name === "updateProject") return this.projects.update(args);
-    if (name === "removeProject") return this.projects.remove(args);
+    if (name === "updateEngineSettings") return this.settings.update(args);
+    if (name === "changeMcpServer") return this.mcp.change(args);
+    if (name === "removeProject") {
+      const removed = this.projects.remove(args);
+      this.schedules.without(args.project);
+      return removed;
+    }
+    if (name === "addSchedule") return this.schedules.add(args);
+    if (name === "updateSchedule") return this.schedules.update(args);
+    if (name === "deleteSchedule") return this.schedules.remove(args);
+    if (name === "runSchedule") return this.runSchedule(args, after);
     if (name === "setProjectCommands") return this.commands.set(this.namedProject(args), args.commands);
     const session = this.session(args.session);
     const sessionId = String(args.session);
@@ -1012,11 +1101,20 @@ export class FakeServer implements Target {
         if (args.turn !== undefined && !this.connectsOut) {
           throw new Refusal("invalid_request", "Only Gateway names a message's turn.", "turn");
         }
+        if (!["steer", "wait"].includes(String(args.delivery ?? "wait"))) {
+          throw new Refusal("invalid_request", "A message steers the running turn, or waits.", "delivery");
+        }
         const id = args.turn === undefined ? `tu_${this.turnCounter++}` : String(args.turn);
         session.row.actedAt = this.now();
         delete session.row.limited;
         relist(session, { settled: false });
         session.queue = goOn(session.queue);
+        const { running } = session;
+        if (args.delivery === "steer" && running && !isOffline(session) && STEERS.has(String(session.row.agent))) {
+          session.joined.set(id, running);
+          after.push(() => this.happen({ session: sessionId, turn: running, event: { kind: "user", text: String(args.text) } }));
+          return { turn: id, queued: false };
+        }
         if (session.running || isOffline(session)) {
           session.turns.set(id, { id, state: "queued" });
           session.queue.push({ id, text: String(args.text) });
@@ -1142,6 +1240,7 @@ export class FakeServer implements Target {
       case "compactSession":
       case "stopSessionSetup":
       case "restoreSessionFiles":
+      case "rewindSessionWithFiles":
       case "changeSessionWorktree":
         return changeAgentWork(name, session, args, (event) => after.push(() => this.store(session, event)));
       case "startFromSession":
@@ -1201,31 +1300,39 @@ export class FakeServer implements Target {
 
   // Starting a session.
 
+  private startOf(intent: JsonObject): ReturnType<typeof startOf> {
+    return startOf(this.start, intent, this.app.thirdParty, (agent) => this.agents.accounts(agent));
+  }
+
   private createSession(args: JsonObject, after: (() => void)[]): JsonObject {
     const attachments = Array.isArray(args.attachments) ? args.attachments.map(String) : [];
     const text = String(args.text);
     if (text === "" && attachments.length === 0) {
       throw new Refusal("invalid_request", "A session starts with a message or an attachment.", "text");
     }
-    const { start } = resolveStart(this.start, args, this.app.thirdParty);
+    const { start } = this.startOf(args);
     if (!attachments.every((id) => this.attachments.has(id))) throw refused("attachments");
+    const value = (field: string): Json => start[field]?.value ?? null;
+    const project = args.project === undefined ? null : String(args.project);
+    const shown = { title: text, where: value("where"), project, agent: value("agent"), model: value("model") };
+    const { row, turn } = this.newSession(shown, text, after);
+    return { row, start, turn };
+  }
+
+  /** A session that starts with `text`. */
+  private newSession(shown: JsonObject, text: string, after: (() => void)[]): { row: JsonObject; turn: string } {
     const id = `cs_${this.sessionCounter++}`;
     const turn = `tu_${this.turnCounter++}`;
-    const value = (field: string): Json => start[field]?.value ?? null;
     const session = this.emptySession({
       id,
       kind: "code",
-      title: text,
       state: "running",
-      where: value("where"),
       org: null,
-      project: args.project === undefined ? null : String(args.project),
-      agent: value("agent"),
-      model: value("model"),
       parent: null,
       archived: false,
       createdAt: this.now(),
       updatedAt: this.now(),
+      ...shown,
     });
     session.turns.set(turn, { id: turn, state: "queued" });
     const row = this.row(session);
@@ -1234,7 +1341,15 @@ export class FakeServer implements Target {
       this.happen({ session: id, event: { kind: "user", text } });
       this.happen({ session: id, turn, event: { kind: "turnStart", turnId: turn } });
     });
-    return { row, start, turn };
+    return { row, turn };
+  }
+
+  private runSchedule(args: JsonObject, after: (() => void)[]): JsonObject {
+    const kept = this.schedules.run(args);
+    const { title = null, project = null, agent = null, model = null } = kept.schedule;
+    const { row } = this.newSession({ title, where: { kind: "local" }, project, agent, model }, kept.prompt, after);
+    this.schedules.ran(kept, String((row as JsonObject).id));
+    return { row };
   }
 
   private startFrom(source: string, session: Session, start: JsonObject, after: (() => void)[]): JsonObject {
@@ -1284,6 +1399,12 @@ export class FakeServer implements Target {
       case "merge":
       case "keep":
       case "discard":
+        if (how === "merge" && session.origin !== "child" && session.origin !== "sideChat") {
+          const merge = session.workspace.mergeBack();
+          const text = `Merged ${String(merge.branch)} into ${String(merge.into)} on this computer.`;
+          if (merge.kind === "merged") after.push(() => this.store(session, { kind: "notice", text }));
+          return { merge };
+        }
         if (session.origin !== "child") throw refuse("This session is not a subsession.");
         // The fake's subsessions make no commits.
         if (how !== "discard") return { merge: { kind: "upToDate", branch: `nexus/${id}`, into: "main" } };
@@ -1464,6 +1585,7 @@ export class FakeServer implements Target {
     this.sendAsks();
     this.sendLists();
     this.sendProjects();
+    this.sendSchedules();
     this.sendNotes();
   }
 
@@ -1480,6 +1602,18 @@ export class FakeServer implements Target {
         const change = projectsChange(follows.told, now, false);
         follows.told = now;
         if (change) this.sendTo(sub, "projectsChanged", change);
+      }
+    });
+  }
+
+  private sendSchedules(): void {
+    const now = this.schedules.list();
+    this.each(() => {
+      for (const [sub, { follows }] of [...this.app.watches]) {
+        if (follows.kind !== "schedules") continue;
+        const change = schedulesChange(follows.told, now);
+        follows.told = now;
+        if (change) this.sendTo(sub, "schedulesChanged", change);
       }
     });
   }
@@ -1853,7 +1987,7 @@ export class FakeServer implements Target {
 
   /** A turn as `getTurn` answers it, with one page of its result's text from `offset`, in UTF-16 units. */
   private turnPage(sessionId: Json | undefined, turnId: Json | undefined, offset: Json | undefined): JsonObject {
-    const turn = this.session(sessionId).turns.get(String(turnId));
+    const turn = turnOf(this.session(sessionId), String(turnId));
     if (!turn) throw new Refusal("turn_not_found", `No turn ${String(turnId)} in this session.`, "turn");
     const answer = { ...turn } as unknown as JsonObject;
     const text = turn.result?.text;
@@ -1876,7 +2010,7 @@ export class FakeServer implements Target {
   /** Holds a `getTurn` with `waitMs` while its turn is queued or running. False: answer it now. */
   private waitForTurn(id: number, args: JsonObject): boolean {
     const wait = Math.min(typeof args.waitMs === "number" ? args.waitMs : 0, this.limits.turnWaitMs);
-    const state = this.sessions.get(String(args.session))?.turns.get(String(args.turn))?.state;
+    const state = turnOf(this.sessions.get(String(args.session)), String(args.turn))?.state;
     if (wait === 0 || (state !== "queued" && state !== "running")) return false;
     const offset = typeof args.offset === "number" ? args.offset : 0;
     this.app.waits.push({ id, session: String(args.session), turn: String(args.turn), offset, deadline: this.clock + wait });

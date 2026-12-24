@@ -77,14 +77,14 @@ mod local_session_projection;
 mod local_sessions;
 pub use local_sessions::{LocalSession, LocalSessions};
 
-mod acp_runs;
-pub use acp_runs::{AcpProfileStatus, AcpRunner};
+mod acp_sessions;
+pub use acp_sessions::{AcpProfileStatus, AcpRunner};
 
-mod acp_proposals;
+mod acp_account;
 #[cfg(all(feature = "test-support", target_os = "linux"))]
-pub use acp_proposals::PickerFixture;
-pub(crate) use acp_proposals::desktop_service_blocker;
-pub use acp_proposals::{
+pub use acp_account::PickerFixture;
+pub(crate) use acp_account::desktop_service_blocker;
+pub use acp_account::{
     AcpProposalDecline, AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError,
     AcpProposalSavePreview, AcpProposalSurface,
 };
@@ -457,7 +457,7 @@ fn outside_access(
         local_plans: host.local_providers_opt_in.clone(),
         sessions: LocalSessions::new(
             api.clone(),
-            AcpRunner::for_host(host, &api, runtime),
+            acp_sessions::runner_for(host, &api, runtime),
             loops.keep_running.clone(),
         ),
         api,
@@ -784,7 +784,7 @@ impl CodeRunner {
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
         let data = crate::paths::data_dir().ok_or("This computer has no app data folder.")?;
         let loops = Loops::app(client, local_providers_opt_in);
-        let (worktrees, reviews) = worktree_roots(&home(), &(loops.settings)());
+        let (worktrees, reviews) = (loops.settings)().worktree_roots(&home());
         let service = data.clone();
         Self::start_with(data, gateway, scope, loops, move |host| {
             let host = host.clone();
@@ -815,7 +815,7 @@ impl CodeRunner {
         scope: &str,
         loops: Loops,
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
-        Self::start_in_with_acp(data, gateway, scope, loops, acp_proposals::Adapter::enabled)
+        Self::start_in_with_acp(data, gateway, scope, loops, acp_account::enabled)
     }
 
     fn start_in_with_acp(
@@ -823,7 +823,7 @@ impl CodeRunner {
         gateway: &str,
         scope: &str,
         loops: Loops,
-        acp: impl FnOnce(&Path, bool, mcp_setup::Slot) -> Result<Arc<acp_proposals::Adapter>, AcpUnavailable>,
+        acp: impl FnOnce(&Path, bool) -> Result<Arc<acp_account::Adapter>, AcpUnavailable>,
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
         // The Nexus app (or its background service) holds the lock while it runs: it keeps the sessions and runs the
         // schedules, and this build reads them.
@@ -838,7 +838,7 @@ impl CodeRunner {
             plan_rule::keep_in_memory(&data);
         }
         let mcp_setup = mcp_setup::Slot::default();
-        let acp_proposals = acp(&data, store.persistent(), mcp_setup.clone());
+        let acp_proposals = acp(&data, store.persistent());
         let kept = crate::local_store::keep(&data, &store)?;
         let runtime = runtime();
         let (events, receiver) = unbounded();
@@ -869,7 +869,7 @@ impl CodeRunner {
         // The Nexus app's choices for worktrees and plan accounts; Settings changes the folders and prefix later
         // (`apply_settings`).
         let settings = (loops.settings)();
-        let (worktrees, reviews) = worktree_roots(&home, &settings);
+        let (worktrees, reviews) = settings.worktree_roots(&home);
         let config = Config {
             scope: scope.to_string(),
             terminal: true,
@@ -1383,7 +1383,7 @@ impl CodeRunner {
         machines: Arc<crate::machines::Machines>,
     ) {
         let workbench = self.api.workbench();
-        let (worktrees, reviews) = worktree_roots(&home(), settings);
+        let (worktrees, reviews) = settings.worktree_roots(&home());
         workbench.set_worktree_roots(Some(worktrees.clone()), Some(reviews.clone()));
         self.hand_worktree_roots(worktrees, reviews, settings.branch_prefix_or_default());
         {
@@ -2562,19 +2562,7 @@ fn apply_accounts(workbench: &Workbench, settings: &nexus_desktop_core::settings
 
 /// The worktrees and reviews folders that `settings` choose, as the sessions use them.
 pub fn worktree_roots_of(settings: &nexus_desktop_core::settings::Settings) -> (PathBuf, PathBuf) {
-    worktree_roots(&home(), settings)
-}
-
-fn worktree_roots(home: &Path, settings: &nexus_desktop_core::settings::Settings) -> (PathBuf, PathBuf) {
-    let chosen = |dir: &Option<String>, default: &str| {
-        dir.as_deref()
-            .filter(|dir| !dir.trim().is_empty())
-            .map_or_else(|| home.join(default), PathBuf::from)
-    };
-    (
-        chosen(&settings.worktrees_dir, "nexus-worktrees"),
-        chosen(&settings.reviews_dir, "nexus-reviews"),
-    )
+    settings.worktree_roots(&home())
 }
 
 /// The Gateway and its live client source change together when the app switches Gateway.
@@ -2610,7 +2598,7 @@ pub struct GpuiHost {
     /// The built-in server's socket: each run gets a credential for it at launch, which ends with the run.
     app: OnceLock<Arc<AppSocket>>,
     mcp_setup: mcp_setup::Slot,
-    acp_proposals: Result<Arc<acp_proposals::Adapter>, AcpUnavailable>,
+    acp_proposals: Result<Arc<acp_account::Adapter>, AcpUnavailable>,
     /// Session sync's backend for the current sign-in.
     sync: Arc<session_sync::Slot>,
     /// The open sessions, over the core protocol.

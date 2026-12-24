@@ -2027,6 +2027,7 @@ mod tests {
                 WbEvent::Rewind {
                     before: 2,
                     cursor: None,
+                    files: None,
                 },
             ),
             (5, user("again")),

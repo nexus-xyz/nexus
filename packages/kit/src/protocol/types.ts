@@ -37,6 +37,42 @@ export type AddProjectArgs = {
   idempotencyKey: string;
 };
 
+/**
+ * `agent`, `model`, `effort`, `mode` and `provider` are as in `StartIntent`: the same rules fill in the agent, the mode
+ * and the provider, and refuse what the caller may not use with `start_refused`. A provider saved on the computer is
+ * refused too.
+ */
+export type AddScheduleArgs = {
+  project: string;
+  /** The first message of each run's session. */
+  prompt: string;
+  when: ScheduleTimes;
+  /** Absent or blank: the prompt's first line. */
+  title?: string | null;
+  agent?: string | null;
+  /** Absent or `default`: the agent's own at each run. */
+  model?: string | null;
+  /** Absent or `default`: the model's own at each run. */
+  effort?: string | null;
+  mode?: string | null;
+  provider?: string | null;
+  /** Each run in a new git worktree, where the project has a repository. Absent: yes. */
+  worktree?: boolean | null;
+  /** As in [`Schedule::repo`]. */
+  repo?: string | null;
+  /** Absent: on. */
+  enabled?: boolean | null;
+  /** The most runs in one day, 1 to 48. Absent: 12. */
+  runsPerDay?: number | null;
+  /** Run once after a time that Nexus missed because it was closed. Absent: yes. */
+  catchUp?: boolean | null;
+  /** Absent: `skip`. */
+  overlap?: ScheduleOverlap | null;
+  /** A run that still works after so many minutes is stopped, 1 to 1440. Absent or `0`: no limit. */
+  timeoutMinutes?: number | null;
+  idempotencyKey: string;
+};
+
 export type AddSessionCardArgs = {
   session: string;
   /** The event to add: a `voiceCall`, or the `receipt` of a purchase. */
@@ -376,6 +412,11 @@ export type ChangeMachineArgs = {
   idempotencyKey: string;
 };
 
+export type ChangeMcpServerArgs = {
+  change: McpServerChange;
+  idempotencyKey: string;
+};
+
 export type ChangeNoteArgs = {
   note: string;
   /** The version that the person saw. */
@@ -457,6 +498,14 @@ export type CheckState = "pending" | "passed" | "failed" | "skipped" | (string &
 export type Choice = {
   value: string;
   name: string;
+};
+
+/** As in [`WorktreeCleanup`]. */
+export type CleanupChange = {
+  merged?: boolean | null;
+  archived?: boolean | null;
+  /** From 1 to 365. 0: never. */
+  idleDays?: number | null;
 };
 
 export type ClearNotesArgs = {
@@ -596,6 +645,13 @@ export type CreateSessionArgs = {
   mode?: string | null;
   /** The account or service that runs the model. */
   provider?: string | null;
+  /**
+   * The plan account that pays: an `id` from the agent's `accounts`, or as Gateway names it. It needs `agent`. Empty:
+   * the agent's own sign-in. The session stays on it: the server refuses the start, or lets a turn fail, before it
+   * takes another account or payer. What new sessions start on does not change. Only for a server with the
+   * `planAccount` feature: another one ignores it.
+   */
+  planAccount?: string | null;
   /** Work in a new git worktree, not in the project's folder. */
   worktree?: boolean | null;
   /** The branch the worktree starts from. Only with a worktree. */
@@ -683,6 +739,18 @@ export type Empty = Record<string, unknown>;
 
 export type Encoding = "utf8" | "base64" | (string & {});
 
+/** The settings as they apply now: a setting that the person never changed has its default. */
+export type EngineSettings = {
+  subsessions: SubsessionSettings;
+  worktrees: WorktreeSettings;
+  hooks: HookSettings;
+  /**
+   * The person lets the apps on this computer show conversations from other coding tools. An organization can lock
+   * this: the app that shows them applies the lock.
+   */
+  localHistory: boolean;
+};
+
 export type EntryKind = "file" | "folder" | "link" | (string & {});
 
 /** One error, as both servers and the REST API send it. */
@@ -714,7 +782,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "agents" | "agentAccounts" | "sharedMemory" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -795,6 +863,15 @@ export type GetPullRequestArgs = {
   session: string;
   /** One that is linked to the session. Absent: its latest. */
   url?: string | null;
+};
+
+export type GetScheduleAnswer = {
+  schedule: Schedule;
+  prompt: string;
+};
+
+export type GetScheduleArgs = {
+  schedule: string;
 };
 
 export type GetSessionAnswer = {
@@ -899,6 +976,44 @@ export type HandoffFrom = {
   session: string;
   title: string;
   agent: string;
+};
+
+export type Hook = {
+  /** It changes with the hook's event or command. */
+  id: string;
+  event: HookEvent;
+  /** A shell command. It runs as the person. */
+  command: string;
+  /** The engine ends a command that runs longer. */
+  timeoutSecs: number;
+};
+
+/** A change of one hook. The other hooks stay. */
+export type HookChange = {
+  kind: "add";
+  event: HookEvent;
+  command: string;
+  /** From 1 to 600. Absent: the default. */
+  timeoutSecs?: number | null;
+} | {
+  kind: "replace";
+  hook: string;
+  event: HookEvent;
+  command: string;
+  /** From 1 to 600. Absent: the default. */
+  timeoutSecs?: number | null;
+} | {
+  kind: "remove";
+  hook: string;
+};
+
+export type HookEvent = "turnFinished" | "needsYou" | "settled" | "snoozed" | "archived" | "checkFailed" | (string & {});
+
+/** The commands that run on this computer when something happens in a session. */
+export type HookSettings = {
+  hooks: Hook[];
+  /** The organization turned hooks off: none runs, and no app can change them. */
+  locked: boolean;
 };
 
 /** One run of changed lines, with the lines around it. Line numbers start at 1. */
@@ -1075,6 +1190,11 @@ export type ListProjectsArgs = {
    * feature.
    */
   archived?: boolean;
+};
+
+export type ListSchedulesAnswer = {
+  /** The oldest first. */
+  schedules: Schedule[];
 };
 
 /** The changed files with their hunks. `getSessionChanges` gives the totals. */
@@ -1290,6 +1410,70 @@ export type MachinesChanged = {
   removed?: string[];
 };
 
+export type McpProblem = "name" | "plugin" | (string & {});
+
+export type McpRun = {
+  kind: "command";
+  command: string;
+  args?: string[];
+} | {
+  kind: "url";
+  url: string;
+};
+
+/** An environment variable of a command, or a header of a URL. No answer has its value. */
+export type McpSecret = {
+  name: string;
+  /** A value is saved. Without one the server starts, and this variable or header is missing. */
+  saved: boolean;
+};
+
+export type McpSecretInput = {
+  name: string;
+  /** It goes to the computer's credential store. Absent or empty: the saved one stays. */
+  value?: string | null;
+};
+
+export type McpServer = {
+  /** Its id too: no other server has it, in any case. */
+  name: string;
+  /** The person's switch. An agent starts without the servers that are off. */
+  on: boolean;
+  runs: McpRun;
+  secrets: McpSecret[];
+  /** Agents do not get this server, whatever `on` says. Absent: nothing is wrong. */
+  problem?: McpProblem | null;
+};
+
+/** A change of one server, by its name. The other servers stay. */
+export type McpServerChange = {
+  kind: "add";
+  server: McpServerInput;
+} | {
+  kind: "replace";
+  name: string;
+  server: McpServerInput;
+} | {
+  kind: "turn";
+  name: string;
+  on: boolean;
+} | {
+  kind: "remove";
+  name: string;
+};
+
+export type McpServerInput = {
+  /** From 1 to 64 letters, digits, `-` and `_`. */
+  name: string;
+  runs: McpRun;
+  /** All of them: a secret that is not here goes, with its value. */
+  secrets?: McpSecretInput[];
+};
+
+export type McpServers = {
+  servers: McpServer[];
+};
+
 export type MergeHow = "now" | "automatic" | "queue" | (string & {});
 
 export type MergeMethod = "merge" | "squash" | "rebase" | (string & {});
@@ -1326,6 +1510,8 @@ export type MergePullRequestArgs = {
   idempotencyKey: string;
 };
 
+export type MessageDelivery = "steer" | "wait" | (string & {});
+
 /** One model of an agent. */
 export type Model = {
   id: string;
@@ -1339,6 +1525,12 @@ export type MoveNotesArgs = {
   repository: string;
   folder: string;
   idempotencyKey: string;
+};
+
+/** A webhook with its token. Only this answer has the token, so show it to the person now. */
+export type NewScheduleWebhook = {
+  url: string;
+  token: string;
 };
 
 /** A note, without its whole text: `getNote` has that. */
@@ -1937,7 +2129,7 @@ export type RestoreSessionFilesAnswer = {
   /** How many files changed, or would change. */
   files: number;
   /**
-   * New files that stay, for nothing shows that the agent made them as they are: their paths in the session's
+   * Files that stay as they are, for nothing shows that the agent made them so: their paths in the session's
    * folder, 200 at most. Without it, none stays.
    */
   stayed?: string[];
@@ -1987,6 +2179,36 @@ export type RewindSessionArgs = {
   idempotencyKey: string;
 };
 
+export type RewindSessionWithFilesAnswer = {
+  /** How many files changed, or would change. */
+  files: number;
+  /** The files that stay as they are, for nothing shows that the agent made them so. At most 200 paths. */
+  stayed: string[];
+  /** How many files stay. */
+  stayedCount: number;
+  /**
+   * The files that changed after the agent's last turn, and lose that change because an older one comes back. Nothing
+   * shows who changed them. At most 200 paths.
+   */
+  edited: string[];
+  /** How many files lose such a change. */
+  editedCount: number;
+};
+
+export type RewindSessionWithFilesArgs = {
+  session: string;
+  /** The `user` event to go back to: its `seq`, as in `rewindSession`. */
+  to: Seq;
+  /**
+   * The `turnEnd` event whose files come back: its `seq`, as in `restoreSessionFiles`. It must be the last turn that
+   * ended before `to`.
+   */
+  after: Seq;
+  /** Only says what would happen to the files. */
+  dryRun?: boolean;
+  idempotencyKey: string;
+};
+
 /** The answer that gives the session's row after the change. */
 export type RowAnswer = {
   row: SessionRow;
@@ -2016,6 +2238,102 @@ export type RunSessionGitArgs = {
   idempotencyKey: string;
 };
 
+/** A schedule, without its prompt: a prompt can be long, and `getSchedule` has it. */
+export type Schedule = {
+  id: string;
+  project: string;
+  /** Absent: the project is closed. */
+  projectName?: string | null;
+  title: string;
+  agent: string;
+  /** Absent: the agent's own. */
+  model?: string | null;
+  /** Absent: the model's own. */
+  effort?: string | null;
+  mode: string;
+  provider: string;
+  worktree: boolean;
+  /** In a project that is a folder of repositories: the one that each run's worktree comes from, by its folder's name. */
+  repo?: string | null;
+  /** Absent: this version of the engine cannot read it. See `newer`. */
+  when?: ScheduleTimes | null;
+  enabled: boolean;
+  runsPerDay: number;
+  catchUp: boolean;
+  overlap: ScheduleOverlap;
+  timeoutMinutes?: number | null;
+  /** Absent: it is off, or it runs only when started. */
+  nextRunAt?: Time | null;
+  /** The last runs, the newest first. */
+  runs: ScheduleRun[];
+  /** Absent: its webhook is off. */
+  webhook?: ScheduleWebhook | null;
+  createdAt: Time;
+  /** The session whose agent added it. Absent: the person did. */
+  createdBy?: string | null;
+  /** An agent added it, and it does not run before the person turns it on. */
+  waitsForPerson?: boolean;
+  /** A newer Nexus wrote it. This one can only turn it off or delete it, and some of its facts can be missing. */
+  newer?: boolean;
+  /** The bot that runs it now. It is off here, and stays in the list so the person can find that bot. */
+  movedToBot?: string | null;
+};
+
+export type ScheduleAnswer = {
+  schedule: Schedule;
+};
+
+/** The arguments of `deleteSchedule` and `runSchedule`. */
+export type ScheduleCommandArgs = {
+  schedule: string;
+  idempotencyKey: string;
+};
+
+export type ScheduleOverlap = "skip" | "queue" | "allow" | (string & {});
+
+/** One run, or one that did not start. */
+export type ScheduleRun = {
+  at: Time;
+  trigger: ScheduleTrigger;
+  status: ScheduleRunStatus;
+  /** The session it started. */
+  session?: string | null;
+  /** Why it was skipped or failed, for the person. */
+  note?: string | null;
+};
+
+export type ScheduleRunStatus = "started" | "skipped" | "failed" | (string & {});
+
+/** When a schedule runs. Its days and its clock are those of the engine's computer. */
+export type ScheduleTimes = {
+  kind: "interval";
+  minutes: number;
+} | {
+  kind: "weekly";
+  /** `0` is Sunday and `6` is Saturday. At least one. */
+  days: number[];
+  /** Minutes after midnight: `540` is 09:00. */
+  minute: number;
+} | {
+  kind: "manual";
+};
+
+export type ScheduleTrigger = "time" | "webhook" | "now" | (string & {});
+
+/** A webhook that is on. A `POST` to its address with `Authorization: Bearer <token>` starts a run. */
+export type ScheduleWebhook = {
+  /** An address on the engine's computer, which only a program there can call. Absent: the engine does not listen yet. */
+  url?: string | null;
+};
+
+/** `schedulesChanged`: schedules in the same way as `sessionsChanged`, in one push. */
+export type SchedulesChanged = {
+  reset?: boolean;
+  schedules?: Schedule[];
+  /** The ids of schedules that are gone. */
+  removed?: string[];
+};
+
 export type SearchBy = "name" | "text" | (string & {});
 
 export type SearchSessionFilesAnswer = {
@@ -2042,7 +2360,7 @@ export type SearchSessionFilesArgs = {
 export type SendSessionMessageAnswer = {
   /** The id the message's turn has, or will have. */
   turn: string;
-  /** The message waits in the queue. */
+  /** The message waits in the queue. `false`: it started a turn, or joined the one that runs. */
   queued: boolean;
   /** Its place in the queue, from 1, when it waits. */
   position?: number | null;
@@ -2065,6 +2383,11 @@ export type SendSessionMessageArgs = {
    * Only for a server with the `chatSettings` feature.
    */
   webSearch?: boolean | null;
+  /**
+   * When the message reaches the agent while a turn runs. Absent: `wait`.
+   * Only for a server with the `messageDelivery` feature.
+   */
+  delivery?: MessageDelivery | null;
   idempotencyKey: string;
 };
 
@@ -2275,7 +2598,7 @@ export type SessionMerge = {
   kind: SessionMergeKind;
   /** The session's branch. */
   branch: string;
-  /** The branch of its parent. */
+  /** The branch that has its work now: of its parent, or the one the session's branch was made from. */
   into: string;
   /** The merge commit. After `merged`. */
   commit?: string | null;
@@ -2425,6 +2748,11 @@ export type SessionStart = {
   mode: StartText;
   /** `null`: the agent's own sign-in. */
   provider: StartText;
+  /**
+   * The plan account that pays, as in the intent. In a preview without one: where new sessions start now. `null`: no
+   * plan pays, or the server picks the account only as the agent starts. Absent: no `planAccount` feature.
+   */
+  planAccount?: StartText | null;
   worktree: StartFlag;
   /** `null`: no worktree. */
   base: StartText;
@@ -2480,6 +2808,17 @@ export type SetProjectCommandsArgs = {
   /** The whole list, in the person's order. It replaces the one before. */
   commands: ProjectCommand[];
   idempotencyKey: string;
+};
+
+export type SetScheduleWebhookAnswer = {
+  /** Absent: the webhook is off now. */
+  webhook?: NewScheduleWebhook | null;
+};
+
+export type SetScheduleWebhookArgs = {
+  schedule: string;
+  /** `true` makes a new token each time, and the token before it stops working. */
+  on: boolean;
 };
 
 export type SetSharedMemoryArgs = {
@@ -2624,6 +2963,13 @@ export type StartIntent = {
   mode?: string | null;
   /** The account or service that runs the model. */
   provider?: string | null;
+  /**
+   * The plan account that pays: an `id` from the agent's `accounts`, or as Gateway names it. It needs `agent`. Empty:
+   * the agent's own sign-in. The session stays on it: the server refuses the start, or lets a turn fail, before it
+   * takes another account or payer. What new sessions start on does not change. Only for a server with the
+   * `planAccount` feature: another one ignores it.
+   */
+  planAccount?: string | null;
   /** Work in a new git worktree, not in the project's folder. */
   worktree?: boolean | null;
   /** The branch the worktree starts from. Only with a worktree. */
@@ -2703,6 +3049,42 @@ export type StoredEvent = {
  */
 export type SubscriptionEnded = {
   error: ErrorObject;
+};
+
+/** The sessions that an agent starts. */
+export type SubsessionSettings = {
+  /** The agent of a new session can start others. A session that runs keeps what it has. */
+  on: boolean;
+  firstStart: SubsessionStart;
+  /** Where a subsession runs when its project says nothing else. */
+  runsOn: StartPlace;
+  /** A subsession can run another agent than its parent. */
+  otherAgents: boolean;
+  /** A subsession can run in another project. */
+  otherProjects: boolean;
+  /** Each agent, and whether a session can start it. */
+  agents: {
+    [key: string]: boolean;
+  };
+  /** The times that watched commands can wake a session before the person writes again. Absent: no limit. */
+  commandWakes?: number | null;
+};
+
+export type SubsessionStart = "ask" | "new" | "here" | (string & {});
+
+/** As in [`SubsessionSettings`]. */
+export type SubsessionsChange = {
+  on?: boolean | null;
+  firstStart?: SubsessionStart | null;
+  runsOn?: StartPlace | null;
+  otherAgents?: boolean | null;
+  otherProjects?: boolean | null;
+  /** Only the agents to change. */
+  agents?: {
+    [key: string]: boolean;
+  };
+  /** From 1 to 1000. 0: no limit. */
+  commandWakes?: number | null;
 };
 
 /** What happens to a task of the agent: a sub-agent, or a command it runs. */
@@ -2907,6 +3289,15 @@ export type UnwatchArgs = {
 };
 
 /** Each absent field keeps what it has. The engine refuses the whole change or makes all of it. */
+export type UpdateEngineSettingsArgs = {
+  subsessions?: SubsessionsChange | null;
+  worktrees?: WorktreesChange | null;
+  hooks?: HookChange | null;
+  localHistory?: boolean | null;
+  idempotencyKey: string;
+};
+
+/** Each absent field keeps what it has. The engine refuses the whole change or makes all of it. */
 export type UpdateProjectArgs = {
   project: string;
   /** Its name in the list. Its folder keeps its own. */
@@ -2917,6 +3308,35 @@ export type UpdateProjectArgs = {
   setup?: string | null;
   /** Only for a server with the `sharedMemory` feature. The notes there are stay where they are. */
   sharedMemory?: ProjectMemory | null;
+  idempotencyKey: string;
+};
+
+/** Each absent field keeps what it has. The engine refuses the whole change or makes all of it. */
+export type UpdateScheduleArgs = {
+  schedule: string;
+  /** `false` alone always works, also with a closed project and for a schedule that a newer Nexus wrote. */
+  enabled?: boolean | null;
+  project?: string | null;
+  prompt?: string | null;
+  when?: ScheduleTimes | null;
+  /** A blank one gives the prompt's first line. */
+  title?: string | null;
+  /** Another agent does not keep the model and the effort: those were for the agent before it. */
+  agent?: string | null;
+  /** `default` gives the agent's own. */
+  model?: string | null;
+  /** `default` gives the model's own. */
+  effort?: string | null;
+  mode?: string | null;
+  provider?: string | null;
+  worktree?: boolean | null;
+  /** A blank one takes it away. */
+  repo?: string | null;
+  runsPerDay?: number | null;
+  catchUp?: boolean | null;
+  overlap?: ScheduleOverlap | null;
+  /** `0` takes the limit away. */
+  timeoutMinutes?: number | null;
   idempotencyKey: string;
 };
 
@@ -3042,6 +3462,42 @@ export type WorkIgnored = "off" | "limit" | (string & {});
 
 export type WorktreeChange = "move" | "remove" | (string & {});
 
+/** The worktrees that go away by themselves. One with work that is nowhere else always stays. */
+export type WorktreeCleanup = {
+  /** After the session's pull request merged. */
+  merged: boolean;
+  /** After the session was archived. */
+  archived: boolean;
+  /** After this many days with no activity. Absent: never. */
+  idleDays?: number | null;
+};
+
+export type WorktreeFolder = {
+  path: string;
+  /** The person chose it. False: it is the default. */
+  chosen: boolean;
+};
+
+export type WorktreeSettings = {
+  /** Where the worktrees of new sessions go. Older worktrees stay where they are. */
+  folder: WorktreeFolder;
+  /** The same, for a session that reviews a pull request. */
+  reviews: WorktreeFolder;
+  /** What the names of new branches start with. It can be empty. */
+  branchPrefix: string;
+  cleanup: WorktreeCleanup;
+};
+
+/** As in [`WorktreeSettings`]. */
+export type WorktreesChange = {
+  /** A full path. A blank one is the default folder. */
+  folder?: string | null;
+  /** A full path. A blank one is the default folder. */
+  reviews?: string | null;
+  branchPrefix?: string | null;
+  cleanup?: CleanupChange | null;
+};
+
 export type WriteSessionFileAnswer = {
   /** The new content's hash: the next write's `baseSha256`. */
   sha256: string;
@@ -3107,6 +3563,30 @@ export interface Operations {
   updateProject: { args: UpdateProjectArgs; answer: ProjectSettings };
 
   removeProject: { args: RemoveProjectArgs; answer: Empty };
+
+  getEngineSettings: { args: Empty; answer: EngineSettings };
+
+  updateEngineSettings: { args: UpdateEngineSettingsArgs; answer: EngineSettings };
+
+  listMcpServers: { args: Empty; answer: McpServers };
+
+  changeMcpServer: { args: ChangeMcpServerArgs; answer: McpServers };
+
+  listSchedules: { args: Empty; answer: ListSchedulesAnswer };
+
+  watchSchedules: { args: Empty; answer: WatchAnswer };
+
+  getSchedule: { args: GetScheduleArgs; answer: GetScheduleAnswer };
+
+  addSchedule: { args: AddScheduleArgs; answer: ScheduleAnswer };
+
+  updateSchedule: { args: UpdateScheduleArgs; answer: ScheduleAnswer };
+
+  deleteSchedule: { args: ScheduleCommandArgs; answer: Empty };
+
+  runSchedule: { args: ScheduleCommandArgs; answer: RowAnswer };
+
+  setScheduleWebhook: { args: SetScheduleWebhookArgs; answer: SetScheduleWebhookAnswer };
 
   watchSharedMemory: { args: Empty; answer: WatchAnswer };
 
@@ -3209,6 +3689,8 @@ export interface Operations {
   stopSessionSetup: { args: SessionCommandArgs; answer: Empty };
 
   restoreSessionFiles: { args: RestoreSessionFilesArgs; answer: RestoreSessionFilesAnswer };
+
+  rewindSessionWithFiles: { args: RewindSessionWithFilesArgs; answer: RewindSessionWithFilesAnswer };
 
   changeSessionWorktree: { args: ChangeSessionWorktreeArgs; answer: RowAnswer };
 
@@ -3435,6 +3917,142 @@ export const OPERATIONS = [
     ],
     "feature": "projectSettings",
     "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "getEngineSettings",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "engineSettings",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "updateEngineSettings",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "engineSettings",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "listMcpServers",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "mcpServers",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "changeMcpServer",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "mcpServers",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "listSchedules",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "watchSchedules",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": false,
+    "pushes": [
+      "schedulesChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "getSchedule",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "addSchedule",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "updateSchedule",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "deleteSchedule",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "runSchedule",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "setScheduleWebhook",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "schedules",
+    "idempotencyKey": false,
     "pushes": []
   },
   {
@@ -4062,6 +4680,18 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "rewindSessionWithFiles",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "rewindFiles",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
     "name": "changeSessionWorktree",
     "level": "internal",
     "scope": null,
@@ -4511,6 +5141,8 @@ export interface Pushes {
   sessionsChanged: SessionsChanged;
 
   projectsChanged: ProjectsChanged;
+
+  schedulesChanged: SchedulesChanged;
 
   accountChanged: AccountChanged;
 
