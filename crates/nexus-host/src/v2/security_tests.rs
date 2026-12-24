@@ -20,6 +20,9 @@ fn args(name: &str, session: &str) -> Value {
         "getSessionChanges" | "watchSessionChanges" => json!({"against": {"kind": "head"}}),
         "getSessionDiff" => json!({"path": "a.txt", "against": {"kind": "head"}}),
         "writeSessionFile" => json!({"path": "new.txt", "content": "x", "encoding": "utf8", "baseSha256": null}),
+        "deleteSessionFile" => {
+            json!({"path": "a.txt", "baseSha256": "2c8b08da5ce60398e1f19af0e5dccc744df274b826abe585eaba68c525434806"})
+        }
         "runSessionGit" => json!({"action": {"kind": "commit", "message": "x"}}),
         "openTerminal" => json!({"cols": 80, "rows": 24}),
         "watchTerminal" => json!({"terminal": "tm_1", "after": 0}),
@@ -66,7 +69,7 @@ fn another_accounts_session_gives_nothing() {
 
         let of_a_folder = ops::TABLE
             .iter()
-            .filter(|entry| matches!(entry.info.feature, Some("workspace" | "terminals")));
+            .filter(|entry| matches!(entry.info.feature, Some("workspace" | "deleteFile" | "terminals")));
         let mut calls = 0;
         for name in of_a_folder.map(|entry| entry.info.name) {
             let refused = call(&mut host, name, args(name, "theirs")).await;

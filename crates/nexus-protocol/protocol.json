@@ -317,6 +317,105 @@
       }
     },
     {
+      "name": "watchAgents",
+      "summary": "The coding agents of the server, their accounts and what is left of their plans, then each change.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agents",
+      "idempotencyKey": false,
+      "pushes": [
+        "agentsChanged",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/WatchAgentsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
+      }
+    },
+    {
+      "name": "checkAgents",
+      "summary": "Reads the agents and their accounts again now.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agents",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/CheckAgentsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "signInAgent",
+      "summary": "Starts the sign-in of an agent's account. The agent's `signIn` says how it goes.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agentAccounts",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SignInAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/SignInAgentAnswer"
+      }
+    },
+    {
+      "name": "continueAgentSignIn",
+      "summary": "Gives a sign-in the code from its page, starts it again with a device code, or cancels it.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agentAccounts",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ContinueAgentSignInArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "changeAgent",
+      "summary": "Picks the account of new sessions, sets how sessions move between accounts, signs one out, or uses a reset.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agentAccounts",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ChangeAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
       "name": "listSessions",
       "summary": "A page of session rows.",
       "level": "stable",
@@ -1106,6 +1205,25 @@
       }
     },
     {
+      "name": "deleteSessionFile",
+      "summary": "Deletes a file, if it still has the `sha256` the app read. So a person discards a new one.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "deleteFile",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/DeleteSessionFileArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
       "name": "readSessionOutput",
       "summary": "Reads a file that an answer names, also one outside the session's folder.",
       "level": "internal",
@@ -1183,7 +1301,7 @@
     },
     {
       "name": "watchSessionChanges",
-      "summary": "The changed files, then the list again on each change.",
+      "summary": "The changed files, then the list again after each change of a file or of git's state, such as a push.",
       "level": "beta",
       "scope": "workspace.read",
       "servers": [
@@ -1373,104 +1491,6 @@
       },
       "answer": {
         "$ref": "#/$defs/Empty"
-      }
-    },
-    {
-      "name": "watchPullRequests",
-      "summary": "The pull requests of every session as the server last read them, then each change, and what is new.",
-      "level": "internal",
-      "scope": null,
-      "servers": [
-        "engine"
-      ],
-      "feature": "pullRequestWatch",
-      "idempotencyKey": false,
-      "pushes": [
-        "pullRequestsChanged",
-        "pullRequestNews",
-        "lagged",
-        "subscriptionEnded"
-      ],
-      "args": {
-        "$ref": "#/$defs/Empty"
-      },
-      "answer": {
-        "$ref": "#/$defs/WatchAnswer"
-      }
-    },
-    {
-      "name": "changePullRequestWatch",
-      "summary": "Turns the watch of one session on or off, for the person or for its agent, or marks it as seen.",
-      "level": "internal",
-      "scope": null,
-      "servers": [
-        "engine"
-      ],
-      "feature": "pullRequestWatch",
-      "idempotencyKey": true,
-      "pushes": [],
-      "args": {
-        "$ref": "#/$defs/ChangePullRequestWatchArgs"
-      },
-      "answer": {
-        "$ref": "#/$defs/WatchedPullRequests"
-      }
-    },
-    {
-      "name": "getGitIdentity",
-      "summary": "The name and email that a commit in the session's folder has.",
-      "level": "internal",
-      "scope": null,
-      "servers": [
-        "gateway",
-        "engine"
-      ],
-      "feature": "gitSetup",
-      "idempotencyKey": false,
-      "pushes": [],
-      "args": {
-        "$ref": "#/$defs/GetSessionGitArgs"
-      },
-      "answer": {
-        "$ref": "#/$defs/GitIdentity"
-      }
-    },
-    {
-      "name": "setGitIdentity",
-      "summary": "Saves the person's name and email for git on that computer.",
-      "level": "internal",
-      "scope": null,
-      "servers": [
-        "gateway",
-        "engine"
-      ],
-      "feature": "gitSetup",
-      "idempotencyKey": true,
-      "pushes": [],
-      "args": {
-        "$ref": "#/$defs/SetGitIdentityArgs"
-      },
-      "answer": {
-        "$ref": "#/$defs/Empty"
-      }
-    },
-    {
-      "name": "draftSessionText",
-      "summary": "A model writes the message of a commit, or the title and text of a pull request, from the changes.",
-      "level": "internal",
-      "scope": null,
-      "servers": [
-        "gateway",
-        "engine"
-      ],
-      "feature": "gitSetup",
-      "idempotencyKey": false,
-      "pushes": [],
-      "args": {
-        "$ref": "#/$defs/DraftSessionTextArgs"
-      },
-      "answer": {
-        "$ref": "#/$defs/DraftSessionTextAnswer"
       }
     },
     {
@@ -1726,18 +1746,6 @@
       }
     },
     {
-      "name": "pullRequestsChanged",
-      "payload": {
-        "$ref": "#/$defs/PullRequestsChanged"
-      }
-    },
-    {
-      "name": "pullRequestNews",
-      "payload": {
-        "$ref": "#/$defs/PullRequestNews"
-      }
-    },
-    {
       "name": "accountChanged",
       "payload": {
         "$ref": "#/$defs/AccountChanged"
@@ -1747,6 +1755,12 @@
       "name": "machinesChanged",
       "payload": {
         "$ref": "#/$defs/MachinesChanged"
+      }
+    },
+    {
+      "name": "agentsChanged",
+      "payload": {
+        "$ref": "#/$defs/AgentsChanged"
       }
     },
     {
@@ -1819,6 +1833,21 @@
       "code": "clone_failed",
       "type": "invalid_request_error",
       "meaning": "The repository could not be cloned. The message has git's reason."
+    },
+    {
+      "code": "sign_in_running",
+      "type": "invalid_request_error",
+      "meaning": "A sign-in of this agent runs already. Cancel it first."
+    },
+    {
+      "code": "sign_in_not_open",
+      "type": "invalid_request_error",
+      "meaning": "The agent's sign-in is over."
+    },
+    {
+      "code": "no_reset_left",
+      "type": "invalid_request_error",
+      "meaning": "The account has no reset to use."
     },
     {
       "code": "name_taken",
@@ -1899,16 +1928,6 @@
       "code": "code_host_failed",
       "type": "invalid_request_error",
       "meaning": "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`."
-    },
-    {
-      "code": "draft_failed",
-      "type": "server_error",
-      "meaning": "The model wrote no text. The message says why, for the person."
-    },
-    {
-      "code": "watch_elsewhere",
-      "type": "invalid_request_error",
-      "meaning": "Another app on that computer runs the watch of the pull requests. Change it there."
     },
     {
       "code": "terminal_not_found",
@@ -2049,6 +2068,16 @@
       },
       "description": "`accountChanged`: organizations and projects, in the same way as `sessionsChanged`."
     },
+    "AccountState": {
+      "type": "string",
+      "enum": [
+        "signedIn",
+        "apiKey",
+        "signedOut",
+        "unknown"
+      ],
+      "x-nexus-open": true
+    },
     "ActionTier": {
       "type": "string",
       "enum": [
@@ -2176,6 +2205,197 @@
       ],
       "description": "What the files are compared against."
     },
+    "AgentAbility": {
+      "type": "string",
+      "enum": [
+        "signIn",
+        "addAccount",
+        "deviceCode",
+        "signOut",
+        "startOn",
+        "switchAccounts",
+        "useReset"
+      ],
+      "x-nexus-open": true
+    },
+    "AgentAccount": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "As in the `account` of `configureSession`. Empty: the agent's own sign-in."
+        },
+        "state": {
+          "$ref": "#/$defs/AccountState"
+        },
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The plan that it is on, for people, such as `Claude Max`."
+        },
+        "starts": {
+          "type": "boolean",
+          "description": "New sessions start on it while it has room."
+        },
+        "skipped": {
+          "type": "boolean",
+          "description": "No session moves to it near a limit."
+        },
+        "limits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanLimit"
+          }
+        },
+        "limitsAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the agent's maker reported `limits`. Absent: the server does not know."
+        },
+        "resets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanResets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Resets that the person can use to clear the limits now."
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why the server could not read the account or its limits, for people."
+        },
+        "endsAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the sign-in ends, and the person must sign in again."
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ],
+      "description": "An account that an agent can run on."
+    },
+    "AgentChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "startOn"
+            },
+            "account": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "account"
+          ],
+          "description": "New sessions start on this account."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "switchAccounts"
+            },
+            "on": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "on"
+          ],
+          "description": "Sessions move to another account near a limit, or never do."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "skipAccount"
+            },
+            "account": {
+              "type": "string"
+            },
+            "skip": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "account",
+            "skip"
+          ],
+          "description": "No session moves to this account near a limit, or sessions can again."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "signOut"
+            },
+            "account": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "account"
+          ],
+          "description": "Signs the account out. One that the person added goes away."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "useReset"
+            },
+            "account": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "account"
+          ],
+          "description": "Uses one of the account's `resets`: it clears the limits now, and nothing brings it back."
+        }
+      ],
+      "description": "What the person changes of an agent. An empty `account` is the agent's own."
+    },
     "AgentInput": {
       "type": "object",
       "properties": {
@@ -2187,6 +2407,37 @@
         "text"
       ],
       "description": "One time that the agent typed. It says what the agent sent, not that a command ran."
+    },
+    "AgentInstall": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/InstallState"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The shell command that installs it, as its maker gives it. Absent when it is installed."
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why it does not answer, for people."
+        }
+      },
+      "required": [
+        "state"
+      ]
     },
     "AgentModels": {
       "type": "object",
@@ -2211,6 +2462,164 @@
         "models"
       ],
       "description": "An agent the person can pick, and its models."
+    },
+    "AgentSignIn": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The account that it signs in. Absent: a new one, until it is signed in."
+        },
+        "mode": {
+          "$ref": "#/$defs/SignInMode"
+        },
+        "state": {
+          "$ref": "#/$defs/SignInState"
+        },
+        "link": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The page to sign in on. It is always one of the agent's maker."
+        },
+        "opened": {
+          "type": "boolean",
+          "description": "The agent opened the page itself, in the browser of the server's computer. Else the app opens `link`."
+        },
+        "code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The code that the person types on the page, in `deviceCode` mode."
+        },
+        "codeEndsAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When `code` ends."
+        },
+        "takesCode": {
+          "type": "boolean",
+          "description": "The page can show a code that the person gives back, with `continueAgentSignIn`."
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the agent said last, for people. After `failed`: why."
+        }
+      },
+      "required": [
+        "id",
+        "mode",
+        "state"
+      ],
+      "description": "One sign-in of an agent. An agent has one at a time."
+    },
+    "AgentStatus": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "As in a session's `agent`."
+        },
+        "name": {
+          "type": "string",
+          "description": "Its name, for people, such as `Claude Code`."
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The plan that its accounts are on, for people, such as `Claude`. Absent: it runs on no plan of its own."
+        },
+        "install": {
+          "$ref": "#/$defs/AgentInstall"
+        },
+        "checking": {
+          "type": "boolean",
+          "description": "The server reads the agent and its accounts now. Until it is done, the rest is what it read before."
+        },
+        "checkedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the server last read it. Absent: it did not yet, so `install` and `accounts` say nothing."
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentAccount"
+          },
+          "description": "The agent's own account comes first."
+        },
+        "switchesAccounts": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Sessions move to another account near a limit. Absent: this agent's sessions never do."
+        },
+        "can": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentAbility"
+          },
+          "description": "What this server can do for the agent now. Only from a server with the `agentAccounts` feature."
+        },
+        "signIn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentSignIn"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The sign-in that runs, or the last one that ended."
+        }
+      },
+      "required": [
+        "agent",
+        "name",
+        "install"
+      ],
+      "description": "An agent as the server has it."
+    },
+    "AgentsChanged": {
+      "type": "object",
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentStatus"
+          }
+        }
+      },
+      "required": [
+        "agents"
+      ],
+      "description": "`agentsChanged`: every agent, each time. Replace what you have."
     },
     "AnswerSessionPromptArgs": {
       "type": "object",
@@ -2769,6 +3178,32 @@
       ],
       "description": "One call. Missing `args` means `{}`."
     },
+    "ChangeAgentArgs": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in [`WatchAgentsArgs`]."
+        },
+        "agent": {
+          "type": "string"
+        },
+        "change": {
+          "$ref": "#/$defs/AgentChange"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "change",
+        "idempotencyKey"
+      ]
+    },
     "ChangeMachineArgs": {
       "type": "object",
       "properties": {
@@ -2807,25 +3242,6 @@
       "required": [
         "session",
         "url",
-        "change",
-        "idempotencyKey"
-      ]
-    },
-    "ChangePullRequestWatchArgs": {
-      "type": "object",
-      "properties": {
-        "session": {
-          "type": "string"
-        },
-        "change": {
-          "$ref": "#/$defs/WatchChange"
-        },
-        "idempotencyKey": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "session",
         "change",
         "idempotencyKey"
       ]
@@ -2995,6 +3411,25 @@
         "removed"
       ],
       "description": "One changed file. A binary file counts no lines."
+    },
+    "CheckAgentsArgs": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in [`WatchAgentsArgs`]."
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only this agent. Absent: all of them."
+        }
+      }
     },
     "CheckState": {
       "type": "string",
@@ -3290,6 +3725,32 @@
         "idempotencyKey"
       ]
     },
+    "ContinueAgentSignInArgs": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in [`WatchAgentsArgs`]."
+        },
+        "signIn": {
+          "type": "string"
+        },
+        "step": {
+          "$ref": "#/$defs/SignInStep"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "signIn",
+        "step",
+        "idempotencyKey"
+      ]
+    },
     "CreateSessionAnswer": {
       "type": "object",
       "properties": {
@@ -3473,6 +3934,31 @@
         "idempotencyKey"
       ]
     },
+    "DeleteSessionFileArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string",
+          "description": "The file itself: never a folder or a link."
+        },
+        "baseSha256": {
+          "type": "string",
+          "description": "The hash of the file that the person looked at, as `readSessionFile` gives it."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "path",
+        "baseSha256",
+        "idempotencyKey"
+      ]
+    },
     "Delta": {
       "type": "object",
       "properties": {
@@ -3541,54 +4027,6 @@
         "removed"
       ],
       "description": "Files changed, with the lines added and removed in them. It counts only what the caller may read."
-    },
-    "DraftKind": {
-      "type": "string",
-      "enum": [
-        "commit",
-        "pullRequest"
-      ],
-      "x-nexus-open": true
-    },
-    "DraftSessionTextAnswer": {
-      "type": "object",
-      "properties": {
-        "title": {
-          "type": "string",
-          "description": "The whole message of a commit, or the title of a pull request."
-        },
-        "body": {
-          "type": "string",
-          "description": "The description of a pull request, in Markdown."
-        }
-      },
-      "required": [
-        "title"
-      ],
-      "description": "Words for the person to read and change. Nothing is committed or opened."
-    },
-    "DraftSessionTextArgs": {
-      "type": "object",
-      "properties": {
-        "session": {
-          "type": "string"
-        },
-        "kind": {
-          "$ref": "#/$defs/DraftKind",
-          "description": "`commit` is a commit of every change. `pullRequest` is the pull request of the session's own branch, with what is\nnot committed yet."
-        },
-        "repo": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "For a commit: a repository inside the session's folder, by its path in `repositories` of `getSessionGit`."
-        }
-      },
-      "required": [
-        "session",
-        "kind"
-      ]
     },
     "Empty": {
       "type": "object",
@@ -3704,9 +4142,10 @@
         "projects",
         "noProject",
         "pullRequests",
-        "pullRequestWatch",
+        "deleteFile",
         "machines",
-        "gitSetup"
+        "agents",
+        "agentAccounts"
       ],
       "x-nexus-open": true
     },
@@ -4235,19 +4674,6 @@
           "properties": {
             "kind": {
               "type": "string",
-              "const": "init"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "description": "Makes a repository of a folder that is in none, with no commit yet. Only for a server with the `gitSetup`\nfeature."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
               "const": "createBranch"
             },
             "name": {
@@ -4278,49 +4704,6 @@
         }
       ],
       "description": "What git should do."
-    },
-    "GitIdentity": {
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "email": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "description": "Whose name a commit in the session's folder has. Both absent: git knows no name, and refuses to commit."
-    },
-    "GitRemote": {
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "host": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "Absent, as `repository`, for a remote that is a folder or has another kind of URL."
-        },
-        "repository": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "name"
-      ],
-      "description": "A remote of a repository, such as `origin` at `owner/name` on `github.com`. It never has the URL, which can hold a\npassword."
     },
     "HandoffFrom": {
       "type": "object",
@@ -4388,6 +4771,15 @@
         "lines"
       ],
       "description": "One run of changed lines, with the lines around it. Line numbers start at 1."
+    },
+    "InstallState": {
+      "type": "string",
+      "enum": [
+        "installed",
+        "missing",
+        "unknown"
+      ],
+      "x-nexus-open": true
     },
     "Lagged": {
       "type": "object",
@@ -5652,130 +6044,6 @@
       ],
       "description": "One model of an agent."
     },
-    "NewsItem": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "checkFailed"
-            },
-            "name": {
-              "type": "string"
-            },
-            "url": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "kind",
-            "name"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "checksPassed"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "description": "Every check is done and none failed, after some had not passed."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "reviewed"
-            },
-            "author": {
-              "type": "string"
-            },
-            "state": {
-              "$ref": "#/$defs/ReviewState"
-            },
-            "body": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "author",
-            "state",
-            "body"
-          ],
-          "description": "`state` is `approved`, `changesRequested` or `commented`."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "commented"
-            },
-            "author": {
-              "type": "string"
-            },
-            "body": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "author",
-            "body"
-          ],
-          "description": "A comment on the whole pull request."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "conflicts"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "description": "It has conflicts with its base branch now."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "merged"
-            }
-          },
-          "required": [
-            "kind"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "closed"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "description": "Closed without a merge."
-        }
-      ],
-      "description": "One new thing on a pull request."
-    },
     "OpenPrompt": {
       "type": "object",
       "properties": {
@@ -6033,6 +6301,68 @@
         "server"
       ],
       "x-nexus-open": true
+    },
+    "PlanLimit": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "For people, such as `Weekly`."
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The models that it covers. Empty: the whole plan."
+        },
+        "usedPercent": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255,
+          "description": "From 0 to 100."
+        },
+        "resetsAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "label",
+        "usedPercent"
+      ],
+      "description": "One limit of a plan."
+    },
+    "PlanResets": {
+      "type": "object",
+      "properties": {
+        "available": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "expiresAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the first one expires."
+        }
+      },
+      "required": [
+        "available"
+      ]
     },
     "Project": {
       "type": "object",
@@ -6599,35 +6929,6 @@
         "text"
       ]
     },
-    "PullRequestNews": {
-      "type": "object",
-      "properties": {
-        "session": {
-          "type": "string"
-        },
-        "url": {
-          "type": "string"
-        },
-        "news": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/NewsItem"
-          },
-          "description": "One for each thing that is new, in no order."
-        },
-        "agentTold": {
-          "type": "boolean",
-          "description": "The agent got it as a message, so the person has nothing to do."
-        }
-      },
-      "required": [
-        "session",
-        "url",
-        "news",
-        "agentTold"
-      ],
-      "description": "`pullRequestNews`: what changed for the better or the worse, once, for a notification. The first read is no news."
-    },
     "PullRequestPage": {
       "type": "object",
       "properties": {
@@ -6794,34 +7095,6 @@
         }
       ],
       "description": "What happens to a session's pull requests. None of it is activity of the session."
-    },
-    "PullRequestsChanged": {
-      "type": "object",
-      "properties": {
-        "reset": {
-          "type": "boolean",
-          "default": false
-        },
-        "more": {
-          "type": "boolean",
-          "default": false
-        },
-        "sessions": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/WatchedPullRequests"
-          },
-          "default": []
-        },
-        "removed": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": []
-        }
-      },
-      "description": "`pullRequestsChanged`: the first pushes carry `reset` and every session with a pull request, in pages, with `more`\nuntil the last page. Later pushes carry `sessions` to add or replace, and `removed` ids."
     },
     "Push": {
       "type": "object",
@@ -7371,6 +7644,19 @@
           "format": "uint32",
           "minimum": 0,
           "description": "How many files changed, or would change."
+        },
+        "stayed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "New files that stay, for nothing shows that the agent made them as they are: their paths in the session's\nfolder, 200 at most. Without it, none stays."
+        },
+        "stayedCount": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many stay."
         }
       },
       "required": [
@@ -7389,7 +7675,7 @@
         },
         "dryRun": {
           "type": "boolean",
-          "description": "Only counts the files."
+          "description": "Only counts the files, and names those that would stay."
         },
         "idempotencyKey": {
           "type": "string"
@@ -7960,7 +8246,7 @@
         "files",
         "total"
       ],
-      "description": "`sessionChanges`: the whole list, in pages. The first page carries `reset`, and each page but the last `more`.\nAfter a change, the list comes again from a page with `reset`."
+      "description": "`sessionChanges`: the whole list, in pages. The first page carries `reset`, and each page but the last `more`.\nAfter a change, the list comes again from a page with `reset`. It also comes again, maybe with nothing new in it,\nwhen git's state changed: the branch, its commits, how it stands against other branches, or the local branches.\nThen read `getSessionGit` again."
     },
     "SessionCommandArgs": {
       "type": "object",
@@ -8298,16 +8584,6 @@
             "$ref": "#/$defs/Repository"
           },
           "description": "The repositories right inside the folder, when the folder itself has none. The ones with changes come first."
-        },
-        "remotes": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": {
-            "$ref": "#/$defs/GitRemote"
-          },
-          "description": "The repository's remotes, `origin` first. Empty: there is nowhere to push. Absent: there is no repository,\nthe server has no `gitSetup` feature, or the caller is not the owner."
         },
         "folder": {
           "type": [
@@ -9063,26 +9339,6 @@
       },
       "description": "`sessionsChanged`: the first pushes carry `reset` and the whole list, in pages, with `more` until the last page.\nLater pushes carry `rows` to add or replace and `removed` ids."
     },
-    "SetGitIdentityArgs": {
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "email": {
-          "type": "string"
-        },
-        "idempotencyKey": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "name",
-        "email",
-        "idempotencyKey"
-      ],
-      "description": "The name and email for every repository on the computer that has none of its own."
-    },
     "SetProjectCommandsArgs": {
       "type": "object",
       "properties": {
@@ -9163,6 +9419,62 @@
       ],
       "description": "A chat beside a session."
     },
+    "SignInAgentAnswer": {
+      "type": "object",
+      "properties": {
+        "signIn": {
+          "type": "string",
+          "description": "The `id` of the agent's `signIn`."
+        }
+      },
+      "required": [
+        "signIn"
+      ]
+    },
+    "SignInAgentArgs": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in [`WatchAgentsArgs`]."
+        },
+        "agent": {
+          "type": "string"
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The account to sign in, or to sign in again. Empty or absent: the agent's own."
+        },
+        "new": {
+          "type": "boolean",
+          "description": "Adds an account. It takes no `account`."
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignInMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent: the server picks what works on its computer."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "idempotencyKey"
+      ]
+    },
     "SignInEngineArgs": {
       "type": "object",
       "properties": {
@@ -9185,6 +9497,76 @@
         "org"
       ],
       "description": "Whose account the engine works for from now on."
+    },
+    "SignInMode": {
+      "type": "string",
+      "enum": [
+        "browser",
+        "deviceCode"
+      ],
+      "x-nexus-open": true
+    },
+    "SignInState": {
+      "type": "string",
+      "enum": [
+        "starting",
+        "waiting",
+        "reading",
+        "done",
+        "noPlan",
+        "duplicate",
+        "cancelled",
+        "timedOut",
+        "failed"
+      ],
+      "x-nexus-open": true
+    },
+    "SignInStep": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "code"
+            },
+            "code": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "code"
+          ],
+          "description": "Gives the code that the page showed. The server passes it to the agent and keeps none."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "deviceCode"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Starts again in `deviceCode` mode."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cancel"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ],
+      "description": "What the person does in a sign-in that is not final."
     },
     "SleepReason": {
       "type": "string",
@@ -10518,6 +10900,18 @@
       ],
       "description": "A wake-up that a session's agent set for itself."
     },
+    "WatchAgentsArgs": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The machine whose agents these are, as in a session's `where.machine`. Gateway needs it. An engine has only the\nagents of its own computer, and takes none."
+        }
+      }
+    },
     "WatchAnswer": {
       "type": "object",
       "properties": {
@@ -10531,93 +10925,6 @@
         "sub"
       ],
       "description": "The answer to every `watch…` call: the new subscription's number."
-    },
-    "WatchAsked": {
-      "type": "object",
-      "properties": {
-        "byAgent": {
-          "type": "boolean",
-          "description": "The agent asked to be told of every change."
-        },
-        "byPerson": {
-          "type": "boolean",
-          "description": "The person asked for this session, whatever the setting is."
-        },
-        "tellsAgent": {
-          "type": "boolean",
-          "description": "The agent is told by itself when there is something to fix."
-        }
-      },
-      "required": [
-        "byAgent",
-        "byPerson",
-        "tellsAgent"
-      ],
-      "description": "Who asked for what, beside the setting for every session."
-    },
-    "WatchChange": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "person"
-            },
-            "on": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "kind",
-            "on"
-          ],
-          "description": "The person wants this session watched, whatever the setting is, or no more."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "stopAgent"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "description": "The watch that the agent asked for ends."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "tellAgent"
-            },
-            "on": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "kind",
-            "on"
-          ],
-          "description": "Whether the agent is told by itself when there is something to fix."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "seen"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "description": "The person looked: `needsYou` goes."
-        }
-      ]
     },
     "WatchSessionAnswer": {
       "type": "object",
@@ -10749,65 +11056,6 @@
         "session",
         "terminal"
       ]
-    },
-    "WatchedPullRequests": {
-      "type": "object",
-      "properties": {
-        "session": {
-          "type": "string"
-        },
-        "pullRequests": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/PullRequestFacts"
-          },
-          "description": "The latest first."
-        },
-        "shown": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "The URL of the one to show: the one that most needs the person."
-        },
-        "readAt": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Time"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Absent: not read yet."
-        },
-        "problem": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "Why the last read failed, for the person. The facts are from the read before."
-        },
-        "watching": {
-          "type": "boolean",
-          "description": "The server reads them again and again, and pushes what changes."
-        },
-        "needsYou": {
-          "type": "boolean",
-          "description": "Something is there to fix, and nobody took it: neither the agent, nor the person with `seen`."
-        },
-        "asked": {
-          "$ref": "#/$defs/WatchAsked"
-        }
-      },
-      "required": [
-        "session",
-        "pullRequests",
-        "watching",
-        "needsYou",
-        "asked"
-      ],
-      "description": "A session's pull requests, as the server read them last."
     },
     "WhoamiAnswer": {
       "type": "object",

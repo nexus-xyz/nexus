@@ -44,6 +44,7 @@ async fn a_signed_in_vibe_run_opens_only_a_subscription_record() {
             &crate::provider::SessionFacts {
                 usage_data: false,
                 session_key_policy: SessionKeyPolicy::Local,
+                limit: None,
             },
         )
         .await;
@@ -70,7 +71,7 @@ async fn a_signed_in_vibe_run_opens_only_a_subscription_record() {
 async fn a_signed_out_nexus_user_can_prepare_a_vibe_subscription() {
     let request = local_request(SessionAgent::Vibe);
     let launch = local_subscription(
-        SubscriptionAdmission(()),
+        SubscriptionAdmission::signed_out(),
         &request,
         PathBuf::from("vibe"),
         HashMap::from([

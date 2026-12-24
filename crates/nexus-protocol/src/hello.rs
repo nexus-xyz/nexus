@@ -105,8 +105,11 @@ open_enum! {
         NoProject = "noProject",
         PullRequests = "pullRequests",
         PullRequestWatch = "pullRequestWatch",
+        DeleteFile = "deleteFile",
         Machines = "machines",
         GitSetup = "gitSetup",
+        Agents = "agents",
+        AgentAccounts = "agentAccounts",
     }
 }
 

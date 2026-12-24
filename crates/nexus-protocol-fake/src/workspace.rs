@@ -380,6 +380,35 @@ impl Workspace {
         Ok(new)
     }
 
+    /// Deletes a file when it still has the hash the app read.
+    pub fn delete(&mut self, path: &str, base: &str) -> Answer<()> {
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let folder = self.resolve(folder)?;
+        let itself = if folder.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{folder}/{name}")
+        };
+        if self.links.contains_key(&itself) {
+            return Err(refuse("invalid_request", format!("{path} is not a file."), "path"));
+        }
+        let file = self.resolve(path)?;
+        if in_git(&file) {
+            return Err(refuse("path_protected", format!("{path} is inside .git."), "path"));
+        }
+        let folder = self.is_folder(&file);
+        let there = self.files.get_mut(&file).filter(|file| file.now.is_some());
+        let there = there.ok_or_else(|| match folder {
+            true => refuse("invalid_request", format!("{path} is not a file."), "path"),
+            false => missing(path),
+        })?;
+        if there.now.as_deref().map(hash).as_deref() != Some(base) {
+            return Err(refuse("file_changed", format!("{path} changed since."), "baseSha256"));
+        }
+        there.now = None;
+        Ok(())
+    }
+
     /// What an agent's tool does: it writes or deletes a file with no check.
     pub fn agent_writes(&mut self, path: &str, text: Option<&str>) {
         let file = self.files.entry(path.to_owned()).or_default();

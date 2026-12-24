@@ -27,6 +27,11 @@ const OFFERED: &[&str] = &[
     "watchAccount",
     "watchMachines",
     "changeMachine",
+    "watchAgents",
+    "checkAgents",
+    "signInAgent",
+    "continueAgentSignIn",
+    "changeAgent",
     "listProjects",
     "watchProjects",
     "cloneProject",
@@ -63,6 +68,7 @@ const OFFERED: &[&str] = &[
     "searchSessionFiles",
     "readSessionFile",
     "writeSessionFile",
+    "deleteSessionFile",
     "readSessionOutput",
     "getSessionChanges",
     "getSessionDiff",
@@ -118,6 +124,10 @@ pub(crate) enum Effect {
     Machines { sub: u32 },
     /// A machine changed: each watch on them hears of it.
     MachineChanged(String),
+    /// The first push of a new watch on the agents.
+    WatchAgents { sub: u32 },
+    /// The agents changed.
+    Agents,
     /// The first pushes of a new watch on the list.
     List { sub: u32, filter: WatchSessionsArgs },
     /// The first push of a watch on every session's pull requests.
@@ -233,6 +243,8 @@ impl FakeServer {
                 after.push(Effect::Machines { sub });
                 Ok(json!({"sub": sub}))
             }
+            "watchAgents" => self.watch_agents(args, after),
+            "checkAgents" => self.check_agents(args, after),
             "listSessions" => {
                 let args: ListSessionsArgs = parse(args)?;
                 self.has_within(&args.filter)?;
@@ -517,6 +529,9 @@ impl FakeServer {
             "cloneProject" => self.clone_project(args, after),
             "addProject" => self.add_project(args),
             "changeMachine" => self.change_machine(args, after),
+            "signInAgent" => self.sign_in_agent(args, after),
+            "continueAgentSignIn" => self.continue_sign_in(args, after),
+            "changeAgent" => self.change_agent(args, after),
             "updateProject" => self.update_project(args),
             "removeProject" => self.remove_project(args),
             "uploadAttachment" => self.upload(args),
@@ -684,6 +699,8 @@ impl FakeServer {
             Effect::CloneEnds(id) => self.clone_ends(&id),
             Effect::Machines { sub } => self.start_machines(sub),
             Effect::MachineChanged(machine) => self.tell_machine(&machine),
+            Effect::WatchAgents { sub } => self.start_agents(sub),
+            Effect::Agents => self.tell_agents(),
             Effect::List { sub, filter } => self.start_list(sub, filter),
             Effect::PullRequests { sub } => self.start_pull_requests(sub),
             Effect::Interrupt(session) => self.interrupt(&session),

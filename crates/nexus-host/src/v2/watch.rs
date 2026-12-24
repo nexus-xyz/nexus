@@ -110,6 +110,8 @@ pub(super) fn is_watch(name: &str) -> bool {
         ops::WatchSessionChanges::INFO.name,
         ops::WatchTerminal::INFO.name,
         ops::WatchPullRequests::INFO.name,
+        ops::WatchAgents::INFO.name,
+        ops::WatchProjects::INFO.name,
     ]
     .contains(&name)
 }
@@ -160,6 +162,7 @@ impl Pushes {
 /// Answers a watch call, then runs its subscription until it ends or the client leaves.
 pub(super) async fn run(client: Arc<Client>, call: Call, sub: SubId, outbox: mpsc::Sender<Out>) {
     let pushes = Pushes { sub, outbox };
+    client.knows_whose(&call.call).await;
     // Before the first read, so nothing that moves after it is missed.
     let moves = client.server.hub.moves();
     let _over = if call.call == ops::WatchSession::INFO.name {
@@ -170,6 +173,10 @@ pub(super) async fn run(client: Arc<Client>, call: Call, sub: SubId, outbox: mps
         super::terminals::watch(&client, call, &pushes, moves).await
     } else if call.call == ops::WatchPullRequests::INFO.name {
         super::pull_request_watch::watch(&client, call, &pushes, moves).await
+    } else if call.call == ops::WatchAgents::INFO.name {
+        super::agents::watch(&client, call, &pushes).await
+    } else if call.call == ops::WatchProjects::INFO.name {
+        super::projects::watch(&client, call, &pushes, moves).await
     } else {
         sessions(&client, call, &pushes, moves).await
     };
@@ -283,7 +290,7 @@ impl Dirty {
             Ok(Moved::Session(id)) => {
                 self.ids.insert(id);
             }
-            Ok(Moved::Text(_)) => {}
+            Ok(Moved::Text(_) | Moved::Projects | Moved::Clone) => {}
             Ok(Moved::Every) | Err(RecvError::Lagged(_)) => self.every = true,
             Err(RecvError::Closed) => return Err(Over),
         }
