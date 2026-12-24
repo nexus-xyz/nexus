@@ -6,7 +6,7 @@
 //! - not found: a warning marker and no link.
 //!
 //! The links are made when the answer is drawn (`render_citations`): the stored answer is never rewritten, and a
-//! model that writes such a link itself gets nothing from it (the app follows only the paths it has checked).
+//! model that writes such a link itself gets nothing from it (`ui::cited_answers` follows only links the app made).
 //!
 //! Following a link is `FileView::goto_quote(page, quote)`: the history-aware jump to the page (Back says "Back to
 //! page N"), then the quote's glyphs are located over the page's find index and selected. The jump happens as soon as
@@ -132,10 +132,12 @@ pub fn render_citations(answer: &str, path: &str, citations: &[Citation]) -> Str
         let marker = &answer[start..end];
         match &citation.state {
             Checked::Verified(verified) => {
+                // The quote always travels: words verified after normalising (dashes, brackets, a near match) are
+                // still placed by the tolerant lookup that selects them.
                 let link = QuoteLink {
                     path: path.to_string(),
                     page: verified.file_page(),
-                    quote: verified.at().map(|_| citation.quote.clone()),
+                    quote: Some(citation.quote.clone()),
                 };
                 out.push_str(&linked(marker, &link));
             }
@@ -265,7 +267,8 @@ impl FileView {
         let Some(pdf) = self.pdf_mut() else {
             return Select::Later;
         };
-        if pdf.mode == ReadMode::OnePage {
+        // One page at a time keeps no selection; a page past the end of the book never gets an index to wait for.
+        if pdf.mode == ReadMode::OnePage || pdf.pages.is_some_and(|pages| page == 0 || page > pages) {
             return Select::Done;
         }
         let (Some(canvas), Some(index)) = (

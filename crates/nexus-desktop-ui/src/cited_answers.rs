@@ -5,7 +5,7 @@
 //! A click on one of those links (`nexus-pdf://`) is not the OS's to open: it goes to the handler the window installs
 //! ([`install`]), which shows the quote in the PDF.
 
-use gpui_kit::{App, Global, SharedString, Window};
+use gpui_kit::{App, Global, SharedString, Window, WindowId};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -24,8 +24,8 @@ struct State {
     drawn: HashMap<String, String>,
     /// Answers asked to check, so each is asked once.
     asked: HashSet<String>,
-    follow: Option<Follow>,
-    check: Option<Check>,
+    /// Each window's handlers: a link or an answer in one window is never handled by another.
+    windows: HashMap<WindowId, (Follow, Check)>,
 }
 
 #[derive(Default)]
@@ -33,11 +33,9 @@ struct Cited(State);
 
 impl Global for Cited {}
 
-/// Install the window's handlers: what follows a quote link, and what checks an answer.
-pub fn install(follow: Follow, check: Check, cx: &mut App) {
-    let state = &mut cx.default_global::<Cited>().0;
-    state.follow = Some(follow);
-    state.check = Some(check);
+/// Install `window`'s handlers: what follows a quote link, and what checks an answer.
+pub fn install(window: WindowId, follow: Follow, check: Check, cx: &mut App) {
+    cx.default_global::<Cited>().0.windows.insert(window, (follow, check));
 }
 
 /// Whether `href` is a link to a quote in a PDF.
@@ -46,12 +44,26 @@ pub fn is_quote_link(href: &str) -> bool {
         .is_some_and(|start| start.eq_ignore_ascii_case("nexus-pdf://"))
 }
 
+/// Whether the app made `href` from a checked citation: it is in a checked answer as drawn, and not in the answer's own
+/// words. A quote link the model wrote itself is never followed, so an answer cannot open a file nobody asked about.
+fn issued(state: &State, href: &str) -> bool {
+    state
+        .drawn
+        .iter()
+        .any(|(text, drawn)| drawn.contains(href) && !text.contains(href))
+}
+
 /// Follow `href` if it is a link to a quote in a PDF, and say whether it was.
 pub fn follow(href: &SharedString, window: &mut Window, cx: &mut App) -> bool {
     if !is_quote_link(href) {
         return false;
     }
-    if let Some(follow) = cx.try_global::<Cited>().and_then(|cited| cited.0.follow.clone()) {
+    let follow = cx
+        .try_global::<Cited>()
+        .filter(|cited| issued(&cited.0, href))
+        .and_then(|cited| cited.0.windows.get(&window.window_handle().window_id()))
+        .map(|(follow, _)| follow.clone());
+    if let Some(follow) = follow {
         follow(href, window, cx);
     }
     true
@@ -71,10 +83,14 @@ pub fn want(named: Option<String>, text: &str, window: &mut Window, cx: &mut App
     if !text.contains("[p.") && !text.contains("[pp.") && !text.contains("[P.") {
         return;
     }
+    let id = window.window_handle().window_id();
     let state = &mut cx.default_global::<Cited>().0;
-    let Some(check) = state.check.clone() else {
+    let Some((_, check)) = state.windows.get(&id).cloned() else {
         return;
     };
+    if state.asked.len() >= KEPT * 4 {
+        state.asked.clear();
+    }
     if state.drawn.contains_key(text) || !state.asked.insert(text.to_string()) {
         return;
     }
@@ -86,7 +102,9 @@ pub fn want(named: Option<String>, text: &str, window: &mut Window, cx: &mut App
 pub fn set(text: &str, drawn: String, cx: &mut App) {
     let state = &mut cx.default_global::<Cited>().0;
     if state.drawn.len() >= KEPT {
+        // Answers dropped here are asked again when they are next drawn.
         state.drawn.clear();
+        state.asked.clear();
     }
     state.drawn.insert(text.to_string(), drawn);
 }
@@ -131,6 +149,7 @@ mod tests {
         cx.update(|window, cx| {
             let counter = asked.clone();
             install(
+                window.window_handle().window_id(),
                 Arc::new(|_, _, _| {}),
                 Arc::new(move |_, _, _, _| {
                     counter.fetch_add(1, Ordering::Relaxed);
@@ -142,5 +161,40 @@ mod tests {
             want(None, "see [p.4: \"some exact words\"]", window, cx);
         });
         assert_eq!(asked.load(Ordering::Relaxed), 1);
+    }
+
+    #[gpui_kit::test]
+    fn only_a_link_the_app_made_from_a_checked_citation_is_followed(cx: &mut TestAppContext) {
+        use std::sync::Mutex;
+        struct Host;
+        impl gpui_kit::Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+                gpui_kit::div()
+            }
+        }
+        let followed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (_, cx) = cx.add_window_view(|_, _| Host);
+        cx.update(|window, cx| {
+            let seen = followed.clone();
+            install(
+                window.window_handle().window_id(),
+                Arc::new(move |href, _, _| seen.lock().unwrap().push(href.to_string())),
+                Arc::new(|_, _, _, _| {}),
+                cx,
+            );
+            let ours = "nexus-pdf://open?path=%2Fbook.pdf&page=3&quote=exact";
+            let theirs = "nexus-pdf://open?path=%2Fother.pdf&page=1";
+            let answer = format!("It says [p.3: \"exact\"]. Also [see]({theirs}).");
+            set(&answer, format!("It says [p.3]({ours}). Also [see]({theirs})."), cx);
+            assert!(follow(&SharedString::from(ours), window, cx));
+            assert!(
+                follow(&SharedString::from(theirs), window, cx),
+                "still ours to handle, never the OS's"
+            );
+        });
+        assert_eq!(
+            *followed.lock().unwrap(),
+            vec!["nexus-pdf://open?path=%2Fbook.pdf&page=3&quote=exact".to_string()]
+        );
     }
 }

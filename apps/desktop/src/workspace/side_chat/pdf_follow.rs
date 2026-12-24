@@ -9,18 +9,31 @@ use crate::side::file_view::{QuoteLink, ask_path};
 use crate::ui::cited_answers;
 use std::sync::Arc;
 
-/// Install what follows a quote link and what checks an answer, for views that draw answers.
-pub(in crate::workspace) fn install(cx: &mut Context<Workspace>) {
+/// Install what follows a quote link and what checks an answer in this window, for views that draw answers.
+///
+/// Both run deferred: they are called from views drawing inside the window's update (a session's answer, a chat
+/// projection), where the window's `Workspace` may already be borrowed.
+pub(in crate::workspace) fn install(window: &mut Window, cx: &mut Context<Workspace>) {
     let follow_to = cx.entity().downgrade();
     let check_in = follow_to.clone();
     cited_answers::install(
+        window.window_handle().window_id(),
         Arc::new(move |href, window, cx| {
             let href = href.to_string();
-            let _ = follow_to.update(cx, |workspace, cx| follow(workspace, &href, window, cx));
+            let follow_to = follow_to.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = follow_to.update(cx, |workspace, cx| follow(workspace, &href, window, cx));
+            });
         }),
         Arc::new(move |named, answer, window, cx| {
-            let path = named.as_deref().and_then(ask_path);
-            let _ = check_in.update(cx, |workspace, cx| check(workspace, path, answer, window, cx));
+            let path = named
+                .as_deref()
+                .and_then(ask_path)
+                .filter(|path| path.to_ascii_lowercase().ends_with(".pdf"));
+            let check_in = check_in.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = check_in.update(cx, |workspace, cx| check(workspace, path, answer, window, cx));
+            });
         }),
         cx,
     );

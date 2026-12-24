@@ -46,10 +46,12 @@ impl Files {
                 }
             }
         };
+        // Weak, so a tab closed while its index builds is let go, not kept indexing.
+        let view = view.downgrade();
         cx.spawn(async move |_, cx| {
             let mut waited = std::time::Duration::ZERO;
             while waited < MOST_WAIT {
-                match view.update(cx, |view, cx| view.cited(&path, &answer, cx)) {
+                match view.update(cx, |view, cx| view.cited(&path, &answer, cx)).ok()? {
                     Cited::Ready(rendered) => return rendered,
                     Cited::Later => {
                         cx.background_executor().timer(POLL).await;
