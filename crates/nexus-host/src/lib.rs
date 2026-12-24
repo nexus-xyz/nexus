@@ -46,6 +46,7 @@ pub mod own_account;
 mod owner_key;
 pub mod personal_files;
 mod plan_accounts;
+pub mod plan_login;
 mod project_memory;
 pub mod project_secrets;
 pub mod provision;
