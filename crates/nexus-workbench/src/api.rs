@@ -445,6 +445,7 @@ pub struct Api {
     models: Arc<crate::agent_models::Cache>,
     /// Where each running clone stands, by its request id ([`Api::project_clone`]).
     clones: Arc<Mutex<HashMap<String, clone::Progress>>>,
+    pub(crate) repository_clones: Arc<crate::workspace::Clones>,
     /// A cloud machine's own setup at boot, and where it stands ([`cloud_setup`]).
     setup: cloud_setup::Setup,
     /// Project links writes their windows called back ([`crate::link_revokes`]).
@@ -925,11 +926,13 @@ impl Api {
     }
 
     fn with_catalog(wb: Workbench, machine: Arc<dyn Machine>, models: Arc<crate::agent_models::Cache>) -> Api {
+        wb.runs_on(machine.clone());
         Api {
             wb,
             machine,
             models,
             clones: Default::default(),
+            repository_clones: Default::default(),
             setup: Default::default(),
             link_revokes: Default::default(),
         }
@@ -1413,11 +1416,11 @@ impl Api {
             }
             "wb_revert_preview" => {
                 let a: TurnArgs = args_of(name, args)?;
-                json(self.revert_preview(&a.thread_id, a.turn).await)
+                json(self.revert_preview(&a.thread_id, a.turn).await.map(|back| back.files))
             }
             "wb_revert_to_turn" => {
                 let a: TurnArgs = args_of(name, args)?;
-                json(self.revert_to_turn(&a.thread_id, a.turn).await)
+                json(self.revert_to_turn(&a.thread_id, a.turn).await.map(|back| back.files))
             }
             "wb_rewind_message" => {
                 let a: SeqArgs = args_of(name, args)?;
@@ -2000,13 +2003,14 @@ impl Api {
         }
         let home = self.machine.home();
         let path = self.machine.tool_path();
-        let (clones, id) = (self.clones.clone(), request_id.clone());
+        let (clones, id, api) = (self.clones.clone(), request_id.clone(), self.clone());
         let cloned = blocking(move || {
             let home = home?;
             let progress = |progress: clone::Progress| {
                 if let Ok(mut clones) = clones.lock() {
                     clones.insert(id.clone(), progress);
                 }
+                api.wb.inner.host.moved(crate::session_feed::Moved::Clone);
             };
             let source = clone::parse(&source)?;
             // A cloud machine that started from a saved copy of this repository only fetches its new commits.
@@ -2287,14 +2291,7 @@ impl Api {
     pub async fn project_default(&self) -> Result<Project> {
         let path = self.machine.home()?.join("nexus");
         let wb = self.wb.clone();
-        blocking(move || {
-            std::fs::create_dir_all(&path).map_err(|e| format!("Could not create {}: {e}", path.display()))?;
-            let project = wb.add_project(&path)?;
-            // The person's own empty folder: nothing in it came from someone else.
-            wb.trust_own_project(&project.id)?;
-            Ok(project)
-        })
-        .await
+        blocking(move || wb.own_folder(&path)).await
     }
 
     pub async fn project_remove(&self, project_id: String) -> Result<()> {
@@ -2867,13 +2864,13 @@ impl Api {
         self.wb.diff_targets(thread_id).await
     }
 
-    /// How many files reverting to the turn ending at event `turn` would change.
-    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<u32> {
+    /// How many files reverting to the turn ending at event `turn` would change, and which new ones would stay.
+    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<crate::WentBack> {
         self.wb.revert_preview(thread_id, turn).await
     }
 
     /// Puts the session's files back as they were after that turn; the agent forgets the later turns.
-    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<u32> {
+    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<crate::WentBack> {
         self.wb.revert_to_turn(thread_id, turn).await
     }
 

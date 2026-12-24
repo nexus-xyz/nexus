@@ -11,7 +11,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::WbEvent;
 
+pub mod app_action;
 pub mod legacy;
+
+pub use app_action::{AppActionNotice, AppActionTarget};
 
 #[cfg(test)]
 mod tests;
@@ -42,6 +45,8 @@ pub enum NoticeKind {
     Omitted,
     /// A watched command ended (`terminal::watch`).
     Watch(WatchNotice),
+    /// An agent changed the app through an app action, or undid such a change (`app_actions::undo`).
+    AppAction(AppActionNotice),
 }
 
 /// Whom a `Notice` row is for, when it is not the person.

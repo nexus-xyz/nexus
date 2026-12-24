@@ -383,6 +383,24 @@ impl Settings {
         }
     }
 
+    /// Where new plan sessions of each agent start, and whether they switch accounts near a limit, for the workbench
+    /// that runs them ([`nexus_workbench::Workbench::apply_account_choices`]).
+    pub fn account_choices(&self) -> Vec<nexus_workbench::accounts::Choice> {
+        use nexus_workbench::event::SessionAgent;
+        [
+            (SessionAgent::Claude, &self.claude_account, self.rotate_accounts),
+            (SessionAgent::Codex, &self.codex_account, self.rotate_codex_accounts),
+        ]
+        .into_iter()
+        .map(|(agent, account, rotation)| nexus_workbench::accounts::Choice {
+            agent,
+            account: account.clone(),
+            rotate: rotation.unwrap_or_else(|| nexus_workbench::rotate::auto_rotate_by_default(agent)),
+            skip: self.rotation_skips_of(agent.as_str()),
+        })
+        .collect()
+    }
+
     /// The account `org` chose for `agent`: `Some(None)` for its own login, `None` when it chose none yet.
     pub fn org_account(&self, org: &str, agent: &str) -> Option<Option<String>> {
         let pick = self.org_accounts.get(org)?.get(agent)?;
@@ -735,6 +753,10 @@ pub struct CloudSetting {
     /// The account (`CloudClaudeAccount::id`) it runs on instead of the one every machine gets. None: that one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_primary: Option<String>,
+    /// The bot it runs for, as Gateway's `managedBy` says (`bot_conversation`, `bot_worker`). Kept so a start before
+    /// the first list still leaves it alone: the app never connects to it in the ordinary way. None: the person's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_by: Option<String>,
 }
 
 /// One more Claude account for cloud sessions, beside the one every machine gets. No secret: its setup token is in the

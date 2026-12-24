@@ -1,0 +1,26 @@
+{
+  "name": "agents",
+  "about": "watchAgents answers, then sends every agent: what is installed, who is signed in and what is left of the plan. checkAgents answers, then sends them all again.",
+  "covers": ["agents"],
+  "needs": ["engine"],
+  "setup": {"agents": [{"agent": "codex", "name": "Codex", "plan": "ChatGPT", "install": {"state": "installed", "version": "0.169.0"}, "checkedAt": "2026-12-21T09:00:00Z", "accounts": [{"id": "", "state": "signedIn", "email": "ana@example.com", "plan": "ChatGPT Plus", "starts": true, "limits": [{"label": "Weekly", "usedPercent": 92, "resetsAt": "2026-12-25T09:00:00Z"}], "limitsAt": "2026-12-21T08:59:00Z", "resets": {"available": 1}}], "switchesAccounts": false, "can": ["signIn", "addAccount", "deviceCode", "signOut", "startOn", "switchAccounts", "useReset"]}, {"agent": "claude", "name": "Claude Code", "plan": "Claude", "install": {"state": "missing", "command": "npm install -g @anthropic-ai/claude-code"}, "checkedAt": "2026-12-21T09:00:00Z"}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "watchAgents", "args": {}}},
+    {"expect": {"id": 1, "ok": {"sub": "$save:sub"}}},
+    {"expect": {"event": "agentsChanged", "sub": "$var:sub", "payload": {"agents": [{"agent": "codex", "name": "Codex", "plan": "ChatGPT", "install": {"state": "installed", "version": "0.169.0"}, "checkedAt": "2026-12-21T09:00:00Z", "accounts": [{"id": "", "state": "signedIn", "email": "ana@example.com", "plan": "ChatGPT Plus", "starts": true, "limits": [{"label": "Weekly", "usedPercent": 92, "resetsAt": "2026-12-25T09:00:00Z"}], "limitsAt": "2026-12-21T08:59:00Z", "resets": {"available": 1}}], "switchesAccounts": false, "can": ["signIn", "addAccount", "deviceCode", "signOut", "startOn", "switchAccounts", "useReset"]}, {"agent": "claude", "name": "Claude Code", "plan": "Claude", "install": {"state": "missing", "command": "npm install -g @anthropic-ai/claude-code"}, "checkedAt": "2026-12-21T09:00:00Z"}]}}},
+    {"send": {"id": 2, "call": "checkAgents", "args": {}}},
+    {"expect": {"id": 2, "ok": {}}},
+    {"expect": {"event": "agentsChanged", "sub": "$var:sub", "payload": {"agents": [{"agent": "codex", "name": "Codex", "plan": "ChatGPT", "install": {"state": "installed", "version": "0.169.0"}, "checkedAt": "2026-12-21T09:00:00Z", "accounts": [{"id": "", "state": "signedIn", "email": "ana@example.com", "plan": "ChatGPT Plus", "starts": true, "limits": [{"label": "Weekly", "usedPercent": 92, "resetsAt": "2026-12-25T09:00:00Z"}], "limitsAt": "2026-12-21T08:59:00Z", "resets": {"available": 1}}], "switchesAccounts": false, "can": ["signIn", "addAccount", "deviceCode", "signOut", "startOn", "switchAccounts", "useReset"]}, {"agent": "claude", "name": "Claude Code", "plan": "Claude", "install": {"state": "missing", "command": "npm install -g @anthropic-ai/claude-code"}, "checkedAt": "2026-12-21T09:00:00Z"}]}}},
+    {"send": {"id": 3, "call": "checkAgents", "args": {"agent": "never"}}},
+    {"expect": {"id": 3, "error": {"code": "invalid_request", "param": "agent"}}},
+    {"send": {"id": 6, "call": "watchAgents", "args": {"machine": "cm_1"}}},
+    {"expect": {"id": 6, "error": {"code": "invalid_request", "param": "machine"}}},
+    {"send": {"id": 4, "call": "unwatch", "args": {"sub": "$var:sub"}}},
+    {"expect": {"id": 4, "ok": {}}},
+    {"send": {"id": 5, "call": "checkAgents", "args": {"agent": "codex"}}},
+    {"expect": {"id": 5, "ok": {}}},
+    {"expectQuiet": null}
+  ]
+}

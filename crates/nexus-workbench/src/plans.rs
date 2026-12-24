@@ -45,6 +45,24 @@ pub(crate) const CLAUDE_PROBE: [&str; 9] = [
     "--no-session-persistence",
 ];
 
+/// A Codex tier as a person says it: `plus` is Plus, `self_serve_business_prolite` is Business.
+pub fn tier_name(tier: &str) -> String {
+    let lower = tier.to_lowercase();
+    if lower.contains("business") {
+        return "Business".into();
+    }
+    lower
+        .split('_')
+        .filter(|word| !word.is_empty() && !matches!(*word, "self" | "serve"))
+        .map(|word| {
+            let mut chars = word.chars();
+            let first = chars.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+            format!("{first}{}", chars.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// One usage limit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -359,14 +377,46 @@ pub(crate) async fn codex_with_tier(
     usage
 }
 
-/// Uses one of the resets banked on the Codex login in `home`, which clears its limits now. `attempt` names this try:
-/// send the same one to retry it after a failure, so a retry cannot spend a second reset. Answers what happened.
+/// What a reset did ([`codex_reset`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetOutcome {
+    Reset,
+    NothingToReset,
+    NoneLeft,
+    /// An earlier try with the same name used it.
+    AlreadyUsed,
+}
+
+impl ResetOutcome {
+    /// It, as a sentence.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Reset => "Reset used. This account's Codex limits are clear.",
+            Self::NothingToReset => "Nothing to reset right now.",
+            Self::NoneLeft => "No reset is left on this account.",
+            Self::AlreadyUsed => "That reset was already used.",
+        }
+    }
+}
+
+/// [`codex_reset`], with what happened as a sentence.
 pub async fn use_codex_reset(
     program: PathBuf,
     env: HashMap<String, String>,
     home: Option<PathBuf>,
     attempt: &str,
 ) -> Result<&'static str, String> {
+    codex_reset(program, env, home, attempt).await.map(ResetOutcome::text)
+}
+
+/// Uses one of the resets banked on the Codex login in `home`, which clears its limits now. `attempt` names this try:
+/// send the same one to retry it after a failure, so a retry cannot spend a second reset. Answers what happened.
+pub async fn codex_reset(
+    program: PathBuf,
+    env: HashMap<String, String>,
+    home: Option<PathBuf>,
+    attempt: &str,
+) -> Result<ResetOutcome, String> {
     let (spawn, lines) = codex_server(
         program,
         env,
@@ -381,13 +431,12 @@ pub async fn use_codex_reset(
     reset_outcome(answer.get("outcome").and_then(Value::as_str))
 }
 
-/// Codex's answer to a reset, as a sentence.
-fn reset_outcome(outcome: Option<&str>) -> Result<&'static str, String> {
+fn reset_outcome(outcome: Option<&str>) -> Result<ResetOutcome, String> {
     match outcome {
-        Some("reset") => Ok("Reset used. This account's Codex limits are clear."),
-        Some("nothingToReset") => Ok("Nothing to reset right now."),
-        Some("noCredit") => Ok("No reset is left on this account."),
-        Some("alreadyRedeemed") => Ok("That reset was already used."),
+        Some("reset") => Ok(ResetOutcome::Reset),
+        Some("nothingToReset") => Ok(ResetOutcome::NothingToReset),
+        Some("noCredit") => Ok(ResetOutcome::NoneLeft),
+        Some("alreadyRedeemed") => Ok(ResetOutcome::AlreadyUsed),
         other => Err(format!(
             "Codex answered an unknown outcome ({}).",
             other.unwrap_or("none")
@@ -1284,10 +1333,10 @@ mod tests {
         );
 
         assert_eq!(
-            reset_outcome(Some("reset")),
+            reset_outcome(Some("reset")).map(ResetOutcome::text),
             Ok("Reset used. This account's Codex limits are clear.")
         );
-        assert_eq!(reset_outcome(Some("noCredit")), Ok("No reset is left on this account."));
+        assert_eq!(reset_outcome(Some("noCredit")), Ok(ResetOutcome::NoneLeft));
         assert!(reset_outcome(Some("later")).is_err() && reset_outcome(None).is_err());
     }
 

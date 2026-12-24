@@ -428,6 +428,7 @@ mod launch {
                 session: SessionFacts {
                     usage_data: true,
                     session_key_policy: SessionKeyPolicy::Local,
+                    limit: None,
                 },
                 auto: None,
             }),
@@ -736,10 +737,12 @@ mod launch {
             let Err(ProviderError::Refused(message)) = prepared else {
                 panic!("HTTP {} must stop the launch", answer.0);
             };
-            assert!(
-                message.contains("session key"),
-                "the error does not name the session key"
-            );
+            let expected = if answer.0 >= 500 {
+                "Nexus can't be reached"
+            } else {
+                "session key"
+            };
+            assert!(message.contains(expected), "HTTP {}: {message}", answer.0);
             assert!(!message.contains("nx_test"), "the error names the sign-in's key");
         }
     }

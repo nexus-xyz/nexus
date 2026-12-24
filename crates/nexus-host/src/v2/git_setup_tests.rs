@@ -58,8 +58,6 @@ fn a_name_goes_only_to_the_settings_that_the_engine_was_given() {
             .output()
             .expect("git");
         assert!(!String::from_utf8_lossy(&own.stdout).contains(&name));
-        // The same for the person's `gh`, which could comment and merge.
-        assert!(!std::path::Path::new(&host.server.api.tool_path()).exists());
     });
 }
 

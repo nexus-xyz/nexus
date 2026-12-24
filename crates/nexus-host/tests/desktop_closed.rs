@@ -7,6 +7,7 @@
 //! - An agent's tools: the service watches a pull request and stays up for it, and starts a browser of its own. A note
 //!   and a secret, which need the app, are refused at once and say so, also while only the CLI is connected.
 //! - The service and an older app take turns, and what the app saved stays as it was.
+//! - While Nexus is away, a person who was signed in here sees their sessions at once.
 //!
 //! Its agents are the stand-in `claude`, and Gateway a stand-in on a loopback port. No network.
 
@@ -174,6 +175,16 @@ impl Drop for Ends {
 struct Gateway {
     url: String,
     seen: Arc<Mutex<Vec<(String, String)>>>,
+    mood: Arc<Mutex<Mood>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mood {
+    Answers,
+    /// It takes every request and answers none, as on a very slow network.
+    Silent,
+    /// The sign-in is no longer good.
+    Refuses,
 }
 
 impl Gateway {
@@ -181,15 +192,20 @@ impl Gateway {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("port");
         let url = format!("http://{}", listener.local_addr().expect("address"));
         let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let mood = Arc::new(Mutex::new(Mood::Answers));
         nexus_task::spawn({
-            let seen = seen.clone();
+            let (seen, mood) = (seen.clone(), mood.clone());
             async move {
                 while let Ok((stream, _)) = listener.accept().await {
-                    nexus_task::spawn(answer(stream, seen.clone()));
+                    nexus_task::spawn(answer(stream, seen.clone(), mood.clone()));
                 }
             }
         });
-        Gateway { url, seen }
+        Gateway { url, seen, mood }
+    }
+
+    fn turns(&self, mood: Mood) {
+        *self.mood.lock().expect("mood") = mood;
     }
 
     fn session_opens(&self) -> Vec<String> {
@@ -201,7 +217,7 @@ impl Gateway {
     }
 }
 
-async fn answer(mut stream: tokio::net::TcpStream, seen: Arc<Mutex<Vec<(String, String)>>>) {
+async fn answer(mut stream: tokio::net::TcpStream, seen: Arc<Mutex<Vec<(String, String)>>>, mood: Arc<Mutex<Mood>>) {
     let mut request = Vec::new();
     let mut chunk = [0u8; 4096];
     let (head, authorization) = loop {
@@ -225,7 +241,16 @@ async fn answer(mut stream: tokio::net::TcpStream, seen: Arc<Mutex<Vec<(String, 
         }
     };
     let line = head.lines().next().unwrap_or_default().to_string();
-    let (status, body) = if line.starts_with("GET /v1/tenants/me ") {
+    let mood = || *mood.lock().expect("mood");
+    while mood() == Mood::Silent {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (status, body) = if mood() == Mood::Refuses {
+        (
+            "401 Unauthorized",
+            r#"{"error":{"message":"signed out","code":"unauthorized"}}"#,
+        )
+    } else if line.starts_with("GET /v1/tenants/me ") {
         // Slow enough that a client always comes before the service knows its organization.
         tokio::time::sleep(Duration::from_millis(700)).await;
         ("200 OK", r#"{"tenant":{"id":"t_1","slug":"acme"}}"#)
@@ -493,6 +518,64 @@ async fn an_older_app_and_the_service_take_turns_and_the_saved_sign_in_stays() {
     for token in [SAVED_TOKEN, OLDER_APPS_TOKEN] {
         assert_eq!(files_with(&local.data, token), Vec::<PathBuf>::new());
     }
+}
+
+/// The service knows whose sign-in it holds from the last time Nexus said so. A client gets the person's sessions at
+/// once, with Nexus silent, and loses them when Nexus answers that the sign-in is no longer good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_signed_in_person_sees_their_sessions_while_nexus_is_away() {
+    let root = common::root("closed-away");
+    let gateway = Gateway::start().await;
+    let local = service(&root, &gateway.url, Duration::from_secs(600));
+    let _ends = Ends(local.clone(), root.clone());
+    let sessions = async |client: &Connection| -> Vec<Value> {
+        let listed = client.call("wb_threads", json!({})).await.expect("the sessions");
+        let ids = listed.as_array().into_iter().flatten().map(|row| row["id"].clone());
+        ids.collect()
+    };
+
+    local.start().await.expect("the service starts");
+    let cli = plain_client(&local).await;
+    let path = json!({ "path": root.join("repo") });
+    let project = cli.call("wb_project_add", path).await.expect("project");
+    let start = json!({
+        "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+        "effort": null, "via": "nexus", "text": "hello", "images": [], "worktree": null,
+    });
+    let session = cli.call("wb_thread_create", start).await.expect("a session")["id"].clone();
+    eventually("the end of the turn", Duration::from_secs(20), async || {
+        let args = json!({ "threadId": session, "afterSeq": 0 });
+        let events = cli.call("wb_thread_events", args).await.expect("the log");
+        let ends = |event: &Value| event["event"]["kind"] == "turnEnd";
+        events.as_array().is_some_and(|all| all.iter().any(ends)).then_some(())
+    })
+    .await;
+    cli.close();
+    assert_eq!(local.stop().await, Ok(true));
+
+    gateway.turns(Mood::Silent);
+    local.start().await.expect("the service starts again");
+    let asked = std::time::Instant::now();
+    let cli = plain_client(&local).await;
+    let (shown, waited) = (sessions(&cli).await, asked.elapsed());
+    assert_eq!(shown, [session], "after {waited:?}");
+    // Without an answer to remember, a client waits 5 seconds for one.
+    assert!(waited < Duration::from_secs(3), "{waited:?}");
+
+    gateway.turns(Mood::Refuses);
+    eventually("the end of the sign-in", Duration::from_secs(20), async || {
+        sessions(&cli).await.is_empty().then_some(())
+    })
+    .await;
+    cli.close();
+    // Nothing is remembered of it either.
+    assert_eq!(local.stop().await, Ok(true));
+    gateway.turns(Mood::Silent);
+    local.start().await.expect("the service starts a third time");
+    let cli = plain_client(&local).await;
+    assert_eq!(sessions(&cli).await, Vec::<Value>::new());
+    cli.close();
+    assert_eq!(files_with(&local.data, SAVED_TOKEN), Vec::<PathBuf>::new());
 }
 
 /// A program of the test's own in the folder the service's `PATH` starts with.

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use futures::Stream;
 use futures::channel::{mpsc, oneshot};
+use nexus_protocol::agents::{AgentsChanged, WatchAgentsArgs};
 use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::error::{ErrorObject, ErrorType};
 use nexus_protocol::machines::MachinesChanged;
@@ -182,6 +183,12 @@ impl Client {
     /// again, with `reset`, and old news does not. Only on a server with the `pullRequestWatch` feature.
     pub fn watch_pull_requests(&self) -> Watch<PullRequestPush> {
         self.watch(|items| Subject::PullRequests { items })
+    }
+
+    /// Watches the coding agents of a server: what is installed, the accounts, and what is left of each plan. Each push
+    /// has every agent. Only on a server with the `agents` feature.
+    pub fn watch_agents(&self, args: WatchAgentsArgs) -> Watch<AgentsChanged> {
+        self.watch(|items| Subject::Agents { args, items })
     }
 
     /// Watches the files a session changed. Each change brings the whole list again, in pages, with `reset` on the first.
