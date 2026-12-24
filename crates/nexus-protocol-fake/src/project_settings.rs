@@ -10,7 +10,7 @@ use crate::calls::{Answer, parse};
 /// What a person set of a project besides its name.
 #[derive(Debug, Default)]
 pub(crate) struct Kept {
-    pinned: bool,
+    pub(crate) pinned: bool,
     pub(crate) archived: bool,
     setup: Option<String>,
 }
@@ -25,10 +25,10 @@ fn unknown() -> ErrorObject {
 
 impl FakeServer {
     fn settings_of(&self, id: &str) -> Answer {
-        let project = self.projects.iter().find(|known| known.id == id).ok_or_else(unknown)?;
+        let project = self.project(id).ok_or_else(unknown)?;
         let none = Kept::default();
         let kept = self.kept_projects.get(id).unwrap_or(&none);
-        let mut settings = json!({"project": project, "pinned": kept.pinned, "archived": kept.archived});
+        let mut settings = json!({"project": project, "pinned": project.pinned, "archived": project.archived});
         if let Some(setup) = &kept.setup {
             settings["setup"] = setup.as_str().into();
         }
@@ -42,6 +42,7 @@ impl FakeServer {
 
     pub(crate) fn update_project(&mut self, args: &Value) -> Answer {
         let args: UpdateProjectArgs = parse(args)?;
+        let before = self.project(&args.project).ok_or_else(unknown)?;
         let project = self.projects.iter_mut().find(|known| known.id == args.project);
         let project = project.ok_or_else(unknown)?;
         let name = args.name.map(|name| name.trim().to_owned());
@@ -50,8 +51,8 @@ impl FakeServer {
         }
         project.name = name.unwrap_or_else(|| project.name.clone());
         let kept = self.kept_projects.entry(args.project.clone()).or_default();
-        kept.pinned = args.pinned.unwrap_or(kept.pinned);
-        kept.archived = args.archived.unwrap_or(kept.archived);
+        kept.pinned = args.pinned.unwrap_or(before.pinned);
+        kept.archived = args.archived.unwrap_or(before.archived);
         if let Some(setup) = args.setup {
             kept.setup = Some(setup.trim().to_owned()).filter(|setup| !setup.is_empty());
         }

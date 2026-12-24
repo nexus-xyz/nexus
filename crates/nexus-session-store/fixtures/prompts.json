@@ -21,6 +21,13 @@
     {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "Bash", "input": {}, "description": "Run npm test", "suggestions": []}}]}}, "expect": {"prompts": ["rq_1"]}},
     {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 2, "at": "2026-12-21T07:00:02Z", "event": {"kind": "approvalResolved", "requestId": "rq_1", "decision": "allowAlways", "message": null}}]}}, "applied": "changed", "expect": {"prompts": []}}
   ]},
+  {"name": "an agent's questions open a question prompt that says what it asks", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "AskUserQuestion", "input": {"questions": [{"question": "Which library?", "header": "Library", "multiSelect": false, "options": [{"label": "Luxon", "description": "It has time zones."}, {"description": "It has no label."}]}, {"id": "key", "question": "What is the key?", "isSecret": true, "options": null}, {"id": "langs", "multiSelect": true}, {"header": "It has no name."}]}, "description": null, "suggestions": []}}]}}, "applied": "changed", "expect": {"options": ["allow", "deny"], "questions": [
+      {"name": "Which library?", "question": "Which library?", "header": "Library", "options": [{"label": "Luxon", "description": "It has time zones."}], "multiple": false, "secret": false},
+      {"name": "key", "question": "What is the key?", "options": [], "multiple": false, "secret": true},
+      {"name": "langs", "question": "langs", "options": [], "multiple": true, "secret": false}
+    ]}}
+  ]},
   {"name": "a prompt keeps its feature, and offers only what a person may answer", "steps": [
     {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "Bash", "input": {}, "description": "Run npm test", "suggestions": [], "feature": "secret"}}]}}, "applied": "changed", "expect": {"asks": [["ui", "secret"]], "options": ["deny"]}},
     {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 2, "at": "2026-12-21T07:00:02Z", "event": {"kind": "approvalResolved", "requestId": "rq_1", "decision": "deny", "message": null}}]}}, "applied": "changed", "expect": {"asks": []}},

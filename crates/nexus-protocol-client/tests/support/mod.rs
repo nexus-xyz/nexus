@@ -12,6 +12,7 @@ use std::time::Duration;
 use futures::{Stream, StreamExt};
 use nexus_protocol::conformance::{AsyncTarget, Need, Received, Scenario, Setup, bundled};
 use nexus_protocol::machines::MachinesChanged;
+use nexus_protocol::projects::ProjectsChanged;
 use nexus_protocol::schedules::SchedulesChanged;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged, SubscriptionEnded};
 use nexus_protocol::terminals::TerminalPush;
@@ -23,7 +24,13 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 /// The scenarios this target does not play: work that an app does for the agent. Take a name out when it does.
-const NOT_YET: [&str; 4] = ["tools-list", "ui-prompt", "ui-ends", "ui-who-answers"];
+const NOT_YET: [&str; 5] = [
+    "tools-list",
+    "ui-prompt",
+    "ui-ends",
+    "ui-who-answers",
+    "browser-request",
+];
 
 /// Every scenario but [`NOT_YET`]. That list holds exactly the scenarios that need what the client lacks.
 pub fn scenarios() -> Vec<Scenario> {
@@ -75,6 +82,7 @@ enum Watching {
     Sessions(Watch<SessionsChanged>),
     Account(Watch<AccountChanged>),
     Machines(Watch<MachinesChanged>),
+    Projects(Watch<ProjectsChanged>),
     Schedules(Watch<SchedulesChanged>),
     Terminal(Watch<TerminalPush>),
 }
@@ -112,6 +120,7 @@ impl Watching {
             Watching::Sessions(watch) => list(watch, "sessionsChanged", cx),
             Watching::Account(watch) => list(watch, "accountChanged", cx),
             Watching::Machines(watch) => list(watch, "machinesChanged", cx),
+            Watching::Projects(watch) => list(watch, "projectsChanged", cx),
             Watching::Schedules(watch) => list(watch, "schedulesChanged", cx),
             Watching::Terminal(watch) => watch.poll_next_unpin(cx).map(|item| {
                 Some(named(item?, |push| match push {
@@ -318,6 +327,7 @@ impl<T: Transport> ClientTarget<T> {
                         }
                         "watchAccount" => Watching::Account(running.client.watch_account()),
                         "watchMachines" => Watching::Machines(running.client.watch_machines()),
+                        "watchProjects" => Watching::Projects(running.client.watch_projects()),
                         "watchSchedules" => Watching::Schedules(running.client.watch_schedules()),
                         other => panic!("the client has no {other}"),
                     };

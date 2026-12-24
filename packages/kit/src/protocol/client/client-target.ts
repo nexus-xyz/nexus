@@ -18,6 +18,7 @@ type Item = WatchItem<{ event: string; payload: unknown }>;
 const LISTS = {
   watchAccount: "accountChanged",
   watchMachines: "machinesChanged",
+  watchProjects: "projectsChanged",
   watchSchedules: "schedulesChanged",
   watchSessionChanges: "sessionChanges",
   watchSessions: "sessionsChanged",
@@ -197,6 +198,9 @@ export class ClientTarget implements Target {
         return;
       case "watchMachines":
         subscription.watch = client.watchMachines(named(LISTS[call]));
+        return;
+      case "watchProjects":
+        subscription.watch = client.watchProjects(named(LISTS[call]));
         return;
       case "watchSchedules":
         subscription.watch = client.watchSchedules(named(LISTS[call]));

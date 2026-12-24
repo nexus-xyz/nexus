@@ -45,7 +45,7 @@ impl Api {
         let own = |asked: Option<String>| asked.filter(|asked| !asked.trim().is_empty() && asked != DEFAULT);
         let (model, effort) = (own(asked.model), own(asked.effort));
         let intent = StartIntent {
-            project: project.to_owned(),
+            project: Some(project.to_owned()),
             text: String::new(),
             place: None,
             agent: asked.agent,

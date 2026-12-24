@@ -1,5 +1,6 @@
 //! Characters that show nothing. In what a person approves they make the text read differently from what runs, so an
-//! approval writes them out ([`show_hidden`]). A link's prompt takes them out (`nexus_desktop_core::prompt_link`).
+//! approval writes them out ([`show_hidden`]). The phone's copy is `apps/mobile/src/hidden-chars.ts`;
+//! `fixtures/hidden_chars.json` holds both. A link's prompt takes them out (`nexus_desktop_core::prompt_link`).
 
 use std::borrow::Cow;
 
@@ -66,22 +67,11 @@ mod tests {
 
     #[test]
     fn hidden_characters_are_written_out_and_what_shows_stays() {
-        for (text, shown) in [
-            ("rm \u{202E}txt.sh", "rm ⟨U+202E⟩txt.sh"),
-            (
-                "a\u{200B}b\u{7}c\u{E0041}d\u{E000}",
-                "a⟨U+200B⟩b⟨U+0007⟩c⟨U+E0041⟩d⟨U+E000⟩",
-            ),
-            // A return moves the line's start, so it can cover what came before.
-            ("one\rtwo\r\n", "one⟨U+000D⟩two\r\n"),
-            ("a\u{200D}b", "a⟨U+200D⟩b"),
-            ("\tone\ntwo é 漢", "\tone\ntwo é 漢"),
-            (
-                "👩\u{200D}💻 ❤\u{FE0F}\u{200D}🔥 👩🏽\u{200D}💻",
-                "👩\u{200D}💻 ❤\u{FE0F}\u{200D}🔥 👩🏽\u{200D}💻",
-            ),
-        ] {
-            assert_eq!(show_hidden(text), shown);
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../fixtures/hidden_chars.json")).expect("hidden characters fixture");
+        for case in cases {
+            let (text, shown) = (case["text"].as_str().expect("text"), case["shown"].as_str());
+            assert_eq!(Some(show_hidden(text).as_ref()), shown, "{}", case["name"]);
         }
     }
 }

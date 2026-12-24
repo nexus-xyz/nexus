@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::envelope::Push;
 use crate::error::ErrorObject;
+use crate::facts::TextKind;
 use crate::requests::{SessionAction, SessionRequest, SessionRequests};
 use crate::rows::{Org, Project, SessionRow};
 use crate::turns::{OpenPrompt, Turn};
@@ -172,6 +173,9 @@ pub struct Delta {
     /// The sub-agent's tool call the text belongs to. Absent: the main answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// Whether it is an answer or the agent's thinking. Absent: the server does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<TextKind>,
 }
 
 /// `lagged`: the server ended this subscription because the app fell behind. Watch again from `after`.
@@ -261,7 +265,7 @@ pub struct AccountChanged {
 /// and answers with `answerUiRequest`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct UiRequest {
-    /// The open prompt's `requestId`. An app that connects while the request waits gets it with the same `id`.
+    /// The open prompt's `requestId`, when the work waits for a person. `browser` and `window` open no prompt. An app that connects while the request waits gets it with the same `id`.
     pub id: String,
     /// The session whose agent asks. Absent: the request belongs to no session, such as a new app that wants to connect.
     #[serde(default, skip_serializing_if = "Option::is_none")]

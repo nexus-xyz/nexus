@@ -124,6 +124,47 @@
       }
     },
     {
+      "name": "watchProjects",
+      "summary": "The projects the person can see, archived ones too, then each change.",
+      "level": "beta",
+      "scope": "projects.use",
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "projects",
+      "idempotencyKey": false,
+      "pushes": [
+        "projectsChanged",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
+      }
+    },
+    {
+      "name": "cloneProject",
+      "summary": "Clones a repository on the engine's computer, and adds the clone as a project. It answers when the clone starts.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "projects",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/CloneProjectArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/CloneProjectAnswer"
+      }
+    },
+    {
       "name": "addProject",
       "summary": "Adds a folder on the engine's computer as a project. A folder that is one already gives that project.",
       "level": "internal",
@@ -1672,6 +1713,12 @@
       }
     },
     {
+      "name": "projectsChanged",
+      "payload": {
+        "$ref": "#/$defs/ProjectsChanged"
+      }
+    },
+    {
       "name": "schedulesChanged",
       "payload": {
         "$ref": "#/$defs/SchedulesChanged"
@@ -1754,6 +1801,11 @@
       "code": "start_refused",
       "type": "invalid_request_error",
       "meaning": "The caller may not use this value for a new session. `param` names the field."
+    },
+    {
+      "code": "clone_failed",
+      "type": "invalid_request_error",
+      "meaning": "The repository could not be cloned. The message has git's reason."
     },
     {
       "code": "name_taken",
@@ -2314,6 +2366,13 @@
         },
         "answer": {
           "default": null
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The app could not do the work. The agent reads this, so say in plain words what went wrong. `answer` then counts\nfor nothing."
         }
       },
       "required": [
@@ -3049,6 +3108,50 @@
       ],
       "description": "An app's name and version."
     },
+    "CloneProjectAnswer": {
+      "type": "object",
+      "properties": {
+        "clone": {
+          "$ref": "#/$defs/ProjectClone"
+        }
+      },
+      "required": [
+        "clone"
+      ]
+    },
+    "CloneProjectArgs": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "The repository's URL, or GitHub's `owner/name`."
+        },
+        "into": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The folder on the engine's computer that gets the clone's own folder, as a full path. `~` stands for the\nperson's home folder. Absent: the home folder."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "idempotencyKey"
+      ],
+      "description": "A repository that the engine clones into a new folder, to add it as a project."
+    },
+    "CloneState": {
+      "type": "string",
+      "enum": [
+        "running",
+        "done",
+        "failed"
+      ],
+      "x-nexus-open": true
+    },
     "CloseTerminalArgs": {
       "type": "object",
       "properties": {
@@ -3214,7 +3317,11 @@
       "type": "object",
       "properties": {
         "project": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Absent: a session with no project, only on a server with the `noProject` feature. It has no worktree."
         },
         "text": {
           "type": "string",
@@ -3319,7 +3426,6 @@
         }
       },
       "required": [
-        "project",
         "text",
         "idempotencyKey"
       ],
@@ -3393,6 +3499,17 @@
             "null"
           ],
           "description": "The sub-agent's tool call the text belongs to. Absent: the main answer."
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether it is an answer or the agent's thinking. Absent: the server does not say."
         }
       },
       "required": [
@@ -3539,6 +3656,8 @@
         "folders",
         "schedules",
         "nestedSessions",
+        "projects",
+        "noProject",
         "machines"
       ],
       "x-nexus-open": true
@@ -4205,6 +4324,26 @@
       },
       "description": "`lagged`: the server ended this subscription because the app fell behind. Watch again from `after`."
     },
+    "LastTurn": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/TurnState",
+          "description": "`done`, `failed` or `interrupted`."
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why a failed turn failed, in words for a person. Absent: the agent did not say."
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "description": "How a session's latest turn ended."
+    },
     "Limited": {
       "type": "object",
       "properties": {
@@ -4559,6 +4698,10 @@
             "null"
           ],
           "description": "Only this organization's projects."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "`true`: only archived projects. Absent: only projects not archived. Only for a server with the `projects`\nfeature."
         }
       }
     },
@@ -5353,6 +5496,13 @@
             }
           ],
           "description": "A `ui` prompt names the app feature that handles it.\nAn approval can require a full review before the person allows it."
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptQuestion"
+          },
+          "description": "What a `question` prompt asks, in order. Any other prompt has none."
         }
       },
       "required": [
@@ -5588,13 +5738,35 @@
             "string",
             "null"
           ]
+        },
+        "git": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Its folder is in a git repository. Absent: the server does not say."
+        },
+        "repositories": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The repositories it holds, the main one first, as `github.com/acme/web`: the host in lower case, with no scheme,\nno credentials and no `.git`. A remote that is a folder is left out."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Held at the top of the list."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Out of the list. Its sessions and files stay."
         }
       },
       "required": [
         "id",
         "name"
       ],
-      "description": "A project. On an engine, a local project is a folder."
+      "description": "A project. On an engine, a local project is a folder. A server with the `projects` feature sends the optional facts."
     },
     "ProjectAnswer": {
       "type": "object",
@@ -5606,6 +5778,62 @@
       "required": [
         "project"
       ]
+    },
+    "ProjectClone": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "description": "The repository as `cloneProject` named it, with no credentials."
+        },
+        "state": {
+          "$ref": "#/$defs/CloneState"
+        },
+        "stage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What git does now, such as `Receiving objects`. Only while it runs."
+        },
+        "percent": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255,
+          "description": "How far that stage is, from 0 to 100. Absent: git does not say."
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The id of the project it became."
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorObject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it failed."
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "state"
+      ],
+      "description": "Where a clone stands."
     },
     "ProjectCommand": {
       "type": "object",
@@ -5678,6 +5906,42 @@
       ],
       "description": "A project as the engine keeps it, with no space around the name and the script."
     },
+    "ProjectsChanged": {
+      "type": "object",
+      "properties": {
+        "reset": {
+          "type": "boolean",
+          "default": false
+        },
+        "more": {
+          "type": "boolean",
+          "default": false
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Project"
+          },
+          "default": []
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The ids of projects that are gone, or that the person can no longer see.",
+          "default": []
+        },
+        "clones": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProjectClone"
+          },
+          "description": "The clones that changed, each by its `id`. After a `reset`: those that run, and those that ended a short time\nago. Only a Nexus app on the engine gets them."
+        }
+      },
+      "description": "`projectsChanged`: projects in the same way as `sessionsChanged`, archived ones too."
+    },
     "PromptKind": {
       "type": "string",
       "enum": [
@@ -5710,6 +5974,48 @@
         "label"
       ],
       "description": "One decision a prompt accepts."
+    },
+    "PromptQuestion": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "What `answers` calls it. Opaque: do not show it."
+        },
+        "question": {
+          "type": "string"
+        },
+        "header": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A short label for it, such as for a tab."
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QuestionOption"
+          },
+          "description": "The choices the agent offers. The person may always answer in their own words. Empty: only in their own words."
+        },
+        "multiple": {
+          "type": "boolean",
+          "description": "The person may pick more than one."
+        },
+        "secret": {
+          "type": "boolean",
+          "description": "The answer is a secret: hide it while the person types, and leave it out of `message`."
+        }
+      },
+      "required": [
+        "name",
+        "question",
+        "options",
+        "multiple",
+        "secret"
+      ],
+      "description": "One question of a prompt whose kind is `question`."
     },
     "PullRequest": {
       "type": "object",
@@ -5894,6 +6200,25 @@
         "at"
       ],
       "description": "A branch on a repository, such as `feat` on `github.com` and `owner/name`."
+    },
+    "QuestionOption": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "The words that `answers` takes."
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "description": "One choice of a question."
     },
     "QueueChange": {
       "oneOf": [
@@ -7980,7 +8305,8 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "`null`: a session with no project. Its files are in a folder that the server keeps for such sessions."
         },
         "agent": {
           "type": [
@@ -8071,6 +8397,24 @@
             "null"
           ],
           "description": "A short name that no other session has, for people and agents to call it by. Empty: it has none.\nA server that keeps names sends it on every row. Absent: `updateSession` does not take `name` here."
+        },
+        "lastTurn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LastTurn"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the latest turn ended. Absent while a turn runs, and when none ran."
+        },
+        "forkOf": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The session that this one is a fork of. It may be deleted since. Absent: it is no fork."
         },
         "limited": {
           "anyOf": [
@@ -8592,7 +8936,11 @@
       "type": "object",
       "properties": {
         "project": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Absent: a session with no project, only on a server with the `noProject` feature. It has no worktree."
         },
         "text": {
           "type": "string",
@@ -8687,7 +9035,6 @@
         }
       },
       "required": [
-        "project",
         "text"
       ],
       "description": "What the caller asks for. Leave a field out to get the default. A value that `choices` does not allow gets\n`start_refused`, with `param` naming the field."
@@ -9315,6 +9662,14 @@
       ],
       "x-nexus-open": true
     },
+    "TextKind": {
+      "type": "string",
+      "enum": [
+        "text",
+        "thinking"
+      ],
+      "x-nexus-open": true
+    },
     "TextRange": {
       "type": "object",
       "properties": {
@@ -9481,7 +9836,7 @@
       "properties": {
         "id": {
           "type": "string",
-          "description": "The open prompt's `requestId`. An app that connects while the request waits gets it with the same `id`."
+          "description": "The open prompt's `requestId`, when the work waits for a person. `browser` and `window` open no prompt. An app that connects while the request waits gets it with the same `id`."
         },
         "session": {
           "type": [
