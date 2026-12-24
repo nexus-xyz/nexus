@@ -57,23 +57,17 @@ pub enum Reason {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verified {
     file_page: usize,
-    at: Option<Range<usize>>,
 }
 
 impl Verified {
-    fn new(file_page: usize, at: Option<Range<usize>>) -> Self {
-        Self { file_page, at }
+    fn new(file_page: usize) -> Self {
+        Self { file_page }
     }
 
-    /// The file page (from 1) the words are on.
+    /// The file page (from 1) the words are on. Where on it is the reader's to find (`file_view/pdf_quotes.rs`), with
+    /// the tolerant lookup that also places words verified only once normalised.
     pub fn file_page(&self) -> usize {
         self.file_page
-    }
-
-    /// Where the words are in that page's folded text, when they read the same there (the page's text with the
-    /// normalising undone differs, then None: the page is opened without selecting).
-    pub fn at(&self) -> Option<Range<usize>> {
-        self.at.clone()
     }
 }
 
@@ -268,7 +262,7 @@ fn judge(book: &Book, pages: Option<&[usize]>, label: &str, quote: &str) -> Stat
         let text = book.text(page);
         text_seen |= !text.is_empty();
         if on_page(&text, &words, prose) {
-            return State::Verified(Verified::new(page, place(book.doc, page, quote)));
+            return State::Verified(Verified::new(page));
         }
     }
     // Beside the page: the page before and after, and the file page of the same number.
@@ -339,22 +333,6 @@ fn near(text: &str, words: &str) -> bool {
         Some(_) => true,
         None => false,
     }
-}
-
-/// Where `quote`'s words are in file page `page`'s folded text, when they read the same there.
-fn place(doc: &DocText, page: usize, quote: &str) -> Option<Range<usize>> {
-    let words = fold(quote).split_whitespace().collect::<Vec<_>>().join(" ");
-    let one = DocText::new([Some(doc.page(page))]);
-    let anchor = TextAnchor {
-        quote: TextQuote {
-            exact: words,
-            prefix: String::new(),
-            suffix: String::new(),
-        },
-        position: TextPosition { page: 1, start: 0 },
-    };
-    let located = locate(&anchor, &one)?;
-    matches!(located.found, Found::Position | Found::Quote).then(|| located.start.1..located.end.1)
 }
 
 /// Prose: four or more words of three letters or more.

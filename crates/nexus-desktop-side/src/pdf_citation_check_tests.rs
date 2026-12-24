@@ -55,8 +55,6 @@ fn a_quote_on_its_printed_page_is_verified_by_the_file_page_behind_the_label() {
     assert_eq!(found[0].printed, "1");
     let verified = found[0].state.verified().expect("verified");
     assert_eq!(verified.file_page(), 4);
-    let range = verified.at().expect("where the words are");
-    assert_eq!(&book().page(4)[range], "clips negative values to zero");
 }
 
 #[test]
