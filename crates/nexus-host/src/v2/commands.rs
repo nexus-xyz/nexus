@@ -113,6 +113,7 @@ pub(super) fn is_command(name: &str) -> bool {
         project_settings::COMMANDS,
         schedules::COMMANDS,
         agents::COMMANDS,
+        agents::INSTALLS,
         projects::COMMANDS,
     ]
     .iter()
@@ -150,8 +151,8 @@ fn lane(call: &Call) -> String {
         "actions".to_owned()
     } else if [ops::UpdateEngineSettings::INFO.name, ops::ChangeMcpServer::INFO.name].contains(&call.call.as_str()) {
         "settings".to_owned()
-    } else if agents::COMMANDS.contains(&call.call.as_str()) {
-        // A cancel names its sign-in alone, so it never waits behind a slow change of the agent.
+    } else if agents::COMMANDS.contains(&call.call.as_str()) || agents::INSTALLS.contains(&call.call.as_str()) {
+        // A cancel names its sign-in or its install alone, so it never waits behind a slow change of the agent.
         format!("agent\n{}\n{}", field("agent"), field("signIn"))
     } else if REQUESTS.contains(&call.call.as_str()) {
         // So an answer never waits behind a message that starts the agent.
@@ -269,7 +270,7 @@ impl Running {
         } else if ON_TERMINAL.contains(&name) {
             let terminal = call.args.get("terminal").and_then(Value::as_str);
             terminal.map(|terminal| Held::Terminal(terminal.to_owned()))
-        } else if agents::COMMANDS.contains(&name) {
+        } else if agents::COMMANDS.contains(&name) || agents::INSTALLS.contains(&name) {
             Some(Held::Agents)
         } else if on_projects(name) {
             Some(Held::Projects)
@@ -428,7 +429,9 @@ impl Client {
         if call.call == ops::ChangeMcpServer::INFO.name {
             self.servers_here(&call.call)?;
         }
-        if agents::COMMANDS.contains(&call.call.as_str()) && !agents::offered(&self.server, self.peer) {
+        if agents::COMMANDS.contains(&call.call.as_str()) && !agents::offered(&self.server, self.peer)
+            || agents::INSTALLS.contains(&call.call.as_str()) && !agents::installs_offered(&self.server, self.peer)
+        {
             return Err(ErrorObject::new(
                 "unknown_call",
                 format!("This Nexus host does not offer {} here.", call.call),
@@ -634,6 +637,7 @@ impl Client {
             name if project_settings::COMMANDS.contains(&name) => self.change_project(call).await,
             name if schedules::COMMANDS.contains(&name) => self.change_schedules(call).await,
             name if agents::COMMANDS.contains(&name) => self.change_agents(call).await,
+            name if agents::INSTALLS.contains(&name) => self.change_installs(call).await,
             name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
             name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,
             name if name == ops::UndoAppAction::INFO.name => self.undo_action(call).await,

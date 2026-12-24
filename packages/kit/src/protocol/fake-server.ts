@@ -83,6 +83,8 @@ const INTERNAL = new Set([
   "checkAgents",
   "signInAgent",
   "continueAgentSignIn",
+  "installAgent",
+  "cancelAgentInstall",
   "changeAgent",
   "deleteSession",
   "startFromSession",
@@ -135,6 +137,8 @@ const CHANGES_STATE = new Set([
   "runSchedule",
   "signInAgent",
   "continueAgentSignIn",
+  "installAgent",
+  "cancelAgentInstall",
   "changeAgent",
   "sendSessionMessage",
   "changeQueuedMessage",
@@ -189,6 +193,8 @@ const REQUIRED: Record<string, string[]> = {
   checkAgents: [],
   signInAgent: ["agent"],
   continueAgentSignIn: ["signIn", "step"],
+  installAgent: ["agent"],
+  cancelAgentInstall: ["run"],
   changeAgent: ["agent", "change"],
   listProjects: [],
   watchProjects: [],
@@ -715,7 +721,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "pullRequests", "deleteFile"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "agentInstalls", "pullRequests", "deleteFile"],
       limits: this.limits,
       now: this.now(),
     };
@@ -981,6 +987,12 @@ export class FakeServer implements Target {
       ownComputer(args);
       const does = { signInAgent: "signIn", continueAgentSignIn: "continue", changeAgent: "change" } as const;
       const answer = this.agents[does[name]](args);
+      after.push(() => this.tellAgents());
+      return answer;
+    }
+    if (name === "installAgent" || name === "cancelAgentInstall") {
+      const { installs } = this.agents;
+      const answer = name === "installAgent" ? installs.install(args) : installs.cancel(args);
       after.push(() => this.tellAgents());
       return answer;
     }

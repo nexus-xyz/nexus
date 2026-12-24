@@ -21,6 +21,7 @@
     reason = "a test fake that answers errors as often as values"
 )]
 
+mod agent_installs;
 mod agent_work;
 mod agents;
 mod calls;
@@ -177,6 +178,7 @@ pub struct FakeServer {
     agents: Vec<AgentStatus>,
     /// The sign-ins of agents so far.
     sign_ins: u32,
+    installs: u32,
     /// By the project's id.
     kept_projects: BTreeMap<String, project_settings::Kept>,
     /// By id.
@@ -265,6 +267,7 @@ impl FakeServer {
                 Feature::Schedules,
                 Feature::Agents,
                 Feature::AgentAccounts,
+                Feature::AgentInstalls,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {

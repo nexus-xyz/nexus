@@ -112,6 +112,7 @@ open_enum! {
         MergeBack = "mergeBack",
         Agents = "agents",
         AgentAccounts = "agentAccounts",
+        AgentInstalls = "agentInstalls",
     }
 }
 

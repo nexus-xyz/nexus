@@ -185,8 +185,6 @@ pub fn agent_info(agent: SessionAgent, env: &HashMap<String, String>, cwd: &Path
 /// `<path> --version`, once per agent and path, giving up after five seconds. An error preparing the sandbox is not
 /// kept, so the next call tries again.
 fn version(agent: nexus_agents::Agent, path: &Path, search: &str) -> io::Result<Option<String>> {
-    type Versions = HashMap<(nexus_agents::Agent, PathBuf), Option<String>>;
-    static VERSIONS: OnceLock<Mutex<Versions>> = OnceLock::new();
     let versions = VERSIONS.get_or_init(Default::default);
     let key = (agent, path.to_path_buf());
     if let Some(known) = versions.lock().ok().and_then(|versions| versions.get(&key).cloned()) {
@@ -197,6 +195,22 @@ fn version(agent: nexus_agents::Agent, path: &Path, search: &str) -> io::Result<
         versions.insert(key, found.clone());
     }
     Ok(found)
+}
+
+type Versions = HashMap<(nexus_agents::Agent, PathBuf), Option<String>>;
+static VERSIONS: OnceLock<Mutex<Versions>> = OnceLock::new();
+
+/// `agent` was installed or updated, so its version is read again.
+pub fn forget_version(agent: SessionAgent) {
+    if let Some(mut versions) = VERSIONS.get().and_then(|versions| versions.lock().ok()) {
+        versions.retain(|(kept, _), _| Some(*kept) != agent.coding());
+    }
+}
+
+/// Whether a session runs a turn on `agent`, in any organization. One that waits for the person's answer counts.
+pub fn runs_turn(workbench: &crate::Workbench, agent: SessionAgent) -> crate::Result<bool> {
+    let busy = workbench.store().busy_threads()?;
+    Ok(busy.iter().any(|record| record.summary.agent == agent))
 }
 
 fn version_of(agent: nexus_agents::Agent, path: &Path, search: &str) -> io::Result<Option<String>> {

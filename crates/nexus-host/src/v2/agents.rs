@@ -8,8 +8,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedReceiver;
+use futures::future::BoxFuture;
+use nexus_client::local_agents::install::Failure;
 use nexus_client::local_agents::{self, LocalAgent};
 use nexus_desktop_core::settings_file::SettingsFile;
+use nexus_protocol::agent_installs::InstallKind;
 use nexus_protocol::agents::{
     AccountState, AgentAbility, AgentAccount, AgentInstall, AgentStatus, AgentsChanged, CheckAgentsArgs, InstallState,
     PlanLimit, PlanResets, WatchAgentsArgs,
@@ -31,8 +34,11 @@ use super::calls::{Answer, Client, args, ok};
 use super::watch::{Over, Pushes};
 use crate::server::Server;
 
+mod installs;
 mod machine;
 mod sign_in;
+pub(super) use installs::{COMMANDS as INSTALLS, offered as installs_offered};
+pub(crate) use installs::{Replacing, Update};
 use sign_in::SignIn;
 pub(super) use sign_in::{COMMANDS, Login, offered};
 
@@ -58,10 +64,12 @@ pub(crate) struct Reading {
     pub(crate) local: LocalAgent,
     /// Its own login first, then each extra account. Empty when it reports no plan.
     pub(crate) plans: Vec<PlanUsage>,
+    /// How a newer version gets here. None: there is no way, or this is not the person's own computer.
+    pub(crate) update: Option<Update>,
 }
 
-/// What this host asks of the agents themselves. [`machine::Machine`] starts them; a test plays them. Every method but
-/// `sign_in` blocks.
+/// What this host asks of the agents themselves. [`machine::Machine`] starts them; a test plays them. `sign_in`,
+/// `latest` and `install` do not block, and the others do.
 pub(super) trait Programs: Send + Sync {
     fn read(&self, server: &Server, agent: SessionAgent, ask: Ask) -> Reading;
     /// The folder of the agent's own login, which an extra account shares what it can of.
@@ -80,6 +88,16 @@ pub(super) trait Programs: Send + Sync {
         account: Option<&str>,
         attempt: &str,
     ) -> Result<ResetOutcome, String>;
+    /// The newest version, as the agent's maker lists it. None: nobody said.
+    fn latest(&self, server: &Server, agent: SessionAgent, ask: Ask) -> BoxFuture<'static, Option<String>>;
+    /// Runs the maker's installer, or the agent's own updater. Dropped, it ends. `said` hears each line of it.
+    fn install(
+        &self,
+        server: &Arc<Server>,
+        agent: SessionAgent,
+        kind: InstallKind,
+        said: Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> BoxFuture<'static, Result<(), Failure>>;
     /// The person's settings, when this host may change them.
     fn settings(&self) -> Option<SettingsFile>;
     /// Whether a login that starts here can open the person's browser.
@@ -100,6 +118,13 @@ pub(super) struct Held {
     pub(super) accounts: Vec<AgentAccount>,
     /// The sign-in that runs, or the last one.
     pub(super) sign_in: Option<SignIn>,
+    update: Option<Update>,
+    /// The newest version that the agent's maker lists.
+    latest: Option<String>,
+    /// The version that the agent's own updater did not take.
+    declined: Option<String>,
+    /// The install or update that runs, or the last one.
+    run: Option<installs::Run>,
     checked_at: Option<Time>,
     read_at: Option<Instant>,
     reads: bool,
@@ -173,6 +198,7 @@ impl Agents {
             {
                 server.api.workbench().checked_plans(plans);
             }
+            let looks = server.local.is_some() && reading.as_ref().is_some_and(|reading| reading.update.is_some());
             let again = {
                 let mut all = self.held();
                 let held = all.entry(agent).or_default();
@@ -184,6 +210,9 @@ impl Agents {
                 std::mem::take(&mut held.again)
             };
             self.moved();
+            if looks {
+                nexus_task::spawn(self.clone().looks_for_update(server.clone(), agent, ask));
+            }
             if !again {
                 return;
             }
@@ -197,11 +226,21 @@ impl Agents {
         let settings = self.programs.settings().is_some();
         let all = self.held();
         let none = Held::default();
+        let installs = installs_offered(server, client.peer);
+        let one_installs = all.values().any(Held::installs);
         let shown = |agent: SessionAgent| {
             let held = all.get(&agent).unwrap_or(&none);
             let mut shown = held.shown(server, agent);
             if offered(server, client.peer) {
                 shown.can = held.can(server, agent, settings);
+            }
+            if installs {
+                shown.install.update = held.newer(agent);
+                shown.install.run = held.run.as_ref().map(|run| run.shown.clone());
+                shown.can.extend(held.installs_with(agent).filter(|_| !one_installs));
+            }
+            if held.installed() && !shown.can.contains(&AgentAbility::SignIn) {
+                shown.sign_in_command = agent.coding().map(|coding| coding.entry().sign_in.login.to_owned());
             }
             // The session's own call moves it, so this needs no say over the accounts.
             if held.installed() && moves_sessions(agent) {
@@ -232,7 +271,8 @@ fn here(server: &Server) -> Vec<SessionAgent> {
 
 impl Held {
     pub(super) fn took(&mut self, reading: &Reading, now: Time) {
-        let Reading { local, plans } = reading;
+        let Reading { local, plans, update } = reading;
+        self.update = update.clone();
         self.install = Some(AgentInstall {
             state: match local.installed {
                 true => InstallState::Installed,
@@ -241,6 +281,8 @@ impl Held {
             version: local.version.clone(),
             command: None,
             problem: local.problem.clone(),
+            update: None,
+            run: None,
         });
         let before = std::mem::take(&mut self.accounts);
         self.accounts = accounts_of(reading);
@@ -286,9 +328,14 @@ impl Held {
             version: None,
             command: None,
             problem: None,
+            update: None,
+            run: None,
         });
         if install.state != InstallState::Installed {
-            install.command = entry.map(|entry| entry.install.command.to_owned());
+            install.command = agent.coding().map(|coding| match &server.local {
+                Some(_) => coding.copy_install_command().to_owned(),
+                None => coding.entry().install.command.to_owned(),
+            });
         }
         AgentStatus {
             agent: agent.as_str().to_owned(),
@@ -304,12 +351,13 @@ impl Held {
             switches_accounts: choice.map(|choice| choice.rotate),
             can: Vec::new(),
             sign_in: self.sign_in.as_ref().map(|sign_in| sign_in.shown.clone()),
+            sign_in_command: None,
         }
     }
 }
 
 /// The accounts of a read: each plan login, or the one sign-in of an agent that reports no plan.
-fn accounts_of(Reading { local, plans }: &Reading) -> Vec<AgentAccount> {
+fn accounts_of(Reading { local, plans, .. }: &Reading) -> Vec<AgentAccount> {
     let own = match local.login {
         Some(local_agents::Login::Plan) => Some(AccountState::SignedIn),
         Some(local_agents::Login::ApiKey) => Some(AccountState::ApiKey),

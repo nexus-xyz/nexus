@@ -146,6 +146,8 @@ The server answers:
 - An engine lists `schedules` when it offers the operations on scheduled sessions.
 - A server lists `agents` when it offers `watchAgents` and `checkAgents`.
 - A server lists `agentAccounts` when it offers `signInAgent`, `continueAgentSignIn` and `changeAgent`.
+- An engine lists `agentInstalls` when it offers `installAgent` and `cancelAgentInstall`. It lists it only to an app on
+  the same computer, when that computer is the person's own.
 - A server lists `deleteFile` when it offers `deleteSessionFile`.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
@@ -270,6 +272,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `signInAgent` | Starts the sign-in of an agent's account. The agent's `signIn` says how it goes. | both | none | internal |
 | `continueAgentSignIn` | Gives a sign-in the code from its page, starts it again with a device code, or cancels it. | both | none | internal |
 | `changeAgent` | Picks the account of new sessions, sets how sessions move between accounts, signs one out, or uses a reset. | both | none | internal |
+| `installAgent` | Installs a missing agent, or updates one, on the engine's computer. It answers when the installer starts. | engine | none | internal |
+| `cancelAgentInstall` | Stops an install or an update that runs. | engine | none | internal |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
 | `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |
 | `getSession` | One row, its open prompts and its current turn. | both | `sessions.read` | stable |
@@ -931,9 +935,10 @@ them.
   Any other agent keeps one account for the whole session, and `configureSession` refuses another.
   An older server never lists it, so offer no such control there.
 - `limits` is empty when the plan reports none, or when `problem` says why the server could not read it.
+- `signInCommand` is there when an installed agent has no `signIn` in `can`. The person runs it in a terminal.
 
 Under the `agentAccounts` feature, the app also changes them. `can` says what works for each agent.
-Without the feature, `can` has `moveSession` at most.
+Without this feature and `agentInstalls`, `can` has `moveSession` at most.
 The engine of a person's own computer offers it only to an app on that computer, not to one that comes through Gateway.
 
 `signInAgent` starts the agent's own sign-in, and answers its id. The rest comes in the agent's `signIn`:
@@ -956,6 +961,30 @@ The engine of a person's own computer offers it only to an app on that computer,
 - `signOut` signs an account out. An account that the person added goes away. A session on it needs another account.
 - `useReset` clears the account's limits now, for one of its `resets`. Ask the person first: nothing brings it back.
   Send the same `idempotencyKey` again after a lost answer, so that it uses one reset and no more.
+
+Under the `agentInstalls` feature, the app installs and updates the agents of the person's own computer.
+The app sends the agent's id and never a command. The engine runs the command that the agent's maker gives.
+
+- `install` in `can` means that the agent is missing, and that `installAgent` can install it.
+- `install.update` names a newer version. With `update` in `can`, `installAgent` updates the agent.
+- An update has a `byHand` when the engine cannot run it. Show its `command` for the person to copy:
+  - `otherInstaller`: another program installed the agent, such as Homebrew. The command updates it that same way.
+  - `needsPassword`: the update changes files that need an administrator's password.
+- The engine asks the agent's maker for the newest version, and keeps the answer for some hours.
+  `checkAgents` asks again. When the maker does not answer, no update shows, or the last one that the engine knew.
+
+`installAgent` answers its `run` at once. The rest comes in the agent's `install.run`:
+
+1. It is `running`. `stage` is the last line that the installer said. There is no percentage.
+2. It is `done`, `failed` with an `error`, or `cancelled`. `install` then has what is there now.
+
+- One install or update runs at a time, for all agents. A second one gets `install_running`.
+- `cancelAgentInstall` ends the installer. A stopped update can leave the agent missing. The app then installs it again.
+- An update gets `agent_in_use` while a session runs a turn on the agent.
+  A turn that starts during the update waits for its end.
+- An installer never gets an administrator's rights and never asks for a password.
+  When it needs one, the run fails with `password_needed`, and the person can use the command.
+- The run goes on when the app disconnects.
 
 ## Workspace
 

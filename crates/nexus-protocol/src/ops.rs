@@ -5,6 +5,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::agent_installs::*;
 use crate::agent_work::*;
 use crate::agents::*;
 use crate::args::*;
@@ -159,6 +160,7 @@ const MCP_SERVERS: Option<&str> = Some("mcpServers");
 const SCHEDULES: Option<&str> = Some("schedules");
 const AGENTS: Option<&str> = Some("agents");
 const AGENT_ACCOUNTS: Option<&str> = Some("agentAccounts");
+const AGENT_INSTALLS: Option<&str> = Some("agentInstalls");
 const TERMINALS: Option<&str> = Some("terminals");
 const SESSION_CARDS: Option<&str> = Some("sessionCards");
 const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
@@ -303,6 +305,14 @@ operations! {
     /// Picks the account of new sessions, sets how sessions move between accounts, signs one out, or uses a reset.
     ChangeAgent = "changeAgent" (ChangeAgentArgs => Empty) {
         scope: None, level: Internal, servers: Both, feature: AGENT_ACCOUNTS, changes_state: true, pushes: []
+    }
+    /// Installs a missing agent, or updates one, on the engine's computer. It answers when the installer starts.
+    InstallAgent = "installAgent" (InstallAgentArgs => InstallAgentAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: AGENT_INSTALLS, changes_state: true, pushes: []
+    }
+    /// Stops an install or an update that runs.
+    CancelAgentInstall = "cancelAgentInstall" (CancelAgentInstallArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: AGENT_INSTALLS, changes_state: true, pushes: []
     }
     /// A page of session rows.
     ListSessions = "listSessions" (ListSessionsArgs => ListSessionsAnswer) {
