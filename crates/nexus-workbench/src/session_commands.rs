@@ -539,10 +539,16 @@ impl Api {
                 self.send_back(session).await?;
                 nothing
             }
-            SessionFinish::Merge => FinishSessionAnswer {
-                merge: Some(merge(self.wb.merge_subsession(session).await?)),
-                ..nothing
-            },
+            SessionFinish::Merge => {
+                let outcome = match self.wb.record(session)?.summary.parent_thread_id {
+                    Some(_) => self.wb.merge_subsession(session).await?,
+                    None => self.wb.merge_back(session).await?,
+                };
+                FinishSessionAnswer {
+                    merge: Some(merge(outcome)),
+                    ..nothing
+                }
+            }
             SessionFinish::Keep => {
                 let kept = self.wb.keep_subsession(session).await?;
                 FinishSessionAnswer {

@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, read};
-use super::{agent_work, extras, project_settings, projects, pull_requests};
+use super::{agent_work, agents, extras, project_settings, projects, pull_requests, schedules};
 use crate::server::Peer;
 
 /// The operations this host offers that change something.
@@ -48,6 +48,7 @@ const OFFERED: &[&str] = &[
     ops::AnswerSessionRequest::INFO.name,
     ops::UndoSessionAction::INFO.name,
     ops::WriteSessionFile::INFO.name,
+    ops::DeleteSessionFile::INFO.name,
     ops::RunSessionGit::INFO.name,
     ops::OpenSessionPullRequest::INFO.name,
     ops::OpenTerminal::INFO.name,
@@ -57,6 +58,8 @@ const OFFERED: &[&str] = &[
     ops::CloseTerminal::INFO.name,
     ops::RunAppAction::INFO.name,
     ops::UndoAppAction::INFO.name,
+    ops::UpdateEngineSettings::INFO.name,
+    ops::ChangeMcpServer::INFO.name,
 ];
 
 /// The app actions. They name no session.
@@ -85,6 +88,7 @@ const QUIET: &[&str] = &[
 /// These change a session's folder and nothing in its log, so they hold back only the pushes of its changes.
 const ON_FOLDER: &[&str] = &[
     ops::WriteSessionFile::INFO.name,
+    ops::DeleteSessionFile::INFO.name,
     ops::WriteSessionUpload::INFO.name,
     ops::RunSessionGit::INFO.name,
     ops::OpenSessionPullRequest::INFO.name,
@@ -107,6 +111,8 @@ pub(super) fn is_command(name: &str) -> bool {
         agent_work::COMMANDS,
         pull_requests::COMMANDS,
         project_settings::COMMANDS,
+        schedules::COMMANDS,
+        agents::COMMANDS,
         projects::COMMANDS,
     ]
     .iter()
@@ -130,6 +136,11 @@ fn lane(call: &Call) -> String {
         format!("new\n{}", field("idempotencyKey"))
     } else if call.call == ops::AddProject::INFO.name || project_settings::COMMANDS.contains(&call.call.as_str()) {
         "projects".to_owned()
+    } else if call.call == ops::RunSchedule::INFO.name {
+        // It waits for a session to start, and a change that stops a schedule never waits behind it.
+        format!("new\n{}", field("idempotencyKey"))
+    } else if schedules::COMMANDS.contains(&call.call.as_str()) {
+        "schedules".to_owned()
     } else if projects::COMMANDS.contains(&call.call.as_str()) {
         "clones".to_owned()
     } else if call.call == ops::SetProjectCommands::INFO.name {
@@ -137,6 +148,11 @@ fn lane(call: &Call) -> String {
         "project commands".to_owned()
     } else if ACTIONS.contains(&call.call.as_str()) {
         "actions".to_owned()
+    } else if [ops::UpdateEngineSettings::INFO.name, ops::ChangeMcpServer::INFO.name].contains(&call.call.as_str()) {
+        "settings".to_owned()
+    } else if agents::COMMANDS.contains(&call.call.as_str()) {
+        // A cancel names its sign-in alone, so it never waits behind a slow change of the agent.
+        format!("agent\n{}\n{}", field("agent"), field("signIn"))
     } else if REQUESTS.contains(&call.call.as_str()) {
         // So an answer never waits behind a message that starts the agent.
         format!("request\n{}", field("session"))
@@ -226,6 +242,8 @@ enum Held {
     Folder(String),
     /// Of one terminal.
     Terminal(String),
+    /// Of the agents of this computer.
+    Agents,
     /// Of the list of projects.
     Projects,
 }
@@ -251,6 +269,8 @@ impl Running {
         } else if ON_TERMINAL.contains(&name) {
             let terminal = call.args.get("terminal").and_then(Value::as_str);
             terminal.map(|terminal| Held::Terminal(terminal.to_owned()))
+        } else if agents::COMMANDS.contains(&name) {
+            Some(Held::Agents)
         } else if on_projects(name) {
             Some(Held::Projects)
         } else if is_command(name)
@@ -294,6 +314,16 @@ impl Running {
     /// Until every call to `terminal` has its answer.
     pub(super) async fn answered_in_terminal(&self, terminal: &str) {
         self.none(Held::Terminal(terminal.to_owned())).await;
+    }
+
+    /// Until every change of the agents has its answer.
+    pub(super) async fn answered_on_agents(&self) {
+        self.none(Held::Agents).await;
+    }
+
+    /// A read of the agents: its first push says that they are read.
+    pub(super) fn starts_on_agents(&self) -> Runs {
+        self.holds(Some(Held::Agents))
     }
 
     /// Until every command on the projects has its answer.
@@ -392,6 +422,18 @@ impl Client {
             // Before the key: this refusal is no answer to keep.
             self.offers_actions(&call.call)?;
         }
+        if call.call == ops::UpdateEngineSettings::INFO.name {
+            self.settings_here(&call.call)?;
+        }
+        if call.call == ops::ChangeMcpServer::INFO.name {
+            self.servers_here(&call.call)?;
+        }
+        if agents::COMMANDS.contains(&call.call.as_str()) && !agents::offered(&self.server, self.peer) {
+            return Err(ErrorObject::new(
+                "unknown_call",
+                format!("This Nexus host does not offer {} here.", call.call),
+            ));
+        }
         let key = key(&call)?;
         if !QUIET.contains(&call.call.as_str()) {
             // The person is at work here: an idle machine stays up.
@@ -399,6 +441,9 @@ impl Client {
         }
         let (name, mut args) = (call.call.clone(), call.args.clone());
         args.remove("idempotencyKey");
+        if name == ops::ChangeMcpServer::INFO.name {
+            super::mcp_servers::without_values(&mut args);
+        }
         let run = async {
             let answer = self.run(call).await;
             let keep = answer.as_ref().err().is_none_or(is_first_answer);
@@ -579,6 +624,7 @@ impl Client {
                 ok::<ops::UploadAttachment>(&UploadAttachmentAnswer { attachment })
             }
             name if name == ops::WriteSessionFile::INFO.name => self.write_file(call).await,
+            name if name == ops::DeleteSessionFile::INFO.name => self.delete_file(call).await,
             name if name == ops::RunSessionGit::INFO.name => self.run_git(call).await,
             name if name == ops::OpenSessionPullRequest::INFO.name => self.open_pull_request(call).await,
             name if extras::COMMANDS.contains(&name) => self.change_extras(call).await,
@@ -586,9 +632,13 @@ impl Client {
             name if pull_requests::COMMANDS.contains(&name) => self.change_pull_request(call).await,
             name if projects::COMMANDS.contains(&name) => self.clone_project(call).await,
             name if project_settings::COMMANDS.contains(&name) => self.change_project(call).await,
+            name if schedules::COMMANDS.contains(&name) => self.change_schedules(call).await,
+            name if agents::COMMANDS.contains(&name) => self.change_agents(call).await,
             name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
             name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,
             name if name == ops::UndoAppAction::INFO.name => self.undo_action(call).await,
+            name if name == ops::UpdateEngineSettings::INFO.name => self.change_engine_settings(call).await,
+            name if name == ops::ChangeMcpServer::INFO.name => self.change_mcp_server(call).await,
             name => Err(ErrorObject::new(
                 "unknown_call",
                 format!("This Nexus host does not offer {name}."),

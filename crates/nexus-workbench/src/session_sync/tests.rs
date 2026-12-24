@@ -758,6 +758,7 @@ fn failed_and_rewound_startup_does_not_count_as_a_spawn() {
             &WbEvent::Rewind {
                 before: 1,
                 cursor: None,
+                files: None,
             },
         )
         .expect("native reset");

@@ -463,6 +463,8 @@ mod chat;
 mod queue;
 #[path = "bots_runs_tests.rs"]
 mod runs;
+#[path = "bots_turns_tests.rs"]
+mod turns;
 
 #[path = "bots_connector_reads_tests.rs"]
 mod connector_reads;
@@ -474,3 +476,137 @@ mod memory_grants;
 mod model_pick;
 #[path = "bots_trigger_store_tests.rs"]
 mod trigger_store;
+
+/// The organization entered and its first list read; no window has the focus, so the list reads every `LIST_IDLE`.
+fn listed_once(cx: &mut TestAppContext) -> Fixture {
+    let f = fixture(cx);
+    f.enter("acme", cx);
+    f.gateway.answer("/v1/bots", Ok(listed()));
+    cx.run_until_parked();
+    f
+}
+
+fn list_reads(f: &Fixture) -> usize {
+    f.gateway.paths().iter().filter(|path| *path == "/v1/bots").count()
+}
+
+fn sidebar_names(f: &Fixture, cx: &mut TestAppContext) -> Vec<String> {
+    f.bots.read_with(cx, |bots, _| {
+        bots.sidebar().bots.iter().map(|bot| bot.name.clone()).collect()
+    })
+}
+
+#[gpui_kit::test]
+fn a_bot_made_elsewhere_shows_at_the_next_read_with_its_runs(cx: &mut TestAppContext) {
+    let f = listed_once(cx);
+    cx.executor().advance_clock(LIST_IDLE);
+    cx.run_until_parked();
+    assert_eq!(list_reads(&f), 2, "the list is read again");
+    let mut more = listed();
+    more["bots"]
+        .as_array_mut()
+        .expect("bots")
+        .push(bot("bot_c", "custom", "Made by API"));
+    f.gateway.answer("/v1/bots", Ok(more));
+    cx.run_until_parked();
+    assert_eq!(sidebar_names(&f, cx), ["Alpha", "Made by API", "zeta"]);
+    assert!(f.gateway.paths().contains(&"/v1/bots/bot_c/runs".to_string()));
+}
+
+#[gpui_kit::test]
+fn a_focused_window_reads_every_30_s_and_an_unfocused_one_every_5_min(cx: &mut TestAppContext) {
+    let cx = cx.add_empty_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert!(
+        cx.update(|_, cx| cx.active_window().is_some()),
+        "the window has the focus"
+    );
+    let f = listed_once(cx);
+    cx.executor().advance_clock(LIST_EVERY);
+    cx.run_until_parked();
+    assert_eq!(list_reads(&f), 2, "a focused window reads again after LIST_EVERY");
+    f.gateway.answer("/v1/bots", Ok(listed()));
+    cx.deactivate_window();
+    // The wait planned while the window had the focus still ends; the next one is the idle one.
+    cx.executor().advance_clock(LIST_EVERY);
+    cx.run_until_parked();
+    assert_eq!(list_reads(&f), 3);
+    f.gateway.answer("/v1/bots", Ok(listed()));
+    cx.executor().advance_clock(LIST_EVERY * 2);
+    cx.run_until_parked();
+    assert_eq!(list_reads(&f), 3, "no read at LIST_EVERY without the focus");
+    cx.executor().advance_clock(LIST_IDLE - LIST_EVERY * 2);
+    cx.run_until_parked();
+    assert_eq!(list_reads(&f), 4);
+}
+
+#[gpui_kit::test]
+fn catching_up_on_focus_reads_unless_a_read_is_out(cx: &mut TestAppContext) {
+    let f = listed_once(cx);
+    f.bots.update(cx, |bots, cx| bots.catch_up(cx));
+    cx.run_until_parked();
+    assert_eq!(list_reads(&f), 2, "the window got the focus: the list is read");
+    // The read is still out: another focus sends no second one.
+    f.bots.update(cx, |bots, cx| bots.catch_up(cx));
+    cx.run_until_parked();
+    assert_eq!(list_reads(&f), 2);
+    f.gateway.answer("/v1/bots", Ok(listed()));
+    cx.run_until_parked();
+    f.bots.update(cx, |bots, cx| bots.catch_up(cx));
+    cx.run_until_parked();
+    assert_eq!(list_reads(&f), 3);
+}
+
+#[gpui_kit::test]
+fn a_failed_or_unanswered_read_does_not_end_the_reads(cx: &mut TestAppContext) {
+    let f = listed_once(cx);
+    cx.executor().advance_clock(LIST_IDLE);
+    cx.run_until_parked();
+    f.gateway.answer("/v1/bots", offline());
+    cx.run_until_parked();
+    assert_eq!(sidebar_names(&f, cx), ["Alpha", "zeta"], "a failed read keeps the list");
+    // The third read never answers: the fourth still comes.
+    cx.executor().advance_clock(LIST_IDLE);
+    cx.run_until_parked();
+    cx.executor().advance_clock(LIST_IDLE);
+    cx.run_until_parked();
+    assert_eq!(list_reads(&f), 4);
+}
+
+#[gpui_kit::test]
+fn reads_stop_on_leaving_and_follow_the_next_organization(cx: &mut TestAppContext) {
+    let f = listed_once(cx);
+    f.bots.update(cx, |bots, cx| bots.leave(cx));
+    cx.executor().advance_clock(LIST_IDLE * 3);
+    cx.run_until_parked();
+    assert_eq!(list_reads(&f), 1, "nothing reads once the window left the organization");
+    // Another organization: its own first read, then its own next one.
+    f.enter("globex", cx);
+    f.gateway.answer("/v1/bots", Ok(listed()));
+    cx.run_until_parked();
+    cx.executor().advance_clock(LIST_IDLE);
+    cx.run_until_parked();
+    assert_eq!(list_reads(&f), 3);
+}
+
+#[gpui_kit::test]
+fn a_list_read_older_than_a_delete_is_dropped_and_read_again(cx: &mut TestAppContext) {
+    let f = listed_once(cx);
+    cx.executor().advance_clock(LIST_IDLE);
+    cx.run_until_parked();
+    // The delete lands while the list read is out.
+    f.bots.update(cx, |bots, cx| bots.delete("bot_a", cx));
+    f.gateway.answer("/v1/bots/bot_a", Ok(json!({})));
+    cx.run_until_parked();
+    assert_eq!(sidebar_names(&f, cx), ["zeta"]);
+    // The older answer still lists the bot: it is dropped, and the list is read again.
+    f.gateway.answer("/v1/bots", Ok(listed()));
+    cx.run_until_parked();
+    assert_eq!(sidebar_names(&f, cx), ["zeta"], "the deleted bot does not come back");
+    assert_eq!(list_reads(&f), 3, "the list is read again at once");
+    f.gateway
+        .answer("/v1/bots", Ok(json!({ "bots": [bot("bot_b", "custom", "zeta")] })));
+    cx.run_until_parked();
+    assert_eq!(sidebar_names(&f, cx), ["zeta"]);
+}

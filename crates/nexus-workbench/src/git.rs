@@ -314,7 +314,7 @@ pub fn default_base(repo: &Path) -> Option<String> {
 
 /// Whether `base` is a full commit id rather than a branch: a pull request can't target it, so it is not recorded as
 /// the branch's `gh-merge-base`.
-fn is_commit_id(base: &str) -> bool {
+pub(crate) fn is_commit_id(base: &str) -> bool {
     base.len() >= 40 && base.chars().all(|c| c.is_ascii_hexdigit())
 }
 
@@ -1183,49 +1183,134 @@ pub(crate) fn run_until(
         .ok_or_else(checkpoint_scope::too_slow)
 }
 
-/// What putting `dir`'s files back as they are in the checkpoint `target` would change: each path (relative to `dir`)
-/// and whether `target` has it (false: the file goes).
-pub fn revert_plan(dir: &Path, target: &str) -> Result<Vec<(String, bool)>, String> {
-    let now = snapshot(dir)?;
+/// One file that going back to a checkpoint changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RevertStep {
+    /// Relative to the folder.
+    pub path: String,
+    /// The checkpoint has it. False: the file goes.
+    pub kept: bool,
+    /// In the checkpoint it is a repository inside the folder: one entry, whose files git does not have.
+    pub repository: bool,
+    /// What is there now, as [`entries`] says it.
+    pub now: String,
+}
+
+impl RevertStep {
+    /// The snapshot of now does not have it: it is gone, or git ignores it, or it is too big.
+    pub fn is_missing(&self) -> bool {
+        self.now.starts_with("000000")
+    }
+
+    /// Not a link, and not a repository inside the folder.
+    pub fn is_plain_file(&self) -> bool {
+        self.now.starts_with("100")
+    }
+}
+
+/// What putting `dir`'s files back as they are in the checkpoint `target` would change. `now`: their [`snapshot`].
+pub(crate) fn revert_steps(dir: &Path, now: &str, target: &str) -> Result<Vec<RevertStep>, String> {
     let listed = git(
         dir,
         &[
             "diff",
-            "--name-status",
+            "--raw",
+            "--no-abbrev",
             "--no-renames",
             "--relative",
             "-z",
-            &now,
+            now,
             target,
             "--",
         ],
     )?;
     // What the target left out was never looked at: its absence there does not mean the turn made it.
-    let skipped = checkpoint_scope::skipped_in(&git(dir, &["log", "-1", "--format=%B", target])?);
+    let skipped = left_out(dir, target)?;
     let mut fields = listed.split('\0').filter(|field| !field.is_empty());
-    let mut plan = Vec::new();
-    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
-        let restored = status != "D";
-        if restored || !checkpoint_scope::kept(path, &skipped) {
-            plan.push((path.to_string(), restored));
+    let mut steps = Vec::new();
+    // `:<mode now> <mode there> <blob now> <blob there> <status>`, then the path.
+    while let (Some(change), Some(path)) = (fields.next(), fields.next()) {
+        let kept = !change.ends_with('D');
+        let change: Vec<&str> = change.trim_start_matches(':').split(' ').collect();
+        if kept || !checkpoint_scope::kept(path, &skipped) {
+            steps.push(RevertStep {
+                path: path.to_string(),
+                kept,
+                repository: change.get(1) == Some(&"160000"),
+                now: change.iter().step_by(2).take(2).copied().collect::<Vec<_>>().join(" "),
+            });
         }
     }
-    Ok(plan)
+    Ok(steps)
+}
+
+/// What the checkpoint `target` did not look at.
+pub(crate) fn left_out(dir: &Path, target: &str) -> Result<Vec<String>, String> {
+    Ok(checkpoint_scope::skipped_in(&git(
+        dir,
+        &["log", "-1", "--format=%B", target],
+    )?))
+}
+
+/// What the checkpoint `target` has at `paths`: each one's mode and object. A path it lacks is not in the answer, nor is
+/// a folder.
+pub(crate) fn entries(dir: &Path, target: &str, paths: &[&str]) -> Result<HashMap<String, String>, String> {
+    let mut found = HashMap::new();
+    for chunk in paths.chunks(500) {
+        let mut args = vec!["--literal-pathspecs", "ls-tree", "-z", target, "--"];
+        args.extend(chunk);
+        let listed = git(dir, &args)?;
+        // `<mode> <type> <object>`, a tab, then the path.
+        for (entry, path) in listed.split('\0').filter_map(|line| line.split_once('\t')) {
+            let entry: Vec<&str> = entry.split(' ').step_by(2).collect();
+            if entry.first() != Some(&"040000") {
+                found.insert(path.to_string(), entry.join(" "));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Writes `paths` from `target` into `dir`, and leaves the index alone.
+pub(crate) fn restore_from<'a>(dir: &Path, target: &str, paths: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    let source = format!("--source={target}");
+    let paths: Vec<&str> = paths.collect();
+    for chunk in paths.chunks(500) {
+        // A person's git can be set to go into submodules. What is in one is not this folder's to change.
+        let mut args = vec![
+            "--literal-pathspecs",
+            "restore",
+            source.as_str(),
+            "--worktree",
+            "--no-recurse-submodules",
+            "--",
+        ];
+        args.extend(chunk);
+        git(dir, &args)?;
+    }
+    Ok(())
 }
 
 /// Puts `dir`'s files (tracked and untracked, not ignored) back as they are in the checkpoint `target`: files it has
 /// are written from it, files it lacks are deleted. The index, HEAD and branches are left alone, so what the agent
 /// committed since stays committed and shows as a change. Returns how many files changed.
 pub fn revert_files(dir: &Path, target: &str) -> Result<usize, String> {
-    let plan = revert_plan(dir, target)?;
-    let (keep, gone): (Vec<_>, Vec<_>) = plan.iter().partition(|(_, kept)| *kept);
+    let steps = revert_steps(dir, &snapshot(dir)?, target)?;
+    take_steps(dir, target, &steps)?;
+    Ok(steps.len())
+}
+
+/// [`revert_files`], for these `steps` only.
+pub(crate) fn take_steps(dir: &Path, target: &str, steps: &[RevertStep]) -> Result<(), String> {
+    let (keep, gone): (Vec<_>, Vec<_>) = steps.iter().partition(|step| step.kept);
     // Deletes first, so a file the target has where a folder now is can be written. A failure leaves the folder part
     // way, but a retry plans again from the disk and finishes it.
-    for (path, _) in &gone {
+    for step in gone {
+        let path = &step.path;
         let path_on_disk = dir.join(path);
         // A repository the agent cloned in is one entry (a gitlink), a folder on disk.
         let removed = match std::fs::symlink_metadata(&path_on_disk) {
-            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path_on_disk),
+            Ok(meta) if meta.is_dir() && !step.is_plain_file() => std::fs::remove_dir_all(&path_on_disk),
             _ => std::fs::remove_file(&path_on_disk),
         };
         match removed {
@@ -1234,13 +1319,7 @@ pub fn revert_files(dir: &Path, target: &str) -> Result<usize, String> {
             Err(error) => return Err(format!("{path}: {error}")),
         }
     }
-    let source = format!("--source={target}");
-    for chunk in keep.chunks(500) {
-        let mut args = vec!["--literal-pathspecs", "restore", source.as_str(), "--worktree", "--"];
-        args.extend(chunk.iter().map(|(path, _)| path.as_str()));
-        git(dir, &args)?;
-    }
-    Ok(plan.len())
+    restore_from(dir, target, keep.iter().map(|step| step.path.as_str()))
 }
 
 /// Copies the index at `from` to `to`, keeping its modified time: git trusts an entry's stat only when the file is
@@ -3245,7 +3324,9 @@ esac"#
             git(&clone, args).unwrap_or_else(|e| panic!("{e}"));
         }
 
-        let mut plan = revert_plan(&root, target).unwrap_or_else(|e| panic!("{e}"));
+        let now = snapshot(&root).unwrap_or_else(|e| panic!("{e}"));
+        let steps = revert_steps(&root, &now, target).unwrap_or_else(|e| panic!("{e}"));
+        let mut plan: Vec<_> = steps.into_iter().map(|step| (step.path, step.kept)).collect();
         plan.sort();
         let expected: Vec<(String, bool)> = vec![
             ("a.txt".into(), true),
@@ -3265,7 +3346,8 @@ esac"#
         // Ignored files are not the session's to revert; the person's staging stays as it was.
         assert_eq!(read("secret").as_deref(), Some("token\n"));
         assert_eq!(run(&["diff", "--cached", "--name-only"]), "a.txt");
-        assert!(revert_plan(&root, target).unwrap_or_else(|e| panic!("{e}")).is_empty());
+        let now = snapshot(&root).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(revert_steps(&root, &now, target), Ok(vec![]));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3296,7 +3378,9 @@ esac"#
         write("out/target/debug/next.o", "object\n");
         std::fs::write(root.join("big.bin"), "small\n").unwrap_or_else(|e| panic!("{e}"));
         write("made.txt", "new\n");
-        let mut plan = revert_plan(&root, target).unwrap_or_else(|e| panic!("{e}"));
+        let now = snapshot(&root).unwrap_or_else(|e| panic!("{e}"));
+        let steps = revert_steps(&root, &now, target).unwrap_or_else(|e| panic!("{e}"));
+        let mut plan: Vec<_> = steps.into_iter().map(|step| (step.path, step.kept)).collect();
         plan.sort();
         assert_eq!(plan, [("made.txt".to_string(), false)]);
         revert_files(&root, target).unwrap_or_else(|e| panic!("{e}"));

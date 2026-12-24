@@ -7,7 +7,7 @@ use serde_json::Value;
 mod inbox;
 pub use inbox::{InboxRelation, InboxStatus};
 pub mod notice;
-pub use notice::{Cut, NoticeAudience, NoticeKind, Resumed, WatchEnd, WatchNotice};
+pub use notice::{AppActionNotice, AppActionTarget, Cut, NoticeAudience, NoticeKind, Resumed, WatchEnd, WatchNotice};
 
 /// The agent a session runs: a coding agent ([`nexus_agents::Agent`], [`SessionAgent::coding`]) or Nexus's own agent,
 /// which only sessions have. Its id ([`SessionAgent::as_str`]) is its serde value, on the wire and in stored rows.
@@ -1452,12 +1452,16 @@ pub enum WbEvent {
         turn: i64,
         files: u32,
     },
-    /// The conversation starts again before this user message. Files remain unchanged.
+    /// The conversation starts again before this user message.
     Rewind {
         before: i64,
         /// An exact native rewind point. None starts a fresh conversation from the retained transcript.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<String>,
+        /// The files went back too, as they were when the last turn before that message ended: how many changed.
+        /// None: they stayed as they were.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<u32>,
     },
     Notice {
         text: String,

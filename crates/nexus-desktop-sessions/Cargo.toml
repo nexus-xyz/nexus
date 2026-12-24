@@ -16,7 +16,7 @@ grok = ["nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setu
 copilot = ["nexus-workbench/copilot", "nexus-desktop-agents/copilot", "nexus-desktop-setup/copilot", "nexus-desktop-models/copilot"]
 vibe = ["nexus-workbench/vibe", "nexus-desktop-agents/vibe", "nexus-desktop-setup/vibe", "nexus-desktop-models/vibe"]
 muse = ["nexus-workbench/muse", "nexus-desktop-agents/muse", "nexus-desktop-setup/muse", "nexus-desktop-models/muse"]
-test-support = ["nexus-desktop-gateway/test-support", "nexus-desktop-services/test-support"]
+test-support = ["nexus-desktop-gateway/test-support", "nexus-desktop-services/test-support", "nexus-host/test-support"]
 
 [dependencies]
 nexus-task = { path = "../nexus-task" }
@@ -74,7 +74,7 @@ serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 regex = "=1.13.1"
 # The web host process's protocol (`src/web/protocol.rs`), typed on both sides.
 serde = { version = "1", features = ["derive"] }
-# `process`, `io-util` and `macros`: Nexus runs the agent's sign-in and reads it (`pages/subscriptions/login.rs`).
+# `process`, `io-util` and `macros`: Nexus runs the agent's sign-in and reads it (`nexus_workbench::agent_login`).
 tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
 futures = "=0.3.34"
 # Schedules' times in this computer's time zone (`src/pages/schedules.rs`), as nexus-workbench reads them.
@@ -108,6 +108,8 @@ nexus-host = { path = "../nexus-host" }
 rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }
 # The ui crate without reads of this machine's settings, as in its own tests (`frost.rs`).
 nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
+# What the custom agents' tests wait for and read (`code_run/acp_account/owner_tests.rs`).
+nexus-host = { path = "../nexus-host", features = ["test-support"] }
 # Stand-in folders, settings and OS calls in the app's tests, as in the crate's own (`paths.rs`).
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
 # The models' test-only reads, for the app's tests.
