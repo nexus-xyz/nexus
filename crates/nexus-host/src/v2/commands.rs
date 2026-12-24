@@ -386,6 +386,7 @@ fn first(mut kept: Value) -> Answer {
 
 impl Client {
     pub(super) async fn command(&self, call: Call) -> Answer {
+        self.knows_whose(&call.call).await;
         self.reachable()?;
         if ACTIONS.contains(&call.call.as_str()) {
             // Before the key: this refusal is no answer to keep.

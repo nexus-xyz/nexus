@@ -24,7 +24,7 @@ pub(super) enum Key<'a> {
         tools: Option<&'a str>,
         token: &'a str,
     },
-    /// Nexus cannot be reached: the server has no key, and serves only the tools that work on this computer.
+    /// Nexus cannot be reached, or refused a tools key: the server has no key, and serves only the tools that work on this computer.
     NexusOff,
 }
 

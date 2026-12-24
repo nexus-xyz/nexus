@@ -1720,8 +1720,8 @@ struct Inner {
     update_activities: std::sync::atomic::AtomicUsize,
     /// Nexus sessions whose agent was running when the app last stopped without ending them, and when each started.
     lost: Mutex<Vec<(String, i64)>>,
-    /// The scopes whose cut turns this run already looked at (`restart_resume`).
-    resumed_scopes: Mutex<HashSet<String>>,
+    /// The scopes whose cut turns this run already looked at, with those that wait to resume (`restart_resume`).
+    resumed_scopes: Mutex<HashMap<String, Vec<restart_resume::CutTurn>>>,
     /// The limits and active account of each agent that supports extra subscription accounts.
     accounts: HashMap<SessionAgent, Mutex<Accounts>>,
     usage: usage::Usage,
@@ -2636,7 +2636,7 @@ impl Workbench {
                 reply_streaming: std::sync::atomic::AtomicU8::new(0),
                 update_activities: std::sync::atomic::AtomicUsize::new(0),
                 lost: Mutex::new(Vec::new()),
-                resumed_scopes: Mutex::new(HashSet::new()),
+                resumed_scopes: Mutex::new(HashMap::new()),
                 accounts: SessionAgent::ALL
                     .into_iter()
                     .filter(|agent| harness::harness(*agent).accounts().is_some())
@@ -7588,7 +7588,7 @@ impl Workbench {
             // The run confirms the account after preparing the sandbox. The saved intent may have changed during launch.
             request.required_payer = required_payer;
             behavior.refuse_request(request)
-        } else if local_run.is_some() && !launch.session_mcp.nexus_off {
+        } else if local_run.is_some() && launch.session_mcp.nexus_off.is_none() {
             agent_launch::check_local_subscription(agent, required_payer, &launch.spawn).await
         } else {
             computer::settings::check_spawn_payer(

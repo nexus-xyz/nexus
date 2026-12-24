@@ -83,7 +83,7 @@ use crate::secret_request::GpuiSecrets;
 use nexus_protocol::args::QueueChange;
 use nexus_remote::engine::Engine;
 use nexus_workbench::agent_launch::{
-    LocalLaunch, SessionKeyPolicy, admit_local_launch, agent_tools_key_within, offline, reach,
+    LocalLaunch, SessionKeyPolicy, ToolsKey, admit_local_launch, agent_tools_key_within, offline, reach,
 };
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
@@ -3204,9 +3204,8 @@ impl Host for GpuiHost {
                     Err(error) => return offline::after(Some(without_nexus), error).await,
                 }
             } else {
-                None
+                ToolsKey::SignIn
             };
-            let tools = tools.as_deref();
             let start = Start {
                 client: &client,
                 gateway: &gateway,
@@ -3219,9 +3218,10 @@ impl Host for GpuiHost {
                 auto,
                 prices: &known_prices,
                 limit,
+                tools: &tools,
             };
             let (request, gateway, token) = (&request, gateway.as_str(), token.as_str());
-            let (app, sign_in) = (app.as_deref(), sign_in.as_str());
+            let (app, sign_in, tools) = (app.as_deref(), sign_in.as_str(), &tools);
             let placement = Placement::Desktop {
                 usage_data: nexus_desktop_core::usage::allowed(),
                 configure: move |session_id: String, mut args: Vec<String>| async move {
@@ -3238,7 +3238,16 @@ impl Host for GpuiHost {
                         sign_in,
                         app,
                     };
-                    let key = run_tools::Key::Gateway { gateway, tools, token };
+                    // Gateway refused a tools key: the tools that need Nexus are off, never on the sign-in.
+                    let key = if tools.is_refused() {
+                        run_tools::Key::NexusOff
+                    } else {
+                        run_tools::Key::Gateway {
+                            gateway,
+                            tools: tools.minted(),
+                            token,
+                        }
+                    };
                     let run_tools::RunTools {
                         args: mcp_args,
                         env: mcp_env,

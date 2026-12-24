@@ -952,7 +952,11 @@ impl Server {
     /// are the ones shown, and the Nexus sessions a crash left open are ended with it.
     pub fn sign_in(&self, body: &SignInBody) -> Result<(), String> {
         let host = self.own_service()?;
-        host.own_account().apply_from_app(|| self.apply_sign_in(host, body))
+        host.own_account().apply_from_app(|| {
+            self.apply_sign_in(host, body)?;
+            self.begin_work();
+            Ok(())
+        })
     }
 
     /// An app's sign-in that brings no settings (`signInEngine`): the settings an app or this service handed over
@@ -973,7 +977,8 @@ impl Server {
             if changed {
                 host.local_sync().set_device(None);
             }
-            self.enter_scope(&body.scope);
+            self.api.workbench().set_scope(&body.scope);
+            self.begin_work();
             Ok(())
         })
     }
@@ -981,11 +986,54 @@ impl Server {
     /// The service's own sign-in ([`crate::own_account`]). It does nothing once an app has signed the service in.
     pub(crate) fn sign_in_own(&self, body: &SignInBody) -> Result<(), String> {
         let host = self.own_service()?;
-        host.own_account().own(|| self.apply_sign_in(host, body))
+        host.own_account().own(|| {
+            self.apply_sign_in(host, body)?;
+            self.begin_work();
+            Ok(())
+        })
+    }
+
+    /// As [`Server::sign_in_own`], for the organization Gateway named the last time. The person sees and uses their
+    /// sessions. What starts by itself waits for Gateway's answer.
+    pub(crate) fn sign_in_remembered(&self, body: &SignInBody) -> Result<(), String> {
+        let host = self.own_service()?;
+        host.own_account().remembered(|| {
+            self.apply_sign_in(host, body)?;
+            self.api.workbench().hold_cut_turns();
+            Ok(())
+        })
+    }
+
+    /// Whether the service runs on a sign-in that Gateway has not answered for yet ([`crate::own_account`]).
+    pub(crate) fn runs_on_remembered(&self) -> bool {
+        self.local
+            .as_ref()
+            .is_some_and(|host| host.own_account().is_remembered())
+    }
+
+    /// Gateway answered that the remembered sign-in is still good, for the same organization.
+    pub(crate) fn remembered_is_good(&self) -> Result<(), String> {
+        self.own_service()?.own_account().own(|| {
+            self.begin_work();
+            Ok(())
+        })
+    }
+
+    /// Gateway answered that the remembered sign-in is not good.
+    pub(crate) fn remembered_is_refused(&self) {
+        if let Some(host) = &self.local {
+            host.own_account().refused(|| self.end_sign_in(host));
+        }
+    }
+
+    fn end_sign_in(&self, host: &crate::gateway::HeadlessHost) {
+        host.sign_out();
+        host.local_sync().set_device(None);
+        self.api.workbench().set_scope(&host.scope());
     }
 
     /// Until the service has tried to sign itself in ([`crate::own_account`]); at once on any other host.
-    async fn own_first_try(&self) {
+    pub(crate) async fn own_first_try(&self) {
         if let Some(host) = &self.local {
             host.own_account().first_try().await;
         }
@@ -1015,10 +1063,9 @@ impl Server {
         Ok(changed)
     }
 
-    /// Shows the sessions of `scope`, goes on with the turns a stop cut, and ends the sessions a crash left open.
-    fn enter_scope(&self, scope: &str) {
+    /// Goes on with the turns of the shown sessions that a stop cut, and ends the sessions a crash left open.
+    fn begin_work(&self) {
         let workbench = self.api.workbench().clone();
-        workbench.set_scope(scope);
         // The service started before it knew whose sessions to look at: the turns its last stop cut go on now.
         workbench.resume_cut_turns();
         // Once per run: the list of lost sessions is taken by the first call.
@@ -1040,7 +1087,7 @@ impl Server {
         {
             eprintln!("nexus-host: the branch prefix of the app's settings: {error}");
         }
-        self.enter_scope(&body.scope);
+        workbench.set_scope(&body.scope);
         Ok(())
     }
 
@@ -1432,11 +1479,7 @@ where
             if pending && host.own_account().is_own() {
                 // The app still reads its organization, and hands its sign-in over next: the service keeps its own.
             } else {
-                host.own_account().app_signed_out(|| {
-                    host.sign_out();
-                    host.local_sync().set_device(None);
-                    server.api.workbench().set_scope(&host.scope());
-                });
+                host.own_account().app_signed_out(|| server.end_sign_in(host));
                 if host.set_local_account_pending(pending).is_err() {
                     return Err("This Nexus host cannot start a session without a sign-in.".into());
                 }
@@ -1573,7 +1616,6 @@ pub async fn serve_socket<S>(
     let mut source = source.peekable();
     let hello = match crate::v2::speaks(&mut source).await {
         Ok(true) => {
-            server.own_first_try().await;
             let limits = crate::v2::limits(&server);
             return crate::v2::serve(sink, source, server, stop, peer, limits).await;
         }

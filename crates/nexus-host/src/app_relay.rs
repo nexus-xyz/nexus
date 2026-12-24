@@ -803,6 +803,23 @@ impl AppTools {
         self.launch_on(agent, thread, scope, run, &sign_in, key, memory, fence)
     }
 
+    /// [`AppTools::launch`] for a run whose tools key Gateway refused: the tools that need Nexus are off, and the
+    /// built-in server gets no key. `token` only names whose run it is.
+    #[expect(clippy::too_many_arguments, reason = "each is one fact of the launch")]
+    pub(crate) fn launch_without_key(
+        &self,
+        agent: SessionAgent,
+        thread: &str,
+        scope: &str,
+        run: &str,
+        token: &str,
+        memory: nexus_agent_memory::Sharing,
+        fence: &[(String, String)],
+    ) -> Launched {
+        let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
+        self.launch_on(agent, thread, scope, run, &sign_in, None, memory, fence)
+    }
+
     /// The tools of a run that started while Nexus could not be reached: [`AppTools::launch`]'s, without the tools
     /// that need Nexus, and with no key.
     pub(crate) fn configure_without_nexus(
@@ -829,7 +846,7 @@ impl AppTools {
         launch.session_mcp = launched.session;
     }
 
-    /// `key`: the Gateway and the key of the built-in server. None: a run without Nexus.
+    /// `key`: the Gateway and the key of the built-in server. None: a run without the tools that need Nexus.
     #[expect(
         clippy::too_many_arguments,
         reason = "each is one fact of the launch, as the gateway hands them over"

@@ -81,6 +81,14 @@ impl Client {
         self.server.api.workbench()
     }
 
+    /// Until this host knows whose sessions it shows, for a call that needs it ([`crate::own_account`]). An app that
+    /// signs the service in does not wait for the service's own try.
+    pub(super) async fn knows_whose(&self, call: &str) {
+        if call != ops::SignInEngine::INFO.name && call != ops::Ping::INFO.name {
+            self.server.own_first_try().await;
+        }
+    }
+
     /// A service nobody signed in belongs to the computer's own user, who does not come through Gateway.
     pub(super) fn reachable(&self) -> Answer<()> {
         let local = self.server.local.as_ref();
@@ -94,6 +102,7 @@ impl Client {
     }
 
     pub(super) async fn answer(&self, call: Call) -> Answer {
+        self.knows_whose(&call.call).await;
         self.reachable()?;
         match call.call.as_str() {
             name if name == ops::Ping::INFO.name => {

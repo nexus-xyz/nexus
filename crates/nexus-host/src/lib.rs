@@ -696,8 +696,9 @@ pub async fn serve_locked(
 
     let own_account = own_source.map(|source| {
         let (server, host) = (server.clone(), host.clone());
+        let memory = own_account::Memory::at(paths.own_org());
         nexus_task::spawn(async move {
-            own_account::sign_in(server, source).await;
+            own_account::sign_in(server, source, memory).await;
             // The organization's sessions show from now on.
             if let Some(watch) = host.pull_watch() {
                 watch.look();
@@ -707,6 +708,7 @@ pub async fn serve_locked(
 
     let upkeep = nexus_task::spawn({
         let workbench = workbench.clone();
+        let server = server.clone();
         let signed_in = local.is_none();
         let shells = shells.clone();
         async move {
@@ -723,6 +725,10 @@ pub async fn serve_locked(
                     let reaped = nexus_task::spawn_blocking(move || shells.reap()).await;
                     if let Err(error) = reaped {
                         eprintln!("nexus-host: reaping shells: {error}");
+                    }
+                    // Nothing starts by itself on a sign-in that Gateway has not answered for yet.
+                    if server.runs_on_remembered() {
+                        continue;
                     }
                     // The host owns its sessions, so it continues them when their plan's limit resets, and starts its
                     // schedules' runs. The app's service also binds its webhooks' listener here.
