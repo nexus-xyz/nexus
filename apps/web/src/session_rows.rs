@@ -19,6 +19,7 @@ use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::status_marks::status_mark;
 use nexus_desktop_ui::tooltip::Tip as _;
+use nexus_protocol::rows::SessionKind;
 use nexus_session_types::code_sessions::Status;
 use nexus_session_types::event::SessionAgent;
 use nexus_view_models::sidebar::{Arrangement, DEFAULT_SECTION, Group, Row, project_key};
@@ -155,13 +156,22 @@ impl NexusWeb {
     }
 }
 
-/// A Code session's row: its title and name, a pin, its subsessions' caret and count, and its state's mark, whose place
-/// `more` takes under the pointer.
-pub fn row(sb: &Sidebar, session: &Row, menu_open: bool, more: Option<AnyElement>, palette: Palette) -> Stateful<Div> {
+/// A session's row: its title and name, a pin, its subsessions' caret and count, and its state's mark, whose place
+/// `more` takes under the pointer. `answering`: an answer arrives now, whatever the list says.
+pub fn row(
+    sb: &Sidebar,
+    session: &Row,
+    answering: bool,
+    menu_open: bool,
+    more: Option<AnyElement>,
+    palette: Palette,
+) -> Stateful<Div> {
     let indent = indent(session);
     // A subsession that waits on the person shows on its parent's row too, folded or not.
     let status = if session.family.needs_you_below {
         Status::NeedsYou
+    } else if answering {
+        Status::Running
     } else {
         Status::from(session.mark)
     };
@@ -189,8 +199,9 @@ pub fn row(sb: &Sidebar, session: &Row, menu_open: bool, more: Option<AnyElement
             ))
             .child(hint(session.family.children.to_string(), palette))
     });
-    // The agent's logo, beside the state's mark.
-    let agent = session.agent.as_deref().and_then(SessionAgent::parse).map(|agent| {
+    // The agent's logo, beside the state's mark. An older session of Nexus itself has none, as on Desktop.
+    let agent = session.agent.as_deref().filter(|_| session.kind != SessionKind::Chat);
+    let agent = agent.and_then(SessionAgent::parse).map(|agent| {
         let selector = format!("session-agent-{}", session.id);
         state_slot(Some(maker_mark(agent.maker(), 12., palette))).debug_selector(move || selector)
     });

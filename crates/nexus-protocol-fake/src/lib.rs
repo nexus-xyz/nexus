@@ -27,10 +27,12 @@ mod computer;
 mod engine;
 mod extras;
 mod lists;
+mod machines;
 mod own_computer;
 mod project_settings;
 mod queue;
 mod related;
+mod requests;
 #[cfg(not(target_family = "wasm"))]
 pub mod serve;
 mod start;
@@ -46,6 +48,7 @@ use nexus_protocol::conformance::{Received, Setup, SetupStart, SetupWorkspace, T
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::extras::ProjectCommand;
 use nexus_protocol::hello::{Auth, Feature, Limits, PROTOCOL_VERSION, ServerHello, ServerInfo, ServerKind};
+use nexus_protocol::machines::Machine;
 use nexus_protocol::rows::{Org, Project};
 use nexus_protocol::wire::Time;
 use nexus_protocol::workspace::{ChangedFile, WatchSessionChangesArgs};
@@ -88,8 +91,11 @@ struct Waiting {
 /// What a subscription follows: a part of its session, or the list.
 #[derive(Debug, Clone, PartialEq)]
 enum Follows {
-    /// The events, and the messages that waited when it last said them.
-    Events(Value),
+    /// The events, and what it last said of the messages that wait and of what the agent asks for.
+    Events {
+        queue: Value,
+        asks: (Value, Value),
+    },
     /// The changed files, and the list it sent last.
     Changes {
         args: WatchSessionChangesArgs,
@@ -98,6 +104,8 @@ enum Follows {
     Terminal(String),
     /// The person's organizations and projects, which stay as the setup has them.
     Account,
+    /// The person's cloud machines.
+    Machines,
     /// The rows a filter takes, and each row it sent last, by id.
     Sessions {
         filter: WatchSessionsArgs,
@@ -137,6 +145,7 @@ pub struct FakeServer {
     terminal_counter: u64,
     session_counter: u64,
     attachment_counter: u64,
+    ask_counter: u64,
     attachments: BTreeSet<String>,
     /// The bytes of the uploads that are not done, by session and the app's name for each.
     chunks: BTreeMap<(Option<String>, String), Vec<u8>>,
@@ -146,6 +155,7 @@ pub struct FakeServer {
     start: SetupStart,
     orgs: Vec<Org>,
     projects: Vec<Project>,
+    machines: Vec<Machine>,
     /// By the project's id.
     kept_projects: BTreeMap<String, project_settings::Kept>,
     /// The tools that wait for an app.
@@ -215,6 +225,7 @@ impl FakeServer {
                 Feature::ProjectSettings,
                 Feature::NestedSessions,
                 Feature::Folders,
+                Feature::Machines,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
@@ -269,7 +280,7 @@ impl FakeServer {
 
     /// Sends a push to each watch of a session's events.
     fn fan_out(&mut self, session: &str, event: &str, payload: &Value, seq: Option<u64>) {
-        for sub in self.subs(session, |follows| matches!(follows, Follows::Events(_))) {
+        for sub in self.subs(session, |follows| matches!(follows, Follows::Events { .. })) {
             self.send_to(sub, event, payload.clone(), seq);
         }
     }
@@ -290,10 +301,10 @@ impl FakeServer {
         self.outbox.retain(|item| item.sub != Some(sub));
         if let Some(watch) = self.watches.remove(&sub) {
             let payload = match watch.follows {
-                Follows::Events(_) => json!({"session": watch.session, "after": watch.read}),
+                Follows::Events { .. } => json!({"session": watch.session, "after": watch.read}),
                 Follows::Changes { .. } => json!({"session": watch.session}),
                 Follows::Terminal(terminal) => json!({"session": watch.session, "terminal": terminal}),
-                Follows::Account | Follows::Sessions { .. } => json!({}),
+                Follows::Account | Follows::Machines | Follows::Sessions { .. } => json!({}),
             };
             self.push(json!({"event": "lagged", "sub": sub, "payload": payload}), None, None);
         }
@@ -373,6 +384,7 @@ impl Target for FakeServer {
         self.start = setup.start.clone().unwrap_or_default();
         self.orgs.clone_from(&setup.orgs);
         self.projects.clone_from(&setup.projects);
+        self.machines.clone_from(&setup.machines);
         self.connects_out = setup.connects_out;
         for start in &setup.sessions {
             let row = start.row.as_object().cloned().unwrap_or_else(Map::new);

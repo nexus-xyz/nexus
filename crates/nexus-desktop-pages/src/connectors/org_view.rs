@@ -22,7 +22,7 @@ impl ConnectorsPage {
         if !rights.manage {
             return page.child(ui::empty(
                 "Only owners and admins change these",
-                "Your own accounts are in Connections.",
+                "Your own accounts are in Integrations › Connectors.",
                 palette,
             ));
         }
@@ -30,7 +30,7 @@ impl ConnectorsPage {
             .child(self.render_scope(
                 Lucide::Building2,
                 format!("Applies to everyone in {org}"),
-                Some(("Your own accounts are in Connections", MINE_ADDRESS)),
+                Some(("Your own accounts are in Integrations › Connectors", MINE_ADDRESS)),
                 palette,
             ))
             .child(self.render_toolbar(palette, cx));

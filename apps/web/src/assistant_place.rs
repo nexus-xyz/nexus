@@ -129,7 +129,7 @@ impl NexusWeb {
         self.leave_channels();
         self.leave_inbox();
         self.leave_settings();
-        self.elsewhere = None;
+        self.leave_elsewhere();
         self.list_open = false;
         self.assistant.shown = true;
         self.assistant.wanted = Some(want);
@@ -148,7 +148,7 @@ impl NexusWeb {
             | self.leave_inbox()
             | self.leave_assistant()
             | self.leave_settings()
-            | self.elsewhere.take().is_some()
+            | self.leave_elsewhere()
     }
 
     /// Opens what was asked for since the last frame.

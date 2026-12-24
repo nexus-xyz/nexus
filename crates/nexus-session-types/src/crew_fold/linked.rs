@@ -196,9 +196,23 @@ impl LinkedAsks {
 }
 
 /// Whether `need` is answered with Allow or Deny, so its card can answer it in place: a tool request. A question or a
-/// plan to approve needs its own form, in the subsession's conversation.
+/// plan to approve needs its own form, in the subsession's conversation, and a request with hidden characters is read
+/// whole there.
 pub fn answers_in_place(need: &NeedRef) -> bool {
-    need.tool != crate::event::QUESTION_TOOL && need.tool != crate::event::PLAN_TOOL
+    need.tool != crate::event::QUESTION_TOOL && need.tool != crate::event::PLAN_TOOL && !hides(&need.input)
+}
+
+/// Whether a text anywhere in `input` holds a hidden character. Its JSON text would not do: that escapes some of them.
+fn hides(input: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match input {
+        Value::String(text) => crate::hidden_chars::has_hidden(text),
+        Value::Array(items) => items.iter().any(hides),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, value)| crate::hidden_chars::has_hidden(key) || hides(value)),
+        _ => false,
+    }
 }
 
 /// A child that runs on another machine, as the app knows it: a cloud child under a local session.
@@ -364,6 +378,11 @@ mod tests {
         assert_eq!(asks.open[0].at, 10);
         assert!(answers_in_place(&asks.open[0]), "a tool request: Allow or Deny");
         assert!(!answers_in_place(&asks.open[1]), "a question needs its own form");
+        for command in ["pnpm \u{202E}db", "pnpm \u{8}db"] {
+            let mut hidden = asks.open[0].clone();
+            hidden.input = serde_json::json!({ "command": command });
+            assert!(!answers_in_place(&hidden), "its one line is not enough to allow it");
+        }
         // Resolved, then read again across the same seqs: nothing comes back.
         asks.push(&[stored(
             3,

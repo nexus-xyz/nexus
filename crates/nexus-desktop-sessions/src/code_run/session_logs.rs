@@ -415,7 +415,7 @@ impl SessionLogs {
             }
             // The words of the messages that wait, and the prompts, are in the events of a code session.
             Next::Item(Some(WatchItem::Push(SessionPush::Queue(now)))) => log.waiting = Some(turns(now.queue)),
-            Next::Item(Some(WatchItem::Push(SessionPush::Delta(_)))) => {}
+            Next::Item(Some(WatchItem::Push(SessionPush::Delta(_) | SessionPush::Requests(_)))) => {}
         }
         self.show_text(id, log);
         true

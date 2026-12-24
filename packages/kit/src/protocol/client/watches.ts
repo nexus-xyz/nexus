@@ -22,7 +22,7 @@ export type WatchItem<P> =
   /** The last item: the server refused the watch or ended it. Do not watch again unless the person asks. */
   | { kind: "ended"; error: ErrorObject };
 
-type SessionPushName = "sessionEvents" | "sessionLive" | "sessionDelta" | "sessionQueue" | "lagged";
+type SessionPushName = "sessionEvents" | "sessionLive" | "sessionDelta" | "sessionQueue" | "sessionRequests" | "lagged";
 
 type TerminalPushName = "terminalOutput" | "terminalExit" | "lagged";
 
@@ -46,6 +46,7 @@ export type Subject =
   | { call: "watchTerminal"; session: string; terminal: string; after: Bytes; give(item: WatchItem<TerminalPush>): void }
   | { call: "watchSessionChanges"; push: "sessionChanges"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchSessions"; push: "sessionsChanged"; args: Fields; give(item: WatchItem<never>): void }
+  | { call: "watchMachines"; push: "machinesChanged"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchAccount"; push: "accountChanged"; args: Fields; give(item: WatchItem<never>): void };
 
 interface Watched {
@@ -261,6 +262,7 @@ function sessionPush(subject: Extract<Subject, { call: "watchSession" }>, event:
     case "sessionLive":
     case "sessionDelta":
     case "sessionQueue":
+    case "sessionRequests":
     case "lagged":
       if (!isObject(payload)) return broken(subject);
       subject.give({ kind: "push", push: { event, payload } as unknown as SessionPush });

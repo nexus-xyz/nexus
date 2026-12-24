@@ -138,7 +138,7 @@ export default {
     await app.dragFiles("drop", [["notes.md", "", "# Notes"], ["film.mov", "video/quicktime", "x"]]);
     const two = await app.until((text) => /, /.test(text.attached), 5000); await app.quiet(); await t.shot("dropped");
     t.check(two.attached === "Attached: sales.csv, notes.md", `and the dropped one, got "${two.attached}"`);
-    t.check(two.alert.startsWith("A chat takes images and data files"), `it says why the film stays out, got "${two.alert}"`);
+    t.check(two.alert.startsWith("A session takes images and data files"), `it says why the film stays out, got "${two.alert}"`);
     // No click: the drop puts the caret in the composer.
     await app.page.keyboard.type("Sum it");
     await app.page.keyboard.press("Enter");

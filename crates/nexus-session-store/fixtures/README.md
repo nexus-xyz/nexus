@@ -17,5 +17,7 @@ Each file is a list of cases. A case starts with an empty store for the session 
 | `asks` | The kind and the feature of each open prompt, such as `["ui", "secret"]`. The feature is null without one. |
 | `options` | The `decision` list of the first open prompt. |
 | `queue` | The text of each message that waits, or `null` when the server does not say. |
+| `requests` | The `id` of each request to the person, or `null` when the server does not say. |
+| `actions` | The `run` of each change that can still be undone. |
 | `turn` | The id of the turn that runs now, or `null`. |
 | `turns` | Each turn as `[id, state]`. |
