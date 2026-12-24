@@ -441,6 +441,13 @@ fn a_waiting_agent_says_what_it_asks() {
     };
     node.needs = vec![need("Bash", json!({"command": "cargo test\nmore"}), None)];
     assert_eq!(need_line(&node), "Asks to run cargo test");
+    // The agent's own words never stand in for the command.
+    let tests = json!({"command": "rm -rf build", "description": "Run the tests"});
+    node.needs = vec![need("Bash", tests, Some("Run the tests"))];
+    assert_eq!(need_line(&node), "Asks to run rm -rf build");
+    let there = json!({"command": "make", "cwd": "/repo"});
+    node.needs = vec![need("Bash", there, None)];
+    assert_eq!(need_line(&node), "Asks to run make, in /repo");
     node.needs = vec![need("Edit", json!({"file_path": "src/main.rs"}), None)];
     assert_eq!(need_line(&node), "Asks to use Edit on src/main.rs");
     node.needs = vec![need("WebFetch", json!({}), Some("Read the docs page"))];
