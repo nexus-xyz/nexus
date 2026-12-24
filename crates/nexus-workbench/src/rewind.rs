@@ -58,7 +58,9 @@ impl Workbench {
 
     pub async fn rewind_message(&self, thread_id: &str, seq: i64) -> Result<()> {
         // Hold through validation, stopping the idle process, and the atomic write. Sends cannot race the cut.
-        let _reverting = self.rests_before(thread_id, seq).await?;
+        let _reverting = self
+            .rests_when(thread_id, || self.can_rewind_message(thread_id, seq))
+            .await?;
         self.cut_before(thread_id, seq, None)?;
         Ok(())
     }
@@ -72,12 +74,12 @@ impl Workbench {
         seq: i64,
         turn: i64,
     ) -> std::result::Result<u32, files_back::NotBack> {
-        let _reverting = self.rests_before(thread_id, seq).await?;
-        let events = self.reader().events_after(thread_id, 0)?;
-        let (kept, _) = conversation(&events, self.record(thread_id)?.summary.agent);
-        if kept.iter().rfind(|(end, _)| *end < seq).map(|(end, _)| *end) != Some(turn) {
-            return Err("That is not the last turn that ended before this message.".into());
-        }
+        let _reverting = self
+            .rests_when(thread_id, || {
+                self.can_rewind_message(thread_id, seq)?;
+                self.is_last_turn_before(thread_id, seq, turn)
+            })
+            .await?;
         let (dir, target) = self.revert_target(thread_id, turn)?;
         let swapped = nexus_task::spawn_blocking(move || files_back::swap(&dir, &target))
             .await
@@ -103,19 +105,19 @@ impl Workbench {
         Ok(files)
     }
 
-    /// Stops the idle agent of a session that can go back to before the message `seq`. No message reaches the session
-    /// until the answer drops.
-    async fn rests_before(&self, thread_id: &str, seq: i64) -> Result<Gated> {
+    /// Stops the idle agent of a session that `can` go back. A refusal leaves the agent as it is. No message reaches the
+    /// session until the answer drops.
+    async fn rests_when(&self, thread_id: &str, can: impl Fn() -> Result<()>) -> Result<Gated> {
         let reverting = Reverting::hold(self, thread_id)?;
         // A subsession whose turn just ended holds the rewind until what its branch changed is measured.
         self.children_measured(thread_id).await;
-        self.can_rewind_message(thread_id, seq)?;
+        can()?;
         if let Some(live) = self.live(thread_id) {
             self.stop_live(&live, StopReason::Stop, None);
         }
         self.settle(thread_id).await?;
         self.checkpoint_written(thread_id).await;
-        self.can_rewind_message(thread_id, seq)?;
+        can()?;
         Ok(reverting)
     }
 
@@ -155,6 +157,15 @@ impl Workbench {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
         Ok(cut)
+    }
+
+    fn is_last_turn_before(&self, thread_id: &str, seq: i64, turn: i64) -> Result<()> {
+        let events = self.reader().events_after(thread_id, 0)?;
+        let (kept, _) = conversation(&events, self.record(thread_id)?.summary.agent);
+        match kept.iter().rfind(|(end, _)| *end < seq) {
+            Some((end, _)) if *end == turn => Ok(()),
+            _ => Err("That is not the last turn that ended before this message.".into()),
+        }
     }
 
     fn can_rewind_message(&self, thread_id: &str, seq: i64) -> Result<()> {

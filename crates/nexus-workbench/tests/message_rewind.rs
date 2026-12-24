@@ -426,11 +426,13 @@ async fn a_turn_that_is_not_the_last_one_before_the_message_changes_nothing() {
     let (s, id, to, turn) = with_files("rewind-files-turn").await;
     let events = s.workbench.events(&id, 0).expect("rewind fixture");
     let ends = turn_end_seqs(&events);
+    assert!(s.workbench.is_live(&id));
     for other in [ends[0], ends[2], turn + 1] {
         assert!(s.workbench.rewind_with_files(&id, to, other).await.is_err(), "{other}");
     }
     assert_eq!(files(&s), (Some("now".into()), Some("now".into())));
     assert_eq!(s.workbench.events(&id, 0).expect("rewind fixture").len(), events.len());
+    assert!(s.workbench.is_live(&id), "a refusal leaves the idle agent as it is");
     // The two older calls cannot do it: the first takes the message out of the conversation, so the second is refused.
     assert_eq!(s.workbench.revert_to_turn(&id, turn).await, Ok(2));
     let second = s.workbench.rewind_message(&id, to).await;
