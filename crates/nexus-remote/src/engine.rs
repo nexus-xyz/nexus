@@ -674,20 +674,23 @@ impl Engine {
         }
     }
 
-    /// Opens a pull request from the session's branch with `title` and `body`.
+    /// Opens a pull request from the session's branch with `title` and `body`. `files`: commits only these
+    /// ([`Engine::picks_files`]).
     pub async fn pull_request(
         &self,
         thread_id: &str,
         title: &str,
         body: &str,
         footer: Option<&nexus_workbench::attribution::PrFooter>,
+        files: Option<Vec<String>>,
     ) -> Result<ThreadSummary, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "title": title, "body": body, "footer": footer });
+                let args =
+                    json!({ "threadId": thread_id, "title": title, "body": body, "footer": footer, "files": files });
                 Self::relay(remote, "wb_pull_request", args).await
             }
-            None => self.api.pull_request(thread_id, title, body, footer, None).await,
+            None => self.api.pull_request(thread_id, title, body, footer, files).await,
         }
     }
 

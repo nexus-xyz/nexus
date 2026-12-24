@@ -3,6 +3,8 @@
 //! pushes the branch and opens its pull request into the worktree's base (or, once open, pushes to it), with the
 //! person's GitHub CLI sign-in. The base is the worktree's, as in the Nexus app; it has no draft switch, and neither does
 //! the core's call. "Write it" drafts the title and description from the branch (`write_it.rs`).
+//! It commits the session's files. Other changed files in the folder, such as the person's own edits, stay out until
+//! the person includes them, and the form says so before anything goes out (`nexus_desktop_side::commit_pick`).
 //! "Git…" on its left opens the git panel, which the bar has no button for.
 //!
 //! A session on a server or a cloud machine sends the same call to its machine (`git_relay.rs`): the commit and push run
@@ -21,9 +23,11 @@ use crate::code::{CodeSession, Status};
 use crate::github_cli::{self, Block};
 use crate::palette::Palette;
 use crate::setup;
+use crate::side::commit_pick::Outgoing;
 use crate::workspace::Workspace;
 use crate::workspace::code_dock::{menu_box, menu_item_hover};
 use crate::workspace::runs::Runs;
+use crate::workspace::side_pane::Scope;
 use crate::workspace::write_it::write_button;
 
 pub(in crate::workspace) struct PrForm {
@@ -33,6 +37,8 @@ pub(in crate::workspace) struct PrForm {
     /// The branch it goes into, short (`main`), once the worktree's state is read.
     base: Option<String>,
     problem: Option<Problem>,
+    /// What the commit before the push takes. None while it is read, and nothing goes out until then.
+    outgoing: Option<Outgoing>,
     working: bool,
     /// "Write it" is drafting the title and description.
     drafting: bool,
@@ -98,6 +104,9 @@ fn submit_problem(error: String, here: bool) -> Problem {
     }
 }
 
+/// Nothing went out, for the form had said something else.
+const FILES_CHANGED: &str = "More files changed, so nothing went out yet. Look at what goes in, then try again.";
+
 /// The setup lines' scope: their keys are `pr-form:gh-auth` and `pr-form:gh-install`.
 const SCOPE: &str = "pr-form";
 
@@ -124,12 +133,14 @@ pub(super) fn pull_request_call(
     title: &str,
     body: &str,
     footer: Option<nexus_workbench::attribution::PrFooter>,
+    files: Option<Vec<String>>,
 ) -> Option<GitCall> {
     let title = title.trim();
     (!title.is_empty()).then(|| GitCall::PullRequest {
         title: title.to_string(),
         body: body.to_string(),
         footer,
+        files,
     })
 }
 
@@ -197,6 +208,7 @@ impl Workspace {
             body,
             base: None,
             problem: None,
+            outgoing: None,
             working: false,
             drafting: false,
             _subscriptions: vec![submit],
@@ -204,6 +216,20 @@ impl Workspace {
         // The base it goes into, from the worktree's state: here, or on the session's machine.
         match self.git_runs(id) {
             Some(runs) => {
+                let read = self.read_outgoing(id, cx);
+                let title = self.pr_form.as_ref().map(|form| form.title.clone());
+                cx.spawn(async move |this, cx| {
+                    let read = read.await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(form) = this.pr_form.as_mut()
+                            && Some(&form.title) == title.as_ref()
+                        {
+                            form.outgoing = Some(read);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
                 let answer = GitCall::State.send_on(&runs, id.to_string(), None);
                 let id = id.to_string();
                 cx.spawn(async move |this, cx| {
@@ -231,6 +257,38 @@ impl Workspace {
         cx.notify();
     }
 
+    /// What session `id`'s pull request takes with it, off the UI thread.
+    fn read_outgoing(&self, id: &str, cx: &App) -> Task<Outgoing> {
+        let (place, id) = (self.scope_place(&Scope::Session(id.to_string())), id.to_string());
+        cx.background_executor()
+            .spawn(async move { Outgoing::read(&place, &id).await })
+    }
+
+    /// The line about the other changed files, with the press that includes them or leaves them out again.
+    fn render_outgoing(&self, form: &PrForm, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let picks = self.git_runs(&form.id)?.picks_files();
+        let (line, press) = match &form.outgoing {
+            None => ("Reading which files go in…".to_string(), None),
+            Some(outgoing) => outgoing.line(picks)?,
+        };
+        let row = div().flex().items_center().gap(px(8.)).text_size(px(12.));
+        let row = row
+            .text_color(palette.muted)
+            .child(div().flex_1().min_w(px(0.)).child(line));
+        Some(row.children(press.map(|press| {
+            let button = crate::pages::ui::button("pr-others", press, palette).flex_none();
+            match form.working || form.drafting {
+                true => button.opacity(0.4),
+                false => button.on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(outgoing) = this.pr_form.as_mut().and_then(|form| form.outgoing.as_mut()) {
+                        outgoing.toggle();
+                        cx.notify();
+                    }
+                })),
+            }
+        })))
+    }
+
     /// "Write it": the title and description drafted from the branch's commits and diff. They land only in the form
     /// they were asked from; on an error both stay as they were.
     fn write_pr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -243,7 +301,9 @@ impl Workspace {
         let original_title = form.title.read(cx).value().to_string();
         let original_body = form.body.read(cx).value().to_string();
         let (id, title) = (form.id.clone(), form.title.clone());
-        let Some(work) = self.write_draft(&id, None, nexus_workbench::draft::Kind::PullRequest, None) else {
+        let picks = self.git_runs(&id).is_some_and(|runs| runs.picks_files());
+        let files = form.outgoing.as_ref().and_then(|outgoing| outgoing.files(picks));
+        let Some(work) = self.write_draft(&id, None, nexus_workbench::draft::Kind::PullRequest, files) else {
             return;
         };
         if let Some(form) = self.pr_form.as_mut() {
@@ -288,31 +348,45 @@ impl Workspace {
     }
 
     fn submit_pr(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = self.pr_form.as_mut() else {
+        let Some(form) = self.pr_form.as_ref().filter(|form| !form.working) else {
             return;
         };
-        let Some(call) = pull_request_call(
-            form.title.read(cx).value().as_ref(),
-            form.body.read(cx).value().as_ref(),
-            crate::desktop_settings::load().pr_footer_for(None),
-        ) else {
+        let (id, Some(shown)) = (form.id.clone(), form.outgoing.clone()) else {
             return;
         };
-        if form.working {
-            return;
-        }
-        let id = form.id.clone();
         let Some(runs) = self.git_runs(&id) else {
             return;
         };
+        let title = form.title.read(cx).value().to_string();
+        let body = form.body.read(cx).value().to_string();
+        if title.trim().is_empty() {
+            return;
+        }
+        let picks = runs.picks_files();
         let here = matches!(runs, Runs::Here(_));
         if let Some(form) = self.pr_form.as_mut() {
             form.working = true;
             form.problem = None;
         }
-        let answer = call.send_on(&runs, id.clone(), None);
+        // The agent or the person can have changed more files since the form said what goes in.
+        let now = self.read_outgoing(&id, cx);
         cx.spawn(async move |this, cx| {
-            let answer = answer.await;
+            let now = shown.then(now.await);
+            let footer = crate::desktop_settings::load().pr_footer_for(None);
+            let call = pull_request_call(&title, &body, footer, now.files(picks));
+            let call = call.filter(|_| !shown.is_silent_about(&now, picks));
+            let Some(call) = call else {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(form) = this.pr_form.as_mut().filter(|form| form.id == id) {
+                        form.working = false;
+                        form.outgoing = Some(now);
+                        form.problem = Some(Problem::Note(FILES_CHANGED.into()));
+                        cx.notify();
+                    }
+                });
+                return;
+            };
+            let answer = call.send_on(&runs, id.clone(), None).await;
             let _ = this.update(cx, |this, cx| {
                 match answer {
                     Ok(_) => {
@@ -438,7 +512,8 @@ impl Workspace {
         let form_runs = self.git_runs(&session.id);
         let here = !matches!(form_runs, Some(Runs::There(_)));
         let runs = form_runs.is_some();
-        let can = runs && !form.working && !busy && !setup && !form.title.read(cx).value().trim().is_empty();
+        let read = form.outgoing.is_some();
+        let can = runs && read && !form.working && !busy && !setup && !form.title.read(cx).value().trim().is_empty();
         let problem = self.render_pr_problem(form.problem.as_ref(), open, word, palette, cx);
         let label = |text: &'static str| div().text_size(px(12.)).text_color(palette.muted).child(text);
         let field = |child: AnyElement| {
@@ -487,6 +562,7 @@ impl Workspace {
                 word,
                 here,
             )))
+            .children(self.render_outgoing(form, palette, cx))
             .children(problem)
             .child(
                 div()
@@ -516,7 +592,7 @@ impl Workspace {
                     })
                     .child({
                         let reason = self.account_control_reason();
-                        let write = reason.is_none() && runs && !form.drafting;
+                        let write = reason.is_none() && runs && read && !form.drafting;
                         write_button("pr-write", form.drafting, write, reason, palette).when(write, |button| {
                             button.on_click(cx.listener(|this, _, window, cx| this.write_pr(window, cx)))
                         })
@@ -592,15 +668,21 @@ mod tests {
     #[test]
     fn create_calls_the_core_with_the_trimmed_title_and_the_body_as_written() {
         assert_eq!(
-            pull_request_call("  Add the meter ", "Why\n\nIt helps.\n", None),
+            pull_request_call(
+                "  Add the meter ",
+                "Why\n\nIt helps.\n",
+                None,
+                Some(vec!["meter.rs".into()])
+            ),
             Some(GitCall::PullRequest {
                 title: "Add the meter".into(),
                 body: "Why\n\nIt helps.\n".into(),
-                footer: None
+                footer: None,
+                files: Some(vec!["meter.rs".into()])
             })
         );
         // No title: nothing is called.
-        assert_eq!(pull_request_call(" ", "body", None), None);
+        assert_eq!(pull_request_call(" ", "body", None, None), None);
     }
 
     #[test]

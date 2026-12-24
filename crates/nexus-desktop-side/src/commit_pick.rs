@@ -1,21 +1,24 @@
 //! Which files a commit from Changes takes: those of the view. The folder can have other changed files, such as the
-//! person's own edits beside the agent's. These stay out until the person includes them, and the footer says so.
+//! person's own edits beside the agent's. These stay out until the person includes them, and the footer says so. The
+//! pull request form does the same with the session's files ([`Outgoing`]), for these leave the computer.
 
 use gpui_kit::SharedString;
 use gpui_kit::component::diff::DiffFile;
 use nexus_workbench::changes_source::ChangesSource;
 use nexus_workbench::git::Stat;
 
+use super::Place;
+
 /// The uncommitted files, as the view splits them.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(super) struct Pick {
+pub struct Pick {
     /// The view's own.
     files: Vec<String>,
     stat: Stat,
-    /// How many others changed in the folder.
-    others: usize,
+    /// The others that changed in the folder.
+    others: Vec<String>,
     /// The person included the others.
-    pub(super) all: bool,
+    pub all: bool,
 }
 
 /// Whether `source` can leave out some uncommitted files. A commit's view shows none of them, so a commit from there
@@ -45,14 +48,14 @@ impl Pick {
                 pick.stat.insertions += file.additions() as u32;
                 pick.stat.deletions += file.deletions() as u32;
             } else {
-                pick.others += 1;
+                pick.others.push(file.path().to_string());
             }
         }
-        (pick.others > 0).then_some(pick)
+        (!pick.others.is_empty()).then_some(pick)
     }
 
     /// The files that a commit names. None: every change.
-    pub(super) fn files(&self) -> Option<Vec<String>> {
+    pub fn files(&self) -> Option<Vec<String>> {
         (!self.all).then(|| self.files.clone())
     }
 
@@ -62,8 +65,8 @@ impl Pick {
     }
 
     /// The footer's line about the other files, and its button.
-    pub(super) fn line(&self) -> (String, &'static str) {
-        let one = self.others == 1;
+    pub fn line(&self) -> (String, &'static str) {
+        let one = self.others.len() == 1;
         let files = if one { "file" } else { "files" };
         let (does, button) = match (self.all, one) {
             (false, true) => ("stays out", "Include it"),
@@ -71,13 +74,179 @@ impl Pick {
             (true, true) => ("goes in too", "Leave it out"),
             (true, false) => ("go in too", "Leave them out"),
         };
-        (format!("{} other changed {files} {does}", self.others), button)
+        (format!("{} other changed {files} {does}", self.others.len()), button)
+    }
+}
+
+/// What a pull request takes with it of the files that are not committed yet.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outgoing {
+    /// All of them are the session's, or there are none.
+    Own,
+    /// There are others too.
+    Mixed(Pick),
+    /// Nobody can tell the session's from the others, so every one goes. The words say why.
+    Unknown(&'static str),
+}
+
+const TOO_LARGE: &str = "the changes are too large to compare";
+const UNREAD: &str = "Nexus could not read the changes";
+
+impl Outgoing {
+    /// Session `thread`'s, whose folder is at `place`.
+    pub async fn read(place: &Place, thread: &str) -> Outgoing {
+        let read = async |source: ChangesSource| match place {
+            Place::Here(Err(error)) => Err(error.clone()),
+            Place::Here(Ok(folder)) => folder.diff(Some(thread), &source).await,
+            Place::Server(server) => server.diff(&source).await,
+        };
+        let (own, uncommitted) = futures::join!(read(ChangesSource::Session), read(ChangesSource::Uncommitted));
+        Outgoing::of(own, uncommitted)
+    }
+
+    /// From the session's patch and the uncommitted one, each with whether it was cut.
+    fn of(own: Result<(String, bool), String>, uncommitted: Result<(String, bool), String>) -> Outgoing {
+        let files = |read: Result<(String, bool), String>| match read {
+            Ok((_, true)) => Err(TOO_LARGE),
+            Ok((patch, false)) => DiffFile::parse(&patch).map_err(|_| UNREAD),
+            Err(_) => Err(UNREAD),
+        };
+        match (files(own), files(uncommitted)) {
+            (_, Ok(uncommitted)) if uncommitted.is_empty() => Outgoing::Own,
+            (Ok(own), Ok(uncommitted)) => Pick::new(&own, &uncommitted).map_or(Outgoing::Own, Outgoing::Mixed),
+            (_, Err(why)) | (Err(why), _) => Outgoing::Unknown(why),
+        }
+    }
+
+    /// The files that a commit names before the push. None: every change. `picks`: the session's computer can commit
+    /// only some.
+    pub fn files(&self, picks: bool) -> Option<Vec<String>> {
+        match self {
+            Outgoing::Mixed(pick) if picks => pick.files(),
+            _ => None,
+        }
+    }
+
+    /// What the form says before anything goes out, and its button when there is a choice.
+    pub fn line(&self, picks: bool) -> Option<(String, Option<&'static str>)> {
+        match self {
+            Outgoing::Own => None,
+            Outgoing::Mixed(pick) if picks => {
+                let (line, button) = pick.line();
+                Some((line, Some(button)))
+            }
+            Outgoing::Mixed(pick) => {
+                let (files, go) = match pick.others.len() {
+                    1 => ("file", "goes"),
+                    _ => ("files", "go"),
+                };
+                let line = format!(
+                    "{} changed {files} outside this session {go} in too. To leave out files, update Nexus on the \
+                     session's computer.",
+                    pick.others.len()
+                );
+                Some((line, None))
+            }
+            Outgoing::Unknown(why) => {
+                let line =
+                    format!("Every changed file in the folder goes in, also any that are not this session's: {why}.");
+                Some((line, None))
+            }
+        }
+    }
+
+    /// The press: the others go in, or stay out again.
+    pub fn toggle(&mut self) {
+        if let Outgoing::Mixed(pick) = self {
+            pick.all = !pick.all;
+        }
+    }
+
+    /// `newer`, with the person's choice of this one.
+    pub fn then(&self, newer: Outgoing) -> Outgoing {
+        match (self, newer) {
+            (Outgoing::Mixed(old), Outgoing::Mixed(new)) => Outgoing::Mixed(Pick { all: old.all, ..new }),
+            (_, newer) => newer,
+        }
+    }
+
+    /// Whether a push of `newer` publishes a file outside the session that this one did not say goes in.
+    pub fn is_silent_about(&self, newer: &Outgoing, picks: bool) -> bool {
+        match (self, newer) {
+            (Outgoing::Unknown(_), _) | (_, Outgoing::Own) => false,
+            (_, Outgoing::Unknown(_)) => true,
+            (_, Outgoing::Mixed(new)) if picks && !new.all => false,
+            (Outgoing::Mixed(old), Outgoing::Mixed(new)) => new.others.iter().any(|file| !old.others.contains(file)),
+            (Outgoing::Own, Outgoing::Mixed(_)) => true,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pull_request_says_what_goes_out_before_it_does() {
+        let whole = |patch: &str| Ok((patch.to_owned(), false));
+        let (agent, mine) = (edit("agent.rs"), edit("mine.rs"));
+        let both = [agent.clone(), mine.clone()].concat();
+
+        let mut out = Outgoing::of(whole(&agent), whole(&both));
+        assert_eq!(out.files(true), Some(vec!["agent.rs".to_owned()]));
+        let line = out.line(true).expect("a line");
+        assert_eq!(line, ("1 other changed file stays out".into(), Some("Include it")));
+        // An older computer would take the other file without a word.
+        assert_eq!(out.files(false), None);
+        let (line, button) = out.line(false).expect("a line");
+        assert!(
+            line.starts_with("1 changed file outside this session goes in too."),
+            "{line}"
+        );
+        assert_eq!(button, None);
+        out.toggle();
+        assert_eq!(out.files(true), None);
+        assert_eq!(
+            out.then(Outgoing::of(whole(&agent), whole(&both))),
+            out,
+            "the choice stays"
+        );
+
+        // A file that changed after the form said what goes in is not published without a word.
+        let more = Outgoing::of(whole(&agent), whole(&[both.clone(), edit("notes.md")].concat()));
+        assert!(out.is_silent_about(&out.then(more.clone()), true), "all go in");
+        let mut stays = out.clone();
+        stays.toggle();
+        assert!(
+            !stays.is_silent_about(&stays.then(more.clone()), true),
+            "it stays out too"
+        );
+        assert!(
+            stays.is_silent_about(&stays.then(more.clone()), false),
+            "an older computer takes it"
+        );
+        assert!(Outgoing::Own.is_silent_about(&more, false));
+        assert!(Outgoing::Own.is_silent_about(&Outgoing::Unknown(TOO_LARGE), true));
+        // The commit went through and the push did not: the next try goes on by itself.
+        let committed = Outgoing::of(whole(&agent), whole(&mine));
+        assert!(!out.is_silent_about(&out.then(committed), true));
+
+        // All is committed already: the pull request goes out with that, and with no new commit.
+        let out = Outgoing::of(whole(&agent), whole(&mine));
+        assert_eq!(out.files(true), Some(vec![]));
+
+        assert_eq!(Outgoing::of(whole(&both), whole(&agent)), Outgoing::Own);
+        assert_eq!(Outgoing::of(Ok((both.clone(), true)), whole("")), Outgoing::Own);
+        for (out, why) in [
+            (Outgoing::of(Ok((agent.clone(), true)), whole(&both)), "too large"),
+            (Outgoing::of(whole(&agent), Ok((both.clone(), true))), "too large"),
+            (Outgoing::of(Err("no".into()), whole(&both)), "could not read"),
+        ] {
+            let (line, button) = out.line(true).expect("a line");
+            assert!(line.starts_with("Every changed file") && line.contains(why), "{line}");
+            assert_eq!((out.files(true), button), (None, None));
+        }
+    }
 
     fn read(patch: &str) -> Vec<DiffFile> {
         DiffFile::parse(patch).unwrap_or_else(|error| panic!("{error}"))

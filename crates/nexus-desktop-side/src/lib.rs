@@ -39,7 +39,7 @@ use nexus_desktop_web as web;
 pub mod browser;
 pub mod changes;
 mod changes_filter;
-mod commit_pick;
+pub mod commit_pick;
 mod diff_pane;
 pub mod file_chips;
 pub mod file_lifetime;

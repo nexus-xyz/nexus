@@ -22,7 +22,11 @@ impl CoreWorkspace {
             (Kind::PullRequest, Some(base)) => (Against::Base, Some(base)),
             (Kind::PullRequest, None) => return said("This branch has no base to compare with."),
         };
-        let files = picked(args)?.filter(|_| kind == Kind::Commit);
+        let files = picked(args)?;
+        if files.is_some() && kind == Kind::PullRequest {
+            // The protocol does not tell a file's committed lines from its later ones, and the computer can.
+            return Err(Miss::Elsewhere);
+        }
         // The files that others take room from can come late.
         let most = if files.is_some() { MOST } else { DIFF_CAP };
         let (mut diffs, more) = self.diffs(against, repo, most).await?;

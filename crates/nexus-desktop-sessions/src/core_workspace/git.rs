@@ -187,8 +187,12 @@ impl CoreWorkspace {
         })
     }
 
-    /// Commits what is there, pushes, and opens the pull request. Answers its address.
+    /// Commits what is there, or only the named files, pushes, and opens the pull request. Answers its address.
     pub(super) async fn open_pull_request(&self, args: &Value) -> Got<Value> {
+        let files = picked(args)?;
+        if files.is_some() && !self.picks_files() {
+            return Err(Miss::Elsewhere);
+        }
         let footer: Option<PrFooter> = serde_json::from_value(args["footer"].clone()).map_err(|_| Miss::Elsewhere)?;
         let open = OpenSessionPullRequestArgs {
             session: self.session.clone(),
@@ -198,7 +202,7 @@ impl CoreWorkspace {
                 text: footer.text,
                 own_repos_only: footer.own_repos_only,
             }),
-            files: None,
+            files,
             idempotency_key: Client::new_key(),
         };
         let opened = self.change::<OpenSessionPullRequest>(&open).await?;
