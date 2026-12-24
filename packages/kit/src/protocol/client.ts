@@ -5,7 +5,7 @@
  * - It reconnects after a drop, with a wait that doubles, and does what the close code asks for.
  * - After a reconnect it watches each subscription again, a session from its last `seq`.
  * - It sends a call again only when that is safe: a read, or a change with an `idempotencyKey`.
- * - It calls `ping` when the server goes quiet, and reconnects when nothing answers.
+ * - It calls `ping` when the server goes quiet, sooner while a call waits, and reconnects when nothing answers.
  * - It puts a new token on a Gateway connection before the old one ends.
  * - It offers the screen work that the app does for agents, and gives the app each request.
  */
@@ -139,6 +139,8 @@ export class Client {
   /** Undefined while the client waits, is stopped or is closed. */
   #attempt?: Attempt;
   #retryAt = Infinity;
+  /** The last connection counted as dead soon, so give the next one more time. */
+  #patient = false;
 
   /** What the app must hear. It goes out when the client's own state is whole, so a listener can call the client. */
   #notices: (() => void)[] = [];
@@ -267,7 +269,7 @@ export class Client {
   /**
    * Connects now instead of after the wait, or again after `stopped`. Call it when the computer wakes, the network
    * returns, the app comes to the front or the person signs in. A connection that looks up may be dead by then: it gets
-   * a `ping` at once, and counts as dropped when nothing comes back in 5 seconds.
+   * a `ping` at once, and counts as dropped when nothing comes back in 1.5 seconds.
    */
   reconnect(): void {
     if (this.#status.kind === "closed") return;
@@ -426,14 +428,19 @@ export class Client {
   }
 
   #up(attempt: Attempt, hello: ServerHello, now: number): void {
-    const link = new Link(hello, now, this.#timings.refreshBeforeMs);
+    const link = new Link(hello, now, this.#timings.refreshBeforeMs, this.#patient);
+    this.#patient = false;
     if (this.#config.tokens === undefined) link.refreshAt = Infinity;
     attempt.link = link;
     attempt.deadline = Infinity;
     this.#reconnect.accepted(link.limits);
     this.#hello = hello;
     this.#set({ kind: "up" });
-    this.#calls.up({ send: (text) => attempt.socket?.send(text), frameBytes: link.limits.frameBytes ?? Infinity });
+    this.#calls.up({
+      send: (text) => attempt.socket?.send(text),
+      asked: (length, first) => link.sent(this.#runtime.now(), length, first),
+      frameBytes: link.limits.frameBytes ?? Infinity,
+    });
     this.#watches.up();
   }
 
@@ -458,6 +465,7 @@ export class Client {
   #ping(link: Link, ping: Ping): void {
     this.#calls.ask("ping", {}, {
       deadline: ping.deadline,
+      ping: true,
       reply: (answer) => {
         // The server is there, whatever it said.
         if ("ok" in answer || answer.error.kind === "refused" || answer.error.kind === "unreadable") link.answered(ping);
@@ -492,11 +500,12 @@ export class Client {
     const attempt = this.#attempt;
     if (!attempt) return;
     const { link } = attempt;
-    const quiet = link?.due(now);
+    const quiet = link?.due(now, this.#calls.waiting);
+    if (quiet === "dead") this.#patient = link?.hurried ?? false;
     if (attempt.deadline <= now || quiet === "dead") return this.#dropped({ error: attempt.refusal });
     if (!link) return;
     this.#watches.retry(now);
-    if (quiet === "ping") this.#ping(link, link.ping(now));
+    if (quiet === "ping") this.#ping(link, link.ping(now, this.#calls.waiting));
     if (link.refreshAt <= now) this.#refresh(attempt, link);
   }
 
@@ -508,7 +517,7 @@ export class Client {
       deadline,
       this.#calls.deadline(),
       this.#watches.deadline(),
-      link ? Math.min(link.dueAt, link.refreshAt) : Infinity,
+      link ? Math.min(link.dueAt(this.#calls.waiting), link.refreshAt) : Infinity,
     );
     // A timer that fires early is harmless, and keeps a busy stream from making one timer per frame.
     if (this.#timer && at !== Infinity && this.#timer.at <= at) return;
