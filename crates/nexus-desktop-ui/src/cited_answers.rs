@@ -24,6 +24,10 @@ struct State {
     drawn: HashMap<String, String>,
     /// Answers asked to check, so each is asked once.
     asked: HashSet<String>,
+    /// The message that named the PDF of each answer asked, to ask again with it.
+    named: HashMap<String, Option<String>>,
+    /// Answers asked while no PDF was there to check them against: asked again when one opens (`retry`).
+    unchecked: Vec<String>,
     /// Each window's handlers: a link or an answer in one window is never handled by another.
     windows: HashMap<WindowId, (Follow, Check)>,
 }
@@ -94,7 +98,45 @@ pub fn want(named: Option<String>, text: &str, window: &mut Window, cx: &mut App
     if state.drawn.contains_key(text) || !state.asked.insert(text.to_string()) {
         return;
     }
+    if state.named.len() >= KEPT {
+        state.named.clear();
+    }
+    state.named.insert(text.to_string(), named.clone());
     check(named, text.to_string(), window, cx);
+}
+
+/// The check of `text` found no PDF to check it against. It stays asked (a view that draws it again does not ask
+/// again), and is asked again by `retry` when a PDF opens.
+pub fn no_pdf(text: &str, cx: &mut App) {
+    let state = &mut cx.default_global::<Cited>().0;
+    if !state.unchecked.iter().any(|waiting| waiting == text) {
+        state.unchecked.push(text.to_string());
+    }
+}
+
+/// Whether an answer waits for a PDF (`no_pdf`).
+pub fn unchecked(cx: &App) -> bool {
+    cx.try_global::<Cited>()
+        .is_some_and(|cited| !cited.0.unchecked.is_empty())
+}
+
+/// A PDF may have opened: ask again about every answer that found none (`no_pdf`). One that still finds none waits
+/// again.
+pub fn retry(window: &mut Window, cx: &mut App) {
+    if cx
+        .try_global::<Cited>()
+        .is_none_or(|cited| cited.0.unchecked.is_empty())
+    {
+        return;
+    }
+    let state = &mut cx.default_global::<Cited>().0;
+    let waiting = std::mem::take(&mut state.unchecked);
+    for text in waiting {
+        let state = &mut cx.default_global::<Cited>().0;
+        state.asked.remove(&text);
+        let named = state.named.get(&text).cloned().flatten();
+        want(named, &text, window, cx);
+    }
 }
 
 /// `text` has been checked: draw it as `drawn`. Answers whose text is a link-bearing copy of it are redrawn by the view
@@ -132,6 +174,54 @@ mod tests {
             set(answer, "It says [link](nexus-pdf://open?path=a&page=3).".into(), cx);
             assert_eq!(show(answer, cx), "It says [link](nexus-pdf://open?path=a&page=3).");
             assert_eq!(answer, "It says [p.3: \"exact words here\"].");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_answer_retried_after_its_pdf_opens_gets_links(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        struct Host;
+        impl gpui_kit::Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+                gpui_kit::div()
+            }
+        }
+        let answer = "see [p.4: \"some exact words\"]";
+        let open = Arc::new(AtomicBool::new(false));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| Host);
+        cx.update(|window, cx| {
+            let (is_open, count) = (open.clone(), asked.clone());
+            install(
+                window.window_handle().window_id(),
+                Arc::new(|_, _, _| {}),
+                Arc::new(move |_, text, _, cx| {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    if is_open.load(Ordering::Relaxed) {
+                        set(&text, "see [link](nexus-pdf://open?path=a&page=4)".into(), cx);
+                    } else {
+                        no_pdf(&text, cx);
+                    }
+                }),
+                cx,
+            );
+            want(None, answer, window, cx);
+            // The answer is drawn again with no PDF yet: it is not asked again.
+            want(None, answer, window, cx);
+            assert_eq!(asked.load(Ordering::Relaxed), 1);
+            assert_eq!(show(answer, cx), answer);
+            // Something else opens, but not a PDF the answer can use: it waits again.
+            retry(window, cx);
+            assert_eq!(asked.load(Ordering::Relaxed), 2);
+            assert_eq!(show(answer, cx), answer);
+            // Its PDF opens.
+            open.store(true, Ordering::Relaxed);
+            retry(window, cx);
+            assert_eq!(asked.load(Ordering::Relaxed), 3);
+            assert_eq!(show(answer, cx), "see [link](nexus-pdf://open?path=a&page=4)");
+            // Once drawn it is not asked about again.
+            retry(window, cx);
+            assert_eq!(asked.load(Ordering::Relaxed), 3);
         });
     }
 

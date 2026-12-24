@@ -56,6 +56,15 @@ pub(in crate::workspace) fn answer_finished(
     }
 }
 
+/// The Files tool changed (a file opened, a tab came forward): an answer that found no PDF to check against is asked
+/// again, now that there may be one.
+pub(in crate::workspace) fn files_changed(window: &mut Window, cx: &mut Context<Workspace>) {
+    if cited_answers::unchecked(cx) {
+        // After this update: the check asks the window for the Files tool.
+        cx.defer_in(window, |_, window, cx| cited_answers::retry(window, cx));
+    }
+}
+
 /// A click on a quote link: show its quote. Only a PDF's path is followed.
 fn follow(workspace: &mut Workspace, href: &str, window: &mut Window, cx: &mut Context<Workspace>) {
     let Some(link) = QuoteLink::parse(href).filter(|link| link.path.to_ascii_lowercase().ends_with(".pdf")) else {
@@ -72,7 +81,10 @@ fn check(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    let text = answer.clone();
     let Some(checked) = workspace.side.cite_pdf_answer(path, answer, window, cx) else {
+        // No PDF to check it against yet: it is asked again when one opens (`files_changed`).
+        cited_answers::no_pdf(&text, cx);
         return;
     };
     cx.spawn_in(window, async move |this, cx| {

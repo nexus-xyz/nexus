@@ -78,7 +78,12 @@ impl Files {
             }
         };
         view.update(cx, |view, cx| {
-            view.goto_quote(link.page, link.quote.as_deref().unwrap_or_default(), cx)
+            let quote = link.quote.as_deref().unwrap_or_default();
+            if link.check {
+                view.goto_check(link.page, quote, cx)
+            } else {
+                view.goto_quote(link.page, quote, cx)
+            }
         });
         cx.notify();
     }

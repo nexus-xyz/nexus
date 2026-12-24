@@ -1602,9 +1602,14 @@ impl Workspace {
             let place = self.scope_place(&scope);
             let state = self.side.project_editor.restore().unwrap_or_default();
             let account = self.account_gateway();
-            self.side.files = Some(
-                cx.new(|cx| Files::for_workspace(place, state, std::sync::Arc::new(|| true), account, window, cx)),
-            );
+            let files =
+                cx.new(|cx| Files::for_workspace(place, state, std::sync::Arc::new(|| true), account, window, cx));
+            // An answer that found no PDF waits for one to open here (`side_chat/pdf_follow.rs`).
+            cx.observe_in(&files, window, |_, _, window, cx| {
+                super::side_chat::pdf_files_changed(window, cx)
+            })
+            .detach();
+            self.side.files = Some(files);
             if self.side.server.is_some() {
                 // A machine session's pane can move to a window from its first frame.
                 self.side.files_key = self.selected_files_key(cx);

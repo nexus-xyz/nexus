@@ -9,16 +9,21 @@
 //! model that writes such a link itself gets nothing from it (`ui::cited_answers` follows only links the app made).
 //!
 //! Following a link is `FileView::goto_quote(page, quote)`: the history-aware jump to the page (Back says "Back to
-//! page N"), then the quote's glyphs are located over the page's find index and selected. The jump happens as soon as
-//! the PDF is read; the selection when the page's text is indexed. One page at a time has no selection that outlives
-//! the page turning, so there the page opens without one. PROVISIONAL.
+//! page N"), then the quote's glyphs are located over the page's find index and flashed (`pdf_flash.rs`): a tint that
+//! fades in and out, never a selection. A link from a "check on the page" citation (`goto_check`) outlines the place
+//! the words most nearly are, else the page. The jump happens as soon as the PDF is read; the flash when the page's
+//! text is indexed and drawn.
+//!
+//! In a drawn answer, a paragraph with no verified citation in it reads as the model's own: it is drawn as a block
+//! quote, which the answer's views give a muted bar at the left, and the answer ends with a line saying what the bar
+//! means (`render_citations`). Verified quotes, and the paragraphs that hold them, stay as they are. PROVISIONAL.
 
 use std::ops::Range;
 
-use super::super::pdf_anchor::{DocText, TextAnchor, TextPosition, TextQuote, locate};
+use super::super::pdf_anchor::DocText;
 use super::super::pdf_citation_check::{self, Citation, State as Checked};
-use super::super::pdf_find::fold;
-use super::super::reader::Mark;
+use super::pdf_flash::{Look, Where, locate_on_page};
+use super::pdf_passages::Span;
 use super::*;
 
 /// The scheme of a link to a quote in a PDF.
@@ -28,17 +33,21 @@ const CHECK_MARKER: &str = " *(check on the page)*";
 /// What stands before and after a citation found nowhere in the PDF. PROVISIONAL.
 const WARNING_MARKER: &str = "\u{26a0}\u{fe0e} ";
 const NOT_FOUND_MARKER: &str = " *(not found in the PDF)*";
+/// What ends an answer that has paragraphs drawn as the model's own, saying what their bar means. PROVISIONAL.
+const OWN_WORDS_LEGEND: &str =
+    "*A paragraph with a bar is the model's own words: no quote in it was checked against the PDF.*";
 /// How long a checked answer waits for a PDF to open and index, and how often it looks. PROVISIONAL.
 pub(crate) const MOST_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 pub(crate) const POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// A link to a place in a PDF: its path as the answer's side named it, a file page (from 1) and, when the words could
-/// be placed there, the quote.
+/// A link to a place in a PDF: its path as the answer's side named it, a file page (from 1), the quote, and whether
+/// the quote is only to be looked for on the page (`check`: the citation was not verified).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuoteLink {
     pub path: String,
     pub page: usize,
     pub quote: Option<String>,
+    pub check: bool,
 }
 
 impl QuoteLink {
@@ -49,19 +58,23 @@ impl QuoteLink {
             href.push_str("&quote=");
             href.push_str(&encode(quote));
         }
+        if self.check {
+            href.push_str("&check=1");
+        }
         href
     }
 
     /// The link `href` is, if it is one of ours.
     pub fn parse(href: &str) -> Option<Self> {
         let query = href.strip_prefix(SCHEME)?.strip_prefix("://open?")?;
-        let (mut path, mut page, mut quote) = (None, None, None);
+        let (mut path, mut page, mut quote, mut check) = (None, None, None, false);
         for pair in query.split('&') {
             let (key, value) = pair.split_once('=')?;
             match key {
                 "path" => path = Some(decode(value)?),
                 "page" => page = value.parse().ok().filter(|page| *page >= 1),
                 "quote" => quote = Some(decode(value)?),
+                "check" => check = value == "1",
                 _ => {}
             }
         }
@@ -69,6 +82,7 @@ impl QuoteLink {
             path: path.filter(|path| !path.is_empty())?,
             page: page?,
             quote: quote.filter(|quote| !quote.trim().is_empty()),
+            check,
         })
     }
 }
@@ -118,14 +132,54 @@ fn decode(text: &str) -> Option<String> {
 }
 
 /// `answer` as it is drawn once `citations` (from `pdf_citation_check::check` on it) are known: a verified citation a
-/// link to its quote, one only the page can settle a link to the page and a marker, one found nowhere a warning. The
-/// answer itself is not changed.
+/// link to its quote, one only the page can settle a link to the page (and its quote, to look for there) and a marker,
+/// one found nowhere a warning. A paragraph with no verified citation in it is drawn as the model's own (`own_words`).
+/// The answer itself is not changed.
 pub fn render_citations(answer: &str, path: &str, citations: &[Citation]) -> String {
+    let mut blocks = blocks(answer);
+    // A citation that runs over a blank line keeps its paragraphs together.
+    for citation in citations {
+        let Some(at) = blocks.iter().position(|block| block.contains(&citation.at.start)) else {
+            continue;
+        };
+        while blocks[at].end < citation.at.end && at + 1 < blocks.len() {
+            let next = blocks.remove(at + 1);
+            blocks[at].end = next.end;
+        }
+    }
     let mut out = String::with_capacity(answer.len() + citations.len() * 96);
     let mut from = 0;
+    let mut own = false;
+    for block in blocks {
+        out.push_str(&answer[from..block.start]);
+        let inside: Vec<&Citation> = citations
+            .iter()
+            .filter(|citation| citation.at.start >= block.start && citation.at.end <= block.end)
+            .collect();
+        let drawn = render_span(answer, block.clone(), path, &inside);
+        if own_words(&answer[block.clone()], &inside) {
+            own = true;
+            out.push_str(&barred(&drawn));
+        } else {
+            out.push_str(&drawn);
+        }
+        from = block.end;
+    }
+    out.push_str(&answer[from..]);
+    if own {
+        out.push_str("\n\n");
+        out.push_str(OWN_WORDS_LEGEND);
+    }
+    out
+}
+
+/// The part `span` of `answer`, with the `citations` in it drawn as links and markers.
+fn render_span(answer: &str, span: Range<usize>, path: &str, citations: &[&Citation]) -> String {
+    let mut out = String::with_capacity(span.len() + citations.len() * 96);
+    let mut from = span.start;
     for citation in citations {
         let Range { start, end } = citation.at.clone();
-        if start < from || end > answer.len() || !answer.is_char_boundary(start) || !answer.is_char_boundary(end) {
+        if start < from || end > span.end || !answer.is_char_boundary(start) || !answer.is_char_boundary(end) {
             continue;
         }
         out.push_str(&answer[from..start]);
@@ -138,6 +192,7 @@ pub fn render_citations(answer: &str, path: &str, citations: &[Citation]) -> Str
                     path: path.to_string(),
                     page: verified.file_page(),
                     quote: Some(citation.quote.clone()),
+                    check: false,
                 };
                 out.push_str(&linked(marker, &link));
             }
@@ -146,7 +201,8 @@ pub fn render_citations(answer: &str, path: &str, citations: &[Citation]) -> Str
                     let link = QuoteLink {
                         path: path.to_string(),
                         page,
-                        quote: None,
+                        quote: Some(citation.quote.clone()).filter(|quote| !quote.trim().is_empty()),
+                        check: true,
                     };
                     out.push_str(&linked(marker, &link));
                     out.push_str(CHECK_MARKER);
@@ -161,8 +217,57 @@ pub fn render_citations(answer: &str, path: &str, citations: &[Citation]) -> Str
         }
         from = end;
     }
-    out.push_str(&answer[from..]);
+    out.push_str(&answer[from..span.end]);
     out
+}
+
+/// The paragraphs of `text` as byte ranges: runs of lines with no blank line between them, a fenced block kept whole.
+fn blocks(text: &str) -> Vec<Range<usize>> {
+    let mut blocks = Vec::new();
+    let (mut start, mut end, mut at) = (None, 0, 0);
+    let mut fence: Option<&str> = None;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let marker = ["```", "~~~"]
+            .into_iter()
+            .find(|marker| body.trim_start().starts_with(marker));
+        match (fence, marker) {
+            (Some(open), Some(marker)) if open == marker => fence = None,
+            (None, Some(marker)) => fence = Some(marker),
+            _ => {}
+        }
+        if body.trim().is_empty() && fence.is_none() {
+            if let Some(from) = start.take() {
+                blocks.push(from..end);
+            }
+        } else {
+            start.get_or_insert(at);
+            end = at + body.len();
+        }
+        at += line.len();
+    }
+    if let Some(from) = start {
+        blocks.push(from..end);
+    }
+    blocks
+}
+
+/// Whether the paragraph `text`, holding `citations`, reads as the model's own words: it is prose (not a heading, code,
+/// a table, a quote or a rule) and none of its citations is verified.
+fn own_words(text: &str, citations: &[&Citation]) -> bool {
+    let first = text.trim_start();
+    let prose = !first.starts_with(['#', '|', '>']) && !first.starts_with("```") && !first.starts_with("~~~");
+    prose
+        && text.chars().any(char::is_alphabetic)
+        && !citations.iter().any(|citation| citation.state.verified().is_some())
+}
+
+/// `text` as a block quote: the bar an own-words paragraph gets.
+fn barred(text: &str) -> String {
+    text.lines()
+        .map(|line| format!("> {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The citation `marker` (`[p.N: "words"]`) as the text of a link.
@@ -181,10 +286,12 @@ pub(crate) enum Cited {
     Never,
 }
 
-/// A quote still to follow in a PDF: the file page, the words, and whether the jump to the page is made.
+/// A quote still to follow in a PDF: the file page, the words, whether they are only to be looked for (the citation
+/// was not verified), and whether the jump to the page is made.
 pub(super) struct Waiting {
     page: usize,
     quote: String,
+    check: bool,
     jumped: bool,
 }
 
@@ -223,12 +330,23 @@ impl FileView {
     }
 
     /// Show the quote `quote` on file page `page` (from 1): a jump the history keeps (Back to the page the reader was
-    /// on), then its words selected. An empty `quote` only goes to the page. A PDF not read yet shows it as soon as it
-    /// is; the words, as soon as the page is indexed.
+    /// on), then its words flashed. An empty `quote` only goes to the page. A PDF not read yet shows it as soon as it
+    /// is; the words, as soon as the page is indexed and drawn.
     pub(crate) fn goto_quote(&mut self, page: usize, quote: &str, cx: &mut Context<Self>) {
+        self.follow_quote(page, quote, false, cx);
+    }
+
+    /// Show the page a citation names that only the page can settle: the jump, then an outline round the words where
+    /// they most nearly are on it, else round the page.
+    pub(crate) fn goto_check(&mut self, page: usize, quote: &str, cx: &mut Context<Self>) {
+        self.follow_quote(page, quote, true, cx);
+    }
+
+    fn follow_quote(&mut self, page: usize, quote: &str, check: bool, cx: &mut Context<Self>) {
         self.quotes.waiting = Some(Waiting {
             page,
             quote: quote.trim().to_string(),
+            check,
             jumped: false,
         });
         self.keep_quote_followed(cx);
@@ -253,48 +371,54 @@ impl FileView {
             self.go_to(waiting.page, cx);
             waiting.jumped = true;
         }
-        if waiting.quote.is_empty() {
+        if waiting.quote.is_empty() && !waiting.check {
             return;
         }
         self.index_pdf(cx);
-        if matches!(self.select_quote(waiting.page, &waiting.quote, cx), Select::Later) {
+        if matches!(
+            self.flash_quote(waiting.page, &waiting.quote, waiting.check, cx),
+            Select::Later
+        ) {
             self.quotes.waiting = Some(waiting);
         }
     }
 
-    /// Select the glyphs of `quote` on file page `page` (from 1), when that page is indexed.
-    fn select_quote(&mut self, page: usize, quote: &str, cx: &mut Context<Self>) -> Select {
+    /// Flash the glyphs of `quote` on file page `page` (from 1), when that page is indexed (and, for the words'
+    /// lines, its text is drawn): a verified quote's lines tinted; one to check, the place it most nearly is outlined,
+    /// else the page. A verified quote the page does not hold flashes nothing.
+    fn flash_quote(&mut self, page: usize, quote: &str, check: bool, cx: &mut Context<Self>) -> Select {
         let Some(pdf) = self.pdf_mut() else {
             return Select::Later;
         };
-        // One page at a time keeps no selection; a page past the end of the book never gets an index to wait for.
-        if pdf.mode == ReadMode::OnePage || pdf.pages.is_some_and(|pages| page == 0 || page > pages) {
+        // A page past the end of the book never gets an index to wait for.
+        if pdf.pages.is_some_and(|pages| page == 0 || page > pages) {
             return Select::Done;
         }
-        let (Some(canvas), Some(index)) = (
-            pdf.canvas.as_mut(),
-            pdf.find.find.index(page.saturating_sub(1)).cloned(),
-        ) else {
+        let Some(index) = pdf.find.find.index(page.saturating_sub(1)).cloned() else {
             return Select::Later;
         };
-        let words = fold(quote).split_whitespace().collect::<Vec<_>>().join(" ");
-        let anchor = TextAnchor {
-            quote: TextQuote {
-                exact: words,
-                prefix: String::new(),
-                suffix: String::new(),
-            },
-            position: TextPosition { page, start: 0 },
+        let at = page - 1;
+        let lines = locate_on_page(page, quote, &index);
+        // The words' lines can only be drawn once the page's text is.
+        let text_drawn = if pdf.mode == ReadMode::OnePage {
+            pdf.page == page && !pdf.glyphs.is_empty()
+        } else {
+            pdf.canvas.as_ref().is_some_and(|canvas| canvas.texts.contains_key(&at))
         };
-        let doc = DocText::new((1..=page).map(|n| (n == page).then(|| index.folded())));
-        let glyphs = locate(&anchor, &doc)
-            .map(|located| doc.pages_of(&located))
-            .and_then(|pages| pages.into_iter().find(|(on, _)| *on == page))
-            .and_then(|(_, range)| index.glyphs_in(range));
-        if let Some((first, last)) = glyphs {
-            let at = |glyph| Mark { page: page - 1, glyph };
-            canvas.selection = Some((at(first), at(last)));
-            cx.notify();
+        let page_known = super::pdf_passages::page_size(pdf, at).is_some();
+        match (lines, check) {
+            (Some(_), _) if !text_drawn => return Select::Later,
+            (Some((first, last)), false) => {
+                let span = Span { page: at, first, last };
+                self.flash(Look::Tint, Where::Lines(span), cx);
+            }
+            (Some((first, last)), true) => {
+                let span = Span { page: at, first, last };
+                self.flash(Look::Outline, Where::Lines(span), cx);
+            }
+            (None, true) if !page_known => return Select::Later,
+            (None, true) => self.flash(Look::Outline, Where::Page(at), cx),
+            (None, false) => {}
         }
         Select::Done
     }

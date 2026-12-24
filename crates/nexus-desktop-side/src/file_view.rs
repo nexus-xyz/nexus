@@ -50,6 +50,7 @@ mod pdf_desk;
 mod pdf_desk_place;
 mod pdf_find;
 mod pdf_flags;
+mod pdf_flash;
 mod pdf_ink;
 mod pdf_lift;
 mod pdf_marks;
@@ -283,6 +284,8 @@ struct PdfPages {
     notes: pdf_marks::PdfNotes,
     /// The flag preview and the note `]` last stepped to (`pdf_flags.rs`).
     flags: pdf_flags::PdfFlags,
+    /// The flash a followed citation shows, never saved (`pdf_flash.rs`).
+    flash: pdf_flash::PdfFlash,
 }
 
 impl PdfPages {
@@ -314,6 +317,7 @@ impl PdfPages {
             view_menu: false,
             notes: Default::default(),
             flags: Default::default(),
+            flash: Default::default(),
             mode: ReadMode::Continuous,
             zoom: Default::default(),
             theme: Theme::Light,
