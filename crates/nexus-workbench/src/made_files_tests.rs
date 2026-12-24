@@ -74,22 +74,30 @@ impl Session {
         );
     }
 
-    fn read(&self) -> Result<(Vec<RevertStep>, Vec<String>)> {
+    fn plan(&self) -> PlanBack {
         let checkpoints = checkpoint_prefix("t");
-        let plan = PlanBack {
+        PlanBack {
             dir: self.dir().to_path_buf(),
             target: format!("{checkpoints}{:010}", 0),
+            copy: format!("{checkpoints}0000000099k1"),
             checkpoints,
             made: made(&self.1, 0, self.dir()),
-        };
-        plan.read()
+        }
+    }
+
+    fn read(&self) -> Result<Going> {
+        self.plan().read()
+    }
+
+    fn text(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.dir().join(name)).ok()
     }
 
     /// The new files that go and those that stay, on the way back to event 0.
     fn back(&self) -> (Vec<String>, Vec<String>) {
-        let (steps, stays) = self.read().expect("read");
+        let Going { steps, stayed, .. } = self.read().expect("read");
         let goes = steps.iter().filter(|step| !step.kept).map(|step| step.path.clone());
-        (goes.collect(), stays)
+        (goes.collect(), stayed)
     }
 }
 
@@ -180,7 +188,7 @@ fn a_file_that_stays_is_never_written_over() {
     assert_eq!(session.back(), (goes.to_vec(), vec![]));
 
     session.write("old.txt/mine.txt", "person\n");
-    let refused = session.read().expect_err("the person's file is in the way");
+    let refused = session.read().err().expect("the person's file is in the way");
     let mine = Path::new("old.txt").join("mine.txt");
     assert!(
         refused.starts_with(&format!("{} is where old.txt must", mine.display())),
@@ -188,7 +196,7 @@ fn a_file_that_stays_is_never_written_over() {
     );
     std::fs::remove_file(dir.join(mine)).expect("moved");
     session.write("folder", "person\n");
-    let refused = session.read().expect_err("the person's file is in the way");
+    let refused = session.read().err().expect("the person's file is in the way");
     assert!(refused.starts_with("folder is where folder/in.txt must"), "{refused}");
 }
 
@@ -220,8 +228,8 @@ fn a_repository_in_the_folder_stays_whoever_made_it() {
     session.ends(10);
 
     let target = format!("{}{:010}", checkpoint_prefix("t"), 0);
-    let (steps, stays) = session.read().expect("read");
-    assert_eq!(stays, ["clone", "deep/clone", "tree"]);
+    let Going { steps, stayed, .. } = session.read().expect("read");
+    assert_eq!(stayed, ["clone", "deep/clone", "tree"]);
     git::take_steps(&dir, &target, &steps).expect("back");
     assert!(!dir.join("made.txt").exists());
     for path in ["clone/.git", "clone/draft.txt", "deep/clone/draft.txt", "tree/work.txt"] {
@@ -253,8 +261,27 @@ fn nothing_is_written_into_a_repository_that_came_since() {
         "one",
     ]);
     session.ends(10);
-    let refused = session.read().expect_err("the repository is in the way");
+    let refused = session.read().err().expect("the repository is in the way");
     assert!(refused.starts_with("folder is where folder/old.txt must"), "{refused}");
+}
+
+/// `old.txt` was in a folder that is a link now, to one that has an `old.txt` too.
+#[cfg(unix)]
+#[tokio::test]
+async fn nothing_is_written_where_a_link_came_since() {
+    let mut session = Session::new();
+    let dir = session.dir().to_path_buf();
+    std::fs::create_dir(dir.join("folder")).expect("a folder");
+    session.write("folder/old.txt", "old\n");
+    session.checkpoint(0);
+    std::fs::remove_dir_all(dir.join("folder")).expect("gone");
+    let outside = tempfile::tempdir().expect("a folder");
+    std::fs::write(outside.path().join("old.txt"), "outside\n").expect("a file");
+    std::os::unix::fs::symlink(outside.path(), dir.join("folder")).expect("a link");
+    session.ends(10);
+    let refused = session.plan().take(true).await.expect_err("the link is in the way");
+    assert!(refused.starts_with("folder is where folder/old.txt must"), "{refused}");
+    assert_eq!(session.text("folder/old.txt").as_deref(), Some("outside\n"));
 }
 
 #[cfg(unix)]
@@ -275,4 +302,62 @@ fn a_link_stays_and_nothing_goes_through_one() {
         (vec![], vec!["file-link".to_owned(), "folder-link".to_owned()])
     );
     assert!(outside.path().join("a.txt").exists());
+}
+
+#[tokio::test]
+async fn what_goes_or_is_written_over_is_in_a_copy() {
+    let mut session = Session::new();
+    session.write("made.txt", "agent\n");
+    session.calls(3, "Write", "made.txt", false);
+    session.ends(10);
+    session.write("old.txt", "person\n");
+    let copies = || git::refs(session.dir(), &session.plan().copy).expect("checkpoints");
+    let back = WentBack {
+        files: 2,
+        stayed: vec![],
+    };
+    assert_eq!(session.plan().take(false).await, Ok(back.clone()));
+    assert_eq!(copies(), Vec::<String>::new(), "it only counts");
+    assert_eq!(session.plan().take(true).await, Ok(back));
+    assert_eq!(
+        (session.text("old.txt").as_deref(), session.text("made.txt")),
+        (Some("old\n"), None)
+    );
+    let copy = copies().pop().expect("a copy");
+    for (name, text) in [("old.txt", "person"), ("made.txt", "agent")] {
+        assert_eq!(
+            git::git(session.dir(), &["show", &format!("{copy}:{name}")]).as_deref(),
+            Ok(text)
+        );
+    }
+}
+
+#[tokio::test]
+async fn without_a_copy_nothing_changes() {
+    let session = Session::new();
+    session.write("old.txt", "person\n");
+    let mut plan = session.plan();
+    plan.copy = "refs/nexus/not a name".into();
+    let refused = plan.take(true).await.expect_err("no copy");
+    assert!(refused.starts_with("Nothing changed"), "{refused}");
+    assert_eq!(session.text("old.txt").as_deref(), Some("person\n"));
+}
+
+/// The snapshot takes no ignored file and no big one, so neither is in the copy.
+#[tokio::test]
+async fn a_file_that_the_copy_cannot_hold_stays_as_it_is() {
+    let session = Session::new();
+    for name in [".env", "big.bin"] {
+        session.write(name, "old\n");
+    }
+    session.checkpoint(0);
+    session.write(".gitignore", ".env\n");
+    session.write(".env", "person\n");
+    let big = std::fs::File::create(session.dir().join("big.bin")).expect("a file");
+    big.set_len(crate::checkpoint_scope::MAX_FILE + 1).expect("a big file");
+    let stayed = [".env", ".gitignore", "big.bin"].map(String::from).to_vec();
+    assert_eq!(session.plan().take(true).await, Ok(WentBack { files: 0, stayed }));
+    assert_eq!(session.text(".env").as_deref(), Some("person\n"));
+    let size = std::fs::metadata(session.dir().join("big.bin")).expect("a file").len();
+    assert!(size > crate::checkpoint_scope::MAX_FILE);
 }

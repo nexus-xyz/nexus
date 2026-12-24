@@ -2,7 +2,9 @@
 
 use uuid::Uuid;
 
-use super::{AcpProposalOrigin, AcpProposalSurface, Adapter, OwnerEpoch, STALE, Ticket, UNAVAILABLE, owner_epoch};
+use super::{
+    Access, AcpProposalOrigin, AcpProposalSurface, Adapter, OwnerEpoch, STALE, Ticket, UNAVAILABLE, owner_epoch,
+};
 
 /// A decline can affect only this pending ticket on the surface that showed it.
 pub struct AcpProposalDecline {
@@ -11,7 +13,7 @@ pub struct AcpProposalDecline {
     ticket: Ticket,
 }
 
-impl AcpProposalSurface {
+impl<A: Access> AcpProposalSurface<A> {
     pub async fn pending_decline(&self) -> Option<(AcpProposalOrigin, AcpProposalDecline)> {
         self.work(Adapter::pending_decline).await.ok().flatten()
     }
@@ -22,7 +24,7 @@ impl AcpProposalSurface {
     }
 }
 
-impl Adapter {
+impl<A: Access> Adapter<A> {
     pub(super) fn pending_decline(
         &self,
         surface: Uuid,
@@ -54,7 +56,7 @@ impl Adapter {
         }
 
         // The policy or installation can prevent a review. A decline still needs the exact pending ticket.
-        let _auth = super::SESSION_AUTH_TRANSITION.read().map_err(|_| UNAVAILABLE)?;
+        let _auth = self.setup.account_switch.read().map_err(|_| UNAVAILABLE)?;
         let control = self.control.lock().map_err(|_| UNAVAILABLE)?;
         let (_, active) = control.current().ok_or(STALE)?;
         if active.id != surface {

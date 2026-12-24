@@ -675,7 +675,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "agents" | "agentAccounts" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "mergeBack" | "agents" | "agentAccounts" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1760,7 +1760,7 @@ export type RestoreSessionFilesAnswer = {
   /** How many files changed, or would change. */
   files: number;
   /**
-   * New files that stay, for nothing shows that the agent made them as they are: their paths in the session's
+   * Files that stay as they are, for nothing shows that the agent made them so: their paths in the session's
    * folder, 200 at most. Without it, none stays.
    */
   stayed?: string[];
@@ -2098,7 +2098,7 @@ export type SessionMerge = {
   kind: SessionMergeKind;
   /** The session's branch. */
   branch: string;
-  /** The branch of its parent. */
+  /** The branch that has its work now: of its parent, or the one the session's branch was made from. */
   into: string;
   /** The merge commit. After `merged`. */
   commit?: string | null;

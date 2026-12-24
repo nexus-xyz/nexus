@@ -4,6 +4,9 @@
 //! new file is a `Write` call. A file that a command made, one that the person made, and one that changed after the
 //! agent's last turn with it all stay, for nothing shows that the agent made what is there now. Only plain files go: a
 //! link, and a repository inside the folder with all that is in it, stay whoever made them.
+//!
+//! What goes or is written over is in a copy that the session keeps with its checkpoints. A file that the copy cannot
+//! hold stays as it is.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -11,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::changes_source::{FILE_TOOLS, checkpoint_prefix, turn_refs};
 use crate::event::{StoredEvent, WbEvent};
 use crate::git::{self, RevertStep};
-use crate::{Result, Workbench};
+use crate::{Result, Workbench, now_ms};
 
 /// What putting the files back did, or would do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -28,15 +31,31 @@ pub(crate) struct PlanBack {
     pub target: String,
     /// The prefix of the session's checkpoints.
     pub checkpoints: String,
+    /// The name that the copy of the files gets.
+    pub copy: String,
     pub made: HashMap<String, Made>,
+}
+
+/// What putting the files back would do.
+pub(crate) struct Going {
+    /// The snapshot of the files as they are now.
+    pub now: String,
+    pub steps: Vec<RevertStep>,
+    pub stayed: Vec<String>,
 }
 
 impl PlanBack {
     /// Puts the files back. Not `now`: only says what that would do.
     pub(crate) async fn take(self, now: bool) -> Result<WentBack> {
         let taken = nexus_task::spawn_blocking(move || {
-            let (steps, stayed) = self.read()?;
-            if now {
+            let Going {
+                now: copy,
+                steps,
+                stayed,
+            } = self.read()?;
+            if now && !steps.is_empty() {
+                git::set_ref(&self.dir, &self.copy, &copy)
+                    .map_err(|error| format!("Nothing changed, because no copy of the files could be kept: {error}"))?;
                 git::take_steps(&self.dir, &self.target, &steps)?;
             }
             let files = u32::try_from(steps.len()).unwrap_or(u32::MAX);
@@ -45,13 +64,14 @@ impl PlanBack {
         taken.await.map_err(|error| error.to_string())?
     }
 
-    /// What changes, and which new files stay. An error when one of those is where an older file must come back.
-    pub(crate) fn read(&self) -> Result<(Vec<RevertStep>, Vec<String>)> {
-        let mut steps = git::revert_steps(&self.dir, &self.target)?;
+    /// What changes, and which files stay. An error when one of those is where an older file must come back.
+    pub(crate) fn read(&self) -> Result<Going> {
+        let now = git::snapshot(&self.dir)?;
+        let mut steps = git::revert_steps(&self.dir, &now, &self.target)?;
         let names = git::refs(&self.dir, &self.checkpoints)?;
         let stayed = keep_others(&self.dir, &names, &mut steps, &self.made)?;
         match in_the_way(&self.dir, &steps) {
-            None => Ok((steps, stayed)),
+            None => Ok(Going { now, steps, stayed }),
             Some((blocks, path)) => Err(format!(
                 "{} is where {path} must come back, and nothing shows that the agent made it. Nothing changed. Move it, \
                  then try again.",
@@ -64,12 +84,17 @@ impl PlanBack {
 impl Workbench {
     pub(crate) fn plan_back(&self, thread_id: &str, turn: i64) -> Result<PlanBack> {
         let (dir, target) = self.revert_target(thread_id, turn)?;
-        let made = made(&self.reader().events_after(thread_id, 0)?, turn, &dir);
+        let events = self.reader().events_after(thread_id, 0)?;
+        let made = made(&events, turn, &dir);
         let checkpoints = checkpoint_prefix(thread_id);
+        // Named apart from turn ends (a letter after the number), and from the copy of a try that failed.
+        let last = events.last().map_or(turn, |event| event.seq);
+        let copy = format!("{checkpoints}{last:010}k{}", now_ms());
         Ok(PlanBack {
             dir,
             target,
             checkpoints,
+            copy,
             made,
         })
     }
@@ -171,8 +196,9 @@ fn inside(path: &str, dir: &Path) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// Takes the new files that must stay out of `steps`, and answers their paths. `names`: the session's checkpoints,
-/// sorted. A file goes when the checkpoint before its first turn did not have it, and it is as its last turn left it.
+/// Takes the files that must stay out of `steps`, and answers their paths. `names`: the session's checkpoints, sorted. A
+/// new file goes when the checkpoint before its first turn did not have it, and it is as its last turn left it. An older
+/// one comes back, unless something is there that the snapshot of now does not have.
 pub(crate) fn keep_others(
     dir: &Path,
     names: &[String],
@@ -203,8 +229,10 @@ pub(crate) fn keep_others(
         as_left.extend(git::entries(dir, checkpoint, paths)?);
     }
     let goes = |step: &RevertStep| {
-        step.kept
-            || step.is_plain_file()
+        let unseen = || step.is_missing() && a_file_of(dir, Path::new(&step.path));
+        step.kept && !unseen()
+            || !step.kept
+                && step.is_plain_file()
                 && repository_over(dir, Path::new(&step.path)).is_none()
                 && !was_there.contains_key(&step.path)
                 && as_left.get(&step.path) == Some(&step.now)
@@ -216,6 +244,18 @@ pub(crate) fn keep_others(
         .collect();
     steps.retain(|step| goes(step));
     Ok(stays)
+}
+
+fn a_file_at(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|there| !there.is_dir())
+}
+
+/// There is a file at `path`, and it is one of `dir`'s own: not in a repository inside it, and not behind a link.
+fn a_file_of(dir: &Path, path: &Path) -> bool {
+    let mut above = path.ancestors().skip(1).filter(|folder| !folder.as_os_str().is_empty());
+    a_file_at(&dir.join(path))
+        && repository_over(dir, path).is_none()
+        && above.all(|folder| std::fs::symlink_metadata(dir.join(folder)).is_ok_and(|there| there.is_dir()))
 }
 
 /// The folder over `path` in `dir` that is a repository of its own, or a worktree or a submodule.
@@ -244,9 +284,7 @@ fn in_the_way<'a>(dir: &Path, steps: &'a [RevertStep]) -> Option<(PathBuf, &'a s
         }
         let blocks = match step.repository {
             // git leaves the folder of a repository as it is, and makes one where there is none.
-            true => std::fs::symlink_metadata(dir.join(path))
-                .is_ok_and(|there| !there.is_dir())
-                .then(|| path.to_path_buf()),
+            true => a_file_at(&dir.join(path)).then(|| path.to_path_buf()),
             false => a_file_in(dir, path, &gone),
         };
         Some((blocks?, step.path.as_str()))

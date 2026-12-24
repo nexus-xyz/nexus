@@ -98,7 +98,7 @@ pub struct RestoreSessionFilesArgs {
 pub struct RestoreSessionFilesAnswer {
     /// How many files changed, or would change.
     pub files: u32,
-    /// New files that stay, for nothing shows that the agent made them as they are: their paths in the session's
+    /// Files that stay as they are, for nothing shows that the agent made them so: their paths in the session's
     /// folder, 200 at most. Without it, none stays.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stayed: Vec<String>,

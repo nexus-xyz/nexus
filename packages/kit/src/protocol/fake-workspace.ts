@@ -28,6 +28,8 @@ interface Repo {
   branch: string;
   branches: string[];
   commits: { view: JsonObject; changed: Change[] }[];
+  /** In a worktree of the session's own: the branch it was made from, and how many of the commits that one has. */
+  own?: { base: string; has: number };
 }
 
 /** Which changes an app asks for: the `against` and `repo` of its call. */
@@ -344,16 +346,48 @@ export class FakeWorkspace {
       repositories.sort((a, b) => Number(a.clean) - Number(b.clean));
       return { ...none, repositories: repositories.map(({ view }) => view) };
     }
-    const [, { branch, branches, commits }] = found;
+    const [, { branch, branches, commits, own }] = found;
     return {
       repository: true,
       branch,
-      branches,
+      branches: own ? [] : branches,
       ...(branch !== "main" && { baseBranch: "main" }),
+      ...(own && { base: { name: own.base, ahead: commits.length - own.has, behind: 0 } }),
       uncommitted: total(this.changes({ against: HEAD, repo }, false)),
       commits: commits.map(({ view }) => view),
       pullRequests: [],
     };
+  }
+
+  get ownBranch(): Repo["own"] {
+    return this.repos.get("")?.own;
+  }
+
+  /** The session's folder is a worktree from now on, on a branch of its own. */
+  moveToOwnBranch(branch: string): void {
+    const repo = this.repos.get("");
+    if (!repo) {
+      throw new Refusal("invalid_request", "Only a project at the top of a git repository can move a session into a worktree.");
+    }
+    repo.own = { base: repo.branch, has: repo.commits.length };
+    switchTo(repo, branch);
+  }
+
+  /**
+   * `finishSession` `merge` for a session with a branch of its own. The branch it was made from never changes in the
+   * fake, so nothing conflicts.
+   */
+  mergeBack(): JsonObject {
+    const repo = this.repos.get("");
+    if (!repo?.own) {
+      throw new Refusal("invalid_request", "This session has no branch of its own to merge: it works in its project's folder.");
+    }
+    const left = this.compared({ against: HEAD }, false).length;
+    if (left > 0) throw new Refusal("invalid_request", `The session left work it did not commit in ${left} files.`);
+    const { branch, commits, own } = repo;
+    if (own.has === commits.length) return { kind: "upToDate", branch, into: own.base };
+    own.has = commits.length;
+    return { kind: "merged", branch, into: own.base, commit: commits[0]?.view.id ?? null };
   }
 
   runGit(action: JsonObject, name: string | undefined, at: string): void {
