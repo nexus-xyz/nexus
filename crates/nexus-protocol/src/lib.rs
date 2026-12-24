@@ -35,6 +35,7 @@
 pub mod agent_work;
 pub mod agents;
 pub mod args;
+pub mod cancel_start;
 pub mod compat;
 pub mod conformance;
 pub mod delete_file;

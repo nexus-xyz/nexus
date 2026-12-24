@@ -52,6 +52,11 @@ const SKIPPED: &[(&str, &str)] = &[
     ("delete-file-owner-only", GUEST),
     ("agent-work-owner-only", GUEST),
     (
+        "cancel-start",
+        "only a cloud session's start costs a machine, and an engine has none",
+    ),
+    ("cancel-start-owner-only", GUEST),
+    (
         "agents",
         "the host reads the agents of its own computer (agents_tests.rs plays them)",
     ),

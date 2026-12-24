@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use crate::agent_work::*;
 use crate::agents::*;
 use crate::args::*;
+use crate::cancel_start::*;
 use crate::delete_file::*;
 use crate::engine_settings::*;
 use crate::extras::*;
@@ -150,6 +151,7 @@ const WORKSPACE_EXTRAS: Option<&str> = Some("workspaceExtras");
 const AGENT_WORK: Option<&str> = Some("agentWork");
 const PULL_REQUESTS: Option<&str> = Some("pullRequests");
 const DELETE_FILE: Option<&str> = Some("deleteFile");
+const CANCEL_START: Option<&str> = Some("cancelStart");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
 const PROJECTS: Option<&str> = Some("projects");
@@ -389,6 +391,10 @@ operations! {
     /// Deletes a session and its events.
     DeleteSession = "deleteSession" (DeleteSessionArgs => DeleteSessionAnswer) {
         scope: None, level: Internal, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
+    }
+    /// Ends the start of a cloud session before its agent has the first message. Nothing of the session stays.
+    CancelSessionStart = "cancelSessionStart" (CancelSessionStartArgs => Empty) {
+        scope: None, level: Internal, servers: Gateway, feature: CANCEL_START, changes_state: true, pushes: []
     }
     /// Starts a fork, a side chat or a subsession of a session.
     StartFromSession = "startFromSession" (StartFromSessionArgs => RowAnswer) {

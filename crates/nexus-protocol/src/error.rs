@@ -250,6 +250,11 @@ pub const CODES: &[CodeInfo] = &[
         "The session stopped or failed. It takes no more commands.",
     ),
     code(
+        "session_started",
+        "invalid_request_error",
+        "The session's agent has its first message, so there is no start left to end. Nothing changed.",
+    ),
+    code(
         "host_offline",
         "server_error",
         "Gateway cannot reach the session's machine now.",

@@ -661,6 +661,8 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "start/03-narrowed",
     "start/04-create",
     "start/05-no-project",
+    "start/07-cancel-start",
+    "start/08-cancel-start-owner-only",
     "terminals/01-shell",
     "terminals/02-resume",
     "terminals/03-kept-bytes",
