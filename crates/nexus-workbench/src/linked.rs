@@ -17,7 +17,7 @@ mod list_projects;
 pub mod local_child;
 mod loop_guard;
 pub mod merge;
-mod merge_back;
+pub(crate) mod merge_back;
 pub mod merged;
 pub mod messages;
 pub(crate) use messages::MessageTiming;

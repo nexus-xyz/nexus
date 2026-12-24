@@ -5228,7 +5228,7 @@ impl Workbench {
             return Err("A session with its own worktree keeps its branch.".into());
         }
         let dir = self.git_folder(thread_id, repo)?;
-        if self.agents_work_in(&record.summary.project_id, &dir)? {
+        if linked::merge_back::agents_work_in(self, &record.summary.project_id, &dir)? {
             return Err("Wait for the agents in this folder to finish their turns.".into());
         }
         let name = name.to_string();

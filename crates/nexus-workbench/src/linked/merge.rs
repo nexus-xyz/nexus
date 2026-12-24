@@ -82,6 +82,12 @@ pub(super) struct Target {
 }
 
 impl Workbench {
+    /// Merges the branch of session `id`, which has no parent, into the one it was made from. What it refuses changes
+    /// nothing. See the module `merge_back`.
+    pub async fn merge_back(&self, id: &str) -> Result<MergeOutcome> {
+        super::merge_back::merge_back(self, id).await
+    }
+
     /// Merges subsession `child_id`'s branch into the branch checked out where its parent works: the parent's
     /// worktree, else the repository the subsession's worktree was made from (its project's folder, or the repository
     /// chosen in a folder of several). Refusals change nothing; a conflict is aborted. See the module's doc.

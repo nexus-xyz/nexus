@@ -14,79 +14,77 @@ use crate::linked::merge::{MergeOutcome, Target, merge_into};
 use crate::store::ThreadRecord;
 use crate::{Result, Workbench, git, overlaps};
 
-impl Workbench {
-    /// Merges the branch of session `id`, which has no parent, into the one it was made from. What it refuses changes
-    /// nothing. See the module's doc.
-    pub async fn merge_back(&self, id: &str) -> Result<MergeOutcome> {
-        self.checkpoint_written(id).await;
-        let (target, recorded) = self.merge_back_target(&self.record(id)?)?;
-        let outcome = nexus_task::spawn_blocking(move || {
-            on_its_own_branch(&target)?;
-            let onto = Some(made_from(&target.dir, &target.branch, &recorded)?);
-            merge_into(&Target { onto, ..target })
-        })
-        .await
-        .map_err(|error| error.to_string())??;
-        if let MergeOutcome::Merged { branch, into, .. } = &outcome {
-            let notice = WbEvent::notice(format!("Merged {branch} into {into} on this computer."));
-            if let Err(error) = self.append(id, notice) {
-                eprintln!("nexus-workbench: {id}: {error}");
-            }
+/// Merges the branch of session `id`, which has no parent, into the one it was made from. What it refuses changes
+/// nothing. See the module's doc.
+pub(super) async fn merge_back(workbench: &Workbench, id: &str) -> Result<MergeOutcome> {
+    workbench.checkpoint_written(id).await;
+    let (target, recorded) = target_of(workbench, &workbench.record(id)?)?;
+    let outcome = nexus_task::spawn_blocking(move || {
+        on_its_own_branch(&target)?;
+        let onto = Some(made_from(&target.dir, &target.branch, &recorded)?);
+        merge_into(&Target { onto, ..target })
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    if let MergeOutcome::Merged { branch, into, .. } = &outcome {
+        let notice = WbEvent::notice(format!("Merged {branch} into {into} on this computer."));
+        if let Err(error) = workbench.append(id, notice) {
+            eprintln!("nexus-workbench: {id}: {error}");
         }
-        Ok(outcome)
     }
+    Ok(outcome)
+}
 
-    /// Whether an agent is mid-turn in this project's folder, or in another project whose folder holds `dir` or sits
-    /// inside it (a repository that is also its own project): it would see its files change under it.
-    pub(crate) fn agents_work_in(&self, project_id: &str, dir: &Path) -> Result<bool> {
-        Ok(self.threads()?.iter().any(|thread| {
-            thread.worktree.is_none()
-                && self.is_live(&thread.id)
-                && thread.status != ThreadStatus::Idle
-                && (thread.project_id == project_id
-                    || self
-                        .record(&thread.id)
-                        .ok()
-                        .and_then(|other| self.workdir(&other))
-                        .is_some_and(|folder| overlaps(&folder, dir)))
-        }))
-    }
+/// Whether an agent is mid-turn in this project's folder, or in another project whose folder holds `dir` or sits
+/// inside it (a repository that is also its own project): it would see its files change under it.
+pub(crate) fn agents_work_in(workbench: &Workbench, project_id: &str, dir: &Path) -> Result<bool> {
+    Ok(workbench.threads()?.iter().any(|thread| {
+        thread.worktree.is_none()
+            && workbench.is_live(&thread.id)
+            && thread.status != ThreadStatus::Idle
+            && (thread.project_id == project_id
+                || workbench
+                    .record(&thread.id)
+                    .ok()
+                    .and_then(|other| workbench.workdir(&other))
+                    .is_some_and(|folder| overlaps(&folder, dir)))
+    }))
+}
 
-    /// Checks what git can not tell, and finds where the merge goes, and what the worktree was made from.
-    fn merge_back_target(&self, session: &ThreadRecord) -> Result<(Target, String)> {
-        let summary = &session.summary;
-        let worktree = summary
-            .worktree
-            .as_ref()
-            .filter(|_| !summary.side_chat)
-            .ok_or_else(|| {
-                "This session has no branch of its own to merge: it works in its project's folder.".to_string()
-            })?;
-        if worktree.review.is_some() {
-            return Err("This session reviews a pull request: it has no branch of its own to merge.".into());
-        }
-        if self.in_turn(&summary.id)? {
-            return Err("The agent is still working. Wait for its turn to end, or stop it, then merge.".into());
-        }
-        let project = self
-            .store()
-            .project(&summary.project_id)?
-            .ok_or_else(|| "This session's project is no longer open.".to_string())?;
-        let dir = crate::worktree_repo(Path::new(&project.path), Path::new(&worktree.path));
-        if self.agents_work_in(&summary.project_id, &dir)? {
-            return Err("Another agent works in the project's folder. Wait for its turn to end, then merge.".into());
-        }
-        let target = Target {
-            message: format!("Merge \"{}\" ({})", summary.title, worktree.branch),
-            dir,
-            branch: worktree.branch.clone(),
-            child_dir: (!worktree.removed).then(|| PathBuf::from(&worktree.path)),
-            title: summary.title.clone(),
-            folder: "The project's folder",
-            onto: None,
-        };
-        Ok((target, worktree.base.clone()))
+/// Checks what git can not tell, and finds where the merge goes, and what the worktree was made from.
+fn target_of(workbench: &Workbench, session: &ThreadRecord) -> Result<(Target, String)> {
+    let summary = &session.summary;
+    let worktree = summary
+        .worktree
+        .as_ref()
+        .filter(|_| !summary.side_chat)
+        .ok_or_else(|| {
+            "This session has no branch of its own to merge: it works in its project's folder.".to_string()
+        })?;
+    if worktree.review.is_some() {
+        return Err("This session reviews a pull request: it has no branch of its own to merge.".into());
     }
+    if workbench.in_turn(&summary.id)? {
+        return Err("The agent is still working. Wait for its turn to end, or stop it, then merge.".into());
+    }
+    let project = workbench
+        .store()
+        .project(&summary.project_id)?
+        .ok_or_else(|| "This session's project is no longer open.".to_string())?;
+    let dir = crate::worktree_repo(Path::new(&project.path), Path::new(&worktree.path));
+    if agents_work_in(workbench, &summary.project_id, &dir)? {
+        return Err("Another agent works in the project's folder. Wait for its turn to end, then merge.".into());
+    }
+    let target = Target {
+        message: format!("Merge \"{}\" ({})", summary.title, worktree.branch),
+        dir,
+        branch: worktree.branch.clone(),
+        child_dir: (!worktree.removed).then(|| PathBuf::from(&worktree.path)),
+        title: summary.title.clone(),
+        folder: "The project's folder",
+        onto: None,
+    };
+    Ok((target, worktree.base.clone()))
 }
 
 /// Refuses when the session's folder left the session's branch: its later work would be missing from the merge.
