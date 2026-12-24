@@ -617,4 +617,5 @@ fn owner_epoch(authority: &Authority) -> OwnerEpoch {
 }
 
 #[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "moved whole from a crate without this lint")]
 mod tests;
