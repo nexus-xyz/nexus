@@ -1345,3 +1345,94 @@ async fn agy_follows_its_switch(name: &str, named: bool) {
     drop(app);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Nobody but the service reads the plans: the app only names the settings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_moves_off_a_login_that_is_near_its_limit() {
+    assert_eq!(first_account("svc-limit", &json!({}), "a_2").await, "a_2");
+}
+
+/// The app signs the service in without its accounts, so they come from the settings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_starts_on_the_account_that_its_organization_chose() {
+    let settings =
+        json!({ "claudeAccount": "a_1", "orgAccounts": { "acme": { "claude": "a_2" } }, "rotateAccounts": false });
+    assert_eq!(first_account("svc-org-account", &settings, "a_1").await, "a_2");
+}
+
+/// The account that the first session of a service with `settings` runs on. Claude Code's own login and its accounts
+/// `a_1` and `a_2` have used 97% of a limit, and `room` 5%.
+async fn first_account(name: &str, settings: &Value, room: &str) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = common::root(name);
+    let gateway = Gateway::start().await;
+    let (claude, record) = (root.join("claude"), root.join("accounts"));
+    // It answers the plan's questions itself, and leaves a session to the stand-in.
+    let script = format!(
+        r#"#!/bin/sh
+case "$*" in
+*--no-session-persistence*)
+    case "$CLAUDE_CONFIG_DIR" in */{room}) used=5 ;; *) used=97 ;; esac
+    answer() {{ echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"'$1'","response":'$2'}}}}'; }}
+    while read -r asked; do
+        case "$asked" in
+        *get_usage*) answer usage '{{"rate_limits_available":true,"rate_limits":{{"five_hour":{{"utilization":'$used'}}}}}}' ;;
+        *) answer init '{{"account":{{"email":"ana@acme.test","subscriptionType":"max"}}}}' ;;
+        esac
+    done
+    exit ;;
+*--input-format*) echo "$CLAUDE_CONFIG_DIR" >> '{record}' ;;
+esac
+exec '{fake}' "$@"
+"#,
+        record = record.display(),
+        fake = env!("CARGO_BIN_EXE_fake-claude"),
+    );
+    std::fs::write(&claude, script).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap_or_else(|e| panic!("{e}"));
+    for account in ["a_1", "a_2"] {
+        std::fs::create_dir_all(root.join("data/accounts/claude").join(account)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let file = root.join("named/settings.json");
+    std::fs::create_dir_all(root.join("named")).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&file, settings.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let mut local = service(&root, &gateway.url, Duration::from_secs(600), None);
+    local
+        .env
+        .push(("NEXUS_CLAUDE_BIN".into(), claude.to_string_lossy().into_owned()));
+    // Never the login of the person who runs the test.
+    let own = root.join("home/.claude").to_string_lossy().into_owned();
+    local.env.push(("CLAUDE_CONFIG_DIR".into(), own));
+    local
+        .command
+        .extend(["--settings".into(), file.to_string_lossy().into_owned()]);
+    let _stop = StopService(local.clone());
+    let (app, _heard, _view) = connected(&local).await;
+    let repo = root.join("repo");
+    let _ = std::fs::create_dir_all(&repo);
+    let project = call(&app, "wb_project_add", json!({ "path": repo })).await;
+    call(
+        &app,
+        "wb_thread_create",
+        json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": "subscription", "text": "hello", "images": [], "worktree": null,
+        }),
+    )
+    .await;
+    let account = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let seen = std::fs::read_to_string(&record).unwrap_or_default();
+            if let Some((folder, _)) = seen.split_once('\n') {
+                return folder.rsplit('/').next().unwrap_or_default().to_string();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no session started"));
+    drop(app);
+    let _ = std::fs::remove_dir_all(&root);
+    account
+}
