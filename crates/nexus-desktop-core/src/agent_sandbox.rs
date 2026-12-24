@@ -114,6 +114,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use nexus_workbench::agent_sandbox::Policy;
+use nexus_workbench::event::{SessionAgent, SessionKind};
+
 /// The switch: `on`, `1` or `true`. Off, which is the default, agents start as before.
 pub const FLAG: &str = "NEXUS_DESKTOP_AGENT_SANDBOX";
 
@@ -169,8 +172,22 @@ pub struct Plan {
 /// Whether `agent` starts outside the sandbox on `os`. macOS does not start a Seatbelt sandbox inside another, and
 /// Codex runs each shell command under a Seatbelt profile of its own: inside this one, none would start. So Codex on
 /// macOS keeps only its own sandbox.
-pub fn left_out(os: Os, agent: nexus_workbench::event::SessionAgent) -> bool {
-    os == Os::Mac && agent == nexus_workbench::event::SessionAgent::Codex
+pub fn left_out(os: Os, agent: SessionAgent) -> bool {
+    os == Os::Mac && agent == SessionAgent::Codex
+}
+
+/// The policy for `agent` on `os`. Nexus's own agent runs outside the sandbox.
+pub fn sandbox_policy(enabled: bool, os: Os, agent: SessionAgent) -> Policy {
+    if !enabled || agent.kind() == SessionKind::Nexus || left_out(os, agent) {
+        Policy::Exempt
+    } else {
+        Policy::Desktop
+    }
+}
+
+/// The policy for `agent` in this process, on this system.
+pub fn this_policy(agent: SessionAgent) -> Policy {
+    sandbox_policy(enabled(), Os::this(), agent)
 }
 
 /// The folder where the desktop app keeps the secrets a person types into a `request_secret` card, one folder per

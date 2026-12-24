@@ -29,7 +29,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use nexus_desktop_core::agent_sandbox::{self as policy, Os, Plan};
+use nexus_desktop_core::agent_sandbox::{self as policy, Os, Plan, this_policy as classify};
 use nexus_desktop_mcp::secret_request::FOLDER;
 use nexus_workbench::agent_sandbox::{Policy, Use};
 use nexus_workbench::event::{SessionAgent, SessionKind};
@@ -253,18 +253,6 @@ fn ensure_directory(path: &Path, create: bool) -> io::Result<()> {
             Ok(_) => format!("The sandbox needs a directory at {}.", path.display()),
             Err(error) => format!("The sandbox cannot prepare {}. {error}", path.display()),
         })),
-    }
-}
-
-fn classify(agent: SessionAgent) -> Policy {
-    sandbox_policy(policy::enabled(), Os::this(), agent)
-}
-
-fn sandbox_policy(enabled: bool, os: Os, agent: SessionAgent) -> Policy {
-    if !enabled || agent.kind() == SessionKind::Nexus || policy::left_out(os, agent) {
-        Policy::Exempt
-    } else {
-        Policy::Desktop
     }
 }
 
