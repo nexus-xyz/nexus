@@ -99,8 +99,14 @@ pub fn line_boxes(glyphs: &[PageGlyph], a: usize, b: usize) -> Vec<[f32; 4]> {
     let mut boxes: Vec<[f32; 4]> = Vec::new();
     let mut last: Option<&PageGlyph> = None;
     for glyph in glyphs.iter().take(end + 1).skip(start) {
+        // A mark drawn as a glyph of its own (a comma below, a combining accent) sits inside the line it marks, though
+        // its box alone reads as a line of its own: it joins the line, rather than tinting over it a second time.
+        let within = |line: &[f32; 4]| {
+            let middle = (glyph.rect[1] + glyph.rect[3]) / 2.;
+            middle > line[1] && middle < line[3] && glyph.rect[0] < line[2]
+        };
         match (boxes.last_mut(), last) {
-            (Some(line), Some(before)) if !new_line(before, glyph) => {
+            (Some(line), Some(before)) if !new_line(before, glyph) || within(line) => {
                 line[0] = line[0].min(glyph.rect[0]);
                 line[1] = line[1].min(glyph.rect[1]);
                 line[2] = line[2].max(glyph.rect[2]);
@@ -462,6 +468,20 @@ mod tests {
         assert_eq!(boxes.len(), 2);
         assert_eq!(boxes[0], [80., 0., 120., 12.]);
         assert_eq!(boxes[1], [0., 20., 80., 32.]);
+    }
+
+    #[test]
+    fn a_comma_below_drawn_as_its_own_glyph_joins_its_line_and_is_tinted_once() {
+        // "Oneaţă": the comma under the t is a glyph of its own, low in the line, over the t.
+        let mut glyphs = line("Oneat", 0., 0.);
+        glyphs.push(PageGlyph {
+            text: "\u{326}".into(),
+            rect: [42., 8., 47., 14.],
+            em: 12.,
+        });
+        glyphs.extend(line("a", 50., 0.));
+        let boxes = line_boxes(&glyphs, 0, glyphs.len() - 1);
+        assert_eq!(boxes, vec![[0., 0., 60., 14.]]);
     }
 
     /// How tall the test pages are: 800 px, so their top and bottom bands end 120 px in.
