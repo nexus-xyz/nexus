@@ -246,7 +246,7 @@ impl Client {
 
     /// Connects now instead of after the wait, or again after [`Status::Stopped`]. Call it when the computer wakes,
     /// the network returns or the person signs in. While connected it asks the server for a sign of life, and connects
-    /// again when nothing comes within 5 seconds: a socket that died during sleep still looks open.
+    /// again when nothing comes within 1.5 seconds: a socket that died during sleep still looks open.
     pub fn reconnect(&self) {
         let _ = self.commands.unbounded_send(Command::Reconnect);
     }

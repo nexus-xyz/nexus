@@ -185,7 +185,11 @@ impl<'a> Turns<'a> {
     pub(super) fn complete(&mut self, error: Option<String>, interrupted: bool) -> LiveResult<()> {
         if self.active.is_none() {
             if let Some(text) = error {
-                self.event(WbEvent::Error { text, detail: None })?;
+                self.event(WbEvent::Error {
+                    text,
+                    detail: None,
+                    code: None,
+                })?;
             }
             return Ok(());
         }
@@ -256,7 +260,11 @@ impl<'a> Turns<'a> {
         if let Some(turn) = self.active.take() {
             events.push(turn.ended(error, true));
         } else if let Some(text) = error {
-            events.push(WbEvent::Error { text, detail: None });
+            events.push(WbEvent::Error {
+                text,
+                detail: None,
+                code: None,
+            });
         }
         let sequences = self.wb.custom_acp_history().finish_with_events(
             self.run,

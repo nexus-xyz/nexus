@@ -602,6 +602,9 @@ Rules:
 - A failed turn can give its reason twice: as the `error` of its `turnEnd`, and in an `error` event after it.
   That event then carries the `turn` that ended. Show one of them: the event also has the `detail`.
   An `error` event outside a turn has no `turn`, and says something else.
+- An `error` event can have a `code`: a stable word, so an app can say it in its own words. Read an unknown one as none.
+  `agent_sandbox_unavailable`: the person turned the agent sandbox on, and the agent did not start because the
+  sandbox could not hold it.
 - A `notice` is for the person. With `"audience": "developer"` it is about how Nexus works inside, and the person can do
   nothing about it: an app may leave it out. Read an unknown `audience` as the person.
 - A server that keeps a chat as messages sends `messageId` beside `seq`, `at` and `turn`.
@@ -998,10 +1001,15 @@ them.
 - To read an agent, the server starts it and asks. This can take seconds. `checking` says that it does this now.
   Until then the values are those of the last read. Without `checkedAt` there was none.
 - The server reads the agents again now and then while an app watches. `checkAgents` reads them at once.
-- An account's `id` goes in the `account` of `configureSession`, and in the `planAccount` of a start. The empty id is the agent's own sign-in.
+- An account's `id` goes in the `account` of `configureSession`, and in the `planAccount` of a start.
+  The empty id is the agent's own sign-in.
+- Only some agents move a session that has started. They have `moveSession` in `can`.
+  Any other agent keeps one account for the whole session, and `configureSession` refuses another.
+  An older server never lists it, so offer no such control there.
 - `limits` is empty when the plan reports none, or when `problem` says why the server could not read it.
 
 Under the `agentAccounts` feature, the app also changes them. `can` says what works for each agent.
+Without the feature, `can` has `moveSession` at most.
 The engine of a person's own computer offers it only to an app on that computer, not to one that comes through Gateway.
 
 `signInAgent` starts the agent's own sign-in, and answers its id. The rest comes in the agent's `signIn`:
@@ -1316,6 +1324,10 @@ An error is the object that Gateway's REST API returns under `error`:
 - The server closes a connection that reads nothing, or answers no ping, for `limits.quietTimeoutMs`.
 - A browser cannot see pings. An app that receives nothing for longer than the ping interval calls `ping`.
   With no answer within `limits.pingIntervalMs`, it reconnects.
+- An app may ask sooner. Both clients call `ping` when a call waits and nothing came for 2 seconds.
+  With nothing at all in the next 3 seconds, they reconnect. After the computer wakes they wait 1.5 seconds.
+  A server answers `ping` also while other calls run. Do not go lower: one lost packet can hold a good connection for a second.
+  On a slow line one large message can take longer. So after such a reconnect, wait the whole `limits.pingIntervalMs` once.
 
 ## Compatibility
 

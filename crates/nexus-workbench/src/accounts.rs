@@ -473,6 +473,13 @@ impl crate::Workbench {
     }
 }
 
+/// Whether a session of `agent` on its plan can go on with another account once it has started.
+pub fn moves_sessions(agent: SessionAgent) -> bool {
+    harness(agent)
+        .accounts()
+        .is_some_and(|folders| folders.moves_running_session)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -239,6 +239,7 @@ pub fn main(args: &[String]) -> i32 {
     if let Some(path) = options.settings.clone() {
         follow_settings(path);
     }
+    crate::person_sandbox::apply();
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -334,24 +335,20 @@ pub(crate) fn secrets() -> Option<&'static nexus_desktop_core::secrets::Vault> {
     std::sync::OnceLock::get(&SECRETS)
 }
 
-/// Runs the service with the settings at `path`, for an app whose binary set nothing: subsessions, hooks, MCP
-/// servers and the agents' switches come from there, as with the Nexus app's own.
+/// Runs the service with the settings at `path`, for an app whose binary set nothing: subsessions, hooks and MCP servers
+/// come from there, as with the Nexus app's own, and so does Antigravity's switch ([`crate::person_sandbox`]).
 fn follow_settings(path: PathBuf) {
     set_hooks(Arc::new(nexus_desktop_core::hooks::FromSettings {
         path: path.clone(),
         notifier: None,
     }));
     let _ = SECRETS.set(crate::own_mcp::vault(&path));
-    let file = SettingsFile { path };
-    set_antigravity_sandbox(Arc::new({
-        let file = file.clone();
-        move || file.load().antigravity_sandboxed()
-    }));
-    set_settings(file);
+    set_settings(SettingsFile { path });
 }
 
-/// Settings › Agents › Antigravity's Sandbox switch, as the app's binary reads it before [`main`] (its settings.json).
-/// The service asks each time agy starts, as the app does. A server's host sets no reader.
+/// Settings › Agents › Antigravity's Sandbox switch, from the shared settings.json. The app's binary sets
+/// its reader before [`main`], which otherwise sets its own ([`crate::person_sandbox`]). The service asks each time agy
+/// starts, as the app does. A server's host sets no reader.
 static ANTIGRAVITY_SANDBOX: std::sync::OnceLock<Arc<dyn Fn() -> bool + Send + Sync>> = std::sync::OnceLock::new();
 
 /// Sets how the service reads the Antigravity Sandbox switch, once, before [`main`].
@@ -359,7 +356,7 @@ pub fn set_antigravity_sandbox(read: Arc<dyn Fn() -> bool + Send + Sync>) {
     let _ = ANTIGRAVITY_SANDBOX.set(read);
 }
 
-/// The Antigravity Sandbox switch now; off when the app's binary set no reader.
+/// The Antigravity Sandbox switch now; off on a server, which has no reader.
 pub(crate) fn antigravity_sandbox() -> bool {
     // Called as OnceLock::get: the desktop API inventory reads a method named get as a Gateway call.
     std::sync::OnceLock::get(&ANTIGRAVITY_SANDBOX).is_some_and(|read| read())

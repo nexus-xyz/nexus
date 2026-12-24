@@ -10,6 +10,21 @@ use std::time::Instant;
 use crate::event::{NoticeKind, SessionAgent};
 use crate::process::Spawn;
 
+/// The code of a launch that the agent sandbox stopped, in the `error` event: an app has its own words for it.
+pub const UNAVAILABLE: &str = "agent_sandbox_unavailable";
+
+/// Why a hook could not start an agent in the sandbox, for the person. The session's `error` event has [`UNAVAILABLE`].
+#[derive(Debug)]
+pub struct Unavailable(pub String);
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unavailable {}
+
 /// The policy selected for an agent launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {

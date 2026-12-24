@@ -2840,7 +2840,8 @@
         "signOut",
         "startOn",
         "switchAccounts",
-        "useReset"
+        "useReset",
+        "moveSession"
       ],
       "x-nexus-open": true
     },
@@ -3211,7 +3212,7 @@
           "items": {
             "$ref": "#/$defs/AgentAbility"
           },
-          "description": "What this server can do for the agent now. Only from a server with the `agentAccounts` feature."
+          "description": "What this server can do for the agent now. Without the `agentAccounts` feature it has `moveSession` at most."
         },
         "signIn": {
           "anyOf": [

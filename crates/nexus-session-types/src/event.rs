@@ -1488,6 +1488,9 @@ pub enum WbEvent {
     Error {
         text: String,
         detail: Option<String>,
+        /// Why, as a stable word that code can act on. None: `text` says it all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
     },
 }
 
