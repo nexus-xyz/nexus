@@ -2162,7 +2162,8 @@ impl Workbench {
         self.put_cursors(thread_id, true)
     }
 
-    /// After a restore was taken back: what the agent read in the turns that are back counts as read again.
+    /// After a restore was taken back: what the agent read in the turns that are back counts as read again. Never more
+    /// than counted as read before the restore: a frame in the log can be text that a child wrote.
     pub(crate) fn raise_cursors(&self, thread_id: &str) -> crate::Result<()> {
         self.put_cursors(thread_id, false)
     }
@@ -2197,6 +2198,10 @@ impl Workbench {
                 .map(|(_, seq)| *seq)
                 .max()
                 .unwrap_or(0);
+            let seq = match lower {
+                true => seq,
+                false => seq.min(self.reader().rewound_result(id)?.unwrap_or(0)),
+            };
             self.store().set_delivered(id, seq, lower)?;
             self.emit_summary(id);
         }

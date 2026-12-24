@@ -1017,6 +1017,13 @@ async fn revert_waits_for_the_crew_and_resets_the_cursor() {
     })
     .await;
     assert_eq!(thread(&s.workbench, &lead.id).pending_results, 1);
+    // Taken back, the agent knows the result again, so it does not come a second time.
+    s.workbench
+        .undo_restore(&lead.id)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(!has_result(&s.workbench, &lead.id, &c.id));
+    assert_eq!(thread(&s.workbench, &lead.id).pending_results, 0);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
