@@ -20,6 +20,7 @@ const OF_ONE_CONNECTION: [&str; 6] = [
     "refreshAuth",
     "unwatch",
     "watchAccount",
+    "watchMachines",
     "watchSession",
     "watchSessions",
 ];
