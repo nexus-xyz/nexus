@@ -18,7 +18,7 @@ use super::workspace::refused;
 
 pub(super) const COMMANDS: &[&str] = &[ops::CloneProject::INFO.name];
 
-/// Changes go at most this often.
+/// How far a clone is goes at most this often.
 const EVERY: Duration = Duration::from_secs(1);
 /// While sessions work, the projects are read this often: an agent can make a repository or add a remote.
 const WITH_SESSIONS: Duration = Duration::from_secs(10);
@@ -105,7 +105,7 @@ pub(super) async fn watch(
     }
 }
 
-/// Waits until something changed that the projects can show, and the last read, at `read_at`, is long enough ago.
+/// Waits until something changed that the projects can show, and the last read, at `read_at`, is long enough ago for it.
 async fn changes(moves: &mut broadcast::Receiver<Moved>, read_at: Instant) -> Result<(), Over> {
     let mut due: Option<Instant> = None;
     loop {
@@ -115,7 +115,8 @@ async fn changes(moves: &mut broadcast::Receiver<Moved>, read_at: Instant) -> Re
             () = tokio::time::sleep_until(due.unwrap_or(read_at)), if due.is_some() => return Ok(()),
         };
         let pace = match moved {
-            Ok(Moved::Projects | Moved::Every) | Err(RecvError::Lagged(_)) => EVERY,
+            Ok(Moved::Projects) => Duration::ZERO,
+            Ok(Moved::Clone | Moved::Every) | Err(RecvError::Lagged(_)) => EVERY,
             Ok(Moved::Session(_)) => WITH_SESSIONS,
             Ok(Moved::Text(_)) => continue,
             Err(RecvError::Closed) => return Err(Over),

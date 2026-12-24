@@ -280,7 +280,7 @@ impl Dirty {
             Ok(Moved::Session(id)) => {
                 self.ids.insert(id);
             }
-            Ok(Moved::Text(_) | Moved::Projects) => {}
+            Ok(Moved::Text(_) | Moved::Projects | Moved::Clone) => {}
             Ok(Moved::Every) | Err(RecvError::Lagged(_)) => self.every = true,
             Err(RecvError::Closed) => return Err(Over),
         }

@@ -1972,7 +1972,7 @@ impl Api {
                 if let Ok(mut clones) = clones.lock() {
                     clones.insert(id.clone(), progress);
                 }
-                api.clones_moved();
+                api.wb.inner.host.moved(crate::session_feed::Moved::Clone);
             };
             let source = clone::parse(&source)?;
             // A cloud machine that started from a saved copy of this repository only fetches its new commits.
