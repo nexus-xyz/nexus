@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::actions_tests::{joins, service};
 use super::agents_tests::{Codex, Kept, agents, named, plan};
 use super::conformance_tests::{Host, on_a_still_clock};
-use super::watch_tests::{call, made};
+use super::watch_tests::{call, frame, made};
 use crate::server::Peer;
 
 /// A host whose app watches the agents, and Codex as it is then.
@@ -51,6 +51,15 @@ fn step(sign_in: &Value, step: Value, key: &str) -> Value {
 
 fn change(change: Value, key: &str) -> Value {
     json!({"agent": "codex", "change": change, "idempotencyKey": key})
+}
+
+/// The answer to `changeAgent`, after the pushes of what came before it.
+async fn changed(host: &mut Host, args: Value) -> Value {
+    let mut next = call(host, "changeAgent", args).await;
+    while next["event"].is_string() {
+        next = frame(host).await;
+    }
+    next
 }
 
 fn login_says(codex: &Codex, event: Event) {
@@ -292,7 +301,7 @@ fn the_person_picks_where_sessions_start_and_signs_out() {
             plan(Some(&ben), "ben@example.com", &[1.0]),
         ]);
         login_says(&codex, Event::Exited(Exit::Status(Some(0))));
-        codex_now(&mut host).await;
+        let mut now = codex_now(&mut host).await;
 
         for (args, key) in [
             (json!({"kind": "startOn", "account": ben}), "k-1"),
@@ -300,9 +309,9 @@ fn the_person_picks_where_sessions_start_and_signs_out() {
             (json!({"kind": "skipAccount", "account": "", "skip": true}), "k-3"),
         ] {
             let done = call(&mut host, "changeAgent", change(args, key)).await;
-            assert_eq!(done["ok"], json!({}), "{done}");
+            assert_eq!(done["ok"], json!({}), "the answer comes before the push: {done}");
+            now = codex_now(&mut host).await;
         }
-        let now = codex_now(&mut host).await;
         assert_eq!(now["switchesAccounts"], true);
         assert_eq!(
             (&now["accounts"][0]["skipped"], &now["accounts"][1]["starts"]),
@@ -346,16 +355,16 @@ fn a_retry_uses_no_second_reset() {
         let args = |key| change(json!({"kind": "useReset", "account": ""}), key);
 
         next(Err("The connection was lost.".into()));
-        let lost = call(&mut host, "changeAgent", args("k-1")).await;
+        let lost = changed(&mut host, args("k-1")).await;
         assert_eq!(lost["error"]["code"], "server_error");
-        assert_eq!(call(&mut host, "changeAgent", args("k-1")).await["ok"], json!({}));
+        assert_eq!(changed(&mut host, args("k-1")).await["ok"], json!({}));
         assert_eq!(resets().len(), 2);
         assert_eq!(resets()[0], resets()[1], "Codex counts both as one");
-        call(&mut host, "changeAgent", args("k-1")).await;
+        changed(&mut host, args("k-1")).await;
         assert_eq!(resets().len(), 2, "the first answer again");
 
         next(Ok(ResetOutcome::NoneLeft));
-        let none = call(&mut host, "changeAgent", args("k-2")).await;
+        let none = changed(&mut host, args("k-2")).await;
         assert_eq!(none["error"]["code"], "no_reset_left");
         assert_ne!(resets()[2], resets()[0]);
     });
