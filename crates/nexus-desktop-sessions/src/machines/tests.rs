@@ -50,8 +50,10 @@ pub struct Host {
     pub memory: Vec<(Value, usize)>,
     /// `host_memory` is refused by the host (as an older host, or a failed write), and its copy is not taken.
     pub refuse_memory: bool,
-    /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save` and `wb_schedule_delete` change them.
+    /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save`, `wb_schedule_pause` and `wb_schedule_delete` change them.
     pub schedules: Vec<Value>,
+    /// An older host, which does not know `wb_schedule_pause`.
+    pub no_schedule_pause: bool,
     events: Vec<Value>,
     events_reads: Vec<(String, i64)>,
     /// A durable event logged after catch-up and visible in the next reply refresh page.
@@ -230,13 +232,16 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
                 let event = host.reply_refresh_event.take().expect("event in the latest page");
                 host.events.push(event);
             }
-            let below: Vec<Value> = host
+            // Only the page is copied: a long session's every page would otherwise copy the whole session.
+            let below: Vec<&Value> = host
                 .events
                 .iter()
                 .filter(|event| event["seq"].as_i64().unwrap_or(0) < before)
-                .cloned()
                 .collect();
-            let page = below[below.len().saturating_sub(limit)..].to_vec();
+            let page: Vec<Value> = below[below.len().saturating_sub(limit)..]
+                .iter()
+                .map(|event| (*event).clone())
+                .collect();
             let start = page.first().and_then(|first| first["seq"].as_i64()).unwrap_or(1);
             let more = start > 1;
             // The latest page carries the last commands report from before it.
@@ -383,6 +388,17 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
             if saved["enabled"] == false {
                 saved["nextRunAt"] = Value::Null;
             }
+            Ok(saved.clone())
+        }
+        "wb_schedule_pause" if host.no_schedule_pause => Err("Unknown command wb_schedule_pause.".into()),
+        "wb_schedule_pause" => {
+            let saved = host
+                .schedules
+                .iter_mut()
+                .find(|schedule| schedule["id"] == args["scheduleId"])
+                .ok_or("That schedule no longer exists.")?;
+            saved["enabled"] = json!(false);
+            saved["nextRunAt"] = Value::Null;
             Ok(saved.clone())
         }
         "wb_schedule_delete" => {
@@ -558,9 +574,11 @@ pub fn machines(fake: &Arc<Fake>) -> Arc<Machines> {
     Machines::new(links, fast, tokio::runtime::Handle::current())
 }
 
-/// Waits up to five seconds for `done`.
+/// Waits for `done`. The limit is for a test that hangs, not for speed: the slowest of these takes over 4 s on a busy
+/// 4 vCPU runner.
 pub async fn until(what: &str, done: impl Fn() -> bool) {
-    for _ in 0..500 {
+    let limit = tokio::time::Instant::now() + Duration::from_secs(30);
+    while tokio::time::Instant::now() < limit {
         if done() {
             return;
         }
@@ -1320,4 +1338,32 @@ fn an_overview_entry_this_build_cannot_read_leaves_the_others_listed() {
         ["p1"]
     );
     assert!(each_readable::<Project>("m1", &Value::Null).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn machine_transcript_keeps_the_session_agents_compact_command_summary() {
+    let fake = Fake::new(PROTOCOL);
+    let mut summary = thread("t-summary", "running");
+    summary["agent"] = json!("codex");
+    fake.host.lock().unwrap().threads.push(summary);
+    let machines = machines(&fake);
+    machines.sync(&settings(&[("m-summary", "me@box")]));
+    until("Codex session", || machines.thread("m-summary", "t-summary").is_some()).await;
+    fake.push_event(
+        "t-summary",
+        json!({
+            "kind":"approval","requestId":"fixture","tool":"Bash",
+            "input":{"command":"make check","environmentId":"local"},"suggestions":[]
+        }),
+    );
+    until("approval", || {
+        machines
+            .transcript("m-summary", "t-summary", false)
+            .and_then(Result::ok)
+            .is_some_and(|log| log.last == 1)
+    })
+    .await;
+    let log = machines.transcript("m-summary", "t-summary", false).unwrap().unwrap();
+    assert!(matches!(&log.blocks[..], [crate::code::Block::Approval { summary, .. }] if summary == "make check"));
+    machines.shutdown();
 }

@@ -1,6 +1,6 @@
 //! Session-bound observations. Read-only native requests never create turns or expose raw configuration.
 use super::*;
-use crate::event::{McpHealth, RuntimeAccount, SessionConnection};
+use crate::event::{McpHealth, ModelEfforts, RuntimeAccount, SessionConnection};
 use crate::harness::{McpStatus, harness};
 
 pub const FEATURE: &str = "session-connection";
@@ -136,6 +136,19 @@ pub(crate) fn apply(snapshot: &mut SessionConnection, agent: SessionAgent, obser
     }
     if observation.get("permissions").is_some() {
         snapshot.permissions = label(observation.get("permissions"));
+    }
+    if let Some(efforts) = observation.get("modelEfforts") {
+        snapshot.model_efforts =
+            label(efforts.get("model"))
+                .zip(efforts["levels"].as_array())
+                .map(|(model, levels)| ModelEfforts {
+                    model,
+                    levels: levels
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter_map(crate::event::Effort::parse)
+                        .collect(),
+                });
     }
     if observation.get("fastOff").is_some() {
         snapshot.fast_off = label(observation.get("fastOff"));

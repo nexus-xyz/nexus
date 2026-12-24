@@ -159,6 +159,9 @@ async fn sandbox_policy_gates_nexus_routes_without_blocking_reports() {
         permission_mode: None,
         max_runs_per_day: None,
         catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
+        repo: None,
     };
     let handoff = HandOff {
         agent: SessionAgent::Nexus,
@@ -301,6 +304,8 @@ async fn sandbox_policy_gates_nexus_routes_without_blocking_reports() {
     let archive = run_action(action("session.archive", json!({"session_ids": ["peer"]}))).await;
     let undo = wb.keep_app_undo(
         "caller",
+        "session.archive",
+        &json!({"archived": ["peer"]}),
         vec![crate::app_actions::Step {
             id: "session.restore",
             args: json!({"session_ids": ["peer"]}),

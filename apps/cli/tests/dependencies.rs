@@ -8,6 +8,8 @@ use std::process::Command;
 /// which holds model prices and stays closed.
 const ALLOWED: &[&str] = &[
     "nexus-agents",
+    // The Assistant's rules, which nexus-desktop-core held before and still links: client code, MIT, no I/O.
+    "nexus-assistant",
     "nexus-cli",
     "nexus-client",
     // The transport-free half of nexus-client (URLs, chat calls, SSE, errors), shared with the browser app: client code.
@@ -15,6 +17,14 @@ const ALLOWED: &[&str] = &[
     "nexus-credentials",
     // Parses local setup files and MCP proposals. MIT, with no Nexus dependencies.
     "nexus-importers",
+    // The engine that runs Code sessions, which `nexus sessions` runs itself with no desktop app, and what it builds on:
+    // client code, MIT.
+    "nexus-host",
+    "nexus-remote",
+    "nexus-desktop-core",
+    "nexus-desktop-updates",
+    "nexus-desktop-values",
+    "nexus-pull-requests",
     // The device link's wire (handshake, framing, transports): client code with no Nexus dependencies.
     "nexus-link",
     "nexus-local-agents",
@@ -22,6 +32,9 @@ const ALLOWED: &[&str] = &[
     "nexus-process-tree",
     // The core protocol's wire types, which the workbench's turn results answer in: client code, MIT, no I/O.
     "nexus-protocol",
+    // The core protocol's client and, for tests, its fake server: client code, MIT.
+    "nexus-protocol-client",
+    "nexus-protocol-fake",
     "nexus-providers",
     // Reads this computer's processes and disk use (the workbench's Resources actions): client code, MIT.
     "nexus-resources",

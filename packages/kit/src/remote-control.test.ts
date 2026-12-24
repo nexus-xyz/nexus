@@ -192,12 +192,30 @@ describe("encrypted Code commands", () => {
       vi.useRealTimers();
     }
   });
+});
 
-  it("offers only unresolved approvals from the latest turn, including a sub-agent's request", () => {
-    const old = { kind: "approval", requestId: "old", tool: "Bash", input: { command: "pwd" } } as const;
-    const first = { kind: "approval", requestId: "first", tool: "Bash", input: { command: "ls" } } as const;
-    const question = { kind: "approval", requestId: "question", tool: "AskUserQuestion", parent: "task_1", input: { questions: [{ question: "Where?" }] } } as const;
-    expect(pendingCodeApprovals([old, { kind: "turnEnd", status: "completed" }, { kind: "turnStart" }, first, question, { kind: "user", text: "A message queued while you wait" }, { kind: "approvalResolved", requestId: "first", decision: "deny" }])).toEqual([question]);
-    expect(pendingCodeApprovals([question, { kind: "turnEnd", status: "interrupted" }])).toEqual([]);
+describe("pending Code approvals", () => {
+  const approval = { kind: "approval", requestId: "sub-ask-1", tool: "Bash", parent: "toolu_la1", input: { command: "make" } } as const;
+  const turnStart = { kind: "turnStart" } as const;
+  const turnEnd = { kind: "turnEnd", status: "interrupted" } as const;
+  const ended = [turnStart, approval, turnEnd] as const;
+
+  it("keeps a background subagent approval across the lead turn end and next start", () => {
+    expect(pendingCodeApprovals(ended)).toEqual([approval]);
+    expect(pendingCodeApprovals([...ended, turnStart])).toEqual([approval]);
+  });
+
+  it("removes the background approval answered on the computer", () => {
+    const other = { ...approval, requestId: "sub-ask-2" };
+    const answered = { kind: "approvalResolved", requestId: approval.requestId, decision: "allow", message: null } as const;
+    const waiting = [...ended, other];
+    expect(pendingCodeApprovals(waiting)).toEqual([approval, other]);
+    expect(pendingCodeApprovals([...waiting, answered])).toEqual([other]);
+  });
+
+  it("clears the lead approval at either turn boundary", () => {
+    const lead = { kind: "approval", requestId: "lead", tool: "Bash", input: { command: "pwd" } } as const;
+    expect(pendingCodeApprovals([turnStart, lead, turnEnd])).toEqual([]);
+    expect(pendingCodeApprovals([lead, turnStart])).toEqual([]);
   });
 });

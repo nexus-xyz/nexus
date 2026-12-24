@@ -1,24 +1,23 @@
 //! The where line under the composer: the project, its section, where the session runs and the workspace, as quiet
-//! chips. Each chip opens its menu beside it; the window draws the menu's body ([`NewSessionHost::launch_menu_body`]).
+//! chips. Each chip opens its menu beside it; the window draws the menu's body ([`LaunchMenuHost::launch_menu_body`]).
 //! The window works out what the line shows ([`WhereLook`]), and how a crowded strip sheds names (`where_fit.rs`).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_sessions::code::THIS_COMPUTER;
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::menu::MenuTrigger;
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip::Tip as _;
+use nexus_desktop_values::THIS_COMPUTER;
 
 use crate::chips::{ChipMark, context_chip, hinted_chip, marked_chip};
 use crate::focus_hint::FocusHint;
-use crate::host::NewSessionHost;
+use crate::host::LaunchMenuHost;
 use crate::menus::{LaunchMenu, drop_for, menu_beside};
 use crate::place::RunPlace;
-use crate::section_chip::render_section_chip;
 
 /// What the where line shows, as the window works it out.
 pub struct WhereLook {
@@ -31,8 +30,10 @@ pub struct WhereLook {
     /// The project chip's mark and hover while Cloud checks the project can run there (`cloud_check.rs`): the ring,
     /// or the alert and why. None: its folder icon, and its words as the hover.
     pub project_mark: Option<(ChipMark, SharedString)>,
-    /// The section chip, as its icon alone when `Some(true)`; none when the session has no section to pick.
-    pub section: Option<bool>,
+    /// Tab reaches the project chip: a window with no key of its own for the menu needs it.
+    pub project_by_tab: bool,
+    /// The section chip (`section_chip.rs`); none when the session has no section to pick.
+    pub section: Option<AnyElement>,
     /// Where it runs, for the machine chip; none when the account has no machines.
     pub machine: Option<RunPlace>,
     /// The machine chip's words while the session follows its project's default ("nexus's default"), over the
@@ -51,7 +52,7 @@ pub struct WhereLook {
 }
 
 /// [`chip_with_menu`] for a chip outside this line, such as the cloud's account chip.
-pub fn menu_chip<H: NewSessionHost>(
+pub fn menu_chip<H: LaunchMenuHost>(
     host: &H,
     chip: Stateful<Div>,
     menu: LaunchMenu,
@@ -66,7 +67,7 @@ pub fn menu_chip<H: NewSessionHost>(
 /// A chip and, while `menu` is open or leaving, its menu beside it. `focus` is the id and hint of a chip the keyboard
 /// reaches: Enter and Space open its menu.
 #[allow(clippy::too_many_arguments)]
-fn chip_with_menu<H: NewSessionHost>(
+fn chip_with_menu<H: LaunchMenuHost>(
     host: &H,
     chip: Stateful<Div>,
     focus: Option<(&'static str, SharedString)>,
@@ -118,14 +119,18 @@ fn chip_with_menu<H: NewSessionHost>(
 }
 
 /// The where line, under the classic composer's box or in the minimal composer's strip.
-pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: Palette, cx: &mut Context<H>) -> Div {
+pub fn render_where_line<H: LaunchMenuHost>(host: &H, look: WhereLook, palette: Palette, cx: &mut Context<H>) -> Div {
     let open = host.launch_menu();
     host.menu_side().track(open);
-    let side = host.menu_side().side();
     let frosted = look.frosted;
     let plain = look.plain;
 
     let project_open = Some(open == Some(LaunchMenu::Project));
+    let project_hint = match &look.project_mark {
+        Some((_, hint)) => hint.clone(),
+        None => look.project.clone(),
+    };
+    let project_focus = look.project_by_tab.then_some(("launch-project", project_hint));
     let project_chip = match look.project_mark {
         None => context_chip(
             "launch-project",
@@ -150,16 +155,13 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
     let project_chip = chip_with_menu(
         host,
         project_chip,
-        None,
+        project_focus,
         LaunchMenu::Project,
         "launch-project-menu",
         plain,
         palette,
         cx,
     );
-    let section_chip = look
-        .section
-        .map(|icon_only| render_section_chip(host, look.project.clone(), side, frosted, icon_only, palette, cx));
     let default_label = look.default_label;
     let machine_chip = look.machine.map(|place| {
         let hint = place.full_name();
@@ -214,7 +216,7 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
         .children(look.measure)
         // What and where sit together; the workspace follows.
         .child(project_chip)
-        .children(section_chip)
+        .children(look.section)
         .children(machine_chip)
         .when_some(look.control_reason, |row, reason| {
             row.child(
@@ -242,6 +244,6 @@ pub fn render_where_line<H: NewSessionHost>(host: &H, look: WhereLook, palette: 
         .children(workspace_chip)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native"))]
 #[path = "where_line_tests.rs"]
 mod tests;

@@ -2,7 +2,9 @@
 use super::{Workspace, machine_detach::MachineSession, runs::Source};
 use crate::{
     code::CodeStore,
+    side::Place,
     side::files::{Files, FilesGuard, FilesState},
+    side::folder::Folder,
     windows::retention::Identity,
 };
 use gpui_kit::{App, Entity, Window, WindowId};
@@ -22,6 +24,15 @@ pub(in crate::workspace) use model::Origin;
 use model::{Entry, Presentation, Registry};
 pub(in crate::workspace) use returning::Ticket;
 pub(crate) use returning::{closed, source_closed};
+
+/// Where session `session` in `folder` on this computer reads.
+fn place_here(session: &str, folder: crate::code::SessionFolder, runs: Option<&super::runs::Runs>) -> Place {
+    let workspace = match runs {
+        Some(super::runs::Runs::Here(runner)) => Some(runner.workspace(session)),
+        _ => None,
+    };
+    Place::Here(Ok(Folder::of_session(folder, workspace)))
+}
 
 impl Workspace {
     /// Only a verified concrete local reader, or the machine that holds the session, can name this resource.
@@ -143,8 +154,8 @@ impl Workspace {
         session: &str,
         cx: &App,
     ) -> Result<(Key, crate::side::Place, FilesGuard), String> {
-        let (key, folder, guard, _, _) = self.files_source(session, cx)?;
-        Ok((key, crate::side::Place::Here(Ok(folder)), guard))
+        let (key, folder, guard, runs, _) = self.files_source(session, cx)?;
+        Ok((key, place_here(session, folder, runs.as_ref()), guard))
     }
     pub(in crate::workspace) fn files_origin(
         &self,
@@ -162,6 +173,7 @@ impl Workspace {
         }
         let (key, folder, guard, runs, title) = self.files_source(session, cx)?;
         let runs = runs.ok_or("This local session's runner is not ready; Files can still read in this window.")?;
+        let place = place_here(session, folder, Some(&runs));
         // Observe the same scoped indexed session as the attached Code pane, even after its Workspace closes.
         let Source::Local { data, scope } = &key.source else {
             return Err("Files detachment is local only.".into());
@@ -211,8 +223,8 @@ impl Workspace {
             running,
             baseline,
             completion,
+            place,
             _runs: Some(runs),
-            place: crate::side::Place::Here(Ok(folder)),
             link: None,
             title,
             preferred: window,

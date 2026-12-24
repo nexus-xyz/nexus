@@ -18,6 +18,7 @@ pub use byo::{ApiKeyProvider, OpenAiCompatibleProvider, checked_server_base_url,
 pub use nexus_cloud::NexusCloudProvider;
 pub use nexus_providers::InstanceId;
 pub use nexus_providers::KeySource;
+pub use nexus_providers::ProviderSettings;
 pub use subscription::CliSubscriptionProvider;
 
 use std::collections::HashMap;
@@ -27,9 +28,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use nexus_client::Client;
 use nexus_client::auto_route::Window;
-use nexus_providers::{
-    CatalogModelId, Credential, Health, KindEntry, ModelOffer, ProviderError, ProviderKind, ProviderSettings,
-};
+use nexus_providers::{CatalogModelId, Credential, Health, KindEntry, ModelOffer, ProviderError, ProviderKind};
 
 use crate::LaunchRequest;
 use crate::agent_launch::{AutoContext, SubscriptionAdmission};

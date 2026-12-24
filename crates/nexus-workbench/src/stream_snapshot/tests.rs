@@ -21,6 +21,8 @@ struct Owner {
     identity: Mutex<String>,
     ended: Mutex<Vec<String>>,
     emitted: Mutex<Vec<Emit>>,
+    /// The raw text sent. None: no client asked for it.
+    raw: Mutex<Option<Vec<crate::event::Delta>>>,
     delta_published: tokio::sync::Notify,
     locked_delta_producer: OnceLock<Weak<Live>>,
     delta_registry: OnceLock<Weak<crate::Inner>>,
@@ -38,6 +40,14 @@ impl Host for Owner {
     }
     fn price(&self, _: &str, _: &Usage) -> Option<f64> {
         None
+    }
+    fn wants_raw_deltas(&self) -> bool {
+        self.raw.lock().expect("fixture raw text").is_some()
+    }
+    fn emit_raw_delta(&self, delta: crate::event::Delta) {
+        if let Some(raw) = self.raw.lock().expect("fixture raw text").as_mut() {
+            raw.push(delta);
+        }
     }
     fn emit(&self, emit: Emit) {
         if matches!(emit, Emit::Delta(_))

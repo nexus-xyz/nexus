@@ -7,6 +7,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_tungstenite::client_async_with_config;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::client::Request;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Message};
 
@@ -45,6 +46,43 @@ impl Transport for TokioTransport {
     }
 }
 
+/// Opens WebSockets on a Unix socket: the engine's on this computer. Its driver must run inside a tokio runtime.
+///
+/// Give it a path in a folder that only this person can open: the token goes to whoever listens there.
+#[cfg(unix)]
+#[derive(Debug, Clone)]
+pub struct UnixTransport {
+    path: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl UnixTransport {
+    pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
+        UnixTransport { path: path.into() }
+    }
+}
+
+#[cfg(unix)]
+impl Transport for UnixTransport {
+    fn open(&self) -> BoxFuture<Result<Socket, String>> {
+        let path = self.path.clone();
+        Box::pin(async move {
+            let stream = tokio::net::UnixStream::connect(&path)
+                .await
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            over(stream).await
+        })
+    }
+}
+
+/// A WebSocket to the engine at the other end of `stream`, such as an SSH command's input and output.
+pub async fn over(stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static) -> Result<Socket, String> {
+    // The handshake wants a host. The engine does not read it.
+    let request = "ws://localhost/".into_client_request();
+    let request = request.map_err(|error| error.to_string())?;
+    shake_hands(request, Box::new(stream)).await
+}
+
 fn is_loopback(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
@@ -68,10 +106,16 @@ async fn open(url: &str) -> Result<Socket, Box<dyn std::error::Error + Send + Sy
     } else {
         Box::new(tcp)
     };
+    Ok(shake_hands(request, stream).await?)
+}
+
+async fn shake_hands(request: Request, stream: Box<dyn Duplex>) -> Result<Socket, String> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(LARGEST_MESSAGE))
         .max_frame_size(Some(LARGEST_MESSAGE));
-    let (socket, _) = client_async_with_config(request, stream, Some(config)).await?;
+    let (socket, _) = client_async_with_config(request, stream, Some(config))
+        .await
+        .map_err(|error| error.to_string())?;
     let (sink, stream) = socket.split();
     let outgoing = sink
         .with(|text: String| std::future::ready(Ok::<_, tungstenite::Error>(Message::text(text))))
@@ -111,6 +155,33 @@ fn tls() -> Result<Arc<rustls::ClientConfig>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn frames_go_both_ways_over_a_unix_socket() {
+        let path = std::env::temp_dir().join(format!("nexus-core-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let transport = UnixTransport::new(&path);
+        assert!(transport.open().await.is_err(), "nothing listens yet");
+        let listener = tokio::net::UnixListener::bind(&path).expect("a socket");
+        let engine = async {
+            let (stream, _) = listener.accept().await.expect("a connection");
+            let mut socket = tokio_tungstenite::accept_async(stream).await.expect("a handshake");
+            let heard = socket.next().await.expect("a frame").expect("a frame");
+            socket.send(heard).await.expect("the frame goes back");
+            socket.close(None).await.expect("a close");
+        };
+        let app = async {
+            let mut socket = transport.open().await.expect("a socket");
+            let mut outbox = std::collections::VecDeque::from(["hello".to_owned()]);
+            let heard = std::future::poll_fn(|cx| socket.poll(cx, &mut outbox)).await;
+            assert_eq!(heard, Some(Incoming::Text("hello".into())));
+            let end = std::future::poll_fn(|cx| socket.poll(cx, &mut outbox)).await;
+            assert!(matches!(end, Some(Incoming::Closed(_))), "{end:?}");
+        };
+        futures::join!(engine, app);
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn a_token_never_leaves_in_clear_text() {

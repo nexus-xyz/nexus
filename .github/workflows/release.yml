@@ -24,7 +24,8 @@
 # `release` holds its own deploy key there, for the `release` job. A rehearsal builds with the tree's icons.
 #
 # What a release publishes, in this order:
-#   1. `<folder>/<version>/` on the downloads bucket: the packages, the hosts, each file's `.sig`, that version's own
+#   1. `<folder>/<version>/` on the downloads bucket: the packages, their thin packages (without CEF, for updates over
+#      the same CEF; `thin` in `latest.json`), the hosts, each file's `.sig`, that version's own
 #      `latest.json`, and `SHA256SUMS` last, which marks the folder complete. Each object is written only if it does
 #      not exist yet, so a version is never written twice.
 #   2. A GitHub release with the same files. Stable also includes install.sh. A beta is a prerelease.
@@ -487,8 +488,8 @@ jobs:
         run: |
           apps/desktop/packaging/package.sh
           mkdir -p "$RUNNER_TEMP/out"
-          for file in tar.xz debug.tar.xz; do
-            mv "apps/desktop/target/package/nexus-desktop-$NEXUS_DESKTOP_BUILD_VERSION-linux-x86_64.$file" "$RUNNER_TEMP/out/"
+          for file in .tar.xz .debug.tar.xz -thin.tar.xz -thin.tar.xz.cef; do
+            mv "apps/desktop/target/package/nexus-desktop-$NEXUS_DESKTOP_BUILD_VERSION-linux-x86_64$file" "$RUNNER_TEMP/out/"
           done
       - name: Package (Windows)
         if: matrix.platform == 'windows'
@@ -497,8 +498,8 @@ jobs:
           ./apps/desktop/packaging/package.ps1
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out" | Out-Null
           # Full path: package.ps1 runs in this shell and leaves it in apps\desktop, so a relative path would miss.
-          foreach ($file in 'exe', 'pdb.zip') {
-            Move-Item "$env:GITHUB_WORKSPACE\apps\desktop\target\package\nexus-desktop-$env:NEXUS_DESKTOP_BUILD_VERSION-windows-x86_64.$file" "$env:RUNNER_TEMP\out\"
+          foreach ($file in '.exe', '.pdb.zip', '-thin.exe', '-thin.exe.cef') {
+            Move-Item "$env:GITHUB_WORKSPACE\apps\desktop\target\package\nexus-desktop-$env:NEXUS_DESKTOP_BUILD_VERSION-windows-x86_64$file" "$env:RUNNER_TEMP\out\"
           }
       # tar keeps the framework's symbolic links and the binaries' modes. An artifact alone drops both. A cross build
       # (matrix.target) writes target/<target>/dist, where package.sh reads it through CARGO_BUILD_TARGET. `packed`
@@ -819,13 +820,15 @@ jobs:
           ref: ${{ needs.plan.outputs.candidate }}
           persist-credentials: false
       # OUT holds exactly the files a release publishes. KEYCHAIN is this run's own, deleted when the job ends. KEYS
-      # holds the updater key, its password and the public keys its signatures must verify with.
+      # holds the updater key, its password and the public keys its signatures must verify with. CEF_IDS holds each thin
+      # package's `<file>.cef`, the CEF id feed.py writes into `latest.json`: they are not release files.
       - name: Set the paths
         run: |
           {
             echo "OUT=$RUNNER_TEMP/out"
             echo "KEYCHAIN=$RUNNER_TEMP/release.keychain-db"
             echo "KEYS=$RUNNER_TEMP/keys"
+            echo "CEF_IDS=$RUNNER_TEMP/cef-ids"
           } >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -979,7 +982,14 @@ jobs:
           [[ "$failed" == 0 ]] || exit 1
           for arch in arm64 x86_64; do
             mv "$RUNNER_TEMP/package-$arch/nexus-desktop-$VERSION-macos-$arch".{dmg,dSYM.tar.xz} "$OUT/"
+            mv "$RUNNER_TEMP/package-$arch/nexus-desktop-$VERSION-macos-$arch-thin".{dmg,dmg.cef} "$OUT/"
           done
+      # Each thin package's CEF id leaves OUT before anything is signed: feed.py reads it from CEF_IDS.
+      - name: Set the CEF ids aside
+        run: |
+          mkdir -p "$CEF_IDS"
+          mv "$OUT"/*.cef "$CEF_IDS/"
+          ls "$CEF_IDS"
       # minisign at a fixed release, checked by its SHA-256 before it runs next to the keys: not whatever a package
       # manager serves today. The hash is of minisign-0.12-macos.zip (an arm64 binary), whose own minisign signature
       # verifies with its author's key RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3. To move to a new
@@ -1106,7 +1116,7 @@ jobs:
         env:
           BASE: https://downloads.nexus.inc/${{ needs.plan.outputs.folder }}/${{ needs.plan.outputs.version }}
         run: |
-          python3 -I apps/desktop/packaging/feed.py --dir "$OUT" --version "$VERSION" --channel "$CHANNEL" \
+          python3 -I apps/desktop/packaging/feed.py --dir "$OUT" --cef-ids "$CEF_IDS" --version "$VERSION" --channel "$CHANNEL" \
             --base "$BASE" --commit "$COMMIT" --date "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           cat "$OUT/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"
       - name: Keep a rehearsal's files
@@ -1364,6 +1374,7 @@ jobs:
             echo
             echo "The Windows installer is not signed yet: SmartScreen's \"More info\", then \"Run anyway\"."
             echo "\`SHA256SUMS\` lists the build files' checksums; each \`.sig\` is the file's updater signature."
+            echo "The \`-thin\` files are for updates only: they lack CEF and do not install by themselves."
           } >> "$notes"
           # The notes start from the app's previous release, never from a kit-<sha>, mobile or rehearsal tag, which
           # GitHub would pick as the newest release. With no previous one, GitHub picks. The pick never stops a

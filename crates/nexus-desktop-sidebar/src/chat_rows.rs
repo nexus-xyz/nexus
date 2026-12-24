@@ -6,6 +6,7 @@ use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client_core::chat::SessionSummary;
+use nexus_desktop_ui::buttons::focusable;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::status_marks::status_mark;
 use nexus_desktop_ui::tokens;
@@ -40,7 +41,7 @@ pub fn chat_row(
             None => state_slot((state == Status::Running).then(|| status_mark(&session.id, state, palette)))
                 .into_any_element(),
         });
-    thread_row(
+    let row = thread_row(
         SharedString::from(format!("chat-{}", session.id)),
         session.title.clone().into(),
         None,
@@ -68,6 +69,9 @@ pub fn chat_row(
     .relative()
     .when(indented, |row| row.pl(px(SESSION_INDENT)))
     .child(tail)
+    .role(gpui_kit::accesskit::Role::Button)
+    .aria_label(session.title.clone());
+    focusable(row, palette)
 }
 
 /// A section's head (`section-<id>`), with no name yet: the host puts in its name or the rename field, its marks and
@@ -97,3 +101,7 @@ pub fn show_more_link(id: String, palette: Palette) -> Stateful<Div> {
         .cursor_pointer()
         .hover(|style| style.text_color(palette.foreground))
 }
+
+#[cfg(test)]
+#[path = "chat_rows_tests.rs"]
+mod tests;

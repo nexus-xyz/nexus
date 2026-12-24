@@ -102,7 +102,7 @@ fn logged(blocks: &[Block]) -> impl Iterator<Item = (i64, &str)> {
 
 /// The log's last message so far; None before the log has loaded.
 pub fn last_logged(loaded: bool, blocks: &[Block]) -> Option<i64> {
-    loaded.then(|| logged(blocks).map(|(seq, _)| seq).max().unwrap_or(-1))
+    loaded.then(|| logged(blocks).map(|(seq, _)| seq).fold(-1, i64::max))
 }
 
 impl Outgoing {
@@ -213,7 +213,9 @@ impl Outgoing {
         self.on_its_way(session)
             .filter(|message| {
                 let seen = logged.iter().position(|(seq, text)| {
-                    message.after.is_some_and(|after| *seq > after) && text.trim() == message.text.trim()
+                    // One that waits on Gateway has no place in the log yet (`machines/core_queue.rs`).
+                    let later = |after| *seq > after || crate::machines::waits_on_gateway(*seq);
+                    message.after.is_some_and(later) && text.trim() == message.text.trim()
                 });
                 seen.map(|ix| logged.remove(ix)).is_none()
             })
@@ -298,6 +300,20 @@ mod tests {
             images: 0,
             image_data: Vec::new(),
         }
+    }
+
+    /// Its number is below zero, so it says nothing of where the log ends.
+    #[test]
+    fn a_message_that_waits_on_gateway_shows_once() {
+        let mut outgoing = Outgoing::default();
+        let waits = |seq, text: &str| Block::Queued { seq, text: text.into() };
+        let mut blocks = vec![user(4, "first"), waits(-1, "second")];
+        assert_eq!(last_logged(true, &blocks), Some(4));
+        assert_eq!(last_logged(true, &blocks[1..]), Some(-1));
+        sent(&mut outgoing, "m_1", "third", last_logged(true, &blocks), Q);
+        assert_eq!(outgoing.unseen("s1", &blocks).len(), 1);
+        blocks.push(waits(-2, "third"));
+        assert!(outgoing.unseen("s1", &blocks).is_empty());
     }
 
     #[test]

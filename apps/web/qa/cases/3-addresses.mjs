@@ -6,7 +6,7 @@ export default {
     await app.back();
     t.check(app.url.endsWith("cs_1") && (await app.until((x) => x.title === "Release plan")).title === "Release plan", `Back opens cs_1, got ${app.url}`);
     await app.back();
-    t.check(app.url === "/acme" && (await app.until((x) => x.title === "New chat")).title === "New chat", `Back again is the new chat, got ${app.url}`);
+    t.check(app.url === "/acme" && (await app.until((x) => x.title === "New session")).title === "New session", `Back again is the new chat, got ${app.url}`);
     await app.forward(); await app.forward();
     t.check((await app.until((x) => x.title === "Wasm size")).title === "Wasm size", "Forward twice opens cs_2");
     await app.page.reload(); await app.ready();
@@ -26,6 +26,23 @@ export default {
     const app = await t.open("/acme/sessions/cs_3");
     const text = await app.until((x) => x.messages.length > 0);
     t.check(text.title === "Trip to Lisbon", `the chat in the link, got ${text.title}`);
+  },
+
+  async "a page that is not here keeps its address"(t) {
+    const app = await t.open("/acme/artifacts");
+    const text = await app.until((x) => /not available/i.test(x.title));
+    t.check(/not available/i.test(text.title) && app.url === "/acme/artifacts", `says so at the same address, got ${text.title} at ${app.url}`);
+    await app.openChat("cs_1");
+    const chat = await app.until((x) => x.title === "Release plan" && x.messages.length === 12);
+    t.check(chat.title === "Release plan" && app.url === "/acme/sessions/cs_1", `a chat opens from there, got ${chat.title} at ${app.url}`);
+    await app.back();
+    t.check(/not available/i.test((await app.until((x) => /not available/i.test(x.title))).title) && app.url === "/acme/artifacts", `Back returns to it, got ${app.url}`);
+  },
+
+  async "a preview link keeps its chat"(t) {
+    const app = await t.open("/preview/sessions/preview-1");
+    const text = await app.until((x) => x.title === "Plan the launch week");
+    t.check(text.title === "Plan the launch week" && app.url === "/preview/sessions/preview-1", `got ${text.title} at ${app.url}`);
   },
 
   async "a chat that is not there"(t) {

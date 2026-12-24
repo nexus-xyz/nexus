@@ -1,10 +1,10 @@
-//! Paste from the composer's menu. A page may read the clipboard only with the person's leave, so the browser can refuse.
+//! Paste from the composer's menu, of text and of images (`images.rs`). A page may read the clipboard only with the person's leave, so the browser can refuse.
 //! The field alone would then do nothing. Ctrl or Cmd + V needs no leave: the browser itself hands over the text.
 
 use gpui_kit::component::input::Paste;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    ClipboardItem, ClipboardReadError, Context, Div, IntoElement, OperatingSystem, SharedString, Window, div, px,
+    App, ClipboardItem, ClipboardReadError, Context, Div, IntoElement, OperatingSystem, SharedString, Window, div, px,
 };
 use nexus_desktop_ui::composer_parts::composer_tray;
 use nexus_desktop_ui::palette::Palette;
@@ -38,6 +38,12 @@ fn keys(os: OperatingSystem) -> Keys {
         OperatingSystem::Ios | OperatingSystem::Android => Keys::None,
         _ => Keys::Control,
     }
+}
+
+/// What to say when the browser gave no text, on this computer.
+pub fn refusal(error: &ClipboardReadError, cx: &App) -> &'static str {
+    log::warn!("paste: {error}");
+    sentence(error, keys(cx.platform_info().os))
 }
 
 impl NexusWeb {
@@ -78,13 +84,15 @@ impl NexusWeb {
     ) {
         match read {
             Ok(item) => {
-                if let Some(text) = item.and_then(|item| item.text()).filter(|text| !text.is_empty()) {
+                let Some(item) = item else { return };
+                let text = item.text().filter(|text| !text.is_empty());
+                self.attach(crate::images::on_clipboard(&item), text.is_some(), window, cx);
+                if let Some(text) = text {
                     self.composer.update(cx, |field, cx| field.replace(text, window, cx));
                 }
             }
             Err(error) => {
-                log::warn!("paste: {error}");
-                self.paste_note = Some(sentence(&error, keys(cx.platform_info().os)).into());
+                self.paste_note = Some(refusal(&error, cx).into());
             }
         }
         cx.notify();

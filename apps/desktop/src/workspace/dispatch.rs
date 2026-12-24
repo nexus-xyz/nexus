@@ -360,6 +360,7 @@ impl Workspace {
             Target::Workbench(command) => self.run_workbench(command, window, cx),
             Target::Entry(entry) => match entry.go {
                 Go::NewChat => self.start_new_session(window, cx),
+                Go::ToggleSidebar if self.compact_settings(window) => self.toggle_settings_nav(window, cx),
                 Go::ToggleSidebar => self.toggle_sidebar(cx),
                 Go::Workbench(command) => self.run_workbench(command, window, cx),
                 Go::Shortcuts | Go::Orgs => {}
@@ -491,6 +492,10 @@ impl Workspace {
                 Ok(json!({ "changed": view != before, "view": view }))
             }
             WindowCommand::OpenSettings { section } => {
+                // `schedule.open`: Settings › Schedules shows that schedule first.
+                if let Some(id) = section.strip_prefix("schedules#") {
+                    crate::pages::focus_schedule(id);
+                }
                 let path = format!("/settings/{section}");
                 let target = if let Some((found, anchor)) = super::settings_registry::resolve_field(&path) {
                     Target::SettingField(found, anchor)

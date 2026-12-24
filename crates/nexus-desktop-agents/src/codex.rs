@@ -7,10 +7,6 @@ use super::{AgentUi, ServerSetup};
 pub(super) struct Codex;
 
 impl AgentUi for Codex {
-    fn brand_slug(&self) -> &'static str {
-        "openai"
-    }
-
     fn settings_anchor(&self) -> &'static str {
         "agent-codex"
     }

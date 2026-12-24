@@ -4,8 +4,8 @@
 
 use gpui_kit::SharedString;
 use gpui_kit::assets::IconName as Lucide;
-use nexus_desktop_sessions::code::THIS_COMPUTER;
 use nexus_desktop_ui::i18n::tr;
+use nexus_desktop_values::THIS_COMPUTER;
 
 /// Where a session runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

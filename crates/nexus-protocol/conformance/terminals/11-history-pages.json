@@ -1,0 +1,25 @@
+{
+  "name": "terminal-history-pages",
+  "about": "Commands that ended come in pages, the newest page first. An open command is only on the first page.",
+  "covers": ["terminals"],
+  "needs": ["terminals"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"},
+    "terminals": [{"id": "tm_1", "kind": "command", "command": "make 1", "state": "awaitingUser"}, {"id": "tm_2", "kind": "command", "command": "make 2", "state": "awaitingUser"}, {"id": "tm_3", "kind": "command", "command": "make 3", "state": "awaitingUser"}, {"id": "tm_4", "kind": "command", "command": "make 4", "state": "awaitingUser"}]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "changeTerminal", "args": {"session": "cs_a", "terminal": "tm_1", "change": {"kind": "decline"}, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "ok": {"terminal": {"state": "declined"}}}},
+    {"send": {"id": 2, "call": "changeTerminal", "args": {"session": "cs_a", "terminal": "tm_2", "change": {"kind": "decline"}, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 2, "ok": {"terminal": {"state": "declined"}}}},
+    {"send": {"id": 4, "call": "changeTerminal", "args": {"session": "cs_a", "terminal": "tm_4", "change": {"kind": "decline"}, "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 4, "ok": {"terminal": {"state": "declined"}}}},
+    {"send": {"id": 5, "call": "listTerminals", "args": {"session": "cs_a", "limit": 2}}},
+    {"expect": {"id": 5, "ok": {"terminals": [{"id": "tm_2"}, {"id": "tm_3", "state": "awaitingUser"}, {"id": "tm_4"}], "next": "$save:next"}}},
+    {"send": {"id": 6, "call": "listTerminals", "args": {"session": "cs_a", "limit": 2, "cursor": "$var:next"}}},
+    {"expect": {"id": 6, "ok": {"terminals": [{"id": "tm_1", "state": "declined"}], "next": "$absent"}}},
+    {"send": {"id": 7, "call": "listTerminals", "args": {"session": "cs_a", "cursor": "tm_none"}}},
+    {"expect": {"id": 7, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "cursor"}}},
+    {"expectQuiet": null}
+  ]
+}

@@ -816,7 +816,7 @@ impl ProjectEditor {
             .gap(px(6.))
             .child(ui::label("Agent settings", palette))
             .child(ui::setting(
-                "Trust this project's Claude and OpenCode settings",
+                TRUST_LABEL,
                 trust_note(self.trust.as_ref()),
                 switch,
                 palette,
@@ -825,17 +825,30 @@ impl ProjectEditor {
     }
 }
 
+#[cfg(feature = "muse")]
+const TRUST_LABEL: &str = "Trust this project's Claude, OpenCode and Muse Code settings";
+#[cfg(not(feature = "muse"))]
+const TRUST_LABEL: &str = "Trust this project's Claude and OpenCode settings";
+
 /// What the trust switch's note says: what the project's settings would turn on, and what off means.
 fn trust_note(trust: Option<&ClaudeTrust>) -> String {
+    #[cfg(feature = "muse")]
+    let off = "Off: Claude, OpenCode and Muse Code use only your own settings here.";
+    #[cfg(not(feature = "muse"))]
     let off = "Off: Claude and OpenCode use only your own settings here.";
     let Some(trust) = trust else {
         return off.into();
     };
-    let has: Vec<String> = [("Claude", &trust.found), ("OpenCode", &trust.opencode)]
-        .into_iter()
-        .filter(|(_, found)| found.asks())
-        .map(|(agent, found)| format!("{agent}: {}", found.summary()))
-        .collect();
+    let has: Vec<String> = [
+        ("Claude", &trust.found),
+        ("OpenCode", &trust.opencode),
+        #[cfg(feature = "muse")]
+        ("Muse Code", &trust.muse),
+    ]
+    .into_iter()
+    .filter(|(_, found)| found.asks())
+    .map(|(agent, found)| format!("{agent}: {}", found.summary()))
+    .collect();
     if has.is_empty() {
         format!("It has none that turn anything on. {off}")
     } else {
@@ -864,6 +877,37 @@ impl Render for ProjectEditor {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[cfg(feature = "muse")]
+    #[test]
+    fn project_trust_switch_names_muse_and_its_project_settings() {
+        let trust = ClaudeTrust {
+            muse: nexus_workbench::claude_trust::Found {
+                hooks: 1,
+                mcp_servers: 2,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            TRUST_LABEL,
+            "Trust this project's Claude, OpenCode and Muse Code settings"
+        );
+        assert_eq!(
+            trust_note(Some(&trust)),
+            "It has Muse Code: 1 hook, 2 MCP servers. Off: Claude, OpenCode and Muse Code use only your own settings here."
+        );
+    }
+
+    #[cfg(not(feature = "muse"))]
+    #[test]
+    fn project_trust_switch_keeps_its_default_copy() {
+        assert_eq!(TRUST_LABEL, "Trust this project's Claude and OpenCode settings");
+        assert_eq!(
+            trust_note(Some(&ClaudeTrust::default())),
+            "It has none that turn anything on. Off: Claude and OpenCode use only your own settings here."
+        );
+    }
 
     fn press(text: &'static str) -> Keystroke {
         Keystroke::parse(text).expect("a keystroke")

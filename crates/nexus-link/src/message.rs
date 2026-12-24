@@ -68,10 +68,17 @@ pub struct Auth {
     /// narrows what the controller may do: a browser also needs the organization's "Open sessions in a browser".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
+    /// The phone asks the computer to ask its person to turn Remote control on: [`TURN_ON`]. A computer whose Remote
+    /// control is off reads it and answers only with a `bye` (LINK.md 10.10); any other computer ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
 }
 
 /// `auth.client` of a controller in a web browser.
 pub const BROWSER: &str = "browser";
+
+/// `auth.ask` of a phone that asks the computer to turn Remote control on.
+pub const TURN_ON: &str = "remote_control";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Resume {

@@ -306,7 +306,7 @@ impl Workbench {
                 .thread(&child_id)?
                 .is_some_and(|record| record.summary.dormant())
             {
-                this.expire_inbox_of(&child_id, super::inbox::frame::Expiry::Archived);
+                this.expire_inbox_of(&child_id, super::inbox::frame::Expiry::Archived, None);
             }
             if let Err(error) = this.pump_inbox(&child_id).await {
                 eprintln!("nexus-workbench: {child_id}: {error}");

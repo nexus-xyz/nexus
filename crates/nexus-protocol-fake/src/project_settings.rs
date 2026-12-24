@@ -1,0 +1,69 @@
+//! The `projectSettings` operations: a project's name, its place in the list and its setup script.
+
+use nexus_protocol::error::ErrorObject;
+use nexus_protocol::project_settings::{GetProjectSettingsArgs, RemoveProjectArgs, UpdateProjectArgs};
+use serde_json::{Value, json};
+
+use crate::FakeServer;
+use crate::calls::{Answer, parse};
+
+/// What a person set of a project besides its name.
+#[derive(Debug, Default)]
+pub(crate) struct Kept {
+    pinned: bool,
+    pub(crate) archived: bool,
+    setup: Option<String>,
+}
+
+fn refused(param: &str, message: &str) -> ErrorObject {
+    ErrorObject::new("invalid_request", message).with_param(param)
+}
+
+fn unknown() -> ErrorObject {
+    refused("project", "There is no such project.")
+}
+
+impl FakeServer {
+    fn settings_of(&self, id: &str) -> Answer {
+        let project = self.projects.iter().find(|known| known.id == id).ok_or_else(unknown)?;
+        let none = Kept::default();
+        let kept = self.kept_projects.get(id).unwrap_or(&none);
+        let mut settings = json!({"project": project, "pinned": kept.pinned, "archived": kept.archived});
+        if let Some(setup) = &kept.setup {
+            settings["setup"] = setup.as_str().into();
+        }
+        Ok(settings)
+    }
+
+    pub(crate) fn project_settings(&self, args: &Value) -> Answer {
+        let args: GetProjectSettingsArgs = parse(args)?;
+        self.settings_of(&args.project)
+    }
+
+    pub(crate) fn update_project(&mut self, args: &Value) -> Answer {
+        let args: UpdateProjectArgs = parse(args)?;
+        let project = self.projects.iter_mut().find(|known| known.id == args.project);
+        let project = project.ok_or_else(unknown)?;
+        let name = args.name.map(|name| name.trim().to_owned());
+        if name.as_ref().is_some_and(String::is_empty) {
+            return Err(refused("name", "A project needs a name."));
+        }
+        project.name = name.unwrap_or_else(|| project.name.clone());
+        let kept = self.kept_projects.entry(args.project.clone()).or_default();
+        kept.pinned = args.pinned.unwrap_or(kept.pinned);
+        kept.archived = args.archived.unwrap_or(kept.archived);
+        if let Some(setup) = args.setup {
+            kept.setup = Some(setup.trim().to_owned()).filter(|setup| !setup.is_empty());
+        }
+        self.settings_of(&args.project)
+    }
+
+    pub(crate) fn remove_project(&mut self, args: &Value) -> Answer {
+        let args: RemoveProjectArgs = parse(args)?;
+        self.settings_of(&args.project)?;
+        self.projects.retain(|known| known.id != args.project);
+        self.kept_projects.remove(&args.project);
+        self.project_commands.remove(&args.project);
+        Ok(json!({}))
+    }
+}

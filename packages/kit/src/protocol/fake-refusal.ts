@@ -6,6 +6,7 @@ const ERROR_TYPES: Record<string, string> = {
   seq_ahead: "invalid_request_error",
   subscription_limit: "rate_limit_error",
   prompt_not_open: "invalid_request_error",
+  name_taken: "invalid_request_error",
   turn_not_found: "not_found",
   invalid_token: "authentication_error",
   unknown_call: "invalid_request_error",

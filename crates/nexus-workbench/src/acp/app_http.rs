@@ -76,7 +76,7 @@ impl Driver {
             probe.stale.store(true, Ordering::Relaxed);
         }
         let Some((_, app)) = self.mcp.app_servers.session_tools.zip(self.profile.app_http) else {
-            return vec![self.open_session()];
+            return self.open_session();
         };
         if !(app.supports)(http, self.version.as_deref()) {
             let text = app_http_unavailable(&self.profile.name, self.mcp.app_servers.tool_access);
@@ -87,13 +87,11 @@ impl Driver {
             }
             self.mcp.app_servers.session_tools = None;
             self.mcp.servers.retain(|server| server["name"] != orchestra::SERVER);
-            return vec![
-                Out::AppToolsUnavailable,
-                Out::Event(WbEvent::notice(text)),
-                self.open_session(),
-            ];
+            let mut out = vec![Out::AppToolsUnavailable, Out::Event(WbEvent::notice(text))];
+            out.extend(self.open_session());
+            return out;
         }
-        vec![self.open_session()]
+        self.open_session()
     }
 
     pub(super) fn app_discovery_opened(&mut self) -> Option<Out> {

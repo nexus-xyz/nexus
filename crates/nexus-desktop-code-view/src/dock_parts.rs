@@ -3,32 +3,16 @@
 //! `workspace/code_dock.rs` draws the dock with them and answers their clicks.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_agents::modes::{MODES, mode_words};
 use nexus_desktop_models::effort::raw_id;
-use nexus_desktop_sessions::code::{Block, Todo, TodoStatus};
-use nexus_desktop_ui::dock_pieces::{QUEUE_LINE, queue_text};
-use nexus_desktop_ui::glass::FloatingGround;
-use nexus_desktop_ui::i18n::tr;
+use nexus_desktop_sessions::code::Block;
 use nexus_desktop_ui::menu::{menu_divider, menu_label, menu_row};
-use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip::Tip as _;
 use nexus_workbench::event::{PermissionMode, SessionAgent};
-
-/// The canon's answers to a plan (`canon_transcript.py`, Claude's plan approval), each with the mode it sets. The first
-/// is the primary one.
-pub const PLAN_ANSWERS: [(&str, PermissionMode); 3] = [
-    ("Yes, and use auto mode", PermissionMode::Auto),
-    ("Yes, auto-accept edits", PermissionMode::AcceptEdits),
-    ("Yes, manually approve edits", PermissionMode::Default),
-];
-/// The plan's last answer: deny it, with what to change.
-pub const KEEP_PLANNING: &str = "No, keep planning";
-/// What a skipped question tells the agent (`question.tsx`).
-pub const SKIPPED: &str = "The person skipped the question.";
 
 /// The hint for a visible Auto row that the agent cannot run.
 pub fn unavailable_mode_hint(agent: SessionAgent, mode: PermissionMode) -> Option<&'static str> {
@@ -117,114 +101,10 @@ pub fn session_model_label(catalog: &[nexus_workbench::agent_models::Model], id:
         .unwrap_or_else(|| nexus_desktop_sessions::code::model_label(target))
 }
 
-/// An option's number key, which is also its mark: filled when picked, round for one choice, square for many.
-pub fn keycap(n: usize, on: bool, multi: bool, palette: Palette) -> impl IntoElement {
-    div()
-        .mt(px(1.))
-        .min_w(px(18.))
-        .h(px(18.))
-        .px(px(4.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .map(|cap| if multi { cap.rounded(px(4.)) } else { cap.rounded_full() })
-        .bg(if on { palette.primary } else { palette.selected })
-        .text_color(if on { palette.primary_foreground } else { palette.muted })
-        .font_family("Geist Mono")
-        .text_size(px(10.5))
-        .child(n.to_string())
-}
-
-/// A step's mark in the tab row: its number, or a check once it has an answer (the review always shows a check).
-pub fn step_mark(ix: usize, done: bool, review: bool, palette: Palette) -> impl IntoElement {
-    div()
-        .size(px(16.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(if done { palette.primary } else { palette.selected })
-        .font_family("Geist Mono")
-        .text_size(px(10.))
-        .map(|mark| {
-            if done || review {
-                mark.child(Icon::new(Lucide::Check).size(px(11.)).text_color(if done {
-                    palette.primary_foreground
-                } else {
-                    palette.muted
-                }))
-            } else {
-                mark.text_color(palette.muted).child((ix + 1).to_string())
-            }
-        })
-}
-
-/// The ↵ after a card button that Enter presses.
-pub fn enter_hint(palette: Palette) -> impl IntoElement {
-    div()
-        .ml(px(2.))
-        .text_size(px(11.))
-        .opacity(0.6)
-        .text_color(palette.primary_foreground)
-        .child("↵")
-}
-
-/// A row of the composer's queue's first line: its grip, tag and actions stay on it when its words open.
-pub const ON_QUEUE_LINE: f32 = 32.;
-/// How tall the queue's rows grow before they scroll (about five rows).
-pub const ON_QUEUE_CAP: f32 = 168.;
-
-/// A row of the composer's queue: its grip when it can move, the "On queue" tag and its `words` (`on_queue_words`).
-/// Its actions follow, in `queue_actions(ON_QUEUE_LINE)`.
-pub fn on_queue_row(
-    id: impl Into<ElementId>,
-    words: Stateful<Div>,
-    grip: Option<Stateful<Div>>,
-    palette: Palette,
-) -> Stateful<Div> {
-    let slot = || h_flex().flex_none().h(px(ON_QUEUE_LINE));
-    h_flex()
-        .id(id)
-        .w_full()
-        .min_h(px(ON_QUEUE_LINE))
-        .items_start()
-        .gap(px(8.))
-        .text_size(px(13.5))
-        .text_color(palette.muted)
-        .children(grip.map(|grip| slot().child(grip)))
-        .child(slot().child(on_queue_tag(palette)))
-        .child(words)
-}
-
-/// A queue row's words: `preview` on one line, or, `open`, the whole of `full` (`dock_pieces::queue_text`).
-pub fn on_queue_words(preview: impl Into<SharedString>, full: &str, open: bool, palette: Palette) -> Stateful<Div> {
-    queue_text("on-queue-words", preview, full, open, palette).py(px((ON_QUEUE_LINE - QUEUE_LINE) / 2.))
-}
-
-/// "On queue": a small hairline pill, so the row reads as waiting, not as typed text.
-pub fn on_queue_tag(palette: Palette) -> Div {
-    queue_tag(tr("On queue"), palette)
-}
-
-/// A queued row's small hairline pill: "On queue", or "Paused" while its rewrite holds the queue.
-pub fn queue_tag(label: SharedString, palette: Palette) -> Div {
-    div()
-        .flex_none()
-        .h(px(20.))
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .rounded_full()
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.hover)
-        .text_size(px(11.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(palette.muted)
-        .child(label)
-}
+/// A row of the composer's queue and its measures, at their old path.
+pub use nexus_desktop_ui::dock_pieces::{
+    ON_QUEUE_CAP, ON_QUEUE_LINE, on_queue_row, on_queue_tag, on_queue_words, queue_tag,
+};
 
 /// The permission mode's chip after the effort (`composer-foot`'s `mode`): a quiet shield at the agent's default, the
 /// mode's name otherwise, and only a red icon of its own for the riskiest mode. Icon only, its tooltip names the mode,
@@ -369,108 +249,8 @@ pub fn fast_hint(agent: SessionAgent, off: Option<&str>) -> String {
     }
 }
 
-/// The agent's plan above the composer: a 28 chip, "2 of 5 done" and, faint,
-/// what it does now; a click opens the whole plan in a box over the chip: done steps checked and muted, the current
-/// one dotted and medium, the rest hollow.
-/// One step of a plan: done steps dim, the step in progress stands out. The dock's plan and a subsession's block
-/// (`subsession_card/view.rs`) draw the same row.
-pub fn todo_row(todo: &Todo, palette: Palette) -> Div {
-    let (icon, color, weight) = match todo.status {
-        TodoStatus::Completed => (Lucide::CircleCheck, palette.muted, FontWeight::NORMAL),
-        TodoStatus::InProgress => (Lucide::CircleDot, palette.foreground, FontWeight::MEDIUM),
-        TodoStatus::Pending => (Lucide::Circle, palette.foreground, FontWeight::NORMAL),
-    };
-    let mark = if todo.status == TodoStatus::InProgress {
-        palette.foreground
-    } else {
-        palette.faint
-    };
-    h_flex()
-        .min_h(px(30.))
-        .px(px(8.))
-        .gap(px(8.))
-        .text_size(px(13.))
-        .text_color(color)
-        .font_weight(weight)
-        .child(Icon::new(icon).size(px(14.)).text_color(mark))
-        .child(div().min_w(px(0.)).child(todo.content.clone()))
-}
-
-pub fn todo_bar(
-    todos: &[Todo],
-    open: bool,
-    palette: Palette,
-    toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let done = todos.iter().filter(|todo| todo.status == TodoStatus::Completed).count();
-    let now = todos
-        .iter()
-        .find(|todo| todo.status == TodoStatus::InProgress)
-        .map(|todo| todo.active_form.clone().unwrap_or_else(|| todo.content.clone()));
-    let chip = h_flex()
-        .id("todo-bar")
-        .flex_none()
-        .max_w_full()
-        .min_w(px(0.))
-        .h(px(28.))
-        .px(px(8.))
-        .gap(px(6.))
-        .rounded(px(6.))
-        .bg(if open { palette.selected } else { palette.hover })
-        .text_size(px(13.))
-        .line_height(px(18.))
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.selected))
-        .on_click(toggle)
-        .child(Icon::new(Lucide::ListChecks).size(px(14.)).text_color(palette.icon))
-        .child(
-            div()
-                .flex_none()
-                .text_color(palette.foreground)
-                .child(format!("{done} of {} done", todos.len())),
-        )
-        .children(now.map(|now| div().min_w(px(0.)).truncate().text_color(palette.faint).child(now)));
-    let list = todos.iter().map(|todo| todo_row(todo, palette));
-    // The plan opens over its chip in the layout: its height grows from the chip and folds back into it as it fades
-    // (`motion::reveal`), so what sits above it slides instead of jumping. The 8px under it is its own, to fold with it.
-    v_flex()
-        .w_full()
-        .child(motion::reveal(
-            "todo-list-area",
-            open,
-            Some(
-                div()
-                    .pb(px(8.))
-                    .child(
-                        v_flex()
-                            .id("todo-list")
-                            .w(px(360.))
-                            .max_w_full()
-                            .max_h(px(320.))
-                            .overflow_y_scroll()
-                            .p(px(4.))
-                            .rounded(px(10.))
-                            .floating_scroll_ground(10., palette.menu, &palette)
-                            .border_1()
-                            .border_color(palette.border)
-                            .shadow(palette.pop_shadow(palette.pop_ring()))
-                            .child(
-                                div()
-                                    .h(px(24.))
-                                    .px(px(8.))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(12.))
-                                    .text_color(palette.faint)
-                                    .child(format!("Plan · {done} of {} done", todos.len())),
-                            )
-                            .children(list),
-                    )
-                    .into_any_element(),
-            ),
-        ))
-        .child(h_flex().w_full().child(chip))
-}
+/// The agent's plan above the composer, at its old path.
+pub use nexus_desktop_transcript::todo_bar::{todo_bar, todo_row};
 
 #[cfg(test)]
 #[path = "dock_parts_tests.rs"]

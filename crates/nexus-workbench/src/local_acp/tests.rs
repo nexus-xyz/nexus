@@ -290,6 +290,7 @@ mod unix {
             description: None,
             suggestions: Vec::new(),
             parent: None,
+            feature: None,
         };
         history.append(&approval, 2, &ask, ThreadStatus::Approval)?;
         let idle = history.record_start(&start, "project", "Idle at restart")?;

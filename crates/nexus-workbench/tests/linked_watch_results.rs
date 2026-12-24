@@ -110,6 +110,11 @@ async fn staged_watch(s: &Setup) -> (ThreadSummary, ThreadSummary, String) {
     assert_eq!(staged["status"], "awaitingUser", "{staged}");
     let id = staged["id"].as_str().unwrap_or_default().to_string();
     end_relay(s, &child.id).await;
+    // The watch label appears once the child's last checkpoint is ready.
+    s.workbench
+        .changes(&child.id, Some(last_end(s, &child.id)))
+        .await
+        .expect("the child's turn checkpoint");
     (lead, child, id)
 }
 
