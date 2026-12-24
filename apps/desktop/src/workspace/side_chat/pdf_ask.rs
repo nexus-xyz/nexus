@@ -61,7 +61,15 @@ fn ask_about_pdf(workspace: &mut Workspace, tries: usize, window: &mut Window, c
             })
             .detach();
         }
-        PdfAsk::Waiting | PdfAsk::Nothing => {
+        PdfAsk::Waiting => {
+            workspace.show_notice(
+                "The PDF is still reading these pages. Ask again in a moment.",
+                None,
+                nexus_desktop_core::notice::NOTICE,
+                cx,
+            );
+        }
+        PdfAsk::Nothing => {
             workspace.show_notice(
                 "Select text on a PDF page to ask the agent about it.",
                 None,
