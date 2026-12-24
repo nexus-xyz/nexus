@@ -561,6 +561,9 @@ Rules:
 - A failed turn can give its reason twice: as the `error` of its `turnEnd`, and in an `error` event after it.
   That event then carries the `turn` that ended. Show one of them: the event also has the `detail`.
   An `error` event outside a turn has no `turn`, and says something else.
+- An `error` event can have a `code`: a stable word, so an app can say it in its own words. Read an unknown one as none.
+  `agent_sandbox_unavailable`: the person turned the agent sandbox on, and the agent did not start because the
+  sandbox could not hold it.
 - A `notice` is for the person. With `"audience": "developer"` it is about how Nexus works inside, and the person can do
   nothing about it: an app may leave it out. Read an unknown `audience` as the person.
 - A server that keeps a chat as messages sends `messageId` beside `seq`, `at` and `turn`.
