@@ -4,6 +4,7 @@ import { inspect } from "node:util";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { CallError, Client, type Config, type SessionPush, type Status, type WatchItem, webSocketTransport } from "./client";
 import { FakeClock, type Side, WIRES, type Wire } from "./client/wires";
+import { SessionStore } from "./session-store";
 import type { JsonObject } from "./conformance";
 import { FakeServer } from "./fake-server";
 import type { SendSessionMessageAnswer, UiRequest } from "./types";
@@ -134,15 +135,16 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       expect(rows).toEqual(["started", "started"]);
     });
 
-    it("loses and repeats no event, wherever the connection drops", async () => {
+    it.each([undefined, 1])("loses and repeats no event, wherever the connection drops, with last %s", async (last) => {
       start();
+      const turn = (turnId: string): JsonObject[] => [{ kind: "user", text: "Go" }, { kind: "turnStart", turnId }];
       const server = new FakeServer();
-      server.setup({ sessions: [{ row: { id: "cs_a" }, events: [{ kind: "user", text: "0" }] }] });
+      server.setup({ sessions: [{ row: { id: "cs_a" }, events: [...turn("tu_1"), { kind: "turnEnd", turnId: "tu_1" }, ...turn("tu_2")] }] });
       const seqs: number[] = [];
       bench.client.watchSession("cs_a", 0, (item) => {
         if (item.kind === "push" && item.push.event === "sessionEvents") seqs.push(...item.push.payload.events.map(({ seq }) => seq));
-      });
-      let stored = 1;
+      }, last);
+      let stored = 5;
       const emit = () => server.emit({ session: "cs_a", event: { kind: "user", text: String(stored++) } });
       // Each connection gives a few more frames before it drops: in the hello, the answer, the pages, the live events.
       for (let budget = 0; budget < 9; budget++) {
@@ -173,8 +175,9 @@ describe.each(WIRES)("over a %s", (_, wire) => {
         if ("frame" in got) await bench.send(got.frame);
         else idle++;
       }
-      expect(stored).toBeGreaterThan(9);
-      expect(seqs).toEqual(Array.from({ length: stored }, (_, index) => index + 1));
+      expect(stored).toBeGreaterThan(14);
+      const first = last ? 4 : 1;
+      expect(seqs).toEqual(Array.from({ length: stored + 1 - first }, (_, index) => index + first));
     });
 
     it("starts from 0 when the server has fewer events", async () => {
@@ -186,6 +189,62 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       await bench.send({ id, error: { type: "invalid_request_error", code: "seq_ahead", message: "Past the end." } });
       expect(await bench.watched(1)).toBe(0);
       expect(brief(items)).toEqual(["restarted seq_ahead", "after 0"]);
+    });
+  });
+
+  describe("a watch that starts with the last turns", () => {
+    const part = { first: 41 };
+    const answer = async (sub: number, ok: JsonObject) => {
+      const { id, args } = await bench.take("watchSession");
+      await bench.send({ id, ok: { sub, head: 50, ...ok } });
+      return args;
+    };
+
+    it("goes on from the part's start, also when the connection drops before the first event", async () => {
+      start();
+      const items: WatchItem<SessionPush>[] = [];
+      bench.client.watchSession("cs_a", 0, (item) => items.push(item), 3);
+      await bench.up();
+      expect(await answer(1, { part })).toEqual({ session: "cs_a", after: 0, last: 3 });
+      expect(items).toEqual([{ kind: "started", after: 40, head: 50, part }]);
+      items.length = 0;
+      await bench.end();
+      await bench.pass(1_000);
+      await bench.up();
+      expect(await answer(2, {})).toEqual({ session: "cs_a", after: 40, last: 3 });
+      await bench.events(2, 41, 42);
+      expect(brief(items)).toEqual(["after 40", [41, 42]]);
+    });
+
+    it("gets the last turns again, not the whole session, from a server with fewer events", async () => {
+      start();
+      const store = new SessionStore("cs_a");
+      const kinds: string[] = [];
+      bench.client.watchSession("cs_a", 0, (item) => {
+        kinds.push(item.kind);
+        store.take(item);
+      }, 3);
+      await bench.up();
+      await answer(1, { part });
+      await bench.events(1, 41);
+      expect([store.start, store.after]).toEqual([40, 41]);
+      await bench.end();
+      await bench.pass(1_000);
+      await bench.up();
+      const { id } = await bench.take("watchSession");
+      await bench.send({ id, error: { type: "invalid_request_error", code: "seq_ahead", message: "Past the end." } });
+      expect(await answer(2, { head: 20, part: { first: 12 } })).toEqual({ session: "cs_a", after: 0, last: 3 });
+      expect([store.start, store.after, store.events.length]).toEqual([11, 11, 0]);
+      expect(kinds).toEqual(["started", "push", "restarted", "started"]);
+    });
+
+    it("gets the whole session from a server that knows no parts", async () => {
+      start();
+      const items: WatchItem<SessionPush>[] = [];
+      bench.client.watchSession("cs_a", 0, (item) => items.push(item), 3);
+      await bench.up();
+      await answer(1, {});
+      expect(items).toEqual([{ kind: "started", after: 0, head: 50 }]);
     });
   });
 

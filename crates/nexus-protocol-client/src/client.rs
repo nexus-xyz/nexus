@@ -155,7 +155,26 @@ impl Client {
     /// every reconnect.
     pub fn watch_session(&self, session: impl Into<String>, after: Seq) -> Watch<SessionPush> {
         let session = session.into();
-        self.watch(|items| Subject::Session { session, after, items })
+        self.watch(|items| Subject::Session {
+            session,
+            after,
+            last: None,
+            items,
+        })
+    }
+
+    /// Watches one session like [`watch_session`](Self::watch_session). With `after` 0 it starts with at most `last` of
+    /// the last turns, also when it starts over. [`WatchItem::Started`](crate::WatchItem::Started) then has the `part`:
+    /// read what comes before it with `listSessionEvents` and `before`. Only on a server with the `sessionParts`
+    /// feature. Another one starts with the first event, and says no `part`.
+    pub fn watch_last_part(&self, session: impl Into<String>, after: Seq, last: u32) -> Watch<SessionPush> {
+        let session = session.into();
+        self.watch(|items| Subject::Session {
+            session,
+            after,
+            last: Some(last),
+            items,
+        })
     }
 
     /// Watches the session rows. After a reconnect the whole list comes again, with `reset`.

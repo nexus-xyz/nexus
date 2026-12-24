@@ -76,6 +76,8 @@ pub(crate) enum Subject {
         session: String,
         /// The last event that reached the app.
         after: Seq,
+        /// With `after` 0, start with at most this many of the last turns.
+        last: Option<u32>,
         items: Items<SessionPush>,
     },
     Sessions {

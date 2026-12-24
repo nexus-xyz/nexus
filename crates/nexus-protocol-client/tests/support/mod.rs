@@ -92,7 +92,7 @@ impl Watching {
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<Named>> {
         fn named<P>(item: WatchItem<P>, name: impl Fn(P) -> (&'static str, Value)) -> Named {
             match item {
-                WatchItem::Started { after, head } => WatchItem::Started { after, head },
+                WatchItem::Started { after, head, part } => WatchItem::Started { after, head, part },
                 WatchItem::Push(push) => WatchItem::Push(name(push)),
                 WatchItem::Restarted(error) => WatchItem::Restarted(error),
                 WatchItem::Ended(error) => WatchItem::Ended(error),
@@ -311,7 +311,13 @@ impl<T: Transport> ClientTarget<T> {
                     let after = after.unwrap_or_default();
                     let named = |name: &str| args[name].as_str().expect("a name").to_owned();
                     let watch = match call {
-                        "watchSession" => Watching::Session(running.client.watch_session(named("session"), Seq(after))),
+                        "watchSession" => Watching::Session(match args["last"].as_u64() {
+                            None => running.client.watch_session(named("session"), Seq(after)),
+                            Some(last) => {
+                                let last = u32::try_from(last).expect("a few turns");
+                                running.client.watch_last_part(named("session"), Seq(after), last)
+                            }
+                        }),
                         "watchTerminal" => Watching::Terminal(running.client.watch_terminal(
                             named("session"),
                             named("terminal"),
@@ -369,11 +375,15 @@ impl Subscription {
     fn frame(&mut self, item: WatchItem<(&'static str, Value)>, subs: &mut u32) -> Value {
         let push = |event: &str, payload: Value| json!({"event": event, "sub": self.sub, "payload": payload});
         match item {
-            WatchItem::Started { head, .. } => {
+            WatchItem::Started { head, part, .. } => {
                 *subs += 1;
                 self.sub = *subs;
                 self.started = true;
-                json!({"id": self.id, "ok": {"sub": self.sub, "head": head}})
+                let mut ok = json!({"sub": self.sub, "head": head});
+                if let Some(part) = part {
+                    ok["part"] = json!(part);
+                }
+                json!({"id": self.id, "ok": ok})
             }
             WatchItem::Push((event, payload)) => {
                 let frame = push(event, payload);

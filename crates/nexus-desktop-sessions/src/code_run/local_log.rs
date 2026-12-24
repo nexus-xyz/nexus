@@ -48,7 +48,7 @@ async fn read_log(client: &Client, id: &str, mut after: u64) -> Option<Vec<Store
         let args = ListSessionEventsArgs {
             session: id.into(),
             after: Seq(after),
-            limit: None,
+            ..ListSessionEventsArgs::default()
         };
         let page = client.call::<ListSessionEvents>(&args).await.ok()?;
         let end = *end.get_or_insert(page.head.0);

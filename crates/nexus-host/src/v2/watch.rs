@@ -5,10 +5,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use nexus_protocol::args::{UnwatchArgs, WatchAnswer, WatchSessionAnswer, WatchSessionArgs, WatchSessionsArgs};
+use nexus_protocol::args::{UnwatchArgs, WatchAnswer, WatchSessionAnswer, WatchSessionsArgs};
 use nexus_protocol::envelope::{Call, Push, ServerFrame, SubId};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
+use nexus_protocol::parts::Range;
 use nexus_protocol::rows::SessionRow;
 use nexus_protocol::session::{SessionDelta, SessionEvents, SessionQueue, SessionsChanged, SubscriptionEnded};
 use nexus_workbench::session_feed::{Feed, Moved};
@@ -188,19 +189,26 @@ async fn session(
     let Call { id, args: given, .. } = call;
     let opened = async {
         client.reachable()?;
-        let WatchSessionArgs { session, after } = args::<ops::WatchSession>(given)?;
+        let args = args::<ops::WatchSession>(given)?;
         read(client.workbench(), move |workbench| {
-            let feed = workbench.feed_session(&session, after.0).map_err(page_error)?;
-            feed.ok_or_else(|| no_session(&session))
+            let feed = match Range::of_watch(&args) {
+                Some(range) => workbench
+                    .feed_last_part(&args.session, &range)
+                    .map(|feed| feed.map(|(feed, part, head)| (feed, Some(part), head))),
+                None => workbench
+                    .feed_session(&args.session, args.after.0)
+                    .map(|feed| feed.map(|(feed, head)| (feed, None, head))),
+            };
+            feed.map_err(page_error)?.ok_or_else(|| no_session(&args.session))
         })
         .await
     };
-    let (mut feed, head) = match opened.await {
+    let (mut feed, part, head) = match opened.await {
         Ok(opened) => opened,
         Err(error) => return pushes.answer(id, Err(error)).await,
     };
     let sub = pushes.sub;
-    let answer = ok::<ops::WatchSession>(&WatchSessionAnswer { sub, head });
+    let answer = ok::<ops::WatchSession>(&WatchSessionAnswer { sub, head, part });
     pushes.answer(id, answer).await?;
     let session = feed.session().to_owned();
     // When text may go again. None: now.

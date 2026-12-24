@@ -7,6 +7,7 @@ import { FakeAgents, ownComputer } from "./fake-agents";
 import { FakeCodeHost } from "./fake-pull-requests";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { FakeMachines } from "./fake-machines";
+import { listPart, watchPart } from "./fake-parts";
 import { FakeProjects, projectsChange, type Told } from "./fake-projects";
 import { type Answer, Refusal } from "./fake-refusal";
 import { FakeAsks } from "./fake-requests";
@@ -671,7 +672,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "agents", "agentAccounts", "pullRequests", "deleteFile"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "agents", "agentAccounts", "pullRequests", "deleteFile", "sessionParts"],
       limits: this.limits,
       now: this.now(),
     };
@@ -854,6 +855,8 @@ export class FakeServer implements Target {
       }
       case "listSessionEvents": {
         const session = this.session(args.session);
+        const part = listPart(session.events, args);
+        if (part) return part;
         const from = this.after(session, args.after);
         const limit = typeof args.limit === "number" ? args.limit : 100;
         return { events: session.events.filter((event) => Number(event.seq) > from).slice(0, limit), head: session.events.length };
@@ -1483,7 +1486,8 @@ export class FakeServer implements Target {
   private watch(args: JsonObject, after: (() => void)[]): JsonObject {
     const sessionId = String(args.session);
     const session = this.session(sessionId);
-    const from = this.after(session, args.after);
+    const part = watchPart(session.events, args);
+    const from = part ? Number(part.first) - 1 : this.after(session, args.after);
     const sub = this.newSub();
     const head = session.events.length;
     after.push(() => {
@@ -1508,7 +1512,7 @@ export class FakeServer implements Target {
       };
       this.push({ frame: { event: "sessionLive", sub, payload: live }, sub });
     });
-    return { sub, head };
+    return { sub, head, ...(part && { part }) };
   }
 
   /** The next subscription's number, when the connection may have one more. */

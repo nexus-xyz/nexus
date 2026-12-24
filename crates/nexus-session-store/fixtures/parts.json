@@ -1,0 +1,31 @@
+[
+  {"name": "a session starts with its last part, and older parts go in front", "steps": [
+    {"started": 8},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 9, "at": "2026-12-24T10:00:00Z", "event": {"kind": "user", "text": "Go"}}, {"seq": 10, "at": "2026-12-24T10:00:00Z", "turn": "tu_3", "event": {"kind": "turnStart", "turnId": "tu_3"}}, {"seq": 11, "at": "2026-12-24T10:00:00Z", "turn": "tu_3", "event": {"kind": "text", "id": "m_11", "text": "x", "parent": null}}, {"seq": 12, "at": "2026-12-24T10:00:00Z", "turn": "tu_3", "event": {"kind": "turnEnd", "turnId": "tu_3", "status": "completed", "costUsd": null, "durationMs": 1, "error": null}}]}}, "applied": "changed", "expect": {"start": 8, "after": 12, "seqs": [9, 10, 11, 12], "turns": [["tu_3", "done"]]}},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 12, "partials": [], "prompts": [], "turn": null}}, "expect": {"phase": "live"}},
+    {"earlier": [{"seq": 5, "at": "2026-12-24T10:00:00Z", "event": {"kind": "user", "text": "Go"}}, {"seq": 6, "at": "2026-12-24T10:00:00Z", "turn": "tu_2", "event": {"kind": "turnStart", "turnId": "tu_2"}}, {"seq": 7, "at": "2026-12-24T10:00:00Z", "turn": "tu_2", "event": {"kind": "approval", "requestId": "pr_1", "toolUseId": null, "tool": "Bash", "input": {"command": "ls"}, "description": "List", "suggestions": []}}, {"seq": 8, "at": "2026-12-24T10:00:00Z", "turn": "tu_2", "event": {"kind": "turnEnd", "turnId": "tu_2", "status": "completed", "costUsd": null, "durationMs": 1, "error": null}}], "applied": "changed", "expect": {"start": 4, "after": 12, "seqs": [5, 6, 7, 8, 9, 10, 11, 12], "turns": [["tu_2", "done"], ["tu_3", "done"]], "prompts": [], "phase": "live", "turn": null}},
+    {"earlier": [{"seq": 1, "at": "2026-12-24T10:00:00Z", "event": {"kind": "user", "text": "Go"}}, {"seq": 2, "at": "2026-12-24T10:00:00Z", "turn": "tu_1", "event": {"kind": "turnStart", "turnId": "tu_1"}}], "applied": "unchanged", "expect": {"start": 4}},
+    {"earlier": [{"seq": 1, "at": "2026-12-24T10:00:00Z", "event": {"kind": "user", "text": "Go"}}, {"seq": 2, "at": "2026-12-24T10:00:00Z", "turn": "tu_1", "event": {"kind": "turnStart", "turnId": "tu_1"}}, {"seq": 4, "at": "2026-12-24T10:00:00Z", "turn": "tu_1", "event": {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": null, "durationMs": 1, "error": null}}], "applied": "unchanged", "expect": {"start": 4}},
+    {"earlier": [], "applied": "unchanged"},
+    {"earlier": [{"seq": 1, "at": "2026-12-24T10:00:00Z", "event": {"kind": "user", "text": "Go"}}, {"seq": 2, "at": "2026-12-24T10:00:00Z", "turn": "tu_1", "event": {"kind": "turnStart", "turnId": "tu_1"}}, {"seq": 3, "at": "2026-12-24T10:00:00Z", "turn": "tu_1", "event": {"kind": "text", "id": "m_3", "text": "x", "parent": null}}, {"seq": 4, "at": "2026-12-24T10:00:00Z", "turn": "tu_1", "event": {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": null, "durationMs": 1, "error": null}}, {"seq": 5, "at": "2026-12-24T10:00:00Z", "event": {"kind": "user", "text": "Go"}}], "applied": "changed", "expect": {"start": 0, "seqs": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}},
+    {"earlier": [{"seq": 1, "at": "2026-12-24T10:00:00Z", "event": {"kind": "user", "text": "Go"}}], "applied": "unchanged"}
+  ]},
+  {"name": "a turn that came in two pieces is one turn", "steps": [
+    {"started": 2},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 3, "at": "2026-12-24T10:00:00Z", "turn": "tu_1", "event": {"kind": "text", "id": "m_3", "text": "x", "parent": null}}, {"seq": 4, "at": "2026-12-24T10:00:00Z", "turn": "tu_1", "event": {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": null, "durationMs": 1, "error": null}}, {"seq": 5, "at": "2026-12-24T10:00:00Z", "event": {"kind": "user", "text": "Go"}}, {"seq": 6, "at": "2026-12-24T10:00:00Z", "turn": "tu_2", "event": {"kind": "turnStart", "turnId": "tu_2"}}]}}, "expect": {"turns": [["tu_2", "running"]], "turn": "tu_2"}},
+    {"earlier": [{"seq": 1, "at": "2026-12-24T10:00:00Z", "event": {"kind": "user", "text": "Go"}}, {"seq": 2, "at": "2026-12-24T10:00:00Z", "turn": "tu_1", "event": {"kind": "turnStart", "turnId": "tu_1"}}], "applied": "changed", "expect": {"turns": [["tu_1", "done"], ["tu_2", "running"]], "turn": "tu_2"}}
+  ]},
+  {"name": "a store that has events keeps its place when the watch starts again", "steps": [
+    {"started": 2},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 3, "at": "2026-12-24T10:00:00Z", "turn": "tu_1", "event": {"kind": "text", "id": "m_3", "text": "x", "parent": null}}]}}},
+    {"started": 3, "expect": {"start": 2, "after": 3, "phase": "catchingUp"}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 4, "at": "2026-12-24T10:00:00Z", "turn": "tu_1", "event": {"kind": "text", "id": "m_4", "text": "x", "parent": null}}]}}, "expect": {"seqs": [3, 4]}}
+  ]},
+  {"name": "after the server lost events, the store starts where the new last part does", "steps": [
+    {"started": 40},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 41, "at": "2026-12-24T10:00:00Z", "turn": "tu_1", "event": {"kind": "text", "id": "m_41", "text": "x", "parent": null}}]}}},
+    {"reset": null, "expect": {"start": 0, "after": 0, "seqs": []}},
+    {"started": 6, "expect": {"start": 6, "after": 6}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 7, "at": "2026-12-24T10:00:00Z", "turn": "tu_1", "event": {"kind": "text", "id": "m_7", "text": "x", "parent": null}}]}}, "applied": "changed", "expect": {"seqs": [7]}}
+  ]}
+]

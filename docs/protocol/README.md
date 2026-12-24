@@ -130,6 +130,8 @@ The server answers:
 - A server lists `sessionRequests` when it offers `answerSessionRequest` and `undoSessionAction`.
 - A server lists `sessionDetails` when its lists of sessions take `details`. A server without it ignores the argument.
 - A server lists `nestedSessions` when its lists of sessions take `within`. A server without it ignores the argument.
+- A server lists `sessionParts` when it gives [parts of a session](#parts-of-a-session). A server without it ignores the
+  arguments and sends the whole history.
 - A server lists `workspaceExtras` when it offers those operations. An app that finds it missing uses what it used before.
 - A server lists `agentWork` when it offers the operations on the work of a session's agent.
 - A server lists `pullRequests` when it offers `getPullRequest`, `changePullRequest` and `mergePullRequest`.
@@ -530,6 +532,7 @@ Rules:
   Skip an event whose `seq` you already applied: the last page and the first live events can overlap.
 - A server stores each event before it sends it. An event an app saw is there when it watches again.
 - `after` above the server's last `seq` gets `seq_ahead`. Drop your copy of the session and watch from 0.
+  Send `last` again if you used it.
 - There is no cap on how far back you read. A page larger than its limit holds one event only.
 - An event that cannot be sent arrives with `kind` `omitted`, with its `seq`, its size and its `reason`.
   Nothing is cut without this mark.
@@ -547,6 +550,38 @@ Rules:
 - A server that keeps a chat as messages sends `messageId` beside `seq`, `at` and `turn`.
   A question is one message. Its whole answer is another.
   An event that no stored message has yet leaves it out, such as a tool that only started.
+
+### Parts of a session
+
+A long session opens at its end. Older parts come when the person goes up:
+
+```json
+{"id": 9, "call": "watchSession", "args": {"session": "cs_…", "after": 0, "last": 10}}
+{"id": 9, "ok": {"sub": 3, "head": 4210, "part": {"first": 4012}}}
+{"id": 10, "call": "listSessionEvents", "args": {"session": "cs_…", "before": 4012, "countTurns": true}}
+{"id": 10, "ok": {"events": [], "head": 4210, "part": {"first": 3805, "turnsBefore": 91}}}
+```
+
+- `last` is a number of turns. A turn starts with the message that began it.
+- `watchSession` with `after` 0 and `last` starts with those turns, then goes on as ever.
+  `sessionLive` still carries every open prompt, the current turn and the messages that wait.
+- With `after` above 0, the app goes on from there, and `last` does nothing. So a reconnect has no gap and no repeat.
+- `listSessionEvents` with `before` gives the turns right before that event, oldest first.
+  With `last` alone, it gives the session's last turns, without a watch.
+- A part has at most 500 events. A watch starts with at most 1 MiB of them, and an answer has at most 512 KiB.
+  A part with less than you asked for is no sign of the session's start: only `first` is.
+- `cut` says that the part starts inside a turn, because that turn does not fit. The rest of it is in the part before.
+
+What the app does not have:
+
+- `first - 1` events come before the part. With `first` 1, the app has the session from its start.
+- Say so where it matters. A search says that it looks at earlier messages too, and reads them.
+  A number of turns or changed files is not the session's until the app has every part.
+- `countTurns` gives `turnsBefore`, the turns that started before `first`. It costs more in a long session.
+  Ask for it once, after the session shows.
+- An older event can say something that still holds, such as the commands that an agent has. Read back until you find it.
+
+Reading history, in parts too, never wakes a sleeping machine and never asks a computer for anything.
 
 ### Lists
 

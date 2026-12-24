@@ -1,8 +1,11 @@
 //! The turns a session's events tell of, and the one that runs now.
 
-use nexus_protocol::session::StoredEvent;
+use nexus_protocol::session::{EventBody, StoredEvent};
+use nexus_protocol::turn_events;
 use nexus_protocol::turns::{Turn, TurnState};
 use nexus_protocol::wire::{Seq, Time};
+use nexus_session_types::event::WbEvent;
+use serde_json::Value;
 
 /// One turn, from its `turnStart` event to its `turnEnd`.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,7 +43,49 @@ impl Turns {
         self.current = turn;
     }
 
-    pub(crate) fn start(&mut self, id: &str, stored: &StoredEvent) {
+    /// Works the turns out again from all of `events`. The one that runs now stays.
+    pub(crate) fn read_again(&mut self, events: &[StoredEvent]) {
+        let mut turns = Turns::default();
+        for stored in events {
+            turns.read(stored);
+        }
+        self.spans = turns.spans;
+    }
+
+    /// What one event says of the turns. An event this version cannot read whole still ends its turn: `turnId` and
+    /// `status` stay.
+    pub(crate) fn read(&mut self, stored: &StoredEvent) {
+        match &stored.event {
+            EventBody::Known(event) => match &**event {
+                WbEvent::TurnStart { turn_id } => self.start(turn_id, stored),
+                WbEvent::TurnEnd {
+                    turn_id,
+                    status,
+                    cost_usd,
+                    error,
+                    ..
+                } => self.end(
+                    turn_id,
+                    turn_events::ended_as(*status),
+                    *cost_usd,
+                    error.clone(),
+                    stored,
+                ),
+                _ => {}
+            },
+            EventBody::Unknown(body) if body.get("kind").and_then(Value::as_str) == Some("turnEnd") => {
+                let text = |field: &str| body.get(field).and_then(Value::as_str);
+                if let Some(id) = text("turnId") {
+                    let state = TurnState::Other(text("status").unwrap_or_default().to_owned());
+                    let cost = body.get("costUsd").and_then(Value::as_f64);
+                    self.end(id, state, cost, text("error").map(str::to_owned), stored);
+                }
+            }
+            EventBody::Unknown(_) | EventBody::Omitted { .. } => {}
+        }
+    }
+
+    fn start(&mut self, id: &str, stored: &StoredEvent) {
         self.spans.push(TurnSpan {
             id: id.to_owned(),
             state: TurnState::Running,
@@ -64,14 +109,7 @@ impl Turns {
         });
     }
 
-    pub(crate) fn end(
-        &mut self,
-        id: &str,
-        state: TurnState,
-        cost_usd: Option<f64>,
-        error: Option<String>,
-        stored: &StoredEvent,
-    ) {
+    fn end(&mut self, id: &str, state: TurnState, cost_usd: Option<f64>, error: Option<String>, stored: &StoredEvent) {
         if self.current.as_ref().is_some_and(|turn| turn.id == id) {
             self.current = None;
         }

@@ -24,25 +24,43 @@ export class Turns {
   /** `sessionLive` names the turn that runs now, or none. */
   current?: Turn;
 
-  start(id: string, { seq, at }: StoredEvent): void {
-    this.spans = [...this.spans, { id, state: "running", first: seq, startedAt: at }];
-    // `sessionLive` can name the turn before its event arrives, with more in it.
-    if (this.current?.id !== id) this.current = { id, state: "running", startedAt: at };
+  /** Works the turns out again from all of `events`. The one that runs now stays. */
+  readAgain(events: readonly StoredEvent[]): void {
+    const spans: TurnSpan[] = [];
+    for (const stored of events) {
+      const { kind, turnId } = stored.event;
+      if (typeof turnId !== "string") continue;
+      if (kind === "turnStart") spans.push(started(turnId, stored));
+      if (kind !== "turnEnd") continue;
+      const at = spans.findLastIndex(({ id }) => id === turnId);
+      if (spans[at]) spans[at] = ended(spans[at], stored.event, stored);
+    }
+    this.spans = spans;
   }
 
-  end(id: string, { status, costUsd, error }: EventBody, { seq, at }: StoredEvent): void {
+  start(id: string, stored: StoredEvent): void {
+    this.spans = [...this.spans, started(id, stored)];
+    // `sessionLive` can name the turn before its event arrives, with more in it.
+    if (this.current?.id !== id) this.current = { id, state: "running", startedAt: stored.at };
+  }
+
+  end(id: string, event: EventBody, stored: StoredEvent): void {
     if (this.current?.id === id) this.current = undefined;
     const span = this.spans.findLast((one) => one.id === id);
-    if (!span) return;
-    const said = typeof status === "string" ? status : "";
-    const ended: TurnSpan = {
-      ...span,
-      state: ENDED_AS.get(said) ?? said,
-      last: seq,
-      endedAt: at,
-      costUsd: typeof costUsd === "number" ? costUsd : undefined,
-      error: typeof error === "string" ? error : undefined,
-    };
-    this.spans = this.spans.map((one) => (one === span ? ended : one));
+    if (span) this.spans = this.spans.map((one) => (one === span ? ended(span, event, stored) : one));
   }
+}
+
+const started = (id: string, { seq, at }: StoredEvent): TurnSpan => ({ id, state: "running", first: seq, startedAt: at });
+
+function ended(span: TurnSpan, { status, costUsd, error }: EventBody, { seq, at }: StoredEvent): TurnSpan {
+  const said = typeof status === "string" ? status : "";
+  return {
+    ...span,
+    state: ENDED_AS.get(said) ?? said,
+    last: seq,
+    endedAt: at,
+    costUsd: typeof costUsd === "number" ? costUsd : undefined,
+    error: typeof error === "string" ? error : undefined,
+  };
 }

@@ -42,7 +42,7 @@ impl SessionFeed {
         match item {
             // The client watches again by itself, so `WatchAgain` only changes the phase.
             WatchItem::Push(push) => return self.store.apply(push) != Applied::Unchanged,
-            WatchItem::Started { .. } => self.store.watch_again(),
+            WatchItem::Started { after, .. } => self.store.started(after),
             WatchItem::Restarted(_) => self.store.reset(),
             WatchItem::Ended(error) => {
                 self.store

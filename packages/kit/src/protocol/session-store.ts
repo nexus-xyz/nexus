@@ -48,6 +48,14 @@ export class SessionStore {
     this.#start = start;
   }
 
+  /**
+   * How many of the session's events come before the first one here. An app that searches or counts says that these are
+   * missing, or reads them first (`takeEarlier`). 0: the store has them all.
+   */
+  get start(): Seq {
+    return this.#start;
+  }
+
   /** The stored events after `start`, with no gaps. It is the same array after each change. */
   get events(): readonly StoredEvent[] {
     return this.#events;
@@ -101,7 +109,7 @@ export class SessionStore {
   take(item: WatchItem<SessionPush>): boolean {
     switch (item.kind) {
       case "started":
-        this.watchAgain();
+        this.started(item.after);
         return true;
       case "push":
         return this.apply(item.push) !== "unchanged";
@@ -117,6 +125,30 @@ export class SessionStore {
   /** The app watches the session again from `after`. What the store shows stays until `sessionLive` replaces it. */
   watchAgain(): void {
     this.#phase = { kind: "catchingUp" };
+  }
+
+  /**
+   * The server took the watch, and sends the events after `after`. A store with no event then starts there: a watch that
+   * asked for the last part learns only now where it is.
+   */
+  started(after: Seq): void {
+    if (this.#events.length === 0) this.#start = after;
+    this.watchAgain();
+  }
+
+  /**
+   * Puts older events before the store's own, as `listSessionEvents` gives them with `before` after `start`. False: they
+   * do not end where the store starts, so nothing changed.
+   */
+  takeEarlier(events: readonly StoredEvent[]): boolean {
+    const earlier = events.filter(({ seq }) => seq <= this.#start);
+    const start = this.#start - earlier.length;
+    if (earlier.length === 0 || start < 0 || earlier.some(({ seq }, at) => seq !== start + at + 1)) return false;
+    this.#start = start;
+    this.#events.unshift(...earlier);
+    // The prompts, the text and the turn under way are the session's now, not what they were then.
+    this.#turns.readAgain(this.#events);
+    return true;
   }
 
   /** Drops the copy of the session: the server has fewer events, or the person opened an ended session again. */

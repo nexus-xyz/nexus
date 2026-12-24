@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use crate::envelope::SubId;
 use crate::hello::Feature;
 use crate::open_enum;
+use crate::parts::Part;
 use crate::rows::{AgentModels, Org, Person, Project, SessionRow, SessionState};
 use crate::session::{EventBody, StoredEvent};
 use crate::turns::{Decision, OpenPrompt, Turn};
@@ -160,15 +161,26 @@ pub struct GetSessionAnswer {
     pub actions: Option<Vec<crate::requests::SessionAction>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ListSessionEventsArgs {
     pub session: String,
     /// The last `seq` the app has, or 0 for none.
     #[serde(default)]
     pub after: Seq,
-    /// At most 100 events, and at most 512 KiB.
+    /// At most 100 events, and at most 512 KiB. With `before` or `last`: at most 500 events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// The events right before this one, oldest first, in whole turns: the `first` of the part the app has. Not with
+    /// `after`. Only for a server with the `sessionParts` feature, like `last` and `countTurns`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Seq>,
+    /// At most this many turns, 10 when it is absent. Without `before`: the session's last ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<u32>,
+    /// Count the turns before the part too. The server then reads the whole history, so ask once, after the session shows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub count_turns: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -176,6 +188,9 @@ pub struct ListSessionEventsAnswer {
     pub events: Vec<StoredEvent>,
     /// The session's last stored `seq`.
     pub head: Seq,
+    /// Where these events start. Only with `before` or `last`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<Part>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -184,6 +199,10 @@ pub struct WatchSessionArgs {
     /// The last `seq` the app has, or 0 for none. Above the session's last `seq`: `seq_ahead`.
     #[serde(default)]
     pub after: Seq,
+    /// With `after` 0: start with at most this many of the last turns, not with the first event. An app that has events
+    /// goes on after them. Only for a server with the `sessionParts` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -191,6 +210,9 @@ pub struct WatchSessionAnswer {
     pub sub: SubId,
     /// The session's last stored `seq` when the watch began.
     pub head: Seq,
+    /// Where the events start, when `last` said so. The first event has its `first`. Absent: they start after `after`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<Part>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

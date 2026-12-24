@@ -17,8 +17,7 @@ mod turns;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::requests::{SessionAction, SessionRequest};
 use nexus_protocol::session::{EventBody, QueuedMessage, SessionLive, SessionPush, StoredEvent};
-use nexus_protocol::turn_events;
-use nexus_protocol::turns::{OpenPrompt, Turn, TurnState};
+use nexus_protocol::turns::{OpenPrompt, Turn};
 use nexus_protocol::wire::Seq;
 use nexus_session_types::event::WbEvent;
 use serde_json::Value;
@@ -55,6 +54,8 @@ pub enum Applied {
 #[derive(Debug, Clone)]
 pub struct SessionStore {
     session: String,
+    /// The last `seq` before the store's first event.
+    start: Seq,
     events: Vec<StoredEvent>,
     partials: Partials,
     prompts: Vec<OpenPrompt>,
@@ -68,8 +69,15 @@ pub struct SessionStore {
 impl SessionStore {
     /// An empty store for one session. Watch it from [`after`](Self::after), which is 0.
     pub fn new(session: impl Into<String>) -> Self {
+        Self::starting_after(session, Seq(0))
+    }
+
+    /// An empty store that starts after event `start`. Watch it from there. The open prompts and the current turn still
+    /// come whole, and [`turns`](Self::turns) starts there too.
+    pub fn starting_after(session: impl Into<String>, start: Seq) -> Self {
         SessionStore {
             session: session.into(),
+            start,
             events: Vec::new(),
             partials: Partials::default(),
             prompts: Vec::new(),
@@ -85,14 +93,20 @@ impl SessionStore {
         &self.session
     }
 
-    /// The stored events from `seq` 1, with no gaps.
+    /// How many of the session's events come before the first one here. An app that searches or counts says that these
+    /// are missing, or reads them first ([`take_earlier`](Self::take_earlier)). 0: the store has them all.
+    pub fn start(&self) -> Seq {
+        self.start
+    }
+
+    /// The stored events after [`start`](Self::start), with no gaps.
     pub fn events(&self) -> &[StoredEvent] {
         &self.events
     }
 
-    /// The last `seq` the store has: where to watch from. 0 for none.
+    /// The last `seq` the store has: where to watch from. [`start`](Self::start) when it has no event.
     pub fn after(&self) -> Seq {
-        self.events.last().map_or(Seq(0), |event| event.seq)
+        self.events.last().map_or(self.start, |event| event.seq)
     }
 
     /// The text that streams now, in the order the items started.
@@ -138,6 +152,33 @@ impl SessionStore {
     /// shows stays until `sessionLive` replaces it.
     pub fn watch_again(&mut self) {
         self.phase = Phase::CatchingUp;
+    }
+
+    /// The server took the watch, and sends the events after `after`. A store with no event then starts there: a watch that
+    /// asked for the last part learns only now where it is.
+    pub fn started(&mut self, after: Seq) {
+        if self.events.is_empty() {
+            self.start = after;
+        }
+        self.watch_again();
+    }
+
+    /// Puts older events before the store's own, as `listSessionEvents` gives them with `before` after
+    /// [`start`](Self::start). False: they do not end where the store starts, so nothing changed.
+    pub fn take_earlier(&mut self, mut events: Vec<StoredEvent>) -> bool {
+        events.retain(|event| event.seq <= self.start);
+        let Some(first) = events.first().map(|event| event.seq) else {
+            return false;
+        };
+        let whole = (first.0..=self.start.0).eq(events.iter().map(|event| event.seq.0));
+        if !whole || first.0 == 0 {
+            return false;
+        }
+        self.start = Seq(first.0 - 1);
+        self.events.splice(0..0, events);
+        // The prompts, the text and the turn under way are the session's now, not what they were then.
+        self.turns.read_again(&self.events);
+        true
     }
 
     /// Drops the copy of the session: the server answered `seq_ahead`, or the person opened an ended session again.
@@ -226,21 +267,14 @@ impl SessionStore {
                 self.prompts.retain(|prompt| prompt.request_id != *request_id);
             }
             WbEvent::TurnStart { turn_id } => {
-                self.turns.start(turn_id, stored);
+                self.turns.read(stored);
                 // Its message is in the events now. `sessionQueue` can say so a moment later.
                 if let Some(queue) = &mut self.queue {
                     queue.retain(|message| message.turn != *turn_id);
                 }
             }
-            WbEvent::TurnEnd {
-                turn_id,
-                status,
-                cost_usd,
-                error,
-                ..
-            } => {
-                let state = turn_events::ended_as(*status);
-                self.turns.end(turn_id, state, *cost_usd, error.clone(), stored);
+            WbEvent::TurnEnd { .. } => {
+                self.turns.read(stored);
                 self.partials.end_turn();
             }
             _ => {}
@@ -263,12 +297,7 @@ impl SessionStore {
                 }
             }
             Some("turnEnd") => {
-                if let Some(id) = text("turnId") {
-                    let state = TurnState::Other(text("status").unwrap_or_default().to_owned());
-                    let cost = body.get("costUsd").and_then(Value::as_f64);
-                    self.turns
-                        .end(id, state, cost, text("error").map(str::to_owned), stored);
-                }
+                self.turns.read(stored);
                 self.partials.end_turn();
             }
             _ => {}

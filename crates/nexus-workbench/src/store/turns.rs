@@ -5,6 +5,8 @@ use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension, params};
 
+use nexus_protocol::parts::{Kind, Mark};
+
 use super::{Reader, read_events, sql};
 use crate::Result;
 use crate::event::StoredEvent;
@@ -26,8 +28,43 @@ const FROM: &str = "select seq, at, body from events where thread_id = ?1 and se
 const TURN_MARK: &str = "select seq, at, body from events
                  where thread_id = ?1 and seq <= ?2 and json_extract(body, '$.kind') in ('turnStart', 'turnEnd')
                  order by seq desc limit 1";
+const MARKS: &str = "select seq, json_extract(body, '$.kind'), length(cast(body as blob)) from events
+                 where thread_id = ?1 and seq <= ?2 order by seq desc limit ?3";
+const TURNS_BEFORE: &str = "select count(*) from events
+                 where thread_id = ?1 and seq < ?2 and json_extract(body, '$.kind') = 'turnStart'";
 
 impl Reader {
+    /// At most `limit` of the session's events up to event `end`, newest first, as [`nexus_protocol::parts::start`]
+    /// sees them.
+    pub(crate) fn marks_before(&self, thread_id: &str, end: u64, limit: usize) -> Result<Vec<Mark>> {
+        let (end, limit) = (whole(end), whole(limit as u64));
+        self.with(|db| {
+            db.prepare_cached(MARKS)
+                .map_err(sql)?
+                .query_map(params![thread_id, end, limit], |row| {
+                    let kind: Option<String> = row.get(1)?;
+                    Ok(Mark {
+                        seq: row.get::<_, i64>(0)?.unsigned_abs(),
+                        kind: Kind::of(kind.as_deref().unwrap_or_default()),
+                        bytes: usize::try_from(row.get::<_, i64>(2)?).unwrap_or_default(),
+                    })
+                })
+                .map_err(sql)?
+                .collect::<std::result::Result<_, _>>()
+                .map_err(sql)
+        })
+    }
+
+    /// How many turns started before event `seq`. It reads the whole log up to there.
+    pub(crate) fn turns_before(&self, thread_id: &str, seq: u64) -> Result<u32> {
+        self.with(|db| {
+            db.prepare_cached(TURNS_BEFORE)
+                .map_err(sql)?
+                .query_row(params![thread_id, whole(seq)], |row| row.get(0))
+                .map_err(sql)
+        })
+    }
+
     /// At most `limit` of the session's events after event `after`, oldest first.
     pub(crate) fn events_from(&self, thread_id: &str, after: i64, limit: usize) -> Result<Vec<StoredEvent>> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
@@ -104,6 +141,10 @@ impl Reader {
                 .map_err(sql)
         })
     }
+}
+
+fn whole(number: u64) -> i64 {
+    i64::try_from(number).unwrap_or(i64::MAX)
 }
 
 #[cfg(feature = "core-test-support")]
