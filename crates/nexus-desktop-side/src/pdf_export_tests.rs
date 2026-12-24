@@ -7,7 +7,7 @@ use crate::pdf_notes::{
     Card, DeskSpot, Hue, Ink, Kind, Note, NoteId, PagePoint, Passage, from_annotations, to_annotations,
 };
 
-fn note(id: &str, kind: Kind, hue: Hue, card: Option<Card>) -> Note {
+pub(crate) fn note(id: &str, kind: Kind, hue: Hue, card: Option<Card>) -> Note {
     Note {
         id: NoteId(id.into()),
         hue,
@@ -20,7 +20,7 @@ fn note(id: &str, kind: Kind, hue: Hue, card: Option<Card>) -> Note {
     .normal()
 }
 
-fn card(text: &str, strokes: Vec<Vec<[f32; 2]>>) -> Card {
+pub(crate) fn card(text: &str, strokes: Vec<Vec<[f32; 2]>>) -> Card {
     Card {
         text: text.into(),
         ink: Ink { width: 1.5, strokes },
@@ -265,7 +265,7 @@ impl Doc {
 const HELLO: &str = "BT /F1 12 Tf 72 700 Td (Hello there) Tj ET";
 
 /// A card and its ink on page `page`: two annotations, the ink a reply to the card.
-fn a_card(page: usize, words: &str) -> Vec<Annotation> {
+pub(crate) fn a_card(page: usize, words: &str) -> Vec<Annotation> {
     let notes = vec![note(
         "card",
         Kind::Spot {
@@ -277,7 +277,7 @@ fn a_card(page: usize, words: &str) -> Vec<Annotation> {
     to_annotations(&notes, |_| None)
 }
 
-fn qpdf_accepts(name: &str, bytes: &[u8]) {
+pub(crate) fn qpdf_accepts(name: &str, bytes: &[u8]) {
     let Ok(version) = std::process::Command::new("qpdf").arg("--version").output() else {
         println!("qpdf is not installed: {name} not checked");
         return;
