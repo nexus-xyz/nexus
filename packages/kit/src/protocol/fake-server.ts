@@ -1109,7 +1109,7 @@ export class FakeServer implements Target {
 
   private runSchedule(args: JsonObject, after: (() => void)[]): JsonObject {
     const kept = this.schedules.run(args);
-    const { title, project, agent, model = null } = kept.schedule;
+    const { title = null, project = null, agent = null, model = null } = kept.schedule;
     const { row } = this.newSession({ title, where: { kind: "local" }, project, agent, model }, kept.prompt, after);
     this.schedules.ran(kept, String((row as JsonObject).id));
     return { row };
