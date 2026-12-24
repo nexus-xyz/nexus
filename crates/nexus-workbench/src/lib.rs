@@ -3688,10 +3688,10 @@ impl Workbench {
     /// A pick for this session ([`ThreadPatch::account`]): a plan session whose agent can move once started, onto an
     /// account still on this computer. A session that has not started yet starts on the New session account.
     fn check_account_pick(&self, summary: &ThreadSummary, account: &Option<String>) -> Result<()> {
-        let Some(folders) = Self::plan_accounts(summary) else {
+        if Self::plan_accounts(summary).is_none() {
             return Err("This session does not run on a plan account.".into());
-        };
-        if !folders.moves_running_session {
+        }
+        if !accounts::moves_sessions(summary.agent) {
             return Err("This agent keeps one account for the whole session. Pick another for new sessions.".into());
         }
         let record = self.record(&summary.id)?;

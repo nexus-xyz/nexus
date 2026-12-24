@@ -38,7 +38,7 @@ pub struct AgentStatus {
     /// Sessions move to another account near a limit. Absent: this agent's sessions never do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switches_accounts: Option<bool>,
-    /// What this server can do for the agent now. Only from a server with the `agentAccounts` feature.
+    /// What this server can do for the agent now. Without the `agentAccounts` feature it has `moveSession` at most.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub can: Vec<AgentAbility>,
     /// The sign-in that runs, or the last one that ended.
@@ -139,7 +139,8 @@ pub struct PlanResets {
 }
 
 open_enum! {
-    /// Something that `signInAgent` or `changeAgent` does for an agent. Offer no control for what is not in the list.
+    /// Something that a call does for an agent: `signInAgent` or `changeAgent`, unless it says another. Offer no control
+    /// for what is not in the list.
     pub enum AgentAbility {
         /// `signInAgent` with an `account`.
         SignIn = "signIn",
@@ -151,6 +152,9 @@ open_enum! {
         StartOn = "startOn",
         SwitchAccounts = "switchAccounts",
         UseReset = "useReset",
+        /// `configureSession` with an `account`, on a session that has started. Else the agent keeps one account for
+        /// the whole session.
+        MoveSession = "moveSession",
     }
 }
 
