@@ -15,6 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 
@@ -104,6 +105,8 @@ pub(crate) struct Owned {
     first_inputs: Mutex<HashMap<String, String>>,
     /// Nexus's notices to a session since its last input, for the next one ([`Workbench::hold_notice`]).
     notices: Mutex<HashMap<String, Vec<String>>>,
+    /// Gateway's own stream spoke to this host since it started ([`Workbench::gateway_joined`]).
+    joined: AtomicBool,
 }
 
 impl Owned {
@@ -155,6 +158,17 @@ impl Workbench {
         threads.iter().any(|thread| !self.fenced(thread))
     }
 
+    /// Gateway's own stream joined this host: its hello, or any call from it. Only Gateway opens that stream, and only
+    /// to a machine it made for a bot, so from now on only Gateway replaces this host ([`Workbench::reserve_from`]).
+    pub fn join_gateway(&self) {
+        self.inner.gateway.joined.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether Gateway's own stream joined this host since it started ([`Workbench::join_gateway`]).
+    pub fn gateway_joined(&self) -> bool {
+        self.inner.gateway.joined.load(Ordering::SeqCst)
+    }
+
     /// Whether Gateway fenced its session `thread_id`.
     pub(crate) fn fenced(&self, thread_id: &str) -> bool {
         self.inner
@@ -181,7 +195,11 @@ impl Workbench {
 
     /// Refuses call `call` from `origin` when it changes a session Gateway owns (module doc).
     pub fn admit_call(&self, origin: Origin, call: &str, args: &Value) -> Result<()> {
-        if origin == Origin::Gateway || OPEN.contains(&call) {
+        if origin == Origin::Gateway {
+            self.join_gateway();
+            return Ok(());
+        }
+        if OPEN.contains(&call) {
             return Ok(());
         }
         let threads = self.inner.gateway.threads();

@@ -727,7 +727,7 @@ impl Server {
             },
             nexus_workbench::lease::RESERVE_CALL => Reply {
                 id: request.id,
-                answer: match self.reserve(request.args) {
+                answer: match self.reserve(request.args, peer) {
                     Ok(value) => Answer::Ok(value),
                     Err(error) => Answer::Error(error),
                 },
@@ -1237,15 +1237,18 @@ impl Server {
 
     /// `host_reserve`: reserves the machine for a stop ([`nexus_workbench::Workbench::reserve`]). Refused, with what holds it, while
     /// work holds the machine. Granted, new turns stay out until the host stops, or for
-    /// [`nexus_workbench::lease::RESERVE_FOR`].
-    fn reserve(&self, args: Value) -> Result<Value, String> {
+    /// [`nexus_workbench::lease::RESERVE_FOR`]. On a bot's machine only Gateway's own stream reserves it for an update.
+    fn reserve(&self, args: Value, peer: Peer) -> Result<Value, String> {
         #[derive(Deserialize)]
         struct Args {
             #[serde(rename = "for")]
             why: Reserve,
         }
         let Args { why } = serde_json::from_value(args).map_err(|error| format!("Not a reservation: {error}."))?;
-        self.api.workbench().reserve(why).map_err(|busy| busy.to_string())?;
+        self.api
+            .workbench()
+            .reserve_from(why, peer.origin())
+            .map_err(|busy| busy.to_string())?;
         Ok(json!({ "reservedMs": nexus_workbench::lease::RESERVE_FOR.as_millis() as u64 }))
     }
 }
@@ -1655,6 +1658,10 @@ pub async fn serve_socket<S>(
             .retain(|f| f != nexus_workbench::secret_files::ACTIVE_FEATURE);
     }
     let changed = json!({"event":nexus_workbench::secret_files::CHANGED,"payload":Value::Null}).to_string();
+    // Gateway made this machine for a bot: from now on only Gateway replaces this host.
+    if peer == Peer::Gateway {
+        server.api.workbench().join_gateway();
+    }
     if sink.send(text(&peer.hello_answer(&info))).await.is_err() {
         return;
     }
@@ -1965,6 +1972,29 @@ pub(crate) mod tests {
         for (name, args) in &open {
             assert!(!refused(server.answer(call(name, args), Peer::Relayed).await), "{name}");
         }
+    }
+
+    /// A fresh bot machine (G42): once Gateway's own stream has spoken, an app's `host_reserve` for an update is refused,
+    /// though no conversation is on the host yet; Gateway's own is granted.
+    #[tokio::test]
+    async fn after_gateway_joined_an_apps_update_reserve_is_refused() {
+        let mut server = local_service(false);
+        server.local = None;
+        let call = |name: &str, args: Value| Request {
+            id: 1,
+            call: name.into(),
+            args,
+        };
+        let update = || call(nexus_workbench::lease::RESERVE_CALL, json!({"for": "update"}));
+        server.answer(call("host_status", json!({})), Peer::Gateway).await;
+        let refused = server.answer(update(), Peer::Relayed).await;
+        assert!(
+            matches!(&refused.answer, Answer::Error(e) if e.ends_with("a bot runs on it.")),
+            "{:?}",
+            refused.answer
+        );
+        let granted = server.answer(update(), Peer::Gateway).await;
+        assert!(matches!(granted.answer, Answer::Ok(_)), "{:?}", granted.answer);
     }
 
     /// Gateway's own stream hears its role in the hello's answer; an app's stream hears nothing new.

@@ -186,11 +186,35 @@ fn a_bots_conversation_refuses_an_update_between_turns() {
         .expect_err("the conversation holds the host");
     assert_eq!(
         refused.to_string(),
-        "busy: This machine is still in use: a bot's conversation runs on it."
+        "busy: This machine is still in use: a bot runs on it."
     );
     wb.fence_thread("t").expect("fenced");
     wb.reserve(Reserve::Update)
         .expect("a fenced conversation holds nothing");
+}
+
+/// A fresh bot machine (G42): Gateway's own stream joined, and the bot's first turn has not come yet. An app's
+/// update would replace the host Gateway checked, so only Gateway reserves it for one; a sleep stays anyone's.
+#[test]
+fn once_gateway_joined_only_gateway_reserves_the_host_for_an_update() {
+    let (wb, _live) = fixture();
+    wb.reserve_from(Reserve::Update, Origin::Client)
+        .expect("no bot runs here yet");
+    let (wb, _live) = fixture();
+    wb.join_gateway();
+    let refused = wb
+        .reserve_from(Reserve::Update, Origin::Client)
+        .expect_err("a bot runs here");
+    assert_eq!(
+        refused.to_string(),
+        "busy: This machine is still in use: a bot runs on it."
+    );
+    wb.reserve_from(Reserve::Sleep, Origin::Client)
+        .expect("a sleep is not refused");
+    let (wb, _live) = fixture();
+    wb.join_gateway();
+    wb.reserve_from(Reserve::Update, Origin::Gateway)
+        .expect("Gateway may replace its bot's host");
 }
 
 /// A sleep stays Gateway's to choose: the conversation does not refuse it.
