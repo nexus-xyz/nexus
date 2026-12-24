@@ -37,10 +37,10 @@ mod independence_tests;
 #[cfg(test)]
 mod played_folder;
 mod project_settings;
-mod pull_requests;
 mod projects;
 #[cfg(test)]
 mod projects_tests;
+mod pull_requests;
 #[cfg(test)]
 mod requests_tests;
 #[cfg(test)]
