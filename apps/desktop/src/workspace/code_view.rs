@@ -2151,7 +2151,7 @@ impl Workspace {
                 match answer {
                     Ok(restored) => {
                         view.restoring = None;
-                        // The confirmation named the new files that stay. Another one can have come since.
+                        // The confirmation named the files that stay. Another one can have come since.
                         if restored.stayed != asked.stayed
                             && let Some(leaves) = restore_leaves(&restored)
                         {

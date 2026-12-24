@@ -209,7 +209,7 @@ fn a_restore_says_how_many_files_change() {
 }
 
 #[test]
-fn a_restore_names_the_new_files_that_stay() {
+fn a_restore_names_the_files_that_stay() {
     let leaves = |stayed: &[&str], stayed_count| {
         restore_leaves(&nexus_desktop_sessions::code_run::Restored {
             files: 1,
@@ -219,9 +219,9 @@ fn a_restore_names_the_new_files_that_stay() {
     };
     let why = "because nothing shows that the agent made";
     assert_eq!(leaves(&[], 0), None);
-    let one = format!("1 new file stays, {why} it as it is now: mine.txt");
+    let one = format!("1 file stays as it is, {why} it as it is now: mine.txt");
     assert_eq!(leaves(&["mine.txt"], 1), Some(one));
-    let many = format!("9 new files stay, {why} them as they are now: a, b, c, d, e and 4 more");
+    let many = format!("9 files stay as they are, {why} them as they are now: a, b, c, d, e and 4 more");
     assert_eq!(leaves(&["a", "b", "c", "d", "e", "f"], 9), Some(many));
 }
 
