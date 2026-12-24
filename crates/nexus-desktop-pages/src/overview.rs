@@ -881,9 +881,10 @@ impl OverviewPage {
         };
         h_flex()
             .flex_wrap()
+            .items_stretch()
             .gap(px(10.))
-            .child(budget)
-            .child(calls)
+            .child(budget.debug_selector(|| "overview-budget".into()))
+            .child(calls.debug_selector(|| "overview-calls".into()))
             .child(errors)
             .child(agents)
     }

@@ -855,3 +855,27 @@ fn corrected_team_form_submits_with_the_selected_parent_and_long_name(cx: &mut T
         "the corrected form submits"
     );
 }
+
+#[gpui_kit::test]
+fn the_pending_note_stays_inside_a_narrow_column(cx: &mut TestAppContext) {
+    let (_, page, cx) = fixture(AT_860, true, cx);
+    page.update(cx, |page, cx| {
+        page.open = None;
+        page.tree = Load::Ready(Vec::new());
+        page.pending = Some(Load::Ready(parse_pending(&json!({"pending": [
+            {"id": "p_1", "team": "web", "email": "new@example.test", "home": true}
+        ]}))));
+        cx.notify();
+    });
+    for width in [AT_860, AT_1024, 436., 342.] {
+        cx.simulate_resize(size(px(width), px(1600.)));
+        draw(cx);
+        let note = bounds(cx, "teams-pending-note");
+        let link = bounds(cx, "teams-pending-members");
+        assert!(note.right() <= px(width + 0.5), "{width}: {note:?}");
+        assert!(
+            link.right() <= note.right() + px(0.5),
+            "{width}: {link:?} leaves {note:?}"
+        );
+    }
+}
