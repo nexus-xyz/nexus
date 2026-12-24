@@ -367,7 +367,7 @@ async fn prepare_within(
     }
     if agent.coding() == Some(nexus_agents::Agent::Grok) {
         if request.provider.is_some() {
-            return Err("Grok runs on your local subscription only.".to_string().into());
+            return Err("Grok runs on your local subscription only.".into());
         }
         check_grok_subscription(program.to_owned(), request.cwd.clone(), env.clone()).await?;
     }
@@ -919,7 +919,7 @@ pub async fn open_session(
         .map_err(|error| format!("Nexus Gateway did not open the session: {error}"))?;
     let session_id = opened["id"].as_str().unwrap_or_default().to_string();
     if session_id.is_empty() && crate::harness::harness(request.agent).session_features().local_only {
-        return Err("Nexus Gateway did not return a session ID.".to_string().into());
+        return Err("Nexus Gateway did not return a session ID.".into());
     }
     let team = opened["team"]
         .as_str()
@@ -1554,7 +1554,7 @@ pub(crate) mod tests {
                 },
             )
             .await;
-            assert_eq!(result.err().expect("launch refused"), entry.route_unsupported());
+            assert_eq!(result.err().expect("launch refused").text(), entry.route_unsupported());
         }
         #[cfg(feature = "copilot")]
         {

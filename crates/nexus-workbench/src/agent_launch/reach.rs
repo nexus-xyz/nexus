@@ -61,6 +61,12 @@ impl From<String> for StartError {
     }
 }
 
+impl From<&str> for StartError {
+    fn from(text: &str) -> Self {
+        Self::Stopped(text.into())
+    }
+}
+
 impl From<StartError> for String {
     fn from(error: StartError) -> Self {
         match error {
