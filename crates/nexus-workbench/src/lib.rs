@@ -3517,18 +3517,6 @@ impl Workbench {
         }
     }
 
-    /// The accounts and rotation of `agent` as they are now. None: its sessions know one login only.
-    pub fn account_choice_of(&self, agent: SessionAgent) -> Option<accounts::Choice> {
-        self.accounts_root().ok()?;
-        let rotation = self.rotation_of(agent)?;
-        Some(accounts::Choice {
-            agent,
-            account: rotation.active.clone(),
-            rotate: !rotation.manual,
-            skip: rotation.skip.clone(),
-        })
-    }
-
     /// Whether sessions move to the Claude account with the most left near a limit ([`rotate`]); on by default.
     pub fn set_rotation(&self, on: bool) {
         self.set_rotation_of(SessionAgent::Claude, on);
