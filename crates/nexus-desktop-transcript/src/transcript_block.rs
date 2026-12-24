@@ -171,8 +171,9 @@ pub fn render_block<P: MarkdownPlugin>(
         Block::Inbox(_) => div().into_any_element(),
         // A sub-agent's row and its end have their own drawing (`Workspace::render_agent`, `render_agent_end`).
         Block::Agent(_) | Block::AgentEnd(_) => div().into_any_element(),
-        // A watched command's row has its own drawing (`Workspace::render_watched`).
-        Block::Watched(_) => div().into_any_element(),
+        // A watched command's row and an app action's have their own drawing (`Workspace::render_watched`,
+        // `render_app_action`).
+        Block::Watched(_) | Block::AppAction { .. } => div().into_any_element(),
         Block::Inside { block, .. } => render_block(ix, block, text, run, list, palette, link, files),
         Block::Error(error, detail) => error_row(ix, error, detail.as_deref(), palette).into_any_element(),
         Block::Omitted => div()

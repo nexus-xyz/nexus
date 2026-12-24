@@ -15,6 +15,7 @@ use nexus_session_types::event::{Sender, SessionAgent};
 
 use super::rows::toggle;
 use super::{TranscriptHost, copy};
+use crate::app_action_row::{Clicks, UndoLook, app_action_row, words};
 use crate::code_blocks::Block;
 use crate::code_turns::turn_answer;
 use crate::rows::{FailedTool, agent_row, failed_tool, mark_view, render_agent_end};
@@ -28,6 +29,10 @@ type NoClick = fn(&ClickEvent, &mut Window, &mut App);
 
 pub(super) fn setup_key(id: &str) -> String {
     format!("setup:{id}")
+}
+
+fn app_action_key(at_ms: i64) -> String {
+    format!("app-action:{at_ms}")
 }
 
 pub(super) fn message_key(seq: i64) -> String {
@@ -92,6 +97,24 @@ pub(super) fn draw<H: TranscriptHost>(
             )
         }
         Block::Watched(notice) => watched_row(ix, notice, palette, None::<NoClick>),
+        // Here the row only says what the agent did, and whether it was undone: the window that runs the session
+        // offers its Undo and opens what it touched (`workspace/app_action_row.rs`).
+        Block::AppAction { notice, undone } => {
+            let key = app_action_key(notice.at_ms);
+            let look = if *undone { UndoLook::Undone } else { UndoLook::Quiet };
+            app_action_row(
+                ix,
+                &words(notice, |_| None),
+                host.state().open.contains(&key),
+                look,
+                palette,
+                Clicks {
+                    toggle: Some(cx.listener(move |this, _, _, cx| toggle(this, &key, cx))),
+                    undo: None::<NoClick>,
+                    open: Vec::new(),
+                },
+            )
+        }
         Block::User {
             seq,
             at,
