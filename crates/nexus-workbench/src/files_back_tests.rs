@@ -63,8 +63,12 @@ impl Folder {
     }
 }
 
+fn plan(folder: &Folder) -> Result<Vec<RevertStep>, String> {
+    git::revert_steps(folder.path(), &git::snapshot(folder.path())?, THEN)
+}
+
 fn back(folder: &Folder) -> Result<Swapped, NotBack> {
-    let steps = git::revert_steps(folder.path(), THEN)?;
+    let steps = plan(folder)?;
     swap(folder.path(), THEN, &steps)
 }
 
@@ -232,7 +236,7 @@ fn a_file_in_the_way_stays_and_nothing_changes() {
         folder.write(now, "mine\n");
         folder.write("edited.txt", "now\n");
         let before = folder.all();
-        let mut steps = git::revert_steps(folder.path(), THEN).expect("steps");
+        let mut steps = plan(&folder).expect("steps");
         steps.retain(|step| step.kept);
         let refused = swap(folder.path(), THEN, &steps).expect_err("it is in the way");
         assert!(
@@ -260,10 +264,13 @@ fn an_edit_after_the_last_turn_is_named() {
     let last = "refs/nexus/checkpoints/t/0000000010";
     git::checkpoint(folder.path(), last).expect("a checkpoint");
     folder.write("again.txt", "person\n");
+    // A try that failed left a copy with that edit in it. It is not how the agent left the file.
+    let copy = "refs/nexus/checkpoints/t/0000000010k1";
+    git::checkpoint(folder.path(), copy).expect("a copy");
     // Nothing is lost when a file that somebody deleted comes back.
     folder.remove("deleted.txt");
-    let steps = git::revert_steps(folder.path(), THEN).expect("steps");
+    let steps = plan(&folder).expect("steps");
     assert_eq!(steps.len(), 3);
-    let lost = lose_edits(folder.path(), &[THEN.into(), last.into()], &steps);
+    let lost = lose_edits(folder.path(), &[THEN.into(), last.into(), copy.into()], &steps);
     assert_eq!(lost, Ok(vec!["again.txt".to_owned()]));
 }

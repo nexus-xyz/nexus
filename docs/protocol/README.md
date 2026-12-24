@@ -741,8 +741,10 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
 - `restoreSessionFiles` puts the files back as they were at the end of the turn `after`, and the agent forgets the later
   turns. It is refused while the agent works. With `dryRun: true` it only says what would happen.
   - A new file goes when the session's events show that the agent made it, and it is still as the agent left it.
-  - Every other new file stays, also one that a command made. `stayed` names 200 of them at most, and `stayedCount` says
-    how many there are.
+  - Every other new file stays, also one that a command made. An older file stays as it is when git ignores it now, or
+    when it is over 16 MiB now. `stayed` names 200 of them at most, and `stayedCount` says how many there are.
+  - What goes or is written over is first kept in a hidden copy, next to the session's checkpoints. Without that copy,
+    the call is refused and nothing changes.
   - When a file that stays is where an older one must come back, the call is refused and nothing changes.
 - `changeSessionWorktree` takes `move` or `remove`, and answers the row.
   `move` takes the changes that are not committed along, and leaves the project's folder clean.
@@ -762,7 +764,10 @@ It is internal and owner-only.
   agent's last turn with it left it. Every other new file stays: one that the person made or changed, and one that a
   command made. A link stays, and so does a repository inside the folder with all that is in it.
   `stayed` names the first 200 of them, and `stayedCount` says how many there are. Show them to the person.
+  An older file that git ignores now, or that is over 16 MiB now, stays and is named too.
 - When such a file is where an older one must come back, the call is refused and names it.
+- What goes or is written over is first kept in a hidden copy, as `restoreSessionFiles` does. Without that copy, the call
+  is refused and nothing changes.
 - `edited` and `editedCount` say the same way which files changed after the agent's last turn and lose that change, for
   an older one comes back. The server does not know who changed them. Warn the person before the press.
 - Do not call `restoreSessionFiles` and then `rewindSession`. The first one takes the later turns out of the conversation,

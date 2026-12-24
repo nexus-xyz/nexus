@@ -25,8 +25,7 @@ pub struct RewindSessionWithFilesArgs {
 pub struct RewindSessionWithFilesAnswer {
     /// How many files changed, or would change.
     pub files: u32,
-    /// The files that came since `after` and stay, because nothing shows that the agent made them as they are now. At
-    /// most 200 paths.
+    /// The files that stay as they are, for nothing shows that the agent made them so. At most 200 paths.
     pub stayed: Vec<String>,
     /// How many files stay.
     pub stayed_count: u32,

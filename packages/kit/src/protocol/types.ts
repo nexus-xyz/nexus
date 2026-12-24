@@ -1950,7 +1950,7 @@ export type RestoreSessionFilesAnswer = {
   /** How many files changed, or would change. */
   files: number;
   /**
-   * New files that stay, for nothing shows that the agent made them as they are: their paths in the session's
+   * Files that stay as they are, for nothing shows that the agent made them so: their paths in the session's
    * folder, 200 at most. Without it, none stays.
    */
   stayed?: string[];
@@ -2003,10 +2003,7 @@ export type RewindSessionArgs = {
 export type RewindSessionWithFilesAnswer = {
   /** How many files changed, or would change. */
   files: number;
-  /**
-   * The files that came since `after` and stay, because nothing shows that the agent made them as they are now. At
-   * most 200 paths.
-   */
+  /** The files that stay as they are, for nothing shows that the agent made them so. At most 200 paths. */
   stayed: string[];
   /** How many files stay. */
   stayedCount: number;

@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::git::{self, RevertStep};
-use crate::made_files::{PlanBack, in_the_way};
+use crate::made_files::{Going, PlanBack, in_the_way, is_copy};
 
 /// The files are back, and what they replaced still exists. End it with [`Swapped::keep`] or [`Swapped::undo`].
 #[derive(Debug)]
@@ -29,7 +29,7 @@ pub(crate) struct Swapped {
 pub struct FilesBack {
     /// How many files changed.
     pub files: u32,
-    /// The files that came since the turn and are still there: nothing shows that the agent made them as they are.
+    /// The files that stay as they are: nothing shows that the agent made them so.
     pub stayed: Vec<String>,
     /// The files that changed after the agent's last turn, and lost that change because an older one came back.
     pub edited: Vec<String>,
@@ -37,21 +37,24 @@ pub struct FilesBack {
 
 impl FilesBack {
     /// What `plan` changes, and what to tell the person of it.
-    pub(crate) fn read(plan: &PlanBack) -> Result<(Vec<RevertStep>, Self), String> {
-        let (steps, stayed) = plan.read()?;
+    pub(crate) fn read(plan: &PlanBack) -> Result<(Going, Self), String> {
+        let mut going = plan.read()?;
         let names = git::refs(&plan.dir, &plan.checkpoints)?;
-        let edited = lose_edits(&plan.dir, &names, &steps)?;
-        let files = u32::try_from(steps.len()).unwrap_or(u32::MAX);
-        Ok((steps, FilesBack { files, stayed, edited }))
+        let edited = lose_edits(&plan.dir, &names, &going.steps)?;
+        let files = u32::try_from(going.steps.len()).unwrap_or(u32::MAX);
+        let stayed = std::mem::take(&mut going.stayed);
+        Ok((going, FilesBack { files, stayed, edited }))
     }
 }
 
 /// The files in `steps` that changed after the agent's last turn, and lose that change when the older ones come back.
 /// Nothing shows who changed them. `names`: the session's checkpoints, sorted.
 fn lose_edits(dir: &Path, names: &[String], steps: &[RevertStep]) -> Result<Vec<String>, String> {
-    let there = |step: &&RevertStep| step.kept && !step.repository && !step.now.starts_with("000000");
+    let there = |step: &&RevertStep| step.kept && !step.repository && !step.is_missing();
     let steps: Vec<&RevertStep> = steps.iter().filter(there).collect();
-    let Some(last) = names.last() else { return Ok(vec![]) };
+    let Some(last) = names.iter().rfind(|name| !is_copy(name)) else {
+        return Ok(vec![]);
+    };
     let paths: Vec<&str> = steps.iter().map(|step| step.path.as_str()).collect();
     let as_left = git::entries(dir, last, &paths)?;
     let edited = steps.iter().filter(|step| as_left.get(&step.path) != Some(&step.now));

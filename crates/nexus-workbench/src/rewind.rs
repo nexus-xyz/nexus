@@ -83,8 +83,11 @@ impl Workbench {
             .await?;
         let plan = self.plan_back(thread_id, turn)?;
         let run = nexus_task::spawn_blocking(move || -> std::result::Result<_, NotBack> {
-            let (steps, back) = FilesBack::read(&plan)?;
-            Ok((files_back::swap(&plan.dir, &plan.target, &steps)?, back))
+            let (going, back) = FilesBack::read(&plan)?;
+            if !going.steps.is_empty() {
+                plan.keep_copy(&going.now)?;
+            }
+            Ok((files_back::swap(&plan.dir, &plan.target, &going.steps)?, back))
         });
         let (swapped, back) = run.await.map_err(|error| error.to_string())??;
         let cut = match self.cut_before(thread_id, seq, Some(back.files)) {

@@ -3,6 +3,7 @@ use crate::support;
 
 use nexus_workbench::event::{Decision, SessionAgent, StoredEvent, ThreadStatus, WbEvent};
 use nexus_workbench::files_back::FilesBack;
+use nexus_workbench::process;
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, Workbench};
 use support::*;
@@ -380,6 +381,23 @@ fn names(s: &Setup) -> Vec<String> {
     names
 }
 
+/// What `edited.txt` said in each copy from before a restore.
+fn copies(s: &Setup) -> Vec<String> {
+    let repo = s.root.join("repo");
+    let git = |args: &[&str]| {
+        let output = process::command("git").arg("-C").arg(&repo).args(args).output();
+        String::from_utf8(output.expect("rewind fixture").stdout).expect("rewind fixture")
+    };
+    let refs = git(&["for-each-ref", "--format=%(refname)", "refs/nexus/checkpoints"]);
+    let copies = refs.lines().filter(|name| {
+        let last = name.rsplit('/').next();
+        last.is_some_and(|last| last.contains('k'))
+    });
+    copies
+        .map(|name| git(&["show", &format!("{name}:edited.txt")]))
+        .collect()
+}
+
 /// `edited.txt` changed after the last turn, so going back always loses that.
 fn back(files: u32, stayed: &[&str]) -> FilesBack {
     let stayed = stayed.iter().map(|path| path.to_string()).collect();
@@ -413,11 +431,14 @@ async fn a_new_file_that_nothing_shows_as_the_agents_stays_and_is_named() {
 #[tokio::test]
 async fn going_back_with_the_files_does_both() {
     let (s, id, to, turn) = with_files("rewind-files").await;
+    let counted = s.workbench.rewind_with_files_preview(&id, to, turn).await;
+    assert_eq!((counted, copies(&s)), (Ok(back(2, &[])), vec![]), "it only counts");
     let preview = s.workbench.revert_preview(&id, turn).await;
     assert_eq!(preview.map(|went| (went.files, went.stayed)), Ok((2, vec![])));
     assert_eq!(s.workbench.rewind_with_files(&id, to, turn).await, Ok(back(2, &[])));
     assert_eq!(files(&s), (Some("then".into()), None));
     assert_eq!(names(&s), [".git", "edited.txt"], "nothing of the way back stays");
+    assert_eq!(copies(&s), ["now"], "the person can still get their edit");
     let events = s.workbench.events(&id, 0).expect("rewind fixture");
     let last = events.last().map(|e| &e.event);
     assert!(
