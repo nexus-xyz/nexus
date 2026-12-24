@@ -887,6 +887,10 @@ Both operations are internal. The token of an agent or a machine signs nobody in
 
 - A session names its machine in `where.machine`. A machine names the session that it was made for in `session`.
 - `online: false` on a machine that is `ready` means that Nexus on it does not answer now. It connects again by itself.
+- `features` holds the features of the server's hello that work for the sessions on the machine.
+  A machine with an older Nexus can lack some. Then offer no control for those on its sessions.
+  Without the field, the server does not know, so go by the hello. It does not mean that the machine has none.
+  A machine that sleeps keeps its last list.
 - `start` holds the steps of a session's start, with their times. The step that runs has no `finishedAt`.
   A step that did not begin is not in it. A machine from a server that knows no steps has none.
 - `failure` says why, in words for the person. `step` names the step that failed.
