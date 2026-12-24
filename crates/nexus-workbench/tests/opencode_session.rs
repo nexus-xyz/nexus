@@ -6,9 +6,6 @@ use nexus_workbench::NewThread;
 use nexus_workbench::event::{Decision, PermissionMode, SessionAgent, Via, WbEvent};
 use support::*;
 
-const NO_AUTO: &str = "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
-    The modes it offers here: permission_mode plan or default or acceptEdits.";
-
 #[tokio::test]
 async fn opencode_runs_a_turn_over_acp_and_waits_for_the_persons_approval() {
     let s = setup("opencode-approval", Default::default());
@@ -38,57 +35,27 @@ async fn opencode_runs_a_turn_over_acp_and_waits_for_the_persons_approval() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// Auto starts OpenCode's `build` agent with Nexus's fixed rules: edits and fetches run unasked, and work outside the
+/// project asks.
 #[tokio::test]
-async fn opencode_refuses_a_mode_it_cannot_enforce() {
-    let s = setup("opencode-fixed-permissions", Default::default());
-    let error = s
-        .workbench
-        .create_thread(NewThread {
+async fn opencode_starts_in_auto_with_its_fixed_rules() {
+    let s = setup("opencode-auto", Default::default());
+    let session = root(
+        &s,
+        NewThread {
             agent: SessionAgent::Opencode,
-            via: Via::Subscription,
-            provider: None,
             permission_mode: PermissionMode::Auto,
-            ..new_root(&s.project, "inspect")
-        })
-        .await
-        .expect_err("OpenCode has no Auto mode");
-    assert_eq!(error.to_string(), NO_AUTO);
-    assert!(!s.host.memory.join("args").exists());
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
-}
-
-#[tokio::test]
-async fn a_running_opencode_session_refuses_a_patch_to_auto() {
-    let s = setup("opencode-live-no-auto", Default::default());
-    let session = s
-        .workbench
-        .create_thread(NewThread {
-            agent: SessionAgent::Opencode,
-            via: Via::Subscription,
-            provider: None,
-            permission_mode: PermissionMode::Default,
             orchestration: false,
-            ..new_root(&s.project, "run ls")
-        })
-        .await
-        .expect("OpenCode session");
-    approval(&s.workbench, &session.id).await;
-    assert!(s.workbench.is_live(&session.id));
-    let error = s
-        .workbench
-        .update(
-            &session.id,
-            nexus_workbench::ThreadPatch {
-                permission_mode: Some(PermissionMode::Auto),
-                ..Default::default()
-            },
-        )
-        .expect_err("OpenCode has no Auto mode");
-    assert_eq!(error.to_string(), NO_AUTO);
-    let saved = thread(&s.workbench, &session.id);
-    assert_eq!(saved.permission_mode, PermissionMode::Default);
-    assert!(saved.pending.is_none());
+            ..new_root(&s.project, "hello")
+        },
+    )
+    .await;
+    assert_eq!(session.permission_mode, PermissionMode::Auto);
+    let config = &opencode_configs(&s)[0];
+    assert_eq!(config["default_agent"], "build");
+    assert_eq!(config["permission"]["edit"], "allow");
+    assert_eq!(config["permission"]["webfetch"], "allow");
+    assert_eq!(config["permission"]["external_directory"], "ask");
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

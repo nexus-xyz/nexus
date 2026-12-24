@@ -133,11 +133,17 @@ impl Workspace {
                         .bg(p.background)
                         .on_click(answer(Decision::Deny)),
                 )
-                .child(
+                .child(crate::ui::aimed::aimed(
+                    "needs-allow",
+                    &request,
                     text_button(SharedString::from(format!("needs-allow-{id}")), "Allow once", true, p)
+                        .debug_selector({
+                            let id = id.clone();
+                            move || format!("needs-allow-{id}")
+                        })
                         .bg(p.background)
                         .on_click(answer(Decision::Allow)),
-                );
+                ));
         }
         row.child(
             text_button(

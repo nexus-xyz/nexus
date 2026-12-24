@@ -8,6 +8,8 @@ mod accounts;
 #[cfg(test)]
 mod accounts_tests;
 pub mod app;
+mod assistant;
+mod assistant_place;
 #[cfg(target_family = "wasm")]
 mod browser;
 mod channels;
@@ -23,10 +25,12 @@ pub mod code;
 mod composer;
 pub mod conversation;
 mod direction;
+mod elsewhere;
 pub mod fonts;
 pub mod gateway;
 pub mod health;
 pub mod images;
+mod inbox;
 pub mod lines;
 mod mac_keys;
 pub mod model_menu;
@@ -49,6 +53,7 @@ mod shell;
 mod skills;
 mod start;
 mod transcript;
+mod usage;
 
 /// The fonts the app draws with, Desktop's weights of them. The browser exposes no system fonts to GPUI; [`fonts`]
 /// fetches the rest on need.

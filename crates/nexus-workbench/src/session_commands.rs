@@ -318,6 +318,16 @@ impl Api {
             .ok_or(Refusal::PromptNotOpen)?;
         let has_parent = self.wb.record(&session)?.summary.parent_thread_id.is_some();
         let prompt = open_prompts::opened(&opened, has_parent).ok_or(Refusal::PromptNotOpen)?;
+        let WbEvent::Approval {
+            tool,
+            input,
+            feature,
+            suggestions,
+            ..
+        } = &opened
+        else {
+            return Err(Refusal::PromptNotOpen);
+        };
         let offered = prompt.options.iter().any(|option| option.decision == args.decision);
         let decision = match args.decision {
             Asked::Allow if offered => Decision::Allow,
@@ -325,12 +335,13 @@ impl Api {
             Asked::AllowSession | Asked::AllowAlways if offered => Decision::AllowSession,
             Asked::Deny => Decision::Deny,
             _ => {
-                let reason = "The prompt does not offer this decision.".to_owned();
-                return Err(Refusal::Argument("decision", reason));
+                let reason = if !crate::tool_rows::can_allow_request(tool, input, feature.as_deref()) {
+                    crate::INCOMPLETE_APPROVAL_ERROR
+                } else {
+                    "The prompt does not offer this decision."
+                };
+                return Err(Refusal::Argument("decision", reason.into()));
             }
-        };
-        let WbEvent::Approval { input, suggestions, .. } = &opened else {
-            return Err(Refusal::PromptNotOpen);
         };
         let message = args.message.filter(|message| !message.trim().is_empty());
         let given = args.answers.as_ref();

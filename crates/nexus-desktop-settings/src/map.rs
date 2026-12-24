@@ -1481,7 +1481,7 @@ impl SettingsSection {
             S::Page(PageId::LocalSessions) => "History",
             S::Page(PageId::Subscriptions) => "Connected plans",
             S::Page(PageId::Connectors) => "Connectors",
-            S::Page(PageId::ConnectorRules) => "Integrations",
+            S::Page(PageId::ConnectorRules) => "Connectors",
             S::Page(PageId::Agents) => AGENTS_PAGE,
             other => other.label(),
         }
@@ -1611,6 +1611,7 @@ impl Dest {
             Dest::Members => "People",
             Dest::Policy => "Model access",
             Dest::Audit => "Audit log",
+            Dest::ConnectorRules => "Connectors",
             other => other.label(),
         }
     }

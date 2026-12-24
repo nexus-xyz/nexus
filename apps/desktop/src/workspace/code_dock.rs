@@ -62,7 +62,7 @@ pub(super) use crate::models::permission_rules::describe_all;
 pub(super) use crate::ui::card_buttons::{answer_button, card, card_head, text_button};
 #[cfg(test)]
 use crate::ui::dock_pieces::QUEUE_LINE;
-use crate::ui::dock_pieces::{QUEUE_OPEN_EXTRA, queue_actions, queue_opens};
+use crate::ui::dock_pieces::{QUEUE_OPEN_EXTRA, held_header, queue_actions, queue_opens};
 pub(super) use crate::ui::dock_pieces::{action_button, queue_line};
 
 pub(super) use crate::models::effort::{self, EFFORTS};
@@ -79,6 +79,7 @@ use nexus_desktop_transcript::prompts::plan::{OnPlan, PlanAct, PlanCard, plan_ca
 use nexus_desktop_transcript::prompts::question::{
     OnQuestion, QuestionAct, QuestionCard, QuestionDraft, SKIPPED, question_card,
 };
+use nexus_desktop_transcript::prompts::words::special_tool;
 
 /// A queue row's tooltip while its message waits for the session's machine. The row itself reads as any "On queue"
 /// row: the message waits behind another, which is what the person needs to see.
@@ -176,7 +177,7 @@ impl Workspace {
         let Some((_, request, tool, input)) = self.pending_request() else {
             return;
         };
-        if tool != QUESTION_TOOL {
+        if tool.as_deref() != Some(QUESTION_TOOL) {
             return;
         }
         let visible = self.org_scope.active_board().is_none();
@@ -263,19 +264,19 @@ impl Workspace {
         }
     }
 
-    /// The request the open session waits on: its thread, its id, its tool and input.
-    fn pending_request(&self) -> Option<(String, String, String, Value)> {
+    /// The open session's request: thread, request ID, special card name if any, and input.
+    fn pending_request(&self) -> Option<(String, String, Option<String>, Value)> {
         let View::Code(view) = &self.view else {
             return None;
         };
         let pending = view.dock.permissions.current(&view.blocks);
         match pending {
-            Some(Block::Approval {
-                request_id,
-                tool,
-                input,
-                ..
-            }) => Some((view.id.clone(), request_id.clone(), tool.clone(), input.clone())),
+            Some(block @ Block::Approval { request_id, input, .. }) => Some((
+                view.id.clone(),
+                request_id.clone(),
+                special_tool(block).map(str::to_owned),
+                input.clone(),
+            )),
             _ => None,
         }
     }
@@ -286,17 +287,18 @@ impl Workspace {
         if self.org_scope.active_board().is_some() {
             return;
         }
-        let tool = self.pending_request().map(|(_, _, tool, _)| tool);
+        let pending = self.pending_request();
+        let tool = pending.as_ref().and_then(|(_, _, tool, _)| tool.as_deref());
         let field = match (tool, self.dock_mut()) {
             // The card, not a field: only the step on screen has its field, and the card's keys pick and go on.
-            (Some(tool), Some(dock)) if tool == QUESTION_TOOL => {
+            (Some(QUESTION_TOOL), Some(dock)) => {
                 let card = dock.keys.card.clone();
                 window.focus(&card, cx);
                 return;
             }
-            (Some(tool), Some(dock)) if tool == PLAN_TOOL => Some(dock.change.clone()),
+            (Some(PLAN_TOOL), Some(dock)) => Some(dock.change.clone()),
             // A tool request: its Allow, so Enter answers it; the reason is a second step (Deny with a reason…).
-            (Some(_), Some(dock)) => {
+            (_, Some(dock)) if pending.is_some() => {
                 let allow = dock.keys.allow.clone();
                 window.focus(&allow, cx);
                 return;
@@ -458,7 +460,7 @@ impl Workspace {
         let Some((_, _, tool, input)) = self.pending_request() else {
             return false;
         };
-        if tool != QUESTION_TOOL || self.open_secret_request().is_some() {
+        if tool.as_deref() != Some(QUESTION_TOOL) || self.open_secret_request().is_some() {
             return false;
         }
         let View::Code(view) = &self.view else {
@@ -524,7 +526,11 @@ impl Workspace {
         }
         let answers = question_answers(&questions, &values);
         let receipt = question_receipt(&questions, &values);
-        self.clear_others(window, cx);
+        // The words typed stay until the answer lands, so a refusal does not lose them. A secret goes now.
+        let others = self.dock_mut().map(|dock| dock.others.clone()).unwrap_or_default();
+        for (_, other) in questions.iter().zip(others).filter(|(question, _)| question.secret) {
+            other.update(cx, |state, cx| state.set_value("", window, cx));
+        }
         self.answer(Decision::Allow, Some(receipt), None, Some(answers), cx);
     }
 
@@ -1074,6 +1080,17 @@ impl Workspace {
         // much as it can open, so the list never clips it. In the tray, a rewrite adds a note that the queue waits; the
         // classic box says it in the composer's head instead.
         let held = (editing && !classic).then(|| super::queued_edit::hold_note(palette));
+        // They wait for the person: Resume lets them go.
+        let resume = (!editing && self.resumable().is_some()).then(|| {
+            held_header(queued.len(), None, palette)
+                .pb(px(4.))
+                .child(
+                    text_button("code-queue-resume", tr("Resume"), true, palette)
+                        .debug_selector(|| "code-queue-resume".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))),
+                )
+                .into_any_element()
+        });
         let cap = ON_QUEUE_CAP + if any_open { QUEUE_OPEN_EXTRA } else { 0. };
         Some(
             v_flex()
@@ -1082,6 +1099,7 @@ impl Workspace {
                 .pt(px(8.))
                 .pb(px(4.))
                 .when(classic, |rows| rows.border_b_1().border_color(palette.border))
+                .child(motion::reveal("code-on-queue-resume", resume.is_some(), resume))
                 .child(
                     v_flex()
                         .id("code-on-queue-rows")
@@ -1383,6 +1401,7 @@ impl Workspace {
     pub(super) fn render_plan(
         &self,
         view: &CodeView,
+        request: &str,
         input: &Value,
         palette: Palette,
         cx: &mut Context<Self>,
@@ -1391,6 +1410,7 @@ impl Workspace {
             transcript::prose(crate::external_link::text_view(body).selectable(true), palette).into_any_element()
         });
         let card = PlanCard {
+            request,
             name: &self.asking_agent(),
             plan: plan_of(input),
             body,
@@ -1418,6 +1438,17 @@ impl Workspace {
     fn render_card_problem(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         if let Some(line) = self.render_card_limit(palette, cx) {
             return line;
+        }
+        // The answer is on its way. A sleeping cloud machine wakes for it first, which can take a minute.
+        if let (View::Code(view), Some((_, request, ..))) = (&self.view, self.pending_request())
+            && view.dock.permissions.is_busy(&request)
+        {
+            return div()
+                .debug_selector(|| "card-sending".into())
+                .text_size(px(13.))
+                .text_color(palette.muted)
+                .child(tr("Sending your answer…"))
+                .into_any_element();
         }
         // Why the answer to this card failed comes first: it is about the card.
         let failed = match (&self.view, self.pending_request()) {

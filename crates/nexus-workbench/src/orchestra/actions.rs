@@ -196,7 +196,7 @@ fn run(
         // A read, or a change that changed nothing: nothing to show or undo.
         return Ok(json!({"status": "done", "result": outcome.result}));
     }
-    let token = workbench.keep_app_undo(caller, outcome.undo);
+    let token = workbench.keep_app_undo(caller, action.id, &outcome.result, outcome.undo);
     workbench.tell_app_action(caller, title, action, &outcome.result, Some(token.clone()));
     Ok(json!({"status": "done", "result": outcome.result, "undo": token}))
 }

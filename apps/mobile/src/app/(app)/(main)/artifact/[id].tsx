@@ -216,7 +216,7 @@ export default function ArtifactReader() {
           ListHeaderComponent={
             <View style={styles.doc} accessible accessibilityRole="header" accessibilityLabel={artifact.title || "Untitled"}>
               <Text style={[styles.kind, { color: theme.tertiary }]}>
-                {["Chat", `${artifact.messages.length} ${artifact.messages.length === 1 ? "message" : "messages"}`, ago(artifact.createdAt)].join(" · ")}
+                {["Session", `${artifact.messages.length} ${artifact.messages.length === 1 ? "message" : "messages"}`, ago(artifact.createdAt)].join(" · ")}
               </Text>
               {/* Already a display title: it grows to the first accessibility size, where its words still fit the line. */}
               <Text style={[styles.docTitle, { color: theme.foreground }]} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>

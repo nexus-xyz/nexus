@@ -412,9 +412,9 @@ async fn answer(checked: Checked) -> Response<Body> {
             let (read_hint, mcp_setup, acp_setup) = if let Some(caller) = caller.built_in() {
                 (
                     grant.toolsets.report
-                        && workbench
-                            .live(caller)
-                            .is_some_and(|live| live.state().opencode_mcp_reads == Some(false)),
+                        && workbench.live(caller).is_some_and(|live| {
+                            live.state().opencode_mcp_reads == Some(false) && !live.started_mode.allows_unasked()
+                        }),
                     grant.toolsets.app_actions() && crate::app_actions::mcp::available(&workbench, caller, &grant),
                     crate::app_actions::acp_setup::available(&workbench, caller, Some(&grant)).await,
                 )

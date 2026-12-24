@@ -202,6 +202,8 @@ pub enum CodeEvent {
     Streamed,
     /// The engine told of new events in this session (`session_logs.rs`): only its open view reads again.
     SessionLog(String),
+    /// The engine told a change of the list of sessions (`session_list.rs`): only the list is read again.
+    SessionList,
     /// Session `thread_id`'s turn ended: a Keep updated share of it is shared again (`session_share.rs`).
     TurnEnded(String),
     /// An agent changed the app through an app action: a notice names its session, with Undo (`archive.rs`).
@@ -417,6 +419,7 @@ mod related_sessions;
 pub mod secret_request;
 mod service_handoff;
 mod session_drafts;
+mod session_list;
 pub mod session_logs;
 mod session_requests;
 mod team_sessions;
@@ -2214,16 +2217,13 @@ impl CodeRunner {
         links: Vec<nexus_workbench::project_links::ProjectLink>,
         drops: Vec<nexus_workbench::project_links::LinkDrop>,
         still: Box<dyn Fn() -> bool + Send + Sync>,
-    ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
+    ) -> futures::channel::oneshot::Receiver<Result<(), nexus_remote::engine::LinkRefusal>> {
         let (done, answer) = futures::channel::oneshot::channel();
         let still: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = std::sync::Arc::from(still);
         self.run(move |api| async move {
-            let written = api
-                .project_links_set(gateway, links, drops, still)
-                .await
-                .map_err(|error| error.to_string());
+            let written = api.project_links_set(gateway, links, drops, still).await;
             let _ = done.send(written.clone());
-            written?;
+            written.map_err(String::from)?;
             Ok(None)
         });
         answer
@@ -4141,6 +4141,32 @@ pub mod tests {
     mod launch_environment;
     mod sign_in;
 
+    #[cfg(feature = "copilot")]
+    #[test]
+    fn copilot_and_antigravity_get_the_same_desktop_servers_over_acp() {
+        use nexus_workbench::mcp_servers;
+
+        let launcher = "/fixture/nexus";
+        let socket = "127.0.0.1:1";
+        let (nexus, mut values) =
+            crate::mcp::builtin(&[], launcher, "https://gateway.invalid", "fixture").expect("built-in Nexus server");
+        let (browser, browser_values) =
+            nexus_desktop_mcp::browser::configuration(&[], launcher, socket, "fixture").expect("browser server");
+        values.extend(browser_values);
+        for agent in [SessionAgent::Copilot, SessionAgent::Antigravity] {
+            assert!(mcp_servers::in_session(agent));
+            let session =
+                mcp_servers::session(agent, &[nexus.clone(), browser.clone()], &values).expect("ACP session delivery");
+            let entries = mcp_servers::session_entries(launcher, socket, "fixture", &session);
+            assert_eq!(entries.names(), ["nexus", "nexus_browser"]);
+            for entry in entries.servers {
+                let name = entry["name"].as_str().expect("server name");
+                assert_eq!(entry["command"], launcher);
+                assert_eq!(entry["args"], serde_json::json!([mcp_servers::launch_arg(name)]));
+            }
+        }
+    }
+
     #[tokio::test]
     async fn custom_acp_refuses_desktop_launch_before_reading_credentials() {
         let host = fixture_host(Arc::new(|| panic!("custom ACP cannot read Desktop credentials")));
@@ -4437,10 +4463,13 @@ pub mod tests {
             effort: None,
             via: Via::Nexus,
             worktree: false,
+            repo: None,
             when: When::Interval { minutes: 60 },
             enabled: true,
             max_runs_per_day: None,
             catch_up: false,
+            overlap: Default::default(),
+            timeout_minutes: None,
         };
         // Saved two hours ago: its next run was an hour ago.
         let schedule = Schedule::build(input, "s_missed".into(), None, None, now - 2 * 3_600_000, &chrono::Utc)

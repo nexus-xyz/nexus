@@ -347,3 +347,44 @@ fn a_plan_session_shows_no_cost(cx: &mut TestAppContext) {
         "no cost split on the person's plan"
     );
 }
+
+#[gpui_kit::test]
+fn a_waiting_subsession_takes_only_a_press_that_was_aimed_at_it(cx: &mut TestAppContext) {
+    use super::subsession_controls::tests::{asking, crew_with};
+    let (workspace, cx) = overview(Vec::new(), cx);
+    let calls: Arc<std::sync::Mutex<Vec<&'static str>>> = Arc::default();
+    let seen = calls.clone();
+    let runs = crate::workspace::runs::Runs::deferred_source(
+        crate::workspace::runs::Source::Machine("box".into()),
+        Arc::new(move |name, _| {
+            seen.lock().unwrap().push(name);
+            let (send, receive) = futures::channel::oneshot::channel();
+            let _ = send.send(Ok(serde_json::Value::Null));
+            receive
+        }),
+    );
+    workspace.update(cx, |workspace, cx| {
+        workspace.code_state.run_fixtures.insert("asks".into(), runs);
+        workspace.side.agents.as_mut().unwrap().crew = Some(crew_with(asking("Bash")));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let press = |cx: &mut VisualTestContext| {
+        let allow = cx.debug_bounds("needs-allow-session:asks").expect("Allow once");
+        cx.simulate_click(allow.center(), Modifiers::none());
+        cx.run_until_parked();
+    };
+    let approved = || {
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|name| **name == "wb_approve")
+            .count()
+    };
+    press(cx);
+    assert_eq!(approved(), 0, "the card just came up");
+    cx.executor().advance_clock(std::time::Duration::from_millis(400));
+    press(cx);
+    assert_eq!(approved(), 1);
+}

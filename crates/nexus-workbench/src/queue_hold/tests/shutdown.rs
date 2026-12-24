@@ -198,7 +198,7 @@ async fn reaped_cleanup_keeps_newer_settings() {
 }
 
 #[tokio::test]
-async fn launch_failure_counts_only_person_steers_as_unread() {
+async fn launch_failure_keeps_only_the_persons_steers() {
     let host = Arc::new(Quiet::default());
     let (workbench, live) = fixture_with(Store::in_memory().expect("store"), host.clone());
     workbench.finish("t", &live, (0, None), Instant::now()).await;
@@ -226,19 +226,7 @@ async fn launch_failure_counts_only_person_steers_as_unread() {
             .expect("test host rejected launch")
     );
 
-    let notices: Vec<_> = workbench
-        .events("t", 0)
-        .expect("events")
-        .into_iter()
-        .filter_map(|stored| match stored.event {
-            WbEvent::Notice { text, .. } => Some(text),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        notices,
-        ["The agent could not start, so it did not read your last message. Send it again to continue."]
-    );
+    assert_eq!(kept(&workbench), [3]);
 }
 
 #[tokio::test]

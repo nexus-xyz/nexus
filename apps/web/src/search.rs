@@ -172,7 +172,7 @@ fn hit_row(hit: &SearchHit) -> Row {
 
 impl Search {
     fn new(known: Known, window: &mut Window, cx: &mut Context<Self>) -> Search {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search chats, people and pages")));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search sessions, people and pages")));
         let typed = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
                 this.typed(cx);
@@ -316,7 +316,7 @@ impl Search {
 
 impl Render for Search {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::shell::palette(window);
+        let palette = crate::shell::palette(window, cx);
         let size = window.viewport_size();
         let (whole, height) = (f32::from(size.width), f32::from(size.height));
         let top = TOP.min(height * 0.12).max(MARGIN);

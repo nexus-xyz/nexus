@@ -83,6 +83,8 @@ export interface Setup {
   orgs?: JsonObject[];
   /** The projects the person can see. */
   projects?: JsonObject[];
+  /** The person's cloud machines. */
+  machines?: JsonObject[];
   start?: SetupStart;
   /** The server is a computer's engine that opened the connection itself. The scenario is Gateway. */
   connectsOut?: boolean;

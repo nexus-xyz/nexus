@@ -20,6 +20,8 @@ use nexus_workbench::store::Store;
 use nexus_workbench::turn_results::message_turn_id;
 use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, NewWorktree, ProcessEnd, Workbench};
 
+mod waiting;
+
 #[derive(Default)]
 struct TestHost {
     emitted: Mutex<Vec<Emit>>,
@@ -41,8 +43,8 @@ struct TestHost {
     stall_failed_turn: Mutex<Option<Duration>>,
     /// Holds up the next emit of an allowed approval this long: the person's answer is then half-way through.
     stall_answer: Mutex<Option<Duration>>,
-    /// Holds the thread update after an interrupted turn, before queued messages go out.
-    interrupted_turn_gate: Mutex<Option<(Arc<EmitGate>, Option<std::thread::ThreadId>)>>,
+    /// Holds the thread update after a turn ends, before queued messages go out.
+    ended_turn_gate: Mutex<Option<(Arc<EmitGate>, Option<std::thread::ThreadId>)>>,
     /// Holds the thread update right after a run's first turn starts, before its message is sent.
     first_turn_gate: Mutex<Option<(Arc<EmitGate>, Option<std::thread::ThreadId>)>>,
     /// While set, Gateway does not take an end (it is unreachable, say).
@@ -128,13 +130,10 @@ impl Host for TestHost {
                 ..
             })
         );
-        let interrupted_turn = matches!(
+        let ended_turn = matches!(
             &emit,
             Emit::Event(StoredEvent {
-                event: WbEvent::TurnEnd {
-                    status: TurnStatus::Interrupted,
-                    ..
-                },
+                event: WbEvent::TurnEnd { .. },
                 ..
             })
         );
@@ -168,8 +167,8 @@ impl Host for TestHost {
             gate.hold();
         }
         let gate = {
-            let mut armed = self.interrupted_turn_gate.lock().unwrap_or_else(|p| p.into_inner());
-            if interrupted_turn && let Some((_, ended)) = armed.as_mut() {
+            let mut armed = self.ended_turn_gate.lock().unwrap_or_else(|p| p.into_inner());
+            if ended_turn && let Some((_, ended)) = armed.as_mut() {
                 *ended = Some(std::thread::current().id());
             }
             // The worker emits TurnEnd and its thread update on one thread, with no await between them.
@@ -3661,53 +3660,6 @@ async fn a_halted_session_refuses_a_nexus_notice_and_an_idle_one_takes_it() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// The person queues a message while a turn runs, then presses Stop: the Stop ends only the turn under way, and the
-/// queued message runs as the next turn. It was written before the Stop, but the person still wants it answered, as
-/// the Claude Code extension in VS Code does.
-#[tokio::test]
-async fn a_message_queued_before_stop_runs_as_the_next_turn() {
-    let s = setup_with_interrupt_grace("stop-keeps-queued", QUEUE_INTERRUPT_GRACE);
-    let (id, seqs) = busy_with_queue(&s, &["go on then"]).await;
-    s.workbench.interrupt(&id).expect("interrupt");
-    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
-    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
-    assert!(texts(&events).iter().any(|text| text == "Message 2 of this session."));
-    assert!(events.iter().any(|event| event.event == WbEvent::Read { seq: seqs[0] }));
-    assert_eq!(
-        s.workbench.halt(&id).expect("halt"),
-        None,
-        "the queued turn lifts the Stop's halt"
-    );
-    assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
-    assert!(s.workbench.is_live(&id), "a Stop keeps the agent");
-    assert_turns_nest(&events);
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
-}
-
-/// Stop, then Stop again while the queued message's turn runs: each Stop ends the turn under way, so both turns end
-/// interrupted, and the agent keeps the conversation.
-#[tokio::test]
-async fn stop_pressed_twice_stops_the_queued_turn_too() {
-    let s = setup_with_interrupt_grace("stop-twice", QUEUE_INTERRUPT_GRACE);
-    let (id, seqs) = busy_with_queue(&s, &["slow second"]).await;
-    s.workbench.interrupt(&id).expect("first interrupt");
-    // The agent has read the queued message: its turn is under way.
-    let events = wait_for(&s.workbench, &id, |events| {
-        events.iter().any(|event| event.event == WbEvent::Read { seq: seqs[0] })
-    })
-    .await;
-    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted]);
-    s.workbench.interrupt(&id).expect("second interrupt");
-    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
-    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Interrupted]);
-    assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
-    assert!(s.workbench.is_live(&id), "neither Stop ends the agent");
-    assert_turns_nest(&events);
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
-}
-
 /// A repo whose checkpoints wait while the file `hold` exists in the setup's folder: git's `reference-transaction` hook
 /// runs for the checkpoint's `update-ref`, writes `holding`, and waits. Returns both files' paths.
 fn hold_checkpoints(s: &Setup) -> (PathBuf, PathBuf) {
@@ -3741,16 +3693,10 @@ fn finish_relay_turn(s: &Setup) {
 }
 
 /// A turn ends while the person's queued message waits for that turn's checkpoint, and the person presses Stop then:
-/// the Stop goes to the turn before, which has ended, and the queued message runs. Its turn is not interrupted the
-/// moment the agent reads it, and is not stopped at the escalation either.
+/// the message waits again, as the ones behind it do, until the person goes on.
 #[tokio::test]
-async fn a_message_held_for_the_checkpoint_runs_when_stop_arrives() {
+async fn a_message_held_for_the_checkpoint_waits_when_stop_arrives() {
     let s = setup("stop-held");
-    s.host
-        .extra
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert("FAKE_CLAUDE_SLOW_MS".into(), "1500".into());
     let (hold, holding) = hold_checkpoints(&s);
     let id = s
         .workbench
@@ -3764,7 +3710,7 @@ async fn a_message_held_for_the_checkpoint_runs_when_stop_arrives() {
             .any(|event| matches!(event.event, WbEvent::TurnStart { .. }))
     })
     .await;
-    s.workbench.queue(&id, "slow second").await.expect("queue");
+    s.workbench.queue(&id, "second recall").await.expect("queue");
     std::fs::write(&hold, "").unwrap_or_else(|e| panic!("{e}"));
     finish_relay_turn(&s);
     for _ in 0..400 {
@@ -3778,19 +3724,18 @@ async fn a_message_held_for_the_checkpoint_runs_when_stop_arrives() {
     assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
     s.workbench.interrupt(&id).expect("interrupt");
     std::fs::remove_file(&hold).unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
-    assert_eq!(
-        turn_ends(&events),
-        [TurnStatus::Completed, TurnStatus::Completed],
-        "the queued turn runs to its end"
-    );
-    assert_eq!(
-        s.workbench.halt(&id).expect("halt"),
-        None,
-        "the queued turn lifts the Stop's halt"
-    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let events = s.workbench.events(&id, 0).expect("events");
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Interrupted]);
+    waiting::assert_waits(&events, &["second recall"]);
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
     assert!(s.workbench.is_live(&id));
+    let seq = user_seq(&events, "second recall");
+    s.workbench.queue_steer(&id, seq).expect("resume");
+    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 3).await;
+    assert_eq!(turn_ends(&events)[2], TurnStatus::Completed);
+    assert_eq!(s.workbench.halt(&id).expect("halt"), None);
+    waiting::assert_waits(&events, &[]);
     assert_turns_nest(&events);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
@@ -3801,8 +3746,8 @@ const QUEUE_INTERRUPT_GRACE: Duration = Duration::from_secs(60);
 
 #[tokio::test]
 async fn a_queued_message_can_be_taken_back_or_rewritten_before_the_agent_reads_it() {
-    let s = setup_with_interrupt_grace("queue-edit", QUEUE_INTERRUPT_GRACE);
-    let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
+    let s = setup("queue-edit");
+    let (id, seqs) = start_with_queue(&s, "relay", &["first recall", "second recall"]).await;
     s.workbench.queue_cancel(&id, seqs[0]).unwrap_or_else(|e| panic!("{e}"));
     s.workbench
         .queue_edit(&id, seqs[1], "rewritten recall")
@@ -3824,13 +3769,13 @@ async fn a_queued_message_can_be_taken_back_or_rewritten_before_the_agent_reads_
         "taken back once"
     );
     // The turn under way is no queued message, nor is a number that names no message.
-    let first = user_seq(&s.workbench.events(&id, 0).unwrap_or_default(), "slow");
+    let first = user_seq(&s.workbench.events(&id, 0).unwrap_or_default(), "relay");
     assert!(s.workbench.queue_cancel(&id, first).is_err());
     assert!(s.workbench.queue_cancel(&id, 9_999).is_err());
 
-    s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
+    finish_relay_turn(&s);
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
-    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Completed]);
     // The agent read only the rewrite.
     assert_eq!(
         texts(&events).last().map(String::as_str),
@@ -3853,9 +3798,9 @@ async fn a_queued_message_can_be_taken_back_or_rewritten_before_the_agent_reads_
 /// starts carries that id. A message sent into a turn answers with that turn.
 #[tokio::test]
 async fn a_queued_messages_turn_is_known_before_it_starts() {
-    let s = setup_with_interrupt_grace("turn-id", QUEUE_INTERRUPT_GRACE);
-    let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
-    let first = user_seq(&s.workbench.events(&id, 0).unwrap_or_default(), "slow");
+    let s = setup("turn-id");
+    let (id, seqs) = start_with_queue(&s, "relay", &["first recall", "second recall"]).await;
+    let first = user_seq(&s.workbench.events(&id, 0).unwrap_or_default(), "relay");
     let turn = async |seq, wait_ms| {
         let args = GetTurnArgs {
             session: id.clone(),
@@ -3873,14 +3818,14 @@ async fn a_queued_messages_turn_is_known_before_it_starts() {
     s.workbench.queue_cancel(&id, seqs[1]).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(turn(seqs[1], None).await.state, TurnState::Interrupted);
 
-    s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
+    finish_relay_turn(&s);
     let answered = turn(seqs[0], Some(30_000)).await;
     assert_eq!(answered.state, TurnState::Done);
     assert_eq!(
         answered.result.and_then(|result| result.text).as_deref(),
         Some("Message 2 of this session. Heard: first recall")
     );
-    assert_eq!(turn(first, None).await.state, TurnState::Interrupted);
+    assert_eq!(turn(first, None).await.state, TurnState::Done);
     let starts: Vec<_> = s
         .workbench
         .events(&id, 0)
@@ -3899,10 +3844,10 @@ async fn a_queued_messages_turn_is_known_before_it_starts() {
 /// A rewrite of a message the agent already has, pressed as the queue let it go, goes as a follow-up message.
 #[tokio::test]
 async fn a_rewrite_of_a_message_the_agent_has_goes_as_a_follow_up() {
-    let s = setup_with_interrupt_grace("queue-edit-given", QUEUE_INTERRUPT_GRACE);
-    let (id, seqs) = busy_with_queue(&s, &["first recall"]).await;
+    let s = setup("queue-edit-given");
+    let (id, seqs) = start_with_queue(&s, "relay", &["first recall"]).await;
     // The turn under way ends: the queue gives the agent its message, as the person opens it to rewrite.
-    s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
+    finish_relay_turn(&s);
     wait_for(&s.workbench, &id, |e| {
         texts(e).iter().any(|text| text.ends_with("Heard: first recall"))
     })
@@ -3918,33 +3863,6 @@ async fn a_rewrite_of_a_message_the_agent_has_goes_as_a_follow_up() {
         !events.iter().any(|e| matches!(e.event, WbEvent::QueueEdit { .. })),
         "the message the agent has stays as it was"
     );
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
-}
-
-/// Send now on a queued message the run stopped with starts the agent with it; a rewrite of another does too.
-#[tokio::test]
-async fn send_now_or_a_rewrite_after_the_run_stopped_starts_the_agent() {
-    let s = setup_with_interrupt_grace("queue-after-stop", QUEUE_INTERRUPT_GRACE);
-    let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall", "third recall"]).await;
-    s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
-    until_stopped(&s.workbench, &id).await;
-    // A take-back of one the run stopped with is Ok, and its row goes.
-    s.workbench.queue_cancel(&id, seqs[2]).unwrap_or_else(|e| panic!("{e}"));
-    let events = s.workbench.events(&id, 0).unwrap_or_default();
-    assert!(events.iter().any(|e| e.event == WbEvent::QueueCancel { seq: seqs[2] }));
-    s.workbench.queue_steer(&id, seqs[0]).unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &id, |e| {
-        texts(e).iter().any(|text| text.ends_with("Heard: first recall"))
-    })
-    .await;
-    s.workbench
-        .queue_edit(&id, seqs[1], "rewritten recall")
-        .unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &id, |e| {
-        texts(e).iter().any(|text| text.ends_with("Heard: rewritten recall"))
-    })
-    .await;
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -3975,18 +3893,18 @@ async fn a_queued_rewrite_that_adds_an_image_may_have_no_words() {
 
 #[tokio::test]
 async fn a_queued_message_moved_in_the_queue_reaches_the_agent_in_its_new_order() {
-    let s = setup_with_interrupt_grace("queue-move", QUEUE_INTERRUPT_GRACE);
+    let s = setup("queue-move");
     // The fake agent repeats a message that asks it to recall.
-    let (id, seqs) = busy_with_queue(&s, &["one recall", "two recall", "three recall"]).await;
+    let (id, seqs) = start_with_queue(&s, "relay", &["one recall", "two recall", "three recall"]).await;
     s.workbench
         .queue_move(&id, seqs[2], Some(seqs[0]))
         .unwrap_or_else(|e| panic!("{e}"));
     // Only waiting messages move, and only next to another waiting one.
-    let first = user_seq(&s.workbench.events(&id, 0).unwrap_or_default(), "slow");
+    let first = user_seq(&s.workbench.events(&id, 0).unwrap_or_default(), "relay");
     assert!(s.workbench.queue_move(&id, first, None).is_err());
     assert!(s.workbench.queue_move(&id, seqs[1], Some(first)).is_err());
 
-    s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
+    finish_relay_turn(&s);
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 4).await;
     let heard: Vec<String> = texts(&events)
         .iter()
@@ -4004,15 +3922,15 @@ async fn a_queued_message_moved_in_the_queue_reaches_the_agent_in_its_new_order(
 
 #[tokio::test]
 async fn a_queue_held_for_a_rewrite_waits_and_goes_on_once_it_is_saved() {
-    let s = setup_with_interrupt_grace("queue-hold", QUEUE_INTERRUPT_GRACE);
-    let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
+    let s = setup("queue-hold");
+    let (id, seqs) = start_with_queue(&s, "relay", &["first recall", "second recall"]).await;
     // The person starts rewriting the second message: the queue holds, even for the first.
     s.workbench
         .queue_hold(&id, seqs[1], true)
         .unwrap_or_else(|e| panic!("{e}"));
-    s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
+    finish_relay_turn(&s);
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
-    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted]);
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         turn_ends(&s.workbench.events(&id, 0).unwrap_or_default()).len(),
@@ -4041,17 +3959,16 @@ async fn a_queue_held_for_a_rewrite_waits_and_goes_on_once_it_is_saved() {
 
 #[tokio::test]
 async fn a_paused_queue_sends_a_message_sent_now_and_holds_again_after_it() {
-    let s = setup_with_interrupt_grace("queue-hold-steer", QUEUE_INTERRUPT_GRACE);
-    let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
+    let s = setup("queue-hold-steer");
+    let (id, seqs) = start_with_queue(&s, "relay", &["first recall", "second recall"]).await;
     s.workbench
         .queue_hold(&id, seqs[0], true)
         .expect("hold the first message");
 
-    s.workbench.interrupt(&id).expect("interrupt the first turn");
+    finish_relay_turn(&s);
     until_idle(&s.workbench, &id).await;
     let events = s.workbench.events(&id, 0).expect("events");
-    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted]);
-    assert!(s.workbench.halt(&id).expect("halt").is_some());
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
 
     // Send now on the second: it starts although the first is still being rewritten.
     s.workbench
@@ -4061,7 +3978,7 @@ async fn a_paused_queue_sends_a_message_sent_now_and_holds_again_after_it() {
     let events = s.workbench.events(&id, 0).expect("events");
     assert_eq!(
         turn_ends(&events),
-        [TurnStatus::Interrupted, TurnStatus::Completed],
+        [TurnStatus::Completed, TurnStatus::Completed],
         "the first still waits for its rewrite"
     );
     assert!(
@@ -4070,16 +3987,11 @@ async fn a_paused_queue_sends_a_message_sent_now_and_holds_again_after_it() {
             .is_some_and(|t| t.ends_with("Heard: second recall"))
     );
 
-    assert_eq!(s.workbench.halt(&id).expect("halt"), None);
-
     // Cancel the rewrite: the first goes as it was.
     s.workbench.queue_hold(&id, seqs[0], false).expect("cancel the rewrite");
     until_idle(&s.workbench, &id).await;
     let events = s.workbench.events(&id, 0).expect("events");
-    assert_eq!(
-        turn_ends(&events),
-        [TurnStatus::Interrupted, TurnStatus::Completed, TurnStatus::Completed]
-    );
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed; 3]);
     assert!(
         texts(&events)
             .last()
@@ -4092,7 +4004,7 @@ async fn a_paused_queue_sends_a_message_sent_now_and_holds_again_after_it() {
 }
 
 #[tokio::test]
-async fn interrupt_escalation_leaves_queued_messages_unread() {
+async fn interrupt_escalation_keeps_queued_messages() {
     let s = setup_with_interrupt_grace("queue-escalation", Duration::ZERO);
     let (id, seqs) = start_with_queue(&s, "slow stubborn", &["first recall", "second recall"]).await;
     // The stand-in ignores Interrupt and returns a result when escalation closes stdin.
@@ -4116,10 +4028,7 @@ async fn interrupt_escalation_leaves_queued_messages_unread() {
         seqs.iter()
             .all(|&seq| !events.iter().any(|e| e.event == WbEvent::Read { seq }))
     );
-    assert_eq!(
-        notices(&events),
-        ["The agent stopped before it read your last 2 messages. Send them again to continue."]
-    );
+    waiting::assert_waits(&events, &["first recall", "second recall"]);
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Interrupted);
     assert!(s.workbench.halt(&id).expect("halt").is_some());
     assert_turns_nest(&events);
@@ -4128,7 +4037,7 @@ async fn interrupt_escalation_leaves_queued_messages_unread() {
 }
 
 #[tokio::test]
-async fn quitting_with_a_paused_queue_leaves_its_message_unread() {
+async fn quitting_with_a_paused_queue_keeps_its_message() {
     let s = setup("queue-hold-quit");
     let (id, seqs) = start_with_queue(&s, "relay", &["first recall"]).await;
     s.workbench
@@ -4144,17 +4053,14 @@ async fn quitting_with_a_paused_queue_leaves_its_message_unread() {
     let events = s.workbench.events(&id, 0).expect("events");
     assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
     assert!(!events.iter().any(|e| e.event == WbEvent::Read { seq: seqs[0] }));
-    assert_eq!(
-        notices(&events),
-        ["The agent stopped before it read your last message. Send it again to continue."]
-    );
+    waiting::assert_waits(&events, &["first recall"]);
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
     assert_turns_nest(&events);
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
 #[tokio::test]
-async fn quitting_before_a_checkpoint_releases_its_message_counts_it_unread() {
+async fn quitting_before_a_checkpoint_releases_its_message_keeps_it() {
     let s = setup("queue-checkpoint-quit");
     let (hold, holding) = hold_checkpoints(&s);
     let (id, seqs) = start_with_queue(&s, "relay", &["first recall"]).await;
@@ -4176,10 +4082,7 @@ async fn quitting_before_a_checkpoint_releases_its_message_counts_it_unread() {
     let events = s.workbench.events(&id, 0).expect("events");
     assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Interrupted]);
     assert!(!events.iter().any(|e| e.event == WbEvent::Read { seq: seqs[0] }));
-    assert_eq!(
-        notices(&events),
-        ["The agent stopped before it read your last message. Send it again to continue."]
-    );
+    waiting::assert_waits(&events, &["first recall"]);
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
     assert_turns_nest(&events);
     let _ = std::fs::remove_dir_all(&s.root);
@@ -4468,14 +4371,14 @@ impl Drop for HeldEmit {
     }
 }
 
-fn hold_interrupted_turn(host: &TestHost) -> (HeldEmit, tokio::sync::oneshot::Receiver<()>) {
+fn hold_ended_turn(host: &TestHost) -> (HeldEmit, tokio::sync::oneshot::Receiver<()>) {
     let (arrived, waiting) = tokio::sync::oneshot::channel();
     let gate = Arc::new(EmitGate {
         arrived: Mutex::new(Some(arrived)),
         released: Mutex::new(false),
         wake: Condvar::new(),
     });
-    *host.interrupted_turn_gate.lock().unwrap_or_else(|p| p.into_inner()) = Some((gate.clone(), None));
+    *host.ended_turn_gate.lock().unwrap_or_else(|p| p.into_inner()) = Some((gate.clone(), None));
     (HeldEmit(gate), waiting)
 }
 
@@ -4483,17 +4386,17 @@ fn hold_interrupted_turn(host: &TestHost) -> (HeldEmit, tokio::sync::oneshot::Re
 /// one now. It must still reach the agent after the first, which left the queue before it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn send_now_as_a_turn_ends_does_not_overtake_the_message_already_on_its_way() {
-    let s = setup_with_interrupt_grace("queue-steer-turn-end", QUEUE_INTERRUPT_GRACE);
-    let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
-    let (held, arrived) = hold_interrupted_turn(&s.host);
-    s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
+    let s = setup("queue-steer-turn-end");
+    let (id, seqs) = start_with_queue(&s, "relay", &["first recall", "second recall"]).await;
+    let (held, arrived) = hold_ended_turn(&s.host);
+    finish_relay_turn(&s);
     // The turn ended and its thread update is held: queued messages have not reached the agent.
     tokio::time::timeout(
         Duration::from_secs(5),
         nexus_task::spawn_blocking(move || arrived.blocking_recv()),
     )
     .await
-    .expect("the interrupted turn never reached emit")
+    .expect("the ended turn never reached emit")
     .expect("the emit wait panicked")
     .expect("the emit gate was dropped");
     s.workbench.queue_steer(&id, seqs[1]).unwrap_or_else(|e| panic!("{e}"));
@@ -4513,19 +4416,19 @@ async fn send_now_as_a_turn_ends_does_not_overtake_the_message_already_on_its_wa
 }
 
 /// The same "Send now" as a turn ends, then a stop before the queued messages go out: the agent never reads either,
-/// and the session says so for the one sent now rather than drop it without a word.
+/// and both wait.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stop_names_a_send_now_message_the_agent_never_read() {
-    let s = setup_with_interrupt_grace("queue-steer-stop", QUEUE_INTERRUPT_GRACE);
-    let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
-    let (held, arrived) = hold_interrupted_turn(&s.host);
-    s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
+async fn a_stop_keeps_a_send_now_message_the_agent_never_read() {
+    let s = setup("queue-steer-stop");
+    let (id, seqs) = start_with_queue(&s, "relay", &["first recall", "second recall"]).await;
+    let (held, arrived) = hold_ended_turn(&s.host);
+    finish_relay_turn(&s);
     tokio::time::timeout(
         Duration::from_secs(5),
         nexus_task::spawn_blocking(move || arrived.blocking_recv()),
     )
     .await
-    .expect("the interrupted turn never reached emit")
+    .expect("the ended turn never reached emit")
     .expect("the emit wait panicked")
     .expect("the emit gate was dropped");
     s.workbench.queue_steer(&id, seqs[1]).unwrap_or_else(|e| panic!("{e}"));
@@ -4535,10 +4438,7 @@ async fn a_stop_names_a_send_now_message_the_agent_never_read() {
     let events = s.workbench.events(&id, 0).unwrap_or_default();
     let said = texts(&events);
     assert_eq!(heard_at(&said, "second recall"), None, "{said:?}");
-    assert!(
-        events.iter().any(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text.contains("never read") || text.contains("stopped before it read"))),
-        "nothing says the message sent now was never read: {events:#?}"
-    );
+    waiting::assert_waits(&events, &["first recall", "second recall"]);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -5644,8 +5544,13 @@ async fn a_side_chat_on_a_running_session_brings_its_answer_back_into_the_queue(
     );
     assert_eq!(turn_ends(&events).len(), 1, "the session's turn still runs");
     assert_eq!(thread(&workbench, &session.id).status, ThreadStatus::Running);
-    // Once that turn ends, the session's agent answers it in a turn of its own.
+    // The person stops that turn, so it waits for them. Then the session's agent answers it in a turn of its own.
     workbench.interrupt(&session.id).unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&workbench, &session.id, |e| turn_ends(e).len() == 2).await;
+    waiting::assert_waits(&events, &[&brought]);
+    workbench
+        .queue_steer(&session.id, user_seq(&events, &brought))
+        .unwrap_or_else(|e| panic!("{e}"));
     let events = wait_for(&workbench, &session.id, |e| turn_ends(e).len() == 3).await;
     assert_eq!(
         turn_ends(&events),
@@ -6653,7 +6558,7 @@ async fn launching(s: &Setup, text: &str) -> (String, tokio::task::JoinHandle<Re
 }
 
 /// A stop or an interrupt while the agent starts: the agent never runs the message, the Nexus session the launch
-/// opened is ended, and the next message starts a fresh agent.
+/// opened is ended, and the next message starts a fresh agent. The first message waits behind it.
 async fn cancels_the_launch(name: &str, cancel: impl Fn(&Workbench, &str)) {
     let s = setup(name);
     let (id, create) = launching(&s, "hello").await;
@@ -6666,9 +6571,7 @@ async fn cancels_the_launch(name: &str, cancel: impl Fn(&Workbench, &str)) {
     let events = s.workbench.events(&id, 0).unwrap_or_default();
     assert_eq!(turn_ends(&events), [TurnStatus::Interrupted]);
     assert!(texts(&events).is_empty(), "the agent ran the message: {events:#?}");
-    assert!(events.iter().any(
-        |e| matches!(&e.event, WbEvent::Notice { text, .. } if text.contains("before it read your last message"))
-    ));
+    waiting::assert_waits(&events, &["hello"]);
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
     // The Nexus session is ended if the launch got as far as opening it (the stop may land before it asks).
     let ended = s.host.ended.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -6681,9 +6584,12 @@ async fn cancels_the_launch(name: &str, cancel: impl Fn(&Workbench, &str)) {
 
     *s.host.launch_delay.lock().unwrap_or_else(|p| p.into_inner()) = None;
     s.workbench.send(&id, "again").await.unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
     assert_turns_nest(&events);
-    assert_eq!(texts(&events), ["Message 1 of this session."]);
+    assert_eq!(
+        texts(&events),
+        ["Message 1 of this session.", "Message 2 of this session."]
+    );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -6759,7 +6665,7 @@ async fn an_interrupt_while_the_agent_starts_cancels_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_failed_start_says_which_queued_messages_were_never_read() {
+async fn a_failed_start_keeps_the_messages_queued_behind_it() {
     let s = setup("launch-fail");
     *s.host.launch_error.lock().unwrap_or_else(|p| p.into_inner()) = Some("Gateway is down.".into());
     let (id, create) = launching(&s, "hello").await;
@@ -6774,12 +6680,7 @@ async fn a_failed_start_says_which_queued_messages_were_never_read() {
     let events = s.workbench.events(&id, 0).unwrap_or_default();
     assert_turns_nest(&events);
     assert_eq!(turn_ends(&events), [TurnStatus::Error]);
-    assert!(
-        events.iter().any(
-            |e| matches!(&e.event, WbEvent::Notice { text, .. } if text.contains("could not start, so it did not read your last 2 messages"))
-        ),
-        "{events:#?}"
-    );
+    waiting::assert_waits(&events, &["second", "third"]);
     assert!(
         events
             .iter()

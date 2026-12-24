@@ -174,12 +174,12 @@ mod tests {
     }
 
     /// `kit/fixtures/agent-capabilities.json` is what Rust computes. With `AGENT_CAPABILITIES_BLESS=1` the test
-    /// writes it; without, a difference fails and names that command. A build with fewer agents drops their rows.
+    /// writes it. A build with fewer agents compares only their rows and does not bless the fixture.
     #[test]
     fn kit_fixture_matches_the_computed_capabilities() {
         let path = fixture_path();
         let computed = fixture();
-        let shipped = [Agent::Grok, Agent::Muse];
+        let shipped = [Agent::Grok, Agent::Muse, Agent::Vibe];
         let has = |agent| Agent::ALL.contains(&agent);
         if std::env::var(BLESS).is_ok_and(|value| value == "1") {
             assert!(
