@@ -128,6 +128,18 @@ impl Vault {
         }
     }
 
+    /// [`Vault::get_own`] for a process that nobody watches: a store that would have to ask the person answers nothing.
+    pub fn get_unasked(&self, account: &str) -> Option<String> {
+        use crate::own_keychain::Store as _;
+        match self {
+            Vault::Os => crate::own_keychain::OsStore
+                .read_unasked(&service(), account)
+                .ok()
+                .flatten(),
+            other => other.get_own(account),
+        }
+    }
+
     pub fn set(&self, gateway: &str, token: &str) -> Result<(), String> {
         match self {
             Vault::File(path) => edit_file(path, |map| {

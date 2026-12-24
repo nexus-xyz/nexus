@@ -129,6 +129,9 @@ pub struct Options {
     pub app_program: Option<PathBuf>,
     /// The settings that the apps on this computer share (`settings.json`). None: those the binary set, if any.
     pub settings: Option<PathBuf>,
+    /// The Gateway whose saved sign-in the service may use while no app is connected ([`crate::saved_sign_in`]). None:
+    /// it waits for an app's.
+    pub saved_sign_in: Option<String>,
 }
 
 impl Options {
@@ -153,6 +156,9 @@ impl Options {
                 args.push(dir.to_string_lossy().into_owned());
             }
         }
+        if let Some(gateway) = &self.saved_sign_in {
+            args.extend(["--saved-sign-in".to_string(), gateway.clone()]);
+        }
         args
     }
 
@@ -170,7 +176,7 @@ impl Options {
             Some(secs) => Duration::from_secs(secs.parse().map_err(|_| format!("Not a number of seconds: {secs}"))?),
             None => IDLE_EXIT,
         };
-        Ok(Options {
+        let options = Options {
             data: PathBuf::from(data),
             socket: PathBuf::from(socket),
             worktrees: flag("--worktrees").map(PathBuf::from),
@@ -178,7 +184,12 @@ impl Options {
             idle_exit,
             app_program: flag("--app-program").map(PathBuf::from),
             settings: flag("--settings").map(PathBuf::from),
-        })
+            saved_sign_in: flag("--saved-sign-in"),
+        };
+        if options.saved_sign_in.is_some() && options.settings.is_none() {
+            return Err("Name the settings too: --settings <file>. The saved sign-in is kept with them.".into());
+        }
+        Ok(options)
     }
 
     /// The service's files: everything in the app's data folder but the socket.
@@ -237,6 +248,9 @@ pub fn main(args: &[String]) -> i32 {
     };
     if let Some(path) = options.settings.clone() {
         follow_settings(path);
+    }
+    if let (Some(gateway), Some(settings)) = (&options.saved_sign_in, settings()) {
+        crate::saved_sign_in::serve(gateway, settings.clone(), options.app_program.clone());
     }
     crate::person_sandbox::apply();
     crate::own_plans::serve(options.paths().accounts());
@@ -376,6 +390,7 @@ mod tests {
             idle_exit: Duration::from_secs(90),
             app_program: Some("/Applications/Nexus.app/Contents/MacOS/nexus-desktop".into()),
             settings: Some("/c/settings.json".into()),
+            saved_sign_in: Some("https://gateway.test".into()),
         };
         assert_eq!(Options::from_args(&options.to_args()), Ok(options.clone()));
         let paths = options.paths();
@@ -385,5 +400,14 @@ mod tests {
         let bare = Options::from_args(&["--data".into(), "/d".into(), "--socket".into(), "/s".into()]);
         assert_eq!(bare.map(|o| o.idle_exit), Ok(IDLE_EXIT));
         assert!(Options::from_args(&["--data".into(), "/d".into()]).is_err());
+        let no_settings = [
+            "--data",
+            "/d",
+            "--socket",
+            "/s",
+            "--saved-sign-in",
+            "https://gateway.test",
+        ];
+        assert!(Options::from_args(&no_settings.map(String::from)).is_err());
     }
 }

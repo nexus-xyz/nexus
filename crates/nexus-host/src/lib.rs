@@ -59,6 +59,7 @@ pub mod pull_watch;
 pub mod relay;
 pub mod remote_control;
 mod saved_mcp;
+mod saved_sign_in;
 mod secrets;
 pub mod server;
 mod server_agents;
@@ -1049,6 +1050,7 @@ mod tests {
             idle_exit: local::IDLE_EXIT,
             app_program: None,
             settings: None,
+            saved_sign_in: None,
         });
         let app = build_host(
             &local,
@@ -1078,6 +1080,7 @@ mod tests {
             idle_exit: local::IDLE_EXIT,
             app_program: None,
             settings: None,
+            saved_sign_in: None,
         });
         let (plain, lock) = service_auth(&mode, &mut paths, |_| Ok(None))
             .await
@@ -1170,6 +1173,7 @@ mod tests {
             idle_exit: local::IDLE_EXIT,
             app_program: None,
             settings: None,
+            saved_sign_in: None,
         });
         assert_eq!(
             subsession_config(&local, None).orchestration,

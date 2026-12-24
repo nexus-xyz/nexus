@@ -1122,6 +1122,7 @@ mod tests {
             idle_exit: Duration::from_secs(60),
             app_program: Some("desktop".into()),
             settings: None,
+            saved_sign_in: None,
         });
         let mut features = vec![];
         let custom = data.join("custom-store");
