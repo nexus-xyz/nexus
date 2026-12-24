@@ -374,7 +374,8 @@ async fn an_agent_proposes_only_in_a_turn_that_the_person_typed_here() {
     let answer = said(&host.sessions["a"].proposes(&proposal).await);
     assert_eq!(answer, "unavailable", "nobody typed this turn");
 
-    host.sessions["a"].was_typed(&agents.typed().expect("the service"));
+    // At rest, so each message starts a turn of its own.
+    host.sessions["a"].rests().expect("at rest");
     let more = |text: &str| json!({"session": "a", "text": text});
     let sent = ask(&mut host, "sendSessionMessage", more("Add Hermes")).await;
     assert!(sent["ok"].is_object(), "{sent}");
@@ -385,6 +386,7 @@ async fn an_agent_proposes_only_in_a_turn_that_the_person_typed_here() {
     requests(&mut host, "a", 0).await;
 
     // A second app, with the first one still here.
+    host.sessions["a"].rests().expect("at rest");
     let shows = agents.app_joins(host.server.api.workbench());
     app(&mut host, Peer::Local, &[]).await;
     let sent = ask(&mut host, "sendSessionMessage", more("Add another")).await;

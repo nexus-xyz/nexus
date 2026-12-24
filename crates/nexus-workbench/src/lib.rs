@@ -5231,20 +5231,7 @@ impl Workbench {
             return Err("A session with its own worktree keeps its branch.".into());
         }
         let dir = self.git_folder(thread_id, repo)?;
-        // Mid-turn agents in this project, or in another project whose folder holds this one or sits inside it (a
-        // repository that is also its own project), would see their files change under them.
-        let busy = self.threads()?.iter().any(|thread| {
-            thread.worktree.is_none()
-                && self.is_live(&thread.id)
-                && thread.status != ThreadStatus::Idle
-                && (thread.project_id == record.summary.project_id
-                    || self
-                        .record(&thread.id)
-                        .ok()
-                        .and_then(|other| self.workdir(&other))
-                        .is_some_and(|folder| overlaps(&folder, &dir)))
-        });
-        if busy {
+        if linked::merge_back::agents_work_in(self, &record.summary.project_id, &dir)? {
             return Err("Wait for the agents in this folder to finish their turns.".into());
         }
         let name = name.to_string();

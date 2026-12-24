@@ -4351,6 +4351,7 @@
         "pullRequests",
         "deleteFile",
         "machines",
+        "mergeBack",
         "agents",
         "agentAccounts",
         "customAgents"
@@ -7933,7 +7934,7 @@
           "items": {
             "type": "string"
           },
-          "description": "New files that stay, for nothing shows that the agent made them as they are: their paths in the session's\nfolder, 200 at most. Without it, none stays."
+          "description": "Files that stay as they are, for nothing shows that the agent made them so: their paths in the session's\nfolder, 200 at most. Without it, none stays."
         },
         "stayedCount": {
           "type": "integer",
@@ -9031,7 +9032,7 @@
         },
         "into": {
           "type": "string",
-          "description": "The branch of its parent."
+          "description": "The branch that has its work now: of its parent, or the one the session's branch was made from."
         },
         "commit": {
           "type": [

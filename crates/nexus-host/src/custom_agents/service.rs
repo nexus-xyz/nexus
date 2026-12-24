@@ -18,7 +18,7 @@ use nexus_client::account::TENANT;
 use nexus_desktop_core::local_acp::{Registry, person_id};
 use nexus_protocol::custom_agents::{CustomAgent, CustomAgentFolder, ProposedAgent, ReviewCustomAgentAnswer};
 use nexus_workbench::acp_profile::{Declaration, LocalScope, ProfileId, REVIEW_WARNING, ToolGroup};
-use nexus_workbench::app_actions::acp_setup::{Review, Unavailable};
+use nexus_workbench::app_actions::acp_setup::{NOT_APPROVED, Review, Unavailable};
 use nexus_workbench::event::ThreadStatus;
 use nexus_workbench::session_feed::Moved;
 use nexus_workbench::session_rows::Names;
@@ -570,7 +570,10 @@ impl ServiceAgents {
                 .map_err(|_| unavailable("Agents of your own are not available now. Try again."))?;
             let target = adapter
                 .revoke_target(&authority, id)
-                .map_err(Refused::Failed)?
+                .map_err(|why| match why.as_str() {
+                    NOT_APPROVED => Refused::NotFound,
+                    _ => Refused::Failed(why),
+                })?
                 .ok_or(Refused::NotFound)?;
             adapter
                 .revoke_profile(&workbench, &authority, &target)
