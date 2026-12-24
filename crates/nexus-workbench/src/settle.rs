@@ -31,11 +31,23 @@ pub(crate) fn step(waited: Duration, killed: bool) -> Step {
     }
 }
 
+/// What a settle waited for.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Settled {
+    /// Nothing.
+    AtOnce,
+    /// The first turn of a run that only started. The run has it now, or it ended.
+    Opened,
+    /// The old agent, which has left.
+    Left,
+}
+
 impl Workbench {
     /// Waits until the session's agent, if it is stopping or ending, has left: a message must reach a fresh agent,
     /// not the closed input of one on its way out, nor start one while the old run still writes its last events.
     /// A run that only starts is waited for until its first message has its turn, so another goes behind it.
-    pub(crate) async fn settle(&self, thread_id: &str) -> Result<()> {
+    pub(crate) async fn settle(&self, thread_id: &str) -> Result<Settled> {
+        let mut settled = Settled::AtOnce;
         let began = Instant::now();
         while self.live(thread_id).is_some_and(|live| {
             let state = live.state();
@@ -44,10 +56,11 @@ impl Workbench {
             if began.elapsed() >= STOP_WAIT {
                 return Err("The agent did not start. Quit and reopen Nexus, then send the message again.".into());
             }
+            settled = Settled::Opened;
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let Some(old) = self.live(thread_id).filter(|live| !live.state().can_send_input()) else {
-            return Ok(());
+            return Ok(settled);
         };
         let began = Instant::now();
         let mut killed = false;
@@ -71,7 +84,7 @@ impl Workbench {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        Ok(())
+        Ok(Settled::Left)
     }
 }
 

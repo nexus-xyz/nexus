@@ -478,3 +478,39 @@ async fn a_cancelled_update_cannot_launch_an_expired_inbox_carrier() {
         crate::linked::inbox::QUIT,
     );
 }
+
+/// A regression never yields, so the runtime has its own threads and the test waits outside of it.
+#[test]
+fn a_running_session_refuses_a_message_during_an_update_restart() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let (answer, answered) = std::sync::mpsc::channel();
+    runtime.spawn(async move {
+        let (workbench, live) = fixture();
+        assert!(live.state().can_send_input());
+        workbench
+            .inner
+            .update_restart
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let sent = workbench
+            .start(
+                workbench.record("t").expect("session"),
+                user_input("during the update"),
+                1,
+                StartTurn::PERSON,
+                0,
+                None,
+            )
+            .await;
+        let _ = answer.send(sent);
+    });
+    let sent = answered.recv_timeout(std::time::Duration::from_secs(20));
+    runtime.shutdown_background();
+    assert_eq!(
+        sent.expect("the message has an answer").expect_err("refused"),
+        crate::lease::UPDATE_RESTART
+    );
+}

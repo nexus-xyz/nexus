@@ -6713,8 +6713,12 @@ impl Workbench {
             if linked && existing.state().can_send_input() {
                 return Err(linked::inbox::BUSY.into());
             }
-            self.settle(&thread_id).await?;
+            let settled = self.settle(&thread_id).await?;
             record = self.record(&thread_id)?;
+            // Any other refusal, such as an update restart, goes on to the launch below, which says why.
+            if settled != settle::Settled::Opened {
+                break;
+            }
         }
         // A linked session runs only in its own worktree, never in the project's folder.
         if record.summary.parent_thread_id.is_some() && record.summary.worktree.is_none() {
