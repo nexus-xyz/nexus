@@ -136,7 +136,8 @@ The server answers:
 - A server lists `pullRequests` when it offers `getPullRequest`, `changePullRequest` and `mergePullRequest`.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
 - An engine lists `cloudProjects` when `updateProject` takes `cloud`, and when it sends `cloud` in a project.
-  An app sends `cloud` only to an engine that lists it. Another engine ignores the field and changes nothing.
+  An app sends `cloud` only to an engine that lists it. An older engine ignores the field, and a newer one
+  that does not list it refuses the call.
 - An engine lists `folders` when it offers `listFolders`.
 - A server lists `projects` when it offers `watchProjects`, sends the optional facts of a project and takes `archived` in
   `listProjects`. An engine that lists it also offers `cloneProject`.
