@@ -315,3 +315,19 @@ fn a_pull_requests_words_leave_out_what_stays_out() {
     assert!(diff.contains("+committed") && !diff.contains("the agent's"), "{diff}");
     assert_eq!(folder.status(), before, "reading changes nothing");
 }
+
+/// An editor that saves a file as it was, or a build that writes it again, changes only its time.
+#[test]
+fn a_file_saved_again_as_it_was_has_no_change() {
+    let folder = Folder::new(&["mine.txt", "same.txt"]);
+    folder.write("mine.txt", "mine\n");
+    let same = std::fs::File::options().write(true).open(folder.0.join("same.txt"));
+    let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    same.and_then(|file| file.set_modified(long_ago)).expect("another time");
+    assert_eq!(
+        folder.commit(&["mine.txt", "same.txt"]),
+        Err("No change to commit in same.txt.".to_owned())
+    );
+    folder.commit(&["mine.txt"]).expect("a commit");
+    assert_eq!(folder.last(), ["M mine.txt"]);
+}
