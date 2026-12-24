@@ -84,6 +84,7 @@ fi
             launch_home: None,
             auto: None,
             prices: &prices,
+            limit: None,
         }
         .run(placement, |_, _| {})
         .await
@@ -168,6 +169,7 @@ async fn cloud_launch_omits_plan_telemetry_even_when_the_tier_is_known() {
             launch_home: None,
             auto: None,
             prices: &prices,
+            limit: None,
         }
         .run(placement, |_, _| {})
         .await
@@ -238,6 +240,7 @@ async fn each_launch_names_its_thread_as_the_conversation() {
             launch_home: None,
             auto: None,
             prices: &prices,
+            limit: None,
         }
         .run(placement, |_, _| {})
         .await
@@ -345,6 +348,7 @@ async fn session_key_mint_controls_launch_and_closes_refused_sessions() {
                 launch_home: None,
                 auto: None,
                 prices: &RwLock::new(Catalog::default()),
+                limit: None,
             }
             .run(placement, |key, _| {
                 assert!(starts, "{kind} {case} prepared an agent environment");
@@ -367,7 +371,12 @@ async fn session_key_mint_controls_launch_and_closes_refused_sessions() {
                 assert!(started.is_ok(), "{kind} {case} did not start");
             } else {
                 let message = started.expect_err("refused launch");
-                assert!(message.contains("session key"), "{kind} {case}: {message}");
+                let reason = if matches!(case, "unavailable" | "transport error") {
+                    "Nexus can't be reached"
+                } else {
+                    "session key"
+                };
+                assert!(message.contains(reason), "{kind} {case}: {message}");
                 if kind == "cloud" && local_starts {
                     assert!(message.contains("Start a local session"), "{case}: {message}");
                 }

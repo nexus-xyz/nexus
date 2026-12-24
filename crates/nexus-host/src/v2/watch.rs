@@ -110,6 +110,7 @@ pub(super) fn is_watch(name: &str) -> bool {
         ops::WatchSessionChanges::INFO.name,
         ops::WatchTerminal::INFO.name,
         ops::WatchPullRequests::INFO.name,
+        ops::WatchProjects::INFO.name,
     ]
     .contains(&name)
 }
@@ -170,6 +171,8 @@ pub(super) async fn run(client: Arc<Client>, call: Call, sub: SubId, outbox: mps
         super::terminals::watch(&client, call, &pushes, moves).await
     } else if call.call == ops::WatchPullRequests::INFO.name {
         super::pull_request_watch::watch(&client, call, &pushes, moves).await
+    } else if call.call == ops::WatchProjects::INFO.name {
+        super::projects::watch(&client, call, &pushes, moves).await
     } else {
         sessions(&client, call, &pushes, moves).await
     };
@@ -283,7 +286,7 @@ impl Dirty {
             Ok(Moved::Session(id)) => {
                 self.ids.insert(id);
             }
-            Ok(Moved::Text(_)) => {}
+            Ok(Moved::Text(_) | Moved::Projects | Moved::Clone) => {}
             Ok(Moved::Every) | Err(RecvError::Lagged(_)) => self.every = true,
             Err(RecvError::Closed) => return Err(Over),
         }

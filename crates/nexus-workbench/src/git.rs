@@ -177,7 +177,7 @@ fn remotes_in(config: &str) -> Vec<String> {
 }
 
 /// `url` without the user and password of a `scheme://user:password@host/…` URL. `git@host:path` has no secret and stays.
-fn without_credentials(url: &str) -> String {
+pub(crate) fn without_credentials(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.to_string();
     };
