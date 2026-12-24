@@ -1,15 +1,79 @@
-//! Which new files the session's agent made, so that going back with the files (`rewind.rs`) removes those and no other.
+//! Which new files the session's agent made, so that putting the files back removes those and no other.
 //!
 //! A checkpoint says what the folder held when a turn ended, never who wrote it. The session's log does: every agent's
 //! new file is a `Write` call. A file that a command made, one that the person made, and one that changed after the
-//! agent's last turn with it all stay, for nothing shows that the agent made what is there now.
+//! agent's last turn with it all stay, for nothing shows that the agent made what is there now. Only plain files go: a
+//! link, and a repository inside the folder with all that is in it, stay whoever made them.
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::{Component, Path};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 
-use crate::changes_source::{FILE_TOOLS, turn_refs};
+use crate::changes_source::{FILE_TOOLS, checkpoint_prefix, turn_refs};
 use crate::event::{StoredEvent, WbEvent};
 use crate::git::{self, RevertStep};
+use crate::{Result, Workbench};
+
+/// What putting the files back did, or would do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WentBack {
+    /// How many files changed.
+    pub files: u32,
+    /// The files that came since the turn and are still there: nothing shows that the agent made them as they are.
+    pub stayed: Vec<String>,
+}
+
+/// What there is to know before the folder is read.
+pub(crate) struct PlanBack {
+    pub dir: PathBuf,
+    pub target: String,
+    /// The prefix of the session's checkpoints.
+    pub checkpoints: String,
+    pub made: HashMap<String, Made>,
+}
+
+impl PlanBack {
+    /// Puts the files back. Not `now`: only says what that would do.
+    pub(crate) async fn take(self, now: bool) -> Result<WentBack> {
+        let taken = nexus_task::spawn_blocking(move || {
+            let (steps, stayed) = self.read()?;
+            if now {
+                git::take_steps(&self.dir, &self.target, &steps)?;
+            }
+            let files = u32::try_from(steps.len()).unwrap_or(u32::MAX);
+            Ok(WentBack { files, stayed })
+        });
+        taken.await.map_err(|error| error.to_string())?
+    }
+
+    /// What changes, and which new files stay. An error when one of those is where an older file must come back.
+    pub(crate) fn read(&self) -> Result<(Vec<RevertStep>, Vec<String>)> {
+        let mut steps = git::revert_steps(&self.dir, &self.target)?;
+        let names = git::refs(&self.dir, &self.checkpoints)?;
+        let stayed = keep_others(&self.dir, &names, &mut steps, &self.made)?;
+        match in_the_way(&self.dir, &steps) {
+            None => Ok((steps, stayed)),
+            Some((blocks, path)) => Err(format!(
+                "{} is where {path} must come back, and nothing shows that the agent made it. Nothing changed. Move it, \
+                 then try again.",
+                blocks.display()
+            )),
+        }
+    }
+}
+
+impl Workbench {
+    pub(crate) fn plan_back(&self, thread_id: &str, turn: i64) -> Result<PlanBack> {
+        let (dir, target) = self.revert_target(thread_id, turn)?;
+        let made = made(&self.reader().events_after(thread_id, 0)?, turn, &dir);
+        let checkpoints = checkpoint_prefix(thread_id);
+        Ok(PlanBack {
+            dir,
+            target,
+            checkpoints,
+            made,
+        })
+    }
+}
 
 /// The turns that wrote a file, by their end events. None: the turn has not ended.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -114,7 +178,7 @@ pub(crate) fn keep_others(
     names: &[String],
     steps: &mut Vec<RevertStep>,
     made: &HashMap<String, Made>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>> {
     let mut before: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     let mut left: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for step in steps.iter().filter(|step| !step.kept) {
@@ -139,7 +203,11 @@ pub(crate) fn keep_others(
         as_left.extend(git::entries(dir, checkpoint, paths)?);
     }
     let goes = |step: &RevertStep| {
-        step.kept || !was_there.contains_key(&step.path) && as_left.get(&step.path) == Some(&step.now)
+        step.kept
+            || step.is_plain_file()
+                && repository_over(dir, Path::new(&step.path)).is_none()
+                && !was_there.contains_key(&step.path)
+                && as_left.get(&step.path) == Some(&step.now)
     };
     let stays = steps
         .iter()
@@ -150,16 +218,64 @@ pub(crate) fn keep_others(
     Ok(stays)
 }
 
-/// The files in `steps` that changed after the agent's last turn, and lose that change when the older ones come back.
-/// Nothing shows who changed them. `names`: the session's checkpoints, sorted.
-pub(crate) fn lose_edits(dir: &Path, names: &[String], steps: &[RevertStep]) -> Result<Vec<String>, String> {
-    let there = |step: &&RevertStep| step.kept && !step.repository && !step.now.starts_with("000000");
-    let steps: Vec<&RevertStep> = steps.iter().filter(there).collect();
-    let Some(last) = names.last() else { return Ok(vec![]) };
-    let paths: Vec<&str> = steps.iter().map(|step| step.path.as_str()).collect();
-    let as_left = git::entries(dir, last, &paths)?;
-    let edited = steps.iter().filter(|step| as_left.get(&step.path) != Some(&step.now));
-    Ok(edited.map(|step| step.path.clone()).collect())
+/// The folder over `path` in `dir` that is a repository of its own, or a worktree or a submodule.
+fn repository_over<'a>(dir: &Path, path: &'a Path) -> Option<&'a Path> {
+    let mut above = path.ancestors().skip(1).filter(|folder| !folder.as_os_str().is_empty());
+    above.find(|folder| std::fs::symlink_metadata(dir.join(folder).join(".git")).is_ok())
+}
+
+/// What stays, and is where one of `steps` must put a file. git would replace it without a word.
+pub(crate) fn in_the_way<'a>(dir: &Path, steps: &'a [RevertStep]) -> Option<(PathBuf, &'a str)> {
+    let gone = steps.iter().filter(|step| !step.kept);
+    let gone: HashSet<&Path> = gone.map(|step| Path::new(&step.path)).collect();
+    steps.iter().filter(|step| step.kept).find_map(|step| {
+        let path = Path::new(&step.path);
+        if let Some(repository) = repository_over(dir, path) {
+            return Some((repository.to_path_buf(), step.path.as_str()));
+        }
+        let mut above: Vec<&Path> = path.ancestors().skip(1).collect();
+        above.reverse();
+        for folder in above.into_iter().filter(|folder| !folder.as_os_str().is_empty()) {
+            match std::fs::symlink_metadata(dir.join(folder)) {
+                Ok(there) if there.is_dir() => {}
+                Ok(_) if !gone.contains(folder) => return Some((folder.to_path_buf(), step.path.as_str())),
+                _ => return None,
+            }
+        }
+        let blocks = match step.repository {
+            // git leaves the folder of a repository as it is, and makes one where there is none.
+            true => std::fs::symlink_metadata(dir.join(path))
+                .is_ok_and(|there| !there.is_dir())
+                .then(|| path.to_path_buf()),
+            false => a_file_in(dir, path, &gone),
+        };
+        Some((blocks?, step.path.as_str()))
+    })
+}
+
+/// Something in the folder at `path` that is no folder itself and is not `gone`. None: `path` is no folder, or it holds
+/// nothing else.
+fn a_file_in(dir: &Path, path: &Path, gone: &HashSet<&Path>) -> Option<PathBuf> {
+    let mut folders = vec![path.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        if !std::fs::symlink_metadata(dir.join(&folder)).is_ok_and(|there| there.is_dir()) {
+            continue;
+        }
+        // One that cannot be read may hold something.
+        let Ok(entries) = std::fs::read_dir(dir.join(&folder)) else {
+            return Some(folder);
+        };
+        for entry in entries {
+            let Ok(entry) = entry else { return Some(folder) };
+            let inside = folder.join(entry.file_name());
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push(inside),
+                _ if gone.contains(inside.as_path()) => {}
+                _ => return Some(inside),
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]

@@ -2,8 +2,9 @@
 use crate::support;
 
 use nexus_workbench::event::{Decision, SessionAgent, StoredEvent, ThreadStatus, WbEvent};
+use nexus_workbench::files_back::FilesBack;
 use nexus_workbench::store::Store;
-use nexus_workbench::{Config, WentBack, Workbench};
+use nexus_workbench::{Config, Workbench};
 use support::*;
 
 async fn fixture(name: &str) -> (Setup, String) {
@@ -380,10 +381,10 @@ fn names(s: &Setup) -> Vec<String> {
 }
 
 /// `edited.txt` changed after the last turn, so going back always loses that.
-fn back(files: u32, stayed: &[&str]) -> WentBack {
+fn back(files: u32, stayed: &[&str]) -> FilesBack {
     let stayed = stayed.iter().map(|path| path.to_string()).collect();
     let edited = vec!["edited.txt".to_owned()];
-    WentBack { files, stayed, edited }
+    FilesBack { files, stayed, edited }
 }
 
 #[tokio::test]
@@ -412,7 +413,8 @@ async fn a_new_file_that_nothing_shows_as_the_agents_stays_and_is_named() {
 #[tokio::test]
 async fn going_back_with_the_files_does_both() {
     let (s, id, to, turn) = with_files("rewind-files").await;
-    assert_eq!(s.workbench.revert_preview(&id, turn).await, Ok(2));
+    let preview = s.workbench.revert_preview(&id, turn).await;
+    assert_eq!(preview.map(|went| (went.files, went.stayed)), Ok((2, vec![])));
     assert_eq!(s.workbench.rewind_with_files(&id, to, turn).await, Ok(back(2, &[])));
     assert_eq!(files(&s), (Some("then".into()), None));
     assert_eq!(names(&s), [".git", "edited.txt"], "nothing of the way back stays");
@@ -471,7 +473,8 @@ async fn a_turn_that_is_not_the_last_one_before_the_message_changes_nothing() {
     assert_eq!(s.workbench.events(&id, 0).expect("rewind fixture").len(), events.len());
     assert!(s.workbench.is_live(&id), "a refusal leaves the idle agent as it is");
     // The two older calls cannot do it: the first takes the message out of the conversation, so the second is refused.
-    assert_eq!(s.workbench.revert_to_turn(&id, turn).await, Ok(2));
+    let first = s.workbench.revert_to_turn(&id, turn).await;
+    assert_eq!(first.map(|went| went.files), Ok(2));
     let second = s.workbench.rewind_message(&id, to);
     let second = tokio::time::timeout(std::time::Duration::from_secs(20), second);
     let second = second.await.expect("it answers");

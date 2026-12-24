@@ -445,6 +445,7 @@ pub struct Api {
     models: Arc<crate::agent_models::Cache>,
     /// Where each running clone stands, by its request id ([`Api::project_clone`]).
     clones: Arc<Mutex<HashMap<String, clone::Progress>>>,
+    pub(crate) repository_clones: Arc<crate::workspace::Clones>,
     /// A cloud machine's own setup at boot, and where it stands ([`cloud_setup`]).
     setup: cloud_setup::Setup,
     /// Project links writes their windows called back ([`crate::link_revokes`]).
@@ -925,11 +926,13 @@ impl Api {
     }
 
     fn with_catalog(wb: Workbench, machine: Arc<dyn Machine>, models: Arc<crate::agent_models::Cache>) -> Api {
+        wb.runs_on(machine.clone());
         Api {
             wb,
             machine,
             models,
             clones: Default::default(),
+            repository_clones: Default::default(),
             setup: Default::default(),
             link_revokes: Default::default(),
         }
@@ -1413,11 +1416,11 @@ impl Api {
             }
             "wb_revert_preview" => {
                 let a: TurnArgs = args_of(name, args)?;
-                json(self.revert_preview(&a.thread_id, a.turn).await)
+                json(self.revert_preview(&a.thread_id, a.turn).await.map(|back| back.files))
             }
             "wb_revert_to_turn" => {
                 let a: TurnArgs = args_of(name, args)?;
-                json(self.revert_to_turn(&a.thread_id, a.turn).await)
+                json(self.revert_to_turn(&a.thread_id, a.turn).await.map(|back| back.files))
             }
             "wb_rewind_message" => {
                 let a: SeqArgs = args_of(name, args)?;
@@ -2000,13 +2003,14 @@ impl Api {
         }
         let home = self.machine.home();
         let path = self.machine.tool_path();
-        let (clones, id) = (self.clones.clone(), request_id.clone());
+        let (clones, id, api) = (self.clones.clone(), request_id.clone(), self.clone());
         let cloned = blocking(move || {
             let home = home?;
             let progress = |progress: clone::Progress| {
                 if let Ok(mut clones) = clones.lock() {
                     clones.insert(id.clone(), progress);
                 }
+                api.wb.inner.host.moved(crate::session_feed::Moved::Clone);
             };
             let source = clone::parse(&source)?;
             // A cloud machine that started from a saved copy of this repository only fetches its new commits.
@@ -2287,14 +2291,7 @@ impl Api {
     pub async fn project_default(&self) -> Result<Project> {
         let path = self.machine.home()?.join("nexus");
         let wb = self.wb.clone();
-        blocking(move || {
-            std::fs::create_dir_all(&path).map_err(|e| format!("Could not create {}: {e}", path.display()))?;
-            let project = wb.add_project(&path)?;
-            // The person's own empty folder: nothing in it came from someone else.
-            wb.trust_own_project(&project.id)?;
-            Ok(project)
-        })
-        .await
+        blocking(move || wb.own_folder(&path)).await
     }
 
     pub async fn project_remove(&self, project_id: String) -> Result<()> {
@@ -2478,7 +2475,17 @@ impl Api {
         args: CreateArgs,
         scope: Option<&StartAuthority>,
     ) -> Result<ThreadSummary> {
-        self.thread_create_guarded(args, None, scope).await
+        self.thread_create_guarded(args, None, scope, None).await
+    }
+
+    /// The same, on the plan account that the start names.
+    pub(crate) async fn thread_create_on_account(
+        &self,
+        args: CreateArgs,
+        scope: &StartAuthority,
+        account: Option<&crate::accounts::NamedAccount>,
+    ) -> Result<ThreadSummary> {
+        self.thread_create_guarded(args, None, Some(scope), account).await
     }
 
     pub(crate) async fn thread_create_scoped(
@@ -2489,7 +2496,7 @@ impl Api {
         selection: Option<(SessionAgent, crate::computer::Selection)>,
     ) -> Result<ThreadSummary> {
         let guard = crate::CreationGuard::of_request(identity, request, selection);
-        self.thread_create_guarded(args, Some(guard), None).await
+        self.thread_create_guarded(args, Some(guard), None, None).await
     }
     /// Makes the session, its start timed step by step into the service's log ([`crate::start_timing`]).
     async fn thread_create_guarded(
@@ -2497,12 +2504,13 @@ impl Api {
         args: CreateArgs,
         guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
+        account: Option<&crate::accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         let timing = crate::start_timing::Timing::new();
         let created = timing
             .clone()
             // Boxed: the steps future is large, and inline it overflowed the stack of the CLI's phone-session tests.
-            .scope(Box::pin(self.thread_create_steps(args, guard, expected_scope)))
+            .scope(Box::pin(self.thread_create_steps(args, guard, expected_scope, account)))
             .await;
         if created.is_err() {
             timing.failed();
@@ -2515,6 +2523,7 @@ impl Api {
         mut args: CreateArgs,
         guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
+        account: Option<&crate::accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         let identity = (
             parse(&args.agent, SessionAgent::parse, "agent")?,
@@ -2530,7 +2539,7 @@ impl Api {
             }
             let text = args.text.clone();
             return self
-                .thread_create_with(args, identity, text, guard, expected_scope)
+                .thread_create_with(args, identity, text, guard, expected_scope, account)
                 .await;
         }
         self.wb.project(&args.project_id)?;
@@ -2545,7 +2554,7 @@ impl Api {
             .await?;
         crate::start_timing::mark("files");
         let created = self
-            .thread_create_with(args, identity, text, guard, expected_scope)
+            .thread_create_with(args, identity, text, guard, expected_scope, account)
             .await;
         // A session that never started has no use for them; one that did may be retried with the same id, which
         // saves its files again.
@@ -2569,6 +2578,7 @@ impl Api {
         text: String,
         guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
+        account: Option<&crate::accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         let project = self.wb.project(&args.project_id)?;
         let orchestration = args.orchestration.unwrap_or(self.wb.config().subsessions);
@@ -2639,10 +2649,14 @@ impl Api {
         match args.request_id {
             Some(id) => {
                 self.wb
-                    .create_thread_once_in_scope(new, &id, context, guard, expected_scope)
+                    .create_thread_once_in_scope(new, &id, context, guard, expected_scope, account)
                     .await
             }
-            None => self.wb.create_thread_in_scope(new, context, expected_scope).await,
+            None => {
+                self.wb
+                    .create_thread_in_scope(new, context, expected_scope, account)
+                    .await
+            }
         }
     }
 
@@ -2788,6 +2802,11 @@ impl Api {
         self.wb.open_pull_request(thread_id, title, body, &path, footer).await
     }
 
+    /// The `PATH` that finds this computer's `git`, `gh` and `glab`.
+    pub fn tool_path(&self) -> String {
+        self.machine.tool_path()
+    }
+
     /// As [`Self::pull_request`], for the core protocol: the pull request's address.
     pub async fn open_session_pull_request(
         &self,
@@ -2862,13 +2881,13 @@ impl Api {
         self.wb.diff_targets(thread_id).await
     }
 
-    /// How many files reverting to the turn ending at event `turn` would change.
-    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<u32> {
+    /// How many files reverting to the turn ending at event `turn` would change, and which new ones would stay.
+    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<crate::WentBack> {
         self.wb.revert_preview(thread_id, turn).await
     }
 
     /// Puts the session's files back as they were after that turn; the agent forgets the later turns.
-    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<u32> {
+    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<crate::WentBack> {
         self.wb.revert_to_turn(thread_id, turn).await
     }
 
@@ -2910,12 +2929,17 @@ impl Api {
         thread_id: &str,
         seq: i64,
         turn: i64,
-    ) -> std::result::Result<crate::WentBack, crate::files_back::NotBack> {
+    ) -> std::result::Result<crate::files_back::FilesBack, crate::files_back::NotBack> {
         self.wb.rewind_with_files(thread_id, seq, turn).await
     }
 
     /// What [`Api::rewind_with_files`] would do to the files.
-    pub async fn rewind_with_files_preview(&self, thread_id: &str, seq: i64, turn: i64) -> Result<crate::WentBack> {
+    pub async fn rewind_with_files_preview(
+        &self,
+        thread_id: &str,
+        seq: i64,
+        turn: i64,
+    ) -> Result<crate::files_back::FilesBack> {
         self.wb.rewind_with_files_preview(thread_id, seq, turn).await
     }
 

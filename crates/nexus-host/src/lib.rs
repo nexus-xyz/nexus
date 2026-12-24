@@ -29,6 +29,7 @@ pub mod cloud;
 pub mod cloud_browser;
 pub mod cloud_history;
 pub mod cloud_tools;
+mod engine_settings;
 pub mod files;
 pub mod gateway;
 pub mod git_push;
@@ -43,6 +44,7 @@ pub mod memory_queue;
 pub mod one_host;
 pub mod outputs;
 pub mod own_account;
+mod own_mcp;
 mod owner_key;
 pub mod personal_files;
 mod plan_accounts;
@@ -67,6 +69,7 @@ mod subsession_settings;
 mod test_http;
 pub mod typed_input;
 mod v2;
+mod worktree_sweep;
 
 use nexus_task::SpawnBoxed;
 use std::path::PathBuf;
@@ -474,6 +477,15 @@ pub async fn serve_locked(
     if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
         workbench.set_hooks(source);
     }
+    // The settings the person's apps share. The folders of the command line win until one of the apps changes them.
+    if let (Some(options), Some(file)) = (local.as_ref(), local::settings()) {
+        let settings = engine_settings::EngineSettings::new(file.clone(), home.clone());
+        settings.start(&workbench, options);
+        host.set_settings(settings);
+        if let Some(vault) = local::secrets() {
+            host.set_own_servers(own_mcp::OwnServers::new(file.clone(), vault.clone()));
+        }
+    }
     // The person's own shells, which no agent sees.
     let shells = {
         let machine = machine.clone();
@@ -585,7 +597,7 @@ pub async fn serve_locked(
             if local.is_some()
                 && let Some(relay) = &relay
             {
-                if let Some(settings) = local::watch_settings() {
+                if let Some(settings) = local::settings().cloned() {
                     let path = {
                         let machine = machine.clone();
                         move || nexus_workbench::api::Machine::tool_path(machine.as_ref())
@@ -608,7 +620,8 @@ pub async fn serve_locked(
                         .with_local_memory(local.is_some())
                         .with_memory_copy(on_cloud.then(|| paths.memory_copy()))
                         // A server or a cloud machine keeps Settings' MCP servers across a restart or a wake.
-                        .with_saved_servers(local.is_none().then(|| paths.mcp_servers())),
+                        .with_saved_servers(local.is_none().then(|| paths.mcp_servers()))
+                        .with_own_servers(host.own_servers().cloned()),
                 );
             }
             relay
@@ -696,8 +709,9 @@ pub async fn serve_locked(
 
     let own_account = own_source.map(|source| {
         let (server, host) = (server.clone(), host.clone());
+        let memory = own_account::Memory::at(paths.own_org());
         nexus_task::spawn(async move {
-            own_account::sign_in(server, source).await;
+            own_account::sign_in(server, source, memory).await;
             // The organization's sessions show from now on.
             if let Some(watch) = host.pull_watch() {
                 watch.look();
@@ -707,8 +721,12 @@ pub async fn serve_locked(
 
     let upkeep = nexus_task::spawn({
         let workbench = workbench.clone();
+        let server = server.clone();
         let signed_in = local.is_none();
         let shells = shells.clone();
+        // A server and a cloud machine sweep when the app asks.
+        let settings = local.as_ref().and_then(|_| local::settings().cloned());
+        let sweeps = worktree_sweep::run(server.api.clone(), hub.clone(), settings);
         async move {
             // The app's service ends them once the app has signed it in (`Server::sign_in`).
             if signed_in {
@@ -724,6 +742,10 @@ pub async fn serve_locked(
                     if let Err(error) = reaped {
                         eprintln!("nexus-host: reaping shells: {error}");
                     }
+                    // Nothing starts by itself on a sign-in that Gateway has not answered for yet.
+                    if server.runs_on_remembered() {
+                        continue;
+                    }
                     // The host owns its sessions, so it continues them when their plan's limit resets, and starts its
                     // schedules' runs. The app's service also binds its webhooks' listener here.
                     let now = nexus_workbench::now_ms();
@@ -731,7 +753,7 @@ pub async fn serve_locked(
                     workbench.run_schedules(now).await;
                 }
             };
-            tokio::join!(ticks, workbench.delete_copies_until_shutdown());
+            tokio::join!(ticks, workbench.delete_copies_until_shutdown(), sweeps);
         }
     });
 
@@ -1020,6 +1042,7 @@ mod tests {
             reviews: None,
             idle_exit: local::IDLE_EXIT,
             app_program: None,
+            settings: None,
         });
         let app = build_host(
             &local,
@@ -1048,6 +1071,7 @@ mod tests {
             reviews: None,
             idle_exit: local::IDLE_EXIT,
             app_program: None,
+            settings: None,
         });
         let (plain, lock) = service_auth(&mode, &mut paths, |_| Ok(None))
             .await
@@ -1139,6 +1163,7 @@ mod tests {
             reviews: None,
             idle_exit: local::IDLE_EXIT,
             app_program: None,
+            settings: None,
         });
         assert_eq!(
             subsession_config(&local, None).orchestration,

@@ -15,6 +15,7 @@ pub mod acp;
 pub mod acp_profile;
 pub mod agent_cli_config;
 pub mod agent_launch;
+pub mod agent_login;
 pub mod agent_models;
 mod agent_notices;
 pub mod agent_sandbox;
@@ -111,6 +112,7 @@ pub mod link_revokes;
 pub mod linked;
 pub mod machine_awake;
 mod made_files;
+pub use made_files::WentBack;
 pub use nexus_session_types::markdown_indent;
 pub use nexus_session_types::markdown_newline;
 pub mod mcp_bridge;
@@ -137,7 +139,9 @@ pub mod page;
 pub mod personal_files;
 pub mod phone_push;
 pub use nexus_session_types::picker_values;
+mod no_project;
 pub mod plan_book;
+pub mod plan_rule;
 pub mod plan_steps;
 pub mod plan_tier;
 pub mod plans;
@@ -151,6 +155,7 @@ pub mod project_links;
 pub mod project_lookup;
 pub mod project_memory_launch;
 mod project_place;
+pub mod project_rows;
 pub mod prompt_cache;
 pub mod prompt_stash;
 mod protobuf;
@@ -176,7 +181,6 @@ pub mod restack;
 mod restart_resume;
 pub mod resume_recovery;
 mod rewind;
-pub use rewind::WentBack;
 pub mod rotate;
 pub mod run_job;
 pub mod run_mark;
@@ -629,7 +633,7 @@ pub struct Launch {
     pub spawn: Spawn,
     pub nexus_session: Option<String>,
     pub subscription_usage: Option<subscription_usage::Reporter>,
-    /// The signed-out run's in-memory launcher ID.
+    /// The in-memory launcher ID of a run with no Gateway session: signed out, or with Nexus out of reach.
     pub local_run: Option<String>,
     pub local_provider: Option<local_provider::Run>,
     /// The model chosen by the launch owner, if any.
@@ -1699,6 +1703,7 @@ struct Inner {
     reader: Reader,
     host: Arc<dyn Host>,
     agent_models: Option<Arc<agent_models::Cache>>,
+    home: no_project::Home,
     config: Mutex<Config>,
     custom_recovery: Option<Mutex<local_acp::Recovery>>,
     custom_processes: local_acp::Processes,
@@ -1719,8 +1724,8 @@ struct Inner {
     update_activities: std::sync::atomic::AtomicUsize,
     /// Nexus sessions whose agent was running when the app last stopped without ending them, and when each started.
     lost: Mutex<Vec<(String, i64)>>,
-    /// The scopes whose cut turns this run already looked at (`restart_resume`).
-    resumed_scopes: Mutex<HashSet<String>>,
+    /// The scopes whose cut turns this run already looked at, with those that wait to resume (`restart_resume`).
+    resumed_scopes: Mutex<HashMap<String, Vec<restart_resume::CutTurn>>>,
     /// The limits and active account of each agent that supports extra subscription accounts.
     accounts: HashMap<SessionAgent, Mutex<Accounts>>,
     usage: usage::Usage,
@@ -2111,8 +2116,8 @@ fn reverted_spans(events: &[StoredEvent]) -> Vec<(i64, i64)> {
 
 /// Put before the next message when the agent can't forget the reverted turns itself.
 const REVERT_NOTE: &str = "(Note from the Nexus app: the person reverted this folder's files to how they were after an \
-earlier turn of this conversation. The changes made in the turns after it are gone; check the files before relying on \
-them.)";
+earlier turn of this conversation. The changes made in the turns after it are gone, but some new files can still be \
+there; check the files before relying on them.)";
 
 /// The most of a diff shown at once.
 pub const MAX_DIFF: usize = 2 << 20;
@@ -2623,6 +2628,7 @@ impl Workbench {
                 config: Mutex::new(config),
                 custom_recovery: owner.then(Mutex::default),
                 custom_processes: Default::default(),
+                home: no_project::Home::default(),
                 custom_history_revision: watch::channel(0).0,
                 live: Mutex::new(HashMap::new()),
                 shutdown: std::sync::atomic::AtomicU8::new(Shutdown::None as u8),
@@ -2634,7 +2640,7 @@ impl Workbench {
                 reply_streaming: std::sync::atomic::AtomicU8::new(0),
                 update_activities: std::sync::atomic::AtomicUsize::new(0),
                 lost: Mutex::new(Vec::new()),
-                resumed_scopes: Mutex::new(HashSet::new()),
+                resumed_scopes: Mutex::new(HashMap::new()),
                 accounts: SessionAgent::ALL
                     .into_iter()
                     .filter(|agent| harness::harness(*agent).accounts().is_some())
@@ -3425,7 +3431,8 @@ impl Workbench {
 
     // Accounts.
 
-    fn accounts_root(&self) -> Result<PathBuf> {
+    /// Where the extra accounts are. An error: this host has none.
+    pub fn accounts_root(&self) -> Result<PathBuf> {
         self.config()
             .accounts
             .ok_or_else(|| "Extra plan accounts aren't available here.".to_string())
@@ -3465,12 +3472,7 @@ impl Workbench {
 
     /// The profile New Session would choose from the current rotation readings.
     fn active_choice_profile(&self, agent: SessionAgent) -> Option<PathBuf> {
-        let preferred = self.rotation_of(agent)?.active.clone();
-        let gone = preferred
-            .as_deref()
-            .is_some_and(|id| self.account_dir(agent, id).is_err());
-        let account = self.rotation_of(agent)?.choose(&preferred, gone);
-        self.choice_profile(agent, account).ok().flatten()
+        self.choice_profile(agent, self.starting_account(agent)).ok().flatten()
     }
 
     /// Available profiles for discovery of new sessions. One removed profile must not block the others.
@@ -3690,7 +3692,7 @@ impl Workbench {
         let record = self.record(&summary.id)?;
         let settled = record.native_started || summary.parent_thread_id.is_some() || summary.source_thread_id.is_some();
         if !settled {
-            return Err("This session has not started yet: it starts on the account picked for new sessions.".into());
+            return Err(self.starts_on(&summary.id)?);
         }
         if let Some(id) = account {
             self.account_dir(summary.agent, id)
@@ -3901,13 +3903,13 @@ impl Workbench {
 
     /// Creates a session and starts its agent with the first message.
     pub async fn create_thread(&self, new: NewThread) -> Result<ThreadSummary> {
-        self.create_thread_id(new, None, String::new(), None, None).await
+        self.create_thread_id(new, None, String::new(), None, None, None).await
     }
 
     /// [`Workbench::create_thread`] with `context` said to the agent after the first message, but not logged: what
     /// the sessions and pull requests it mentions are ([`mentions::block`]).
     pub async fn create_thread_mentioning(&self, new: NewThread, context: String) -> Result<ThreadSummary> {
-        self.create_thread_in_scope(new, context, None).await
+        self.create_thread_in_scope(new, context, None, None).await
     }
 
     pub(crate) async fn create_thread_in_scope(
@@ -3915,8 +3917,10 @@ impl Workbench {
         new: NewThread,
         context: String,
         expected_scope: Option<&api::StartAuthority>,
+        account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
-        self.create_thread_id(new, None, context, None, expected_scope).await
+        self.create_thread_id(new, None, context, None, expected_scope, account)
+            .await
     }
 
     /// One session per renderer request, including retries after a lost command response.
@@ -3942,7 +3946,7 @@ impl Workbench {
         context: String,
         guard: Option<CreationGuard>,
     ) -> Result<ThreadSummary> {
-        self.create_thread_once_in_scope(new, request_id, context, guard, None)
+        self.create_thread_once_in_scope(new, request_id, context, guard, None, None)
             .await
     }
 
@@ -3953,6 +3957,7 @@ impl Workbench {
         context: String,
         guard: Option<CreationGuard>,
         expected_scope: Option<&api::StartAuthority>,
+        account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         local_acp::require_builtin(new.agent)?;
         if let Some(scope) = expected_scope {
@@ -3993,7 +3998,7 @@ impl Workbench {
             }
             return Ok(record.summary);
         }
-        self.create_thread_id(new, Some(id), context, guard, expected_scope)
+        self.create_thread_id(new, Some(id), context, guard, expected_scope, account)
             .await
     }
 
@@ -4160,6 +4165,7 @@ impl Workbench {
         context: String,
         guard: Option<CreationGuard>,
         expected_scope: Option<&api::StartAuthority>,
+        account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         local_acp::require_builtin(new.agent)?;
         if new.provider.is_some() {
@@ -4231,7 +4237,7 @@ impl Workbench {
                 fast: new.fast && driver::fast_allowed(new.agent, new.via),
                 via: new.via,
                 provider: new.provider,
-                account: None,
+                account: account.and_then(|named| named.0.clone()),
                 status: ThreadStatus::Idle,
                 cost_usd: 0.0,
                 nexus_sessions: vec![],
@@ -4296,7 +4302,8 @@ impl Workbench {
         self.check_saved_provider_record(&record)?;
         let saved_provider_start =
             (is_local_provider && expected_scope.is_some()).then(|| SavedProviderStart::hold(self, &id));
-        self.store().insert_thread(&record)?;
+        self.store()
+            .insert_thread_with_account_pin(&record, account.is_some())?;
         if let Some(parent) = record.summary.parent_thread_id.as_deref()
             && let Some(live) = self.live(parent)
         {
@@ -5222,20 +5229,7 @@ impl Workbench {
             return Err("A session with its own worktree keeps its branch.".into());
         }
         let dir = self.git_folder(thread_id, repo)?;
-        // Mid-turn agents in this project, or in another project whose folder holds this one or sits inside it (a
-        // repository that is also its own project), would see their files change under them.
-        let busy = self.threads()?.iter().any(|thread| {
-            thread.worktree.is_none()
-                && self.is_live(&thread.id)
-                && thread.status != ThreadStatus::Idle
-                && (thread.project_id == record.summary.project_id
-                    || self
-                        .record(&thread.id)
-                        .ok()
-                        .and_then(|other| self.workdir(&other))
-                        .is_some_and(|folder| overlaps(&folder, &dir)))
-        });
-        if busy {
+        if linked::merge_back::agents_work_in(self, &record.summary.project_id, &dir)? {
             return Err("Wait for the agents in this folder to finish their turns.".into());
         }
         let name = name.to_string();
@@ -5295,13 +5289,9 @@ impl Workbench {
 
     /// How many files [`Workbench::revert_to_turn`] would change, for the person to confirm.
     /// Waits for the turn's checkpoint ref to finish writing before validating it.
-    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<u32> {
+    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<WentBack> {
         self.checkpoint_written(thread_id).await;
-        let (dir, target) = self.revert_target(thread_id, turn)?;
-        let plan = nexus_task::spawn_blocking(move || git::revert_plan(&dir, &target))
-            .await
-            .map_err(|error| error.to_string())??;
-        Ok(plan.len() as u32)
+        self.plan_back(thread_id, turn)?.take(false).await
     }
 
     /// Puts the session's files back as they were when the turn ending at event `turn` ended (its checkpoint), and
@@ -5309,8 +5299,9 @@ impl Workbench {
     /// resumes its conversation only up to that turn (`--resume-session-at`), Codex drops the later turns
     /// (`thread/revert`). Where the log holds no such point (turns from before this existed), the next message tells
     /// the agent instead. Refused while a turn runs or the agent has background work. A live agent between turns is
-    /// stopped first, so the next message starts it again from the reverted point. Returns how many files changed.
-    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<u32> {
+    /// stopped first, so the next message starts it again from the reverted point. A new file goes only when the log
+    /// shows that the agent made it, and it did not change since: the others stay, and the answer names them.
+    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<WentBack> {
         // A turn's end reaches the log before its checkpoint ref exists. Validate after that write, including busy state.
         self.checkpoint_written(thread_id).await;
         // A subsession whose turn just ended holds the revert until what its branch changed is measured.
@@ -5330,7 +5321,7 @@ impl Workbench {
         }
         self.refuse_revert_with_crew(thread_id)?;
         self.refuse_revert_with_kept(thread_id)?;
-        let (dir, target) = self.revert_target(thread_id, turn)?;
+        let plan = self.plan_back(thread_id, turn)?;
         // Until the revert is logged, a message to the session is refused: it would start the agent while its files
         // are rewritten, and before the log asks it to rewind.
         let _reverting = Reverting::hold(self, thread_id)?;
@@ -5344,10 +5335,8 @@ impl Workbench {
         if busy(self)? {
             return Err("The agent started working again. Wait for the turn to end, then revert.".into());
         }
-        let files = nexus_task::spawn_blocking(move || git::revert_files(&dir, &target))
-            .await
-            .map_err(|error| error.to_string())??;
-        let files = files as u32;
+        let back = plan.take(true).await?;
+        let files = back.files;
         self.store().disarm_result_resume(thread_id)?;
         let logged = self.append(thread_id, WbEvent::Revert { turn, files })?;
         // The agent forgets the results it read in the reverted turns: they are pending again.
@@ -5360,7 +5349,7 @@ impl Workbench {
             let refname = format!("{}{:010}r", checkpoint_prefix(thread_id), logged.seq);
             let _ = nexus_task::spawn_blocking(move || git::checkpoint(&dir, &refname)).await;
         }
-        Ok(files)
+        Ok(back)
     }
 
     /// The session's folder and the checkpoint of the turn ending at event `turn`, if it can be reverted to: a turn
@@ -7240,7 +7229,7 @@ impl Workbench {
         // A stop that came in while the launch was being prepared wins over the launch failing: the session reads as
         // stopped either way, not as an error the person did not cause.
         let stopped = |live: &Live| live.state().stop.is_some();
-        let pinned = if record.summary.parent_thread_id.is_some() && Self::plan_accounts(&record.summary).is_some() {
+        let pinned = if Self::plan_accounts(&record.summary).is_some() {
             match self.reader().account_is_pinned(&thread_id) {
                 Ok(pinned) => pinned,
                 Err(error) => return fail(self, steps.take(), UNSAVED.into(), Some(error)),
@@ -7265,7 +7254,7 @@ impl Workbench {
         } else {
             record.summary.account.clone()
         };
-        let _account_lock = if let Some(id) = account.as_deref().filter(|_| pinned) {
+        let _account_lock = if let Some(id) = account.as_deref().filter(|id| pinned && !accounts::token_id(id)) {
             match self.hold_start_account(agent, id) {
                 Ok(lock) => Some(lock),
                 Err(_) if stopped(&live) => {
@@ -7422,13 +7411,10 @@ impl Workbench {
             self.end_unspawned(launch.nexus_session.clone()).await;
             return fail(self, steps.take(), error, None);
         }
-        // An agent that takes its servers in its session says which it skipped itself; for the others, the host lists
-        // the servers it could not start (`mcp_servers::through_launcher_or_builtin`).
-        if !mcp_servers::in_session(agent)
-            && let Some(text) = mcp_servers::left_out_notice(&launch.session_mcp.left_out)
-            && let Err(error) = self.append(&thread_id, WbEvent::notice(text))
-        {
-            eprintln!("nexus-workbench: {thread_id}: {error}");
+        for text in mcp_servers::launch_notices(agent, &launch.session_mcp) {
+            if let Err(error) = self.append(&thread_id, WbEvent::notice(text)) {
+                eprintln!("nexus-workbench: {thread_id}: {error}");
+            }
         }
         live.state().sandbox = windows_policy;
         let startup_directory = if let Some(project) = trust.limited_project {
@@ -7589,7 +7575,7 @@ impl Workbench {
             // The run confirms the account after preparing the sandbox. The saved intent may have changed during launch.
             request.required_payer = required_payer;
             behavior.refuse_request(request)
-        } else if local_run.is_some() {
+        } else if local_run.is_some() && launch.session_mcp.nexus_off.is_none() {
             agent_launch::check_local_subscription(agent, required_payer, &launch.spawn).await
         } else {
             computer::settings::check_spawn_payer(

@@ -11,6 +11,7 @@ use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::rewind::{RewindSessionWithFilesAnswer, RewindSessionWithFilesArgs};
 use nexus_protocol::wire::Bytes;
+use nexus_workbench::WentBack;
 use nexus_workbench::files_back::NotBack;
 use nexus_workbench::session_feed::Moved;
 
@@ -111,7 +112,7 @@ impl Client {
                 } = args::<ops::RestoreSessionFiles>(call.args)?;
                 self.held(&session).await?;
                 let turn = i64::try_from(after.0).unwrap_or(i64::MAX);
-                let files = if dry_run {
+                let restored = if dry_run {
                     api.revert_preview(&session, turn).await
                 } else {
                     let restored = api.revert_to_turn(&session, turn).await;
@@ -119,8 +120,12 @@ impl Client {
                     self.server.hub.moved(Moved::Session(session));
                     restored
                 };
+                let WentBack { files, stayed } = restored.map_err(refused)?;
+                let (stayed, stayed_count) = named(stayed);
                 ok::<ops::RestoreSessionFiles>(&RestoreSessionFilesAnswer {
-                    files: files.map_err(refused)?,
+                    files,
+                    stayed,
+                    stayed_count,
                 })
             }
             name if name == ops::RewindSessionWithFiles::INFO.name => {

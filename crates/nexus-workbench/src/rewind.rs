@@ -2,49 +2,13 @@
 //! Exact turn boundaries keep the provider's native context. Other boundaries start from the retained transcript.
 //! This also works before the first turn, between messages in one turn, and without a repository.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
-
 use crate::event::{SessionAgent, StoredEvent, ThreadStatus, WbEvent};
-use crate::made_files::{self, Made};
+use crate::files_back::{self, FilesBack, NotBack};
 use crate::store::ThreadRecord;
 use crate::{
-    Emit, Gated, Result, Reverting, Rewind, StopReason, Workbench, checkpoint_prefix, conversation, copied_until,
-    files_back, git, now_ms, reverted_spans,
+    Emit, Gated, Result, Reverting, Rewind, StopReason, Workbench, checkpoint_prefix, conversation, copied_until, git,
+    now_ms, reverted_spans,
 };
-
-/// What going back did to the files.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WentBack {
-    /// How many files changed.
-    pub files: u32,
-    /// The files that came since the turn and are still there: nothing shows that the agent made them as they are.
-    pub stayed: Vec<String>,
-    /// The files that changed after the agent's last turn, and lost that change because an older one came back.
-    pub edited: Vec<String>,
-}
-
-/// What there is to know before the folder is read.
-struct PlanBack {
-    dir: PathBuf,
-    target: String,
-    /// The prefix of the session's checkpoints.
-    checkpoints: String,
-    made: HashMap<String, Made>,
-}
-
-impl PlanBack {
-    /// What changes, and what to tell the person of it.
-    fn read(&self) -> Result<(Vec<git::RevertStep>, WentBack)> {
-        let mut steps = git::revert_steps(&self.dir, &self.target)?;
-        let names = git::refs(&self.dir, &self.checkpoints)?;
-        let stayed = made_files::keep_others(&self.dir, &names, &mut steps, &self.made)?;
-        let edited = made_files::lose_edits(&self.dir, &names, &steps)?;
-        let files = u32::try_from(steps.len()).unwrap_or(u32::MAX);
-        let back = WentBack { files, stayed, edited };
-        Ok((steps, back))
-    }
-}
 
 impl Workbench {
     /// A refused native rewind must never send another prompt into the discarded conversation.
@@ -110,7 +74,7 @@ impl Workbench {
         thread_id: &str,
         seq: i64,
         turn: i64,
-    ) -> std::result::Result<WentBack, files_back::NotBack> {
+    ) -> std::result::Result<FilesBack, NotBack> {
         let _reverting = self
             .rests_when(thread_id, || {
                 self.can_rewind_message(thread_id, seq)?;
@@ -118,8 +82,8 @@ impl Workbench {
             })
             .await?;
         let plan = self.plan_back(thread_id, turn)?;
-        let run = nexus_task::spawn_blocking(move || -> std::result::Result<_, files_back::NotBack> {
-            let (steps, back) = plan.read()?;
+        let run = nexus_task::spawn_blocking(move || -> std::result::Result<_, NotBack> {
+            let (steps, back) = FilesBack::read(&plan)?;
             Ok((files_back::swap(&plan.dir, &plan.target, &steps)?, back))
         });
         let (swapped, back) = run.await.map_err(|error| error.to_string())??;
@@ -144,27 +108,15 @@ impl Workbench {
     }
 
     /// What [`Workbench::rewind_with_files`] would do, for the person to confirm. Nothing changes.
-    pub async fn rewind_with_files_preview(&self, thread_id: &str, seq: i64, turn: i64) -> Result<WentBack> {
+    pub async fn rewind_with_files_preview(&self, thread_id: &str, seq: i64, turn: i64) -> Result<FilesBack> {
         self.checkpoint_written(thread_id).await;
         self.can_rewind_message(thread_id, seq)?;
         self.is_last_turn_before(thread_id, seq, turn)?;
         let plan = self.plan_back(thread_id, turn)?;
-        let (_, back) = nexus_task::spawn_blocking(move || plan.read())
+        let (_, back) = nexus_task::spawn_blocking(move || FilesBack::read(&plan))
             .await
             .map_err(|error| error.to_string())??;
         Ok(back)
-    }
-
-    fn plan_back(&self, thread_id: &str, turn: i64) -> Result<PlanBack> {
-        let (dir, target) = self.revert_target(thread_id, turn)?;
-        let made = made_files::made(&self.reader().events_after(thread_id, 0)?, turn, &dir);
-        let checkpoints = checkpoint_prefix(thread_id);
-        Ok(PlanBack {
-            dir,
-            target,
-            checkpoints,
-            made,
-        })
     }
 
     /// Stops the idle agent of a session that `can` go back. A refusal leaves the agent as it is. No message reaches the

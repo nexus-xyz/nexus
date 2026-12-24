@@ -25,7 +25,7 @@ use super::{Bots, BotsEvent, BotsGateway, Call, Load, WriteState};
 pub const READ_AT_OPEN: usize = 10;
 
 /// How often a run that ended is read again for its last events, which its machine may still be sending.
-const LATE_READS: usize = 3;
+pub(super) const LATE_READS: usize = 3;
 
 /// One event of a run: its number, its time (ms since 1970), and the event. None for one Gateway did not keep.
 pub type RunEvent = (i64, i64, Option<WbEvent>);
@@ -104,8 +104,8 @@ pub fn can_stop(card: &RunCard, log: &RunLog) -> bool {
         && matches!(log, RunLog::Read(read) if read.started && Some(read.session.as_str()) == run_session(card))
 }
 
-/// What one read of a run's session found.
-enum Found {
+/// What one read of a session found.
+pub(super) enum Found {
     Page(HistoryPage),
     /// Its agent did not start yet.
     Starting,
@@ -122,7 +122,7 @@ fn refused(error: &Error) -> bool {
 type Place = (String, String);
 
 /// The events of session `session` after event `after`, a page of them. `place` is asked for once.
-async fn read(gateway: &Rc<dyn BotsGateway>, session: &str, place: &mut Option<Place>, after: i64) -> Found {
+pub(super) async fn read(gateway: &Rc<dyn BotsGateway>, session: &str, place: &mut Option<Place>, after: i64) -> Found {
     if place.is_none() {
         let known = match gateway.read(agent_routes::session(session)).await {
             Ok(answer) => sessions::session_of(answer),
@@ -164,8 +164,18 @@ fn events_of(page: HistoryPage) -> impl Iterator<Item = RunEvent> {
     })
 }
 
-/// What the reading of a run does next.
-enum Next {
+/// Add `page`'s new events to `read`. True when another page waits and this one brought something.
+pub(super) fn append(read: &mut RunEvents, started: bool, page: HistoryPage) -> bool {
+    let more = page.more_after();
+    let last = read.events.last().map_or(0, |event| event.0);
+    let held = read.events.len();
+    read.started |= started;
+    read.events.extend(events_of(page).filter(|event| event.0 > last));
+    more && read.events.len() > held
+}
+
+/// What the reading of a session does next.
+pub(super) enum Next {
     /// Another page waits.
     Now,
     After(Duration),
@@ -209,6 +219,8 @@ impl Bots {
         for run in wanted {
             self.read_run(id, &run, cx);
         }
+        // A conversation's turns have no session of their own: their events are in the conversation's.
+        self.follow_turns(id, cx);
     }
 
     /// Read what run `run` in bot `id`'s chat did, and follow it while it is live. A run with no session yet is read
@@ -330,12 +342,7 @@ impl Bots {
         let RunLog::Read(read) = log else {
             return Next::Done;
         };
-        let more = page.more_after();
-        let last = read.events.last().map_or(0, |event| event.0);
-        let held = read.events.len();
-        read.started |= started;
-        read.events.extend(events_of(page).filter(|event| event.0 > last));
-        if more && read.events.len() > held {
+        if append(read, started, page) {
             return Next::Now;
         }
         if running {

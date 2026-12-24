@@ -106,7 +106,6 @@ fn changed() -> Folder {
 fn the_files_come_back_and_nothing_else_stays() {
     let folder = changed();
     let swapped = back(&folder).expect("back");
-    assert_eq!(swapped.files, 8);
     swapped.keep();
     let files: Vec<_> = folder.all().into_iter().filter(|(_, said)| said != "folder").collect();
     let then = |name: &str| (name.to_owned(), "then\n".to_owned());
@@ -245,4 +244,26 @@ fn a_file_in_the_way_stays_and_nothing_changes() {
         );
         assert_eq!(folder.all(), before, "{now}");
     }
+}
+
+#[test]
+fn an_edit_after_the_last_turn_is_named() {
+    let folder = Folder::new();
+    let names = ["again.txt", "agents.txt", "deleted.txt"];
+    for name in names {
+        folder.write(name, "then\n");
+    }
+    folder.checkpoint();
+    for name in names {
+        folder.write(name, "agent\n");
+    }
+    let last = "refs/nexus/checkpoints/t/0000000010";
+    git::checkpoint(folder.path(), last).expect("a checkpoint");
+    folder.write("again.txt", "person\n");
+    // Nothing is lost when a file that somebody deleted comes back.
+    folder.remove("deleted.txt");
+    let steps = git::revert_steps(folder.path(), THEN).expect("steps");
+    assert_eq!(steps.len(), 3);
+    let lost = lose_edits(folder.path(), &[THEN.into(), last.into()], &steps);
+    assert_eq!(lost, Ok(vec!["again.txt".to_owned()]));
 }

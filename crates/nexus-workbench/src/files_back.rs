@@ -7,7 +7,8 @@ use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::git;
+use crate::git::{self, RevertStep};
+use crate::made_files::{PlanBack, in_the_way};
 
 /// The files are back, and what they replaced still exists. End it with [`Swapped::keep`] or [`Swapped::undo`].
 #[derive(Debug)]
@@ -21,8 +22,40 @@ pub(crate) struct Swapped {
     written: Vec<PathBuf>,
     /// The folders that git made for it.
     made: BTreeSet<PathBuf>,
+}
+
+/// What going back did to the files, or would do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilesBack {
     /// How many files changed.
-    pub(crate) files: u32,
+    pub files: u32,
+    /// The files that came since the turn and are still there: nothing shows that the agent made them as they are.
+    pub stayed: Vec<String>,
+    /// The files that changed after the agent's last turn, and lost that change because an older one came back.
+    pub edited: Vec<String>,
+}
+
+impl FilesBack {
+    /// What `plan` changes, and what to tell the person of it.
+    pub(crate) fn read(plan: &PlanBack) -> Result<(Vec<RevertStep>, Self), String> {
+        let (steps, stayed) = plan.read()?;
+        let names = git::refs(&plan.dir, &plan.checkpoints)?;
+        let edited = lose_edits(&plan.dir, &names, &steps)?;
+        let files = u32::try_from(steps.len()).unwrap_or(u32::MAX);
+        Ok((steps, FilesBack { files, stayed, edited }))
+    }
+}
+
+/// The files in `steps` that changed after the agent's last turn, and lose that change when the older ones come back.
+/// Nothing shows who changed them. `names`: the session's checkpoints, sorted.
+fn lose_edits(dir: &Path, names: &[String], steps: &[RevertStep]) -> Result<Vec<String>, String> {
+    let there = |step: &&RevertStep| step.kept && !step.repository && !step.now.starts_with("000000");
+    let steps: Vec<&RevertStep> = steps.iter().filter(there).collect();
+    let Some(last) = names.last() else { return Ok(vec![]) };
+    let paths: Vec<&str> = steps.iter().map(|step| step.path.as_str()).collect();
+    let as_left = git::entries(dir, last, &paths)?;
+    let edited = steps.iter().filter(|step| as_left.get(&step.path) != Some(&step.now));
+    Ok(edited.map(|step| step.path.clone()).collect())
 }
 
 /// Why the files are not back.
@@ -47,14 +80,13 @@ impl From<&str> for NotBack {
 
 /// Takes `steps` towards the checkpoint `target` in `dir`. When one fails, every file is as it was, or the error says
 /// which are not.
-pub(crate) fn swap(dir: &Path, target: &str, steps: &[git::RevertStep]) -> Result<Swapped, NotBack> {
+pub(crate) fn swap(dir: &Path, target: &str, steps: &[RevertStep]) -> Result<Swapped, NotBack> {
     let mut swapped = Swapped {
         dir: dir.to_path_buf(),
         aside: dir.join(format!(".nexus-going-back-{}", uuid::Uuid::new_v4().simple())),
         moved: vec![],
         written: vec![],
         made: BTreeSet::new(),
-        files: u32::try_from(steps.len()).unwrap_or(u32::MAX),
     };
     if steps.is_empty() {
         return Ok(swapped);
@@ -66,7 +98,7 @@ pub(crate) fn swap(dir: &Path, target: &str, steps: &[git::RevertStep]) -> Resul
 }
 
 impl Swapped {
-    fn run(&mut self, steps: &[git::RevertStep], target: &str) -> Result<(), String> {
+    fn run(&mut self, steps: &[RevertStep], target: &str) -> Result<(), String> {
         let said = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
         std::fs::create_dir(&self.aside).map_err(|error| said(&self.aside, error))?;
         let ignore = self.aside.join(".gitignore");
@@ -75,34 +107,21 @@ impl Swapped {
         for step in steps.iter().filter(|step| !step.kept) {
             self.take(Path::new(&step.path))?;
         }
-        let kept: Vec<&git::RevertStep> = steps.iter().filter(|step| step.kept).collect();
-        for step in &kept {
-            let path = Path::new(&step.path);
-            // git leaves a repository inside the folder alone, so it stays in its place.
-            if step.repository {
-                continue;
-            }
-            // What had to go is gone, so what is still where this file or one of its folders belongs stays.
-            let blocks = above(path)
-                .find(|above| {
-                    let there = std::fs::symlink_metadata(self.dir.join(above));
-                    there.is_ok_and(|there| !there.is_dir())
-                })
-                .or_else(|| a_file_in(&self.dir, path));
-            if let Some(blocks) = blocks {
-                return Err(format!(
-                    "{} is where {} must come back, and nothing shows that the agent made it. Move it, then go back again.",
-                    blocks.display(),
-                    path.display()
-                ));
-            }
-            self.take(path)?;
+        let kept: Vec<RevertStep> = steps.iter().filter(|step| step.kept).cloned().collect();
+        // The plan looked too, but a file can come there since. What had to go is gone, so what is still there stays.
+        if let Some((blocks, path)) = in_the_way(&self.dir, &kept) {
+            return Err(format!("{} is where {path} must come back.", blocks.display()));
+        }
+        // git leaves a repository inside the folder alone, so it stays in its place.
+        for step in kept.iter().filter(|step| !step.repository) {
+            self.take(Path::new(&step.path))?;
         }
         for step in kept.iter().filter(|step| !step.repository) {
             let path = Path::new(&step.path);
             self.written.push(path.to_path_buf());
-            let missing = above(path).filter(|above| !self.dir.join(above).exists());
-            self.made.extend(missing);
+            let above = path.ancestors().skip(1);
+            let missing = above.filter(|folder| !self.dir.join(folder).exists());
+            self.made.extend(missing.map(Path::to_path_buf));
         }
         git::restore_from(&self.dir, target, kept.iter().map(|step| step.path.as_str()))
     }
@@ -164,42 +183,6 @@ impl Swapped {
         );
         NotBack { reason, left }
     }
-}
-
-/// The folders over `path`, the outer one first.
-fn above(path: &Path) -> impl Iterator<Item = PathBuf> {
-    let mut folders: Vec<PathBuf> = path
-        .ancestors()
-        .skip(1)
-        .filter(|folder| !folder.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .collect();
-    folders.reverse();
-    folders.into_iter()
-}
-
-/// Something in the folder at `path` that is no folder itself. None: `path` is no folder, or it holds nothing.
-fn a_file_in(dir: &Path, path: &Path) -> Option<PathBuf> {
-    let mut folders = vec![path.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        let there = std::fs::symlink_metadata(dir.join(&folder));
-        if !there.is_ok_and(|there| there.is_dir()) {
-            continue;
-        }
-        // One that cannot be read may hold something.
-        let Ok(entries) = std::fs::read_dir(dir.join(&folder)) else {
-            return Some(folder);
-        };
-        for entry in entries {
-            let Ok(entry) = entry else { return Some(folder) };
-            let inside = folder.join(entry.file_name());
-            match entry.file_type() {
-                Ok(kind) if kind.is_dir() => folders.push(inside),
-                _ => return Some(inside),
-            }
-        }
-    }
-    None
 }
 
 fn remove_if_there(path: &Path) -> std::io::Result<()> {

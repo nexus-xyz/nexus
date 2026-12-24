@@ -108,13 +108,20 @@ pub fn remotes(path: &Path) -> Vec<String> {
     config_text(path).map(|config| remotes_in(&config)).unwrap_or_default()
 }
 
+/// Git's own folder of the repository or worktree at `path`, then the one that all its worktrees share: the same one in
+/// a repository's main folder.
+pub(crate) fn git_dirs(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let own = git_dir(path)?;
+    // A worktree's own folder holds `commondir`, the way to the repository's folder, where `config` is.
+    let common = std::fs::read_to_string(own.join("commondir"))
+        .map(|text| own.join(text.trim()))
+        .unwrap_or_else(|_| own.clone());
+    Some((own, common))
+}
+
 /// The text of the `config` file of the repository at `path` (a worktree too), read without running git.
 pub(crate) fn config_text(path: &Path) -> Option<String> {
-    let dir = git_dir(path)?;
-    // A worktree's own folder holds `commondir`, the way to the repository's folder, where `config` is.
-    let common = std::fs::read_to_string(dir.join("commondir"))
-        .map(|text| dir.join(text.trim()))
-        .unwrap_or(dir);
+    let (_, common) = git_dirs(path)?;
     std::fs::read_to_string(common.join("config")).ok()
 }
 
@@ -177,7 +184,7 @@ fn remotes_in(config: &str) -> Vec<String> {
 }
 
 /// `url` without the user and password of a `scheme://user:password@host/…` URL. `git@host:path` has no secret and stays.
-fn without_credentials(url: &str) -> String {
+pub(crate) fn without_credentials(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.to_string();
     };
@@ -307,7 +314,7 @@ pub fn default_base(repo: &Path) -> Option<String> {
 
 /// Whether `base` is a full commit id rather than a branch: a pull request can't target it, so it is not recorded as
 /// the branch's `gh-merge-base`.
-fn is_commit_id(base: &str) -> bool {
+pub(crate) fn is_commit_id(base: &str) -> bool {
     base.len() >= 40 && base.chars().all(|c| c.is_ascii_hexdigit())
 }
 
@@ -1176,7 +1183,7 @@ pub(crate) fn run_until(
         .ok_or_else(checkpoint_scope::too_slow)
 }
 
-/// One file that [`revert_files`] changes.
+/// One file that going back to a checkpoint changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RevertStep {
     /// Relative to the folder.
@@ -1189,14 +1196,14 @@ pub(crate) struct RevertStep {
     pub now: String,
 }
 
-/// What putting `dir`'s files back as they are in the checkpoint `target` would change: each path (relative to `dir`)
-/// and whether `target` has it (false: the file goes).
-pub fn revert_plan(dir: &Path, target: &str) -> Result<Vec<(String, bool)>, String> {
-    let steps = revert_steps(dir, target)?;
-    Ok(steps.into_iter().map(|step| (step.path, step.kept)).collect())
+impl RevertStep {
+    /// Not a link, and not a repository inside the folder.
+    pub fn is_plain_file(&self) -> bool {
+        self.now.starts_with("100")
+    }
 }
 
-/// [`revert_plan`], with what each path is.
+/// What putting `dir`'s files back as they are in the checkpoint `target` would change.
 pub(crate) fn revert_steps(dir: &Path, target: &str) -> Result<Vec<RevertStep>, String> {
     let now = snapshot(dir)?;
     let listed = git(
@@ -1241,7 +1248,8 @@ pub(crate) fn left_out(dir: &Path, target: &str) -> Result<Vec<String>, String> 
     )?))
 }
 
-/// What the checkpoint `target` has at `paths`: each one's mode and object. A path it lacks is not in the answer.
+/// What the checkpoint `target` has at `paths`: each one's mode and object. A path it lacks is not in the answer, nor is
+/// a folder.
 pub(crate) fn entries(dir: &Path, target: &str, paths: &[&str]) -> Result<HashMap<String, String>, String> {
     let mut found = HashMap::new();
     for chunk in paths.chunks(500) {
@@ -1251,7 +1259,9 @@ pub(crate) fn entries(dir: &Path, target: &str, paths: &[&str]) -> Result<HashMa
         // `<mode> <type> <object>`, a tab, then the path.
         for (entry, path) in listed.split('\0').filter_map(|line| line.split_once('\t')) {
             let entry: Vec<&str> = entry.split(' ').step_by(2).collect();
-            found.insert(path.to_string(), entry.join(" "));
+            if entry.first() != Some(&"040000") {
+                found.insert(path.to_string(), entry.join(" "));
+            }
         }
     }
     Ok(found)
@@ -1262,7 +1272,15 @@ pub(crate) fn restore_from<'a>(dir: &Path, target: &str, paths: impl Iterator<It
     let source = format!("--source={target}");
     let paths: Vec<&str> = paths.collect();
     for chunk in paths.chunks(500) {
-        let mut args = vec!["--literal-pathspecs", "restore", source.as_str(), "--worktree", "--"];
+        // A person's git can be set to go into submodules. What is in one is not this folder's to change.
+        let mut args = vec![
+            "--literal-pathspecs",
+            "restore",
+            source.as_str(),
+            "--worktree",
+            "--no-recurse-submodules",
+            "--",
+        ];
         args.extend(chunk);
         git(dir, &args)?;
     }
@@ -1273,15 +1291,22 @@ pub(crate) fn restore_from<'a>(dir: &Path, target: &str, paths: impl Iterator<It
 /// are written from it, files it lacks are deleted. The index, HEAD and branches are left alone, so what the agent
 /// committed since stays committed and shows as a change. Returns how many files changed.
 pub fn revert_files(dir: &Path, target: &str) -> Result<usize, String> {
-    let plan = revert_plan(dir, target)?;
-    let (keep, gone): (Vec<_>, Vec<_>) = plan.iter().partition(|(_, kept)| *kept);
+    let steps = revert_steps(dir, target)?;
+    take_steps(dir, target, &steps)?;
+    Ok(steps.len())
+}
+
+/// [`revert_files`], for these `steps` only.
+pub(crate) fn take_steps(dir: &Path, target: &str, steps: &[RevertStep]) -> Result<(), String> {
+    let (keep, gone): (Vec<_>, Vec<_>) = steps.iter().partition(|step| step.kept);
     // Deletes first, so a file the target has where a folder now is can be written. A failure leaves the folder part
     // way, but a retry plans again from the disk and finishes it.
-    for (path, _) in &gone {
+    for step in gone {
+        let path = &step.path;
         let path_on_disk = dir.join(path);
         // A repository the agent cloned in is one entry (a gitlink), a folder on disk.
         let removed = match std::fs::symlink_metadata(&path_on_disk) {
-            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path_on_disk),
+            Ok(meta) if meta.is_dir() && !step.is_plain_file() => std::fs::remove_dir_all(&path_on_disk),
             _ => std::fs::remove_file(&path_on_disk),
         };
         match removed {
@@ -1290,8 +1315,7 @@ pub fn revert_files(dir: &Path, target: &str) -> Result<usize, String> {
             Err(error) => return Err(format!("{path}: {error}")),
         }
     }
-    restore_from(dir, target, keep.iter().map(|(path, _)| path.as_str()))?;
-    Ok(plan.len())
+    restore_from(dir, target, keep.iter().map(|step| step.path.as_str()))
 }
 
 /// Copies the index at `from` to `to`, keeping its modified time: git trusts an entry's stat only when the file is
@@ -3296,7 +3320,8 @@ esac"#
             git(&clone, args).unwrap_or_else(|e| panic!("{e}"));
         }
 
-        let mut plan = revert_plan(&root, target).unwrap_or_else(|e| panic!("{e}"));
+        let steps = revert_steps(&root, target).unwrap_or_else(|e| panic!("{e}"));
+        let mut plan: Vec<_> = steps.into_iter().map(|step| (step.path, step.kept)).collect();
         plan.sort();
         let expected: Vec<(String, bool)> = vec![
             ("a.txt".into(), true),
@@ -3316,7 +3341,7 @@ esac"#
         // Ignored files are not the session's to revert; the person's staging stays as it was.
         assert_eq!(read("secret").as_deref(), Some("token\n"));
         assert_eq!(run(&["diff", "--cached", "--name-only"]), "a.txt");
-        assert!(revert_plan(&root, target).unwrap_or_else(|e| panic!("{e}")).is_empty());
+        assert!(revert_steps(&root, target).unwrap_or_else(|e| panic!("{e}")).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3347,7 +3372,8 @@ esac"#
         write("out/target/debug/next.o", "object\n");
         std::fs::write(root.join("big.bin"), "small\n").unwrap_or_else(|e| panic!("{e}"));
         write("made.txt", "new\n");
-        let mut plan = revert_plan(&root, target).unwrap_or_else(|e| panic!("{e}"));
+        let steps = revert_steps(&root, target).unwrap_or_else(|e| panic!("{e}"));
+        let mut plan: Vec<_> = steps.into_iter().map(|step| (step.path, step.kept)).collect();
         plan.sort();
         assert_eq!(plan, [("made.txt".to_string(), false)]);
         revert_files(&root, target).unwrap_or_else(|e| panic!("{e}"));

@@ -102,6 +102,7 @@ mod local_mode_tests;
 mod missing_dialog;
 mod missing_view;
 mod new_project;
+pub(crate) use agent_folder_link::for_agent as agent_link_folder;
 pub(crate) use agent_project_create::Reply as AgentReply;
 mod new_project_clone;
 #[cfg(test)]
@@ -2441,6 +2442,10 @@ impl Workspace {
             if matches!(self.view, View::Inbox) {
                 self.reload_inbox();
             }
+        }
+        // The bots list reads slowly while no window has the focus (`Bots::refresh`).
+        if let Some(bots) = self.org_scope.bots.clone() {
+            bots.update(cx, |bots, cx| bots.catch_up(cx));
         }
     }
 

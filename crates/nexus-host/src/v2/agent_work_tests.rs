@@ -39,7 +39,9 @@ fn a_count_changes_no_file_and_a_restore_waits_for_the_turn() {
             "no turn ended there: {other}"
         );
         let counted = restore(&mut host, "k2", 3, true).await;
-        assert_eq!(counted["ok"]["files"], 2, "{counted}");
+        // Nothing shows that the agent made the new one.
+        let expected = json!({"files": 1, "stayed": ["b.txt"], "stayedCount": 1});
+        assert_eq!(counted["ok"], expected, "{counted}");
         assert_eq!(text(), "two\n", "it only counts");
         let refused = restore(&mut host, "k3", 3, false).await;
         let reason = refused["error"]["message"].as_str().expect("a reason");
