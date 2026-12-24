@@ -64,7 +64,11 @@ async fn asking_to_reconnect_while_connected_finds_a_dead_socket_soon() {
     side.call("ping").await;
     quiet(&mut side).await;
     server.up().await;
-    assert_eq!(begin.elapsed().as_secs(), 6, "5 s for the answer, then the first wait");
+    assert_eq!(
+        begin.elapsed().as_millis(),
+        2_501,
+        "1.5 s for the answer, then the first wait"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -78,11 +82,11 @@ async fn a_server_that_still_sends_is_not_silent() {
     side.call("getTurn").await;
     side.call("ping").await;
     // A long backlog is ahead of the answer.
-    for _ in 0..3 {
-        tokio::time::sleep(Duration::from_secs(8)).await;
+    for _ in 0..12 {
+        tokio::time::sleep(Duration::from_secs(2)).await;
         side.0.send(Incoming::Activity);
     }
-    side.call("ping").await;
+    quiet(&mut side).await;
     assert_eq!(client.status(), nexus_protocol_client::Status::Up);
     // The same connection still carries the call.
     assert_eq!(read.now_or_never(), None);
@@ -165,4 +169,68 @@ async fn a_call_the_app_gave_up_on_before_it_left_never_goes_out() {
     side.call("interruptSession").await;
     drop(kept);
     quiet(&mut side).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_finds_a_dead_connection_within_five_seconds_and_goes_out_again() {
+    let (client, mut server) = start("t".to_owned());
+    let mut side = server.up().await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let begin = Instant::now();
+    let message = json!({"session": "cs_a", "text": "Hi", "idempotencyKey": "k"});
+    let sent = client.request("sendSessionMessage", args(message.clone()));
+    assert_eq!(side.call("sendSessionMessage").await.1, message);
+    side.call("ping").await;
+    assert_eq!(begin.elapsed().as_secs(), 2);
+    let mut side = server.up().await;
+    assert_eq!(begin.elapsed().as_secs(), 6, "3 s for the answer, then the first wait");
+    // The same key: a server that took the first one does nothing.
+    let (id, again) = side.call("sendSessionMessage").await;
+    assert_eq!(again, message);
+    side.send(json!({"id": id, "ok": {"turn": "tu_1"}}));
+    assert_eq!(sent.await.expect("sent")["turn"], "tu_1");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_that_takes_a_minute_for_a_call_keeps_its_connection() {
+    let (client, mut server) = start("t".to_owned());
+    let mut side = server.up().await;
+    let begin = Instant::now();
+    let held = json!({"session": "cs_a", "turn": "tu_1", "waitMs": 60_000});
+    let read = client.request("getTurn", args(held));
+    let (turn, _) = side.call("getTurn").await;
+    for at in [2, 6, 14, 30, 55] {
+        let (id, _) = side.call("ping").await;
+        assert_eq!(begin.elapsed().as_secs(), at, "it asks less and less");
+        side.send(json!({"id": id, "ok": {"now": "2026-12-21T07:00:00Z"}}));
+    }
+    side.send(json!({"id": turn, "ok": {"turn": {}}}));
+    assert!(read.await.is_ok());
+}
+
+/// Each page takes 9 s, and the answer to a `ping` can only come after it.
+async fn slow_page(side: &mut Side) {
+    let (page, _) = side.call("listSessionEvents").await;
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    side.send(json!({"id": page, "ok": {"events": [], "head": 0}}));
+    let (ping, _) = side.call("ping").await;
+    side.send(json!({"id": ping, "ok": {"now": "2026-12-21T07:00:00Z"}}));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_line_loses_one_connection_and_then_none() {
+    let (client, mut server) = start("t".to_owned());
+    let page = || client.request("listSessionEvents", args(json!({"session": "cs_a"})));
+    let first = page();
+    let mut side = server.up().await;
+    side.call("listSessionEvents").await;
+    let mut side = server.up().await;
+    slow_page(&mut side).await;
+    assert!(first.await.is_ok());
+    for _ in 0..3 {
+        let next = page();
+        slow_page(&mut side).await;
+        assert!(next.await.is_ok());
+    }
+    assert_eq!(client.status(), nexus_protocol_client::Status::Up);
 }

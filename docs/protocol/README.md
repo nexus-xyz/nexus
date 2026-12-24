@@ -1163,6 +1163,10 @@ An error is the object that Gateway's REST API returns under `error`:
 - The server closes a connection that reads nothing, or answers no ping, for `limits.quietTimeoutMs`.
 - A browser cannot see pings. An app that receives nothing for longer than the ping interval calls `ping`.
   With no answer within `limits.pingIntervalMs`, it reconnects.
+- An app may ask sooner. Both clients call `ping` when a call waits and nothing came for 2 seconds.
+  With nothing at all in the next 3 seconds, they reconnect. After the computer wakes they wait 1.5 seconds.
+  A server answers `ping` also while other calls run. Do not go lower: one lost packet can hold a good connection for a second.
+  On a slow line one large message can take longer. So after such a reconnect, wait the whole `limits.pingIntervalMs` once.
 
 ## Compatibility
 
