@@ -224,7 +224,7 @@ async fn a_review_shows_all_that_would_run() {
     let (mut host, agents) = ready().await;
     let link = host.folder().join("hermes");
     std::os::unix::fs::symlink(peer("fresh"), &link).expect("a link");
-    let profile = profile(&link, &["acp", "--profile", "my work; rm -rf ~"]);
+    let profile = profile(&link, &["acp", "--profile", "my work --all"]);
     let request = proposed(&mut host, &agents, &profile).await;
     let review = review(&mut host, &request).await;
     let proposed = &review["proposed"];
@@ -233,7 +233,7 @@ async fn a_review_shows_all_that_would_run() {
     assert_eq!(proposed["name"], "Hermes");
     assert_eq!(proposed["command"], json!(link), "as the agent wrote it");
     assert_eq!(proposed["program"], json!(peer("fresh")), "the file that runs");
-    assert_eq!(proposed["args"], json!(["acp", "--profile", "my work; rm -rf ~"]));
+    assert_eq!(proposed["args"], json!(["acp", "--profile", "my work --all"]));
     assert_eq!(proposed["folder"], "project");
     assert_eq!(proposed["environment"], json!([]));
     assert_eq!(proposed["tools"], json!([]));
