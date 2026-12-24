@@ -81,6 +81,14 @@ fn only_the_last_restore_can_be_taken_back_and_not_after_a_message() {
     assert_eq!(last(vec![ends("a"), ends("b"), restores(1), user()]), None);
     let twice = || vec![ends("a"), ends("b"), ends("c"), restores(2), restores(1)];
     assert_eq!(last(twice()), Some(5));
+    assert_eq!(offered(&log(twice())), Some(1));
+    let without_copy = |files| WbEvent::Revert {
+        turn: 1,
+        files,
+        copy: None,
+    };
+    assert_eq!(offered(&log(vec![ends("a"), ends("b"), without_copy(1)])), None);
+    assert_eq!(offered(&log(vec![ends("a"), ends("b"), without_copy(0)])), Some(1));
     // One after the other, back to where it began.
     assert_eq!(last([twice(), vec![undoes(5)]].concat()), Some(4));
     assert_eq!(last([twice(), vec![undoes(5), undoes(4)]].concat()), None);

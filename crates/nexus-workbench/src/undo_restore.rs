@@ -74,89 +74,94 @@ fn last_restore(events: &[StoredEvent]) -> Option<Restore> {
     None
 }
 
-impl Workbench {
-    /// What [`Workbench::undo_restore`] would do to the files, for the person to confirm.
-    pub async fn undo_restore_preview(&self, thread_id: &str) -> Result<WentBack> {
-        self.checkpoint_written(thread_id).await;
-        match self.plan_undo(thread_id)?.1 {
-            Some(plan) => plan.take(false).await,
-            None => Ok(WentBack::default()),
-        }
-    }
+/// The turn that the session's last restore went to, when that restore can be taken back: what an app offers.
+pub fn offered(events: &[StoredEvent]) -> Option<i64> {
+    last_restore(events)
+        .filter(|restore| restore.files == 0 || restore.copy.is_some())
+        .map(|restore| restore.turn)
+}
 
-    /// Takes back the session's last restore: its files, and its place in the conversation. Refused once a message was
-    /// sent, for the agent then went on from there. What the person changed since the restore is first in a copy too,
-    /// and a file that nothing shows as the restore's stays: the answer names it.
-    pub async fn undo_restore(&self, thread_id: &str) -> Result<WentBack> {
-        self.checkpoint_written(thread_id).await;
-        // No message starts the agent while its files are written.
-        let _reverting = Reverting::hold(self, thread_id)?;
-        if self.live(thread_id).is_some() || self.record(thread_id)?.summary.status.busy() {
-            return Err("The agent is working again, so the restore can't be undone.".into());
-        }
-        let (restore, plan) = self.plan_undo(thread_id)?;
-        let back = match plan {
-            Some(plan) => plan.take(true).await?,
-            None => WentBack::default(),
-        };
-        let files = back.files;
-        let logged = self.append(
-            thread_id,
-            WbEvent::RevertUndone {
-                revert: restore.seq,
-                files,
-            },
-        )?;
-        // The agent has the results again that it read in those turns.
-        if let Err(error) = self.raise_cursors(thread_id) {
-            eprintln!("nexus-workbench: {thread_id}: {error}");
-        }
-        // As after a restore: the next turn's changes are counted from here.
-        self.checkpoint_after_restore(thread_id, logged.seq).await;
-        Ok(back)
+/// What [`undo`] would do to the files, for the person to confirm.
+pub(crate) async fn preview(wb: &Workbench, thread_id: &str) -> Result<WentBack> {
+    wb.checkpoint_written(thread_id).await;
+    match plan_undo(wb, thread_id)?.1 {
+        Some(plan) => plan.take(false).await,
+        None => Ok(WentBack::default()),
     }
+}
 
-    /// The restore to take back, and its files. No plan: it changed none.
-    fn plan_undo(&self, thread_id: &str) -> Result<(Restore, Option<PlanBack>)> {
-        let record = self.record(thread_id)?;
-        let events = self.reader().events_after(thread_id, 0)?;
-        let restore = last_restore(&events)
-            .ok_or("There is no restore to undo: the session went on after it, or there was none.")?;
-        let copy = match &restore.copy {
-            Some(copy) => copy.clone(),
-            None if restore.files == 0 => return Ok((restore, None)),
-            None => return Err("That restore kept no copy of the files, so it can't be undone.".into()),
-        };
-        if record
-            .summary
-            .worktree
-            .as_ref()
-            .is_some_and(|worktree| worktree.removed)
-        {
-            return Err("This session's worktree was removed, so its files can't come back.".into());
-        }
-        let dir = self
-            .workdir(&record)
-            .ok_or_else(|| "This session's folder is gone.".to_string())?;
-        if !git::refs(&dir, &copy).is_ok_and(|names| names.contains(&copy)) {
-            return Err("The copy of the files from before that restore is gone, so it can't be undone.".into());
-        }
-        let put = format!("{}{:010}", checkpoint_prefix(thread_id), restore.turn);
-        let plan = PlanBack::undo(thread_id, dir, copy, put, &events);
-        Ok((restore, Some(plan)))
+/// Takes back the session's last restore: its files, and its place in the conversation. Refused once a message was
+/// sent, for the agent then went on from there. What the person changed since the restore is first in a copy too,
+/// and a file that nothing shows as the restore's stays: the answer names it.
+pub(crate) async fn undo(wb: &Workbench, thread_id: &str) -> Result<WentBack> {
+    wb.checkpoint_written(thread_id).await;
+    // No message starts the agent while its files are written.
+    let _reverting = Reverting::hold(wb, thread_id)?;
+    if wb.live(thread_id).is_some() || wb.record(thread_id)?.summary.status.busy() {
+        return Err("The agent is working again, so the restore can't be undone.".into());
     }
+    let (restore, plan) = plan_undo(wb, thread_id)?;
+    let back = match plan {
+        Some(plan) => plan.take(true).await?,
+        None => WentBack::default(),
+    };
+    let files = back.files;
+    let logged = wb.append(
+        thread_id,
+        WbEvent::RevertUndone {
+            revert: restore.seq,
+            files,
+        },
+    )?;
+    // The agent has the results again that it read in those turns.
+    if let Err(error) = wb.raise_cursors(thread_id) {
+        eprintln!("nexus-workbench: {thread_id}: {error}");
+    }
+    // As after a restore: the next turn's changes are counted from here.
+    checkpoint_after_restore(wb, thread_id, logged.seq).await;
+    Ok(back)
+}
 
-    /// The folder as a restore, or its undo, left it: the next turn's changes are counted from here, not from the turn
-    /// before it. Named apart from turn ends (a letter after the number), so it is never listed as a turn of its own.
-    pub(crate) async fn checkpoint_after_restore(&self, thread_id: &str, seq: i64) {
-        let Some(dir) = self.record(thread_id).ok().and_then(|record| self.workdir(&record)) else {
-            return;
-        };
-        let refname = format!("{}{seq:010}r", checkpoint_prefix(thread_id));
-        let written = nexus_task::spawn_blocking(move || git::checkpoint(&dir, &refname)).await;
-        if let Err(error) = written.map_err(|error| error.to_string()).and_then(|written| written) {
-            eprintln!("nexus-workbench: {thread_id}: {error}");
-        }
+/// The restore to take back, and its files. No plan: it changed none.
+fn plan_undo(wb: &Workbench, thread_id: &str) -> Result<(Restore, Option<PlanBack>)> {
+    let record = wb.record(thread_id)?;
+    let events = wb.reader().events_after(thread_id, 0)?;
+    let restore =
+        last_restore(&events).ok_or("There is no restore to undo: the session went on after it, or there was none.")?;
+    let copy = match &restore.copy {
+        Some(copy) => copy.clone(),
+        None if restore.files == 0 => return Ok((restore, None)),
+        None => return Err("That restore kept no copy of the files, so it can't be undone.".into()),
+    };
+    if record
+        .summary
+        .worktree
+        .as_ref()
+        .is_some_and(|worktree| worktree.removed)
+    {
+        return Err("This session's worktree was removed, so its files can't come back.".into());
+    }
+    let dir = wb
+        .workdir(&record)
+        .ok_or_else(|| "This session's folder is gone.".to_string())?;
+    if !git::refs(&dir, &copy).is_ok_and(|names| names.contains(&copy)) {
+        return Err("The copy of the files from before that restore is gone, so it can't be undone.".into());
+    }
+    let put = format!("{}{:010}", checkpoint_prefix(thread_id), restore.turn);
+    let plan = PlanBack::undo(thread_id, dir, copy, put, &events);
+    Ok((restore, Some(plan)))
+}
+
+/// The folder as a restore, or its undo, left it: the next turn's changes are counted from here, not from the turn
+/// before it. Named apart from turn ends (a letter after the number), so it is never listed as a turn of its own.
+pub(crate) async fn checkpoint_after_restore(wb: &Workbench, thread_id: &str, seq: i64) {
+    let Some(dir) = wb.record(thread_id).ok().and_then(|record| wb.workdir(&record)) else {
+        return;
+    };
+    let refname = format!("{}{seq:010}r", checkpoint_prefix(thread_id));
+    let written = nexus_task::spawn_blocking(move || git::checkpoint(&dir, &refname)).await;
+    if let Err(error) = written.map_err(|error| error.to_string()).and_then(|written| written) {
+        eprintln!("nexus-workbench: {thread_id}: {error}");
     }
 }
 

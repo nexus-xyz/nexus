@@ -236,7 +236,7 @@ pub mod turn_results;
 mod turn_state;
 mod turn_stop;
 pub mod ui_prompts;
-mod undo_restore;
+pub mod undo_restore;
 pub mod update_restart;
 pub mod usage;
 mod voice_call;
@@ -5365,7 +5365,7 @@ impl Workbench {
         if let Err(error) = self.reset_cursors(thread_id) {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
-        self.checkpoint_after_restore(thread_id, logged.seq).await;
+        undo_restore::checkpoint_after_restore(self, thread_id, logged.seq).await;
         Ok(back)
     }
 

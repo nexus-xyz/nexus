@@ -5,10 +5,21 @@
 use crate::event::{SessionAgent, StoredEvent, ThreadStatus, WbEvent};
 use crate::store::ThreadRecord;
 use crate::{
-    Emit, Result, Reverting, Rewind, StopReason, Workbench, conversation, copied_until, now_ms, reverted_spans,
+    Emit, Result, Reverting, Rewind, StopReason, WentBack, Workbench, conversation, copied_until, now_ms,
+    reverted_spans,
 };
 
 impl Workbench {
+    /// What [`Self::undo_restore`] would do to the files, for the person to confirm.
+    pub async fn undo_restore_preview(&self, thread_id: &str) -> Result<WentBack> {
+        crate::undo_restore::preview(self, thread_id).await
+    }
+
+    /// Takes back the session's last restore, until the next message (`undo_restore.rs`).
+    pub async fn undo_restore(&self, thread_id: &str) -> Result<WentBack> {
+        crate::undo_restore::undo(self, thread_id).await
+    }
+
     /// A refused native rewind must never send another prompt into the discarded conversation.
     pub(crate) fn restart_rewound_conversation(
         &self,
