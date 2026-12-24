@@ -92,7 +92,7 @@ async fn moved(moves: &mut broadcast::Receiver<Moved>, ids: &mut Option<BTreeSet
             moved = moves.recv() => moved,
         };
         match moved {
-            Ok(Moved::Text(_)) => continue,
+            Ok(Moved::Text(_) | Moved::Projects | Moved::Clone) => continue,
             Ok(Moved::Session(id)) => {
                 if let Some(ids) = ids {
                     ids.insert(id);

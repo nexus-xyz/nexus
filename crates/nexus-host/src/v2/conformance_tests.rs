@@ -2,7 +2,9 @@
 //! plays ([`nexus_workbench::core_test`]).
 
 use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -26,6 +28,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
+use super::bare_machine::BareMachine;
 use crate::engine_settings::EngineSettings;
 use crate::gateway::{HeadlessHost, HeadlessMachine};
 use crate::provision::Places;
@@ -33,8 +36,6 @@ use crate::server::{HostInfo, Hub, PROTOCOL, Peer, Server, serve_socket};
 
 /// The scenarios this host does not play, by name, and why.
 const SKIPPED: &[(&str, &str)] = &[
-    ("watch-projects", "this engine does not have the `projects` feature yet"),
-    ("clone-project", "this engine does not have the `projects` feature yet"),
     (
         "lagged",
         "a slow app's events wait in the store, so no subscription ends",
@@ -49,7 +50,19 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-owner-only", GUEST),
     ("workspace-shared-extras", GUEST),
     ("workspace-extras-owner-only", GUEST),
+    ("delete-file-owner-only", GUEST),
     ("agent-work-owner-only", GUEST),
+    (
+        "agents",
+        "the host reads the agents of its own computer (agents_tests.rs plays them)",
+    ),
+    ("agent-accounts", "agent_accounts_tests.rs plays the sign-ins"),
+    (
+        "pull-request",
+        "the code host is behind this computer's `gh` (`pull_requests_tests.rs` has a stand-in)",
+    ),
+    ("pull-request-owner-only", GUEST),
+    ("pull-request-third-party", GUEST),
     (
         "account",
         "this host has no list of the person's organizations and projects",
@@ -98,6 +111,12 @@ const SKIPPED: &[(&str, &str)] = &[
         "nested-sessions",
         "the engine's list has every session already, so it takes no `within`",
     ),
+    (
+        "merge-back",
+        "this test's sessions have no project on disk (the workbench's `linked_merge.rs` merges real ones)",
+    ),
+    ("merge-back-owner-only", GUEST),
+    ("merge-back-third-party", GUEST),
     (
         "machines",
         "Gateway has the person's cloud machines, and an engine knows none",
@@ -279,6 +298,7 @@ pub(super) struct Host {
     stop: watch::Sender<bool>,
     root: tempfile::TempDir,
     folder: std::path::PathBuf,
+    claude: Arc<AtomicBool>,
 }
 
 /// The folder that a scenario adds as a project. No session works there: the sessions here have no project.
@@ -290,6 +310,11 @@ impl Host {
         &self.folder
     }
 
+    /// The computer has Claude Code from here on. A schedule needs an agent that is installed.
+    pub(super) fn install_claude(&self) {
+        self.claude.store(true, Ordering::Relaxed);
+    }
+
     fn shells(&self) -> &Shells {
         self.server.shells.as_ref().expect("shells")
     }
@@ -297,7 +322,9 @@ impl Host {
     pub(super) fn new(token: &str) -> Host {
         let root = tempfile::tempdir().expect("a folder");
         std::fs::write(root.path().join(crate::files::CLOUD), "{}").expect("cloud.json");
-        let hub = Hub::new();
+        // No test starts the agents of the computer it runs on.
+        let mut hub = Hub::new();
+        hub.agents = super::agents_tests::none_installed();
         let host = Arc::new(HeadlessHost::new(
             None,
             root.path().to_path_buf(),
@@ -309,6 +336,9 @@ impl Host {
         let config = Config {
             scope: SCOPE.into(),
             terminal: true,
+            // A free port, so a schedule can have a webhook.
+            trigger_port: Some(0),
+            accounts: Some(root.path().join("accounts")),
             ..Config::default()
         };
         let workbench = Workbench::new(Store::in_memory().expect("store"), host.clone(), config).expect("workbench");
@@ -317,14 +347,13 @@ impl Host {
         let folder = home.join("folder");
         std::fs::create_dir(&folder).expect("a folder");
         std::fs::create_dir(home.join(NEW_PROJECT)).expect("a folder");
+        let machine = BareMachine::new(HeadlessMachine {
+            home: home.clone(),
+            host: host.clone(),
+        });
+        let claude = machine.claude();
         let server = Server {
-            api: Api::new(
-                workbench,
-                Arc::new(HeadlessMachine {
-                    home: home.clone(),
-                    host: host.clone(),
-                }),
-            ),
+            api: Api::new(workbench, Arc::new(machine)),
             hub,
             token: token.into(),
             info: HostInfo {
@@ -351,6 +380,7 @@ impl Host {
             stop: watch::channel(false).0,
             folder,
             root,
+            claude,
         }
     }
 
@@ -676,6 +706,9 @@ fn the_host_plays_every_scenario_it_offers() {
             if scenario.name == "mcp-servers" {
                 host.signs_out();
                 host.keeps_servers();
+            }
+            if scenario.name == "schedules" {
+                host.install_claude();
             }
             if let Err(error) = play(&scenario, &mut host).await {
                 failures.push(error);

@@ -51,6 +51,9 @@ impl Repos {
             branch: BRANCH.into(),
             child_dir: Some(self.child()),
             title: "Fix the totals".into(),
+            folder: "The parent's folder",
+            onto: None,
+            message: merge_message("Fix the totals", BRANCH),
         }
     }
 }

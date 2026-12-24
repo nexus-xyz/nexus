@@ -18,7 +18,9 @@ use nexus_workbench::plans::{Limit, PlanUsage};
 use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
 use nexus_workbench::turn_results::message_turn_id;
-use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, NewWorktree, ProcessEnd, Workbench};
+use nexus_workbench::{
+    Config, Emit, Host, Launch, LaunchRequest, NewThread, NewWorktree, ProcessEnd, WentBack, Workbench,
+};
 
 mod waiting;
 
@@ -5718,12 +5720,15 @@ async fn a_fork_after_a_revert_leaves_the_reverted_turns_out() {
     wait_for(&workbench, &source.id, |e| turn_ends(e).len() == 1).await;
     turns_recorded(&workbench, &source.id, 1).await;
     workbench
-        .send(&source.id, "write the second file")
+        .send(&source.id, "write-call the second file")
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     wait_for(&workbench, &source.id, |e| turn_ends(e).len() == 2).await;
     let turns = turns_recorded(&workbench, &source.id, 2).await;
-    assert_eq!(workbench.revert_to_turn(&source.id, turns[0]).await, Ok(1));
+    assert_eq!(
+        workbench.revert_to_turn(&source.id, turns[0]).await,
+        Ok(went_back(1, &[]))
+    );
 
     // The reverted turn can't be forked from; "latest" means the latest one kept.
     assert!(workbench.fork_thread(&source.id, Some(turns[1])).await.is_err());
@@ -6841,7 +6846,7 @@ async fn reverts_to_an_earlier_turn_and_the_agent_forgets_the_later_ones() {
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "--quiet", "-m", "one"]);
 
-    // Three turns, each writing a file of its own (`write`: msg-<n>.txt).
+    // Three turns, each writing a file of its own (`write-call`: msg-<n>.txt).
     let id = s
         .workbench
         .create_thread(new_thread(&s.project, "write first"))
@@ -6849,7 +6854,7 @@ async fn reverts_to_an_earlier_turn_and_the_agent_forgets_the_later_ones() {
         .map(|t| t.id)
         .unwrap_or_else(|e| panic!("{e}"));
     wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
-    for (n, text) in [(2, "write second"), (3, "write third")] {
+    for (n, text) in [(2, "write-call second"), (3, "write-call third")] {
         turns_recorded(&s.workbench, &id, n - 1).await;
         s.workbench.send(&id, text).await.unwrap_or_else(|e| panic!("{e}"));
         wait_for(&s.workbench, &id, |e| turn_ends(e).len() == n).await;
@@ -6872,8 +6877,8 @@ async fn reverts_to_an_earlier_turn_and_the_agent_forgets_the_later_ones() {
         "{cursors:?}"
     );
 
-    assert_eq!(s.workbench.revert_preview(&id, turns[0]).await, Ok(2));
-    assert_eq!(s.workbench.revert_to_turn(&id, turns[0]).await, Ok(2));
+    assert_eq!(s.workbench.revert_preview(&id, turns[0]).await, Ok(went_back(2, &[])));
+    assert_eq!(s.workbench.revert_to_turn(&id, turns[0]).await, Ok(went_back(2, &[])));
     assert!(repo.join("msg-1.txt").exists());
     assert!(!repo.join("msg-2.txt").exists() && !repo.join("msg-3.txt").exists());
     assert!(
@@ -6936,6 +6941,38 @@ async fn reverts_to_an_earlier_turn_and_the_agent_forgets_the_later_ones() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+fn went_back(files: u32, stayed: &[&str]) -> WentBack {
+    let stayed = stayed.iter().map(|path| path.to_string()).collect();
+    WentBack { files, stayed }
+}
+
+/// The agent's own new file goes. The person's, and the one that no call of the agent names, stay.
+#[tokio::test]
+async fn a_revert_removes_only_the_new_files_that_the_agent_made() {
+    let s = setup("revert-others");
+    let repo = init_repo(&s);
+    let (id, turns) = session_with_turns(&s, &s.workbench, &s.project, 1).await;
+    for (n, text) in [(2, "write-call second"), (3, "write third, as a command does")] {
+        s.workbench.send(&id, text).await.unwrap_or_else(|e| panic!("{e}"));
+        wait_for(&s.workbench, &id, |e| turn_ends(e).len() == n).await;
+        turns_recorded(&s.workbench, &id, n).await;
+    }
+    let read = |name: &str| std::fs::read_to_string(repo.join(name)).ok();
+    std::fs::write(repo.join("mine.txt"), "the person's\n").unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(repo.join("a.txt"), "two\n").unwrap_or_else(|e| panic!("{e}"));
+
+    let expected = went_back(2, &["mine.txt", "msg-3.txt"]);
+    assert_eq!(s.workbench.revert_preview(&id, turns[0]).await, Ok(expected.clone()));
+    assert!(read("msg-2.txt").is_some(), "it only counts");
+    assert_eq!(s.workbench.revert_to_turn(&id, turns[0]).await, Ok(expected));
+    assert_eq!(read("mine.txt").as_deref(), Some("the person's\n"));
+    assert!(read("msg-3.txt").is_some());
+    assert_eq!(read("msg-2.txt"), None);
+    assert_eq!(read("a.txt").as_deref(), Some("one\n"));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[tokio::test]
 async fn without_a_recorded_point_the_next_message_tells_the_agent() {
     let s = setup("revert-tell");
@@ -6959,12 +6996,12 @@ async fn without_a_recorded_point_the_next_message_tells_the_agent() {
     wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
     turns_recorded(&s.workbench, &id, 1).await;
     s.workbench
-        .send(&id, "write second")
+        .send(&id, "write-call second")
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
     let turns = turns_recorded(&s.workbench, &id, 2).await;
-    assert_eq!(s.workbench.revert_to_turn(&id, turns[0]).await, Ok(1));
+    assert_eq!(s.workbench.revert_to_turn(&id, turns[0]).await, Ok(went_back(1, &[])));
     s.workbench.send(&id, "next").await.unwrap_or_else(|e| panic!("{e}"));
     wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
     let launches = s.host.launches.lock().unwrap_or_else(|p| p.into_inner()).clone();
