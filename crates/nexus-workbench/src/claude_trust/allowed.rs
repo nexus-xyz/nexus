@@ -27,7 +27,7 @@ use crate::{Result, Workbench};
 pub(crate) type Answers = BTreeMap<String, bool>;
 
 /// The agents whose project settings Nexus holds back.
-const AGENTS: [SessionAgent; 4] = [
+const AGENTS: &[SessionAgent] = &[
     SessionAgent::Claude,
     #[cfg(feature = "opencode")]
     SessionAgent::Opencode,
@@ -57,8 +57,8 @@ pub(crate) fn things_of(agent: SessionAgent, root: &Path, folder: &Path) -> Vec<
 /// Allows what the project's own folder has now: the person says yes to the project as it is.
 pub(super) fn adopt(store: &Store, repository: &Repository, root: &Path) -> Result<()> {
     let things: BTreeSet<String> = AGENTS
-        .into_iter()
-        .flat_map(|agent| things_of(agent, root, root))
+        .iter()
+        .flat_map(|agent| things_of(*agent, root, root))
         .map(|thing| thing.id)
         .collect();
     store.answer_things(repository, things.iter().map(String::as_str), true)?;
