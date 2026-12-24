@@ -684,9 +684,18 @@ pub(super) fn tab_strip(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileV
         .into_any_element()
 }
 
-/// The Export menu under its button: copy the notes as Markdown, or save them as a file.
+/// What a row of the Export menu does.
+#[derive(Clone, Copy)]
+enum Export {
+    CopyMarkdown,
+    SaveMarkdown,
+    SavePdfCopy,
+}
+
+/// The Export menu under its button: copy the notes as Markdown, save them as a file, or save a copy of the PDF with
+/// them in it.
 fn export_menu(phase: crate::motion::Phase, palette: Palette, cx: &mut Context<FileView>) -> AnyElement {
-    let row = |id: &'static str, words: &'static str, save: bool| {
+    let row = |id: &'static str, words: &'static str, export: Export| {
         div()
             .id(id)
             .debug_selector(move || id.into())
@@ -702,19 +711,25 @@ fn export_menu(phase: crate::motion::Phase, palette: Palette, cx: &mut Context<F
             .role(accesskit::Role::MenuItem)
             .aria_label(words)
             .child(words)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if save {
-                    this.save_notes_markdown(cx);
-                } else {
-                    this.copy_notes_markdown(cx);
+            .on_click(cx.listener(move |this, _, _, cx| match export {
+                Export::CopyMarkdown => this.copy_notes_markdown(cx),
+                Export::SaveMarkdown => this.save_notes_markdown(cx),
+                Export::SavePdfCopy => {
+                    this.set_notes_menu(false, cx);
+                    this.save_pdf_copy_with_notes(cx);
                 }
             }))
     };
     let menu = menu_box("pdf-notes-menu", 190., palette)
         .debug_selector(|| "pdf-notes-menu".into())
         .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| this.set_notes_menu(false, cx)))
-        .child(row("pdf-notes-copy", "Copy as Markdown", false))
-        .child(row("pdf-notes-save", "Save as Markdown…", true));
+        .child(row("pdf-notes-copy", "Copy as Markdown", Export::CopyMarkdown))
+        .child(row("pdf-notes-save", "Save as Markdown…", Export::SaveMarkdown))
+        .child(row(
+            "pdf-notes-save-pdf",
+            "Save a copy with notes…",
+            Export::SavePdfCopy,
+        ));
     div()
         .absolute()
         .right_0()
