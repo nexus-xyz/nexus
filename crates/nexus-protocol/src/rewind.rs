@@ -30,4 +30,9 @@ pub struct RewindSessionWithFilesAnswer {
     pub stayed: Vec<String>,
     /// How many files stay.
     pub stayed_count: u32,
+    /// The files that changed after the agent's last turn, and lose that change because an older one comes back. Nothing
+    /// shows who changed them. At most 200 paths.
+    pub edited: Vec<String>,
+    /// How many files lose such a change.
+    pub edited_count: u32,
 }

@@ -39,8 +39,12 @@ pub(super) const SLOW: &[&str] = &[
     ops::ChangeSessionWorktree::INFO.name,
 ];
 
-/// The most paths that an answer names of the files that stay.
-const MOST_STAYED: usize = 200;
+/// The first paths that an answer names, and how many there are.
+fn named(mut paths: Vec<String>) -> (Vec<String>, u32) {
+    let count = u32::try_from(paths.len()).unwrap_or(u32::MAX);
+    paths.truncate(200);
+    (paths, count)
+}
 
 fn refused(reason: String) -> ErrorObject {
     ErrorObject::new("invalid_request", reason)
@@ -143,11 +147,14 @@ impl Client {
                         false => refused(reason).with_detail("left", left.into()),
                     })?
                 };
-                let stayed_count = u32::try_from(back.stayed.len()).unwrap_or(u32::MAX);
+                let (stayed, stayed_count) = named(back.stayed);
+                let (edited, edited_count) = named(back.edited);
                 ok::<ops::RewindSessionWithFiles>(&RewindSessionWithFilesAnswer {
                     files: back.files,
-                    stayed: back.stayed.into_iter().take(MOST_STAYED).collect(),
+                    stayed,
                     stayed_count,
+                    edited,
+                    edited_count,
                 })
             }
             _ => {

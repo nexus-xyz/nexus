@@ -130,7 +130,7 @@ impl FakeServer {
                 turn: None,
             });
         }
-        Ok(json!({"files": 0, "stayed": [], "stayedCount": 0}))
+        Ok(json!({"files": 0, "stayed": [], "stayedCount": 0, "edited": [], "editedCount": 0}))
     }
 
     pub(crate) fn change_worktree(&mut self, args: &Value) -> Answer {

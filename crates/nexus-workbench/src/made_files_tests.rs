@@ -153,3 +153,27 @@ fn a_file_of_a_turn_that_did_not_end_stays() {
     session.calls(3, "Write", "made.txt", false);
     assert_eq!(session.back(), (vec![], vec!["made.txt".to_owned()]));
 }
+
+#[test]
+fn an_edit_after_the_last_turn_is_named() {
+    let mut session = Session::new();
+    for name in ["agents.txt", "deleted.txt", "again.txt"] {
+        session.write(name, "old\n");
+    }
+    session.checkpoint(0);
+    for name in ["agents.txt", "deleted.txt", "again.txt", "old.txt"] {
+        session.write(name, "agent\n");
+    }
+    session.ends(10);
+    session.write("again.txt", "person\n");
+    // Nothing is lost when a file that somebody deleted comes back.
+    std::fs::remove_file(session.dir().join("deleted.txt")).expect("gone");
+    let checkpoints = checkpoint_prefix("t");
+    let names = git::refs(session.dir(), &checkpoints).expect("checkpoints");
+    let steps = git::revert_steps(session.dir(), &format!("{checkpoints}{:010}", 0)).expect("steps");
+    assert_eq!(steps.len(), 4);
+    assert_eq!(
+        lose_edits(session.dir(), &names, &steps),
+        Ok(vec!["again.txt".to_owned()])
+    );
+}

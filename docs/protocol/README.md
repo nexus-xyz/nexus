@@ -665,6 +665,8 @@ It is internal and owner-only.
   agent's last turn with it left it. Every other new file stays: one that the person made or changed, and one that a
   command made. `stayed` names the first 200 of them, and `stayedCount` says how many there are. Show them to the person.
 - When such a file is where an older one must come back, the call is refused and names it.
+- `edited` and `editedCount` say the same way which files changed after the agent's last turn and lose that change, for
+  an older one comes back. The server does not know who changed them. Warn the person before the press.
 - Do not call `restoreSessionFiles` and then `rewindSession`. The first one takes the later turns out of the conversation,
   and the message with them, so the second one is refused.
 - Both happen, or neither. When a step fails, the server puts each file as it was and refuses with the reason.

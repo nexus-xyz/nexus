@@ -20,6 +20,8 @@ pub struct WentBack {
     pub files: u32,
     /// The files that came since the turn and are still there: nothing shows that the agent made them as they are.
     pub stayed: Vec<String>,
+    /// The files that changed after the agent's last turn, and lost that change because an older one came back.
+    pub edited: Vec<String>,
 }
 
 /// What there is to know before the folder is read.
@@ -32,12 +34,15 @@ struct PlanBack {
 }
 
 impl PlanBack {
-    /// What changes, and which new files stay.
-    fn read(&self) -> Result<(Vec<git::RevertStep>, Vec<String>)> {
+    /// What changes, and what to tell the person of it.
+    fn read(&self) -> Result<(Vec<git::RevertStep>, WentBack)> {
         let mut steps = git::revert_steps(&self.dir, &self.target)?;
         let names = git::refs(&self.dir, &self.checkpoints)?;
         let stayed = made_files::keep_others(&self.dir, &names, &mut steps, &self.made)?;
-        Ok((steps, stayed))
+        let edited = made_files::lose_edits(&self.dir, &names, &steps)?;
+        let files = u32::try_from(steps.len()).unwrap_or(u32::MAX);
+        let back = WentBack { files, stayed, edited };
+        Ok((steps, back))
     }
 }
 
@@ -114,12 +119,11 @@ impl Workbench {
             .await?;
         let plan = self.plan_back(thread_id, turn)?;
         let run = nexus_task::spawn_blocking(move || -> std::result::Result<_, files_back::NotBack> {
-            let (steps, stayed) = plan.read()?;
-            Ok((files_back::swap(&plan.dir, &plan.target, &steps)?, stayed))
+            let (steps, back) = plan.read()?;
+            Ok((files_back::swap(&plan.dir, &plan.target, &steps)?, back))
         });
-        let (swapped, stayed) = run.await.map_err(|error| error.to_string())??;
-        let files = swapped.files;
-        let cut = match self.cut_before(thread_id, seq, Some(files)) {
+        let (swapped, back) = run.await.map_err(|error| error.to_string())??;
+        let cut = match self.cut_before(thread_id, seq, Some(back.files)) {
             Ok(cut) => cut,
             Err(reason) => {
                 let undone = nexus_task::spawn_blocking(move || swapped.undo(reason)).await;
@@ -136,7 +140,7 @@ impl Workbench {
         if let Err(error) = tidied.await.map_err(|error| error.to_string()).and_then(|done| done) {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
-        Ok(WentBack { files, stayed })
+        Ok(back)
     }
 
     /// What [`Workbench::rewind_with_files`] would do, for the person to confirm. Nothing changes.
@@ -145,11 +149,10 @@ impl Workbench {
         self.can_rewind_message(thread_id, seq)?;
         self.is_last_turn_before(thread_id, seq, turn)?;
         let plan = self.plan_back(thread_id, turn)?;
-        let (steps, stayed) = nexus_task::spawn_blocking(move || plan.read())
+        let (_, back) = nexus_task::spawn_blocking(move || plan.read())
             .await
             .map_err(|error| error.to_string())??;
-        let files = u32::try_from(steps.len()).unwrap_or(u32::MAX);
-        Ok(WentBack { files, stayed })
+        Ok(back)
     }
 
     fn plan_back(&self, thread_id: &str, turn: i64) -> Result<PlanBack> {

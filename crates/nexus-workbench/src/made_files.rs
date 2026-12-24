@@ -150,6 +150,18 @@ pub(crate) fn keep_others(
     Ok(stays)
 }
 
+/// The files in `steps` that changed after the agent's last turn, and lose that change when the older ones come back.
+/// Nothing shows who changed them. `names`: the session's checkpoints, sorted.
+pub(crate) fn lose_edits(dir: &Path, names: &[String], steps: &[RevertStep]) -> Result<Vec<String>, String> {
+    let there = |step: &&RevertStep| step.kept && !step.repository && !step.now.starts_with("000000");
+    let steps: Vec<&RevertStep> = steps.iter().filter(there).collect();
+    let Some(last) = names.last() else { return Ok(vec![]) };
+    let paths: Vec<&str> = steps.iter().map(|step| step.path.as_str()).collect();
+    let as_left = git::entries(dir, last, &paths)?;
+    let edited = steps.iter().filter(|step| as_left.get(&step.path) != Some(&step.now));
+    Ok(edited.map(|step| step.path.clone()).collect())
+}
+
 #[cfg(test)]
 #[path = "made_files_tests.rs"]
 mod tests;

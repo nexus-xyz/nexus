@@ -379,9 +379,11 @@ fn names(s: &Setup) -> Vec<String> {
     names
 }
 
+/// `edited.txt` changed after the last turn, so going back always loses that.
 fn back(files: u32, stayed: &[&str]) -> WentBack {
     let stayed = stayed.iter().map(|path| path.to_string()).collect();
-    WentBack { files, stayed }
+    let edited = vec!["edited.txt".to_owned()];
+    WentBack { files, stayed, edited }
 }
 
 #[tokio::test]

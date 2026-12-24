@@ -70,7 +70,7 @@ export function changeAgentWork(name: string, session: Works, args: JsonObject, 
         throw refused("That is not the last turn that ended before this message.", "after");
       }
       if (!args.dryRun) store({ kind: "rewind", before: args.to ?? null, files: 0 });
-      return { files: 0, stayed: [], stayedCount: 0 };
+      return { files: 0, stayed: [], stayedCount: 0, edited: [], editedCount: 0 };
     }
     case "changeSessionWorktree":
       throw refused(
