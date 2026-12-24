@@ -105,6 +105,9 @@ pub struct CodeView {
     pub open_leftovers: HashSet<String>,
     /// App action rows the person opened to what they touched (`app_action_row.rs`), by when the action ran.
     pub open_app_actions: HashSet<i64>,
+    /// App actions the person undid from this window, by undo token. The transcript does not record the person's undo,
+    /// so the row reads "Undone" from this.
+    pub undone_app_actions: HashSet<String>,
     /// Sub-agent rows the person opened (true) or folded (false), by call. The rest start collapsed.
     pub open_agents: HashMap<String, bool>,
     /// The sub-agent whose own view shows (`agent_view.rs`), by call: the transcript draws only its part.
@@ -233,6 +236,7 @@ impl CodeView {
             open_errors: HashSet::new(),
             open_leftovers: HashSet::new(),
             open_app_actions: HashSet::new(),
+            undone_app_actions: HashSet::new(),
             open_agents: HashMap::new(),
             focus: None,
             agents: HashMap::new(),

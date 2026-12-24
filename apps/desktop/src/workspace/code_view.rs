@@ -1384,9 +1384,14 @@ impl Workspace {
                     thread_id: &view.id,
                     open: view.open_app_actions.contains(&notice.at_ms),
                 };
-                column.pt(top).child(super::app_action_row::app_action(
-                    self, at, notice, *undone, palette, cx,
-                ))
+                let undone = *undone
+                    || notice
+                        .undo
+                        .as_ref()
+                        .is_some_and(|token| view.undone_app_actions.contains(token));
+                column
+                    .pt(top)
+                    .child(super::app_action_row::app_action(self, at, notice, undone, palette, cx))
             }
             // The commands the agent left running, and a watched one that went silent: steps too, with their state now
             // (`leftover_row.rs`).

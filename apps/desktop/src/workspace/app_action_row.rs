@@ -28,7 +28,8 @@ pub(super) struct At<'a> {
     pub open: bool,
 }
 
-/// The row of app action `notice`. `undone`: a later row says the change was undone.
+/// The row of app action `notice`. `undone`: the agent's later `app.undo` row took it back, or the person undid it from
+/// this window.
 pub(super) fn app_action(
     workspace: &Workspace,
     at: At<'_>,
