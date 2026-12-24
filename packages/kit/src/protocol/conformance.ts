@@ -72,12 +72,6 @@ export interface SetupTerminal {
   agentInputs?: string[];
 }
 
-/** A schedule and its prompt. */
-export interface SetupSchedule {
-  schedule: JsonObject;
-  prompt: string;
-}
-
 export interface Setup {
   token?: string;
   tokenExpiresMs?: number;
@@ -91,8 +85,6 @@ export interface Setup {
   projects?: JsonObject[];
   /** The person's cloud machines. */
   machines?: JsonObject[];
-  /** The schedules of the engine's computer, for a fake: a real engine makes its own. */
-  schedules?: SetupSchedule[];
   /** The agents of the server. */
   agents?: JsonObject[];
   start?: SetupStart;

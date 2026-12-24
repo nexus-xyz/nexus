@@ -1,6 +1,5 @@
 //! Starting a session: the fake's start resolver, `createSession` and the uploads that come before it.
 
-use nexus_protocol::agents::{AccountState, AgentStatus};
 use nexus_protocol::args::UploadAttachmentArgs;
 use nexus_protocol::conformance::{SetupStart, SetupWorkspace};
 use nexus_protocol::error::ErrorObject;
@@ -22,27 +21,7 @@ type Answer = Result<Value, ErrorObject>;
 impl FakeServer {
     pub(crate) fn resolve_start(&self, args: &Value) -> Answer {
         let _: StartIntent = parse(args)?;
-        self.start_of(args)
-    }
-
-    /// The start with the plan account that pays for it.
-    fn start_of(&self, intent: &Value) -> Answer {
-        let named = asked(intent, "planAccount");
-        let mut intent = intent.clone();
-        if named.is_some() {
-            // An id says nothing of its agent: the empty one is each agent's own sign-in.
-            let agent = asked(&intent, "agent").ok_or_else(|| refused("planAccount"))?;
-            let plan = plan_of(agent);
-            if asked(&intent, "provider").is_some_and(|payer| *payer != plan) {
-                return Err(refused("planAccount"));
-            }
-            intent["provider"] = plan;
-        }
-        let mut answer = resolve(&self.start, &intent, self.third_party)?;
-        let start = &mut answer["start"];
-        let account = plan_account(&self.agents, start, named)?;
-        start["planAccount"] = account;
-        Ok(answer)
+        resolve(&self.start, args, self.third_party)
     }
 
     pub(crate) fn create_session(&mut self, args: &Value, after: &mut Vec<Effect>) -> Answer {
@@ -51,7 +30,7 @@ impl FakeServer {
             let error = ErrorObject::new("invalid_request", "A session starts with a message or an attachment.");
             return Err(error.with_param("text"));
         }
-        let start = self.start_of(args)?["start"].take();
+        let start = resolve(&self.start, args, self.third_party)?["start"].take();
         if !intent.attachments.iter().all(|id| self.attachments.contains(id)) {
             return Err(refused("attachments"));
         }
@@ -103,36 +82,6 @@ impl FakeServer {
         self.upload_ends(&args, &id);
         Ok(json!({"attachment": id}))
     }
-}
-
-/// The provider that is the agent's own plan.
-fn plan_of(agent: &Value) -> Value {
-    format!("subscription:{}:own", agent.as_str().unwrap_or_default()).into()
-}
-
-/// The account of a start on the agent's plan: the one that the caller named, or where new sessions start.
-fn plan_account(agents: &[AgentStatus], start: &Value, named: Option<&Value>) -> Answer {
-    let agent = &start["agent"]["value"];
-    if start["provider"]["value"] != plan_of(agent) {
-        return Ok(json!({"value": null, "from": "default"}));
-    }
-    let mut accounts = agents
-        .iter()
-        .filter(|known| *agent == known.agent)
-        .flat_map(|known| &known.accounts);
-    if let Some(named) = named {
-        let account = accounts.find(|account| *named == account.id);
-        let usable = account.is_some_and(|account| account.state != AccountState::SignedOut);
-        let start = || json!({"value": named, "from": "asked"});
-        return usable.then(start).ok_or_else(|| refused("planAccount"));
-    }
-    let id = accounts.find(|account| account.starts).map(|account| &account.id);
-    let from = if id.is_some_and(|id| !id.is_empty()) {
-        "person"
-    } else {
-        "default"
-    };
-    Ok(json!({"value": id, "from": from}))
 }
 
 /// `{start, choices}` for an intent.

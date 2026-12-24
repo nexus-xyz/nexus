@@ -109,7 +109,6 @@ pub(super) fn is_watch(name: &str) -> bool {
         ops::WatchSessions::INFO.name,
         ops::WatchSessionChanges::INFO.name,
         ops::WatchTerminal::INFO.name,
-        ops::WatchSchedules::INFO.name,
         ops::WatchAgents::INFO.name,
         ops::WatchProjects::INFO.name,
     ]
@@ -171,8 +170,6 @@ pub(super) async fn run(client: Arc<Client>, call: Call, sub: SubId, outbox: mps
         super::workspace::watch(&client, call, &pushes, moves).await
     } else if call.call == ops::WatchTerminal::INFO.name {
         super::terminals::watch(&client, call, &pushes, moves).await
-    } else if call.call == ops::WatchSchedules::INFO.name {
-        super::schedules::watch(&client, call, &pushes, moves).await
     } else if call.call == ops::WatchAgents::INFO.name {
         super::agents::watch(&client, call, &pushes).await
     } else if call.call == ops::WatchProjects::INFO.name {

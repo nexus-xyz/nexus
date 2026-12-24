@@ -223,14 +223,6 @@ async fn prove_engine_start(wb: &Workbench, project: &str, enabled: bool) {
     assert_eq!(param(gone).as_deref(), Some("provider"));
     let why = start("key:test").await.expect_err("the fixture starts no agent");
     if enabled {
-        let schedule = serde_json::json!({"project": project, "prompt": "go", "when": {"kind": "manual"},
-            "agent": "claude", "provider": "key:test", "idempotencyKey": "schedule"});
-        let schedule = engine
-            .add_schedule(serde_json::from_value(schedule).expect("a schedule"))
-            .await;
-        // A schedule keeps no saved provider, so its runs would go to another payer.
-        assert_eq!(param(schedule.expect_err("a refusal")).as_deref(), Some("provider"));
-        assert!(wb.schedules().expect("schedules").is_empty());
         // It got as far as the launch, whose fixture checks the provider. The draft comes back, as from the form.
         let failed = "The local provider could not start. Check it in Settings.";
         assert!(
@@ -368,8 +360,7 @@ async fn saved_provider_session_admission_and_launches() {
             identity: host.session_choice_identity(),
         };
         refused(
-            wb.create_thread_in_scope(new(), String::new(), Some(&source), None)
-                .await,
+            wb.create_thread_in_scope(new(), String::new(), Some(&source)).await,
             "The account changed before the session could start.",
         );
         assert!(
@@ -564,7 +555,7 @@ async fn prove_bound_start_rollback(root: &Path, project: &Path, mut new: NewThr
     };
     let request = uuid::Uuid::new_v4().to_string();
     let id = creation_thread_id(&request).expect("creation id");
-    let create = wb.create_thread_once_in_scope(new.clone(), &request, String::new(), None, Some(&source), None);
+    let create = wb.create_thread_once_in_scope(new.clone(), &request, String::new(), None, Some(&source));
     let send = async {
         tokio::time::timeout(Duration::from_secs(5), pause.reached.notified())
             .await
@@ -596,10 +587,7 @@ async fn prove_bound_start_rollback(root: &Path, project: &Path, mut new: NewThr
         wb.set_scope(SIGNED_IN_SCOPE);
         pause.resume.notify_one();
     };
-    let (create, ()) = tokio::join!(
-        wb.create_thread_in_scope(new, String::new(), Some(&source), None),
-        cancel
-    );
+    let (create, ()) = tokio::join!(wb.create_thread_in_scope(new, String::new(), Some(&source)), cancel);
     refused(create, "The account changed before the session could start.");
     assert!(
         wb.store()

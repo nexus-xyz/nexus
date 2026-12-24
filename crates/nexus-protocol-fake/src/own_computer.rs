@@ -10,7 +10,7 @@ use crate::FakeServer;
 use crate::calls::{Answer, parse};
 
 /// The one folder of the fake's computer. A scenario names it, and the fake needs no value for it.
-pub(crate) const FOLDER: &str = "$var:folder";
+const FOLDER: &str = "$var:folder";
 
 fn project() -> Project {
     Project {

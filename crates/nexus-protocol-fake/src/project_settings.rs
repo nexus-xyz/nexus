@@ -65,7 +65,6 @@ impl FakeServer {
         self.projects.retain(|known| known.id != args.project);
         self.kept_projects.remove(&args.project);
         self.project_commands.remove(&args.project);
-        self.schedules.retain(|kept| kept.schedule.project != args.project);
         Ok(json!({}))
     }
 }

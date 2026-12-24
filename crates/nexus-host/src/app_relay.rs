@@ -68,7 +68,7 @@ pub(crate) async fn launch_saved_provider(
     check_owner: &(dyn Fn() -> Result<(), String> + Sync),
 ) -> Result<nexus_workbench::Launch, String> {
     let settings = nexus_desktop_core::provider_settings::read_for_launch().await?;
-    let Handed { servers, values, .. } = tools.map(AppTools::servers).unwrap_or_default();
+    let Handed { servers, values, .. } = tools.map(|tools| lock(&tools.servers).clone()).unwrap_or_default();
     let mut native = nexus_workbench::local_provider::NativeMcp::default();
     let mut request = request.clone();
     files.apply_local_mcp(request.agent, &mut request.args, &mut native)?;
@@ -695,8 +695,6 @@ pub struct AppTools {
     servers: Mutex<Handed>,
     /// A server's or a cloud machine's saved copy of `servers` (`mcp-servers.json`); None on the app's service.
     saved_servers: Option<PathBuf>,
-    /// The app's service that keeps the list itself; None: an app hands it over.
-    own_servers: Option<Arc<crate::own_mcp::OwnServers>>,
 }
 
 /// What a run starts with: arguments to put before the agent's own, variables for its environment, and the enabled
@@ -724,7 +722,6 @@ impl AppTools {
             relay,
             servers: Mutex::default(),
             saved_servers: None,
-            own_servers: None,
         }
     }
 
@@ -766,28 +763,11 @@ impl AppTools {
     }
 
     pub(crate) fn opencode_allow_mcp_reads(&self) -> bool {
-        match &self.own_servers {
-            Some(own) => own.opencode_allow_mcp_reads(),
-            None => lock(&self.servers).opencode_allow_mcp_reads,
-        }
-    }
-
-    /// The service keeps the list itself, so what an app hands it does not count.
-    pub(crate) fn with_own_servers(mut self, own: Option<Arc<crate::own_mcp::OwnServers>>) -> Self {
-        self.own_servers = own;
-        self
-    }
-
-    /// What a run that starts now gets.
-    fn servers(&self) -> Handed {
-        match &self.own_servers {
-            Some(own) => own.handed(),
-            None => lock(&self.servers).clone(),
-        }
+        lock(&self.servers).opencode_allow_mcp_reads
     }
 
     pub(crate) fn configure_local(&self, launch: &mut nexus_workbench::Launch, agent: SessionAgent) {
-        let Handed { servers, values, .. } = self.servers();
+        let Handed { servers, values, .. } = lock(&self.servers).clone();
         mcp_servers::configure_local(
             launch,
             agent,
@@ -885,7 +865,7 @@ impl AppTools {
         let Some(relay) = self.relay.as_ref() else {
             let mut launched = Launched::default();
             if agent == SessionAgent::Codex {
-                launched.session = mcp_servers::SessionMcp::without_codex_relay(&self.servers().servers);
+                launched.session = mcp_servers::SessionMcp::without_codex_relay(&lock(&self.servers).servers);
             }
             return launched;
         };
@@ -897,7 +877,7 @@ impl AppTools {
             mut servers,
             mut values,
             ..
-        } = self.servers();
+        } = lock(&self.servers).clone();
         let program = self.program.to_string_lossy();
         let address = relay.address().to_string();
         let mut app_servers = mcp_servers::AppServers::default();
@@ -1121,7 +1101,6 @@ mod tests {
             reviews: None,
             idle_exit: Duration::from_secs(60),
             app_program: Some("desktop".into()),
-            settings: None,
         });
         let mut features = vec![];
         let custom = data.join("custom-store");

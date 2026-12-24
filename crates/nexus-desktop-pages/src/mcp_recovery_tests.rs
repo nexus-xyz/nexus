@@ -1,6 +1,5 @@
-use super::{Change, McpServer, Values, save};
+use super::{Change, McpServer, VAULT_ACCOUNT, Values, apply, save};
 use crate::desktop_settings::TempFile;
-use nexus_desktop_core::mcp_list::{VAULT_ACCOUNT, apply};
 use nexus_desktop_core::{secrets::Vault, settings};
 use nexus_desktop_mcp::mcp::values;
 

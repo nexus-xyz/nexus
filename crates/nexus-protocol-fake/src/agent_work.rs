@@ -1,4 +1,4 @@
-//! The `agentWork` operations. The fake's agent has no tasks, and no setup script.
+//! The `agentWork` operations. The fake's agent has no tasks, no setup script and no worktree.
 
 use nexus_protocol::agent_work::{
     ChangeSessionWorktreeArgs, ChangeTaskArgs, CompactSessionArgs, ReadTaskOutputArgs, RestoreSessionFilesArgs,
@@ -94,20 +94,9 @@ impl FakeServer {
 
     pub(crate) fn change_worktree(&mut self, args: &Value) -> Answer {
         let args: ChangeSessionWorktreeArgs = parse(args)?;
-        let session = self.session_mut(&args.session)?;
+        self.session(&args.session)?;
         let reason = match args.change {
-            WorktreeChange::Move if session.workspace.has_own_branch() => {
-                "This session already works in a worktree of its own.".to_owned()
-            }
-            WorktreeChange::Move => {
-                session
-                    .workspace
-                    .move_to_own_branch(&format!("nexus/{}", args.session))?;
-                return Ok(json!({"row": session.row()}));
-            }
-            WorktreeChange::Remove if session.workspace.has_own_branch() => {
-                "The fake keeps a session's worktree.".to_owned()
-            }
+            WorktreeChange::Move => "Worktrees are not available here.".to_owned(),
             WorktreeChange::Remove => "This session has no worktree to remove.".to_owned(),
             WorktreeChange::Other(change) => format!("This server does not know {change}."),
         };

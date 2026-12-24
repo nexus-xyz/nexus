@@ -29,7 +29,6 @@ pub mod cloud;
 pub mod cloud_browser;
 pub mod cloud_history;
 pub mod cloud_tools;
-mod engine_settings;
 pub mod files;
 pub mod gateway;
 pub mod git_push;
@@ -44,7 +43,6 @@ pub mod memory_queue;
 pub mod one_host;
 pub mod outputs;
 pub mod own_account;
-mod own_mcp;
 mod owner_key;
 pub mod personal_files;
 mod plan_accounts;
@@ -69,7 +67,6 @@ mod subsession_settings;
 mod test_http;
 pub mod typed_input;
 mod v2;
-mod worktree_sweep;
 
 use nexus_task::SpawnBoxed;
 use std::path::PathBuf;
@@ -477,15 +474,6 @@ pub async fn serve_locked(
     if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
         workbench.set_hooks(source);
     }
-    // The settings the person's apps share. The folders of the command line win until one of the apps changes them.
-    if let (Some(options), Some(file)) = (local.as_ref(), local::settings()) {
-        let settings = engine_settings::EngineSettings::new(file.clone(), home.clone());
-        settings.start(&workbench, options);
-        host.set_settings(settings);
-        if let Some(vault) = local::secrets() {
-            host.set_own_servers(own_mcp::OwnServers::new(file.clone(), vault.clone()));
-        }
-    }
     // The person's own shells, which no agent sees.
     let shells = {
         let machine = machine.clone();
@@ -597,7 +585,7 @@ pub async fn serve_locked(
             if local.is_some()
                 && let Some(relay) = &relay
             {
-                if let Some(settings) = local::settings().cloned() {
+                if let Some(settings) = local::watch_settings() {
                     let path = {
                         let machine = machine.clone();
                         move || nexus_workbench::api::Machine::tool_path(machine.as_ref())
@@ -620,8 +608,7 @@ pub async fn serve_locked(
                         .with_local_memory(local.is_some())
                         .with_memory_copy(on_cloud.then(|| paths.memory_copy()))
                         // A server or a cloud machine keeps Settings' MCP servers across a restart or a wake.
-                        .with_saved_servers(local.is_none().then(|| paths.mcp_servers()))
-                        .with_own_servers(host.own_servers().cloned()),
+                        .with_saved_servers(local.is_none().then(|| paths.mcp_servers())),
                 );
             }
             relay
@@ -724,9 +711,6 @@ pub async fn serve_locked(
         let server = server.clone();
         let signed_in = local.is_none();
         let shells = shells.clone();
-        // A server and a cloud machine sweep when the app asks.
-        let settings = local.as_ref().and_then(|_| local::settings().cloned());
-        let sweeps = worktree_sweep::run(server.api.clone(), hub.clone(), settings);
         async move {
             // The app's service ends them once the app has signed it in (`Server::sign_in`).
             if signed_in {
@@ -753,7 +737,7 @@ pub async fn serve_locked(
                     workbench.run_schedules(now).await;
                 }
             };
-            tokio::join!(ticks, workbench.delete_copies_until_shutdown(), sweeps);
+            tokio::join!(ticks, workbench.delete_copies_until_shutdown());
         }
     });
 
@@ -1042,7 +1026,6 @@ mod tests {
             reviews: None,
             idle_exit: local::IDLE_EXIT,
             app_program: None,
-            settings: None,
         });
         let app = build_host(
             &local,
@@ -1071,7 +1054,6 @@ mod tests {
             reviews: None,
             idle_exit: local::IDLE_EXIT,
             app_program: None,
-            settings: None,
         });
         let (plain, lock) = service_auth(&mode, &mut paths, |_| Ok(None))
             .await
@@ -1163,7 +1145,6 @@ mod tests {
             reviews: None,
             idle_exit: local::IDLE_EXIT,
             app_program: None,
-            settings: None,
         });
         assert_eq!(
             subsession_config(&local, None).orchestration,

@@ -215,7 +215,6 @@ fn intent(new: &NewSession, attachments: Vec<String>) -> StartIntent {
         effort: or_default(new.effort.map(|effort| effort.as_str().into())),
         mode: Some(new.permission_mode.clone()).filter(|mode| !mode.is_empty()),
         provider: Some(provider.as_str().into()),
-        plan_account: None,
         worktree: Some(worktree),
         base: new.base.clone().filter(|_| worktree && new.review.is_none()),
         branch: None,

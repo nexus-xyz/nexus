@@ -314,7 +314,7 @@ pub fn default_base(repo: &Path) -> Option<String> {
 
 /// Whether `base` is a full commit id rather than a branch: a pull request can't target it, so it is not recorded as
 /// the branch's `gh-merge-base`.
-pub(crate) fn is_commit_id(base: &str) -> bool {
+fn is_commit_id(base: &str) -> bool {
     base.len() >= 40 && base.chars().all(|c| c.is_ascii_hexdigit())
 }
 

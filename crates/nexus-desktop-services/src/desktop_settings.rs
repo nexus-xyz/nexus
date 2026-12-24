@@ -3,7 +3,7 @@
 //! through `nexus-desktop-core`'s `settings`, so every app that reads the file keeps one schema.
 //!
 //! Two processes write: the app that owns the store (`owner::owns_store`), and its background service
-//! (`settings_file::SettingsFile`). `nexus-desktop-core`'s `settings_file` keeps the changes of both. In an app that does not
+//! ([`update_as_service`]). `nexus-desktop-core`'s `settings_file` keeps the changes of both. In an app that does not
 //! own the store, [`update`] refuses and the Settings pages say why in one line ([`READ_ONLY`]).
 
 use std::path::{Path, PathBuf};
@@ -58,6 +58,12 @@ pub fn writable() -> bool {
 pub fn update<T>(change: impl FnOnce(&mut Settings) -> Result<T, String>) -> Result<(Settings, T), String> {
     let file = file().ok_or("This computer has no config folder.")?;
     update_at(&file, writable(), change)
+}
+
+/// A change by the background service, while an app is connected too.
+pub fn update_as_service<T>(change: impl FnOnce(&mut Settings) -> Result<T, String>) -> Result<(Settings, T), String> {
+    let file = file().ok_or("This computer has no config folder.")?;
+    settings_file::change(&file, Lock::Needed, change)
 }
 
 /// Update settings under a required file lock, with no related writes.

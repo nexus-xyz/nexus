@@ -50,9 +50,7 @@ open_enum! {
     pub enum SessionFinish {
         /// A fork or a side chat: its last answer goes to the session it comes from, as a message.
         SendBack = "sendBack",
-        /// A subsession: its branch goes into the branch of its parent. With the `mergeBack` feature also another session
-        /// with its own branch: that goes into the branch it was made from, `base` in `getSessionGit`, in the project's
-        /// folder on the session's computer. No remote is needed, and nothing is pushed.
+        /// A subsession: its branch goes into the branch of its parent.
         Merge = "merge",
         /// A subsession: the same, and the other tries at its task go to the archive.
         Keep = "keep",
@@ -81,7 +79,7 @@ pub struct SessionMerge {
     pub kind: SessionMergeKind,
     /// The session's branch.
     pub branch: String,
-    /// The branch that has its work now: of its parent, or the one the session's branch was made from.
+    /// The branch of its parent.
     pub into: String,
     /// The merge commit. After `merged`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,9 +92,9 @@ pub struct SessionMerge {
 open_enum! {
     pub enum SessionMergeKind {
         Merged = "merged",
-        /// `into` has every commit already.
+        /// The parent has every commit already.
         UpToDate = "upToDate",
-        /// Nothing changed: both folders and both branches are as they were.
+        /// Nothing changed: the parent's folder is as it was.
         Conflict = "conflict",
     }
 }

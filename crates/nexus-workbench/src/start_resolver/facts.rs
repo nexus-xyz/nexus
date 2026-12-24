@@ -1,7 +1,6 @@
 //! What the start resolver knows about the machine, the project and the person when it fills in a start.
 
 use nexus_protocol::rows::Place;
-use nexus_protocol::start::StartIntent;
 use serde_json::Value;
 
 use crate::agent_models::Model;
@@ -24,9 +23,6 @@ pub struct StartFacts {
     pub plans_unheard: bool,
     /// Gateway's answer to `GET /v1/agents/access`. None: it gave none.
     pub access: Option<Value>,
-    /// The plan accounts on this computer, each agent's own sign-in too.
-    #[cfg_attr(test, serde(default))]
-    pub accounts: Vec<PlanAccount>,
     /// The agents this computer is signed in to a plan of.
     pub signed_in: Vec<SessionAgent>,
     /// No Nexus account: sessions run on the agent's own plan or on a saved provider.
@@ -44,32 +40,6 @@ pub struct StartFacts {
     /// The place the person keeps for this project's new sessions.
     #[cfg_attr(test, serde(default))]
     pub kept_place: Option<Place>,
-}
-
-/// An account that sessions of `agent` can run on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    test,
-    derive(serde::Deserialize),
-    serde(rename_all = "camelCase", default = "own_sign_in")
-)]
-pub struct PlanAccount {
-    pub agent: SessionAgent,
-    /// Empty: the agent's own sign-in.
-    pub id: String,
-    pub signed_out: bool,
-    /// New sessions start on it now.
-    pub starts: bool,
-}
-
-#[cfg(test)]
-fn own_sign_in() -> PlanAccount {
-    PlanAccount {
-        agent: SessionAgent::Claude,
-        id: String::new(),
-        signed_out: false,
-        starts: false,
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -126,22 +96,6 @@ pub struct ProjectFacts {
 }
 
 impl StartFacts {
-    /// A session is on the account that `intent` names already, whatever became of the account since.
-    pub(super) fn bind(&mut self, intent: &StartIntent) {
-        let agent = intent.agent.as_deref().and_then(SessionAgent::parse);
-        let (Some(id), Some(agent)) = (&intent.plan_account, agent) else {
-            return;
-        };
-        self.accounts
-            .retain(|account| account.agent != agent || account.id != *id);
-        self.accounts.push(PlanAccount {
-            agent,
-            id: id.clone(),
-            signed_out: false,
-            starts: false,
-        });
-    }
-
     pub(super) fn agent(&self, agent: SessionAgent) -> Option<&AgentFacts> {
         self.agents.iter().find(|facts| facts.agent == agent)
     }

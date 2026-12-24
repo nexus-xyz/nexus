@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::error::ErrorObject;
 use crate::hello::{ClientHello, ServerHello};
-use crate::ops::{ChangeMcpServer, Operation as _, RefreshAuth};
+use crate::ops::{Operation as _, RefreshAuth};
 
 /// A call's number: the app picks it, unique on its connection. Answers can come back in any order.
 pub type CallId = u64;
@@ -35,12 +35,12 @@ pub struct Call {
     pub args: Map<String, Value>,
 }
 
-/// Leaves out the arguments of `refreshAuth` and `changeMcpServer`: they hold a token or a secret.
+/// Leaves out the arguments of `refreshAuth`: they hold a token.
 impl std::fmt::Debug for Call {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut call = f.debug_struct("Call");
         call.field("id", &self.id).field("call", &self.call);
-        if [RefreshAuth::INFO.name, ChangeMcpServer::INFO.name].contains(&self.call.as_str()) {
+        if self.call == RefreshAuth::INFO.name {
             return call.finish_non_exhaustive();
         }
         call.field("args", &self.args).finish()

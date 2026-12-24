@@ -33,12 +33,6 @@ pub struct StartIntent {
     /// The account or service that runs the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    /// The plan account that pays: an `id` from the agent's `accounts`, or as Gateway names it. It needs `agent`. Empty:
-    /// the agent's own sign-in. The session stays on it: the server refuses the start, or lets a turn fail, before it
-    /// takes another account or payer. What new sessions start on does not change. Only for a server with the
-    /// `planAccount` feature: another one ignores it.
-    #[serde(rename = "planAccount", default, skip_serializing_if = "Option::is_none")]
-    pub plan_account: Option<String>,
     /// Work in a new git worktree, not in the project's folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<bool>,
@@ -84,10 +78,6 @@ pub struct SessionStart {
     pub mode: StartText,
     /// `null`: the agent's own sign-in.
     pub provider: StartText,
-    /// The plan account that pays, as in the intent. In a preview without one: where new sessions start now. `null`: no
-    /// plan pays, or the server picks the account only as the agent starts. Absent: no `planAccount` feature.
-    #[serde(rename = "planAccount", default, skip_serializing_if = "Option::is_none")]
-    pub plan_account: Option<StartText>,
     pub worktree: StartFlag,
     /// `null`: no worktree.
     pub base: StartText,

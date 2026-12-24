@@ -17,7 +17,6 @@ use std::time::Duration;
 
 use nexus_desktop_core::notify::Notifier;
 use nexus_desktop_core::settings::Settings;
-use nexus_desktop_core::settings_file::SettingsFile;
 use nexus_pull_requests::watch::{self, PullWatch, Shell, Watches};
 use nexus_task::SpawnBoxed;
 use nexus_workbench::Emit;
@@ -31,6 +30,13 @@ use crate::server::Hub;
 /// service's start the workbench first ends the sessions the last run left open.
 const FIRST_LOOK_AFTER: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 15_000 });
 
+/// The app's settings, as its binary gives them to the service. A change keeps every other value in the file,
+/// those of a newer app too.
+pub trait WatchSettings: Send + Sync {
+    fn load(&self) -> Settings;
+    fn update(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<Settings, String>;
+}
+
 /// One time with no app connected, and its watches. Over, it stays over: a task of its own that still reads finds no
 /// workbench, tells nobody and ends.
 struct Shift {
@@ -42,7 +48,7 @@ struct Shift {
 pub(crate) struct PullRequests {
     shell: Mutex<Option<ServiceShell>>,
     hub: Hub,
-    settings: SettingsFile,
+    settings: Arc<dyn WatchSettings>,
     path: Arc<dyn Fn() -> String + Send + Sync>,
     runtime: tokio::runtime::Handle,
     /// None once the service stops.
@@ -59,7 +65,7 @@ impl PullRequests {
     pub fn start(
         workbench: Workbench,
         hub: Hub,
-        settings: SettingsFile,
+        settings: Arc<dyn WatchSettings>,
         path: impl Fn() -> String + Send + Sync + 'static,
     ) -> Arc<PullRequests> {
         let pulls = Arc::new(PullRequests {
@@ -163,7 +169,7 @@ fn look(shell: &ServiceShell) {
 struct ServiceShell {
     shift: Arc<Shift>,
     hub: Hub,
-    settings: SettingsFile,
+    settings: Arc<dyn WatchSettings>,
     path: Arc<dyn Fn() -> String + Send + Sync>,
     runtime: tokio::runtime::Handle,
     workbench: Workbench,
@@ -198,11 +204,12 @@ impl Shell for ServiceShell {
         if !self.on() {
             return Err("The Nexus app is open: it changes its own settings.".into());
         }
-        let saved = self.settings.change(|settings| {
-            change(settings);
-            Ok(())
-        });
-        saved.map(|(settings, ())| settings)
+        let mut change = Some(change);
+        self.settings.update(&mut |settings| {
+            if let Some(change) = change.take() {
+                change(settings);
+            }
+        })
     }
 
     /// None as soon as an app connects: every change to a session goes through it.

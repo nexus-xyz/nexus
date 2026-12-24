@@ -82,11 +82,6 @@ export class FakeProjects {
     return kept;
   }
 
-  nameOf(id: string): string | undefined {
-    const kept = this.all.find(({ project }) => project.id === id);
-    return kept && String(kept.project.name);
-  }
-
   /** The id of a project the server has. */
   named(id: unknown): string {
     return String(this.kept(id).project.id);
