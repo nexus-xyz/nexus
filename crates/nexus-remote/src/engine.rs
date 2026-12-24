@@ -20,7 +20,7 @@ use nexus_workbench::harness::RunFacts;
 use nexus_workbench::project_defaults::ProjectDefaults;
 use nexus_workbench::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use nexus_workbench::scripts::ProjectScript;
-use nexus_workbench::{GitState, Workbench, draft};
+use nexus_workbench::{GitState, WentBack, Workbench, draft};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
@@ -981,31 +981,31 @@ impl Engine {
     }
 
     /// How many files going back to the turn ending at event `turn` would change (`wb_revert_preview`).
-    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<u32, String> {
+    /// A service says only the number.
+    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<WentBack, String> {
         match &self.service {
-            Some(remote) => {
-                Self::relay(
-                    remote,
-                    "wb_revert_preview",
-                    json!({ "threadId": thread_id, "turn": turn }),
-                )
-                .await
-            }
+            Some(remote) => Self::relay(
+                remote,
+                "wb_revert_preview",
+                json!({ "threadId": thread_id, "turn": turn }),
+            )
+            .await
+            .map(counted),
             None => self.api.revert_preview(thread_id, turn).await,
         }
     }
 
     /// Puts the session's files back as they were when the turn ending at event `turn` ended (`wb_revert_to_turn`).
-    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<u32, String> {
+    /// A service says only how many files changed.
+    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<WentBack, String> {
         match &self.service {
-            Some(remote) => {
-                Self::relay(
-                    remote,
-                    "wb_revert_to_turn",
-                    json!({ "threadId": thread_id, "turn": turn }),
-                )
-                .await
-            }
+            Some(remote) => Self::relay(
+                remote,
+                "wb_revert_to_turn",
+                json!({ "threadId": thread_id, "turn": turn }),
+            )
+            .await
+            .map(counted),
             None => self.api.revert_to_turn(thread_id, turn).await,
         }
     }
@@ -1395,6 +1395,10 @@ impl Engine {
             None => self.api.schedule_webhook(schedule_id, on).await,
         }
     }
+}
+
+fn counted(files: u32) -> WentBack {
+    WentBack { files, stayed: vec![] }
 }
 
 #[cfg(test)]

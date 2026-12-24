@@ -63,6 +63,7 @@ pub mod files;
 pub mod gateway;
 pub mod history;
 mod local_host;
+mod managed;
 pub use local_host::LocalHostError;
 mod plan_accounts;
 mod repos;
@@ -2367,6 +2368,9 @@ impl Inner {
     /// [`Cloud::wake`] under [`Inner::while_owner`].
     fn wake(&self, owner: Owner, id: &str) -> Result<(), String> {
         self.cloud_setting(id)?;
+        if self.managed(id) {
+            return Err(managed::MANAGED.into());
+        }
         let live = self.live_of(id);
         live.set_failed(None);
         live.set_slept(None);
@@ -2421,6 +2425,7 @@ impl Inner {
                     let session = machine.session_id.as_deref()?;
                     self.bot_runs.take_account(session)
                 }),
+                managed_by: machine.managed_by.clone(),
             }),
         };
         let mut saved = None;
@@ -2435,6 +2440,11 @@ impl Inner {
                         && cloud.repo.is_none()
                     {
                         cloud.repo = repo.clone();
+                    }
+                    if let Some(cloud) = known.cloud.as_mut()
+                        && machine.managed_by.is_some()
+                    {
+                        cloud.managed_by = machine.managed_by.clone();
                     }
                     saved = Some(known.clone());
                 }
@@ -2648,6 +2658,10 @@ impl Inner {
     /// Starts machine `id`'s relay for sign-in `owner`, under [`Inner::while_owner`]: its connects and events stop
     /// counting once another sign-in replaced it.
     fn start_remote(&self, owner: Owner, id: &str, live: &Arc<Live>) {
+        // A bot's machine has no relay here (`managed.rs`).
+        if self.managed(id) {
+            return;
+        }
         let link = Arc::new(MachineLink {
             inner: self.me.clone(),
             id: id.to_string(),
@@ -2819,6 +2833,12 @@ impl Inner {
     /// A connect (the relay's [`Link::reach_host`]) for sign-in `owner`: through Gateway when the machine's host is
     /// online there ([`Inner::relay`]), else over SSH ([`Inner::open`]).
     async fn reach(self: &Arc<Self>, owner: Owner, id: &str) -> Result<Reached, OpenError> {
+        if self.managed(id) {
+            return Err(OpenError {
+                heals: false,
+                message: managed::MANAGED.into(),
+            });
+        }
         let live = self.live_get(id).ok_or_else(|| "No such cloud machine.".to_string())?;
         if !relays(&self.env.source()) {
             live.set_way(Way::Ssh);
@@ -3059,6 +3079,12 @@ impl Inner {
         // instructions stay off it.
         let setup = match machine.provider.as_str() {
             "own" => None,
+            _ if !self.may_send_credentials(id) => {
+                return Err(OpenError {
+                    heals: false,
+                    message: managed::MANAGED.into(),
+                });
+            }
             _ => Some(self.provision_for(owner, id).await?.host_provision()),
         };
         self.still(owner)?;
@@ -3077,6 +3103,13 @@ impl Inner {
             })?;
         // A connection opened for a sign-in the person left is dropped here, unused.
         self.still(owner)?;
+        // A sync may have found it is a bot's while this dialed: the setup stays here.
+        if setup.is_some() && !self.may_send_credentials(id) {
+            return Err(OpenError {
+                heals: false,
+                message: managed::MANAGED.into(),
+            });
+        }
         Ok(Some(SocketOpened {
             socket,
             token: String::new(),
@@ -3181,6 +3214,13 @@ impl Inner {
         self.step(steps, id, CloudStep::Setup, "Preparing the machine");
         let prepare = self.provision_for(owner, id).await?;
         self.still(owner)?;
+        // A sync may have found it is a bot's while this connected: only the bot's own sign-in writes its setup.
+        if !self.may_send_credentials(id) {
+            return Err(OpenError {
+                heals: false,
+                message: managed::MANAGED.into(),
+            });
+        }
         let fields = self
             .env
             .provision(&target, &prepare)
@@ -3220,6 +3260,13 @@ impl Inner {
                 "The browser for the agents did not install; sessions start without it",
             );
         }
+        // The setup above can outlast a sync that found it is a bot's: no ordinary host goes on a bot's machine.
+        if !self.may_send_credentials(id) {
+            return Err(OpenError {
+                heals: false,
+                message: managed::MANAGED.into(),
+            });
+        }
         self.step(steps, id, CloudStep::Install, "Installing and starting nexus-host");
         let opened = self
             .env
@@ -3240,6 +3287,9 @@ impl Inner {
     /// up to `wait` for that host to be online there. Best effort: a failure is logged, and the SSH script still writes
     /// the setup once the machine's own setup ends. Returns whether the host took it.
     async fn hand_over(&self, owner: Owner, id: &str, provider: &Owned, setup: &Provision, wait: Duration) -> bool {
+        if !self.may_send_credentials(id) {
+            return false;
+        }
         let started = Instant::now();
         loop {
             if !self.owns(owner) {
@@ -3272,6 +3322,10 @@ impl Inner {
             let (connection, _, _) = nexus_remote::client::open_socket(socket, "", None, false)
                 .await
                 .map_err(|e| e.to_string())?;
+            // The wait for the host can outlast a sync that found it is a bot's: ask again just before sending.
+            if !self.may_send_credentials(id) {
+                return Err(managed::MANAGED.to_string());
+            }
             let args = serde_json::to_value(setup.host_provision()).map_err(|e| e.to_string())?;
             Ok(connection.call(nexus_workbench::provision::CALL, args).await?)
         };
@@ -3363,10 +3417,17 @@ impl Inner {
             if machine.session_id.is_some() {
                 cloud.session_id = machine.session_id.clone();
             }
+            // Once a bot's, always a bot's here: a list that leaves the mark out does not open it to the person's setup.
+            if machine.managed_by.is_some() {
+                cloud.managed_by = machine.managed_by.clone();
+            }
             if queued {
                 cloud.state = CloudState::Queued;
             }
         });
+        if machine.managed_by.is_some() {
+            self.let_go(&machine.id);
+        }
         if changed && let Some(cloud) = after {
             self.env.emit(
                 "cloud:state",
@@ -3611,6 +3672,8 @@ impl Sink for CloudSink {
 mod github_tests;
 #[cfg(test)]
 mod handover_tests;
+#[cfg(test)]
+mod managed_tests;
 #[cfg(test)]
 mod reconnect_tests;
 #[cfg(test)]

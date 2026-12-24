@@ -133,6 +133,11 @@ impl Paths {
         self.run().join("host.lock")
     }
 
+    /// On the app's own service only: whose its own sign-in is, as Gateway last said ([`crate::own_account`]).
+    pub fn own_org(&self) -> PathBuf {
+        self.dir.join("own-org.json")
+    }
+
     pub fn accounts(&self) -> PathBuf {
         self.dir.join("accounts")
     }

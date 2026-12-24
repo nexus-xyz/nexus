@@ -404,23 +404,34 @@ pub(super) fn waiting(crew: &Crew) -> Vec<&AgentNode> {
     nodes
 }
 
-/// What a waiting agent asks, in one line: its oldest open approval's own words, else the tool and what it would
-/// touch, else that it waits in the conversation. Hidden characters are written out.
+/// What a waiting agent asks, in one line: all of what its oldest open approval runs, when a line can say it, else the
+/// tool and what it would touch, else the approval's own words, else that it waits in the conversation. The agent's
+/// words never stand in for a command. Hidden characters are written out.
 /// A subsession's card says it too (`subsession_card.rs`).
 pub(in crate::workspace) fn need_line(node: &AgentNode) -> String {
     let Some(need) = node.needs.first() else {
         return "Waiting on you, in the conversation".into();
     };
-    if let Some(description) = need.description.as_deref().filter(|d| !d.trim().is_empty()) {
-        return show_hidden(&crew_fold::first_line(description, 180)).into_owned();
+    if let Some((action, folder)) = crew_fold::whole_ask(node.provider, need) {
+        let asks = match need.tool.as_str() {
+            "Bash" | "exec_command" => format!("Asks to run {action}"),
+            tool => format!("Asks to use {tool} on {action}"),
+        };
+        return match folder {
+            Some(folder) => format!("{asks}, in {folder}"),
+            None => asks,
+        };
     }
-    let target = ["command", "file_path", "path", "url", "query", "pattern"]
+    let target = ["command", "cmd", "file_path", "path", "url", "query", "pattern"]
         .into_iter()
         .find_map(|key| need.input[key].as_str());
     let line = match (need.tool.as_str(), target) {
-        ("Bash", Some(command)) => format!("Asks to run {}", crew_fold::first_line(command, 160)),
+        ("Bash" | "exec_command", Some(command)) => format!("Asks to run {}", crew_fold::first_line(command, 160)),
         (tool, Some(target)) => format!("Asks to use {tool} on {}", crew_fold::first_line(target, 140)),
-        (tool, None) => format!("Asks to use {tool}"),
+        (tool, None) => match need.description.as_deref().filter(|words| !words.trim().is_empty()) {
+            Some(words) => crew_fold::first_line(words, 180),
+            None => format!("Asks to use {tool}"),
+        },
     };
     show_hidden(&line).into_owned()
 }

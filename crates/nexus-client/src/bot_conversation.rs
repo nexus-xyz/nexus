@@ -149,17 +149,24 @@ pub fn read_sign_ins(answer: &Value) -> SignIns {
     read
 }
 
-/// A bot session's conversation, on a Gateway that has it.
+/// A bot session's conversation, on a Gateway that has it. Each field reads on its own: one that is missing or does
+/// not read takes its default, and the others still read.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Conversation {
     /// The current generation's session.
+    #[serde(deserialize_with = "lenient")]
     pub session_id: Option<String>,
+    #[serde(deserialize_with = "lenient")]
     pub generation: u32,
-    pub started_at: Option<String>,
+    /// When the current generation began, in milliseconds since the epoch.
+    #[serde(deserialize_with = "lenient")]
+    pub started_at: Option<i64>,
     /// Its machine waits for the owner's computer to sign it in to the Claude plan.
+    #[serde(deserialize_with = "lenient")]
     pub needs_sign_in: bool,
     /// A personal plan bot was signed in once, so every input is a turn of the conversation since. Others: true.
+    #[serde(deserialize_with = "lenient")]
     pub enrolled: bool,
 }
 

@@ -966,14 +966,7 @@ pub fn handle_with(
             listed.push(crate::mcp_ask::listed());
             // The docs tools read nexus.inc, not Gateway (`mcp_docs`).
             listed.extend(crate::mcp_docs::listed());
-            listed.extend(local.iter().map(|t| {
-                json!({
-                    "name": t.name,
-                    "description": t.description,
-                    "inputSchema": t.input_schema,
-                    "annotations": { "readOnlyHint": t.read_only },
-                })
-            }));
+            listed.extend(local.iter().map(listed_local));
             json!({ "tools": listed })
         }
         "tools/call" => {
@@ -995,6 +988,45 @@ pub fn handle_with(
         method => return Some(error(id, -32601, &format!("Method not found: {method}"))),
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+/// [`handle_with`] for a session that started while Nexus could not be reached: it serves the `local` tools alone, and
+/// calls Nexus for nothing.
+pub fn handle_without_nexus(local: &[LocalTool<'_>], version: &str, message: &Value) -> Option<Value> {
+    let id = message.get("id")?.clone();
+    let params = &message["params"];
+    let result = match message["method"].as_str().unwrap_or_default() {
+        "initialize" => json!({
+            "protocolVersion": negotiate_protocol(&params["protocolVersion"]),
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "nexus", "version": version },
+            "instructions": "Nexus could not be reached when this session started. Only the tools that work on this \
+                             computer are here. The other Nexus tools come back when the session starts again with a \
+                             connection.",
+        }),
+        "ping" => json!({}),
+        "tools/list" => json!({ "tools": local.iter().map(listed_local).collect::<Vec<_>>() }),
+        "tools/call" => {
+            let Some(name) = params["name"].as_str() else {
+                return Some(error(id, -32602, "Invalid params: name is required"));
+            };
+            let Some(tool) = local.iter().find(|tool| tool.name == name) else {
+                return Some(error(id, -32602, &format!("Unknown tool: {name}")));
+            };
+            (tool.call)(&params["arguments"])
+        }
+        method => return Some(error(id, -32601, &format!("Method not found: {method}"))),
+    };
+    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+fn listed_local(tool: &LocalTool<'_>) -> Value {
+    json!({
+        "name": tool.name,
+        "description": tool.description,
+        "inputSchema": tool.input_schema,
+        "annotations": { "readOnlyHint": tool.read_only },
+    })
 }
 
 /// Serve `input` (the agent's stdin) until it closes, one answer line at a time through `out` (stdout). Nothing else
@@ -1683,6 +1715,40 @@ mod tests {
                 .as_str()
                 .expect("text")
                 .contains("body is required")
+        );
+    }
+
+    #[test]
+    fn a_session_without_nexus_serves_the_local_tools_alone() {
+        let local = [LocalTool {
+            name: "recall".into(),
+            description: "Notes".into(),
+            input_schema: json!({ "type": "object" }),
+            read_only: true,
+            call: Box::new(|_| json!({ "content": [] })),
+        }];
+        let ask = |method: &str, params: Value| {
+            let message = json!({ "id": 1, "method": method, "params": params });
+            handle_without_nexus(&local, "1", &message).expect("an answer")
+        };
+        assert_eq!(ask("tools/list", json!({}))["result"]["tools"][0]["name"], "recall");
+        assert_eq!(
+            ask("tools/list", json!({}))["result"]["tools"].as_array().map(Vec::len),
+            Some(1)
+        );
+        assert!(ask("tools/call", json!({ "name": "recall" }))["result"].is_object());
+        for name in ["readConnector", "ask"] {
+            assert_eq!(
+                ask("tools/call", json!({ "name": name }))["error"]["code"],
+                -32602,
+                "{name}"
+            );
+        }
+        let hello = ask("initialize", json!({}));
+        assert!(
+            hello["result"]["instructions"]
+                .as_str()
+                .is_some_and(|text| text.contains("could not be reached"))
         );
     }
 
