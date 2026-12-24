@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use nexus_protocol::facts::TextKind;
 use nexus_protocol::session::Delta;
 
 /// One item's text so far: an answer or a thinking block that still streams.
@@ -12,6 +13,8 @@ pub struct Partial {
     pub text: String,
     /// The sub-agent's tool call the text belongs to. `None`: the main answer.
     pub parent: Option<String>,
+    /// Whether it is an answer or the agent's thinking. `None`: the server does not say.
+    pub kind: Option<TextKind>,
     /// `text`'s length in UTF-16 units, so an append does not count the text again.
     units: usize,
 }
@@ -80,6 +83,7 @@ impl Partials {
             id: delta.id,
             text: delta.text,
             parent: delta.parent,
+            kind: delta.kind,
         };
         match self.items.iter_mut().find(|item| item.id == partial.id) {
             Some(item) if *item == partial => return false,

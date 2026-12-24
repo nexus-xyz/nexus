@@ -7,11 +7,13 @@
 use std::collections::{BTreeMap, HashMap};
 
 use nexus_protocol::args::{GetSessionAnswer, ListSessionEventsAnswer, ListSessionsArgs, WatchSessionsArgs};
+use nexus_protocol::facts::LastTurn;
 use nexus_protocol::rows::{
     AgentModels, Background, BackgroundWork, HandoffFrom, Limited, Listing, Model, Place, SessionKind, SessionRow,
     SessionState, Wake,
 };
 use nexus_protocol::session::{EventBody, StoredEvent};
+use nexus_protocol::turn_events::{self, Failure};
 use nexus_protocol::turns::{OpenPrompt, Turn, TurnState};
 use nexus_protocol::wire::Seq;
 
@@ -79,6 +81,7 @@ struct Around {
     /// The sessions its agent waits on.
     sessions: Vec<String>,
     wake: Option<event::Wake>,
+    last_turn: Option<LastTurn>,
 }
 
 fn count(count: usize) -> u32 {
@@ -154,6 +157,8 @@ fn row(record: ThreadRecord, around: Around, place: &Place) -> SessionRow {
         effort: summary.effort.map(|effort| effort.as_str().to_owned()),
         mode: Some(summary.permission_mode.as_str().to_owned()),
         name: Some(summary.name.unwrap_or_default()),
+        last_turn: around.last_turn,
+        fork_of: summary.source_thread_id.filter(|_| !summary.side_chat),
         limited: summary.limited.map(limited),
         background: background(busy, around.work, around.sessions),
         wake: around.wake.map(|wake| Wake {
@@ -200,14 +205,25 @@ fn page(
 }
 
 /// The protocol's events of one session, from the store's. `open`: the turn under way before the first of them.
-fn on_the_wire(events: Vec<event::StoredEvent>, mut open: Option<String>, size: PageSize) -> Vec<StoredEvent> {
+/// `failure`: what the events before them say of a turn that failed.
+fn on_the_wire(
+    events: Vec<event::StoredEvent>,
+    mut open: Option<String>,
+    mut failure: Failure,
+    size: PageSize,
+) -> Vec<StoredEvent> {
     let (mut page, mut bytes) = (Vec::new(), 0);
-    for stored in events {
+    for mut stored in events {
         let length = serde_json::to_string(&stored.event).map_or(0, |text| text.len());
         if page.len() == size.events || (!page.is_empty() && bytes + length > size.bytes) {
             break;
         }
         bytes += length;
+        let explains = failure.next(&stored.event);
+        let whom = stored.event.notice_audience();
+        if let WbEvent::Notice { audience, .. } = &mut stored.event {
+            *audience = whom;
+        }
         let turn = match &stored.event {
             WbEvent::TurnStart { turn_id } => {
                 open = Some(turn_id.clone());
@@ -217,7 +233,7 @@ fn on_the_wire(events: Vec<event::StoredEvent>, mut open: Option<String>, size: 
                 open = None;
                 Some(turn_id.clone())
             }
-            _ => open.clone(),
+            _ => explains.or_else(|| open.clone()),
         };
         page.push(StoredEvent {
             seq: Seq(stored.seq.unsigned_abs()),
@@ -251,13 +267,47 @@ pub(crate) fn read_page(
         return Err(PageError::Ahead(head));
     }
     let events = reader.events_from(thread_id, after, size.events)?;
-    let open = reader
-        .turn_mark(thread_id, after)?
-        .and_then(|mark| turn_started(&mark.event));
+    let mark = reader.turn_mark(thread_id, after)?;
+    let failure = failure_after(reader, thread_id, mark.as_ref(), after)?;
+    let open = mark.and_then(|mark| turn_started(&mark.event));
     Ok(ListSessionEventsAnswer {
-        events: on_the_wire(events, open, size),
+        events: on_the_wire(events, open, failure, size),
         head: Seq(head.unsigned_abs()),
     })
+}
+
+/// What the events up to `after` say of a turn that failed. `mark`: the last of them that started or ended a turn.
+fn failure_after(reader: &Reader, thread_id: &str, mark: Option<&event::StoredEvent>, after: i64) -> Result<Failure> {
+    let mut failure = Failure::default();
+    let Some(mark) = mark else {
+        return Ok(failure);
+    };
+    failure.next(&mark.event);
+    if failed(&mark.event) {
+        for stored in reader.events_of_kinds(thread_id, Failure::KINDS, mark.seq, after.saturating_add(1))? {
+            failure.next(&stored.event);
+        }
+    }
+    Ok(failure)
+}
+
+fn failed(event: &WbEvent) -> bool {
+    matches!(event, WbEvent::TurnEnd { status, .. } if *status == event::TurnStatus::Error)
+}
+
+/// How the latest turn of a session at rest ended. None: it had none.
+fn last_turn(reader: &Reader, thread_id: &str) -> Result<Option<LastTurn>> {
+    let Some(mark) = reader.turn_mark(thread_id, i64::MAX)? else {
+        return Ok(None);
+    };
+    let after = match failed(&mark.event) {
+        true => reader.events_of_kinds(thread_id, Failure::KINDS, mark.seq, i64::MAX)?,
+        false => Vec::new(),
+    };
+    Ok(turn_events::last_turn(
+        &mark.event,
+        after.iter().map(|stored| &stored.event),
+    ))
 }
 
 fn turn_started(event: &WbEvent) -> Option<String> {
@@ -306,14 +356,19 @@ impl Workbench {
         open_prompts::read(self.reader(), id)
     }
 
-    fn around(&self, thread_id: &str, open_prompts: usize, queued: usize) -> Around {
-        Around {
+    fn around(&self, record: &ThreadRecord, open_prompts: usize, queued: usize) -> Result<Around> {
+        let thread_id = &record.summary.id;
+        Ok(Around {
             open_prompts,
             queued,
             work: self.running_work(thread_id),
             sessions: self.waits_on(thread_id),
             wake: self.wake_of(thread_id),
-        }
+            last_turn: match record.summary.status.busy() {
+                true => None,
+                false => last_turn(self.reader(), thread_id)?,
+            },
+        })
     }
 
     /// The rows of every session this host shows, with when each last changed. A side chat is part of the session it
@@ -344,7 +399,7 @@ impl Workbench {
             let prompts = self.answerable_prompts(&record)?.len();
             let waiting = queued.get(&record.summary.id).copied().unwrap_or_default();
             let at = record.summary.updated_at;
-            let around = self.around(&record.summary.id, prompts, waiting);
+            let around = self.around(&record, prompts, waiting)?;
             let mut row = row(record, around, place);
             if !shows(filter, &row) {
                 continue;
@@ -411,8 +466,9 @@ impl Workbench {
         let prompts = self.answerable_prompts(&record)?;
         let asks = self.session_asks(thread_id);
         let queued = self.reader().owed_counts()?.get(thread_id).copied().unwrap_or_default();
+        let around = self.around(&record, prompts.len(), queued)?;
         Ok(Some(GetSessionAnswer {
-            row: row(record, self.around(thread_id, prompts.len(), queued), place),
+            row: row(record, around, place),
             prompts,
             turn: current_turn(self.reader(), thread_id)?,
             requests: Some(asks.requests),

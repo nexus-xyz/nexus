@@ -19,6 +19,7 @@ import type { Socket, Transport } from "./client/transport";
 import { type SessionPush, type Subject, type TerminalPush, type Watch, Watches, type WatchItem } from "./client/watches";
 import {
   type AccountChanged,
+  type ProjectsChanged,
   type Bytes,
   type ClientHello,
   type ClientInfo,
@@ -99,7 +100,7 @@ export type Status =
 
 /** Calls about the connection they go out on. On the next one they mean something else, or nothing. */
 const OF_ONE_CONNECTION = new Set<string>([
-  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchMachines", "watchSession", "watchSessionChanges",
+  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchMachines", "watchProjects", "watchSession", "watchSessionChanges",
   "watchSessions", "watchTerminal",
 ] satisfies OperationName[]);
 const READS = new Set<string>(
@@ -198,6 +199,11 @@ export class Client {
   /** Watches the person's organizations and projects. */
   watchAccount(onItem: (item: WatchItem<AccountChanged>) => void): Watch {
     return this.#watch(onItem, (give) => ({ call: "watchAccount", push: "accountChanged", args: {}, give }));
+  }
+
+  /** Watches the projects, archived ones too, and on an engine the clones that become projects. */
+  watchProjects(onItem: (item: WatchItem<ProjectsChanged>) => void): Watch {
+    return this.#watch(onItem, (give) => ({ call: "watchProjects", push: "projectsChanged", args: {}, give }));
   }
 
   /** Watches the person's cloud machines. Only on a server with the `machines` feature. */

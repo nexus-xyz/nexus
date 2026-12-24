@@ -134,6 +134,9 @@ The server answers:
 - A server lists `pullRequests` when it offers `getPullRequest`, `changePullRequest` and `mergePullRequest`.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
 - An engine lists `folders` when it offers `listFolders`.
+- A server lists `projects` when it offers `watchProjects`, sends the optional facts of a project and takes `archived` in
+  `listProjects`. An engine that lists it also offers `cloneProject`.
+- A server lists `noProject` when `resolveSessionStart` and `createSession` take an intent with no `project`.
 - A server lists `machines` when it offers `watchMachines` and `changeMachine`.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
@@ -176,6 +179,9 @@ Local engine:
   nothing. The `setup` script runs in each new worktree of the project, as the person. The folder itself stays as it is.
 - With `folders`, that app also shows the folders of the engine's computer with `listFolders`, for the person who looks
   for one to add. It reads names, branches and projects, and no file's content.
+- With `projects`, that app also clones a repository into a new folder with `cloneProject`, and the clone becomes a project.
+  The call answers when the clone starts. Follow the clone by its `id` in `watchProjects`, to `done` or `failed`.
+  Credentials in the address are used for the clone, and no answer or push has them.
 - An engine that starts with no app connected reads the sign-in and settings the Nexus app saved on that computer.
   It only reads them. A sign-in from a connected app replaces it.
 - A change of organization applies to new sessions only.
@@ -205,6 +211,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `whoami` | The person and their current organization. | Gateway | none | stable |
 | `listOrgs` | The person's organizations. | Gateway | `org.read` | stable |
 | `listProjects` | The projects the person can see. | both | `projects.use` | stable |
+| `watchProjects` | The projects the person can see, archived ones too, then each change. | both | `projects.use` | beta |
+| `cloneProject` | Clones a repository on the engine's computer, and adds the clone as a project. It answers when the clone starts. | engine | none | internal |
 | `addProject` | Adds a folder on the engine's computer as a project. A folder that is one already gives that project. | engine | none | internal |
 | `listFolders` | The folders in a folder of the engine's computer, for the person who looks for one to add as a project. | engine | none | internal |
 | `getProjectSettings` | A project's name, whether it is pinned or archived, and its setup script. | engine | none | internal |
@@ -385,6 +393,11 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
   - Text that is no name gets `invalid_request`, and a name in use gets `name_taken`.
     The message does not name a session that the caller cannot open.
 
+- `forkOf` is the session that this one is a fork of. It may be deleted since. A side chat is no fork.
+- `lastTurn` says how the latest turn ended: `{state, error}`. `state` is `done`, `failed` or `interrupted`.
+  - `error` is why a failed turn failed, in words for the person. Without it, the agent did not say.
+  - It is absent while a turn runs, and when none ran.
+
 A row also says why a session at rest is not done. Each field is absent when it does not apply:
 
 - `limited`: the person's plan refused the last turn at its usage limit.
@@ -514,6 +527,13 @@ Rules:
 - A stored event never changes. A `tool` can come before its input is known, with an empty `input`.
   It then comes again as a new event, with the same `id` and its whole input, before its `toolResult`.
   Show one tool for each `id`: the later event counts.
+- A `tool` event comes when the tool starts, and its `toolResult` when it ends. Between the two, the tool runs.
+  In a chat, `write_page` and `edit_page` mean that the answer writes a page.
+- A failed turn can give its reason twice: as the `error` of its `turnEnd`, and in an `error` event after it.
+  That event then carries the `turn` that ended. Show one of them: the event also has the `detail`.
+  An `error` event outside a turn has no `turn`, and says something else.
+- A `notice` is for the person. With `"audience": "developer"` it is about how Nexus works inside, and the person can do
+  nothing about it: an app may leave it out. Read an unknown `audience` as the person.
 - A server that keeps a chat as messages sends `messageId` beside `seq`, `at` and `turn`.
   A question is one message. Its whole answer is another.
   An event that no stored message has yet leaves it out, such as a tool that only started.
@@ -524,6 +544,8 @@ Rules:
 The first pushes carry `reset: true` and the whole list in pages, with `more: true` until the last page.
 Later pushes carry `rows`, to add or replace, and `removed`, a list of ids.
 After a reconnect, watch again and replace your list.
+`watchProjects` sends `projectsChanged` pushes in the same way, with `projects` in place of `rows`. It has archived projects
+too, so an app filters them itself.
 
 `watchMachines` sends `machinesChanged` pushes in the same way. See [Cloud machines](#cloud-machines).
 
@@ -567,6 +589,8 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 
 - `offset` counts UTF-16 code units: the length of a JavaScript string.
 - An item's first delta, and its first after `sessionLive`, is always the whole text.
+- `kind` says what the item is, as its final event does: `text` for an answer, or `thinking`.
+  Without it, the server does not say.
 - `parent` names the sub-agent tool call that the text belongs to. Without it, the text is the main answer.
 - The final event with the same `id` replaces the partial text. Ignore later deltas for that item.
 - A delta whose `offset` is past the text so far, or splits a surrogate pair, is bad.
@@ -575,8 +599,10 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 
 ## Starting a session
 
-- Send an intent. Only `project` and `text` are required.
+- Send an intent. Only `text` is required, and `project` on a server without `noProject`.
   Optional: `where`, `agent`, `model`, `effort`, `mode`, `provider`, `worktree`, `base`, `branch`, `review` and `attachments`.
+- With no `project`, the session belongs to none, and its row has `project: null`. The server keeps a folder for such
+  sessions, and `listProjects` leaves that folder out. It has no worktree, base, branch or review.
 - `resolveSessionStart` answers `start` and `choices`, and changes nothing.
   `text` may be empty there, while the person still types.
 - In `start`, each field is `{value, from}`. `from` says where the value came from:
@@ -682,8 +708,10 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
 - A prompt of kind `ui` is a tool that waits for an app with a `feature`. Only such an app can answer it.
   Its `approval` event carries the `feature` too. Any other app gets `feature_required`.
 - `answerSessionPrompt` takes `session`, `requestId`, `decision`, an optional `message` and optional `answers`.
-- An agent that asks questions opens a prompt whose `approval` event has the `questions` in its `input`.
-  Answer it with `allow` and `answers`: each question's `id`, or its text when it has none, and a list of the choices.
+- An agent that asks questions opens a prompt of kind `question`, from the start. Its `questions` say what it asks:
+  `{name, question, header, options, multiple, secret}`. Each option is `{label, description}`.
+  With `secret`, hide the answer while the person types, and leave it out of `message`.
+  Answer the prompt with `allow` and `answers`: each question's `name`, and a list of the labels that the person picked.
   The person's own words are one more entry in that list.
   The server gives `answers` to the agent in the form the agent reads: a question with an `id` takes the list, and one
   without takes the entries joined by a comma. `message` is what the log keeps for people.
@@ -943,14 +971,37 @@ Some tools need a screen and a person. An app offers that work in its hello `fea
 - `listSessionTools` answers each tool with `requires`, a list of features, and `available`.
   `available` is false while no connected app offers a required feature. A long list comes in pages.
 - The engine sends a `uiRequest` push, `{id, session, feature, command, args}`, to one app that listed the feature.
-  `id` is the prompt's `requestId`.
 - Only the owner's Nexus apps take requests. A third-party app, or a person the session is shared with, gets none.
 - The app answers with `answerUiRequest`. A secret goes only to the engine. No event stores it.
-- To say no, the app answers the prompt with `deny`, in `answerSessionPrompt`. That is its only option.
-- While the request waits, it is an open prompt of kind `ui`. An app with the feature that connects meanwhile gets it.
+- When the app cannot do the work, it answers with `error`, in plain words. The agent reads them. No event stores them.
+- An app that leaves loses its requests. The next app with the feature gets them, with the same `id`.
+  An app that gets an `id` twice does the work once.
 - For a cloud session, Gateway sends the request to the person's Nexus apps, and returns the answer.
 - With no app for the feature after the tool's wait, the caller gets `ui_unavailable`.
-  The prompt closes with `deny`, and `ui_unavailable` as its message.
+
+A `secret` or `consent` request waits for a person, so it is also an open prompt of kind `ui`:
+
+- The request's `id` is the prompt's `requestId`. Every app sees the prompt.
+- To say no, the app answers the prompt with `deny`, in `answerSessionPrompt`. That is its only option.
+- After an `error`, the prompt closes with `deny` and the message `ui_failed`. After the wait, the message is
+  `ui_unavailable`.
+
+A `browser` or `window` request waits for no person. The app does the work by itself:
+
+- It opens no prompt and stores no event. The session stays at work, and nothing says that it needs the person.
+- The app says no with `error`. `answerSessionPrompt` gets `prompt_not_open`.
+- The agent's run can end first. No push says so, and a late answer gets `prompt_not_open`.
+- When no app offers the feature for 30 seconds, the agent gets `ui_unavailable` before the tool's wait is over.
+
+A `browser` request drives the tabs of its `session`:
+
+- `command` is the name of a browser tool, such as `browser_open`, `browser_read` or `browser_click`.
+  `args` are the tool's arguments, as its schema in `tools/list` gives them.
+- `answer` is the tool's result. For `browser_screenshot` it is `{data, mediaType, tab?}`, with a PNG image in base64.
+  The app scales the image down until the answer fits `limits.frameBytes`.
+- The app asks the person itself before an agent may control a tab, as its own rules say.
+- An app on version 1 gets the browser calls first. With no app, the engine uses a hidden browser of its own.
+- A cloud session uses the browser of its machine, and sends no request.
 
 ## Errors
 

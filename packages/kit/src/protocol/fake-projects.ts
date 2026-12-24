@@ -13,17 +13,67 @@ interface Kept {
   setup: string;
 }
 
+/** What a watch on the projects sent last, each by its id. */
+export interface Told {
+  projects: Map<string, JsonObject>;
+  clones: Map<string, JsonObject>;
+}
+
+/** GitHub's `owner/name`, the only source that the fake can clone. */
+const GITHUB = /^[\w.-]+\/([\w.-]+)$/;
+
 const refused = (message: string, param: string) => new Refusal("invalid_request", message, param);
 
 export class FakeProjects {
   private all: Kept[];
+  private clones = new Map<string, JsonObject>();
 
   constructor(projects: JsonObject[]) {
-    this.all = projects.map((project) => ({ project, pinned: false, archived: false, setup: "" }));
+    this.all = projects.map(({ pinned, archived, ...project }) => ({
+      project,
+      pinned: pinned === true,
+      archived: archived === true,
+      setup: "",
+    }));
   }
 
-  list(): JsonObject[] {
-    return this.all.filter((kept) => !kept.archived).map((kept) => kept.project);
+  /** A project with what the person set of it. */
+  private told({ project, pinned, archived }: Kept): JsonObject {
+    return { ...project, ...(pinned && { pinned }), ...(archived && { archived }) };
+  }
+
+  list({ org, archived }: JsonObject): JsonObject[] {
+    const listed = this.all.filter((kept) => kept.archived === (archived === true));
+    return listed.filter(({ project }) => org === undefined || project.org === org).map((kept) => this.told(kept));
+  }
+
+  /** `cloneProject` answers when the clone starts. The clone ends after the answer. */
+  clone({ source }: JsonObject): JsonObject {
+    if (!GITHUB.test(String(source))) throw refused(`${String(source)} is no repository.`, "source");
+    const clone = { id: `cl_${this.clones.size + 1}`, source: String(source), state: "running", stage: "Connecting" };
+    this.clones.set(clone.id, clone);
+    return { clone };
+  }
+
+  /** A clone of a repository that is a project already fails: its folder is there. */
+  cloneEnds(id: string): void {
+    const { source } = this.clones.get(id) as { source: string };
+    const name = GITHUB.exec(source)?.[1] ?? "";
+    const project = `pr_${name}`;
+    if (this.all.some((kept) => kept.project.id === project)) {
+      const error = new Refusal("clone_failed", `There is a folder ${name} already.`).object() as unknown as JsonObject;
+      this.clones.set(id, { id, source, state: "failed", error });
+      return;
+    }
+    const repositories = [`github.com/${source.toLowerCase()}`];
+    this.all.push({ project: { id: project, name, org: null, git: true, repositories }, pinned: false, archived: false, setup: "" });
+    this.clones.set(id, { id, source, state: "done", project });
+  }
+
+  /** What a watch must know now. Only a Nexus app of the owner hears of a clone. */
+  now(nexusApp: boolean): Told {
+    const projects = new Map(this.all.map((kept) => [String(kept.project.id), this.told(kept)]));
+    return { projects, clones: new Map(nexusApp ? this.clones : []) };
   }
 
   private kept(id: unknown): Kept {
@@ -41,10 +91,10 @@ export class FakeProjects {
   add({ folder }: JsonObject): JsonObject {
     if (folder !== FOLDER) throw refused(`${String(folder)} is not a folder.`, "folder");
     const known = this.all.find(({ project }) => project.id === "pr_folder");
-    const kept = known ?? { project: { id: "pr_folder", name: "folder", org: null }, pinned: false, archived: false, setup: "" };
+    const kept = known ?? { project: { id: "pr_folder", name: "folder", org: null, git: false }, pinned: false, archived: false, setup: "" };
     if (!known) this.all.push(kept);
     kept.archived = false;
-    return { project: kept.project };
+    return { project: this.told(kept) };
   }
 
   /** The computer's one folder is in the person's home folder, and has no folder in it. */
@@ -56,8 +106,9 @@ export class FakeProjects {
   }
 
   settings(id: unknown): JsonObject {
-    const { project, pinned, archived, setup } = this.kept(id);
-    return { project, pinned, archived, ...(setup && { setup }) };
+    const kept = this.kept(id);
+    const { pinned, archived, setup } = kept;
+    return { project: this.told(kept), pinned, archived, ...(setup && { setup }) };
   }
 
   update({ project: id, name, pinned, archived, setup }: JsonObject): JsonObject {
@@ -77,4 +128,15 @@ export class FakeProjects {
     this.all = this.all.filter((other) => other !== kept);
     return {};
   }
+}
+
+/** The next push of a watch on the projects, or none when nothing changed. */
+export function projectsChange(before: Told, now: Told, reset: boolean): JsonObject | undefined {
+  const changed = (old: Map<string, JsonObject>, all: Map<string, JsonObject>) =>
+    [...all].filter(([id, value]) => JSON.stringify(old.get(id)) !== JSON.stringify(value)).map(([, value]) => value);
+  const projects = changed(before.projects, now.projects);
+  const clones = changed(before.clones, now.clones);
+  const removed = [...before.projects.keys()].filter((id) => !now.projects.has(id));
+  if (!reset && projects.length + clones.length + removed.length === 0) return undefined;
+  return { reset, more: false, projects, removed, ...(clones.length > 0 && { clones }) };
 }

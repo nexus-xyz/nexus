@@ -6,13 +6,15 @@ import { changeAgentWork, readAgentWork } from "./fake-agent-work";
 import { FakeCodeHost } from "./fake-pull-requests";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { FakeMachines } from "./fake-machines";
-import { FakeProjects } from "./fake-projects";
+import { FakeProjects, projectsChange, type Told } from "./fake-projects";
 import { type Answer, Refusal } from "./fake-refusal";
 import { FakeAsks } from "./fake-requests";
 import { refused, resolveStart } from "./fake-start";
 import { changeQueue, goOn, isHeld, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
 import { FakeTerminal } from "./fake-terminals";
 import { type Ask, askOf, decode, FakeWorkspace, page, repoOf, total } from "./fake-workspace";
+import { QUESTION_TOOL, questionsOf } from "./store/prompts";
+import type { PromptQuestion } from "./types";
 
 const START_MS = Date.UTC(2026, 11, 21, 7, 0, 0);
 const HELLO_WITHIN_MS = 10_000;
@@ -53,6 +55,7 @@ const WITHOUT_COMPUTER = new Set(["getSession", "listSessionEvents", "watchSessi
 const INTERNAL = new Set([
   "answerUiRequest",
   "addProject",
+  "cloneProject",
   "listFolders",
   "getProjectSettings",
   "updateProject",
@@ -97,6 +100,7 @@ const INTERNAL = new Set([
 
 /** The operations that change state: each needs idempotencyKey. */
 const CHANGES_STATE = new Set([
+  "cloneProject",
   "addProject",
   "changeMachine",
   "updateProject",
@@ -150,6 +154,8 @@ const REQUIRED: Record<string, string[]> = {
   watchMachines: [],
   changeMachine: ["machine", "change"],
   listProjects: [],
+  watchProjects: [],
+  cloneProject: ["source"],
   addProject: ["folder"],
   listFolders: ["path"],
   getProjectSettings: ["project"],
@@ -176,8 +182,8 @@ const REQUIRED: Record<string, string[]> = {
   finishSession: ["session", "how"],
   listSessionTools: ["session"],
   uploadAttachment: ["upload", "name", "mediaType", "data", "done"],
-  resolveSessionStart: ["project", "text"],
-  createSession: ["project", "text"],
+  resolveSessionStart: ["text"],
+  createSession: ["text"],
   answerUiRequest: ["request"],
   listSessionFiles: ["session"],
   searchSessionFiles: ["session", "query", "by"],
@@ -244,16 +250,53 @@ function unfitAnswers(input: JsonObject | undefined, answers: Record<string, str
   return left === undefined ? undefined : `The question "${left}" has no answer.`;
 }
 
+/**
+ * The ended turn whose failure an `error` event explains, as `Failure` in the nexus-protocol crate says it. The row then
+ * has the reason too.
+ */
+function explains(session: Session, event: JsonObject): string | undefined {
+  const { failure } = session;
+  switch (event.kind) {
+    case "turnEnd":
+      session.failure = undefined;
+      if (event.status === "error") {
+        const error = typeof event.error === "string" && event.error.trim() !== "" ? event.error : undefined;
+        session.failure = { turn: String(event.turnId), error };
+      }
+      return undefined;
+    case "error": {
+      session.failure = undefined;
+      const text = String(event.text);
+      if (!failure || (failure.error !== undefined && failure.error.trim() !== text.trim())) return undefined;
+      session.row.lastTurn = { error: text, ...(session.row.lastTurn as JsonObject) };
+      return failure.turn;
+    }
+    case "turnStart":
+    case "user":
+    case "text":
+    case "thinking":
+    case "tool":
+      session.failure = undefined;
+  }
+  return undefined;
+}
+
 interface Prompt {
   requestId: string;
-  kind: "approval" | "ui";
+  kind: "approval" | "question" | "ui";
   summary: string;
   options: JsonObject[];
   /** The app feature a `ui` prompt waits for. */
   feature?: string;
+  questions?: PromptQuestion[];
 }
 
-/** A tool that waits for an app. Its prompt has the same id. */
+/** Whether a request waits for a person, so it is also an open prompt. An app does `browser` and `window` by itself. */
+function opensPrompt({ feature }: JsonObject): boolean {
+  return feature !== "browser" && feature !== "window";
+}
+
+/** A tool that waits for an app. Its prompt, when it has one, has the same id. */
 interface UiWait {
   session: string;
   /** The `uiRequest` payload. */
@@ -264,7 +307,7 @@ interface UiWait {
 interface Session {
   row: JsonObject;
   events: JsonObject[];
-  partials: Map<string, string>;
+  partials: Map<string, { text: string; kind?: string }>;
   prompts: Map<string, Prompt>;
   turns: Map<string, Turn>;
   running?: string;
@@ -272,6 +315,8 @@ interface Session {
   queue: QueuedMessage[];
   /** A person sent a waiting message now: the queue goes on, however the turn ends. */
   now?: boolean;
+  /** The turn that failed last, and the reason in its `turnEnd`, while its reason can still come. */
+  failure?: { turn: string; error?: string };
   asks: FakeAsks;
   /** The last text of each turn, for its result. */
   lastText: Map<string, string>;
@@ -309,6 +354,7 @@ interface Watch {
   follows:
     | { kind: "events"; queue: string; asks: string }
     | { kind: "account" }
+    | { kind: "projects"; told: Told }
     | { kind: "machines" }
     | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
@@ -573,10 +619,12 @@ export class FakeServer implements Target {
     const delta = emit.delta as JsonObject;
     const id = String(delta.id);
     const text = String(delta.text);
+    const kind = typeof delta.kind === "string" ? { kind: delta.kind } : {};
     if (typeof delta.offset === "number") {
-      session.partials.set(id, (session.partials.get(id) ?? "").slice(0, delta.offset) + text);
+      const old = session.partials.get(id);
+      session.partials.set(id, { ...old, ...kind, text: (old?.text ?? "").slice(0, delta.offset) + text });
     } else if (text === "") session.partials.delete(id);
-    else session.partials.set(id, text);
+    else session.partials.set(id, { ...kind, text });
     this.fanOut(String(emit.session), "sessionDelta", { session: String(emit.session), delta });
   }
 
@@ -603,7 +651,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "pullRequests", "machines"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "pullRequests"],
       limits: this.limits,
       now: this.now(),
     };
@@ -736,6 +784,16 @@ export class FakeServer implements Target {
         });
         return { sub };
       }
+      case "watchProjects": {
+        const sub = this.newSub();
+        after.push(() => {
+          const told = this.projects.now(this.nexusApp());
+          this.app.watches.set(sub, { session: "", follows: { kind: "projects", told }, read: 0 });
+          const all = projectsChange({ projects: new Map(), clones: new Map() }, told, true);
+          if (all) this.sendTo(sub, "projectsChanged", all);
+        });
+        return { sub };
+      }
       case "watchMachines": {
         const sub = this.newSub();
         after.push(() => {
@@ -770,7 +828,7 @@ export class FakeServer implements Target {
       case "getTurn":
         return this.turnPage(args.session, args.turn, args.offset);
       case "listProjects":
-        return { projects: this.projects.list().filter((project) => args.org === undefined || project.org === args.org) };
+        return { projects: this.projects.list(args) };
       case "signInEngine":
         for (const field of ["gateway", "org"]) {
           if (args[field] === "") throw new Refusal("invalid_request", `${field} is empty.`, field);
@@ -811,6 +869,14 @@ export class FakeServer implements Target {
   private change(name: string, args: JsonObject, after: (() => void)[]): JsonObject {
     if (name === "createSession") return this.createSession(args, after);
     if (name === "uploadAttachment") return this.upload(args);
+    if (name === "cloneProject") {
+      const answer = this.projects.clone(args);
+      after.push(() => {
+        this.sendProjects();
+        this.projects.cloneEnds(String((answer.clone as JsonObject).id));
+      });
+      return answer;
+    }
     if (name === "addProject") return this.projects.add(args);
     if (name === "changeMachine") return this.changeMachine(args, after);
     if (name === "updateProject") return this.projects.update(args);
@@ -1051,7 +1117,7 @@ export class FakeServer implements Target {
       state: "running",
       where: value("where"),
       org: null,
-      project: String(args.project),
+      project: args.project === undefined ? null : String(args.project),
       agent: value("agent"),
       model: value("model"),
       parent: null,
@@ -1079,8 +1145,10 @@ export class FakeServer implements Target {
     if (kind === "child" && text.trim() === "") throw new Refusal("invalid_request", "A subsession needs a task.", "text");
     const id = `cs_${this.sessionCounter++}`;
     const titles = { fork: session.row.title ?? "", sideChat: "Side chat", child: text };
+    const { lastTurn: _, forkOf: __, ...copied } = session.row;
     const started = this.emptySession({
-      ...session.row,
+      ...copied,
+      ...(kind === "fork" ? { forkOf: source } : {}),
       ...(start.agent === undefined ? {} : { agent: start.agent }),
       id,
       title: titles[kind],
@@ -1147,7 +1215,7 @@ export class FakeServer implements Target {
     throw new Refusal("feature_required", `Only the owner's Nexus app that offers ${feature} may answer this.`);
   }
 
-  /** A tool asks an app: an open prompt, and a `uiRequest` to an app that offers the feature. */
+  /** A tool asks an app: an open prompt when a person must act, and a `uiRequest` to an app that offers the feature. */
   private askApp(sessionId: string, ui: JsonObject): void {
     const { id = null, feature = null, command = null, args = null, summary = null, waitMs } = ui;
     const event = {
@@ -1160,7 +1228,7 @@ export class FakeServer implements Target {
       suggestions: [],
       feature,
     };
-    this.happen({ session: sessionId, event });
+    if (opensPrompt(ui)) this.happen({ session: sessionId, event });
     const request = { id, session: sessionId, feature, command, args };
     this.uiWaits.push({ session: sessionId, request, deadline: this.clock + Number(waitMs ?? 600_000) });
     this.each(() => this.sendRequest(request));
@@ -1176,11 +1244,13 @@ export class FakeServer implements Target {
     if (!wait) throw new Refusal("prompt_not_open", `Request ${String(args.request)} is not open.`, "request");
     this.mustOffer(String(wait.request.feature));
     this.uiWaits = this.uiWaits.filter((other) => other !== wait);
-    after.push(() => this.closeRequest(wait, "allow", null));
+    const failed = typeof args.error === "string";
+    after.push(() => this.closeRequest(wait, failed ? "deny" : "allow", failed ? "ui_failed" : null));
     return {};
   }
 
   private closeRequest({ session, request }: UiWait, decision: string, message: string | null): void {
+    if (!opensPrompt(request)) return;
     const event = { kind: "approvalResolved", requestId: request.id ?? null, decision, message };
     this.happen({ session, event });
   }
@@ -1221,8 +1291,8 @@ export class FakeServer implements Target {
     const session = this.sessions.get(sessionId);
     if (!session?.running) return;
     const turn = session.running;
-    for (const [id, text] of [...session.partials]) {
-      this.happen({ session: sessionId, turn, event: { kind: "text", id, text, parent: null } });
+    for (const [id, { kind = "text", text }] of [...session.partials]) {
+      this.happen({ session: sessionId, turn, event: { kind, id, text, parent: null } });
     }
     const event = { kind: "turnEnd", turnId: turn, status: "interrupted", costUsd: null, durationMs: 0, error: null };
     this.happen({ session: sessionId, turn, event });
@@ -1291,6 +1361,24 @@ export class FakeServer implements Target {
     this.sendQueues();
     this.sendAsks();
     this.sendLists();
+    this.sendProjects();
+  }
+
+  /** The connection is one of the owner's Nexus apps. */
+  private nexusApp(): boolean {
+    return !this.app.guest && !this.app.thirdParty;
+  }
+
+  private sendProjects(): void {
+    this.each(() => {
+      for (const [sub, { follows }] of [...this.app.watches]) {
+        if (follows.kind !== "projects") continue;
+        const now = this.projects.now(this.nexusApp());
+        const change = projectsChange(follows.told, now, false);
+        follows.told = now;
+        if (change) this.sendTo(sub, "projectsChanged", change);
+      }
+    });
   }
 
   private sendQueues(): void {
@@ -1361,7 +1449,7 @@ export class FakeServer implements Target {
       const live = {
         session: sessionId,
         head,
-        partials: [...session.partials].map(([id, text]) => ({ id, text })),
+        partials: [...session.partials].map(([id, partial]) => ({ id, ...partial })),
         prompts: [...session.prompts.values()] as unknown as Json[],
         turn: this.current(session),
         queue,
@@ -1709,7 +1797,8 @@ export class FakeServer implements Target {
   private store(session: Session, event: JsonObject, turn?: string): JsonObject {
     const at = this.now();
     const seq = session.events.length + 1;
-    const turnId = turn ?? (event.kind === "turnStart" ? String(event.turnId) : session.running);
+    const explained = explains(session, event);
+    const turnId = turn ?? explained ?? (event.kind === "turnStart" ? String(event.turnId) : session.running);
     const stored: JsonObject = { seq, at, event };
     if (turnId) stored.turn = turnId;
     // A chat is kept as messages: the question is one, and the whole answer is the next. A tool that only started is in
@@ -1727,6 +1816,7 @@ export class FakeServer implements Target {
         session.running = id;
         session.queue = session.queue.filter((queued) => queued.id !== id);
         delete session.row.background;
+        delete session.row.lastTurn;
         relist(session, { settled: false });
         break;
       }
@@ -1737,9 +1827,15 @@ export class FakeServer implements Target {
         const result: JsonObject = { text: session.lastText.get(id) ?? null };
         if (typeof event.costUsd === "number") result.costUsd = event.costUsd;
         session.turns.set(id, { ...session.turns.get(id), id, state, endedAt: at, result });
+        const last: JsonObject = { state };
+        if (state === "failed" && typeof event.error === "string") last.error = event.error;
+        session.row.lastTurn = last;
         if (session.running === id) session.running = undefined;
         break;
       }
+      case "thinking":
+        session.partials.delete(String(event.id));
+        break;
       case "text":
         session.partials.delete(String(event.id));
         if (turnId && (event.parent === null || event.parent === undefined)) {
@@ -1756,6 +1852,13 @@ export class FakeServer implements Target {
             { decision: "allowSession", label: "Allow for this session" },
             { decision: "deny", label: "Deny" },
           ],
+          ...(event.tool === QUESTION_TOOL
+            ? {
+                kind: "question",
+                options: [{ decision: "allow", label: "Answer" }, { decision: "deny", label: "Deny" }],
+                questions: questionsOf(event.input),
+              }
+            : {}),
           ...(typeof event.feature === "string"
             ? { kind: "ui", feature: event.feature, options: [{ decision: "deny", label: "Deny" }] }
             : {}),
