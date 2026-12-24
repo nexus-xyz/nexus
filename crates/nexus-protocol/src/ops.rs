@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use crate::agent_work::*;
 use crate::agents::*;
 use crate::args::*;
+use crate::custom_agents::*;
 use crate::delete_file::*;
 use crate::extras::*;
 use crate::folders::*;
@@ -153,6 +154,7 @@ const PROJECTS: Option<&str> = Some("projects");
 const MACHINES: Option<&str> = Some("machines");
 const AGENTS: Option<&str> = Some("agents");
 const AGENT_ACCOUNTS: Option<&str> = Some("agentAccounts");
+const CUSTOM_AGENTS: Option<&str> = Some("customAgents");
 const TERMINALS: Option<&str> = Some("terminals");
 const SESSION_CARDS: Option<&str> = Some("sessionCards");
 const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
@@ -246,6 +248,30 @@ operations! {
     /// Picks the account of new sessions, sets how sessions move between accounts, signs one out, or uses a reset.
     ChangeAgent = "changeAgent" (ChangeAgentArgs => Empty) {
         scope: None, level: Internal, servers: Both, feature: AGENT_ACCOUNTS, changes_state: true, pushes: []
+    }
+    /// The approved agents of the person's own.
+    ListCustomAgents = "listCustomAgents" (Empty => ListCustomAgentsAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: CUSTOM_AGENTS, changes_state: false, pushes: []
+    }
+    /// All of an agent that a session's agent proposes, for the person to decide on.
+    ReviewCustomAgent = "reviewCustomAgent" (ReviewCustomAgentArgs => ReviewCustomAgentAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: CUSTOM_AGENTS, changes_state: false, pushes: []
+    }
+    /// Approves an agent of the person's own, exactly as a review showed it.
+    ApproveCustomAgent = "approveCustomAgent" (ApproveCustomAgentArgs => ApproveCustomAgentAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: CUSTOM_AGENTS, changes_state: true, pushes: []
+    }
+    /// Declines a proposed agent.
+    DeclineCustomAgent = "declineCustomAgent" (DeclineCustomAgentArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: CUSTOM_AGENTS, changes_state: true, pushes: []
+    }
+    /// Takes an approval back. The agent's sessions stop, and no new one starts.
+    RevokeCustomAgent = "revokeCustomAgent" (RevokeCustomAgentArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: CUSTOM_AGENTS, changes_state: true, pushes: []
+    }
+    /// Starts a session on an approved agent.
+    StartCustomAgent = "startCustomAgent" (StartCustomAgentArgs => StartCustomAgentAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: CUSTOM_AGENTS, changes_state: true, pushes: []
     }
     /// A page of session rows.
     ListSessions = "listSessions" (ListSessionsArgs => ListSessionsAnswer) {

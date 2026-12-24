@@ -37,6 +37,9 @@ open_enum! {
         StartSession = "startSession",
         /// Run an app action. Answer with `approve` or `decline`.
         RunAction = "runAction",
+        /// Approve an agent of the person's own. `reviewCustomAgent` shows it by the request's `id`, and
+        /// `approveCustomAgent` or `declineCustomAgent` answers. `answerSessionRequest` does not.
+        CustomAgent = "customAgent",
     }
 }
 
