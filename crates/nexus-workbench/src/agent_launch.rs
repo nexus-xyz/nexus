@@ -4,8 +4,10 @@ pub mod gateway;
 pub mod offline;
 pub mod reach;
 pub mod session_end;
+mod tools_key;
 
 pub use reach::StartError;
+pub use tools_key::ToolsKey;
 
 use crate::api::AgentInfo;
 use crate::driver::label;
@@ -929,7 +931,13 @@ pub async fn open_session(
         .as_str()
         .filter(|access| ["byok", "nexus", "subscription"].contains(access))
         .map(String::from);
-    let minted = agent_session_key_within(client, request, &session_id, facts.session_key_policy, limit).await;
+    let policy = facts.session_key_policy;
+    let minted = agent_session_key_within(client, request, &session_id, policy, limit)
+        .await
+        .and_then(|key| match policy {
+            SessionKeyPolicy::WithoutSignIn => tools_key::without_sign_in(request.agent, request.via, key),
+            SessionKeyPolicy::Local | SessionKeyPolicy::CloudMachine => Ok(key),
+        });
     let agent_token = match minted {
         Ok(key) => key,
         Err(error) => {
@@ -962,6 +970,8 @@ pub async fn open_session(
 pub enum SessionKeyPolicy {
     Local,
     CloudMachine,
+    /// Gateway refused the agent's tools key: the launch never runs on its original key ([`tools_key`]).
+    WithoutSignIn,
 }
 
 /// Requests a Gateway session key for agents that use one.
@@ -1000,11 +1010,13 @@ async fn agent_session_key_within(
     let path = agent_routes::agent_session_token(session_id);
     let answer = reach::call(request.agent, limit, client.post(&path, json!({}))).await?;
     let (mint, key) = match policy {
-        SessionKeyPolicy::Local => agent_routes::mint_result_for(coding, answer),
+        SessionKeyPolicy::Local | SessionKeyPolicy::WithoutSignIn => agent_routes::mint_result_for(coding, answer),
         SessionKeyPolicy::CloudMachine => agent_routes::mint_result_on_cloud_machine(coding, answer),
     };
     let agent = label(request.agent);
-    if let Some(warning) = mint.warning() {
+    if policy != SessionKeyPolicy::WithoutSignIn
+        && let Some(warning) = mint.warning()
+    {
         eprintln!("nexus-workbench: warning: {agent}: {warning}");
     }
     if let agent_routes::Mint::Failed(message) = mint {
@@ -1016,7 +1028,8 @@ async fn agent_session_key_within(
 
 /// The tools key of one launch ([`agent_routes::AGENT_TOOLS_TOKEN_PATH`]): what Nexus's own agent, the built-in `nexus` MCP
 /// server and a cloud machine's `nexus` CLI run on in place of the launch's own key. `None` keeps the launch's own key:
-/// the Gateway does not offer the route (404 or 405), or refused this key with another 4xx (logged). A malformed answer
+/// the Gateway does not offer the route (404 or 405). Any other 4xx stops the launch, because Nexus's own agent has no
+/// other key. A coding agent starts without the tools ([`agent_tools_key_within`]). A malformed answer
 /// stops the launch, as for the session key ([`agent_session_key`]), so a Gateway that offers the tools key never sees
 /// the tools run on the full key by accident. A 5xx or a transport failure is [`StartError::Unreachable`]: the caller
 /// starts the agent without the tools that need Nexus ([`offline`]), or stops.
@@ -1034,17 +1047,22 @@ pub async fn agent_tools_key_for(
     session: Option<&str>,
     policy: SessionKeyPolicy,
 ) -> Result<Option<String>, StartError> {
-    agent_tools_key_within(client, agent, session, policy, None).await
+    match agent_tools_key_within(client, agent, session, policy, None).await? {
+        ToolsKey::Minted(key) => Ok(Some(key)),
+        ToolsKey::SignIn => Ok(None),
+        ToolsKey::Refused => Err(tools_key::refused(agent)),
+    }
 }
 
-/// [`agent_tools_key_for`] that waits at most `limit` for the answer ([`reach::wait_for`]).
+/// The tools key of a coding agent's launch. It waits at most `limit` for the answer ([`reach::wait_for`]). After a
+/// refusal ([`ToolsKey::Refused`]), the caller starts the agent without the tools that need Nexus.
 pub async fn agent_tools_key_within(
     client: &Client,
     agent: SessionAgent,
     session: Option<&str>,
     policy: SessionKeyPolicy,
     limit: Option<Duration>,
-) -> Result<Option<String>, StartError> {
+) -> Result<ToolsKey, StartError> {
     let body = agent_routes::tools_token_body(session);
     let sent = body.get("session").and_then(Value::as_str).map(String::from);
     if let Some(dropped) = session.filter(|_| sent.is_none()) {
@@ -1069,18 +1087,25 @@ pub async fn agent_tools_key_within(
         );
     }
     let (mint, key) = match policy {
-        SessionKeyPolicy::Local => agent_routes::tools_mint_result_for(session, answer),
+        SessionKeyPolicy::Local | SessionKeyPolicy::WithoutSignIn => {
+            agent_routes::tools_mint_result_for(session, answer)
+        }
         SessionKeyPolicy::CloudMachine => agent_routes::tools_mint_result_on_cloud_machine(session, answer),
     };
     let agent = label(agent);
     if let Some(warning) = agent_routes::tools_warning(&mint) {
         eprintln!("nexus-workbench: warning: {agent}: {warning}");
     }
-    if let agent_routes::Mint::Failed(message) = mint {
-        eprintln!("nexus-workbench: error: {agent} does not start: {message}");
-        return Err(message.into());
+    match mint {
+        agent_routes::Mint::Failed(message) => {
+            eprintln!("nexus-workbench: error: {agent} does not start: {message}");
+            Err(message.into())
+        }
+        agent_routes::Mint::MachineScope | agent_routes::Mint::Refused { .. } => Ok(ToolsKey::Refused),
+        agent_routes::Mint::Minted | agent_routes::Mint::NotOffered | agent_routes::Mint::NotReached => {
+            Ok(key.map_or(ToolsKey::SignIn, ToolsKey::Minted))
+        }
     }
-    Ok(key)
 }
 
 /// The extra plan account a launch starts on: its folder's name, the id `accounts::add` gave it. None: the agent's own

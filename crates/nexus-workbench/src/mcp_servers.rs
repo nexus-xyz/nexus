@@ -239,6 +239,15 @@ pub struct AppServers {
     pub tool_access: crate::orchestra::AppToolAccess,
 }
 
+/// Why an agent runs without the tools that need Nexus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NexusOff {
+    /// Nexus could not be reached when the agent started.
+    Unreachable,
+    /// Nexus refused a key for the tools.
+    Refused,
+}
+
 /// What a session-protocol agent gets for its MCP servers at launch ([`crate::Launch::session_mcp`]).
 #[derive(Clone, Default, PartialEq)]
 pub struct SessionMcp {
@@ -252,8 +261,8 @@ pub struct SessionMcp {
     pub left_out: Vec<String>,
     pub app_servers: AppServers,
     pub cloud_without_tools: bool,
-    /// Nexus could not be reached when the agent started: the tools that need Nexus are off for this run.
-    pub nexus_off: bool,
+    /// Why the tools that need Nexus are off for this run. None: they are on.
+    pub nexus_off: Option<NexusOff>,
 }
 
 impl SessionMcp {
@@ -524,12 +533,15 @@ pub fn left_out_notice(left_out: &[String]) -> Option<String> {
     })
 }
 
-/// What the person reads when an agent started without Nexus ([`SessionMcp::nexus_off`]).
-pub(crate) fn nexus_off_notice(agent: SessionAgent) -> String {
-    format!(
-        "Nexus can't be reached, so its tools are off for now. {} works.",
-        crate::driver::label(agent)
-    )
+/// What the person reads when an agent started without the tools that need Nexus ([`SessionMcp::nexus_off`]).
+pub(crate) fn nexus_off_notice(agent: SessionAgent, why: NexusOff) -> String {
+    let agent = crate::driver::label(agent);
+    match why {
+        NexusOff::Unreachable => format!("Nexus can't be reached, so its tools are off for now. {agent} works."),
+        NexusOff::Refused => {
+            format!("Nexus did not give its tools a key, so they are off for this session. {agent} works.")
+        }
+    }
 }
 
 pub(crate) fn enabled(servers: &[McpServer]) -> impl Iterator<Item = (usize, &McpServer)> {

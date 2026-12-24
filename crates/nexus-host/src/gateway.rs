@@ -16,7 +16,7 @@ use nexus_client::local_agents::remove_env_var;
 use nexus_client::{Client, ClientOptions};
 use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
 use nexus_workbench::agent_launch::{
-    AutoContext, Catalog, LocalLaunch, SessionKeyPolicy, admit_local_launch, agent_tools_key_for,
+    AutoContext, Catalog, LocalLaunch, SessionKeyPolicy, ToolsKey, admit_local_launch, agent_tools_key_for,
     agent_tools_key_within, offline, reach, refresh_catalog, session_end,
 };
 use nexus_workbench::api::{AgentInfo, Machine};
@@ -1075,7 +1075,7 @@ impl Host for HeadlessHost {
                     secrets.remember(tools.as_deref());
                 }
                 // The `nexus` its own shell commands run, signed in as the agent is.
-                files.nexus_cli(&gateway, tools_token, &mut env);
+                files.nexus_cli(&gateway, Some(tools_token), &mut env);
                 if let Some(secrets) = &history_secrets {
                     secrets.remember_agent_env(&env);
                 }
@@ -1169,21 +1169,9 @@ impl Host for HeadlessHost {
                     }
                 },
             });
-            let start = Start {
-                client: &client,
-                gateway: &gateway,
-                token: &token,
-                data: &data,
-                program: &program,
-                request: &request,
-                launch_env,
-                launch_home: launch_home.as_deref(),
-                auto,
-                prices: &known_prices,
-                limit,
-            };
             // On a cloud machine, the agent's `nexus` CLI and the built-in tools run on the agent's tools key where Gateway
-            // offers one: the machine's own key otherwise. The built-in server still makes the session's connector link
+            // offers one: the machine's own key otherwise. After a refusal they get no key, and the tools that need Nexus
+            // are off. The built-in server still makes the session's connector link
             // with the machine's key, which it reads from the host's credentials (`nexus_client::machine_key`). With the
             // app's tools (the app's service, a person's own server), the built-in server runs on it too, and the tools
             // key makes its own connector link.
@@ -1201,12 +1189,26 @@ impl Host for HeadlessHost {
                     Err(error) => return offline::after(offline, error).await,
                 }
             } else {
-                None
+                ToolsKey::SignIn
             };
             if let Some(secrets) = &history_secrets {
-                secrets.remember(tools.as_deref());
+                secrets.remember(tools.minted());
             }
-            let (tools_key, tools_token) = (tools.as_deref(), tools.as_deref().unwrap_or(&token));
+            let start = Start {
+                client: &client,
+                gateway: &gateway,
+                token: &token,
+                data: &data,
+                program: &program,
+                request: &request,
+                launch_env,
+                launch_home: launch_home.as_deref(),
+                auto,
+                prices: &known_prices,
+                limit,
+                tools: &tools,
+            };
+            let (tools_key, tools_token) = (tools.minted(), tools.key(&token));
             let machine_client = &client;
             let (request, gateway, token, data, history_secrets) = (
                 &request,
@@ -1253,17 +1255,23 @@ impl Host for HeadlessHost {
                 let mut app_names = Vec::new();
                 let mut session_mcp = nexus_workbench::mcp_servers::SessionMcp::default();
                 if let Some(tools) = app_tools.as_ref().filter(|_| offers_tools) {
-                    let launched = tools.launch(
-                        request.agent,
-                        &request.thread_id,
-                        request.scope.as_str(),
-                        &session_id,
-                        gateway,
-                        token,
-                        tools_key,
-                        request.memory_sharing,
-                        &fence_env,
-                    );
+                    let (thread, scope) = (request.thread_id.as_str(), request.scope.as_str());
+                    let memory = request.memory_sharing;
+                    let launched = if tools_token.is_none() {
+                        tools.launch_without_key(request.agent, thread, scope, &session_id, token, memory, &fence_env)
+                    } else {
+                        tools.launch(
+                            request.agent,
+                            thread,
+                            scope,
+                            &session_id,
+                            gateway,
+                            token,
+                            tools_key,
+                            memory,
+                            &fence_env,
+                        )
+                    };
                     args.splice(0..0, launched.args);
                     nexus_workbench::mcp_servers::install_run_env(&mut env, launched.env);
                     app_names = launched.names;

@@ -7419,8 +7419,8 @@ impl Workbench {
             self.end_unspawned(launch.nexus_session.clone()).await;
             return fail(self, steps.take(), error, None);
         }
-        if launch.session_mcp.nexus_off
-            && let Err(error) = self.append(&thread_id, WbEvent::notice(mcp_servers::nexus_off_notice(agent)))
+        if let Some(why) = launch.session_mcp.nexus_off
+            && let Err(error) = self.append(&thread_id, WbEvent::notice(mcp_servers::nexus_off_notice(agent, why)))
         {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
@@ -7591,7 +7591,7 @@ impl Workbench {
             // The run confirms the account after preparing the sandbox. The saved intent may have changed during launch.
             request.required_payer = required_payer;
             behavior.refuse_request(request)
-        } else if local_run.is_some() && !launch.session_mcp.nexus_off {
+        } else if local_run.is_some() && launch.session_mcp.nexus_off.is_none() {
             agent_launch::check_local_subscription(agent, required_payer, &launch.spawn).await
         } else {
             computer::settings::check_spawn_payer(

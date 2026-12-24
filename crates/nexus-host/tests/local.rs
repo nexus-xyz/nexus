@@ -42,6 +42,11 @@ struct Gateway {
 
 impl Gateway {
     async fn start() -> Gateway {
+        Self::answering(200).await
+    }
+
+    /// A Gateway that answers a request for a tools key with `tools_key`, the HTTP status.
+    async fn answering(tools_key: u16) -> Gateway {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .unwrap_or_else(|e| panic!("{e}"));
@@ -51,7 +56,7 @@ impl Gateway {
             let seen = seen.clone();
             async move {
                 while let Ok((stream, _)) = listener.accept().await {
-                    nexus_task::spawn(answer(stream, seen.clone()));
+                    nexus_task::spawn(answer(stream, seen.clone(), tools_key));
                 }
             }
         });
@@ -77,7 +82,7 @@ impl Gateway {
     }
 }
 
-async fn answer(mut stream: tokio::net::TcpStream, seen: Arc<Mutex<Vec<(String, String)>>>) {
+async fn answer(mut stream: tokio::net::TcpStream, seen: Arc<Mutex<Vec<(String, String)>>>, tools_status: u16) {
     let mut request = Vec::new();
     let mut chunk = [0u8; 4096];
     let head_end = loop {
@@ -118,10 +123,16 @@ async fn answer(mut stream: tokio::net::TcpStream, seen: Arc<Mutex<Vec<(String, 
         line.starts_with("POST /v1/agents/tools-token "),
         line.starts_with("POST /v1/agent-links "),
     );
+    let settings = line.starts_with("GET /v1/orgs/settings ");
     if let Ok(mut seen) = seen.lock() {
         seen.push((line, header("authorization")));
     }
-    let (status, body) = if minting {
+    let refused = format!("{tools_status} X");
+    let (status, body) = if tools_key && tools_status != 200 {
+        (refused.as_str(), r#"{"error":{"message":"no"}}"#)
+    } else if settings {
+        ("200 OK", r#"{"agentSubscriptions":true}"#)
+    } else if minting {
         (
             "404 Not Found",
             r#"{"error":{"message":"no such endpoint","code":"not_found"}}"#,
@@ -1062,6 +1073,95 @@ async fn without_nexus_the_own_plan_runs_and_a_model_through_nexus_stops() {
     assert_eq!(local.stop().await, Ok(true));
     drop((_stop, socket));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// What the agent and its built-in Nexus server hold after Gateway answers a request for a tools key with `status`:
+/// the agent's launch, the server's environment, and the session's log.
+async fn started_after(status: u16) -> (Value, Value, String) {
+    use nexus_workbench::app_socket;
+    use nexus_workbench::mcp_servers::{APP_ADDRESS_VAR, APP_TOKEN_VAR, REPLY_WAIT};
+
+    let root = common::root(&format!("svc-key-{status}"));
+    let repo = root.join("repo");
+    let _ = std::fs::create_dir_all(&repo);
+    let gateway = Gateway::answering(status).await;
+    let record = root.join("launch.json");
+    let mut local = service(&root, &gateway.url, Duration::from_secs(600), None);
+    local.app_program = Some(PathBuf::from("/opt/nexus/nexus-desktop"));
+    local
+        .env
+        .push(("FAKE_LAUNCH_RECORD".into(), record.to_string_lossy().into_owned()));
+    local.env.push(("FAKE_RECORD_SECRETS".into(), "1".into()));
+    let _stop = StopService(local.clone());
+
+    let (app, mut heard, mut view) = connected(&local).await;
+    let project = call(&app, "wb_project_add", json!({ "path": repo })).await;
+    let created = call(
+        &app,
+        "wb_thread_create",
+        json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": "subscription", "text": "hello", "images": [], "worktree": null,
+        }),
+    )
+    .await;
+    view.thread = created["id"].as_str().unwrap_or_default().to_string();
+    let started = launched(&record).await;
+    let address: std::net::SocketAddr = started["env"][APP_ADDRESS_VAR]
+        .as_str()
+        .and_then(|address| address.parse().ok())
+        .unwrap_or_else(|| panic!("no app socket in the agent's environment"));
+    let launch = json!({"token": started["env"][APP_TOKEN_VAR], "tools": app_socket::LAUNCH_TOOLS,
+                        "message": {"jsonrpc": "2.0", "id": 1, "method": "launch", "params": {"name": "nexus"}}});
+    let server = nexus_task::spawn_blocking(move || app_socket::relay(&address, &launch, REPLY_WAIT))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let server: Value = serde_json::from_str(server.trim()).unwrap_or_else(|e| panic!("{e}"));
+    read_log(&app, &mut view).await;
+    until(&mut heard, &mut view, |v| v.turn_ends() == 1).await;
+    assert_eq!(ends(&view), ["completed"], "{status}");
+    let log = json!(view.events.values().collect::<Vec<_>>()).to_string();
+
+    app.close();
+    assert_eq!(local.stop().await, Ok(true));
+    drop(_stop);
+    let _ = std::fs::remove_dir_all(&root);
+    (started, server["result"]["env"].clone(), log)
+}
+
+const TOOLS_OFF: &str = "Nexus did not give its tools a key, so they are off for this session. Claude Code works.";
+
+/// Gateway refuses the agent's tools key: the agent runs without the tools that need Nexus. Neither the agent nor its
+/// built-in server holds the app's sign-in, and the session says so once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_tools_key_never_becomes_the_sign_in() {
+    use nexus_workbench::mcp_servers::{NEXUS_OFF_VAR, TOKEN_VAR};
+
+    let (a, b, c) = tokio::join!(started_after(401), started_after(403), started_after(429));
+    for (status, (agent, server, log)) in [(401, a), (403, b), (429, c)] {
+        assert!(
+            !agent.to_string().contains(APP_TOKEN),
+            "{status}: the agent holds the sign-in"
+        );
+        assert!(
+            !server.to_string().contains(APP_TOKEN),
+            "{status}: the tools hold the sign-in"
+        );
+        assert!(server.get(TOKEN_VAR).is_none(), "{status}: {server}");
+        assert_eq!(server[NEXUS_OFF_VAR], "1", "{status}: {server}");
+        assert_eq!(log.matches(TOOLS_OFF).count(), 1, "{status}: {log}");
+    }
+}
+
+/// A Gateway that does not have the route yet: the tools work as they did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gateway_without_tools_keys_keeps_the_nexus_tools() {
+    use nexus_workbench::mcp_servers::TOKEN_VAR;
+
+    let (_, server, log) = started_after(404).await;
+    assert_eq!(server[TOKEN_VAR], APP_TOKEN, "{server}");
+    assert!(!log.contains(TOOLS_OFF), "{log}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

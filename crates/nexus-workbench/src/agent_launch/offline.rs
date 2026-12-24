@@ -11,6 +11,7 @@ use nexus_client::{Client, agents};
 use super::{StartError, SubscriptionAdmission, local_subscription, reach, supports_local_subscription};
 use crate::driver::label;
 use crate::event::Via;
+use crate::mcp_servers::NexusOff;
 use crate::plan_rule::{KNOWN_WAIT, PlanRule};
 use crate::{Launch, LaunchRequest};
 
@@ -68,7 +69,7 @@ impl<F: FnOnce(&mut Launch)> OfflineStart<'_, F> {
         }
         let admission = SubscriptionAdmission::nexus_off();
         let mut launch = local_subscription(admission, &request, self.program, env, self.configure).await?;
-        launch.session_mcp.nexus_off = true;
+        launch.session_mcp.nexus_off = Some(NexusOff::Unreachable);
         Ok(launch)
     }
 
