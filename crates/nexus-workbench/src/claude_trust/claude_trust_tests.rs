@@ -20,7 +20,6 @@ fn the_unanswered_notice_reads_back_with_what_it_found() {
             let file = "x".to_string();
             vec![things::Source { file, folder }.whole(Kind::Skill, "x", b"x"); 3]
         },
-        turned_on: |_| Some(BTreeSet::from(["x".to_string()])),
         ..CLAUDE
     };
     let text = limited(&limiter, place, &[]).flatten().expect("the notice");
