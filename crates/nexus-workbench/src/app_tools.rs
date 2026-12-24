@@ -29,7 +29,8 @@ pub fn pull_watch_tool_definitions() -> Vec<Value> {
     vec![
         json!({"name": PULL_WATCH_TOOL_NAMES[0],
             "description": "Watch this session's pull request, and get a message when a check fails, all checks pass, \
-                a review or comment arrives, a merge conflict appears, or it merges or closes (which ends the watch). The \
+                a review or comment by someone who can write to the repository arrives, a merge conflict appears, or it \
+                merges or closes (which ends the watch). The \
                 message comes as a new turn after the current one, never in the middle of it. Every change sends a \
                 message, for as long as the watch runs. It works only while the person has \"Watch pull requests\" \
                 on in Nexus's settings; with it off, the call is refused. Sessions on a remote machine, and computers \
