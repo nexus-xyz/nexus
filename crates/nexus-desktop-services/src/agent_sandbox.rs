@@ -117,11 +117,11 @@ pub fn serve() -> Option<i32> {
         return Some(code);
     }
     #[cfg(target_os = "macos")]
-    crate::local_acp::install_registry_acl_check();
+    nexus_desktop_core::local_acp::install_registry_acl_check();
     #[cfg(target_os = "linux")]
     if crate::config::local_acp_enabled() {
         nexus_workbench::local_acp::install_launch_setup(
-            crate::local_acp::check_launch_policy,
+            nexus_desktop_core::local_acp::check_launch_policy,
             crate::local_acp::prepare_cli_config,
         );
     }
@@ -129,6 +129,6 @@ pub fn serve() -> Option<i32> {
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "agent_sandbox_tests.rs"]
 mod tests;

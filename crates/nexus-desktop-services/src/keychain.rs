@@ -80,7 +80,7 @@ fn sealed(own: Vault) -> Vault {
             );
             return own;
         }
-        if let Err(error) = crate::agent_sandbox::close_folders(&nexus_desktop_core::agent_sandbox::Plan {
+        if let Err(error) = nexus_host::agent_sandbox::close_folders(&nexus_desktop_core::agent_sandbox::Plan {
             closed: vec![dir.clone()],
             ..Default::default()
         }) {

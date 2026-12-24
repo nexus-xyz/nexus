@@ -31,6 +31,7 @@ import {
   OPERATIONS,
   type Operations,
   PROTOCOL_VERSION,
+  type SchedulesChanged,
   type Seq,
   type ServerHello,
   type SessionChanges,
@@ -102,7 +103,7 @@ export type Status =
 
 /** Calls about the connection they go out on. On the next one they mean something else, or nothing. */
 const OF_ONE_CONNECTION = new Set<string>([
-  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchAgents", "watchMachines", "watchProjects",
+  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchAgents", "watchMachines", "watchProjects", "watchSchedules",
   "watchSession", "watchSessionChanges", "watchSessions", "watchTerminal",
 ] satisfies OperationName[]);
 const READS = new Set<string>(
@@ -211,6 +212,11 @@ export class Client {
   /** Watches the person's cloud machines. Only on a server with the `machines` feature. */
   watchMachines(onItem: (item: WatchItem<MachinesChanged>) => void): Watch {
     return this.#watch(onItem, (give) => ({ call: "watchMachines", push: "machinesChanged", args: {}, give }));
+  }
+
+  /** Watches the scheduled sessions of the engine's computer. */
+  watchSchedules(onItem: (item: WatchItem<SchedulesChanged>) => void): Watch {
+    return this.#watch(onItem, (give) => ({ call: "watchSchedules", push: "schedulesChanged", args: {}, give }));
   }
 
   /** Watches the coding agents of a server. Each push brings them all. */

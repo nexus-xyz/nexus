@@ -29,6 +29,10 @@ name = "fake-codex"
 path = "../nexus-workbench/src/bin/fake-codex.rs"
 test = false
 
+[features]
+# What the tests of a program that uses this crate wait for and read (src/custom_agents/).
+test-support = []
+
 [dependencies]
 nexus-task = { path = "../nexus-task" }
 nexus-credentials.workspace = true
@@ -41,8 +45,8 @@ nexus-protocol = { path = "../nexus-protocol" }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 # The agent sandbox (src/agent_sandbox.rs): the restricted token and the Job Object on Windows, `PR_SET_DUMPABLE` on Linux.
 nexus-process-tree = { path = "../nexus-process-tree" }
-# The sandbox's warnings, which reach Nexus for desktop's own log.
-log = "=0.4.35"
+# A custom agent's icon (src/custom_agents/).
+nexus-session-types.workspace = true
 # The pull request watch and its tools, which the app's service runs while no app is connected (`src/pull_watch.rs`).
 nexus-pull-requests = { path = "../nexus-pull-requests" }
 # Which calls are the person using the machine (`activity::background`), shared with the desktop app's cloud machines.
@@ -74,9 +78,11 @@ toml = { version = "=1.1.8", default-features = false, features = ["std", "parse
 tempfile = "=3.27.0"
 # Project memory (src/project_memory): the record of each write sent, and its note IDs. The workbench's versions.
 rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }
-uuid = { version = "=1.28.0", features = ["v5", "v7"] }
+uuid = { version = "=1.28.0", features = ["v4", "v5", "v7"] }
 # A project note's version names its note and its cache (src/project_memory/request.rs), as Desktop's does.
 sha2.workspace = true
+# The custom agents' log lines (src/custom_agents/), which the desktop app writes to its log. The app's version.
+log = { version = "=0.4.35", features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 # The root warning (geteuid), the machine's name (gethostname), `stop` (kill), the boot service's user (getuid).
@@ -92,6 +98,9 @@ nix = { version = "=0.31.3", default-features = false, features = ["fs"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 # The agent sandbox opens Claude Code's settings without blocking on a pipe (src/agent_sandbox/claude_settings.rs).
 libc = "=0.2.191"
+# Claude Code's managed settings, which an administrator sets through the Mac's preferences (the sandbox, too).
+objc2 = "0.6.3"
+objc2-foundation = "0.3.2"
 
 [dev-dependencies]
 # Paused time: src/server.rs's write stall tests run their 30 seconds at once.

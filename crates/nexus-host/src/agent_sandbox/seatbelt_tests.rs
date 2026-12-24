@@ -102,7 +102,7 @@ fn assert_registry_is_closed(home: &Path) {
     let work = home.join("work");
     fs::create_dir(&work).expect("create working directory");
     fs::write(work.join("input"), "working directory\n").expect("write working file");
-    let registry = home.join(".nexus/local-acp");
+    let registry = nexus_desktop_core::local_acp::dir(home);
     fs::create_dir_all(&registry).expect("create registry folder");
     let database = registry.join("profiles.sqlite3");
     fs::write(&database, "approval\n").expect("write registry fixture");
@@ -150,8 +150,11 @@ fn assert_registry_is_closed(home: &Path) {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(fs::read_to_string(work.join("result")).unwrap(), "working directory\n");
-        assert_eq!(fs::read_to_string(&database).unwrap(), "approval\n");
+        assert_eq!(
+            fs::read_to_string(work.join("result")).expect("read fixture"),
+            "working directory\n"
+        );
+        assert_eq!(fs::read_to_string(&database).expect("read fixture"), "approval\n");
         assert!(!registry.join("new").exists());
     }
 }

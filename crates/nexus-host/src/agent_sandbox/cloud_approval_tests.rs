@@ -73,7 +73,7 @@ fn cloud_approval_does_not_start_with_the_windows_sandbox_on() {
         return run_desktop(TEST);
     }
     nexus_workbench::agent_sandbox::install(wrap, classify);
-    let home = home().expect("fixture home");
+    let home = places().home.expect("fixture home");
     let marker = home.join("started");
     let mut env: std::collections::HashMap<_, _> = std::env::vars().collect();
     env.insert(MARKER.into(), marker.to_string_lossy().into_owned());

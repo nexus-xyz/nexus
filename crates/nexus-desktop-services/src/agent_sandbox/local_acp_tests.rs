@@ -102,7 +102,7 @@ fn fixture_policy() -> Result<(), String> {
         managed: nexus_client::config::load_managed_config(&file),
         ..Default::default()
     };
-    crate::local_acp::allows_unmanaged_launch(&policy, &file, &file)
+    nexus_desktop_core::local_acp::allows_unmanaged_launch(&policy, &file, &file)
         .then_some(())
         .ok_or_else(|| UNAVAILABLE.into())
 }

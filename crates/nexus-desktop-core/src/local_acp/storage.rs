@@ -13,32 +13,33 @@ use nexus_workbench::acp_profile::registry_files::{
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{DATABASE_ERROR, IDENTITY_ERROR};
-use crate::paths;
+use super::{DATABASE_ERROR, IDENTITY_ERROR, Registry};
 
-pub fn installation(data: &Path) -> Result<Uuid, String> {
-    let home = paths::local_acp_home().ok_or(IDENTITY_ERROR)?;
-    installation_in(&installation_directory(&home, data, true)?)
+impl Registry {
+    pub fn installation(&self, data: &Path) -> Result<Uuid, String> {
+        let home = self.home.as_deref().ok_or(IDENTITY_ERROR)?;
+        installation_in(&installation_directory(home, data, true)?)
+    }
+
+    /// Verify the current identity without recreating missing installation data.
+    pub fn current_installation(&self, data: &Path) -> Result<Uuid, String> {
+        let home = self.home.as_deref().ok_or(IDENTITY_ERROR)?;
+        let dir = installation_directory(home, data, false)?;
+        read_id(&dir).map_err(|_| IDENTITY_ERROR.into())
+    }
+
+    pub fn profile_database(&self) -> Result<PathBuf, &'static str> {
+        profile_database_path(self.home.as_deref().ok_or(DATABASE_ERROR)?, true)
+    }
+
+    pub fn existing_profile_database(&self) -> Result<PathBuf, &'static str> {
+        profile_database_path(self.home.as_deref().ok_or(DATABASE_ERROR)?, false)
+    }
 }
 
-/// Verify the current identity without recreating missing installation data.
-pub fn current_installation(data: &Path) -> Result<Uuid, String> {
-    let home = paths::local_acp_home().ok_or(IDENTITY_ERROR)?;
-    let dir = installation_directory(&home, data, false)?;
-    read_id(&dir).map_err(|_| IDENTITY_ERROR.into())
-}
-
-pub fn profile_database() -> Result<PathBuf, &'static str> {
-    profile_database_path(&paths::local_acp_home().ok_or(DATABASE_ERROR)?, true)
-}
-
-pub fn existing_profile_database() -> Result<PathBuf, &'static str> {
-    profile_database_path(&paths::local_acp_home().ok_or(DATABASE_ERROR)?, false)
-}
-
-pub(super) fn profile_database_path(home: &Path, create: bool) -> Result<PathBuf, &'static str> {
+pub fn profile_database_path(home: &Path, create: bool) -> Result<PathBuf, &'static str> {
     let home = home.canonicalize().map_err(|_| DATABASE_ERROR)?;
-    let registry = paths::local_acp_dir(&home);
+    let registry = super::dir(&home);
     prepare_registry(&home, &registry, create).map_err(|_| DATABASE_ERROR)?;
     let path = registry.join("profiles.sqlite3");
     check_profile_database(&path, create).map_err(|_| DATABASE_ERROR)?;
@@ -53,7 +54,7 @@ pub(super) fn profile_database_path(home: &Path, create: bool) -> Result<PathBuf
     Ok(path)
 }
 
-pub(super) fn installation_directory(home: &Path, data: &Path, create: bool) -> Result<PathBuf, String> {
+pub fn installation_directory(home: &Path, data: &Path, create: bool) -> Result<PathBuf, String> {
     let resolved_home = home.canonicalize().map_err(|_| IDENTITY_ERROR)?;
     let data = std::path::absolute(data).map_err(|_| IDENTITY_ERROR)?;
     #[cfg(target_os = "macos")]
@@ -75,7 +76,7 @@ pub(super) fn installation_directory(home: &Path, data: &Path, create: bool) -> 
     let hash = Sha256::digest(data.as_os_str().as_encoded_bytes());
     let name: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
 
-    let registry = paths::local_acp_dir(&resolved_home);
+    let registry = super::dir(&resolved_home);
     prepare_registry(&resolved_home, &registry, create)?;
     let dir = registry.join(name);
     prepare_private_directory(&dir, create)?;
@@ -99,7 +100,7 @@ fn prepare_registry(home: &Path, path: &Path, create: bool) -> Result<(), String
     #[cfg(target_os = "macos")]
     {
         check_directory_acl(nexus, AclPolicy::NoExtendedAcl).map_err(|_| IDENTITY_ERROR)?;
-        nexus_host::agent_sandbox::check_reopened_nexus_folders(nexus, false).map_err(|_| IDENTITY_ERROR)?;
+        crate::agent_sandbox::folders::check_reopened(nexus, false).map_err(|_| IDENTITY_ERROR)?;
     }
     prepare_private_directory(path, create)
 }
@@ -134,7 +135,7 @@ fn prepare_private_directory(path: &Path, create: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn installation_in(dir: &Path) -> Result<Uuid, String> {
+pub fn installation_in(dir: &Path) -> Result<Uuid, String> {
     let path = dir.join("installation");
     match read_id(dir) {
         Ok(id) => return Ok(id),

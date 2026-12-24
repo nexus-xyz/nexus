@@ -64,6 +64,8 @@ Workbench defines `SessionIdentity` and uses the custom variant to select a prof
 On Linux, the dedicated [local runtime](runtime.rs) starts and resumes sessions.
 Its process handle accepts prompts, interrupts and approval responses.
 Custom history returns `CustomThread` and `CustomEvent` from the separate store.
+The review of a proposal, the approved list of the signed-in account and its live processes are in `nexus-host`'s [custom agents](../../../nexus-host/src/custom_agents.rs).
+Desktop builds them with its own account. A host builds none, so it keeps refusing custom profiles.
 Custom threads store creation and activity times, archive and pin flags, and an optional name.
 Desktop projects custom history for transcript reads through its local session layer.
 The layer also dispatches starts, messages, interrupts, stops, approval responses and session updates.

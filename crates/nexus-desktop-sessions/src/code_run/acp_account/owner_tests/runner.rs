@@ -14,12 +14,11 @@ impl RunnerFixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("runner data directory");
         let data = dir.path().to_path_buf();
-        let (runner, _) =
-            CodeRunner::start_in_with_acp(data.clone(), GATEWAY, SCOPE, test_loops(&data), |data, _, composer| {
-                Ok(Arc::new(Fixture::new_adapter(data, composer)))
-            })
-            .expect("open the runner")
-            .expect("take the workbench store");
+        let (runner, _) = CodeRunner::start_in_with_acp(data.clone(), GATEWAY, SCOPE, test_loops(&data), |data, _| {
+            Ok(Arc::new(Fixture::new_adapter(data).0))
+        })
+        .expect("open the runner")
+        .expect("take the workbench store");
         let (gateway, _) = Gateway::for_authenticated_view_test_at(runtime(), GATEWAY, "fake-initial");
         let account = Account::from_json(&serde_json::json!({
             "tenant": { "slug": "same-organization", "id": "stable-organization", "kind": "personal" },
@@ -51,13 +50,13 @@ impl RunnerFixture {
     async fn bind(&self) {
         self.runner
             .set_acp_proposal_account(&self.account, GATEWAY, Some(self.credential()));
-        timeout(LIMIT, self.adapter().runtime_owner.activated.notified())
+        timeout(LIMIT, self.adapter().test_activated())
             .await
             .expect("admit the account");
     }
 
     fn assert_unbound(&self) {
-        assert!(self.adapter().control.lock().expect("read binding").account.is_none());
+        assert!(self.adapter().test_epoch().is_none());
         assert!(self.runner.host.local_acp_owner(|_, _| ()).is_err());
     }
 }
@@ -90,15 +89,15 @@ async fn a_token_change_withdraws_the_old_owner_and_starts_the_drain() {
     let fixture = RunnerFixture::new();
     fixture.bind().await;
     let adapter = fixture.adapter();
-    let old = adapter.control.lock().expect("read the original owner").epoch;
-    timeout(LIMIT, adapter.runtime_owner.draining.notified())
+    let old = adapter.test_epoch().expect("read the original owner");
+    timeout(LIMIT, adapter.test_draining())
         .await
         .expect("the original activation drained");
     fixture.gateway.test_set_token(Some("fake-renewed".into()));
     assert!(fixture.runner.host.local_acp_owner(|_, _| ()).is_err());
 
     fixture.bind().await;
-    timeout(LIMIT, adapter.runtime_owner.draining.notified())
+    timeout(LIMIT, adapter.test_draining())
         .await
         .expect("binding the renewed credential starts a new drain");
     fixture
@@ -106,7 +105,7 @@ async fn a_token_change_withdraws_the_old_owner_and_starts_the_drain() {
         .host
         .local_acp_owner(|_, _| ())
         .expect("admit the renewed credential");
-    assert_ne!(adapter.control.lock().expect("read the replacement owner").epoch, old);
+    assert_ne!(adapter.test_epoch().expect("read the replacement owner"), old);
 }
 
 #[tokio::test]
