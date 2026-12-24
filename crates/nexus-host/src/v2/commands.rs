@@ -216,6 +216,8 @@ enum Held {
     Folder(String),
     /// Of one terminal.
     Terminal(String),
+    /// Of the agents of this computer.
+    Agents,
 }
 
 pub(super) struct Runs {
@@ -239,6 +241,8 @@ impl Running {
         } else if ON_TERMINAL.contains(&name) {
             let terminal = call.args.get("terminal").and_then(Value::as_str);
             terminal.map(|terminal| Held::Terminal(terminal.to_owned()))
+        } else if agents::COMMANDS.contains(&name) {
+            Some(Held::Agents)
         } else if is_command(name) && !SLOW.contains(&name) && !agent_work::SLOW.contains(&name) {
             session.map(Held::Log)
         } else {
@@ -276,6 +280,16 @@ impl Running {
     /// Until every call to `terminal` has its answer.
     pub(super) async fn answered_in_terminal(&self, terminal: &str) {
         self.none(Held::Terminal(terminal.to_owned())).await;
+    }
+
+    /// Until every change of the agents has its answer.
+    pub(super) async fn answered_on_agents(&self) {
+        self.none(Held::Agents).await;
+    }
+
+    /// A read of the agents: its first push says that they are read.
+    pub(super) fn starts_on_agents(&self) -> Runs {
+        self.holds(Some(Held::Agents))
     }
 
     async fn none(&self, held: Held) {

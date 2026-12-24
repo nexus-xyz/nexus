@@ -417,7 +417,10 @@ pub(crate) async fn serve<Si, St>(
                             } else {
                                 // Each call runs on its own, so one that waits holds back no other.
                                 nexus_task::spawn(async move {
-                                    let runs = client.holds_for_ui(&call);
+                                    let runs = match call.call == ops::CheckAgents::INFO.name {
+                                        true => Some(client.running.starts_on_agents()),
+                                        false => client.holds_for_ui(&call),
+                                    };
                                     let id = call.id;
                                     let frame = answered(id, client.answer(call).await);
                                     let _ = outbox.send(Out::answer(frame)).await;

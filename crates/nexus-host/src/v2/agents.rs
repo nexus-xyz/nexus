@@ -39,6 +39,8 @@ pub(super) use sign_in::{COMMANDS, Login, offered};
 const FRESH: Duration = Duration::from_secs(60);
 /// How often the agents are read while an app watches.
 const EVERY: Duration = Duration::from_secs(5 * 60);
+/// The longest that a watch waits for the answer to a call. A sign-out or a reset can take longer.
+const HOLD: Duration = Duration::from_secs(5);
 
 /// Why the agents are read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -426,6 +428,8 @@ pub(super) async fn watch(client: &Client, call: Call, pushes: &Pushes) -> Resul
     known.refresh(server, here(server), Ask::Watch, FRESH);
     let mut sent: Option<Vec<AgentStatus>> = None;
     loop {
+        // An app gets the answer to its call before what the call did.
+        let _ = tokio::time::timeout(HOLD, client.running.answered_on_agents()).await;
         moves.mark_unchanged();
         if let Err(error) = client.reachable() {
             return Err(pushes.end(error).await);

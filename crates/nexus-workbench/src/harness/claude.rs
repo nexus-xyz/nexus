@@ -9,7 +9,7 @@ use super::{
     McpStatus, ModeSettings, NativeCommands, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts,
     SessionFeatures, effort_under,
 };
-use crate::agent_login::{Mode, Way};
+use crate::agent_login::Way;
 use crate::driver::{Protocol, Start, semver};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
 use crate::mcp_servers::{self, McpServer, Values};

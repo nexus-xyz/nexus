@@ -52,7 +52,7 @@ pub(in super::super) struct Login {
     pub(in super::super) agent: SessionAgent,
     /// None: the agent's own.
     pub(in super::super) account: Option<String>,
-    pub(super) dir: Option<PathBuf>,
+    pub(in super::super) dir: Option<PathBuf>,
     /// A known email, which the agent can fill in.
     pub(super) email: Option<String>,
     pub(in super::super) mode: Mode,
@@ -177,7 +177,7 @@ impl Agents {
     }
 
     /// Follows a login to its end. The caller put the [`SignIn`] in its place.
-    async fn signs_in(self, server: Arc<Server>, login: Login, cancel: Arc<Notify>) {
+    async fn runs(self, server: Arc<Server>, login: Login, cancel: Arc<Notify>) {
         let agent = login.agent;
         let (runner, events) = self.programs.sign_in(&server, login.clone());
         self.sign_in_of(agent, |sign_in| sign_in.runner = Some(runner));
@@ -515,7 +515,7 @@ impl Client {
             email,
             mode,
         };
-        nexus_task::spawn(known.clone().signs_in(self.server.clone(), login, cancel));
+        nexus_task::spawn(known.clone().runs(self.server.clone(), login, cancel));
         ok::<ops::SignInAgent>(&SignInAgentAnswer { sign_in: id })
     }
 
