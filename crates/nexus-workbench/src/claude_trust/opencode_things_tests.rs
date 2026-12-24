@@ -53,6 +53,5 @@ fn what_runs_or_allows_is_a_thing() {
             Kind::Plugin
         ]
     );
-    assert_eq!(plugins(&things).len(), 1);
     std::fs::remove_dir_all(dir).ok();
 }

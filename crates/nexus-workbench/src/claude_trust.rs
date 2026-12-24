@@ -45,8 +45,8 @@
 //! OpenCode sessions take the same answer ([`opencode_launch`]). OpenCode loads a repository's `opencode.json`,
 //! `opencode.jsonc` and `.opencode/` folder by default: MCP servers, plugins and custom tools that run code as the
 //! session starts. A limited OpenCode session starts with `OPENCODE_DISABLE_PROJECT_CONFIG=1`, which skips the project's
-//! config files and its `.opencode/` folders while the person's own config still loads. Its plugins need more than that:
-//! see [`opencode_things`].
+//! config files and its `.opencode/` folders while the person's own config still loads. It does not keep the plugins
+//! out: see [`opencode_things`].
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

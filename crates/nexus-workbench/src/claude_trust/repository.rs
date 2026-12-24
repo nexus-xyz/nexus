@@ -38,11 +38,6 @@ impl Repository {
             remote,
         }
     }
-
-    /// The name that what is allowed is kept under.
-    pub(crate) fn name(&self) -> &str {
-        self.remote.as_deref().unwrap_or(&self.folder)
-    }
 }
 
 /// The main checkout of the repository or worktree at `top`: `top` itself in the main checkout. None for a `.git` file

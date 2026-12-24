@@ -1,10 +1,8 @@
 //! What a project's OpenCode config turns on by itself ([`super::things`]).
 //!
-//! OpenCode cannot leave out one thing of a project. `OPENCODE_DISABLE_PROJECT_CONFIG=1` leaves out all of its config,
-//! but for its plugins: OpenCode 1.18.34 runs `.opencode/plugin/*` with that variable set too, at the first message of
-//! an `opencode acp` session (checked with an empty home and no network; its second plugin loader does not read the
-//! variable). So a session whose project config must stay off does not start while the project has plugins
-//! ([`plugins`]).
+//! `OPENCODE_DISABLE_PROJECT_CONFIG=1` leaves out all of a project's config, but for its plugins: OpenCode 1.18.34 runs
+//! `.opencode/plugin/*` with that variable set too, at the first message of an `opencode acp` session (checked with an
+//! empty home and no network; its second plugin loader does not read the variable).
 
 use std::path::{Path, PathBuf};
 
@@ -89,11 +87,6 @@ pub(crate) fn things(folder: &Path) -> Vec<Thing> {
         }
     }
     found
-}
-
-/// The project's plugins among `things`, which OpenCode runs whatever the launch says.
-pub(crate) fn plugins(things: &[Thing]) -> Vec<&Thing> {
-    things.iter().filter(|thing| thing.kind == Kind::Plugin).collect()
 }
 
 /// Every file below `dir`. A folder that cannot be read, or is too deep, stands for itself.
