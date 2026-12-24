@@ -58,6 +58,7 @@ const OFFERED: &[&str] = &[
     ops::CloseTerminal::INFO.name,
     ops::RunAppAction::INFO.name,
     ops::UndoAppAction::INFO.name,
+    ops::UpdateEngineSettings::INFO.name,
 ];
 
 /// The app actions. They name no session.
@@ -146,6 +147,8 @@ fn lane(call: &Call) -> String {
         "project commands".to_owned()
     } else if ACTIONS.contains(&call.call.as_str()) {
         "actions".to_owned()
+    } else if call.call == ops::UpdateEngineSettings::INFO.name {
+        "settings".to_owned()
     } else if agents::COMMANDS.contains(&call.call.as_str()) {
         // A cancel names its sign-in alone, so it never waits behind a slow change of the agent.
         format!("agent\n{}\n{}", field("agent"), field("signIn"))
@@ -418,6 +421,9 @@ impl Client {
             // Before the key: this refusal is no answer to keep.
             self.offers_actions(&call.call)?;
         }
+        if call.call == ops::UpdateEngineSettings::INFO.name {
+            self.settings_here(&call.call)?;
+        }
         if agents::COMMANDS.contains(&call.call.as_str()) && !agents::offered(&self.server, self.peer) {
             return Err(ErrorObject::new(
                 "unknown_call",
@@ -624,6 +630,7 @@ impl Client {
             name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
             name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,
             name if name == ops::UndoAppAction::INFO.name => self.undo_action(call).await,
+            name if name == ops::UpdateEngineSettings::INFO.name => self.change_engine_settings(call).await,
             name => Err(ErrorObject::new(
                 "unknown_call",
                 format!("This Nexus host does not offer {name}."),

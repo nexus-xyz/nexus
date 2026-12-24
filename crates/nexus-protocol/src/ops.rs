@@ -9,6 +9,7 @@ use crate::agent_work::*;
 use crate::agents::*;
 use crate::args::*;
 use crate::delete_file::*;
+use crate::engine_settings::*;
 use crate::extras::*;
 use crate::folders::*;
 use crate::machines::*;
@@ -152,6 +153,7 @@ const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
 const PROJECTS: Option<&str> = Some("projects");
 const MACHINES: Option<&str> = Some("machines");
+const ENGINE_SETTINGS: Option<&str> = Some("engineSettings");
 const SCHEDULES: Option<&str> = Some("schedules");
 const AGENTS: Option<&str> = Some("agents");
 const AGENT_ACCOUNTS: Option<&str> = Some("agentAccounts");
@@ -212,6 +214,14 @@ operations! {
     /// Takes a project off the list and archives its sessions. Its folder stays.
     RemoveProject = "removeProject" (RemoveProjectArgs => Empty) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: true, pushes: []
+    }
+    /// What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools.
+    GetEngineSettings = "getEngineSettings" (Empty => EngineSettings) {
+        scope: None, level: Internal, servers: Engine, feature: ENGINE_SETTINGS, changes_state: false, pushes: []
+    }
+    /// Changes some of these settings. It keeps every setting that the call leaves out.
+    UpdateEngineSettings = "updateEngineSettings" (UpdateEngineSettingsArgs => EngineSettings) {
+        scope: None, level: Internal, servers: Engine, feature: ENGINE_SETTINGS, changes_state: true, pushes: []
     }
     /// The scheduled sessions of the engine's computer.
     ListSchedules = "listSchedules" (Empty => ListSchedulesAnswer) {

@@ -18,6 +18,7 @@
 //! - [`agents`]: the coding agents of a server, their accounts and what is left of their plans.
 //! - [`extras`]: large saves, a session's pull requests and its project's commands.
 //! - [`facts`]: small facts of rows, prompts and streamed text.
+//! - [`engine_settings`]: what the person set for the engine of their computer.
 //! - [`pull_requests`]: a pull request as its code host has it now, and what the person does on it.
 //! - [`folders`]: the folders of the engine's computer.
 //! - [`machines`]: the cloud machines that sessions run on.
@@ -37,6 +38,7 @@ pub mod compat;
 pub mod conformance;
 pub mod delete_file;
 pub mod details;
+pub mod engine_settings;
 pub mod envelope;
 pub mod error;
 pub mod extras;

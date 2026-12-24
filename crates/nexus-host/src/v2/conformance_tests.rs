@@ -9,6 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures::stream::{SplitSink, SplitStream};
 use futures::{FutureExt, SinkExt, StreamExt};
+use nexus_desktop_core::settings_file::SettingsFile;
 use nexus_protocol::conformance::{AsyncTarget, Received, Scenario, Setup, Step, Vars, bundled, play};
 use nexus_protocol::hello::Limits;
 use nexus_workbench::api::Api;
@@ -27,6 +28,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
 use super::bare_machine::BareMachine;
+use crate::engine_settings::EngineSettings;
 use crate::gateway::{HeadlessHost, HeadlessMachine};
 use crate::provision::Places;
 use crate::server::{HostInfo, Hub, PROTOCOL, Peer, Server, serve_socket};
@@ -381,6 +383,16 @@ impl Host {
         }
     }
 
+    /// Gives the service the settings that the person's apps share. Answers their file.
+    pub(super) fn keeps_settings(&self, policy: fn() -> nexus_desktop_core::policy::Policy) -> SettingsFile {
+        let file = SettingsFile {
+            path: self.root.path().join("settings.json"),
+        };
+        let settings = EngineSettings::new(file.clone(), self.root.path().to_path_buf()).with_policy(policy);
+        self.server.local.as_ref().expect("the service").set_settings(settings);
+        file
+    }
+
     /// Makes it the service on a person's computer that nobody signed in.
     pub(super) fn signs_out(&mut self) {
         let server = Arc::get_mut(&mut self.server).expect("no client yet");
@@ -673,6 +685,11 @@ fn the_host_plays_every_scenario_it_offers() {
         scenario.steps = without_older(scenario.steps);
         on_a_still_clock(async {
             let mut host = Host::new(scenario.setup.token.as_deref().unwrap_or("the-token"));
+            if scenario.name == "engine-settings" {
+                // A cloud machine has none of these settings.
+                host.signs_out();
+                host.keeps_settings(nexus_desktop_core::policy::Policy::default);
+            }
             if scenario.name == "schedules" {
                 host.install_claude();
             }
