@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     path::Path,
     pin::pin,
     sync::{
@@ -9,8 +10,14 @@ use std::{
 };
 
 use nexus_desktop_gateway::{Gateway, account::AccountGateway, backend::ExecutionAuthority};
-use nexus_workbench::{Config, acp_profile::LocalProfile, app_actions::acp_setup::Review, local_acp::SessionIdentity};
+use nexus_workbench::{
+    Config,
+    acp_profile::{LocalProfile, Profile, ProfileId, Profiles},
+    app_actions::acp_setup::Review,
+    local_acp::{LOCAL_ONLY, SessionIdentity},
+};
 use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
+use uuid::Uuid;
 
 use super::*;
 
@@ -25,15 +32,18 @@ pub(in crate::code_run) struct Fixture {
     pub(in crate::code_run) wb: Workbench,
     authority: Arc<AtomicU64>,
     account: AccountGateway,
+    policy: Arc<AtomicBool>,
     id: ProfileId,
 }
 
 impl Fixture {
-    fn new_adapter(data: &Path, composer: crate::code_run::mcp_setup::Slot) -> Adapter {
+    /// An adapter over the test's own registry, and the switch of the managed policy it reads.
+    fn new_adapter(data: &Path) -> (Adapter, Arc<AtomicBool>) {
         std::fs::create_dir_all(crate::paths::test_root().join("home")).expect("create the fixture registry home");
-        let mut adapter = Adapter::new(data.to_path_buf(), composer);
-        adapter.runtime_owner.test_policy = Some(AtomicBool::new(true));
-        adapter
+        let policy = Arc::new(AtomicBool::new(true));
+        let allowed = policy.clone();
+        let adapter = Adapter::new(setup(data, Arc::new(move || allowed.load(Ordering::SeqCst))));
+        (adapter, policy)
     }
 
     pub(in crate::code_run) async fn new() -> Self {
@@ -45,7 +55,7 @@ impl Fixture {
     ) -> Self {
         let dir = tempfile::tempdir().expect("create a profile fixture directory");
         let mut host = crate::code_run::fixture_host(Arc::new(|| None));
-        let adapter = Self::new_adapter(dir.path(), host.mcp_setup.clone());
+        let (adapter, policy) = Self::new_adapter(dir.path());
         host.acp_proposals = Ok(Arc::new(adapter));
         *host.scope.write().expect("set fixture scope") = SCOPE.into();
         let host = Arc::new(host);
@@ -64,6 +74,7 @@ impl Fixture {
             wb,
             authority: Arc::new(AtomicU64::new(0)),
             account: AccountGateway::fixture(Arc::new(Gateway::for_view_test_at(crate::code_run::runtime(), GATEWAY))),
+            policy,
             id: ProfileId::generate(),
         };
         fixture
@@ -71,7 +82,7 @@ impl Fixture {
             .await
             .expect("first account task")
             .expect("activate first account");
-        fixture.owner().draining.notified().await;
+        fixture.adapter().test_draining().await;
         let id = fixture.id;
         fixture
             .adapter()
@@ -95,15 +106,7 @@ impl Fixture {
     }
 
     pub(in crate::code_run) fn disallow_by_policy(&self) {
-        self.owner()
-            .test_policy
-            .as_ref()
-            .unwrap()
-            .store(false, Ordering::SeqCst);
-    }
-
-    fn owner(&self) -> &Owner {
-        &self.adapter().runtime_owner
+        self.policy.store(false, Ordering::SeqCst);
     }
 
     pub(in crate::code_run) fn switch(&self, person: &str) -> JoinHandle<Result<(), String>> {
@@ -112,14 +115,20 @@ impl Fixture {
 
     fn binding(&self, scope: &str, person: &str) -> AccountBinding {
         let authority_epoch = self.authority.fetch_add(1, Ordering::SeqCst) + 1;
-        AccountBinding {
-            scope: scope.into(),
-            user: local_acp::person_id(person),
-            organization: "stable-organization".into(),
-            composer_account: self.account.clone(),
-            execution: ExecutionAuthority::from_read(self.authority.clone(), authority_epoch),
-            installation: None,
-        }
+        self.binding_at(authority_epoch, scope, person)
+    }
+
+    fn binding_at(&self, authority_epoch: u64, scope: &str, person: &str) -> AccountBinding {
+        AccountBinding::new(
+            scope.into(),
+            local_acp::person_id(person),
+            "stable-organization".into(),
+            DesktopAccess {
+                composer: self.host.mcp_setup.clone(),
+                composer_account: self.account.clone(),
+                execution: ExecutionAuthority::from_read(self.authority.clone(), authority_epoch),
+            },
+        )
     }
 
     fn bind(&self, scope: &str, person: &str) -> JoinHandle<Result<(), String>> {
@@ -134,18 +143,24 @@ impl Fixture {
         nexus_task::spawn(adapter.clone().transition(self.wb.clone(), epoch))
     }
 
-    fn admitted(&self) -> Admitted {
-        let adapter = self.adapter();
-        let installation = adapter.checked_installation().expect("installation is available");
-        adapter.admission(installation).expect("current account is admitted")
+    fn admitted(&self) -> (Uuid, LocalScope) {
+        let (epoch, _, owner) = self.adapter().test_admitted().expect("current account is admitted");
+        (epoch, owner)
+    }
+
+    fn mount(&self) -> (AcpProposalSurface, mpsc::Receiver<()>) {
+        AcpProposalSurface::mount(self.adapter(), &tokio::runtime::Handle::current(), &self.wb)
+            .expect("mount review surface")
     }
 
     fn profile_path(&self) -> std::path::PathBuf {
-        local_acp::profile_database().expect("resolve fixture registry")
+        local_acp::registry()
+            .profile_database()
+            .expect("resolve fixture registry")
     }
 
     async fn wait_until_draining(&self) {
-        timeout(LIMIT, self.owner().draining.notified())
+        timeout(LIMIT, self.adapter().test_draining())
             .await
             .expect("account transition must reach the drain gate");
         assert!(self.host.local_acp_owner(|_, _| ()).is_err());
@@ -158,7 +173,7 @@ impl Fixture {
                 &tokio::runtime::Handle::current(),
                 |_, _| BTreeMap::new(),
                 move |_, _, owner, profiles| {
-                    assert_eq!(owner.user, crate::services::local_acp::person_id("account B"));
+                    assert_eq!(owner.user, local_acp::person_id("account B"));
                     assert!(profiles.get(id, owner).is_none());
                     profiles.insert(id, owner, profile("B"))?;
                     assert_eq!(profiles.get(id, owner).expect("read B's profile").profile().name(), "B");
@@ -190,7 +205,7 @@ async fn listing_drops_a_revoked_profile() {
     nexus_workbench::local_acp::install_launch_setup(|| Ok(()), || None);
     let fixture = Fixture::new().await;
     let adapter = fixture.adapter();
-    let (_surface, _receiver) = adapter.mount().expect("mount review surface");
+    let (_surface, _receiver) = fixture.mount();
     let authority = adapter.authority().expect("current review authority");
     let listed_as_launchable = || {
         let entries = fixture.host.approved_acp_profiles().expect("list approved profiles");
@@ -213,7 +228,7 @@ async fn listing_drops_a_revoked_profile() {
 
 #[tokio::test]
 async fn revocation_stops_only_the_revoked_profiles_live_session() {
-    use crate::code_run::acp_runs::tests::SessionFixture;
+    use crate::code_run::acp_sessions::tests::SessionFixture;
     use nexus_workbench::event::{TurnStatus, WbEvent};
     use nexus_workbench::store::custom::CustomEventBody;
 
@@ -226,7 +241,7 @@ async fn revocation_stops_only_the_revoked_profiles_live_session() {
     fixture.ask(&running_id).await;
 
     let adapter = fixture.bound.adapter().clone();
-    let (_surface, _receiver) = adapter.mount().expect("mount review surface");
+    let (_surface, _receiver) = fixture.bound.mount();
     let authority = adapter.authority().expect("current review authority");
     let target = adapter
         .revoke_target(&authority, revoked)
@@ -242,11 +257,16 @@ async fn revocation_stops_only_the_revoked_profiles_live_session() {
     .expect("join the revoke operation")
     .expect("revoke the profile");
 
-    {
-        let control = fixture.bound.adapter().control.lock().expect("read live runs");
-        assert!(!control.runs.contains_key(&stopped_id));
-        assert!(!control.runs[&running_id].is_finished());
-    }
+    let (epoch, _) = fixture.bound.admitted();
+    fixture
+        .bound
+        .adapter()
+        .with_runs(epoch, |runs| {
+            assert!(!runs.contains_key(&stopped_id));
+            assert!(!runs[&running_id].is_finished());
+            Ok(())
+        })
+        .expect("read live runs");
     let events = fixture
         .runner
         .events(stopped_id)
@@ -398,7 +418,7 @@ async fn panicking_callbacks_do_not_skip_the_next_account_drain() {
         .expect("activate B");
     assert_eq!(
         fixture.host.local_acp_owner(|_, owner| owner.user).expect("admit B"),
-        crate::services::local_acp::person_id("account B")
+        local_acp::person_id("account B")
     );
     fixture.assert_second_account_registry().await;
 }
@@ -410,10 +430,7 @@ async fn local_publication_refuses_during_account_withdrawal() {
         .host
         .local_acp_publication(|scope, publishing_owner| {
             assert_eq!(scope, SCOPE);
-            assert_eq!(
-                publishing_owner.user,
-                crate::services::local_acp::person_id("account A")
-            );
+            assert_eq!(publishing_owner.user, local_acp::person_id("account A"));
         })
         .expect("publish under account A");
 
@@ -432,10 +449,7 @@ async fn local_publication_refuses_during_account_withdrawal() {
     fixture
         .host
         .local_acp_publication(|_, publishing_owner| {
-            assert_eq!(
-                publishing_owner.user,
-                crate::services::local_acp::person_id("account B")
-            );
+            assert_eq!(publishing_owner.user, local_acp::person_id("account B"));
         })
         .expect("publish under account B");
 }
@@ -443,8 +457,8 @@ async fn local_publication_refuses_during_account_withdrawal() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stale_rename_cannot_move_the_previous_accounts_registry() {
     let fixture = Fixture::new().await;
-    let old = fixture.admitted();
-    let transition = fixture.owner().drain.lock().await;
+    let (_, old) = fixture.admitted();
+    let transition = fixture.adapter().test_hold_transitions().await;
     let delayed = fixture.bind(RENAMED, "account A");
     let next = fixture.switch("account B");
     drop(transition);
@@ -462,46 +476,39 @@ async fn stale_rename_cannot_move_the_previous_accounts_registry() {
         .expect("activate B");
     fixture.assert_second_account_registry().await;
     let db = fixture.profile_path();
-    let mut source = Profiles::open(&db, SCOPE, old.owner, |_, _| BTreeMap::new()).expect("open original registry");
-    let mut destination =
-        Profiles::open(&db, RENAMED, old.owner, |_, _| BTreeMap::new()).expect("open destination registry");
-    assert!(source.resolve(fixture.id, old.owner).is_some());
-    assert!(destination.resolve(fixture.id, old.owner).is_none());
+    let mut source = Profiles::open(&db, SCOPE, old, |_, _| BTreeMap::new()).expect("open original registry");
+    let mut destination = Profiles::open(&db, RENAMED, old, |_, _| BTreeMap::new()).expect("open destination registry");
+    assert!(source.resolve(fixture.id, old).is_some());
+    assert!(destination.resolve(fixture.id, old).is_none());
 }
 
 #[tokio::test]
 async fn verified_organization_keeps_its_approval_after_the_handle_changes() {
     let fixture = Fixture::new().await;
-    let previous = fixture.admitted();
+    let (_, previous) = fixture.admitted();
     let db = fixture.profile_path();
-    let mut old = Profiles::open(&db, SCOPE, previous.owner, |_, _| BTreeMap::new()).expect("open old profile");
-    let revision = old
-        .resolve(fixture.id, previous.owner)
-        .expect("original approval")
-        .revision();
+    let mut old = Profiles::open(&db, SCOPE, previous, |_, _| BTreeMap::new()).expect("open old profile");
+    let revision = old.resolve(fixture.id, previous).expect("original approval").revision();
     fixture
         .bind(RENAMED, "account A")
         .await
         .expect("finish the rename task")
         .expect("activate the verified rename");
-    let current = fixture.admitted();
-    assert_eq!(current.owner.user, previous.owner.user);
-    assert_eq!(current.owner.installation, previous.owner.installation);
-    let mut new = Profiles::open(&db, RENAMED, current.owner, |_, _| BTreeMap::new()).expect("open new profile");
+    let (_, current) = fixture.admitted();
+    assert_eq!(current.user, previous.user);
+    assert_eq!(current.installation, previous.installation);
+    let mut new = Profiles::open(&db, RENAMED, current, |_, _| BTreeMap::new()).expect("open new profile");
     assert_eq!(
-        new.resolve(fixture.id, current.owner)
-            .expect("moved approval")
-            .revision(),
+        new.resolve(fixture.id, current).expect("moved approval").revision(),
         revision
     );
-    assert!(old.resolve(fixture.id, current.owner).is_none());
+    assert!(old.resolve(fixture.id, current).is_none());
 }
 
 #[tokio::test]
 async fn managed_policy_blocks_an_owner_prepared_under_unmanaged_policy() {
     let fixture = Fixture::new().await;
-    let policy = fixture.owner().test_policy.as_ref().expect("fixture policy");
-    policy.store(false, Ordering::SeqCst);
+    fixture.disallow_by_policy();
     assert_eq!(
         nexus_workbench::Host::acp_setup(fixture.host.as_ref()).err(),
         Some(nexus_workbench::app_actions::acp_setup::Unavailable::ManagedInstall)
@@ -516,10 +523,12 @@ async fn managed_policy_blocks_an_owner_prepared_under_unmanaged_policy() {
 #[tokio::test]
 async fn shutdown_refuses_a_queued_account_activation() {
     let fixture = Fixture::new().await;
-    let transition = fixture.owner().drain.lock().await;
+    let transition = fixture.adapter().test_hold_transitions().await;
     let queued = fixture.switch("account B");
-    fixture.adapter().close(&fixture.wb, false);
+    let mut shutdown = pin!(fixture.adapter().shutdown(&fixture.wb, false));
+    assert!(futures::poll!(shutdown.as_mut()).is_pending());
     drop(transition);
+    shutdown.await;
 
     assert!(queued.await.expect("finish the queued transition").is_err());
     assert!(fixture.host.local_acp_owner(|_, _| ()).is_err());
@@ -535,26 +544,19 @@ async fn shutdown_refuses_a_queued_account_activation() {
 async fn a_refreshed_binding_keeps_the_proposal_and_runtime_owner() {
     let fixture = Fixture::new().await;
     let adapter = fixture.adapter();
-    let (_surface, _receiver) = adapter.mount().expect("mount the review surface");
+    let (_surface, _receiver) = fixture.mount();
     let review = adapter.authority().expect("review uses the prepared installation");
-    let runtime = fixture.admitted();
-    assert_eq!(review.epoch, runtime.epoch);
+    let (epoch, owner) = fixture.admitted();
+    assert_eq!(review.epoch, epoch);
     assert!(
-        review.local_scope == runtime.owner,
+        review.local_scope == owner,
         "review and runtime must share the local scope"
     );
 
-    let refreshed = AccountBinding {
-        scope: SCOPE.into(),
-        user: local_acp::person_id("account A"),
-        organization: "stable-organization".into(),
-        composer_account: fixture.account.clone(),
-        execution: ExecutionAuthority::from_read(fixture.authority.clone(), fixture.authority.load(Ordering::SeqCst)),
-        installation: None,
-    };
+    let refreshed = fixture.binding_at(fixture.authority.load(Ordering::SeqCst), SCOPE, "account A");
     let scheduled = adapter.set_account(Some(refreshed), || panic!("refreshed sign-in withdrew the owner"));
     assert!(scheduled.is_none());
-    assert_eq!(fixture.admitted().epoch, runtime.epoch);
+    assert_eq!(fixture.admitted().0, epoch);
     assert_eq!(adapter.authority().expect("review stays ready").epoch, review.epoch);
 }
 

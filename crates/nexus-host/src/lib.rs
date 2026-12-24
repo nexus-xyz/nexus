@@ -16,6 +16,7 @@
 //! - [`session_sync`]: the server as a trusted device, and its sessions synced, encrypted, through Gateway.
 //!   [`local_sync`]: the desktop app's service syncs as the app's computer.
 //! - [`in_app`]: the core protocol for an app that runs the workbench itself, with no socket.
+//! - [`custom_agents`]: a person's own agent programs, which run on their own computer only.
 //! - [`local`]: the same host as the desktop app's own background service on this computer, so its agents keep
 //!   running when the app quits. [`app_relay`]: its agents' built-in Nexus server and the app's socket.
 
@@ -29,6 +30,7 @@ pub mod cloud;
 pub mod cloud_browser;
 pub mod cloud_history;
 pub mod cloud_tools;
+pub mod custom_agents;
 mod engine_settings;
 pub mod files;
 pub mod gateway;
@@ -46,6 +48,7 @@ pub mod outputs;
 pub mod own_account;
 mod own_mcp;
 mod owner_key;
+mod person_sandbox;
 pub mod personal_files;
 mod plan_accounts;
 mod project_memory;
@@ -57,6 +60,7 @@ pub mod remote_control;
 mod saved_mcp;
 mod secrets;
 pub mod server;
+mod server_agents;
 /// The boot service: a systemd unit or a launchd agent.
 #[cfg(unix)]
 pub mod service;
@@ -165,6 +169,7 @@ fn subsession_config(mode: &Mode, from_app: Option<nexus_workbench::Subsessions>
         Mode::Local(_) => from_app.unwrap_or_default(),
         Mode::Server => nexus_workbench::Subsessions {
             limits: SERVER_LIMITS,
+            agents: server_agents::subsessions(Default::default()),
             ..Default::default()
         },
     };
@@ -1191,6 +1196,6 @@ mod tests {
         assert!(server.subsessions);
         assert_eq!(server.orchestration, SERVER_LIMITS);
         assert_eq!(server.watch_notice_limit, nexus_workbench::WatchNoticeLimit::UNLIMITED);
-        assert_eq!(server.subsession_agents, nexus_workbench::SubsessionAgents::default());
+        assert_eq!(server.subsession_agents, server_agents::subsessions(Default::default()));
     }
 }

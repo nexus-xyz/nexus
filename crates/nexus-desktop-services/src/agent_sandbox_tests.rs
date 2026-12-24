@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use nexus_desktop_core::agent_sandbox::sandbox_policy;
+
 use super::*;
 
 #[test]

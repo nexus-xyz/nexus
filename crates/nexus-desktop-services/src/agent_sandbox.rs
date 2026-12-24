@@ -29,9 +29,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use nexus_desktop_core::agent_sandbox::{self as policy, Os, Plan};
+#[cfg(not(target_os = "linux"))]
+use nexus_desktop_core::agent_sandbox::folders::check_reopened;
+use nexus_desktop_core::agent_sandbox::folders::ensure_directory;
+use nexus_desktop_core::agent_sandbox::{self as policy, Os, Plan, this_policy as classify};
 use nexus_desktop_mcp::secret_request::FOLDER;
-use nexus_workbench::agent_sandbox::{Policy, Use};
+use nexus_workbench::agent_sandbox::{Policy, Unavailable, Use};
 use nexus_workbench::event::{SessionAgent, SessionKind};
 use nexus_workbench::process::Spawn;
 
@@ -205,7 +208,7 @@ fn log_once(key: &'static OnceLock<()>, message: impl FnOnce() -> String) {
 fn ensure_folders(home: &Path, install: Option<&Path>) -> io::Result<()> {
     let nexus = home.join(".nexus");
     ensure_directory(&nexus, true)?;
-    check_reopened_nexus_folders(&nexus, true)?;
+    check_reopened(&nexus, true)?;
     if let Some(dir) = install.filter(|dir| *dir != nexus) {
         ensure_directory(dir, true)?;
         check_install_folders(dir)?;
@@ -225,47 +228,6 @@ fn check_install_folders(dir: &Path) -> io::Result<()> {
     ensure_directory(dir, false)?;
     ensure_directory(&dir.join("bin"), false)?;
     ensure_directory(&dir.join("lib"), false)
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn check_reopened_nexus_folders(nexus: &Path, create_pages: bool) -> io::Result<()> {
-    for (name, create) in [("pages", create_pages), ("bin", false), ("lib", false)] {
-        ensure_directory(&nexus.join(name), create)?;
-    }
-    Ok(())
-}
-
-fn ensure_directory(path: &Path, create: bool) -> io::Result<()> {
-    let metadata = std::fs::symlink_metadata(path).or_else(|error| {
-        if error.kind() != io::ErrorKind::NotFound || !create {
-            return Err(error);
-        }
-        nexus_client::config::create_private_dir(path)?;
-        std::fs::symlink_metadata(path)
-    });
-    match metadata {
-        Ok(metadata) if metadata.is_dir() => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !create => Ok(()),
-        result => Err(io::Error::other(match result {
-            Ok(metadata) if metadata.is_symlink() => {
-                format!("Replace the link at {} with a folder for the sandbox.", path.display())
-            }
-            Ok(_) => format!("The sandbox needs a directory at {}.", path.display()),
-            Err(error) => format!("The sandbox cannot prepare {}. {error}", path.display()),
-        })),
-    }
-}
-
-fn classify(agent: SessionAgent) -> Policy {
-    sandbox_policy(policy::enabled(), Os::this(), agent)
-}
-
-fn sandbox_policy(enabled: bool, os: Os, agent: SessionAgent) -> Policy {
-    if !enabled || agent.kind() == SessionKind::Nexus || policy::left_out(os, agent) {
-        Policy::Exempt
-    } else {
-        Policy::Desktop
-    }
 }
 
 /// The workbench's hook for agent launches, probes and shared terminals.
@@ -336,9 +298,9 @@ fn sandbox_home(home: Option<&Path>) -> io::Result<&Path> {
 }
 
 fn sandbox_start_error(reason: &str) -> io::Error {
-    io::Error::other(format!(
+    io::Error::other(Unavailable(format!(
         "The agent sandbox could not start. {reason} Unset NEXUS_DESKTOP_AGENT_SANDBOX to run agents without the sandbox."
-    ))
+    )))
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -770,11 +732,11 @@ fn harden() {
 /// Return the Windows sandbox launcher's exit code when invoked as a launcher.
 pub fn serve() -> Option<i32> {
     #[cfg(target_os = "macos")]
-    crate::local_acp::install_registry_acl_check();
+    nexus_desktop_core::local_acp::install_registry_acl_check();
     #[cfg(target_os = "linux")]
     if crate::config::local_acp_enabled() {
         nexus_workbench::local_acp::install_launch_setup(
-            crate::local_acp::check_launch_policy,
+            nexus_desktop_core::local_acp::check_launch_policy,
             crate::local_acp::prepare_cli_config,
         );
     }
