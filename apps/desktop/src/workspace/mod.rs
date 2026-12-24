@@ -3467,6 +3467,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_toggle_maximize_workbench))
             .on_action(cx.listener(Self::on_toggle_focus_reading))
+            .on_action(cx.listener(side_chat::on_ask_pdf_agent))
             .on_action(cx.listener(Self::on_toggle_page_full_view))
             .on_action(cx.listener(Self::on_toggle_page_comment_mode))
             .on_action(cx.listener(Self::on_side_tool_1))
