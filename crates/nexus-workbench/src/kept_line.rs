@@ -157,8 +157,12 @@ impl Workbench {
         }
     }
 
-    /// The person stopped the turn: what waits behind it is kept, and so is a message that was about to start.
+    /// The person stopped the turn: what waits behind it is kept, and so is a message that was about to start. A bot's
+    /// conversation keeps nothing: its line is Gateway's inputs, each a turn of its own (`gateway_owned`).
     pub(crate) fn keep_line(&self, thread_id: &str) -> Result<()> {
+        if self.gateway_owned(thread_id) {
+            return Ok(());
+        }
         let Some(live) = self.live(thread_id) else {
             return Ok(());
         };
