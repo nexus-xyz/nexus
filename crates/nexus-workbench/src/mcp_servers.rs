@@ -524,8 +524,19 @@ pub fn left_out_notice(left_out: &[String]) -> Option<String> {
     })
 }
 
+/// What the person reads about the servers of an agent that starts. An agent that takes its servers in its session says
+/// which it skipped itself. For the others, the host lists the servers it could not start
+/// ([`through_launcher_or_builtin`]).
+pub(crate) fn launch_notices(agent: SessionAgent, session: &SessionMcp) -> Vec<String> {
+    let off = session.nexus_off.then(|| nexus_off_notice(agent));
+    let left_out = (!in_session(agent))
+        .then(|| left_out_notice(&session.left_out))
+        .flatten();
+    off.into_iter().chain(left_out).collect()
+}
+
 /// What the person reads when an agent started without Nexus ([`SessionMcp::nexus_off`]).
-pub(crate) fn nexus_off_notice(agent: SessionAgent) -> String {
+fn nexus_off_notice(agent: SessionAgent) -> String {
     format!(
         "Nexus can't be reached, so its tools are off for now. {} works.",
         crate::driver::label(agent)

@@ -7420,18 +7420,10 @@ impl Workbench {
             self.end_unspawned(launch.nexus_session.clone()).await;
             return fail(self, steps.take(), error, None);
         }
-        if launch.session_mcp.nexus_off
-            && let Err(error) = self.append(&thread_id, WbEvent::notice(mcp_servers::nexus_off_notice(agent)))
-        {
-            eprintln!("nexus-workbench: {thread_id}: {error}");
-        }
-        // An agent that takes its servers in its session says which it skipped itself; for the others, the host lists
-        // the servers it could not start (`mcp_servers::through_launcher_or_builtin`).
-        if !mcp_servers::in_session(agent)
-            && let Some(text) = mcp_servers::left_out_notice(&launch.session_mcp.left_out)
-            && let Err(error) = self.append(&thread_id, WbEvent::notice(text))
-        {
-            eprintln!("nexus-workbench: {thread_id}: {error}");
+        for text in mcp_servers::launch_notices(agent, &launch.session_mcp) {
+            if let Err(error) = self.append(&thread_id, WbEvent::notice(text)) {
+                eprintln!("nexus-workbench: {thread_id}: {error}");
+            }
         }
         live.state().sandbox = windows_policy;
         let startup_directory = if let Some(project) = trust.limited_project {
