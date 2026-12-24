@@ -9,10 +9,10 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::event::WbEvent;
+use crate::event::{ThreadStatus, WbEvent};
 use crate::linked::merge::{MergeOutcome, Target, merge_into};
 use crate::store::ThreadRecord;
-use crate::{Result, Workbench, git};
+use crate::{Result, Workbench, git, overlaps};
 
 impl Workbench {
     /// Merges the branch of session `id`, which has no parent, into the one it was made from. What it refuses changes
@@ -34,6 +34,22 @@ impl Workbench {
             }
         }
         Ok(outcome)
+    }
+
+    /// Whether an agent is mid-turn in this project's folder, or in another project whose folder holds `dir` or sits
+    /// inside it (a repository that is also its own project): it would see its files change under it.
+    pub(crate) fn agents_work_in(&self, project_id: &str, dir: &Path) -> Result<bool> {
+        Ok(self.threads()?.iter().any(|thread| {
+            thread.worktree.is_none()
+                && self.is_live(&thread.id)
+                && thread.status != ThreadStatus::Idle
+                && (thread.project_id == project_id
+                    || self
+                        .record(&thread.id)
+                        .ok()
+                        .and_then(|other| self.workdir(&other))
+                        .is_some_and(|folder| overlaps(&folder, dir)))
+        }))
     }
 
     /// Checks what git can not tell, and finds where the merge goes, and what the worktree was made from.
