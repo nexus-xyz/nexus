@@ -269,8 +269,11 @@ fn range(before: Option<u64>, turns: usize, events: usize) -> Range {
     }
 }
 
-/// The part's first event, whether it is cut, the turns before it, and each event with its turn.
-fn part(store: &Store, range: Range, size: PageSize) -> (u64, bool, Option<u32>, Vec<(u64, Option<String>)>) {
+/// Each event with its turn.
+type Events = Vec<(u64, Option<String>)>;
+
+/// The part's first event, whether it is cut, the turns before it, and its events.
+fn part(store: &Store, range: Range, size: PageSize) -> (u64, bool, Option<u32>, Events) {
     let page = parts::read_part(&store.reader(), "t", &range, size, true).expect("a part");
     let part = page.part.expect("where it starts");
     let events = page.events.into_iter().map(|event| (event.seq.0, event.turn));
