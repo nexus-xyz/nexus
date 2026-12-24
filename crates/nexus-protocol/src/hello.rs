@@ -100,6 +100,7 @@ open_enum! {
         SessionDetails = "sessionDetails",
         ProjectSettings = "projectSettings",
         CloudProjects = "cloudProjects",
+        CloudClones = "cloudClones",
         Folders = "folders",
         Schedules = "schedules",
         NestedSessions = "nestedSessions",

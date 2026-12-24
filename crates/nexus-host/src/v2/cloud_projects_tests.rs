@@ -12,7 +12,10 @@ use crate::test_http::gateway_replies;
 async fn gateway() -> String {
     let (url, _requests) = gateway_replies(50, |route, _| match route {
         "GET /v1/tenants/me" => (200, json!({"user": {"id": "user_1", "email": "a@example.com"}})),
-        "GET /v1/projects/prj_1" => (200, json!({"id": "prj_1", "archivedAt": null})),
+        "GET /v1/projects/prj_1" => (
+            200,
+            json!({"id": "prj_1", "name": "Shop", "archivedAt": null, "repos": []}),
+        ),
         "GET /v1/projects/prj_old" => (200, json!({"id": "prj_old", "archivedAt": "2026-12-01T00:00:00Z"})),
         _ => (
             404,
@@ -137,4 +140,54 @@ fn a_service_of_an_app_that_keeps_the_links_offers_none() {
         let refused = asks(&mut host, "updateProject", args).await;
         assert_eq!(refused["error"]["param"], "cloud", "{refused}");
     });
+}
+
+/// The project has no repository, so nothing here needs a network. The clone of each one has its own tests
+/// (`nexus_workbench::workspace`).
+#[test]
+fn a_cloned_project_is_linked_and_never_takes_a_folder_that_holds_something_else() {
+    on_a_still_clock(async {
+        let url = gateway().await;
+        let (mut host, features) = service(&url, true).await;
+        assert!(features.contains(&json!("cloudClones")));
+        let into = host.folder().join("copies");
+        std::fs::create_dir_all(into.join("Shop")).expect("a folder");
+        std::fs::write(into.join("Shop/notes.txt"), "mine").expect("a file");
+        let clone = |cloud: &str, key: &str| json!({"cloud": cloud, "into": into, "idempotencyKey": key});
+        let refused = asks(&mut host, "cloneCloudProject", clone("prj_other", "k-1")).await;
+        assert_eq!(refused["error"]["param"], "cloud", "{refused}");
+
+        let mut projects = Vec::new();
+        for key in ["k-2", "k-3"] {
+            let started = asks(&mut host, "cloneCloudProject", clone("prj_1", key)).await;
+            assert_eq!(started["ok"]["clone"]["source"], "Shop", "{started}");
+            let id = started["ok"]["clone"]["id"].as_str().expect("an id").to_owned();
+            projects.push(ends(&mut host, &id).await);
+        }
+        assert_eq!(projects[0], projects[1], "the project's own copy is used again");
+        let read = call(&mut host, "getProjectSettings", json!({"project": projects[0]})).await;
+        assert_eq!(read["ok"]["project"]["cloud"], "prj_1", "{read}");
+        assert_eq!(read["ok"]["project"]["name"], "Shop-2");
+        assert_eq!(
+            std::fs::read_to_string(into.join("Shop/notes.txt")).expect("the file"),
+            "mine"
+        );
+        assert!(!into.join("Shop-3").exists());
+    });
+}
+
+/// The project that clone `id` became.
+async fn ends(host: &mut Host, id: &str) -> Value {
+    for _ in 0..500 {
+        let clones = host.server.api.project_clones();
+        let clone = clones.iter().find(|clone| clone.id == id).expect("the clone");
+        assert!(clone.error.is_none(), "{clone:?}");
+        if let Some(project) = &clone.project {
+            return json!(project);
+        }
+        // The setup's shell works outside the test's clock.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        host.settle().await;
+    }
+    panic!("the clone never ended");
 }

@@ -273,7 +273,7 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
         ours.features.push(Feature::EngineSettings);
     }
     if server.links_projects() {
-        ours.features.push(Feature::CloudProjects);
+        ours.features.extend([Feature::CloudProjects, Feature::CloudClones]);
     }
     if mcp_servers::offered(server, peer).is_some() {
         ours.features.push(Feature::McpServers);

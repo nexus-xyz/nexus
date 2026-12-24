@@ -60,6 +60,7 @@ const SKIPPED: &[(&str, &str)] = &[
         "cloud-projects",
         "Gateway says which projects the person is in (cloud_projects_tests.rs has a stand-in)",
     ),
+    ("cloud-clone", "the same"),
     (
         "pull-request",
         "the code host is behind this computer's `gh` (`pull_requests_tests.rs` has a stand-in)",

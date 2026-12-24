@@ -657,6 +657,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "engine/09-schedules",
     "engine/10-mcp-servers",
     "engine/11-cloud-projects",
+    "engine/12-cloud-clone",
     "start/01-resolve",
     "start/02-refused",
     "start/03-narrowed",

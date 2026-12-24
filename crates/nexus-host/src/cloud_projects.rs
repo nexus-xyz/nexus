@@ -20,6 +20,7 @@ use nexus_client::account::TENANT;
 use nexus_client::error::Error;
 use nexus_protocol::error::ErrorObject;
 use nexus_workbench::project_links::{CloudChange, CloudInstructions};
+use nexus_workbench::workspace::CloudCopy;
 use serde_json::Value;
 
 /// How long a start waits for the project's instructions before it uses the last ones.
@@ -58,11 +59,35 @@ fn person(account: &Value) -> Option<String> {
 /// `updateProject`'s `cloud` as the store takes it. A project is linked only when Gateway says the person is in it.
 /// Blank: the folder leaves its project, also with no connection.
 pub(crate) async fn change(signed: Signed, cloud: &str) -> Result<CloudChange, ErrorObject> {
-    let Signed { client, scope, .. } = signed;
+    if cloud.trim().is_empty() {
+        return Ok(CloudChange::Unlink { scope: signed.scope });
+    }
+    allowed(signed, cloud.trim()).await.map(|(link, _)| link)
+}
+
+/// Project `cloud` as `cloneCloudProject` clones it: its name and repositories now.
+pub(crate) async fn copy(signed: Signed, cloud: &str) -> Result<CloudCopy, ErrorObject> {
     let cloud = cloud.trim();
     if cloud.is_empty() {
-        return Ok(CloudChange::Unlink { scope });
+        return Err(refused("Name the project."));
     }
+    let scope = signed.scope.clone();
+    let (link, project) = allowed(signed, cloud).await?;
+    let repositories = project["repos"].as_array().into_iter().flatten();
+    Ok(CloudCopy {
+        cloud: cloud.to_owned(),
+        name: project["name"].as_str().unwrap_or_default().to_owned(),
+        repositories: repositories
+            .filter_map(|repository| repository["fullName"].as_str().map(String::from))
+            .collect(),
+        scope,
+        link,
+    })
+}
+
+/// The link to project `cloud`, and the project as Gateway says it.
+async fn allowed(signed: Signed, cloud: &str) -> Result<(CloudChange, Value), ErrorObject> {
+    let Signed { client, scope, .. } = signed;
     let path = nexus_client::projects::one(cloud);
     let (account, project) = futures::future::join(client.get(TENANT), client.get(&path)).await;
     let project = project.map_err(not_answered)?;
@@ -71,11 +96,12 @@ pub(crate) async fn change(signed: Signed, cloud: &str) -> Result<CloudChange, E
     }
     let person = person(&account.map_err(not_answered)?);
     let person = person.ok_or_else(|| refused("This sign-in names no person, so it can link no project."))?;
-    Ok(CloudChange::Link {
+    let link = CloudChange::Link {
         scope,
         person,
         project: cloud.to_owned(),
-    })
+    };
+    Ok((link, project))
 }
 
 /// Whose instructions a text is: the sign-in, the scope and the project.

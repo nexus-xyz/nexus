@@ -60,6 +60,7 @@ const INTERNAL = new Set([
   "answerUiRequest",
   "addProject",
   "cloneProject",
+  "cloneCloudProject",
   "listFolders",
   "getProjectSettings",
   "updateProject",
@@ -123,6 +124,7 @@ const INTERNAL = new Set([
 /** The operations that change state: each needs idempotencyKey. */
 const CHANGES_STATE = new Set([
   "cloneProject",
+  "cloneCloudProject",
   "addProject",
   "changeMachine",
   "updateProject",
@@ -193,6 +195,7 @@ const REQUIRED: Record<string, string[]> = {
   listProjects: [],
   watchProjects: [],
   cloneProject: ["source"],
+  cloneCloudProject: ["cloud"],
   addProject: ["folder"],
   listFolders: ["path"],
   getProjectSettings: ["project"],
@@ -715,7 +718,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "cloudProjects", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "pullRequests", "deleteFile"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "cloudProjects", "cloudClones", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "pullRequests", "deleteFile"],
       limits: this.limits,
       now: this.now(),
     };
@@ -967,8 +970,8 @@ export class FakeServer implements Target {
   private change(name: string, args: JsonObject, after: (() => void)[]): JsonObject {
     if (name === "createSession") return this.createSession(args, after);
     if (name === "uploadAttachment") return this.upload(args);
-    if (name === "cloneProject") {
-      const answer = this.projects.clone(args);
+    if (name === "cloneProject" || name === "cloneCloudProject") {
+      const answer = name === "cloneProject" ? this.projects.clone(args) : this.projects.cloneCloud(args);
       after.push(() => {
         this.sendProjects();
         this.projects.cloneEnds(String((answer.clone as JsonObject).id));

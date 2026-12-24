@@ -5,8 +5,11 @@ use std::time::Duration;
 
 use nexus_protocol::args::{Empty, WatchAnswer};
 use nexus_protocol::envelope::Call;
+use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
-use nexus_protocol::projects::{CloneProjectAnswer, CloneProjectArgs, ProjectClone, ProjectsChanged};
+use nexus_protocol::projects::{
+    CloneCloudProjectArgs, CloneProjectAnswer, CloneProjectArgs, ProjectClone, ProjectsChanged,
+};
 use nexus_protocol::rows::Project;
 use nexus_workbench::Workbench;
 use nexus_workbench::session_feed::Moved;
@@ -17,7 +20,7 @@ use super::calls::{Answer, Client, args, failed, ok, read};
 use super::watch::{Over, Pushes};
 use super::workspace::refused;
 
-pub(super) const COMMANDS: &[&str] = &[ops::CloneProject::INFO.name];
+pub(super) const COMMANDS: &[&str] = &[ops::CloneProject::INFO.name, ops::CloneCloudProject::INFO.name];
 
 /// How far a clone is goes at most this often.
 const EVERY: Duration = Duration::from_secs(1);
@@ -155,6 +158,19 @@ impl Client {
     }
 
     pub(super) async fn clone_project(&self, call: Call) -> Answer {
+        if call.call == ops::CloneCloudProject::INFO.name {
+            let CloneCloudProjectArgs { cloud, into, .. } = args::<ops::CloneCloudProject>(call.args)?;
+            let Some(host) = self.server.local.as_ref().filter(|host| host.links_projects()) else {
+                let message = "This Nexus host does not offer cloneCloudProject.";
+                return Err(ErrorObject::new("unknown_call", message));
+            };
+            let signed = host
+                .signed()
+                .ok_or_else(|| ErrorObject::new("engine_signed_out", "Sign in to Nexus first."))?;
+            let copy = crate::cloud_projects::copy(signed, &cloud).await?;
+            let clone = self.server.api.clone_cloud_project(copy, into).await.map_err(refused)?;
+            return ok::<ops::CloneCloudProject>(&CloneProjectAnswer { clone });
+        }
         let CloneProjectArgs { source, into, .. } = args::<ops::CloneProject>(call.args)?;
         let clone = self.server.api.clone_project(source, into).await.map_err(refused)?;
         ok::<ops::CloneProject>(&CloneProjectAnswer { clone })

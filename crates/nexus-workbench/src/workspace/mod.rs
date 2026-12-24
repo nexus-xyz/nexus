@@ -7,6 +7,7 @@
 
 mod changes;
 mod clones;
+mod cloud_clone;
 mod delete;
 mod extras;
 mod files;
@@ -19,6 +20,7 @@ mod project_settings;
 
 pub use changes::{ChangesFeed, total};
 pub(crate) use clones::Clones;
+pub use cloud_clone::CloudCopy;
 
 use std::path::{Path, PathBuf};
 
