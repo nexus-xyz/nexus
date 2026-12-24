@@ -227,6 +227,7 @@ pub fn host_plans(shell: Shell) -> crate::local::PlanProbe {
         };
         let probes: Vec<_> = SessionAgent::ALL
             .into_iter()
+            .filter(|agent| crate::server_agents::offers(true, *agent))
             .filter(|agent| nexus_workbench::harness::harness(*agent).plan_payer().is_some())
             .filter_map(|agent| {
                 let program = find(agent, &shell)?;
@@ -375,7 +376,8 @@ impl HeadlessHost {
 
     /// Whether sessions of `agent` can run here. A server refuses an agent that runs on the person's computer only.
     pub(crate) fn runs(&self, agent: SessionAgent) -> bool {
-        !(self.on_server && nexus_workbench::harness::harness(agent).session_features().local_only)
+        let local_only = nexus_workbench::harness::harness(agent).session_features().local_only;
+        crate::server_agents::offers(self.on_server, agent) && !(self.on_server && local_only)
     }
 
     /// Gives `.agents/resume` the host environment and GitHub credentials from `agent.env`.
@@ -945,7 +947,7 @@ impl Host for HeadlessHost {
             }
             let behavior = nexus_workbench::harness::harness(request.agent);
             let local_only = behavior.session_features().local_only;
-            if local_only && on_server {
+            if on_server && (local_only || !crate::server_agents::offers(on_server, request.agent)) {
                 return Err(format!(
                     "{agent} sessions must start on this computer in Nexus Desktop."
                 ));
@@ -1475,6 +1477,10 @@ impl Machine for HeadlessMachine {
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         nexus_workbench::agent_launch::agent_info(agent, &agent_env(&self.host.shell), &cwd)
+    }
+
+    fn offers(&self, agent: SessionAgent) -> bool {
+        crate::server_agents::offers(self.host.on_server, agent)
     }
 
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
