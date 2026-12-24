@@ -162,7 +162,17 @@ fn a_child_revert_clears_an_open_body_and_ignores_a_late_copy(cx: &mut TestAppCo
     };
     push(event(8, WbEvent::Read { seq: 7 }), cx);
     assert!(cx.debug_bounds("load-full-session-result").is_none());
-    push(event(9, WbEvent::Revert { turn: 6, files: 0 }), cx);
+    push(
+        event(
+            9,
+            WbEvent::Revert {
+                turn: 6,
+                files: 0,
+                copy: None,
+            },
+        ),
+        cx,
+    );
     assert!(cx.debug_bounds("load-full-session-result").is_some());
     let _ = answer(&pending, Ok(Ok(Answer::Confirmed)), cx);
     assert_clipboard(cx, &preview_of(&raw));

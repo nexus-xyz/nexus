@@ -6887,7 +6887,7 @@ async fn reverts_to_an_earlier_turn_and_the_agent_forgets_the_later_ones() {
     );
     let events = s.workbench.events(&id, 0).unwrap_or_default();
     assert!(
-        matches!(events.last().map(|e| &e.event), Some(WbEvent::Revert { turn, files: 2 }) if *turn == turns[0]),
+        matches!(events.last().map(|e| &e.event), Some(WbEvent::Revert { turn, files: 2, .. }) if *turn == turns[0]),
         "{events:#?}"
     );
     // A reverted turn can't be reverted to, nor an event that is no turn's end.
@@ -6968,6 +6968,66 @@ async fn a_revert_removes_only_the_new_files_that_the_agent_made() {
     assert_eq!(read("mine.txt").as_deref(), Some("the person's\n"));
     assert!(read("msg-3.txt").is_some());
     assert_eq!(read("msg-2.txt"), None);
+    assert_eq!(read("a.txt").as_deref(), Some("one\n"));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// Until the next message, a restore can be taken back: the files and the later turns are there again, and the agent
+/// goes on after them.
+#[tokio::test]
+async fn a_restore_can_be_taken_back_until_the_next_message() {
+    let s = setup("undo-restore");
+    let repo = init_repo(&s);
+    let (id, turns) = session_with_turns(&s, &s.workbench, &s.project, 1).await;
+    assert!(s.workbench.undo_restore(&id).await.is_err(), "there is none yet");
+    s.workbench
+        .send(&id, "write-call second")
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
+    turns_recorded(&s.workbench, &id, 2).await;
+    let read = |name: &str| std::fs::read_to_string(repo.join(name)).ok();
+    let second = read("msg-2.txt");
+    assert!(second.is_some());
+    std::fs::write(repo.join("a.txt"), "two\n").unwrap_or_else(|e| panic!("{e}"));
+
+    assert_eq!(s.workbench.revert_to_turn(&id, turns[0]).await, Ok(went_back(2, &[])));
+    assert_eq!((read("msg-2.txt"), read("a.txt").as_deref()), (None, Some("one\n")));
+    assert_eq!(s.workbench.undo_restore_preview(&id).await, Ok(went_back(2, &[])));
+    assert_eq!(read("msg-2.txt"), None, "it only counts");
+    assert_eq!(s.workbench.undo_restore(&id).await, Ok(went_back(2, &[])));
+    assert_eq!((read("msg-2.txt"), read("a.txt").as_deref()), (second, Some("two\n")));
+    assert!(s.workbench.undo_restore(&id).await.is_err(), "it is taken back already");
+
+    // The agent still knows both turns: this is its third message.
+    s.workbench
+        .send(&id, "write-call third")
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
+    assert_eq!(
+        texts(&events).last().map(String::as_str),
+        Some("Message 3 of this session.")
+    );
+    let turns = turns_recorded(&s.workbench, &id, 3).await;
+    let changes = s
+        .workbench
+        .changes(&id, Some(turns[2]))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        changes.diff.contains("msg-3.txt") && !changes.diff.contains("msg-2.txt"),
+        "{}",
+        changes.diff
+    );
+
+    // After a message, the agent went on from the restored point.
+    assert!(s.workbench.revert_to_turn(&id, turns[0]).await.is_ok());
+    s.workbench.send(&id, "next").await.unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 4).await;
+    let refused = s.workbench.undo_restore(&id).await;
+    assert!(refused.is_err());
     assert_eq!(read("a.txt").as_deref(), Some("one\n"));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);

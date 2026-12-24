@@ -1451,6 +1451,15 @@ pub enum WbEvent {
     Revert {
         turn: i64,
         files: u32,
+        /// The checkpoint that holds the files from before it. None: no file changed, or an older Nexus did it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copy: Option<String>,
+    },
+    /// The restore `revert` (its own event) was taken back before the next message: the turns that it reverted are in
+    /// the conversation again, and `files` changed.
+    RevertUndone {
+        revert: i64,
+        files: u32,
     },
     /// The conversation starts again before this user message. Files remain unchanged.
     Rewind {

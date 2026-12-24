@@ -376,6 +376,7 @@ pub fn read_blocks_for_agent(
             // What a rewind or a revert takes back: the messages after `after`, before the event itself.
             WbEvent::Rewind { before, .. } => taken_back.push((before - 1, seq)),
             WbEvent::Revert { turn, .. } => taken_back.push((turn, seq)),
+            WbEvent::RevertUndone { revert, .. } => taken_back.retain(|&(_, at)| at != revert),
             WbEvent::Text { text, parent, .. } if !text.trim().is_empty() => {
                 // A sub-agent's text stays under its call, never in the main answer.
                 let owner = blocks.owner(parent.as_deref());

@@ -389,7 +389,10 @@ impl Workbench {
             return Ok(None);
         }
 
-        let kept: Vec<_> = events.iter().filter(|row| !undone(row, &spans)).collect();
+        let taken_back = crate::undo_restore::taken_back(&events);
+        let kept = events.iter().filter(|row| !undone(row, &spans));
+        // A restore that was taken back cuts nothing.
+        let kept: Vec<_> = kept.filter(|row| !taken_back.contains(&row.seq)).collect();
         let (through, later) = kept.split_at(kept.partition_point(|row| row.seq <= end.seq));
         let mut queue = PromptQueue::new(&kept);
         let run_starts = new_run_starts(&kept);

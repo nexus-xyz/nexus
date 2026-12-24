@@ -82,9 +82,21 @@ pub(super) const WATCH_CHAIN_AFTER: &str = concat!(
           and not exists (
               select 1 from events r where r.thread_id = n.thread_id and r.seq > ?2 and r.seq < ?3
                 and case when json_valid(r.body) then json_extract(r.body, '$.kind') end in ('revert', 'rewind')
+                and not exists (
+                    select 1 from events u where u.thread_id = r.thread_id and u.seq > r.seq
+                      and case when json_valid(u.body) then
+                          json_extract(u.body, '$.kind') = 'revertUndone' and json_extract(u.body, '$.revert') = r.seq
+                      end
+                )
           )
           and not exists (
               select 1 from events r where r.thread_id = n.thread_id and r.seq > ?3
+                and not exists (
+                    select 1 from events u where u.thread_id = r.thread_id and u.seq > r.seq
+                      and case when json_valid(u.body) then
+                          json_extract(u.body, '$.kind') = 'revertUndone' and json_extract(u.body, '$.revert') = r.seq
+                      end
+                )
                 and case (case when json_valid(r.body) then json_extract(r.body, '$.kind') end)
                     when 'revert' then json_extract(r.body, '$.turn') < ?3
                     when 'rewind' then json_extract(r.body, '$.before') <= ?3
@@ -126,6 +138,12 @@ select exists (
       )
       and not exists (
           select 1 from events e where e.thread_id = m.thread_id and e.seq > m.seq
+            and not exists (
+                select 1 from events u where u.thread_id = e.thread_id and u.seq > e.seq
+                  and case when json_valid(u.body) then
+                      json_extract(u.body, '$.kind') = 'revertUndone' and json_extract(u.body, '$.revert') = e.seq
+                  end
+            )
             and case (case when json_valid(e.body) then json_extract(e.body, '$.kind') end)
               when 'queueCancel' then json_extract(e.body, '$.seq') = m.seq
               when 'revert' then json_extract(e.body, '$.turn') < m.seq
@@ -419,7 +437,14 @@ mod tests {
         };
         for (child, exclusion) in [
             ("cancel", WbEvent::QueueCancel { seq: 1 }),
-            ("revert", WbEvent::Revert { turn: 0, files: 0 }),
+            (
+                "revert",
+                WbEvent::Revert {
+                    turn: 0,
+                    files: 0,
+                    copy: None,
+                },
+            ),
             (
                 "rewind",
                 WbEvent::Rewind {
@@ -434,6 +459,8 @@ mod tests {
             store.append(child, 2, &exclusion)?;
             assert!(!reader.has_parent_message(child, "parent", 0, 3)?, "{child}");
         }
+        store.append("revert", 3, &WbEvent::RevertUndone { revert: 2, files: 0 })?;
+        assert!(reader.has_parent_message("revert", "parent", 0, 3)?);
         Ok(())
     }
 }
