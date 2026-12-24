@@ -62,6 +62,10 @@ pub struct ListProjectsArgs {
     /// Only this organization's projects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org: Option<String>,
+    /// `true`: only archived projects. Absent: only projects not archived. Only for a server with the `projects`
+    /// feature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -527,4 +531,8 @@ pub struct AnswerUiRequestArgs {
     pub request: String,
     #[serde(default)]
     pub answer: Value,
+    /// The app could not do the work. The agent reads this, so say in plain words what went wrong. `answer` then counts
+    /// for nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }

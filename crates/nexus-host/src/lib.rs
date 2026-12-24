@@ -474,15 +474,15 @@ pub async fn serve_locked(
     if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
         workbench.set_hooks(source);
     }
-    // The person's own shells, on a server or a cloud machine. The app's own service opens none: the app runs its own.
-    let shells = local.is_none().then(|| {
+    // The person's own shells, which no agent sees.
+    let shells = {
         let machine = machine.clone();
         nexus_workbench::shell_pty::Shells::new(
             shell.clone(),
             Arc::new(move || nexus_workbench::api::Machine::tool_path(machine.as_ref())),
             nexus_workbench::shell_pty::Limits::default(),
         )
-    });
+    };
     let mut features = workbench.features();
     // Every host reserves its machine for a stop (`host_reserve`): the app asks before it replaces the host.
     features.push(nexus_workbench::lease::RESERVE_FEATURE.into());
@@ -492,7 +492,8 @@ pub async fn serve_locked(
         features.push(nexus_workbench::orchestra::LIMITS_FEATURE.into());
         features.push(nexus_workbench::orchestra::WATCH_NOTICE_LIMIT_FEATURE.into());
     }
-    if shells.is_some() {
+    // Not on the app's own service: an app that speaks version 1 runs its shells itself.
+    if local.is_none() {
         features.push(nexus_workbench::shell_pty::FEATURE.into());
     }
     // A cloud machine's agents drive a browser of its own, whose tabs the app shows (`cloud_browser`).
@@ -623,9 +624,7 @@ pub async fn serve_locked(
             )));
     }
     // A job in the person's own shells holds the machine: a build, a server, a job in the background.
-    if let Some(shells) = &shells {
-        shells.claim_in(api.workbench());
-    }
+    shells.claim_in(api.workbench());
     let server = Arc::new(Server {
         api,
         hub: hub.clone(),
@@ -637,7 +636,7 @@ pub async fn serve_locked(
             org,
             features,
         },
-        shells: shells.clone(),
+        shells: Some(shells.clone()),
         local: local.as_ref().map(|_| host.clone()),
         provision: local
             .is_none()
@@ -720,11 +719,10 @@ pub async fn serve_locked(
                     tokio::time::sleep(Duration::from_secs(60)).await;
                     workbench.reap_idle();
                     // Shells an app left open and stopped reading.
-                    if let Some(shells) = shells.clone() {
-                        let reaped = nexus_task::spawn_blocking(move || shells.reap()).await;
-                        if let Err(error) = reaped {
-                            eprintln!("nexus-host: reaping shells: {error}");
-                        }
+                    let shells = shells.clone();
+                    let reaped = nexus_task::spawn_blocking(move || shells.reap()).await;
+                    if let Err(error) = reaped {
+                        eprintln!("nexus-host: reaping shells: {error}");
                     }
                     // The host owns its sessions, so it continues them when their plan's limit resets, and starts its
                     // schedules' runs. The app's service also binds its webhooks' listener here.
@@ -913,11 +911,9 @@ pub async fn serve_locked(
     // Windows has no recorder to close (`git_push`'s stand-in).
     #[cfg_attr(not(unix), allow(clippy::drop_non_drop))]
     drop(credential_recorder);
-    if let Some(shells) = shells {
-        // Nothing an app left open outlives the host.
-        if let Err(error) = nexus_task::spawn_blocking(move || shells.close_all()).await {
-            eprintln!("nexus-host: closing shells: {error}");
-        }
+    // Nothing an app left open outlives the host.
+    if let Err(error) = nexus_task::spawn_blocking(move || shells.close_all()).await {
+        eprintln!("nexus-host: closing shells: {error}");
     }
     if let Some(relay) = relay {
         relay.close();

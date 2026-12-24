@@ -334,7 +334,7 @@ fn list(ctx: &Context, config: &Config, args: &Args, json: bool, style: &Style) 
             (link, None, threads)
         }
     };
-    let projects = changed(link.call::<ListProjects>(&ListProjectsArgs { org: None }, ANSWER))?;
+    let projects = changed(link.call::<ListProjects>(&ListProjectsArgs::default(), ANSWER))?;
     let names: HashMap<String, String> = projects
         .into_iter()
         .flat_map(|answer| answer.projects)
@@ -463,7 +463,7 @@ fn start(words: &[String], ctx: &Context, config: &Config, args: &Args, json: bo
     };
     let picked = |flag| args.flag_set(flag).map(str::to_owned);
     let intent = StartIntent {
-        project: project.id,
+        project: Some(project.id),
         text,
         place: None,
         agent: picked("agent"),

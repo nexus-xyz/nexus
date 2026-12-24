@@ -1,6 +1,5 @@
 //! A session's terminals: the person's own shells there ([`nexus_workbench::shell_pty`]), and the commands that the
-//! agent and the person share ([`nexus_workbench::terminal`]). The app's own service has no shells, because the app
-//! runs its own.
+//! agent and the person share ([`nexus_workbench::terminal`]). An agent sees only what is shared.
 
 use std::time::Duration;
 

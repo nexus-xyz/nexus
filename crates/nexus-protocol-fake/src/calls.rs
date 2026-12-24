@@ -28,6 +28,8 @@ const OFFERED: &[&str] = &[
     "watchMachines",
     "changeMachine",
     "listProjects",
+    "watchProjects",
+    "cloneProject",
     "addProject",
     "listFolders",
     "getProjectSettings",
@@ -100,6 +102,10 @@ pub(crate) enum Effect {
     CatchUp { sub: u32, session: String, after: u64 },
     /// The first push of a new watch on the person's organizations and projects.
     Account { sub: u32 },
+    /// The first push of a new watch on the projects.
+    Projects { sub: u32 },
+    /// A clone ends.
+    CloneEnds(String),
     /// The first push of a new watch on the person's cloud machines.
     Machines { sub: u32 },
     /// A machine changed: each watch on them hears of it.
@@ -205,6 +211,11 @@ impl FakeServer {
             "watchAccount" => {
                 let sub = self.new_sub()?;
                 after.push(Effect::Account { sub });
+                Ok(json!({"sub": sub}))
+            }
+            "watchProjects" => {
+                let sub = self.new_sub()?;
+                after.push(Effect::Projects { sub });
                 Ok(json!({"sub": sub}))
             }
             "watchMachines" => {
@@ -485,6 +496,7 @@ impl FakeServer {
             }
             "startFromSession" => self.start_from(args, after),
             "finishSession" => self.finish(args, after),
+            "cloneProject" => self.clone_project(args, after),
             "addProject" => self.add_project(args),
             "changeMachine" => self.change_machine(args, after),
             "updateProject" => self.update_project(args),
@@ -646,6 +658,8 @@ impl FakeServer {
                 );
             }
             Effect::Account { sub } => self.start_account(sub),
+            Effect::Projects { sub } => self.start_projects(sub),
+            Effect::CloneEnds(id) => self.clone_ends(&id),
             Effect::Machines { sub } => self.start_machines(sub),
             Effect::MachineChanged(machine) => self.tell_machine(&machine),
             Effect::List { sub, filter } => self.start_list(sub, filter),

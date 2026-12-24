@@ -26,6 +26,8 @@ nexus-desktop-values = { path = "../nexus-desktop-values" }
 nexus-client-core.workspace = true
 # A chat's images and data files travel in the message (`attachments.rs`).
 base64 = "=0.22.1"
+# A picture carried in Markdown as a `data:` address (`remote_picture.rs`). The version gpui-base uses.
+data-url = "=0.3.2"
 # The session states a status mark draws (`status_marks.rs`) and a custom agent's artwork (`profile_mark.rs`):
 # plain data, no I/O.
 nexus-session-types = { workspace = true }

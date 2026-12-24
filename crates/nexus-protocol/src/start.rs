@@ -11,7 +11,9 @@ use crate::rows::{Place, SessionRow};
 /// `start_refused`, with `param` naming the field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StartIntent {
-    pub project: String,
+    /// Absent: a session with no project, only on a server with the `noProject` feature. It has no worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     /// The first message. It may be empty in `resolveSessionStart`, while the person still types.
     pub text: String,
     /// Where to run it.

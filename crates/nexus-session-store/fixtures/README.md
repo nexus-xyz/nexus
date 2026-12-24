@@ -13,6 +13,8 @@ Each file is a list of cases. A case starts with an empty store for the session 
 | `after` | The `seq` to watch from. |
 | `phase` | `catchingUp`, `live`, or the error `code` that ended the subscription. |
 | `partials` | Each streaming item as `[id, text]`. |
+| `partialKinds` | The `kind` of each streaming item, or `null`. |
+| `questions` | The `questions` of the first open prompt. |
 | `prompts` | The `requestId` of each open prompt. |
 | `asks` | The kind and the feature of each open prompt, such as `["ui", "secret"]`. The feature is null without one. |
 | `options` | The `decision` list of the first open prompt. |

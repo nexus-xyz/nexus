@@ -235,6 +235,7 @@ fn the_view_follows_a_session_store() {
             text: "One.\n\nTw".into(),
             offset: None,
             parent: None,
+            kind: None,
         }],
         prompts: Vec::new(),
         turn: Some(serde_json::from_value(json!({"id": "t", "state": "running"})).expect("a turn")),
