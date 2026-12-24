@@ -34,7 +34,18 @@ pub(crate) fn step(waited: Duration, killed: bool) -> Step {
 impl Workbench {
     /// Waits until the session's agent, if it is stopping or ending, has left: a message must reach a fresh agent,
     /// not the closed input of one on its way out, nor start one while the old run still writes its last events.
+    /// A run that only starts is waited for until its first message has its turn, so another goes behind it.
     pub(crate) async fn settle(&self, thread_id: &str) -> Result<()> {
+        let began = Instant::now();
+        while self.live(thread_id).is_some_and(|live| {
+            let state = live.state();
+            state.starts_with.is_some() && state.can_send_input()
+        }) {
+            if began.elapsed() >= STOP_WAIT {
+                return Err("The agent did not start. Quit and reopen Nexus, then send the message again.".into());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let Some(old) = self.live(thread_id).filter(|live| !live.state().can_send_input()) else {
             return Ok(());
         };

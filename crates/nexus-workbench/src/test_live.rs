@@ -38,9 +38,9 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
         exited,
         launch_stop: tokio::sync::Notify::new(),
         kills_when_closed_early: false,
-        first_turn: watch::Sender::new(true),
         state: Mutex::new(LiveState {
             sandbox: None,
+            starts_with: None,
             pid: None,
             pending: HashMap::new(),
             app_work: HashMap::new(),
