@@ -63,14 +63,26 @@ pub fn connector_details_key(view: &AnyView, key: &Keystroke, window: &mut Windo
 }
 
 impl ConnectorsPage {
+    /// What closing or switching a connector does to unsaved reviews. A draft of chat permissions stays.
+    pub(super) fn drop_reviews(&mut self) {
+        self.access_review = None;
+        if self.chat_editor.draft.is_some() {
+            self.chat_editor.review = None;
+        }
+    }
+
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.take().is_none() {
             return;
         }
         self.drawer.keyboard = window.last_input_was_keyboard();
+        self.drop_reviews();
         self.confirm = None;
-        self.key_form = None;
-        self.inputs.clear();
+        // The organization's page keeps what was typed: team slugs and key forms.
+        if self.side == Side::Mine {
+            self.key_form = None;
+            self.inputs.clear();
+        }
         self.abilities_open = None;
         if let Some(previous) = self.drawer.restore.take().filter(|focus| focus.is_rendered(window)) {
             previous.focus(window, cx);
@@ -93,16 +105,10 @@ impl ConnectorsPage {
         let instant = self.drawer.keyboard || cx.reduce_motion();
         let out = if instant { Duration::ZERO } else { EXIT };
         let (phase, name) = motion::presence_of_for("connector-details", self.open.clone(), out, cx)?;
-        let shelves = self.gallery.shelves.clone();
-        let Some(card) = shelves
-            .iter()
-            .flat_map(|(_, cards)| cards)
-            .find(|card| card.connector.name == name)
-        else {
+        let Some(shown) = self.drawer_card(&name) else {
             self.dismiss(window, cx);
             return None;
         };
-        let Load::Ready(rights) = &self.me else { return None };
         if phase.open() && self.drawer.focus.contains_focused(window, cx) && !self.drawer.focus.is_focused(window) {
             // A completed or cancelled action can replace the focused button on this frame.
             cx.on_next_frame(window, |page, window, cx| {
@@ -139,31 +145,7 @@ impl ConnectorsPage {
             .font_weight(FontWeight::MEDIUM)
             .child("Connector details")
             .child(close);
-        let title = h_flex()
-            .gap(px(14.))
-            .mt(px(24.))
-            .mb(px(16.))
-            .child(tiles::mark(card, palette))
-            .child(
-                v_flex()
-                    .min_w_0()
-                    .flex_1()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(21.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.strong)
-                            .child(card.name.clone()),
-                    )
-                    .children(
-                        card.connector
-                            .category
-                            .as_ref()
-                            .map(|label| ui::note(label.clone(), palette)),
-                    ),
-            );
-        let body = div()
+        let mut body = div()
             .id("connector-details-scroll")
             .flex_1()
             .min_h(px(0.))
@@ -171,19 +153,70 @@ impl ConnectorsPage {
             .overflow_y_scroll()
             .track_scroll(&self.drawer.scroll)
             .px(px(inset))
-            .pb(px(26.))
-            .child(title)
-            .child(
+            .pb(px(26.));
+        let mut footer = None;
+        if let Some((card, rights)) = &shown {
+            let title = h_flex()
+                .gap(px(14.))
+                .mt(px(24.))
+                .mb(px(16.))
+                .child(tiles::mark(card, palette))
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .flex_1()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(21.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.strong)
+                                .child(card.name.clone()),
+                        )
+                        .children(
+                            card.connector
+                                .category
+                                .as_ref()
+                                .map(|label| ui::note(label.clone(), palette)),
+                        ),
+                );
+            let details = match self.side {
+                Side::Mine => self.render_mine_details(card, *rights, palette, cx),
+                Side::Org => self.render_org_details(card, *rights, palette, cx),
+            };
+            body = body
+                .child(title)
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .text_color(palette.muted)
+                        .pb(px(24.))
+                        .mb(px(22.))
+                        .border_b_1()
+                        .border_color(palette.border)
+                        .child(card.line.clone()),
+                )
+                .child(details);
+            footer = self.footer_connect(card, *rights).then(|| {
+                let target = card.connector.name.clone();
+                let text = format!("Connect {}", card.name);
+                let button = if self.busy.is_some() || !self.refresh_errors.is_empty() {
+                    ui::disabled_button("connect-user", text, palette)
+                } else {
+                    ui::primary_button("connect-user", text, palette)
+                        .on_click(cx.listener(move |page, _, _, cx| page.start_oauth(target.clone(), "user", cx)))
+                };
                 div()
-                    .text_size(px(14.))
-                    .text_color(palette.muted)
-                    .pb(px(24.))
-                    .mb(px(22.))
-                    .border_b_1()
+                    .flex_none()
+                    .border_t_1()
                     .border_color(palette.border)
-                    .child(card.line.clone()),
-            )
-            .child(self.render_mine_details(card, *rights, palette, cx));
+                    .px(px(inset))
+                    .py(px(16.))
+                    .child(button.w_full().h(px(42.)).justify_center())
+            });
+        } else {
+            body = body.child(ui::skeleton(5, palette).mt(px(24.)));
+        }
         let panel = v_flex()
             .relative()
             .w(width)
@@ -195,25 +228,7 @@ impl ConnectorsPage {
             .occlude()
             .child(header)
             .child(body)
-            .when(self.footer_connect(card, *rights), |panel| {
-                let target = card.connector.name.clone();
-                let text = format!("Connect {}", card.name);
-                let button = if self.busy.is_some() || !self.refresh_errors.is_empty() {
-                    ui::disabled_button("connect-user", text, palette)
-                } else {
-                    ui::primary_button("connect-user", text, palette)
-                        .on_click(cx.listener(move |page, _, _, cx| page.start_oauth(target.clone(), "user", cx)))
-                };
-                panel.child(
-                    div()
-                        .flex_none()
-                        .border_t_1()
-                        .border_color(palette.border)
-                        .px(px(inset))
-                        .py(px(16.))
-                        .child(button.w_full().h(px(42.)).justify_center()),
-                )
-            });
+            .children(footer);
         let scrim = div()
             .id("connector-scrim")
             .absolute()

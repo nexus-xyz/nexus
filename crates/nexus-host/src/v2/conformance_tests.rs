@@ -63,10 +63,7 @@ const SKIPPED: &[(&str, &str)] = &[
         "send now adds the message to the running turn, and does not stop it",
     ),
     ("queue-words", LOGS_AT_ONCE),
-    (
-        "stop-holds-queue",
-        "only a chat holds what waits, and this host runs coding sessions",
-    ),
+    ("stop-holds-queue", LOGS_AT_ONCE),
     (
         "session-list",
         "this test's sessions start with none archived, and list pushes wait a second on a clock that stands still",
@@ -87,6 +84,10 @@ const SKIPPED: &[(&str, &str)] = &[
         "a subsession starts a real agent (`commands_tests.rs` has its refusals)",
     ),
     ("rest-facts", "a played agent leaves no work in the background"),
+    (
+        "nested-sessions",
+        "the engine's list has every session already, so it takes no `within`",
+    ),
 ];
 
 const GUEST: &str = "a client with the host's token is the owner, and Gateway keeps anyone else out";

@@ -73,7 +73,11 @@ pub(super) fn section(head: Div, why: Option<&str>, body: impl IntoElement, pale
         .child(body)
 }
 
-/// A card row: its icon, a name over an optional quiet line, and what sits at its right.
+/// The narrowest a card row's name and quiet line get, so that a short name such as "On" still reads (#2779).
+pub(crate) const LABEL_MIN: f32 = 120.;
+
+/// A card row: its icon, a name over an optional quiet line, and what sits at its right. Its debug selector is `id`,
+/// and its name's column is `{id}-label`.
 pub(super) fn card_row(
     id: impl Into<SharedString>,
     icon: Lucide,
@@ -82,10 +86,13 @@ pub(super) fn card_row(
     palette: Palette,
 ) -> Stateful<Div> {
     let id: SharedString = id.into();
+    let label = format!("{id}-label");
     let name: SharedString = name.into();
     h_flex()
         .id(id.clone())
         .debug_selector(move || id.to_string())
+        // In a narrow pane the row's buttons go to a line of their own before the label shrinks past `LABEL_MIN`.
+        .flex_wrap()
         .min_h(px(44.))
         .px(px(12.))
         .py(px(8.))
@@ -94,8 +101,9 @@ pub(super) fn card_row(
         .child(status_glyph("mark", icon, palette.icon, px(16.)))
         .child(
             v_flex()
+                .debug_selector(move || label.clone())
                 .flex_1()
-                .min_w(px(0.))
+                .min_w(px(LABEL_MIN))
                 .child(div().truncate().text_color(palette.foreground).child(name))
                 .children(detail.map(|detail| {
                     div()

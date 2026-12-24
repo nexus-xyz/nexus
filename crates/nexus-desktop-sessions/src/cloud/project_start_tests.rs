@@ -172,6 +172,12 @@ fn every_refusal_says_why_in_words() {
         (api(429, "cloud_trial_busy"), "free cloud machine"),
         (api(402, "payment_past_due"), "past due"),
         (Error::OverBudget, "budget"),
+        (
+            Error::AgentModel {
+                agent: SessionAgent::Codex,
+            },
+            "runs on Codex. Pick Codex",
+        ),
         (api(403, "cloud_not_enabled"), "turned on"),
         (api(403, "forbidden"), "role"),
         (Error::NotFound, "gone"),
@@ -275,7 +281,7 @@ async fn a_start_gateway_ended_at_its_deadline_says_gateways_reason() {
         let next = answers.borrow_mut().pop_front();
         async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
     };
-    let failed = thread_of(&start, &run, QUICK, read)
+    let failed = thread_of(&start, &run, QUICK, std::future::pending(), read)
         .await
         .expect_err("Gateway ended it");
     assert_eq!(failed, reason);
@@ -285,6 +291,17 @@ async fn a_start_gateway_ended_at_its_deadline_says_gateways_reason() {
         reason,
         "the person reads Gateway's reason"
     );
+}
+
+/// The reported bug: the person did not enter Codex's code in time, and the start said that the machine could not start.
+#[test]
+fn an_expired_codex_code_is_not_a_machine_failure() {
+    let start = start(Via::Subscription);
+    start.run.with(|state| state.machine = Some("cm_1".into()));
+    let expired = "The ChatGPT code expired before it was entered. Start the session again for a new code.";
+    assert_eq!(words::start_failure(&start, expired), expired);
+    let machine = words::start_failure(&start, "The cloud machine failed: raw detail");
+    assert!(machine.contains("machine could not start"), "{machine}");
 }
 
 /// A session Gateway ended at its start deadline, as `reason` says.
@@ -440,6 +457,30 @@ async fn a_start_gateway_runs_says_gateways_deadline_reason() {
     assert_eq!(said, Err(DEADLINE.to_string()));
 }
 
+/// The agent's sign-in failed on a machine that runs (its code expired): the start says the sign-in's own words, not
+/// that the machine could not start. A failure to reach the machine, which the sign-in never said, stays the machine's.
+#[test]
+fn a_failed_sign_in_says_why_not_a_machine_failure() {
+    let expired = "The ChatGPT code expired. Start the session again.";
+    let login = serde_json::json!({"machine": "cm_1", "state": "failed", "error": expired});
+    assert!(sign_in_said(Some(&login), expired));
+    assert!(
+        !sign_in_said(Some(&login), "The machine could not be reached."),
+        "not what it said"
+    );
+    let shown = serde_json::json!({"machine": "cm_1", "state": "code", "code": "ABCD-12345"});
+    assert!(!sign_in_said(Some(&shown), expired), "it had not failed");
+    assert!(!sign_in_said(None, expired), "it never ran");
+    let start = reopened(None);
+    let machine = "The cloud machine could not start. Try again.";
+    assert_eq!(
+        words::start_failure(&start, "The machine could not be reached."),
+        machine
+    );
+    start.run.with(|state| state.sign_in = Some(expired.into()));
+    assert_eq!(words::start_failure(&start, expired), expired);
+}
+
 /// Gateway's deadline ended the session while Nexus was closed: the reopened start says Gateway's reason, not that it
 /// stopped when Nexus closed. A reopened start whose session already runs keeps Gateway's note.
 #[tokio::test]
@@ -475,7 +516,53 @@ async fn the_start_waits_for_the_session_on_its_machine_through_blips() {
         let next = answers.borrow_mut().pop_front();
         async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
     };
-    assert_eq!(thread_of(&start, &run, QUICK, read).await, Ok("th_1".into()));
+    assert_eq!(
+        thread_of(&start, &run, QUICK, std::future::pending(), read).await,
+        Ok("th_1".into())
+    );
+}
+
+/// The app hears that the session runs: the start asks Gateway for its thread then, not at its next look.
+#[tokio::test]
+async fn a_start_asks_for_its_thread_once_it_hears_that_the_session_runs() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let machines = Machines::new(
+        std::sync::Arc::new(|_| panic!("no machine is reached")),
+        nexus_remote::machine::Backoff::default(),
+        tokio::runtime::Handle::current(),
+    );
+    let row = |state: &str| {
+        let row = serde_json::json!({
+            "id": "cs_1", "kind": "code", "title": "T", "state": state, "busy": false, "openPrompts": 0, "queued": 0,
+            "where": {"kind": "cloud", "machine": null}, "org": "org_1", "project": null, "agent": null,
+            "model": null, "parent": null, "archived": false, "createdAt": "2026-12-23T06:30:00Z",
+            "updatedAt": "2026-12-23T06:30:00Z",
+        });
+        machines.tell_row(serde_json::from_value(row).expect("a row"));
+        machines.changed("cm_1");
+    };
+    row("starting");
+    let answers = script(vec![
+        Ok(session(State::Starting, None, None)),
+        Ok(session(State::Running, Some("th_1"), None)),
+    ]);
+    let read = || {
+        let next = answers.borrow_mut().pop_front();
+        async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
+    };
+    let slow = Patience {
+        look: Duration::from_secs(3600),
+        most: Duration::from_secs(3600),
+    };
+    let thread = thread_of(&start, &run, slow, machines.session_runs("cs_1"), read);
+    let told = async {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        row("running");
+    };
+    let both = async { futures::join!(thread, told).0 };
+    let thread = tokio::time::timeout(Duration::from_secs(10), both).await;
+    assert_eq!(thread.expect("it waited for the next look"), Ok("th_1".into()));
 }
 
 #[tokio::test]
@@ -487,7 +574,7 @@ async fn an_ended_session_fails_the_start_and_try_again_starts_a_new_one() {
         let next = answers.borrow_mut().pop_front();
         async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
     };
-    let failed = thread_of(&start, &run, QUICK, read).await;
+    let failed = thread_of(&start, &run, QUICK, std::future::pending(), read).await;
     assert!(failed.is_err_and(|error| error.contains("setup failed")));
     assert_eq!(
         ask(&start, &run).key,
@@ -519,7 +606,11 @@ async fn a_replaced_session_leaves_its_thread_and_the_messages_go_to_the_new_one
         let next = answers.borrow_mut().pop_front();
         async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
     };
-    assert!(thread_of(&start, &run, QUICK, read).await.is_err());
+    assert!(
+        thread_of(&start, &run, QUICK, std::future::pending(), read)
+            .await
+            .is_err()
+    );
     assert_eq!(
         (run.thread(), run.session().as_deref(), run.machine().as_deref()),
         (None, Some("cs_1"), Some("cm_1")),
@@ -540,7 +631,10 @@ async fn a_replaced_session_leaves_its_thread_and_the_messages_go_to_the_new_one
         let next = answers.borrow_mut().pop_front();
         async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
     };
-    assert_eq!(thread_of(&start, &run, QUICK, read).await, Ok("t_2".into()));
+    assert_eq!(
+        thread_of(&start, &run, QUICK, std::future::pending(), read).await,
+        Ok("t_2".into())
+    );
     let sent: Vec<Message> = std::iter::from_fn(|| start.waiting.next()).collect();
     assert_eq!(sent.len(), 1, "the new session gets the message typed while it started");
     assert_eq!(sent[0].text, "Go on");
@@ -560,7 +654,10 @@ async fn a_start_the_person_ended_stops_waiting() {
     let run = run_of(&start);
     start.waiting.end();
     let read = || async { Ok(session(State::Starting, None, None)) };
-    assert_eq!(thread_of(&start, &run, QUICK, read).await, Err(ENDED.to_string()));
+    assert_eq!(
+        thread_of(&start, &run, QUICK, std::future::pending(), read).await,
+        Err(ENDED.to_string())
+    );
 }
 
 #[tokio::test]
@@ -568,7 +665,10 @@ async fn a_machine_that_never_starts_the_session_fails_at_the_deadline() {
     let start = start(Via::Nexus);
     let run = run_of(&start);
     let read = || async { Ok(session(State::Starting, None, None)) };
-    assert_eq!(thread_of(&start, &run, QUICK, read).await, Err(NOT_STARTED.to_string()));
+    assert_eq!(
+        thread_of(&start, &run, QUICK, std::future::pending(), read).await,
+        Err(NOT_STARTED.to_string())
+    );
     assert_eq!(
         Patience::START.most,
         std::time::Duration::from_secs(300),
@@ -594,7 +694,10 @@ async fn a_start_does_not_give_up_while_the_host_runs_the_setup() {
         }
         async { Ok(session(State::Starting, None, None)) }
     };
-    assert_eq!(thread_of(&start, &run, QUICK, read).await, Err(NOT_STARTED.to_string()));
+    assert_eq!(
+        thread_of(&start, &run, QUICK, std::future::pending(), read).await,
+        Err(NOT_STARTED.to_string())
+    );
     // The setup ran for twice the patience: the start waited for it. A slow runner's looks make the end vary, so
     // only the setup's end bounds it.
     assert!(
@@ -691,4 +794,38 @@ async fn a_start_gateway_never_answered_stops_and_keeps_its_key() {
     let stopped = reconnect(&start, QUICK, Vec::new, read).await;
     assert_eq!(stopped.err().as_deref(), Some(STOPPED));
     assert_eq!(ask(&start, &start.run).key, "req-1");
+}
+
+/// Nexus closed while the start's files were on their way: the restored start sends them with the id they had, so a
+/// host that keeps message ids tells the agent once (#2339). Files that never went out are not in doubt.
+#[test]
+fn the_starts_files_keep_their_id_across_a_restart() {
+    let draft = Draft {
+        images: Vec::new(),
+        files: vec![file("notes.txt")],
+        upload: None,
+    };
+    let reread = |run: &ProjectRun| {
+        let saved = serde_json::to_value(run.saved()).expect("saved start");
+        ProjectRun::restored(serde_json::from_value(saved).expect("read start"))
+    };
+
+    let run = ProjectRun::new("prj_abcdefabcdef");
+    let out = run.files(&draft).next().expect("the files go out");
+    let restored = reread(&run);
+    assert!(restored.with(|state| state.files_unsure), "the machine may have them");
+    // Nexus closed again before the restored start reached the machine: they are still in doubt.
+    let restored = reread(&restored);
+    assert!(
+        restored.with(|state| state.files_unsure),
+        "still in doubt after a second restart"
+    );
+    let again = restored.files(&draft).next().expect("they wait again");
+    assert_eq!(again.send_id, out.send_id, "the same id");
+
+    let waiting = ProjectRun::new("prj_abcdefabcdef");
+    let queued = waiting.files(&draft).messages()[0].send_id.clone();
+    let restored = reread(&waiting);
+    assert_eq!(restored.files(&draft).messages()[0].send_id, queued);
+    assert!(!restored.with(|state| state.files_unsure), "they never went out");
 }
