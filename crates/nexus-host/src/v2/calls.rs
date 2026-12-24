@@ -13,6 +13,7 @@ use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::rows::Place;
 use nexus_workbench::Workbench;
 use nexus_workbench::session_rows::{PageError, PageSize, agents_to_pick};
+use nexus_workbench::turn_results::TurnError;
 use serde_json::{Map, Value};
 
 use crate::server::{Peer, Server};
@@ -104,6 +105,9 @@ impl Client {
     pub(super) async fn answer(&self, call: Call) -> Answer {
         self.knows_whose(&call.call).await;
         self.reachable()?;
+        if let Some(answer) = self.on_own_session(&call).await {
+            return answer;
+        }
         match call.call.as_str() {
             name if name == ops::Ping::INFO.name => {
                 let Empty {} = args::<ops::Ping>(call.args)?;
@@ -189,9 +193,10 @@ impl Client {
     }
 
     async fn sessions(&self, args: ListSessionsArgs) -> Answer<ListSessionsAnswer> {
-        let place = self.place.clone();
+        let (place, own) = (self.place.clone(), self.own_sessions());
         read(self.workbench(), move |workbench| {
-            let page = workbench.session_rows(&args, &place).map_err(failed)?;
+            let own = own.rows(workbench, None, &args.filter, &place)?;
+            let page = workbench.session_rows(&args, &place, own).map_err(failed)?;
             let (rows, next) = page.ok_or_else(|| {
                 ErrorObject::new("invalid_request", "cursor is not the next of a page.").with_param("cursor")
             })?;
@@ -201,13 +206,7 @@ impl Client {
     }
 
     async fn events(&self, args: ListSessionEventsArgs) -> Answer {
-        let most = PageSize::default();
-        let size = PageSize {
-            events: args
-                .limit
-                .map_or(most.events, |limit| (limit as usize).clamp(1, most.events)),
-            ..most
-        };
+        let size = page_size(args.limit);
         let page = read(self.workbench(), move |workbench| {
             if !workbench.holds_session(&args.session).map_err(failed)? {
                 return Err(no_session(&args.session));
@@ -229,11 +228,23 @@ impl Client {
         let turn = self.workbench().turn(&args, &self.limits).await;
         // The session can go, or its organization change, while the call waits.
         read(self.workbench(), held).await?;
-        let turn = turn.map_err(|error| match error.code() {
-            Some((code, param)) => ErrorObject::new(code, turn_message(param)).with_param(param),
-            None => failed("This Nexus host could not read the session."),
-        })?;
-        ok::<ops::GetTurn>(&turn)
+        ok::<ops::GetTurn>(&turn.map_err(no_turn)?)
+    }
+}
+
+/// The size of a page of a session's log that an app asks for with `limit`.
+pub(super) fn page_size(limit: Option<u32>) -> PageSize {
+    let most = PageSize::default();
+    PageSize {
+        events: limit.map_or(most.events, |limit| (limit as usize).clamp(1, most.events)),
+        ..most
+    }
+}
+
+pub(super) fn no_turn(error: TurnError) -> ErrorObject {
+    match error.code() {
+        Some((code, param)) => ErrorObject::new(code, turn_message(param)).with_param(param),
+        None => failed("This Nexus host could not read the session."),
     }
 }
 

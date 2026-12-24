@@ -935,8 +935,22 @@ An agent proposes such a program with its app tools, and only in a turn that the
   in. With nobody signed in, or while the engine cannot ask Gateway who it is, every call gets
   `custom_agents_unavailable`.
 - `startCustomAgent` starts a session on an approved agent, in the folder of a `project`, and answers its id.
+  Only an app that lists `customAgents` sees the session. For any other app it is not there.
 - `revokeCustomAgent` takes the approval back. No new session starts from then on, and the running ones stop.
 - An approval holds for the program's path and its arguments. A new file at the same path keeps it.
+
+An app reads and steers such a session as any other. It is in the lists, and `watchSession` sends its log, its text, its
+prompts and its queue. Its row has `agent` `acp`, and `customAgent` with the agent's `id` and `name`.
+
+- It takes `getSession`, `listSessionEvents`, `getTurn`, `sendSessionMessage`, `interruptSession`, `stopSession`,
+  `answerSessionPrompt`, `updateSession` and `deleteSession`. Any other call on it gets `invalid_request`.
+- A message is text alone. A prompt takes `allow` or `deny` alone.
+  `updateSession` takes `title`, `name`, `archived` and `pinned`.
+- `interruptSession` ends the turn that runs, and the next message that waits then starts. No message is `held`.
+- The messages that wait are in the agent's process alone. When the process ends, they are gone, and `getTurn` answers
+  `turn_not_found` for them. `stopSession`, a revoke and a sign-out end it.
+- After a revoke the session stays readable, and takes no message.
+- The lists have these sessions once the engine knows who is signed in. They can come a moment after the first list.
 
 ## Workspace
 

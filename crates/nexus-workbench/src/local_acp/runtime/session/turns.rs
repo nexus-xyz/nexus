@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use tokio::{sync::broadcast, time::Instant};
 use uuid::Uuid;
 
-use super::{Approvals, LiveResult, LocalEvent, Out, Result, Run, Say, WbEvent, Workbench, now_ms};
+use super::{Approvals, LiveResult, LocalEvent, Out, Result, Run, Say, Shown, WbEvent, Workbench, now_ms};
 use crate::event::{Decision, ThreadStatus, TurnStatus};
 
 pub(super) struct Turns<'a> {
@@ -11,6 +11,7 @@ pub(super) struct Turns<'a> {
     output: &'a broadcast::Sender<LocalEvent>,
     undelivered_text: Vec<WbEvent>,
     pub(super) approvals: &'a Approvals,
+    shown: &'a Shown,
     pending: HashMap<String, String>,
     dispatched: Option<super::DispatchedApproval>,
     pub(super) bound: bool,
@@ -29,6 +30,7 @@ impl<'a> Turns<'a> {
         run: &'a Run,
         output: &'a broadcast::Sender<LocalEvent>,
         approvals: &'a Approvals,
+        shown: &'a Shown,
     ) -> Self {
         Self {
             wb,
@@ -36,6 +38,7 @@ impl<'a> Turns<'a> {
             output,
             undelivered_text: Vec::new(),
             approvals,
+            shown,
             pending: Default::default(),
             dispatched: None,
             bound: false,
@@ -72,7 +75,14 @@ impl<'a> Turns<'a> {
     fn save(&self, event: &WbEvent, status: ThreadStatus) -> LiveResult<i64> {
         self.wb
             .custom_acp_history()
-            .append_live(self.run, now_ms(), event, status)
+            .append_live_then(self.run, now_ms(), event, status, || self.shown.saw(event))
+    }
+
+    /// `text` is all the agent wrote of the message so far.
+    pub(super) fn streams(&self, id: String, text: String, parent: Option<String>) {
+        self.shown.streams(&id, parent.as_deref(), &text);
+        self.wb.text_moved(self.run.id());
+        self.emit(LocalEvent::Delta { id, text, parent });
     }
 
     pub(super) fn bind(&mut self, native_id: String, model: Option<String>) -> LiveResult<()> {
@@ -82,9 +92,9 @@ impl<'a> Turns<'a> {
         Ok(())
     }
 
-    pub(super) fn begin(&mut self, text: &str) -> LiveResult<()> {
+    /// Starts turn `id` with the message `text`.
+    pub(super) fn begin(&mut self, id: String, text: &str) -> LiveResult<()> {
         self.approvals.begin_turn();
-        let id = Uuid::new_v4().to_string();
         self.record(WbEvent::TurnStart { turn_id: id.clone() }, ThreadStatus::Running)?;
         self.active = Some(Turn {
             id,
@@ -126,15 +136,17 @@ impl<'a> Turns<'a> {
                     now_ms(),
                     &event,
                     ThreadStatus::Approval,
-                    || self.approvals.register(id.clone()),
+                    || {
+                        self.approvals.register(id.clone());
+                        self.shown.saw(&event);
+                    },
                 )?;
                 self.pending.insert(driver_id, id);
                 self.emit(LocalEvent::Recorded { seq, event });
                 Ok(())
             }
             WbEvent::Text { .. } | WbEvent::Thinking { .. } if self.active.is_some() => {
-                let history = self.wb.custom_acp_history();
-                match history.append_live(self.run, now_ms(), &event, self.status()) {
+                match self.save(&event, self.status()) {
                     Ok(seq) => {
                         self.emit(LocalEvent::Recorded { seq, event });
                         Ok(())
@@ -266,6 +278,7 @@ impl<'a> Turns<'a> {
                 dispatched: self.dispatched.as_ref(),
                 events: &events,
             },
+            || self.shown.ends(),
         )?;
         let dispatched = self.dispatched.as_ref().map(super::DispatchedApproval::event);
         for (seq, event) in sequences.into_iter().zip(dispatched.into_iter().chain(events)) {

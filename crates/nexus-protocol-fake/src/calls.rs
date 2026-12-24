@@ -529,7 +529,7 @@ impl FakeServer {
             "approveCustomAgent" => self.approve_custom_agent(args),
             "declineCustomAgent" => self.decline_custom_agent(args),
             "revokeCustomAgent" => self.revoke_custom_agent(args),
-            "startCustomAgent" => self.start_custom_agent(args),
+            "startCustomAgent" => self.start_custom_agent(args, after),
             "updateProject" => self.update_project(args),
             "removeProject" => self.remove_project(args),
             "uploadAttachment" => self.upload(args),

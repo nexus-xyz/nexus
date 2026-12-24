@@ -907,7 +907,7 @@ export class FakeServer implements Target {
         return this.codeHost.page(this.session(args.session), args.url);
       case "listCustomAgents":
       case "reviewCustomAgent":
-        return this.customAgents(name, args);
+        return this.customAgents(name, args, after);
       case "listFolders":
         return this.projects.folders(args);
       case "getProjectSettings":
@@ -942,7 +942,7 @@ export class FakeServer implements Target {
       after.push(() => this.tellAgents());
       return answer;
     }
-    if (name.endsWith("CustomAgent")) return this.customAgents(name, args);
+    if (name.endsWith("CustomAgent")) return this.customAgents(name, args, after);
     if (name === "updateProject") return this.projects.update(args);
     if (name === "removeProject") return this.projects.remove(args);
     if (name === "setProjectCommands") return this.commands.set(this.namedProject(args), args.commands);
@@ -1128,10 +1128,12 @@ export class FakeServer implements Target {
 
   // Sessions on a person's computer.
 
-  /** Gateway sees only what remote control includes. Gateway shows a computer's sessions to nobody but their owner. */
+  /** Gateway sees only what remote control includes. Gateway shows a computer's sessions to nobody but their owner.
+   * One on an agent of the person's own needs an app that shows reviews. */
   private shows(session: Session): boolean {
     const onComputer = (session.row.where as JsonObject | undefined)?.online !== undefined;
-    return !(this.connectsOut && session.notIncluded) && !(this.app.guest && onComputer);
+    const hidden = session.row.customAgent !== undefined && !this.offers("customAgents");
+    return !(this.connectsOut && session.notIncluded) && !(this.app.guest && onComputer) && !hidden;
   }
 
   /** `{machine, online}`: a computer connects or goes away. `{machine, off: true}`: its remote control goes off. */
@@ -1172,7 +1174,6 @@ export class FakeServer implements Target {
     const { start } = resolveStart(this.start, args, this.app.thirdParty);
     if (!attachments.every((id) => this.attachments.has(id))) throw refused("attachments");
     const id = `cs_${this.sessionCounter++}`;
-    const turn = `tu_${this.turnCounter++}`;
     const value = (field: string): Json => start[field]?.value ?? null;
     const session = this.emptySession({
       id,
@@ -1189,14 +1190,20 @@ export class FakeServer implements Target {
       createdAt: this.now(),
       updatedAt: this.now(),
     });
+    const turn = this.begins(id, session, text, after);
+    return { row: this.row(session), start, turn };
+  }
+
+  /** The new session's first message starts its first turn. */
+  private begins(id: string, session: Session, text: string, after: (() => void)[]): string {
+    const turn = `tu_${this.turnCounter++}`;
     session.turns.set(turn, { id: turn, state: "queued" });
-    const row = this.row(session);
     this.sessions.set(id, session);
     after.push(() => {
       this.happen({ session: id, event: { kind: "user", text } });
       this.happen({ session: id, turn, event: { kind: "turnStart", turnId: turn } });
     });
-    return { row, start, turn };
+    return turn;
   }
 
   private startFrom(source: string, session: Session, start: JsonObject, after: (() => void)[]): JsonObject {
@@ -1268,9 +1275,18 @@ export class FakeServer implements Target {
   }
 
   /** Only an app that shows the person the review may ask for any of it. */
-  private customAgents(name: string, args: JsonObject): JsonObject {
+  private customAgents(name: string, args: JsonObject, after: (() => void)[]): JsonObject {
     if (!this.offers("customAgents")) throw new Refusal("unknown_call", `${name} is only for an app that shows reviews.`);
-    return this.custom.answer(name, args, [...this.sessions.values()].map(({ asks }) => asks));
+    const asks = [...this.sessions.values()].map((session) => session.asks);
+    return this.custom.answer(name, args, asks, (id, customAgent) => {
+      const text = String(args.text);
+      const row = {
+        id, kind: "code", title: text, state: "running", where: { kind: "local" }, org: null, project: String(args.project),
+        agent: "acp", customAgent, model: null, parent: null, archived: false, createdAt: this.now(), updatedAt: this.now(),
+      };
+      const session = this.emptySession(row);
+      this.begins(id, session, text, after);
+    });
   }
 
   // The requests that wait for one of the owner's apps.

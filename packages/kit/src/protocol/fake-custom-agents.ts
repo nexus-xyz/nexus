@@ -1,6 +1,6 @@
 // The `customAgents` operations of the fake server, as the Rust fake's
-// (crates/nexus-protocol-fake/src/custom_agents.rs). Every proposal is of the same program, and an approved agent
-// starts nothing: the answer names a session that the fake does not have.
+// (crates/nexus-protocol-fake/src/custom_agents.rs). Every proposal is of the same program. A session on an approved
+// agent is a session as any other, that only an app of the feature sees.
 import type { JsonObject } from "./conformance";
 import { Refusal } from "./fake-refusal";
 import type { FakeAsks } from "./fake-requests";
@@ -16,8 +16,13 @@ export class FakeCustomAgents {
   /** How many reviews and approvals there were. */
   private made = 0;
 
-  /** `asks`: what the agents of all sessions ask for. */
-  answer(name: string, args: JsonObject, asks: FakeAsks[]): JsonObject {
+  /** `asks`: what the agents of all sessions ask for. `start` makes the session of an approved agent. */
+  answer(
+    name: string,
+    args: JsonObject,
+    asks: FakeAsks[],
+    start: (session: string, customAgent: JsonObject) => void,
+  ): JsonObject {
     switch (name) {
       case "listCustomAgents":
         return { agents: structuredClone(this.approved) };
@@ -32,16 +37,21 @@ export class FakeCustomAgents {
         this.agent(args.agent);
         this.approved = this.approved.filter(({ id }) => id !== args.agent);
         return {};
-      default:
+      default: {
         if (String(args.text).trim() === "") throw new Refusal("invalid_request", "Write a message first.", "text");
-        this.agent(args.agent);
+        const { id, name: agent } = this.agent(args.agent);
         this.made += 1;
-        return { session: `custom-${this.made}` };
+        const session = `custom-${this.made}`;
+        start(session, { id, name: agent });
+        return { session };
+      }
     }
   }
 
-  private agent(id: unknown): void {
-    if (!this.approved.some((agent) => agent.id === id)) throw notFound();
+  private agent(id: unknown): JsonObject {
+    const found = this.approved.find((agent) => agent.id === id);
+    if (!found) throw notFound();
+    return found;
   }
 
   private proposed(request: string, asks: FakeAsks[]): FakeAsks {

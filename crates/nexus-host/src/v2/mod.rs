@@ -42,6 +42,9 @@ mod full_workspace_tests;
 mod fuzz_tests;
 #[cfg(test)]
 mod independence_tests;
+mod own_sessions;
+#[cfg(all(test, target_os = "linux"))]
+mod own_sessions_tests;
 #[cfg(test)]
 mod played_folder;
 mod project_settings;
