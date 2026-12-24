@@ -142,15 +142,21 @@ fn content(path: &Path) -> Option<Vec<u8>> {
 /// The files in `folder` that the texts of `value` name, as a shell would split them.
 fn named(value: &Value, folder: &Path, names: &mut Vec<String>) {
     match value {
-        Value::String(text) => names.extend(words(text).filter_map(|word| inside(word, folder))),
+        Value::String(text) => names.extend(words(text).filter_map(|word| inside(&word, folder))),
         Value::Array(items) => items.iter().for_each(|item| named(item, folder, names)),
         Value::Object(fields) => fields.values().for_each(|field| named(field, folder, names)),
         _ => {}
     }
 }
 
-fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| c.is_whitespace() || "\"'`;&|()<>=,".contains(c))
+/// The words of `text`. Quotes join what they touch (`"$DIR"/x.sh`), and what is between two of them is a word too
+/// (`"my hook.sh"`).
+fn words(text: &str) -> impl Iterator<Item = String> {
+    const QUOTES: [char; 2] = ['"', '\''];
+    let plain = text.split(|c: char| c.is_whitespace() || "`;&|()<>=,".contains(c));
+    plain
+        .map(|word| word.replace(QUOTES, ""))
+        .chain(text.split(QUOTES).map(String::from))
         .filter(|word| !word.is_empty())
 }
 
