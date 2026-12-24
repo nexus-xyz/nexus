@@ -201,9 +201,12 @@ impl NexusWeb {
         });
         // The list can hear of a new answer after the open session does.
         let answering = chat.kind == SessionKind::Chat && chat.open && self.open().streaming.is_some();
-        let row = session_rows::row(sb, chat, answering, menu.is_some(), more, palette);
+        let row = focusable(
+            session_rows::row(sb, chat, answering, menu.is_some(), more, palette),
+            palette,
+        );
         let (opens, tab, asks) = (id.clone(), id.clone(), id.clone());
-        let row = focusable(row, palette)
+        let row = row
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 let modifiers = event.modifiers();
                 if modifiers.control || modifiers.platform {

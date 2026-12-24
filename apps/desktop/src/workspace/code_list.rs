@@ -10,6 +10,8 @@ pub(in crate::workspace) struct CodeList {
     refresh: Option<Task<()>>,
     /// Something changed while a read ran: read once more when it lands.
     refresh_again: bool,
+    /// A read that waits for the engine's own news of the same change (`refresh_after_engine`).
+    after_engine: Option<Task<()>>,
     /// What the store said when it could not be opened or read.
     pub(in crate::workspace) error: Option<SharedString>,
     /// The first read for this scope landed.
@@ -23,7 +25,9 @@ pub(in crate::workspace) struct CodeList {
 
 impl CodeList {
     /// Asks for a read. Returns false when one is running: that read is then followed by one more.
+    /// It also stands for a read that waits for the engine.
     pub(in crate::workspace) fn begin(&mut self) -> bool {
+        self.after_engine = None;
         if self.refresh.is_some() {
             self.refresh_again = true;
             return false;
@@ -36,8 +40,19 @@ impl CodeList {
         self.refresh = Some(read);
     }
 
+    /// Whether a read waits for the engine.
+    pub(in crate::workspace) fn waits_for_engine(&self) -> bool {
+        self.after_engine.is_some()
+    }
+
+    /// Holds a read that starts by itself when no other read comes first.
+    pub(in crate::workspace) fn wait_for_engine(&mut self, read: Task<()>) {
+        self.after_engine = Some(read);
+    }
+
     /// Drops the running read and any read owed after it.
     pub(in crate::workspace) fn cancel(&mut self) {
+        self.after_engine = None;
         self.refresh = None;
         self.refresh_again = false;
     }
@@ -65,6 +80,21 @@ mod tests {
         assert!(list.loaded);
         assert!(list.refresh.is_none());
         assert!(!list.landed());
+    }
+
+    #[gpui_kit::test]
+    fn a_read_takes_the_place_of_the_one_that_waits_for_the_engine(cx: &mut gpui_kit::TestAppContext) {
+        let mut list = CodeList::default();
+        list.wait_for_engine(cx.background_executor.spawn(async {}));
+        assert!(list.waits_for_engine());
+        assert!(list.begin());
+        assert!(!list.waits_for_engine());
+        // One that a running read answers with the read after it does not wait either.
+        list.started(cx.background_executor.spawn(async {}));
+        list.wait_for_engine(cx.background_executor.spawn(async {}));
+        assert!(!list.begin());
+        assert!(!list.waits_for_engine());
+        assert!(list.landed());
     }
 
     #[gpui_kit::test]

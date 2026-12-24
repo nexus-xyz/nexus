@@ -28,7 +28,10 @@ use serde::Serialize;
 use crate::project_env::Secrets;
 use crate::{git, process};
 
+mod history;
 mod project_folder;
+
+pub use history::{ASKS_WAIT, HistoryToken, HistoryTokens, push_grant_helper, tokens_asked};
 
 /// What a core that clones (`wb_project_clone`) says in its features.
 pub const FEATURE: &str = "project-clone";
@@ -183,6 +186,8 @@ pub struct HistoryAfterSetup {
     repos: Vec<PathBuf>,
     /// git's `PATH`, for a clone with nothing waiting.
     path: String,
+    /// Where each clone's fetch asks for a new token ([`history`]). A clone with none fetches as before.
+    tokens: HistoryTokens,
 }
 
 impl HistoryAfterSetup {
@@ -190,7 +195,14 @@ impl HistoryAfterSetup {
         Self {
             repos,
             path: path.to_string(),
+            tokens: HistoryTokens::default(),
         }
+    }
+
+    /// Each clone's fetch asks its repository's source for a new token when the setup ends.
+    pub fn with_tokens(mut self, tokens: HistoryTokens) -> Self {
+        self.tokens = tokens;
+        self
     }
 }
 
@@ -223,8 +235,8 @@ impl Drop for HistoryAfterSetup {
             if !waits {
                 continue;
             }
-            // The clone's own token. One that ran out during the setup leaves the fetch to `complete_history` and the
-            // host's start, with the person's GitHub CLI sign-in.
+            // A new token of the repository that cloned into the folder ([`history`]); without a source, the clone's own.
+            let token = self.tokens.of(repo);
             match deferred {
                 Some(deferred) if deferred.origin.is_none() || origin_of(repo, &self.path) != deferred.origin => {
                     eprintln!(
@@ -232,10 +244,33 @@ impl Drop for HistoryAfterSetup {
                         repo.display()
                     );
                 }
-                Some(deferred) => spawn_deepen(deferred.dest, self.path.clone(), deferred.github_https, deferred.auth),
+                Some(deferred) => match token {
+                    Some(token) => history::ask_then_deepen(
+                        deferred.dest,
+                        self.path.clone(),
+                        deferred.github_https,
+                        deferred.auth,
+                        token.source.clone(),
+                    ),
+                    None => spawn_deepen(deferred.dest, self.path.clone(), deferred.github_https, deferred.auth),
+                },
                 None => {
+                    // Nothing waits after a restart: a machine token goes only to the repository's own GitHub remote.
                     remove_stale_lock(repo);
-                    spawn_deepen(repo.clone(), self.path.clone(), github_https_of(repo, &self.path), None);
+                    let github_https = github_https_of(repo, &self.path);
+                    let own = |token: &&HistoryToken| {
+                        origin_of(repo, &self.path).is_some_and(|origin| history::origin_is(&origin.urls, &token.repo))
+                    };
+                    match token.filter(own) {
+                        Some(token) => history::ask_then_deepen(
+                            repo.clone(),
+                            self.path.clone(),
+                            github_https,
+                            None,
+                            token.source.clone(),
+                        ),
+                        None => spawn_deepen(repo.clone(), self.path.clone(), github_https, None),
+                    }
                 }
             }
         }
@@ -556,7 +591,20 @@ fn deepen(
 ) -> Result<(), String> {
     // With the GitHub CLI's sign-in, a helper the copy's config names (a saved copy's setup could have planted one)
     // must not be asked for the token first: the config is locked, as in the saved copy's own fetch.
-    let mut command = git_command_with(path, github_https, auth, github_https);
+    let mut command = match (auth, history::push_helper()) {
+        // No machine token, and the machine has a push grant: its helper signs in, as the agents' own git does.
+        (None, Some(helper)) => {
+            let mut command = git_command_with(path, false, None, true);
+            command.args([
+                "-c",
+                &format!("credential.https://github.com.helper={helper}"),
+                "-c",
+                "credential.https://github.com.useHttpPath=true",
+            ]);
+            command
+        }
+        _ => git_command_with(path, github_https, auth, github_https),
+    };
     command
         .arg("-C")
         .arg(dest)

@@ -915,6 +915,24 @@ async fn overview_answers_as_the_code_page_reads_it() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The outside tools list the sessions often, so the short answer starts no agent. It says the same as the whole one.
+#[tokio::test]
+async fn the_overview_of_the_sessions_only_starts_no_agent() {
+    let s = setup("overview-sessions");
+    call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let short = call(&s.api, "wb_overview", json!({ "sessionsOnly": true })).await;
+    assert_eq!(s.machine.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let whole = call(&s.api, "wb_overview", json!({})).await;
+    let mut said = keys(&short);
+    said.sort_unstable();
+    assert_eq!(said, ["projects", "runFacts", "threads"]);
+    assert_eq!(short["projects"].as_array().map(Vec::len), Some(1));
+    for key in keys(&short) {
+        assert_eq!(short[key], whole[key], "{key}");
+    }
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[test]
 fn pushes_name_each_event_and_carry_its_payload() {
     let event = Emit::Event(StoredEvent {

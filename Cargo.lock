@@ -5956,6 +5956,7 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -6895,6 +6896,7 @@ dependencies = [
  "nexus-desktop-ui",
  "nexus-desktop-values",
  "nexus-session-types",
+ "nexus-view-models",
  "serde_json",
  "web-time",
 ]

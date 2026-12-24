@@ -31,6 +31,7 @@ mod own_computer;
 mod project_settings;
 mod queue;
 mod related;
+mod requests;
 #[cfg(not(target_family = "wasm"))]
 pub mod serve;
 mod start;
@@ -88,8 +89,11 @@ struct Waiting {
 /// What a subscription follows: a part of its session, or the list.
 #[derive(Debug, Clone, PartialEq)]
 enum Follows {
-    /// The events, and the messages that waited when it last said them.
-    Events(Value),
+    /// The events, and what it last said of the messages that wait and of what the agent asks for.
+    Events {
+        queue: Value,
+        asks: (Value, Value),
+    },
     /// The changed files, and the list it sent last.
     Changes {
         args: WatchSessionChangesArgs,
@@ -137,6 +141,7 @@ pub struct FakeServer {
     terminal_counter: u64,
     session_counter: u64,
     attachment_counter: u64,
+    ask_counter: u64,
     attachments: BTreeSet<String>,
     /// The bytes of the uploads that are not done, by session and the app's name for each.
     chunks: BTreeMap<(Option<String>, String), Vec<u8>>,
@@ -213,6 +218,7 @@ impl FakeServer {
                 Feature::AgentWork,
                 Feature::SessionDetails,
                 Feature::ProjectSettings,
+                Feature::NestedSessions,
                 Feature::Folders,
             ],
             limits: self.limits,
@@ -268,7 +274,7 @@ impl FakeServer {
 
     /// Sends a push to each watch of a session's events.
     fn fan_out(&mut self, session: &str, event: &str, payload: &Value, seq: Option<u64>) {
-        for sub in self.subs(session, |follows| matches!(follows, Follows::Events(_))) {
+        for sub in self.subs(session, |follows| matches!(follows, Follows::Events { .. })) {
             self.send_to(sub, event, payload.clone(), seq);
         }
     }
@@ -289,7 +295,7 @@ impl FakeServer {
         self.outbox.retain(|item| item.sub != Some(sub));
         if let Some(watch) = self.watches.remove(&sub) {
             let payload = match watch.follows {
-                Follows::Events(_) => json!({"session": watch.session, "after": watch.read}),
+                Follows::Events { .. } => json!({"session": watch.session, "after": watch.read}),
                 Follows::Changes { .. } => json!({"session": watch.session}),
                 Follows::Terminal(terminal) => json!({"session": watch.session, "terminal": terminal}),
                 Follows::Account | Follows::Sessions { .. } => json!({}),

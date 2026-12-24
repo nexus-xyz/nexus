@@ -230,6 +230,12 @@ impl CloudStart {
             || self.machine_session().is_some_and(|machine| machine == session)
             || self.request_id == session
     }
+
+    /// What the start had not sent when its session opened: the start's files first, then the messages that waited.
+    /// The session's view sends them as any message (`project_start::start`). Taken once.
+    pub fn take_unsent(&self) -> waiting::Unsent {
+        self.run.take_unsent_files().and(self.waiting.take_unsent())
+    }
 }
 
 /// `owner/name` for a GitHub URL or a short name, as Gateway names a repository. None when the text names none.
@@ -272,7 +278,8 @@ async fn send_waiting(machines: &Machines, machine: &str, id: &str, waiting: &Wa
 const HELD_LOOK: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// `send_waiting`'s rule, with the one send given: each message in order, each answered before the next. A failed
-/// one goes back first, unless sending it again could tell the agent twice ([`crate::send_once::Failed::may_send_again`]).
+/// one goes back first, unless sending it again could tell the agent twice ([`crate::send_once::Failed::may_send_again`]):
+/// that one is kept aside, with why ([`Waiting::doubt`]).
 /// A message being rewritten waits, with those after it, until the rewrite ends.
 async fn send_each<F, Fut>(waiting: &Waiting, mut send: F) -> Result<(), String>
 where
@@ -291,7 +298,7 @@ where
             if failed.may_send_again() {
                 waiting.put_back(message);
             } else {
-                waiting.answered();
+                waiting.doubt(message, failed.say());
             }
             return Err(failed.say());
         }

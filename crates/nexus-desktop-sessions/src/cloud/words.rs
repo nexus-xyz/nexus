@@ -391,8 +391,16 @@ pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
     if let Some(reason) = start.run.timed_out() {
         return reason;
     }
+    // The agent's sign-in failed on a machine that runs: its own words say what to do.
+    if let Some(reason) = start.run.sign_in_failed() {
+        return reason;
+    }
     if error == stuck_error(Step::Booting) || error == stuck_error(Step::Connecting) {
         return error.into();
+    }
+    // The machine is fine: the person did not finish Codex's sign-in on it.
+    if let Some(line) = nexus_cloud::desktop::codex_sign_in::told(error) {
+        return line.into();
     }
     match error {
         NOT_STARTED
@@ -417,9 +425,10 @@ pub fn refused(error: &nexus_cloud::Error) -> String {
         nexus_cloud::Error::NotFound => start_refusal(404, None).into(),
         nexus_cloud::Error::Unauthorized(_) => start_refusal(401, None).into(),
         nexus_cloud::Error::RateLimited { .. } => start_refusal(429, None).into(),
-        nexus_cloud::Error::DataExpired | nexus_cloud::Error::StillStopping(_) | nexus_cloud::Error::LocalHost(_) => {
-            error.to_string()
-        }
+        nexus_cloud::Error::AgentModel { .. }
+        | nexus_cloud::Error::DataExpired
+        | nexus_cloud::Error::StillStopping(_)
+        | nexus_cloud::Error::LocalHost(_) => error.to_string(),
         nexus_cloud::Error::Other(line) if line == "Sign in to Nexus to use your cloud machine." => line.clone(),
         nexus_cloud::Error::Network(_) | nexus_cloud::Error::Other(_) => start_refusal(0, None).into(),
     }

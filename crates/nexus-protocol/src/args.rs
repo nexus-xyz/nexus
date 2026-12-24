@@ -109,9 +109,13 @@ pub struct WatchSessionsArgs {
     /// `true`: only archived rows. `false`: only rows not archived. Absent: both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
-    /// Each row has its `details`. Only for a server with the `sessionDetails` feature.
+    /// Each row has its `details`. Only for a server with the `sessionDetails` feature, or in a list with `within`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub details: bool,
+    /// Only this session and every one below it, each with its `parent`. Only for a server with the `nestedSessions`
+    /// feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -144,6 +148,12 @@ pub struct GetSessionAnswer {
     pub row: SessionRow,
     pub prompts: Vec<OpenPrompt>,
     pub turn: Option<Turn>,
+    /// What the agent asks the person for beside its prompts, as in `sessionLive`. Absent: the server does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<Vec<crate::requests::SessionRequest>>,
+    /// What the agent changed in the app that can still be undone, as in `sessionLive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<crate::requests::SessionAction>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

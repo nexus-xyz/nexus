@@ -1,0 +1,153 @@
+//! Which sign-in a machine's own setup's history fetch uses, once the setup gives its clones back (#2329).
+//!
+//! The fetch asks Gateway for a new token for the repository that cloned into the folder ([`TokenSource`]), off the
+//! readiness path: the token the clone got may have run out during a long setup, and a host that restarted has none.
+//! A withdrawn grant is a stop for every machine token: the fetch then uses no token of the setup's, the clone's
+//! included. Only a failed ask falls back to the clone's own token. With no machine token, the fetch signs in as the
+//! machine's other clones do: through the push grant's helper when the machine has one ([`push_grant_helper`]), else
+//! with the person's GitHub CLI sign-in.
+//!
+//! The setup's grant ends once the project is ready (`TokenSource::done`). That end waits for the asks that started,
+//! at most [`ASKS_WAIT`] ([`tokens_asked`]), so a fetch is not refused a token because the grant ended first.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use super::GithubAuth;
+use crate::cloud_setup::{TokenError, TokenSource};
+
+/// How long the setup's grant waits for the history fetches' asks before it ends.
+pub const ASKS_WAIT: Duration = Duration::from_secs(20);
+
+/// git's helper for github.com through the machine's push grant (`nexus-host git-credential`), when it has one.
+static PUSH_HELPER: Mutex<Option<String>> = Mutex::new(None);
+
+/// How many history fetches wait for their token from Gateway now.
+static ASKING: Mutex<usize> = Mutex::new(0);
+
+/// Sets git's helper for github.com through the machine's push grant (git's `!command` form), or None without one. A
+/// history fetch with no machine token signs in with it instead of the person's GitHub CLI sign-in.
+pub fn push_grant_helper(helper: Option<String>) {
+    if let Ok(mut slot) = PUSH_HELPER.lock() {
+        *slot = helper;
+    }
+}
+
+pub(super) fn push_helper() -> Option<String> {
+    PUSH_HELPER.lock().ok().and_then(|slot| slot.clone())
+}
+
+/// Waits until no history fetch waits for its token, at most `limit`. Readiness never waits for this: only the end of
+/// the setup's grant does.
+pub async fn tokens_asked(limit: Duration) {
+    let until = Instant::now() + limit;
+    while asking() > 0 && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn asking() -> usize {
+    ASKING.lock().map(|count| *count).unwrap_or(0)
+}
+
+/// Counts one ask while it lives.
+struct Asking;
+
+impl Asking {
+    fn start() -> Asking {
+        if let Ok(mut count) = ASKING.lock() {
+            *count += 1;
+        }
+        Asking
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        if let Ok(mut count) = ASKING.lock() {
+            *count = count.saturating_sub(1);
+        }
+    }
+}
+
+/// The machine token a history fetch uses after Gateway's `answer`: the new one; none after a withdrawal, never the
+/// clone's own; the clone's own (`cached`) only after a failed ask.
+pub(super) fn chosen(answer: Result<String, TokenError>, cached: Option<GithubAuth>) -> Option<GithubAuth> {
+    match answer {
+        Ok(token) => GithubAuth::new(&token).or_else(|| {
+            eprintln!("nexus-workbench: Gateway's token for the history has an unexpected shape");
+            cached
+        }),
+        Err(TokenError::Withdrawn(why)) => {
+            eprintln!("nexus-workbench: the history is fetched with no token of the setup's: {why}");
+            None
+        }
+        Err(TokenError::Failed(why)) => {
+            eprintln!("nexus-workbench: no new token for the history: {why}");
+            cached
+        }
+    }
+}
+
+/// One clone of a setup: its folder, the repository (`owner/name`) that cloned into it, and that repository's token
+/// source.
+#[derive(Clone)]
+pub struct HistoryToken {
+    pub folder: PathBuf,
+    pub repo: String,
+    pub source: Arc<dyn TokenSource>,
+}
+
+/// The token sources of a setup's clones, by folder: each folder's is the source of the repository that cloned into it,
+/// never another that wanted the same folder.
+#[derive(Clone, Default)]
+pub struct HistoryTokens(pub(super) Vec<HistoryToken>);
+
+impl HistoryTokens {
+    pub fn new(tokens: Vec<HistoryToken>) -> Self {
+        Self(tokens)
+    }
+
+    pub(crate) fn of(&self, folder: &Path) -> Option<&HistoryToken> {
+        self.0.iter().find(|token| token.folder == folder)
+    }
+}
+
+/// Whether `urls` (git's `remote get-url --all origin`) is GitHub's https URL of `repo` alone: the one remote a token for
+/// `repo` may go to.
+pub(super) fn origin_is(urls: &str, repo: &str) -> bool {
+    let mut lines = urls.lines();
+    let (Some(url), None) = (lines.next(), lines.next()) else {
+        return false;
+    };
+    let Some(path) = url.trim().strip_prefix("https://github.com/") else {
+        return false;
+    };
+    path.strip_suffix(".git").unwrap_or(path).eq_ignore_ascii_case(repo)
+}
+
+/// Asks `source` for a new token on a thread of its own, then fetches `dest`'s history with the token [`chosen`] picks.
+/// Without a runtime to ask on (a test with none), the fetch goes on with `cached`.
+pub(super) fn ask_then_deepen(
+    dest: PathBuf,
+    path: String,
+    github_https: bool,
+    cached: Option<GithubAuth>,
+    source: Arc<dyn TokenSource>,
+) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return super::spawn_deepen(dest, path, github_https, cached);
+    };
+    let asking = Asking::start();
+    std::thread::spawn(move || {
+        let answer = runtime.block_on(source.token());
+        let auth = chosen(answer, cached);
+        drop(asking);
+        super::spawn_deepen(dest, path, github_https, auth);
+    });
+}
+
+#[cfg(test)]
+#[path = "history_tests.rs"]
+mod tests;

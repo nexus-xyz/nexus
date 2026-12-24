@@ -94,6 +94,8 @@ pub fn store(id: &str, messages: &[(bool, &str)]) -> SessionStore {
         prompts: Vec::new(),
         turn: None,
         queue: None,
+        requests: None,
+        actions: None,
     };
     store.apply(SessionPush::Live(live));
     store

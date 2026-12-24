@@ -22,3 +22,8 @@ tempfile = "=3.27.0"
 time.workspace = true
 url.workspace = true
 uuid = { workspace = true, features = ["serde", "v5"] }
+
+# `renameat2` swaps a cloud machine's copy written in place for its link in one step (`cloud_publish`). rustix makes
+# the system call itself, so a musl build (the release hosts) has it too.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs"] }
