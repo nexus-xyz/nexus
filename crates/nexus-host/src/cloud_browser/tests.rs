@@ -118,8 +118,8 @@ fn reply(call: &Value, next_target: &mut u32) -> (Vec<Value>, String) {
                     }
                 } else if called.starts_with("purchase(") {
                     let text = if called.contains("buy") { "Buy now" } else { "Search" };
-                    json!({"text": text, "label": "", "title": "", "submits": false, "near": "", "totals": "",
-                           "page": {"url": "https://shop.example.com/", "title": "Shop", "card": false}})
+                    json!({"text": text, "label": "", "title": "", "submits": false, "button": true, "near": "", "totals": "",
+                           "page": {"url": "https://shop.example.com/", "title": "Shop", "lang": "en", "card": false}})
                 } else if called.starts_with("info()") {
                     json!({"logs": ["ready"]})
                 } else {

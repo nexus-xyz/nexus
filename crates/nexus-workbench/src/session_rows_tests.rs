@@ -139,3 +139,109 @@ fn only_what_the_agent_waits_on_makes_a_row_wait() {
     assert_eq!(background(true, server(), Vec::new()), None);
     assert_eq!(background(false, RunningWork::default(), Vec::new()), None);
 }
+
+fn ends(turn: &str, status: &str, error: Option<&str>) -> Value {
+    json!({"kind": "turnEnd", "turnId": turn, "status": status, "costUsd": null, "durationMs": 1, "error": error})
+}
+
+/// Work after a failed turn, or its reason said already, leaves a later error to stand alone.
+#[test]
+fn only_the_error_that_says_why_a_turn_failed_carries_it() {
+    let error = |text: &str| json!({"kind": "error", "text": text, "detail": null});
+    let turns = |events: Vec<Value>| {
+        let store = log(events);
+        let whole: Vec<_> = read(&store, 0, PageSize::default())
+            .into_iter()
+            .map(|(_, turn, _)| turn)
+            .collect();
+        // The same on a page that starts right at the event.
+        for (after, turn) in whole.iter().enumerate() {
+            assert_eq!(
+                read(&store, after as u64, PageSize::default())[0].1,
+                *turn,
+                "after {after}"
+            );
+        }
+        whole.into_iter().map(|turn| turn.is_some()).collect::<Vec<_>>()
+    };
+    let notice = json!({"kind": "notice", "text": "A message was not read."});
+    assert_eq!(
+        turns(vec![ends("a", "error", None), notice, error("It stopped.")]),
+        [true, false, true]
+    );
+    assert_eq!(
+        turns(vec![ends("a", "error", Some("No credits.")), error(" No credits. ")]),
+        [true, true]
+    );
+    let other = vec![
+        ends("a", "error", Some("No credits.")),
+        error("The disk is full."),
+        error("No credits."),
+    ];
+    assert_eq!(turns(other), [true, false, false]);
+    assert_eq!(
+        turns(vec![ends("a", "error", None), text(1, "b"), error("It stopped.")]),
+        [true, false, false]
+    );
+    assert_eq!(
+        turns(vec![ends("a", "interrupted", None), error("It stopped.")]),
+        [true, false]
+    );
+}
+
+#[test]
+fn the_last_turn_says_how_it_ended_and_one_reason() {
+    let last = |events: Vec<Value>| {
+        let store = log(events);
+        let last = last_turn(&store.reader(), "t").expect("read");
+        last.map(|last| (last.state.as_str().to_owned(), last.error))
+    };
+    let said = |state: &str, error: Option<&str>| Some((state.to_owned(), error.map(str::to_owned)));
+    let error = |text: &str| json!({"kind": "error", "text": text, "detail": null});
+    assert_eq!(last(vec![json!({"kind": "user", "text": "Go"})]), None);
+    assert_eq!(
+        last(vec![ends("a", "completed", None), error("Later.")]),
+        said("done", None)
+    );
+    assert_eq!(
+        last(vec![ends("a", "error", None), error("It stopped.")]),
+        said("failed", Some("It stopped."))
+    );
+    let both = vec![ends("a", "error", Some("No credits.")), error("The disk is full.")];
+    assert_eq!(last(both), said("failed", Some("No credits.")));
+    assert_eq!(last(vec![ends("a", "error", None)]), said("failed", None));
+    // Something cut the turn, and nothing says its end.
+    let cut = json!({"kind": "turnStart", "turnId": "b"});
+    assert_eq!(last(vec![ends("a", "completed", None), cut]), said("interrupted", None));
+}
+
+/// A row logged before notices said whom they are for says it all the same.
+#[test]
+fn an_old_notice_for_developers_says_so_on_the_wire() {
+    let store = log([
+        json!({"kind": "notice", "text": "Terminal bypass (own_shell): The agent has its own shell."}),
+        json!({"kind": "notice", "text": "Mode: Ask first"}),
+    ]);
+    let whom = |(_, _, event): (u64, Option<String>, EventBody)| json!(event)["audience"].clone();
+    let said: Vec<Value> = read(&store, 0, PageSize::default()).into_iter().map(whom).collect();
+    assert_eq!(said, [json!("developer"), Value::Null]);
+}
+
+#[test]
+fn a_row_says_what_it_is_a_fork_of_and_a_side_chat_is_no_fork() {
+    let place = Place {
+        kind: "local".into(),
+        machine: None,
+        name: None,
+        online: None,
+    };
+    let fork_of = |source: Option<&str>, side_chat: bool| {
+        let mut record = test_record("t", "gw|org");
+        record.summary.source_thread_id = source.map(str::to_owned);
+        record.summary.side_chat = side_chat;
+        row(record, Around::default(), &place).fork_of
+    };
+    assert_eq!(fork_of(Some("a"), false).as_deref(), Some("a"));
+    assert_eq!(fork_of(Some("a"), true), None);
+    assert_eq!(fork_of(None, false), None);
+}

@@ -1,10 +1,11 @@
 //! Answers for confirmation and linked-session cards in the dock.
 
 use gpui_kit::*;
+use nexus_desktop_ui::aimed::{Aimed, aimed};
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// The line a card shows after a click that went down before the card was on screen.
+/// The line a card shows after a click that went down before the person can have aimed at it.
 pub const MISSED: &str = "That click came before the card was on screen. Click again.";
 
 /// The session and request shown together on a confirmation card.
@@ -140,6 +141,25 @@ impl ActionCard {
                 }
                 answer(event, window, cx);
             })
+    }
+
+    /// [`Self::bind`] for a button that lets the agent go on: a press right after the card came up answers nothing
+    /// either (`aimed`), and the card says to click again.
+    pub fn bind_aimed(
+        &self,
+        name: &str,
+        button: Stateful<Div>,
+        answer: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Aimed {
+        let request = self
+            .target
+            .as_ref()
+            .map_or_else(String::new, |target| format!("{}-{}", target.session, target.request));
+        let missed = self.missed.clone();
+        aimed(name, &request, self.bind(button, answer)).on_early(move |window, _| {
+            missed.set(true);
+            window.refresh();
+        })
     }
 
     pub fn shows(&self, target: &Rc<ActionTarget>) -> bool {

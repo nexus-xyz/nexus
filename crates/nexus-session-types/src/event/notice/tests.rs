@@ -33,6 +33,18 @@ fn a_kind_this_build_does_not_know_reads_as_words_only() {
 }
 
 #[test]
+fn a_row_says_whom_it_is_for_and_an_old_row_says_it_by_its_words() {
+    let read_audience = |value| read(value).notice_audience();
+    let marked = json!({"kind":"notice","text":"The agent used its own shell.","audience":"developer"});
+    assert_eq!(read_audience(marked), Some(NoticeAudience::Developer));
+    let old = json!({"kind":"notice","text":"Terminal bypass (own_shell): The agent has its own shell."});
+    assert_eq!(read_audience(old), Some(NoticeAudience::Developer));
+    let later = json!({"kind":"notice","text":"Something new.","audience":"later"});
+    assert_eq!(read_audience(later), None);
+    assert_eq!(WbEvent::notice("Mode: Ask first").notice_audience(), None);
+}
+
+#[test]
 fn old_rows_read_as_the_kinds_their_words_had() {
     let resumed = |after| Some(NoticeKind::Resumed { after });
     let cases = [

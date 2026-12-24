@@ -1063,7 +1063,9 @@ impl DevicesPage {
                             this.answer_controller(decline.clone(), ControllerAnswer::Decline, cx)
                         })),
                     )
-                    .child(
+                    .child(nexus_desktop_ui::aimed::aimed(
+                        "devices-ask-allow",
+                        &ask.device_id,
                         ui::primary_button(
                             SharedString::from(format!("devices-ask-allow-{}", ask.device_id)),
                             "Allow",
@@ -1072,7 +1074,7 @@ impl DevicesPage {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.answer_controller(allow.clone(), ControllerAnswer::Allow, cx)
                         })),
-                    ),
+                    )),
             );
         }
         Some(

@@ -6,6 +6,7 @@
 //! they were. It is the one place that reads a notice's words: a notice logged now carries its kind, so its words
 //! never reach it.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::WbEvent;
@@ -41,6 +42,14 @@ pub enum NoticeKind {
     Omitted,
     /// A watched command ended (`terminal::watch`).
     Watch(WatchNotice),
+}
+
+/// Whom a `Notice` row is for, when it is not the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoticeAudience {
+    /// Someone who looks into how Nexus works. A person can do nothing about it, so an app may leave it out.
+    Developer,
 }
 
 /// Which stop cut a turn ([`NoticeKind::Cut`]).
@@ -98,6 +107,7 @@ impl NoticeKind {
         WbEvent::Notice {
             text: text.into(),
             kind: Some(self),
+            audience: None,
         }
     }
 
@@ -121,6 +131,7 @@ impl WbEvent {
         WbEvent::Notice {
             text: text.into(),
             kind: None,
+            audience: None,
         }
     }
 
@@ -129,14 +140,27 @@ impl WbEvent {
     pub fn notice_kind(&self) -> Option<NoticeKind> {
         match self {
             WbEvent::Notice { kind: Some(kind), .. } => Some(kind.clone()),
-            WbEvent::Notice { text, kind: None } => legacy::kind(text),
+            WbEvent::Notice { text, kind: None, .. } => legacy::kind(text),
+            _ => None,
+        }
+    }
+
+    /// Whom a `Notice` row is for: as it was logged, or for a row from before it was said, by its words. None: the
+    /// person, or another event.
+    pub fn notice_audience(&self) -> Option<NoticeAudience> {
+        match self {
+            WbEvent::Notice {
+                audience: Some(audience),
+                ..
+            } => Some(*audience),
+            WbEvent::Notice { text, .. } => legacy::audience(text),
             _ => None,
         }
     }
 }
 
-/// Reads a kind this build does not know as none, so a newer host's row still reads, with its words.
-pub(super) fn known<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<NoticeKind>, D::Error> {
+/// Reads a kind or an audience this build does not know as none, so a newer host's row still reads, with its words.
+pub(super) fn known<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
     Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }

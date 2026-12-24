@@ -5,6 +5,7 @@
 
 use nexus_session_types::event::{TurnStatus, WbEvent};
 
+use crate::facts::LastTurn;
 use crate::turns::{TurnResult, TurnState, Usage};
 
 /// The state that a `turnEnd` event leaves its turn in.
@@ -60,6 +61,76 @@ pub fn ended<'a>(turn: &str, marks: impl IntoIterator<Item = (i64, i64, &'a WbEv
         });
     }
     cut
+}
+
+/// Finds the `error` event that says why the turn before it failed. An agent can say one failure twice: in its
+/// `turnEnd`, and in an `error` event after it. When its process ends, only the `error` has the reason.
+///
+/// The server gives that `error` the turn's id, so an app shows one reason for one failure. Pass it a session's events in
+/// order.
+#[derive(Debug, Clone, Default)]
+pub struct Failure {
+    /// The turn that failed last, and the reason in its `turnEnd`, while nothing came after it.
+    open: Option<(String, Option<String>)>,
+}
+
+impl Failure {
+    /// The kinds of the events that [`Failure::next`] reads, as the wire names them.
+    pub const KINDS: &[&str] = &["turnStart", "turnEnd", "user", "text", "thinking", "tool", "error"];
+
+    /// Reads one event. Returns the ended turn whose failure it explains.
+    pub fn next(&mut self, event: &WbEvent) -> Option<String> {
+        match event {
+            WbEvent::TurnEnd {
+                turn_id,
+                status: TurnStatus::Error,
+                error,
+                ..
+            } => {
+                let said = error.clone().filter(|error| !error.trim().is_empty());
+                self.open = Some((turn_id.clone(), said));
+                None
+            }
+            WbEvent::Error { text, .. } => {
+                let (turn, said) = self.open.take()?;
+                let same = said.is_none_or(|said| said.trim() == text.trim());
+                same.then_some(turn)
+            }
+            WbEvent::TurnStart { .. }
+            | WbEvent::TurnEnd { .. }
+            | WbEvent::User { .. }
+            | WbEvent::Text { .. }
+            | WbEvent::Thinking { .. }
+            | WbEvent::Tool { .. } => {
+                self.open = None;
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
+/// How a session at rest left its latest turn, by the last event that started or ended one (`mark`) and the events
+/// after it, oldest first.
+pub fn last_turn<'a>(mark: &WbEvent, after: impl IntoIterator<Item = &'a WbEvent>) -> Option<LastTurn> {
+    let (state, said) = match mark {
+        WbEvent::TurnEnd { status, error, .. } => (ended_as(*status), error.clone()),
+        // Something cut the turn, and nothing says its end.
+        WbEvent::TurnStart { .. } => (TurnState::Interrupted, None),
+        _ => return None,
+    };
+    if state != TurnState::Failed {
+        return Some(LastTurn { state, error: None });
+    }
+    let said = said.filter(|error| !error.trim().is_empty()).or_else(|| {
+        let mut failure = Failure::default();
+        failure.next(mark);
+        after.into_iter().find_map(|event| match (failure.next(event), event) {
+            (Some(_), WbEvent::Error { text, .. }) => Some(text.clone()),
+            _ => None,
+        })
+    });
+    Some(LastTurn { state, error: said })
 }
 
 /// What a turn gave, by its `text` and `usage` events, oldest first: the agent's own last text, whole, and the tokens of

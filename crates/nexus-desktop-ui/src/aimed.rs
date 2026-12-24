@@ -2,6 +2,7 @@
 //! pointer that was about to press what was there before; for the first [`AIMING`] such a press does nothing. The
 //! keyboard and assistive technology do not come through here: the cards have their own rules for keys.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::{
@@ -19,12 +20,24 @@ pub fn aimed(name: &str, request: &str, button: impl IntoElement) -> Aimed {
     Aimed {
         id: ElementId::Name(format!("aimed-{name}-{request}").into()),
         button: button.into_any_element(),
+        early: None,
     }
 }
+
+type Early = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub struct Aimed {
     id: ElementId,
     button: AnyElement,
+    early: Option<Early>,
+}
+
+impl Aimed {
+    /// Runs `heard` for a single press that came too early, so the card can say to click again.
+    pub fn on_early(mut self, heard: impl Fn(&mut Window, &mut App) + 'static) -> Aimed {
+        self.early = Some(Rc::new(heard));
+        self
+    }
 }
 
 impl Element for Aimed {
@@ -83,6 +96,7 @@ impl Element for Aimed {
             return;
         }
         let hitbox = hitbox.clone();
+        let early = self.early.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             // The time of the press: no frame may have been drawn since the button came up.
             let up = cx.background_executor().now().saturating_duration_since(since);
@@ -92,6 +106,9 @@ impl Element for Aimed {
                 && hitbox.is_hovered(window)
             {
                 cx.stop_propagation();
+                if let Some(early) = early.as_ref().filter(|_| event.click_count == 1) {
+                    early(window, cx);
+                }
             }
         });
     }

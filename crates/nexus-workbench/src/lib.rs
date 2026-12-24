@@ -1291,6 +1291,8 @@ struct LiveState {
     pid: Option<u32>,
     /// Open approvals, by request id.
     pending: HashMap<String, Asked>,
+    /// What the agent waits for an app to do by itself, by id (`ui_prompts.rs`).
+    app_work: HashMap<String, tokio::sync::oneshot::Sender<ui_prompts::UiAnswer>>,
     /// Claude terminal calls with a one-time answer that leaves review to the terminal, by tool use ID.
     terminal_review_due: HashMap<String, terminal::DeferredReview>,
     /// The turn under way first, then the messages queued behind it.
@@ -4838,14 +4840,11 @@ impl Workbench {
             .iter()
             .filter(|stored| matches!(stored.event, WbEvent::TurnEnd { .. }))
             .count();
-        let notice = WbEvent::Notice {
-            kind: None,
-            text: format!(
-                "Forked from \"{}\" after {turn_count} {}. The files are as they were then, in a worktree of its own.",
-                s.title,
-                if turn_count == 1 { "turn" } else { "turns" }
-            ),
-        };
+        let notice = WbEvent::notice(format!(
+            "Forked from \"{}\" after {turn_count} {}. The files are as they were then, in a worktree of its own.",
+            s.title,
+            if turn_count == 1 { "turn" } else { "turns" }
+        ));
         let copied = events
             .iter()
             .filter(|stored| {
@@ -6092,6 +6091,7 @@ impl Workbench {
                     WbEvent::Notice {
                         text: text.clone(),
                         kind: notice_kind.cloned(),
+                        audience: None,
                     },
                 )
             {
@@ -6953,6 +6953,7 @@ impl Workbench {
                 sandbox: None,
                 pid: None,
                 pending: HashMap::new(),
+                app_work: HashMap::new(),
                 terminal_review_due: HashMap::new(),
                 turns: VecDeque::new(),
                 background: HashSet::new(),
@@ -9080,6 +9081,7 @@ impl Workbench {
                     .filter_map(|input| input.seq.filter(|seq| !turns.iter().any(|turn| turn.seq == Some(*seq)))),
             );
             let had_turn = state.has_open_turn();
+            state.app_work.clear();
             (
                 state.turns.drain(..).collect::<Vec<_>>(),
                 had_turn,
