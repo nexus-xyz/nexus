@@ -36,6 +36,7 @@ const OFFERED: &[&str] = &[
     "listNotes",
     "getNote",
     "listNoteRepositories",
+    "readNotesForCloud",
     "setSharedMemory",
     "addNote",
     "changeNote",
@@ -221,6 +222,10 @@ impl FakeServer {
         let mut rest = args.clone();
         if let Some(fields) = rest.as_object_mut() {
             fields.remove("idempotencyKey");
+            // The notes can change between two tries of one start.
+            if name == "createSession" {
+                fields.remove("notes");
+            }
         }
         let key = (self.guest, key);
         if let Some(seen) = self.remembered.get(&key) {
@@ -271,7 +276,7 @@ impl FakeServer {
             "watchAgents" => self.watch_agents(args, after),
             "checkAgents" => self.check_agents(args, after),
             "watchSharedMemory" => self.watch_notes(args, after),
-            "listNotes" | "getNote" | "listNoteRepositories" => self.read_notes(name, args),
+            "listNotes" | "getNote" | "listNoteRepositories" | "readNotesForCloud" => self.read_notes(name, args),
             "listSessions" => {
                 let args: ListSessionsArgs = parse(args)?;
                 self.has_within(&args.filter)?;

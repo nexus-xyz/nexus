@@ -474,6 +474,10 @@ impl Client {
         if name == ops::ChangeMcpServer::INFO.name {
             super::mcp_servers::without_values(&mut args);
         }
+        // The notes can change between two tries of one start.
+        if name == ops::CreateSession::INFO.name {
+            args.remove("notes");
+        }
         let run = async {
             let answer = self.run(call).await;
             let keep = answer.as_ref().err().is_none_or(is_first_answer);
