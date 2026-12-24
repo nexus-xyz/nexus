@@ -31,6 +31,7 @@ pub mod agent_work;
 pub mod args;
 pub mod compat;
 pub mod conformance;
+pub mod delete_file;
 pub mod details;
 pub mod envelope;
 pub mod error;

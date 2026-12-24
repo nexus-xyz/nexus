@@ -47,6 +47,7 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-owner-only", GUEST),
     ("workspace-shared-extras", GUEST),
     ("workspace-extras-owner-only", GUEST),
+    ("delete-file-owner-only", GUEST),
     ("agent-work-owner-only", GUEST),
     (
         "account",

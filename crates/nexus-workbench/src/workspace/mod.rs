@@ -6,6 +6,7 @@
 //! file browsers, and no write goes there.
 
 mod changes;
+mod delete;
 mod extras;
 mod files;
 mod folders;
@@ -18,6 +19,7 @@ pub use changes::{ChangesFeed, total};
 
 use std::path::{Path, PathBuf};
 
+use nexus_protocol::delete_file::DeleteSessionFileArgs;
 use nexus_protocol::workspace::{
     GetSessionDiffAnswer, GetSessionDiffArgs, ListSessionFilesAnswer, ListSessionFilesArgs, ReadSessionFileAnswer,
     ReadSessionFileArgs, ReadSessionOutputArgs, SearchSessionFilesAnswer, SearchSessionFilesArgs,
@@ -165,6 +167,15 @@ impl Workbench {
         let session = args.session.clone();
         self.in_folder(&session, move |root| files::write(root, &args, most))
             .await
+    }
+
+    /// Deletes a file, while it is still the one the app read.
+    pub async fn delete_session_file(&self, args: DeleteSessionFileArgs) -> Found<()> {
+        let session = args.session.clone();
+        self.in_folder(&session, move |root| {
+            delete::delete(root, &args.path, &args.base_sha256)
+        })
+        .await
     }
 
     /// One file's changes, of at most `most` bytes.

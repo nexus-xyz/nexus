@@ -47,6 +47,7 @@ const OFFERED: &[&str] = &[
     ops::AnswerSessionRequest::INFO.name,
     ops::UndoSessionAction::INFO.name,
     ops::WriteSessionFile::INFO.name,
+    ops::DeleteSessionFile::INFO.name,
     ops::RunSessionGit::INFO.name,
     ops::OpenSessionPullRequest::INFO.name,
     ops::OpenTerminal::INFO.name,
@@ -84,6 +85,7 @@ const QUIET: &[&str] = &[
 /// These change a session's folder and nothing in its log, so they hold back only the pushes of its changes.
 const ON_FOLDER: &[&str] = &[
     ops::WriteSessionFile::INFO.name,
+    ops::DeleteSessionFile::INFO.name,
     ops::WriteSessionUpload::INFO.name,
     ops::RunSessionGit::INFO.name,
     ops::OpenSessionPullRequest::INFO.name,
@@ -551,6 +553,7 @@ impl Client {
                 ok::<ops::UploadAttachment>(&UploadAttachmentAnswer { attachment })
             }
             name if name == ops::WriteSessionFile::INFO.name => self.write_file(call).await,
+            name if name == ops::DeleteSessionFile::INFO.name => self.delete_file(call).await,
             name if name == ops::RunSessionGit::INFO.name => self.run_git(call).await,
             name if name == ops::OpenSessionPullRequest::INFO.name => self.open_pull_request(call).await,
             name if extras::COMMANDS.contains(&name) => self.change_extras(call).await,

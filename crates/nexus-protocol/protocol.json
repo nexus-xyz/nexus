@@ -1106,6 +1106,25 @@
       }
     },
     {
+      "name": "deleteSessionFile",
+      "summary": "Deletes a file, if it still has the `sha256` the app read. So a person discards a new one.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "deleteFile",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/DeleteSessionFileArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
       "name": "readSessionOutput",
       "summary": "Reads a file that an answer names, also one outside the session's folder.",
       "level": "internal",
@@ -3200,6 +3219,31 @@
         "idempotencyKey"
       ]
     },
+    "DeleteSessionFileArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string",
+          "description": "The file itself: never a folder or a link."
+        },
+        "baseSha256": {
+          "type": "string",
+          "description": "The hash of the file that the person looked at, as `readSessionFile` gives it."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "path",
+        "baseSha256",
+        "idempotencyKey"
+      ]
+    },
     "Delta": {
       "type": "object",
       "properties": {
@@ -3382,6 +3426,7 @@
         "nestedSessions",
         "projects",
         "noProject",
+        "deleteFile",
         "machines"
       ],
       "x-nexus-open": true

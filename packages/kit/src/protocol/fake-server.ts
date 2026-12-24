@@ -70,6 +70,7 @@ const INTERNAL = new Set([
   "undoSessionAction",
   "readSessionOutput",
   "writeSessionFile",
+  "deleteSessionFile",
   "runSessionGit",
   "openSessionPullRequest",
   "writeSessionUpload",
@@ -120,6 +121,7 @@ const CHANGES_STATE = new Set([
   "runAppAction",
   "undoAppAction",
   "writeSessionFile",
+  "deleteSessionFile",
   "runSessionGit",
   "openSessionPullRequest",
   "writeSessionUpload",
@@ -182,6 +184,7 @@ const REQUIRED: Record<string, string[]> = {
   listSessionFiles: ["session"],
   searchSessionFiles: ["session", "query", "by"],
   readSessionFile: ["session", "path"],
+  deleteSessionFile: ["session", "path", "baseSha256"],
   writeSessionFile: ["session", "path", "content", "encoding", "baseSha256"],
   readSessionOutput: ["session", "path"],
   getSessionChanges: ["session", "against"],
@@ -641,7 +644,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "deleteFile"],
       limits: this.limits,
       now: this.now(),
     };
@@ -1535,6 +1538,10 @@ export class FakeServer implements Target {
     const sessionId = String(args.session);
     const { limits } = this;
     switch (name) {
+      case "deleteSessionFile":
+        session.workspace.delete(String(args.path), args.baseSha256);
+        after.push(() => this.changed(sessionId));
+        return {};
       case "writeSessionFile": {
         if (args.encoding !== "utf8" && args.encoding !== "base64") {
           throw new Refusal("invalid_request", "encoding is utf8 or base64.", "encoding");

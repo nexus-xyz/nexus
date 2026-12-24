@@ -103,6 +103,7 @@ open_enum! {
         NestedSessions = "nestedSessions",
         Projects = "projects",
         NoProject = "noProject",
+        DeleteFile = "deleteFile",
         Machines = "machines",
     }
 }

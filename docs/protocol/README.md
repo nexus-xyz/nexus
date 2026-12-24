@@ -74,7 +74,7 @@ Calls about different resources do not wait for each other.
 | --- | --- |
 | A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `finishSession`, `addSessionCard`, `compactSession`, `restoreSessionFiles`, `changeSessionWorktree` and `deleteSession` |
 | What a session's agent asks of the app | `answerSessionRequest` and `undoSessionAction` |
-| A session's workspace changes | `writeSessionFile` and `runSessionGit` |
+| A session's workspace changes | `writeSessionFile`, `deleteSessionFile` and `runSessionGit` |
 | One terminal | `writeTerminal`, `resizeTerminal`, `changeTerminal` and `closeTerminal` |
 | One upload | The chunks of one `uploadAttachment` |
 
@@ -136,6 +136,7 @@ The server answers:
   `listProjects`. An engine that lists it also offers `cloneProject`.
 - A server lists `noProject` when `resolveSessionStart` and `createSession` take an intent with no `project`.
 - A server lists `machines` when it offers `watchMachines` and `changeMachine`.
+- A server lists `deleteFile` when it offers `deleteSessionFile`.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -249,6 +250,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |
 | `answerUiRequest` | Answers a request that the server sent to this app. | both | none | internal |
 | `signInEngine` | Signs the local engine in to an account. | engine | none | internal |
+| `deleteSessionFile` | Deletes a file, if it still has the `sha256` the app read. So a person discards a new one. | both | none | internal |
 | `listAgentInputs` | What the agent typed in a shared shell, as the engine recorded it. | both | none | internal |
 
 <!-- /protocol.json -->
@@ -844,6 +846,10 @@ For a session on a person's computer, Gateway forwards in the same way and answe
   from 1, and `mark` is its place in `text`. Both count UTF-16 units.
 - `writeSessionFile` takes `baseSha256`: the hash the app read, or `null` for a new file.
   If the file changed since, the answer is `file_changed`.
+- `deleteSessionFile`, under the `deleteFile` feature, is for a new file that the person discards. To discard the change of
+  another file, write what it held before. `baseSha256` is the hash of the file that the person looked at. If the file
+  changed since, the answer is `file_changed`, and it stays. A folder and a link are refused with `invalid_request`: they
+  stand for files that the person did not look at. The file goes for good, so ask first.
 - `against` picks what changes are compared with: `turn` with a turn id, `base` or `head`.
   With `fullWorkspace` also `session`, for all that the session's turns changed, and `commit` with an `id` from
   `getSessionGit`, for that commit against its first parent.
@@ -908,7 +914,7 @@ Access:
   A write can change a build script, an `.envrc`, a hooks file or `.gitmodules`, which the next command runs.
 - `readSessionOutput` reads any file that the engine's own user can read. An agent can name such a file in an answer.
   Read one only when the person asks to see it.
-- So `writeSessionFile`, `runSessionGit`, `openSessionPullRequest`, `readSessionOutput`, every terminal operation and
+- So `writeSessionFile`, `deleteSessionFile`, `runSessionGit`, `openSessionPullRequest`, `readSessionOutput`, every terminal operation and
   every operation under `workspaceExtras` and `agentWork` are internal, and owner-only, in this version.
   Anyone else gets `owner_only`, before any other check.
   Nothing under `.git` is readable for anyone else either: a read gets `path_private`.

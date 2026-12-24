@@ -233,6 +233,7 @@ impl FakeServer {
                 Feature::Folders,
                 Feature::Projects,
                 Feature::NoProject,
+                Feature::DeleteFile,
                 Feature::Machines,
             ],
             limits: self.limits,
