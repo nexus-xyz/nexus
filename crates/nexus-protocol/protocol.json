@@ -1142,7 +1142,7 @@
     },
     {
       "name": "watchSessionChanges",
-      "summary": "The changed files, then the list again on each change.",
+      "summary": "The changed files, then the list again after each change of a file or of git's state, such as a push.",
       "level": "beta",
       "scope": "workspace.read",
       "servers": [
@@ -6665,7 +6665,7 @@
         "files",
         "total"
       ],
-      "description": "`sessionChanges`: the whole list, in pages. The first page carries `reset`, and each page but the last `more`.\nAfter a change, the list comes again from a page with `reset`."
+      "description": "`sessionChanges`: the whole list, in pages. The first page carries `reset`, and each page but the last `more`.\nAfter a change, the list comes again from a page with `reset`. It also comes again, maybe with nothing new in it,\nwhen git's state changed: the branch, its commits, how it stands against other branches, or the local branches.\nThen read `getSessionGit` again."
     },
     "SessionCommandArgs": {
       "type": "object",

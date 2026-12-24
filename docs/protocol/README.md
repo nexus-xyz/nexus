@@ -257,7 +257,7 @@ Workspace operations, under the `workspace` feature:
 | `writeSessionFile` | Writes a file, if it still has the `sha256` the app read. | none | internal |
 | `getSessionChanges` | The changed files against a turn, a commit, the session's start, the base or `HEAD`. | `workspace.read` | beta |
 | `getSessionDiff` | One file's changes, as hunks. | `workspace.read` | beta |
-| `watchSessionChanges` | The changed files, then the list again on each change. | `workspace.read` | beta |
+| `watchSessionChanges` | The changed files, then the list again after each change of a file or of git's state, such as a push. | `workspace.read` | beta |
 | `getSessionGit` | Branch, upstream, ahead and behind, uncommitted changes, commits and pull requests. | `workspace.read` | beta |
 | `runSessionGit` | Commits, fetches, pulls, pushes, creates a branch or switches branch. | none | internal |
 
@@ -844,6 +844,10 @@ For a session on a person's computer, Gateway forwards in the same way and answe
   The changes and git operations take one of them as `repo`. Paths stay relative to the session's folder.
 - `watchSessionChanges` sends `sessionChanges` pushes: the whole list in pages, `reset: true` on the first and
   `more: true` until the last. After a change, the whole list comes again.
+  - It also comes again when git's state changed and maybe no file did: a commit, a push, a fetch or another branch,
+    also from a shell or by the agent. So on each list, read `getSessionGit` again.
+  - What moves only another session's branch sends nothing.
+  - An older engine sends the list only when the list itself changed.
 - `runSessionGit` takes an `action` with a `kind`: `commit`, `fetch`, `pull`, `createBranch` or `switchBranch`.
   Git's own failures answer `git_failed`.
   - With `fullWorkspace` also `push`. To commit and push, send two actions: a push that fails leaves the commit.

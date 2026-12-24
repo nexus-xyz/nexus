@@ -1566,7 +1566,9 @@ export type SessionArgs = {
 
 /**
  * `sessionChanges`: the whole list, in pages. The first page carries `reset`, and each page but the last `more`.
- * After a change, the list comes again from a page with `reset`.
+ * After a change, the list comes again from a page with `reset`. It also comes again, maybe with nothing new in it,
+ * when git's state changed: the branch, its commits, how it stands against other branches, or the local branches.
+ * Then read `getSessionGit` again.
  */
 export type SessionChanges = {
   session: string;

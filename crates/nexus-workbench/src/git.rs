@@ -108,13 +108,20 @@ pub fn remotes(path: &Path) -> Vec<String> {
     config_text(path).map(|config| remotes_in(&config)).unwrap_or_default()
 }
 
+/// Git's own folder of the repository or worktree at `path`, then the one that all its worktrees share: the same one in
+/// a repository's main folder.
+pub(crate) fn git_dirs(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let own = git_dir(path)?;
+    // A worktree's own folder holds `commondir`, the way to the repository's folder, where `config` is.
+    let common = std::fs::read_to_string(own.join("commondir"))
+        .map(|text| own.join(text.trim()))
+        .unwrap_or_else(|_| own.clone());
+    Some((own, common))
+}
+
 /// The text of the `config` file of the repository at `path` (a worktree too), read without running git.
 pub(crate) fn config_text(path: &Path) -> Option<String> {
-    let dir = git_dir(path)?;
-    // A worktree's own folder holds `commondir`, the way to the repository's folder, where `config` is.
-    let common = std::fs::read_to_string(dir.join("commondir"))
-        .map(|text| dir.join(text.trim()))
-        .unwrap_or(dir);
+    let (_, common) = git_dirs(path)?;
     std::fs::read_to_string(common.join("config")).ok()
 }
 

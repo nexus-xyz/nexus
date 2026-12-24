@@ -405,7 +405,7 @@ operations! {
         scope: Some("workspace.read"), level: Beta, servers: Both, feature: FULL_WORKSPACE, changes_state: false,
         pushes: []
     }
-    /// The changed files, then the list again on each change.
+    /// The changed files, then the list again after each change of a file or of git's state, such as a push.
     WatchSessionChanges = "watchSessionChanges" (WatchSessionChangesArgs => WatchAnswer) {
         scope: Some("workspace.read"), level: Beta, servers: Both, feature: WORKSPACE, changes_state: false,
         pushes: ["sessionChanges", "lagged", "subscriptionEnded"]

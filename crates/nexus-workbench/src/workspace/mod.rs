@@ -9,6 +9,7 @@ mod changes;
 mod extras;
 mod files;
 mod folders;
+mod git_moves;
 mod git_panel;
 mod listing;
 mod path;

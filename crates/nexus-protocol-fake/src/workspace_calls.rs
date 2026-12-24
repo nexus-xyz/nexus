@@ -343,44 +343,54 @@ impl FakeServer {
         let session = args.session.clone();
         let watch = Watch {
             session: session.clone(),
-            follows: Follows::Changes { args, sent: Vec::new() },
+            follows: Follows::Changes {
+                args,
+                sent: Vec::new(),
+                git: Value::Null,
+            },
             read: 0,
         };
         self.watches.insert(sub, watch);
         self.send_changes(sub, &session);
     }
 
-    /// What a watch of changes shows now, and the list it sent last. `None`: another watch, or a session that is gone.
-    fn watched_changes(&self, sub: u32) -> Option<(Vec<ChangedFile>, &[ChangedFile])> {
-        let Follows::Changes { args, sent } = &self.watches.get(&sub)?.follows else {
+    /// What a watch of changes shows now: the list, and git's state without what is not committed. Then if both are what
+    /// it sent last. `None`: another watch, or a session that is gone.
+    fn watched_changes(&self, sub: u32) -> Option<(Vec<ChangedFile>, Value, bool)> {
+        let Follows::Changes { args, sent, git: said } = &self.watches.get(&sub)?.follows else {
             return None;
         };
         let workspace = &self.session(&args.session).ok()?.workspace;
-        let now = workspace.changes(ask(&args.against, args.repo.as_deref(), self.reader()));
-        Some((now.ok()?, sent))
+        let (repo, reader) = (args.repo.as_deref(), self.reader());
+        let now = workspace.changes(ask(&args.against, repo, reader)).ok()?;
+        let git = workspace.git(repo, reader).ok()?;
+        let git = json!([git["branch"], git["branches"], git["commits"]]);
+        let same = now == *sent && git == *said;
+        Some((now, git, same))
     }
 
-    /// Sends the list again to each watch whose list differs now.
+    /// Sends the list again to each watch whose list differs now, or whose folder has another state of git.
     pub(crate) fn changed(&mut self, session: &str) {
         let watches = self.subs(session, |follows| matches!(follows, Follows::Changes { .. }));
         for sub in watches {
-            if self.watched_changes(sub).is_some_and(|(now, sent)| now != sent) {
+            if self.watched_changes(sub).is_some_and(|(.., same)| !same) {
                 self.send_changes(sub, session);
             }
         }
     }
 
     fn send_changes(&mut self, sub: u32, session: &str) {
-        let Some((files, _)) = self.watched_changes(sub) else {
+        let Some((files, now, _)) = self.watched_changes(sub) else {
             return;
         };
         let total = total(&files);
         if let Some(Watch {
-            follows: Follows::Changes { sent, .. },
+            follows: Follows::Changes { sent, git, .. },
             ..
         }) = self.watches.get_mut(&sub)
         {
             sent.clone_from(&files);
+            *git = now;
         }
         let size = most(self.limits.changed_files).max(1) as usize;
         let pages = files.len().div_ceil(size).max(1);
