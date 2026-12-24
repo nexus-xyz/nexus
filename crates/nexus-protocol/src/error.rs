@@ -119,6 +119,11 @@ pub const CODES: &[CodeInfo] = &[
         "invalid_request_error",
         "The caller may not use this value for a new session. `param` names the field.",
     ),
+    code(
+        "clone_failed",
+        "invalid_request_error",
+        "The repository could not be cloned. The message has git's reason.",
+    ),
     code("name_taken", "invalid_request_error", "Another session has this name."),
     code(
         "engine_signed_out",

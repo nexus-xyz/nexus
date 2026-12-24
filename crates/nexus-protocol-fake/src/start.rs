@@ -86,13 +86,21 @@ impl FakeServer {
 
 /// `{start, choices}` for an intent.
 fn resolve(setup: &SetupStart, intent: &Value, third_party: bool) -> Answer {
-    let project = intent["project"].as_str().unwrap_or_default();
-    let settings = setup.projects.get(project).ok_or_else(|| refused("project"))?;
-    let sources = [("project", settings), ("person", &setup.person)];
+    let project = asked(intent, "project").and_then(Value::as_str);
+    let mut sources = vec![("person", &setup.person)];
+    if let Some(project) = project {
+        let settings = setup.projects.get(project).ok_or_else(|| refused("project"))?;
+        sources.insert(0, ("project", settings));
+    }
     let mut start = Map::new();
     let mut choices = Map::new();
     for field in LISTED {
-        let known = known(setup, field, &start);
+        // With no project there is no repository, so no worktree and no branch.
+        let known = match field {
+            "worktree" if project.is_none() => vec![json!(false)],
+            "base" if project.is_none() => Vec::new(),
+            _ => known(setup, field, &start),
+        };
         let allowed: Vec<Value> = known
             .iter()
             .filter(|value| {
@@ -137,13 +145,17 @@ fn resolve(setup: &SetupStart, intent: &Value, third_party: bool) -> Answer {
     }
     for field in ["branch", "review"] {
         let value = asked(intent, field);
-        if field == "branch" && value.is_some() && !worktree(&start) {
+        let nowhere = match field {
+            "branch" => !worktree(&start),
+            _ => project.is_none(),
+        };
+        if value.is_some() && nowhere {
             return Err(refused(field));
         }
         let from = if value.is_some() { "asked" } else { "default" };
         start.insert(field.into(), json!({"value": value, "from": from}));
     }
-    choices.insert("moreBases".into(), setup.more_bases.into());
+    choices.insert("moreBases".into(), (setup.more_bases && project.is_some()).into());
     Ok(json!({"start": start, "choices": choices}))
 }
 

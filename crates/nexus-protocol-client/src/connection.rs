@@ -13,6 +13,7 @@ use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::envelope::{CallId, SubId};
 use nexus_protocol::hello::{Limits, ServerKind};
 use nexus_protocol::machines::MachinesChanged;
+use nexus_protocol::projects::ProjectsChanged;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged};
 use nexus_protocol::terminals::TerminalPush;
 use nexus_protocol::wire::{Bytes, Seq, Time};
@@ -82,6 +83,9 @@ pub(crate) enum Subject {
     },
     Account {
         items: Items<AccountChanged>,
+    },
+    Projects {
+        items: Items<ProjectsChanged>,
     },
     Machines {
         items: Items<MachinesChanged>,
