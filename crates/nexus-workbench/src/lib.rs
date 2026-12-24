@@ -1543,6 +1543,8 @@ struct Live {
     /// The agent's protocol for this run: what goes on its stdin, what its stdout means.
     protocol: Mutex<Box<dyn Protocol>>,
     protocol_wake: tokio::sync::Notify,
+    /// True once the message that starts the run has its turn, or the run ended without one. Another waits for it.
+    first_turn: watch::Sender<bool>,
     /// Orders turn state transitions and their log rows. Take before state, and release before status writes.
     turn_order: Mutex<()>,
     /// Held across each status write of this run (`refresh_status`, a turn end, the final one), so the writes land
@@ -5817,6 +5819,7 @@ impl Workbench {
 
     /// Takes `live` out of the session's live agent, if it is still the one there.
     fn unregister(&self, thread_id: &str, live: &Arc<Live>) -> bool {
+        live.first_turn.send_replace(true);
         // Publication holds this lock from the membership check through emission.
         let _state = live.state();
         let mut lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
@@ -6939,6 +6942,7 @@ impl Workbench {
             exited,
             launch_stop: tokio::sync::Notify::new(),
             kills_when_closed_early,
+            first_turn: watch::Sender::new(false),
             state: Mutex::new(LiveState {
                 sandbox: None,
                 pid: None,
@@ -7056,6 +7060,8 @@ impl Workbench {
             if idle_result {
                 return Ok(false);
             }
+            // It is registered before its first message has a turn. One sent then must not take that turn.
+            let _ = existing.first_turn.subscribe().wait_for(|has| *has).await;
             let begun = if turn.linked() {
                 self.begin_idle_turn(&thread_id, &existing, first.clone(), seq, &turn)
             } else {
@@ -7207,7 +7213,7 @@ impl Workbench {
             self.begin_turn(&thread_id, &live, idle_result, Some((first, seq)), person, turn.cause())
         })();
         match opened {
-            Ok(true) => {}
+            Ok(true) => _ = live.first_turn.send_replace(true),
             Ok(false) => {
                 return self
                     .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
