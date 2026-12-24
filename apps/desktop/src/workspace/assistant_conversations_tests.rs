@@ -333,7 +333,7 @@ fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut 
     let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let fixture_body: Value = serde_json::from_str(include_str!(
-        "../../../../crates/nexus-desktop-core/tests/fixtures/assistant_children.json"
+        "../../../../crates/nexus-assistant/tests/fixtures/assistant_children.json"
     ))
     .expect("the shared fixture is JSON");
     backend.answers.lock().expect("answers").push((

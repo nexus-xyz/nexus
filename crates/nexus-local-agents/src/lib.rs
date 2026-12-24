@@ -27,6 +27,7 @@ pub mod antigravity_permissions;
 pub mod claude_models;
 pub mod codex_models;
 mod codex_rollouts;
+mod environment;
 pub mod grok;
 mod grok_models;
 pub mod install_method;
@@ -38,9 +39,12 @@ pub mod opencode_models;
 mod output;
 pub mod probe;
 mod status_group;
+pub use environment::remove_env_var;
 pub use output::{stdout_before, stdout_within};
 mod shell;
 pub mod update;
+#[cfg(feature = "copilot")]
+pub use agents::copilot::{prepare_copilot_probe, prepare_copilot_run};
 pub use agents::{
     CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, ClaudeAuth, ClaudeLogin, LocalAgentT, antigravity_config, antigravity_login,
     antigravity_settings, claude_auth, claude_login_with, claude_plan, read_claude_account, read_claude_status,
@@ -309,6 +313,12 @@ fn agent_command(bin: &Path, args: &[&str], path: &str, env: &dyn Fn(&str) -> Op
     for name in agent.entry().billing.plan_overrides {
         command.env_remove(name);
     }
+    #[cfg(feature = "copilot")]
+    if agent == Agent::Copilot {
+        for name in agents::copilot::APPROVAL_ENV {
+            command.env_remove(name);
+        }
+    }
     // HOME decides where the agent keeps its login; pass the caller's.
     if let Some(home) = env("HOME") {
         command.env("HOME", home);
@@ -363,6 +373,10 @@ fn settled_login(agent: Agent, home: Option<&str>) -> Option<Login> {
 /// [`settled_login`] for a caller that knows the environment. Grok reads its sign-in from `GROK_HOME` when that is
 /// set, so its folder comes from the environment, not from `home` alone.
 fn settled_login_in(agent: Agent, home: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<Login> {
+    #[cfg(feature = "copilot")]
+    if agent == Agent::Copilot {
+        return agents::copilot::login_in(home, env);
+    }
     if agent != Agent::Grok {
         return settled_login(agent, home);
     }
@@ -836,7 +850,7 @@ fn status_output_with_skip(
     entry.sign_in.status_args.ok_or(StatusSkip::NoCheck)?;
     let mut clean = env.clone();
     for name in entry.billing.plan_overrides {
-        clean.remove(*name);
+        remove_env_var(&mut clean, name);
     }
     if browser == BrowserPolicy::NoLookup {
         block_browser_lookup(bin, &mut clean)?;
@@ -972,7 +986,7 @@ fn try_antigravity_models(
     let entry = Agent::Antigravity.entry();
     let mut clean = env.clone();
     for name in entry.billing.plan_overrides {
-        clean.remove(*name);
+        remove_env_var(&mut clean, name);
     }
     let path = clean
         .get("PATH")
@@ -1354,8 +1368,10 @@ mod tests {
         let ran = dir.join("ran");
         let bin = dir.join("agy");
         crate::output::write_fake_script(&bin, &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
-        assert_eq!(status_output(Agent::Grok, &bin, &HashMap::new(), &dir), None);
-        assert!(!ran.exists(), "the agent ran for a sign-in check");
+        for agent in [Agent::Grok, Agent::Copilot, Agent::Vibe] {
+            assert_eq!(status_output(agent, &bin, &HashMap::new(), &dir), None, "{agent}");
+            assert!(!ran.exists(), "{agent} ran for a sign-in check");
+        }
         // The same program behind an entry with a check does run.
         assert!(status_output(Agent::Claude, &bin, &HashMap::new(), &dir).is_some());
         assert!(ran.exists());

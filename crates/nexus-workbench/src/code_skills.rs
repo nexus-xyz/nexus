@@ -1,9 +1,9 @@
-//! The Code composer's inventory is read on the machine that runs the harness.
+//! The Code composer's inventory is read on the machine that runs the harness. What is asked and answered is
+//! `nexus_session_types::code_skills`.
 
 use std::path::Path;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::event::{SessionAgent, Via};
@@ -11,69 +11,9 @@ use crate::harness::{SkillProbe, harness};
 use crate::process::Spawn;
 use crate::{Result, Workbench, agent_launch, plans};
 
-pub const CALL: &str = "wb_code_skills";
-pub const FEATURE: &str = "code-skills";
-/// The host answers `source: "mcp"`. An older host ignores `source` and runs its full read, so ask only a host with this.
-pub const MCP_FEATURE: &str = "code-skills-mcp";
-
-/// What one read of the composer's inventory covers. Each source lands on its own, so a slow one never holds back a
-/// fast one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Source {
-    /// The harness's commands and skills: a live session's own, or a metadata probe's.
-    #[default]
-    Harness,
-    /// The MCP prompts a live session reported: the session's own, or the project's last saved list. Never a probe.
-    Mcp,
-}
-
-/// `wb_code_skills`' arguments: the target and the source it reads.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Request {
-    #[serde(flatten)]
-    pub target: Target,
-    #[serde(default)]
-    pub source: Source,
-}
-
-/// Claude Code names an MCP server's prompt `mcp__<server>__<prompt>` in its slash commands.
-pub const MCP_PREFIX: &str = "mcp__";
-
-/// The MCP prompts among a session's reported commands.
-pub fn mcp_names(commands: &[String]) -> Vec<String> {
-    commands
-        .iter()
-        .filter(|name| name.starts_with(MCP_PREFIX))
-        .take(1000)
-        .cloned()
-        .collect()
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "target", rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub enum Target {
-    Project {
-        project_id: String,
-        agent: SessionAgent,
-        via: Via,
-    },
-    Session {
-        thread_id: String,
-    },
-}
-
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Inventory {
-    pub commands: Option<Vec<String>>,
-    pub skills: Vec<String>,
-    /// [`Source::Mcp`]'s answer: `mcp__<server>__<prompt>` names.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mcp: Vec<String>,
-    /// The MCP names come from a saved list, not from a running session.
-    #[serde(default, rename = "mcpSaved", skip_serializing_if = "std::ops::Not::not")]
-    pub mcp_saved: bool,
-}
+pub use nexus_session_types::code_skills::{
+    CALL, FEATURE, Inventory, MCP_FEATURE, MCP_PREFIX, Request, Source, Target, mcp_names,
+};
 
 /// Codex keeps the skills it scanned for each folder. A running session's periodic reads use that copy, and a probe
 /// is a new process that scans anyway, so neither forces a rescan of the disk.
@@ -315,8 +255,8 @@ impl Workbench {
                 Some(id) => Some(self.account_dir(agent, &id)?),
                 None => self.active_choice_profile(agent),
             };
-            if let Some((var, home)) = crate::accounts::account_variable(agent).zip(home) {
-                env.insert(var.into(), home.to_string_lossy().into_owned());
+            if let Some(home) = home {
+                crate::accounts::set_account_dir_env(&mut env, agent, &home);
             }
         }
         let args = if kind == SkillProbe::Claude {

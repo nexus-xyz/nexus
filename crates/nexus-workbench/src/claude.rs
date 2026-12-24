@@ -759,6 +759,7 @@ impl Translator {
             description,
             suggestions,
             parent,
+            feature: None,
         })]
     }
 }
@@ -1131,14 +1132,7 @@ pub fn set_fast(request_id: &str, on: bool) -> String {
     .to_string()
 }
 
-/// Whether `model` has fast mode: the models that have a fast speed. Others
-/// do not take `speed: "fast"`. Either spelling: `anthropic/claude-opus-5.5` (Gateway) or `claude-opus-5-5`
-/// (Claude Code).
-pub fn supports_fast(model: &str) -> bool {
-    // Later: a copy of the list of fast models; read it from Gateway's model list once that reports fast mode.
-    let key = model.rsplit('/').next().unwrap_or(model).replace('.', "-");
-    ["claude-opus-5-5", "claude-fable-5-2", "claude-opus-5"].contains(&key.as_str())
-}
+pub use nexus_session_types::fast_mode::supports_fast;
 
 /// Why fast mode is not serving, from an `init`: Claude Code's `fast_mode_disabled_reason` ("preference" when the
 /// Claude organization turned it off), else its state ("cooldown" after a rate limit). `null` when it is on; None
@@ -1420,27 +1414,6 @@ mod tests {
             serde_json::from_str::<Value>(FAST_SETTINGS).ok(),
             Some(json!({"fastMode": true}))
         );
-    }
-
-    #[test]
-    fn fast_mode_is_on_the_models_gateway_prices_it_for() {
-        for model in [
-            "anthropic/claude-opus-5.5",
-            "claude-opus-5-5",
-            "anthropic/claude-fable-5.2",
-            "claude-opus-5",
-        ] {
-            assert!(supports_fast(model), "{model}");
-        }
-        for model in [
-            "anthropic/claude-sonnet-5.5",
-            "claude-haiku-5-5",
-            "claude-opus-4-8",
-            "claude-opus-5-55",
-            "",
-        ] {
-            assert!(!supports_fast(model), "{model}");
-        }
     }
 
     /// Recorded from claude 2.1.328 through Gateway: off before the opt-in
@@ -1908,6 +1881,29 @@ mod tests {
         assert!(
             matches!(out.as_slice(), [Out::Event(WbEvent::Approval { tool, input: actual, .. })]
             if tool == "AskUserQuestion" && actual == &input)
+        );
+    }
+
+    /// Claude Code has no ids: it reads each answer by the question's text, as one string.
+    #[test]
+    fn a_question_card_answers_each_question_by_its_text() {
+        let input =
+            json!({"questions": [{"question": "Which one?"}, {"question": "Which colours?", "multiSelect": true}]});
+        let told = |given: Option<Value>| -> Value {
+            let given = given.map(|given| serde_json::from_value(given).expect("answers"));
+            let answers = crate::session_commands::answers(&input, given.as_ref(), "The first");
+            let line: Value = serde_json::from_str(&allow("r1", &input, Some(&answers), None)).expect("a line");
+            line["response"]["response"]["updatedInput"]["answers"].clone()
+        };
+        assert_eq!(
+            told(None),
+            json!({"Which one?": "The first", "Which colours?": "The first"}),
+            "one text for all"
+        );
+        let given = json!({"Which one?": ["The second"], "Which colours?": ["Red", "Blue"]});
+        assert_eq!(
+            told(Some(given)),
+            json!({"Which one?": "The second", "Which colours?": "Red, Blue"})
         );
     }
 

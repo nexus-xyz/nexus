@@ -53,6 +53,7 @@ mod linked_steer;
 mod linked_unlimited;
 #[cfg(unix)]
 mod linked_watch_results;
+mod local_bot_runs;
 mod local_children;
 mod message_rewind;
 mod move_to_worktree;
@@ -69,7 +70,10 @@ mod plan_no_reading;
 mod project_place;
 #[cfg(unix)]
 mod pull_request_link;
+mod schedule_overlap;
 mod schedules;
+mod schedules_multi_repo;
+mod schedules_newer;
 mod session_id;
 mod session_name;
 mod setup_script;

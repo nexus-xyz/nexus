@@ -56,6 +56,8 @@ flowchart LR
   Commands and events cross as JSON lines, and frames cross through shared memory.
   A page crash does not stop the app.
 - **The CLI.** `nexus-cli` uses `nexus-client`, with its blocking client.
+  `nexus sessions` reads cloud sessions with `nexus-protocol-client`, and over REST when Gateway has no core protocol.
+  With no desktop app on the computer, it runs the sessions engine itself (`apps/cli/src/sessions_engine.rs`).
   It discovers product commands from Gateway at run time (`apps/cli/src/lib.rs`).
 - **The phone app.** Every Gateway call goes through `@nexus/kit`.
   The kit is not an npm dependency: `apps/mobile/tsconfig.json` maps the import.
@@ -71,10 +73,10 @@ flowchart LR
 | `apps/web` | The desktop app's interface in a browser, GPUI built to WebAssembly. Read its [README](apps/web/README.md). |
 | `apps/mobile` | The phone app (Expo, React Native). Its [README](apps/mobile/README.md) describes it. |
 | `crates` | The shared Rust crates. The next section lists them. |
-| `packages/kit` | `@nexus/kit`: the typed Gateway client, the core protocol's client and shared types in TypeScript. |
+| `packages/kit` | `@nexus/kit`: the typed Gateway client, the core protocol's client and session store, and shared types in TypeScript. |
 | `plugins` | A plugin template and an example plugin. A plugin is one MCP server with a manifest. |
 | `docs` | The OpenAPI contract, the plugin docs and the guides. |
-| `vendor` | Patched copies of GPUI crates and `global-hotkey`. [vendor/README.md](vendor/README.md) lists every change. |
+| `vendor` | Patched copies of GPUI crates, `global-hotkey` and `alacritty_terminal`. [vendor/README.md](vendor/README.md) lists every change. |
 | `build` | `build/version.rs`, the version string that build scripts share. |
 | `.github` | CI workflows, the leak gate and the issue and pull request templates. |
 
@@ -108,8 +110,10 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-protocol-client` | The core protocol's client: calls, subscriptions, reconnects. tokio natively; the browser's WebSocket and the app's executor on wasm. | `nexus-protocol` |
 | `nexus-session-store` | One session as an app holds it, built from what `watchSession` pushes. No I/O, no UI toolkit; builds for wasm. | `nexus-protocol`, `nexus-session-types` |
 | `nexus-desktop-protocol` | The core protocol in GPUI: the client on GPUI's executor, and entities for its subscriptions. Builds for wasm. | `nexus-protocol`, `nexus-protocol-client`, `nexus-session-store`, `nexus-task` |
+| `nexus-view-models` | What the apps show, from the protocol's rows: grouping, order, labels, marks and streamed replies, with fixtures for other languages. No UI, no I/O; builds for wasm. | `nexus-protocol`, `nexus-session-types`, `nexus-session-store` |
+| `nexus-assistant` | The Assistant's rules and its conversation's state: the agent API's paths, bodies, answers and words. No UI, no I/O; builds for wasm. | `nexus-client-core`, `nexus-session-types` |
 | `nexus-desktop-gpui` (`apps/desktop`) | The desktop app. | almost every crate above |
-| `nexus-cli` (`apps/cli`) | The `nexus` binary. | `nexus-client`, `nexus-workbench`, `nexus-agent-memory` |
+| `nexus-cli` (`apps/cli`) | The `nexus` binary. | `nexus-client`, `nexus-workbench`, `nexus-agent-memory`, `nexus-protocol-client`, `nexus-host`, `nexus-remote` |
 
 To print the current graph, run `cargo metadata --no-deps --format-version 1` and read each package's `dependencies`.
 
@@ -124,6 +128,8 @@ These rules hold today. Each one names where it is enforced or written.
   The ratchet counts reads elsewhere and blocks growth.
 - **The desktop architecture counts only go down.** `apps/desktop/scripts/architecture_check.py` compares them with `architecture_baseline.json`.
   CI runs it in `.github/workflows/architecture.yml`.
+- **The session engine stays inside its size limits.** The same check counts the fields of `LiveState` and `Inner`,
+  the files with an `impl Workbench` block, and the lines of `crates/nexus-workbench/src/lib.rs`.
 - **Shared crates start processes through `nexus_workbench::process`.** `crates/clippy.toml` forbids `Command::new`, so no console window opens on Windows.
 - **`nexus-client` prints nothing.** Callers decide what a person sees (`crates/nexus-client/src/lib.rs`).
 - **`nexus-agents` and `nexus-providers` do no I/O.** Their `lib.rs` docs say so.

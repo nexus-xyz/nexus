@@ -102,6 +102,7 @@ impl Workbench {
             return Err("Stop the agent and its background work before rewinding this conversation.".into());
         }
         self.refuse_revert_with_crew(thread_id)?;
+        self.refuse_revert_with_kept(thread_id)?;
         let events = self.reader().events_after(thread_id, 0)?;
         let undone = reverted_spans(&events);
         if !events.iter().any(|stored| {

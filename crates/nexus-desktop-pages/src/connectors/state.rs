@@ -26,9 +26,14 @@ pub(super) fn refreshed<T>(
 
 pub(super) struct ConnectorsPage {
     pub(super) refresh_errors: HashMap<&'static str, String>,
+    pub(super) revision: u64,
+    pub(super) accounts_revision: u64,
     pub(super) ctx: Ctx,
     /// Whose settings this page holds.
     pub(super) side: Side,
+    pub(super) gallery: gallery::Gallery,
+    pub(super) columns: u16,
+    pub(super) drawer: drawer::Drawer,
     /// What each opened connector lets agents do, read when its row first opens.
     pub(super) abilities: HashMap<String, Load<Vec<Ability>>>,
     /// The connector whose abilities list is unfolded.
@@ -38,8 +43,10 @@ pub(super) struct ConnectorsPage {
     pub(super) connections: Load<Vec<Connection>>,
     /// Owners and admins only: `None` for anyone else.
     pub(super) availability: Option<Load<Vec<Availability>>>,
+    pub(super) access_review: Option<access_review::AccessReview>,
     pub(super) chat: Option<Load<bool>>,
-    /// The open row's connector.
+    pub(super) chat_editor: chat_review::Editor,
+    /// The connector whose details are open.
     pub(super) open: Option<String>,
     /// A key form's inputs (`<connector>|<scope>|<field>`) and the teams inputs (`<connector>|teams`).
     pub(super) inputs: HashMap<String, Entity<InputState>>,
@@ -61,25 +68,50 @@ pub(super) struct ConnectorsPage {
 }
 
 impl ConnectorsPage {
+    /// A saved answer cannot authorize actions. Keep the account guard in `read` and reject late refreshes.
+    fn read_current(
+        &self,
+        path: &str,
+        cx: &mut Context<Self>,
+        mut apply: impl FnMut(&mut Self, Result<Value, String>, &mut Context<Self>) + 'static,
+    ) {
+        let revision = self.revision;
+        let mut request = self.ctx.gateway.query(path.into());
+        request.take_cached();
+        super::read(cx, request, move |page, answer, cx| {
+            if revision == page.revision {
+                apply(page, answer, cx);
+            }
+        });
+    }
+
     pub(super) fn load(&mut self, cx: &mut Context<Self>) {
-        let gateway = self.ctx.gateway.clone();
-        super::read(
-            cx,
-            gateway.query(nexus_client::account::TENANT.into()),
-            |this, answer, cx| match answer {
-                Ok(me) => {
-                    let rights = parse_rights(&me);
-                    refreshed(&mut this.me, Ok(rights), &mut this.refresh_errors, "access");
-                    this.load_rest(rights, cx);
-                }
-                Err(error) => refreshed(&mut this.me, Err(plain(&error)), &mut this.refresh_errors, "access"),
-            },
-        );
+        self.revision += 1;
+        self.accounts_revision += 1;
+        self.chat = None;
+        self.chat_editor = Default::default();
+        self.access_review = None;
+        self.inputs.retain(|key, _| !key.ends_with("|teams"));
+        self.availability = None;
+        self.abilities.clear();
+        self.abilities_open = None;
+        self.me = Load::Loading;
+        self.gallery.shelves = Default::default();
+        self.refresh_errors.clear();
+        self.read_current(nexus_client::account::TENANT, cx, |this, answer, cx| match answer {
+            Ok(me) => {
+                let rights = parse_rights(&me);
+                refreshed(&mut this.me, Ok(rights), &mut this.refresh_errors, "access");
+                this.load_rest(rights, cx);
+            }
+            Err(error) => refreshed(&mut this.me, Err(plain(&error)), &mut this.refresh_errors, "access"),
+        });
     }
 
     pub(super) fn load_rest(&mut self, rights: Rights, cx: &mut Context<Self>) {
-        let gateway = self.ctx.gateway.clone();
-        super::read(cx, gateway.query(wire::CATALOG.into()), |this, answer, _| {
+        self.catalog = Load::Loading;
+        self.connections = Load::Loading;
+        self.read_current(wire::CATALOG, cx, |this, answer, cx| {
             refreshed(
                 &mut this.catalog,
                 answer
@@ -88,36 +120,35 @@ impl ConnectorsPage {
                 &mut this.refresh_errors,
                 "catalog",
             );
+            this.update_gallery();
+            if let Some(name) = this.open.clone()
+                && matches!(&this.catalog, Load::Ready(items) if items.iter().any(|item| item.name == name && (this.side == Side::Org || !item.operations.is_empty())))
+                && (this.side == Side::Mine || matches!(this.me, Load::Ready(rights) if rights.manage))
+            {
+                this.load_abilities(name, cx);
+            }
         });
         if rights.own {
             self.load_connections(cx);
         } else {
             self.connections = Load::Ready(Vec::new());
+            self.update_gallery();
         }
         // Only the organization's page shows who can use each connector and chat's switch.
         if rights.manage && self.side == Side::Org {
             self.availability.get_or_insert(Load::Loading);
             self.chat.get_or_insert(Load::Loading);
-            super::read(cx, gateway.query(wire::AVAILABILITY.into()), |this, answer, _| {
+            self.read_current(wire::AVAILABILITY, cx, |this, answer, _| {
                 refreshed(
                     this.availability.get_or_insert(Load::Loading),
                     answer
-                        .map(|answer| parse_availability(&answer))
+                        .and_then(|answer| access_review::access_snapshot(&answer))
                         .map_err(|error| plain(&error)),
                     &mut this.refresh_errors,
                     "availability",
                 );
             });
-            super::read(cx, gateway.query(wire::CHAT_WRITES.into()), |this, answer, _| {
-                refreshed(
-                    this.chat.get_or_insert(Load::Loading),
-                    answer.map_err(|error| plain(&error)).and_then(|answer| {
-                        parse_chat(&answer).ok_or_else(|| "The chat-write setting did not read.".into())
-                    }),
-                    &mut this.refresh_errors,
-                    "chat writes",
-                );
-            });
+            self.read_chat(cx);
         } else {
             self.availability = None;
             self.chat = None;
@@ -125,8 +156,12 @@ impl ConnectorsPage {
     }
 
     pub(super) fn load_connections(&mut self, cx: &mut Context<Self>) {
-        let gateway = self.ctx.gateway.clone();
-        super::read(cx, gateway.query(wire::CONNECTIONS.into()), |this, answer, _| {
+        self.accounts_revision += 1;
+        let accounts_revision = self.accounts_revision;
+        self.read_current(wire::CONNECTIONS, cx, move |this, answer, _| {
+            if this.accounts_revision != accounts_revision {
+                return;
+            }
             refreshed(
                 &mut this.connections,
                 answer
@@ -135,33 +170,27 @@ impl ConnectorsPage {
                 &mut this.refresh_errors,
                 "connections",
             );
+            this.update_gallery();
         });
     }
 
-    /// Open or close a row. Opening makes the inputs its forms need.
+    /// Open or close a connector's details. Opening makes the inputs its forms need.
     pub(super) fn toggle(&mut self, card: &Card, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.as_deref() == Some(card.connector.name.as_str()) {
-            self.open = None;
-            cx.notify();
+            self.dismiss(window, cx);
             return;
         }
+        self.drop_reviews();
         self.open = Some(card.connector.name.clone());
+        self.drawer.open(window, cx);
         self.confirm = None;
         let name = &card.connector.name;
-        if !card.connector.operations.is_empty() && !self.abilities.contains_key(name) {
+        let needs_detail = match self.side {
+            Side::Org => !matches!(self.abilities.get(name), Some(Load::Loading)),
+            Side::Mine => !card.connector.operations.is_empty() && !self.abilities.contains_key(name),
+        };
+        if needs_detail {
             self.load_abilities(name.clone(), cx);
-        }
-        if let Some(availability) = &card.availability {
-            let key = format!("{name}|teams");
-            if !self.inputs.contains_key(&key) {
-                let teams = availability.teams.join(", ");
-                let input = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder("Teams, comma-separated (empty: everyone)")
-                        .default_value(teams)
-                });
-                self.inputs.insert(key, input);
-            }
         }
         for scope in ["user", "org"] {
             for field in &card.connector.fields {
@@ -180,13 +209,17 @@ impl ConnectorsPage {
 
     /// Read what a connector lets agents do: the list's operations carry no effect, so Read and Change need its detail.
     fn load_abilities(&mut self, name: String, cx: &mut Context<Self>) {
+        self.chat_editor.details.remove(&name);
         self.abilities.insert(name.clone(), Load::Loading);
         let path = wire::connector(&name);
-        super::read(cx, self.ctx.gateway.query(path), move |this, answer, _| {
+        self.read_current(&path, cx, move |this, answer, _| {
             match answer {
                 Ok(answer) => {
                     this.abilities
                         .insert(name.clone(), Load::Ready(parse_abilities(&answer)));
+                    if this.side == Side::Org && answer["name"].as_str() == Some(name.as_str()) {
+                        this.chat_editor.details.insert(name.clone(), answer);
+                    }
                 }
                 // A saved read stays when its refresh fails.
                 Err(error) => {
@@ -194,6 +227,14 @@ impl ConnectorsPage {
                         this.abilities.insert(name.clone(), Load::Failed(plain(&error).into()));
                     }
                 }
+            }
+            if !this.chat_editor.current_additions(&name) {
+                this.chat_editor.draft = None;
+                this.chat_editor.review = None;
+                this.notice = Some((
+                    name.clone(),
+                    Err("Could not verify the selected writes. Select them again.".into()),
+                ));
             }
         });
     }
@@ -220,21 +261,34 @@ impl ConnectorsPage {
     }
 
     /// Owners and admins: who may use a connector, and for which teams.
-    pub(super) fn set_availability(&mut self, connector: String, level: &'static str, cx: &mut Context<Self>) {
-        if self.busy.is_some() || !self.refresh_errors.is_empty() {
-            return;
-        }
-        let teams = team_list(&self.input_text(&format!("{connector}|teams"), cx));
-        let mut body = json!({ "availability": level });
+    pub(super) fn set_availability(&mut self, reviewed: Availability, cx: &mut Context<Self>) {
+        let connector = reviewed.name.clone();
+        let teams = &reviewed.teams;
+        let mut body = json!({ "availability": reviewed.level });
         if !teams.is_empty() {
             body["teams"] = json!(teams);
         }
         self.busy = Some(format!("{connector}|availability"));
         let path = wire::availability(&connector);
+        let revision = self.revision;
         let request = self.ctx.gateway.request(Verb::Put, path, Some(body));
         fetch(cx, request, move |this, answer, cx| {
+            if revision != this.revision || !this.ctx.gateway.current() {
+                this.busy = None;
+                return;
+            }
             let saved = answer.and_then(|answer| {
-                parse_one_availability(&answer).ok_or_else(|| "Gateway's answer did not read.".to_string())
+                parse_one_availability(&answer)
+                    .filter(|saved| access_review::valid_rule(&answer, saved))
+                    .map(|mut saved| {
+                        saved.teams.sort();
+                        saved.teams.dedup();
+                        saved
+                    })
+                    .filter(|saved| {
+                        saved.name == connector && saved.level == reviewed.level && saved.teams == reviewed.teams
+                    })
+                    .ok_or_else(|| "Could not verify the saved access. Refresh to check it.".to_string())
             });
             match saved {
                 Ok(saved) => {
@@ -249,36 +303,32 @@ impl ConnectorsPage {
                     // Policy changes also change the catalog's per-person `usable` result.
                     this.load(cx);
                 }
-                Err(error) => this.done(&connector, Err(error)),
+                Err(error) => {
+                    this.inputs.remove(&format!("{connector}|teams"));
+                    this.done(&connector, Err(error));
+                }
             }
         });
         cx.notify();
     }
 
-    /// Owners and admins: chat's master switch. The allowlist is left as it is.
-    pub(super) fn set_chat(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.busy.is_some() || !self.refresh_errors.is_empty() {
-            return;
-        }
-        self.busy = Some("chat".into());
-        let request =
-            self.ctx
-                .gateway
-                .request(Verb::Put, wire::CHAT_WRITES.into(), Some(json!({ "enabled": enabled })));
-        fetch(cx, request, move |this, answer, _| match answer {
-            Ok(answer) => {
-                let now = parse_chat(&answer).unwrap_or(enabled);
-                this.chat = Some(Load::Ready(now));
-                let line = if now {
-                    "Chat writes are on, for the operations each connector allows."
-                } else {
-                    "Chat writes are off."
-                };
-                this.done("", Ok(line.into()));
+    pub(super) fn account_action_busy(&self) -> bool {
+        self.busy.is_some()
+            || !self.refresh_errors.is_empty()
+            || self.access_review.is_some()
+            || self.chat_editor.draft.is_some()
+            || self.chat_editor.review.is_some()
+    }
+
+    fn may_manage_account(&self, scope: &str) -> bool {
+        let Load::Ready(rights) = &self.me else { return false };
+        !self.account_action_busy()
+            && self.ctx.gateway.current()
+            && match (self.side, scope) {
+                (Side::Mine, "user") => rights.own,
+                (Side::Org, "org") => rights.manage,
+                _ => false,
             }
-            Err(error) => this.done("", Err(error)),
-        });
-        cx.notify();
     }
 
     /// Connect an account with a key form.
@@ -289,7 +339,7 @@ impl ConnectorsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy.is_some() || !self.refresh_errors.is_empty() {
+        if !self.may_manage_account(scope) {
             return;
         }
         let mut body = Map::new();
@@ -314,11 +364,14 @@ impl ConnectorsPage {
                 input.update(cx, |input, cx| input.set_value("", window, cx));
             }
         }
+        self._oauth_poll = Task::ready(());
+        let revision = self.revision;
         let name = connector.name.clone();
         self.busy = Some(format!("{name}|{scope}|connect"));
         let path = wire::connect(&name);
         let request = self.ctx.gateway.request(Verb::Post, path, Some(Value::Object(body)));
         fetch(cx, request, move |this, answer, cx| match answer {
+            _ if this.revision != revision || !this.ctx.gateway.current() => this.busy = None,
             Ok(answer) => {
                 let accounts: Vec<String> = parse_connections(&answer)
                     .iter()
@@ -340,64 +393,39 @@ impl ConnectorsPage {
 
     /// Connect with OAuth: the vendor's consent page opens in the browser, and Nexus UI finishes it.
     pub(super) fn start_oauth(&mut self, connector: String, scope: &'static str, cx: &mut Context<Self>) {
-        if self.busy.is_some() || !self.refresh_errors.is_empty() {
+        self.begin_oauth(connector, scope, None, cx);
+    }
+
+    pub(super) fn begin_oauth(
+        &mut self,
+        connector: String,
+        scope: &'static str,
+        reconnect: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.may_manage_account(scope) {
             return;
         }
+        self._oauth_poll = Task::ready(());
+        let revision = self.revision;
         self.busy = Some(format!("{connector}|{scope}|connect"));
         let request = super::oauth_request(&self.ctx.gateway, &connector, scope);
         fetch(cx, request, move |this, answer, cx| {
+            if this.revision != revision || !this.ctx.gateway.current() {
+                this.busy = None;
+                return;
+            }
             match super::authorize_url(answer) {
-                Ok(url) => {
-                    crate::external_link::open(&url, cx);
-                    let name = connector_name(&connector);
-                    this.done(
-                        &connector,
-                        Ok(format!(
-                            "Approve it at {name} in your browser. The account shows here when you're done."
-                        )),
-                    );
-                    this.watch_oauth(connector.clone(), cx);
-                }
+                Ok(url) => this.open_consent(url, connector, scope, reconnect, cx),
                 Err(error) => this.done(&connector, Err(error)),
             }
         });
         cx.notify();
     }
 
-    /// How many accounts the last read of the connections lists for a connector.
-    fn accounts_of(&self, connector: &str) -> usize {
-        match &self.connections {
-            Load::Ready(items) => items.iter().filter(|item| item.connector == connector).count(),
-            _ => 0,
-        }
-    }
-
-    /// Re-read the connections every few seconds, for a few minutes, until the connector has one more account than it
-    /// had when the browser opened. Nexus UI finishes the OAuth handshake, so the app only sees its result.
-    fn watch_oauth(&mut self, connector: String, cx: &mut Context<Self>) {
-        const EVERY: std::time::Duration = std::time::Duration::from_secs(3);
-        const TRIES: usize = 100;
-        let before = self.accounts_of(&connector);
-        self._oauth_poll = cx.spawn(async move |this, cx| {
-            for _ in 0..TRIES {
-                cx.background_executor().timer(EVERY).await;
-                let landed = this.update(cx, |this, cx| {
-                    let landed = this.accounts_of(&connector) > before;
-                    if !landed {
-                        this.load_connections(cx);
-                    }
-                    landed
-                });
-                if !matches!(landed, Ok(false)) {
-                    break;
-                }
-            }
-        });
-    }
-
     /// Disconnect an account: the first click asks, the second does it.
     pub(super) fn disconnect(&mut self, item: &Connection, cx: &mut Context<Self>) {
-        if self.busy.is_some() || !self.refresh_errors.is_empty() {
+        if !self.may_manage_account(&item.scope) {
             return;
         }
         let picked = (item.connector.clone(), item.account.clone(), item.scope.clone());
@@ -407,12 +435,15 @@ impl ConnectorsPage {
             return;
         }
         self.confirm = None;
+        self._oauth_poll = Task::ready(());
+        let revision = self.revision;
         let connector = item.connector.clone();
         let account_name = item.name.clone();
         self.busy = Some(format!("{connector}|{}|disconnect", item.account));
         let path = wire::disconnect(&connector, &item.account, item.scope == "org");
         let request = self.ctx.gateway.request(Verb::Delete, path, None);
         fetch(cx, request, move |this, answer, cx| match answer {
+            _ if this.revision != revision || !this.ctx.gateway.current() => this.busy = None,
             Ok(answer) => {
                 let gone = parse_disconnected(&answer).unwrap_or(account_name);
                 this.done(

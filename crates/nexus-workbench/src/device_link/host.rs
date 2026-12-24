@@ -79,8 +79,21 @@ pub(super) struct State {
     pub switch: bool,
     /// Remote control is on and the content policy allows it.
     pub enabled: bool,
+    /// The content policy allows Remote control, as last read. It is read only while the switch is on or `asks` holds;
+    /// true otherwise.
+    pub allows: bool,
+    /// Remote control is off, and the link stays open only for a phone of the person's that asks to turn it on
+    /// (`turn_on.rs`, LINK.md 10.10): nothing else is served.
+    pub asks: bool,
     /// The directory refused this computer: it is not one of the person's trusted devices now.
     pub untrusted: bool,
+}
+
+impl State {
+    /// Whether a phone may finish the handshake: to control this computer, or only to ask to turn Remote control on.
+    pub(super) fn takes_phones(&self) -> bool {
+        self.enabled || self.asks
+    }
 }
 
 /// Why the host does not know who the computer is now.
@@ -216,22 +229,25 @@ impl Host {
         let info = self.computer.info().await.ok_or(Absent::SignedOut)?;
         let (identity, trust) = (backend.identity(), backend.device_trust());
         let switch = wb.store().control_enabled_in(identity, trust).unwrap_or(false);
-        let enabled = switch && wb.control_policy_allows(backend.as_ref()).await;
         let untrusted = backend.control_hindrance().is_some();
+        let asks = !switch && !untrusted && wb.takes_turn_on_asks();
+        let allows = !(switch || asks) || wb.control_policy_allows(backend.as_ref()).await;
         Ok(State {
             backend,
             access,
             device,
             info,
             switch,
-            enabled,
+            enabled: switch && allows,
+            allows,
+            asks,
             untrusted,
         })
     }
 
     /// The identity the link offers a phone now. None while this computer takes no phone.
     pub(super) fn responder(&self) -> Option<Responder> {
-        let state = self.state().filter(|state| state.enabled)?;
+        let state = self.state().filter(State::takes_phones)?;
         let backend = state.backend.clone();
         let sign: Signer = Arc::new(move |message: &[u8]| backend.link_sign(message).unwrap_or([0; 64]));
         Some(Responder {
@@ -607,7 +623,7 @@ impl Host {
     /// The phone's signing key when it is one of the person's verified holders now. `source` is where a new link came
     /// from; a linked phone's recheck has none.
     pub(super) async fn phone_key(&self, device: &str, source: Option<&str>) -> Option<[u8; 32]> {
-        let state = self.state().filter(|state| state.enabled)?;
+        let state = self.state().filter(State::takes_phones)?;
         state.backend.link_phone(device, source).await
     }
 
@@ -637,8 +653,9 @@ impl Host {
 struct GatewayLeg(Arc<Host>);
 
 impl nexus_link::gateway::Host for GatewayLeg {
+    /// Held while Remote control is on, and while it is off on a computer that takes phones' asks to turn it on.
     fn target(&self) -> Option<nexus_link::gateway::Target> {
-        let state = self.0.state().filter(|state| state.enabled)?;
+        let state = self.0.state().filter(State::takes_phones)?;
         Some(nexus_link::gateway::Target {
             gateway: state.access.gateway,
             computer_id: state.info.computer_id,

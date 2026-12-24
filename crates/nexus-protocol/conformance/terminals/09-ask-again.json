@@ -1,0 +1,29 @@
+{
+  "name": "terminal-ask-again",
+  "about": "askAgain puts a declined command before the person again, in a new terminal. closeTerminal takes an ended command off the list, and restore brings it back.",
+  "covers": ["terminals"],
+  "needs": ["terminals"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"},
+    "terminals": [{"id": "tm_1", "kind": "command", "command": "rm -r dist", "state": "awaitingUser"}]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "changeTerminal", "args": {"session": "cs_a", "terminal": "tm_1", "change": {"kind": "askAgain"}, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "error": {"type": "invalid_request_error", "code": "terminal_wrong_state", "param": "terminal"}}},
+    {"send": {"id": 2, "call": "changeTerminal", "args": {"session": "cs_a", "terminal": "tm_1", "change": {"kind": "decline"}, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 2, "ok": {"terminal": {"state": "declined"}}}},
+    {"send": {"id": 3, "call": "changeTerminal", "args": {"session": "cs_a", "terminal": "tm_1", "change": {"kind": "askAgain", "command": "rm -r dist/old"}, "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 3, "ok": {"terminal": {"id": "$save:again", "kind": "command", "command": "rm -r dist/old", "state": "awaitingUser"}}}},
+    {"send": {"id": 4, "call": "changeTerminal", "args": {"session": "cs_a", "terminal": "tm_1", "change": {"kind": "restore"}, "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 4, "error": {"type": "invalid_request_error", "code": "terminal_wrong_state", "param": "terminal"}}},
+    {"send": {"id": 5, "call": "closeTerminal", "args": {"session": "cs_a", "terminal": "tm_1", "idempotencyKey": "k-5"}}},
+    {"expect": {"id": 5, "ok": {}}},
+    {"send": {"id": 6, "call": "listTerminals", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 6, "ok": {"terminals": [{"id": "$var:again"}]}}},
+    {"send": {"id": 7, "call": "changeTerminal", "args": {"session": "cs_a", "terminal": "tm_1", "change": {"kind": "restore"}, "idempotencyKey": "k-6"}}},
+    {"expect": {"id": 7, "ok": {"terminal": {"id": "tm_1", "state": "declined"}}}},
+    {"send": {"id": 8, "call": "listTerminals", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 8, "ok": {"terminals": ["$object", "$object"]}}},
+    {"expectQuiet": null}
+  ]
+}

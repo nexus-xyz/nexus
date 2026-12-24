@@ -14,4 +14,8 @@ pub struct ActionRequest {
     pub question: String,
     /// One line on what it does.
     pub detail: String,
+    /// The schedule a `schedule.enable` card turns on, whole: `nexus_workbench::schedules::approval::ScheduleCard`
+    /// as JSON, read with `ScheduleCard::of`. This crate does not know the schedule types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<Box<serde_json::Value>>,
 }

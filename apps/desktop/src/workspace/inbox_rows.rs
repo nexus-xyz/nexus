@@ -141,9 +141,16 @@ pub(super) fn group_summary(states: &[InboxStatus]) -> Option<Summary> {
     Some(Summary { urgency, count, words })
 }
 
-/// What a group's head says before its summary: "3 messages from sessions", or "3 messages" when narrow.
-pub(super) fn group_label(count: usize, narrow: bool) -> String {
-    if narrow {
+/// Whether a group has only Nexus notices.
+pub(super) fn only_notices(messages: &[&InboxMessage]) -> bool {
+    messages.iter().all(|message| message.relation == InboxRelation::Notice)
+}
+
+/// What a group's head says before its summary.
+pub(super) fn group_label(count: usize, notices: bool, narrow: bool) -> String {
+    if notices {
+        format!("{count} Nexus notices")
+    } else if narrow {
         format!("{count} messages")
     } else {
         format!("{count} messages from sessions")
@@ -174,6 +181,8 @@ pub(super) struct RowParts {
     pub short_head: bool,
     /// How many logos a group's stack shows before "+N".
     pub stack: usize,
+    /// The notice label drops `about` at the narrowest step.
+    pub short_notice: bool,
 }
 
 impl RowParts {
@@ -186,6 +195,7 @@ impl RowParts {
             first_line: !control_icons,
             short_head: control_icons,
             stack: if two_rows { 2 } else { STACK_SHOWN },
+            short_notice: two_rows,
         }
     }
 }
@@ -214,6 +224,24 @@ pub(super) fn stack_agents<T: PartialEq + Copy>(
     let more = distinct.len().saturating_sub(shown);
     distinct.truncate(shown);
     (distinct, more)
+}
+
+/// The words before the session's logo and title.
+pub(super) fn row_label(
+    relation: InboxRelation,
+    single: bool,
+    notice_group: bool,
+    short_notice: bool,
+) -> Option<&'static str> {
+    if relation == InboxRelation::Notice {
+        (!notice_group).then_some(if short_notice {
+            "Nexus notice"
+        } else {
+            "Nexus notice about"
+        })
+    } else {
+        single.then_some("Message from")
+    }
 }
 
 /// The word a relation shows as its tag, and in the row's label.
@@ -335,15 +363,22 @@ pub(super) fn first_line(text: &str) -> &str {
 }
 
 /// A group head's label for a screen reader.
-pub(super) fn group_aria(count: usize, summary: &str, open: bool) -> String {
+pub(super) fn group_aria(count: usize, notices: bool, summary: &str, open: bool) -> String {
     let fold = if open { "expanded" } else { "collapsed" };
-    format!("{count} messages from other sessions, {summary}, {fold}")
+    if notices {
+        format!("{}, {summary}, {fold}", group_label(count, notices, false))
+    } else {
+        format!("{count} messages from other sessions, {summary}, {fold}")
+    }
 }
 
 /// A row's label for a screen reader: who, which agent, how related, its state, and its fold.
 pub(super) fn row_aria(title: &str, agent: Option<&str>, relation: InboxRelation, state: &str, open: bool) -> String {
-    let agent = agent.map(|agent| format!(", {agent}")).unwrap_or_default();
     let fold = if open { "Expanded" } else { "Collapsed" };
+    if relation == InboxRelation::Notice {
+        return format!("Nexus notice about {title}. {state}. {fold}");
+    }
+    let agent = agent.map(|agent| format!(", {agent}")).unwrap_or_default();
     format!(
         "Message from {title}{agent}, {} session. {state}. {fold}",
         relation_word(relation)

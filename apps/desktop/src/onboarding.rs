@@ -7,7 +7,7 @@
 //! - A person who signs in on a computer with no saved state starts at Look.
 //! - A person already signed in when this build first starts never sees it: the state is saved as done.
 //! - A flow left half way (quit, crash) resumes at its step at the next launch.
-//! - A skipped step stays on the checklist ("Finish setup") until its task is done, there or anywhere in the app (a plan
+//! - A skipped step stays on the checklist ("Desktop setup") until its task is done, there or anywhere in the app (a plan
 //!   linked in Settings, a project added from the sidebar), or the checklist is dismissed.
 //! - `--onboarding` (or `NEXUS_ONBOARDING=1`) starts the flow again, for a test or a demo.
 
@@ -295,9 +295,19 @@ mod tests {
     #[test]
     fn a_dismissed_checklist_stays_hidden() {
         let mut state = State::start();
-        state.later(Step::Look);
+        state.advance(Step::Look, true);
+        state.advance(Step::Plan, true);
+        let (_, resume) = State::at_launch(Some(state.clone()));
+        assert_eq!(resume, Some(Step::Project));
+        state.later(Step::Project);
         state.dismissed = true;
-        assert!(!state.checklist(Done::default()));
+        let saved = serde_json::from_value::<State>(serde_json::to_value(&state).unwrap()).unwrap();
+        assert_eq!(
+            saved.listed(Done::default()),
+            vec![Step::Look, Step::Plan, Step::Project]
+        );
+        assert!(saved.dismissed);
+        assert!(!saved.checklist(Done::default()));
     }
 
     #[test]

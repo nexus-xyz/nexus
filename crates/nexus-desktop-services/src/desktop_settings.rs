@@ -59,6 +59,15 @@ pub fn update<T>(change: impl FnOnce(&mut Settings) -> Result<T, String>) -> Res
     update_at(&file, writable(), change)
 }
 
+/// A change by the background service while no app is connected. It holds the store's lock then, so it is the one
+/// writer. It keeps every value it does not change, a newer build's too (`settings::change_only`).
+pub fn update_as_service(change: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+    let file = file().ok_or("This computer has no config folder.")?;
+    let _one = WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _held = hold(&file)?;
+    settings::change_only(&file, change)
+}
+
 /// Update settings under a required file lock and a strict read, with no related writes.
 pub(crate) fn update_strict_at<T>(
     file: &Path,

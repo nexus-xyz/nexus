@@ -29,15 +29,35 @@ async fn a_servers_schedules_list_and_change_on_its_host() {
     let on = &listed[0];
     assert_eq!((on.machine.as_str(), on.name.as_str()), ("m1", "m1"));
     assert_eq!(on.schedules.len(), 2);
-    assert_eq!(
-        detail(on, &on.schedules[0].schedule),
-        "api · Every hour · Claude Code · Off · On m1 · Added by an agent"
+    // The machine's name heads its group; an agent's schedule there waits for the person too.
+    let line = detail(on, &on.schedules[0].schedule, |_| String::new());
+    assert!(line.starts_with("api · Every hour · Claude Code · "), "{line}");
+    assert!(
+        line.ends_with(" · Off · waiting for you · Added by an agent · Never ran"),
+        "{line}"
     );
 
     let on_again = toggle(machines.clone(), "m1".into(), "s_1".into()).await;
     assert!(on_again.is_ok_and(|view| view.schedule.enabled));
     let off = toggle(machines.clone(), "m1".into(), "s_1".into()).await;
     assert!(off.is_ok_and(|view| !view.schedule.enabled));
+
+    // A host from before `wb_schedule_pause` still turns it off, with a save.
+    let on_again = toggle(machines.clone(), "m1".into(), "s_1".into()).await;
+    assert!(on_again.is_ok_and(|view| view.schedule.enabled));
+    if let Ok(mut host) = fake.host.lock() {
+        host.no_schedule_pause = true;
+        host.calls.clear();
+    }
+    let off = toggle(machines.clone(), "m1".into(), "s_1".into()).await;
+    assert!(
+        off.is_ok_and(|view| !view.schedule.enabled),
+        "an older host turns it off too"
+    );
+    if let Ok(mut host) = fake.host.lock() {
+        assert!(host.calls.iter().any(|call| call == "wb_schedule_save"));
+        host.no_schedule_pause = false;
+    }
 
     assert_eq!(delete(machines.clone(), "m1".into(), "s_2".into()).await, Ok(()));
     let listed = read(machines.clone()).await;

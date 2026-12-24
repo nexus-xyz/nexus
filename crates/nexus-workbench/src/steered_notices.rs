@@ -15,7 +15,7 @@ pub(super) enum NoticeKind {
 #[derive(Clone, Copy)]
 pub(super) enum TurnCause<'a> {
     Ordinary,
-    Message(Option<&'a crate::app_actions::setup_rights::Authority>),
+    Message(&'a crate::StartTurn),
     DriverInput(Option<&'a crate::app_actions::setup_rights::Authority>),
     DeferredInput(Option<&'a crate::app_actions::setup_rights::Authority>),
     Own,
@@ -157,7 +157,7 @@ impl SteeredNotices {
             false
         });
         match cause {
-            TurnCause::Ordinary | TurnCause::Message(_) | TurnCause::DriverInput(_) | TurnCause::DeferredInput(_) => {
+            TurnCause::Ordinary | TurnCause::Message(..) | TurnCause::DriverInput(_) | TurnCause::DeferredInput(_) => {
                 false
             }
             TurnCause::Own => {

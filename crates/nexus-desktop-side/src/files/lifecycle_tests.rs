@@ -49,7 +49,8 @@ fn place(root: &Path) -> Place {
     Place::Here(Ok(crate::code::SessionFolder {
         path: root.into(),
         base: None,
-    }))
+    }
+    .into()))
 }
 #[gpui_kit::test]
 fn a_held_list_cannot_publish_after_source_authority_changes(cx: &mut TestAppContext) {

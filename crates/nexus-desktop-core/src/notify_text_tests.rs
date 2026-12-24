@@ -20,6 +20,7 @@ fn approval(tool: &str, input: Value) -> WbEvent {
         description: None,
         suggestions: vec![],
         parent: None,
+        feature: None,
     }
 }
 
@@ -169,4 +170,17 @@ fn a_turns_end_says_how_long_it_took_or_why_it_stopped() {
     // The person stopped it themselves.
     assert_eq!(said(end(TurnStatus::Interrupted, 1, None)), None);
     assert_eq!(said(WbEvent::notice("x")), None);
+}
+
+#[test]
+fn an_approval_writes_out_what_would_show_nothing() {
+    let said = |tool: &str, input: Value| message(&approval(tool, input), None);
+    assert_eq!(
+        said("Bash", json!({ "command": "ls \u{202E}txt.x" })).as_deref(),
+        Some("Wants to run: ls ⟨U+202E⟩txt.x")
+    );
+    assert_eq!(
+        said("Write", json!({ "file_path": "a\u{200B}b.md" })).as_deref(),
+        Some("Wants to write: a⟨U+200B⟩b.md")
+    );
 }

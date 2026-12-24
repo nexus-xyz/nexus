@@ -67,9 +67,7 @@ pub(crate) fn turn_refs(names: &[String], turn: i64) -> Result<(String, String)>
     Ok((from, names[at].clone()))
 }
 
-/// The agents' tools that write a file: each one that finishes makes
-/// the views that follow edits stale.
-pub const FILE_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+pub use nexus_session_types::session_lines::FILE_TOOLS;
 
 /// What the Changes view compares.
 #[derive(Debug, Clone, PartialEq, Eq)]

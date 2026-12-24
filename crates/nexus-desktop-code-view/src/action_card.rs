@@ -34,6 +34,8 @@ pub struct ActionCard {
     early: Rc<Cell<bool>>,
     /// That click was dropped: the card says to click again.
     missed: Rc<Cell<bool>>,
+    /// The card shows its long text (a schedule's prompt). A new request folds it again.
+    pub details: bool,
 }
 
 impl ActionCard {
@@ -46,6 +48,7 @@ impl ActionCard {
             pending: None,
             early: Rc::default(),
             missed: Rc::default(),
+            details: false,
         }
     }
 
@@ -55,6 +58,7 @@ impl ActionCard {
             self.pending = None;
             self.state = Rc::new(Cell::new(AnswerState::Hidden));
             self.missed.set(false);
+            self.details = false;
         }
     }
 

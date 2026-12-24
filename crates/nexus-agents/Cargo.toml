@@ -15,6 +15,11 @@ readme = "README.md"
 # Desktop and the CLI enable this feature by default. The variant and entry are always available.
 grok = []
 
+# Lists each agent in the shared catalog. Its variant and entry exist in every build.
+copilot = []
+vibe = []
+muse = []
+
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 

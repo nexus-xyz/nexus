@@ -2,6 +2,7 @@
 //! the workbench's thread summaries (`nexus-desktop-sessions`'s `code.rs`), with no view.
 //! `nexus_desktop_models::code_sessions` and the app's `crate::code` re-export it at their old paths.
 
+use crate::attention::Mark;
 use crate::event::{Effort, PermissionMode, SessionAgent, ThreadStatus};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -332,6 +333,34 @@ impl Status {
             ThreadStatus::Approval => Status::NeedsYou,
             ThreadStatus::Error => Status::Failed,
             ThreadStatus::Idle | ThreadStatus::Interrupted => Status::Idle,
+        }
+    }
+
+    pub fn mark(self) -> Mark {
+        match self {
+            Status::Running => Mark::Running,
+            Status::NeedsYou => Mark::You,
+            Status::Failed => Mark::Failed,
+            Status::Idle => Mark::Idle,
+            Status::Background => Mark::Background,
+            Status::BackgroundUnread => Mark::BackgroundUnread,
+            Status::Scheduled => Mark::Scheduled,
+            Status::ScheduledUnread => Mark::ScheduledUnread,
+        }
+    }
+}
+
+impl From<Mark> for Status {
+    fn from(mark: Mark) -> Status {
+        match mark {
+            Mark::Running => Status::Running,
+            Mark::You => Status::NeedsYou,
+            Mark::Failed => Status::Failed,
+            Mark::Idle => Status::Idle,
+            Mark::Background => Status::Background,
+            Mark::BackgroundUnread => Status::BackgroundUnread,
+            Mark::Scheduled => Status::Scheduled,
+            Mark::ScheduledUnread => Status::ScheduledUnread,
         }
     }
 }

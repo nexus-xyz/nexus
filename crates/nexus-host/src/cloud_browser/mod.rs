@@ -11,6 +11,9 @@
 //! - After each action, the host pushes the session's tabs to the app (`machine::EVENT`), with no image. The app asks
 //!   for a frame (`machine::FRAME_CALL`, [`Browsers::frame`]) only while it shows that session's Browser tab.
 //!
+//! The app's own service runs one the same way on the person's computer, only while no app is connected
+//! ([`crate::alone`]).
+//!
 //! See [#1433](https://github.com/nexus-xyz/nexus/issues/1433) for the design.
 
 mod devtools;
@@ -47,7 +50,7 @@ const SWEEP: Duration = Duration::from_secs(60);
 /// become idle when the most browsers run.
 pub const WAIT: Duration = Duration::from_secs(30);
 const BUSY: &str = "Another browser action still runs after 30 seconds. Try again when it ends.";
-const FULL: &str = "The cloud machine runs as many browsers as it can, and none came free within 30 seconds. Try again \
+const FULL: &str = "This machine runs as many browsers as it can, and none came free within 30 seconds. Try again \
                     when another session's browser is idle.";
 /// How often a call that waits for a browser to become idle looks again.
 const LOOK: Duration = Duration::from_millis(100);
@@ -89,7 +92,18 @@ impl Browsers {
     /// The machine's browsers, with their profiles under `dir`. A profile left there by a host that stopped goes now.
     /// Called on the host's runtime.
     pub fn new(hub: Hub, dir: PathBuf) -> Arc<Browsers> {
-        Self::with_launcher(hub, dir, Arc::new(Chromium), most_browsers(mem_total_kb()))
+        Self::with_launcher(
+            hub,
+            dir,
+            Arc::new(Chromium::CloudMachine),
+            most_browsers(mem_total_kb()),
+        )
+    }
+
+    /// The browsers of the app's own service on the person's computer, for while no app is connected
+    /// ([`crate::alone`]). `dir` is theirs alone: what it holds goes now.
+    pub(crate) fn on_this_computer(hub: Hub, dir: PathBuf) -> Arc<Browsers> {
+        Self::with_launcher(hub, dir, Arc::new(Chromium::ThisComputer), MIN_BROWSERS)
     }
 
     pub(crate) fn with_launcher(hub: Hub, dir: PathBuf, launcher: Arc<dyn Launch>, most: usize) -> Arc<Browsers> {

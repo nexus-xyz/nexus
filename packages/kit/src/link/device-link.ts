@@ -55,6 +55,8 @@ export const ACK_DELAY_MS = 250;
 /** What a side keeps unacked at most; past it the session is no longer resumable. */
 export const MAX_UNACKED_MESSAGES = 1024;
 export const MAX_UNACKED_BYTES = 8 * 1024 * 1024;
+/** `auth.ask` of a phone that asks the computer to turn Remote control on (LINK.md 10.10). */
+export const TURN_ON = "remote_control";
 
 const OPEN = 1;
 const CLOSED = 3;
@@ -78,6 +80,8 @@ export interface LinkSocket {
 /** What is known of why a link ended: the computer's `bye`, the close code, an HTTP refusal of the upgrade. */
 export interface LinkEndDetail {
   bye?: string;
+  /** The computer's `bye` to a phone that asked to turn Remote control on: its person sees the question now (LINK.md 10.10). */
+  asked?: boolean;
   code?: number;
   status?: number;
   retryAfterMs?: number;
@@ -138,6 +142,11 @@ export interface TransportOptions {
   offerResume?: boolean;
   /** Ask to resume this session. */
   resume?: ResumeTicket;
+  /**
+   * Ask the computer to ask its person to turn Remote control on ({@link TURN_ON}). A computer with Remote control off
+   * answers only with a `bye` that says whether it asked (LINK.md 10.10); any other computer ignores it.
+   */
+  ask?: typeof TURN_ON;
   /** Tests only: a fixed ephemeral key, a clock and timers. */
   ephemeral?: Uint8Array;
   now?: () => number;
@@ -285,6 +294,7 @@ export function openLinkTransport(options: TransportOptions): Promise<LinkTransp
         ...(phone.client ? { client: phone.client } : {}),
         ...(offerResume ? { features: [RESUME] } : {}),
         ...(offerResume && options.resume ? { resume: { session: options.resume.session, n: options.resume.n } } : {}),
+        ...(options.ask ? { ask: options.ask } : {}),
       });
       return;
     }
@@ -315,6 +325,7 @@ export function openLinkTransport(options: TransportOptions): Promise<LinkTransp
     if (type === "bye") {
       // Inside the link, so the computer's own word: it outranks whatever close code follows.
       if (typeof message.reason === "string") detail.bye = message.reason;
+      if (message.asked === true) detail.asked = true;
       return;
     }
     if (phase === "hello") {

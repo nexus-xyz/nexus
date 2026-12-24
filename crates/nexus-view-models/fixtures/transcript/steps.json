@@ -1,0 +1,32 @@
+{
+  "cases": [
+    {"name": "nothing", "rows": [], "expect": []},
+    {"name": "one step is a row of its own", "rows": ["message", "Read", "other"], "expect": [0, 1, 2]},
+    {"name": "the steps between two answers share a card", "rows": ["Read", "thought", "Bash", "other", "Bash", "Edit", "other"], "expect": [{"card": [0, 1, 2], "label": "Explored a file, ran a command", "parts": [0, 1, 2]}, 3, {"card": [4, 5], "label": "Ran a command, edited a file", "parts": [4, 5]}, 6]},
+    {"name": "a card says how many of its steps failed", "rows": ["Bash", {"tool": "Bash", "failed": true}, {"tool": "Read", "failed": true}, "other"], "expect": [{"card": [0, 1, 2], "label": "Explored a file, ran 2 commands", "failed": 2, "parts": [0, 1, 2]}, 3]},
+    {"name": "four routine steps beside an edit fold into one row", "rows": ["Read", "Grep", "Bash", {"tool": "Bash", "failed": true}, "Edit", "Read", "Bash", "Bash", "other"], "expect": [{"card": [0, 1, 2, 3, 4, 5, 6, 7], "label": "Explored 2 files, ran 4 commands, edited a file", "failed": 1, "parts": [{"fold": [0, 1, 2, 3], "label": "Explored a file, ran 2 commands", "facts": "4 steps · 1 failed"}, 4, 5, 6, 7]}, 8]},
+    {"name": "the last step shows on its own while the work goes on", "rows": ["Edit", "Read", "Read", "Read", "Read", "Bash"], "expect": [{"card": [0, 1, 2, 3, 4, 5], "label": "Explored 4 files, edited a file, ran a command", "parts": [0, {"fold": [1, 2, 3, 4], "label": "Explored 4 files", "facts": "4 steps"}, 5]}]},
+    {"name": "once the turn ended, it folds with the rest", "rows": ["Edit", "Read", "Read", "Read", "Read", "Bash", "other"], "expect": [{"card": [0, 1, 2, 3, 4, 5], "label": "Explored 4 files, edited a file, ran a command", "parts": [0, {"fold": [1, 2, 3, 4, 5], "label": "Explored 4 files, ran a command", "facts": "5 steps"}]}, 6]},
+    {"name": "a message sent into the turn does not end the work", "rows": ["Edit", "Read", "Read", "Read", "Read", "Bash", "message"], "expect": [{"card": [0, 1, 2, 3, 4, 5], "label": "Explored 4 files, edited a file, ran a command", "parts": [0, {"fold": [1, 2, 3, 4], "label": "Explored 4 files", "facts": "4 steps"}, 5]}, 6]},
+    {"name": "a thought is never the step that runs", "rows": ["Edit", "Read", "Read", "Read", "thought"], "expect": [{"card": [0, 1, 2, 3, 4], "label": "Explored 3 files, edited a file", "parts": [0, {"fold": [1, 2, 3, 4], "label": "Explored 3 files", "facts": "4 steps"}]}]},
+    {"name": "a step that waits for the person stays in view", "rows": ["Read", "Read", "Read", "Read", {"tool": "Bash", "marked": true}, "other"], "expect": [{"card": [0, 1, 2, 3, 4], "label": "Explored 4 files, ran a command", "parts": [{"fold": [0, 1, 2, 3], "label": "Explored 4 files", "facts": "4 steps"}, 4]}, 5]},
+    {"name": "sub-agents and the plan are rows of their own", "rows": ["Read", "Bash", "Task", "Task", "Edit", "Bash", "ExitPlanMode", "other"], "expect": [{"card": [0, 1], "label": "Explored a file, ran a command", "parts": [0, 1]}, 2, 3, {"card": [4, 5], "label": "Edited a file, ran a command", "parts": [4, 5]}, 6, 7]},
+    {"name": "a call that shows nothing is in no card and breaks none", "rows": ["Read", "ToolSearch", "mcp__linear__get_issue", "AskUserQuestion", "mcp__nexus_app__wait_sessions", "Bash", "other"], "expect": [{"card": [0, 2, 5], "label": "Explored a file, used a tool, ran a command", "parts": [0, 2, 5]}, 6]},
+    {"name": "searches count as exploring when a file was read", "rows": ["Grep", "Glob", "Read", "other", "Grep", "LS"], "expect": [{"card": [0, 1, 2], "label": "Explored a file", "parts": [0, 1, 2]}, 3, {"card": [4, 5], "label": "Searched 2 times", "parts": [4, 5]}]},
+    {"name": "every other kind of step has its words", "rows": ["Write", "Write", "WebFetch", "WebSearch", "WebSearch", "TodoWrite", "Deploy", "other"], "expect": [{"card": [0, 1, 2, 3, 4, 5, 6], "label": "Wrote 2 files, fetched a page, searched the web 2 times, updated the plan, used a tool", "parts": [0, 1, {"fold": [2, 3, 4, 5, 6], "label": "Fetched a page, searched the web 2 times, updated the plan, used a tool", "facts": "5 steps"}]}, 7]},
+    {"name": "thoughts alone", "rows": ["thought", "thought", "other"], "expect": [{"card": [0, 1], "label": "Thought", "parts": [0, 1]}, 2]},
+    {"name": "a card past 40 parts leaves the first ones out", "rows": ["Read", "Read", "Read", "Read", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "Edit", "other"], "expect": [{"card": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44], "label": "Explored 4 files, edited 41 files", "earlier": {"parts": 2, "steps": 5}, "parts": [{"fold": [0, 1, 2, 3], "label": "Explored 4 files", "facts": "4 steps"}, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]}, 45]}
+  ],
+  "thoughts": [
+    {"expect": "Thought"},
+    {"ms": 999, "expect": "Thought"},
+    {"ms": 1000, "expect": "Thought for 1 s"},
+    {"ms": 14400, "expect": "Thought for 14 s"},
+    {"ms": 59600, "expect": "Thought for 1 min 0 s"},
+    {"ms": 125000, "expect": "Thought for 2 min 5 s"}
+  ],
+  "earlier": [
+    {"steps": 1, "expect": "Show 1 earlier step"},
+    {"steps": 12, "expect": "Show 12 earlier steps"}
+  ]
+}

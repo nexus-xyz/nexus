@@ -27,6 +27,8 @@ mod setup;
 mod setup_parts;
 mod view;
 
+#[cfg(test)]
+pub(super) use general::LABEL_MIN;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 

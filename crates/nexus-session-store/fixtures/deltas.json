@@ -14,6 +14,19 @@
     {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "!", "offset": 3}}}, "applied": "changed", "expect": {"partials": [["m_1", "é😀!"]]}},
     {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "?", "offset": 1}}}, "applied": "changed", "expect": {"partials": [["m_1", "é?"]]}}
   ]},
+  {"name": "Japanese text grows one unit per character", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "テスト"}}}, "applied": "changed", "expect": {"partials": [["m_1", "テスト"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "を実行", "offset": 3}}}, "applied": "changed", "expect": {"partials": [["m_1", "テストを実行"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "中です。", "offset": 6}}}, "applied": "changed", "expect": {"partials": [["m_1", "テストを実行中です。"]]}}
+  ]},
+  {"name": "an emoji counts as two units, and a whole resend starts the count again", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "Done 😀"}}}, "applied": "changed", "expect": {"partials": [["m_1", "Done 😀"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": " next", "offset": 7}}}, "applied": "changed", "expect": {"partials": [["m_1", "Done 😀 next"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "Done 😀 next 👍"}}}, "applied": "changed", "expect": {"partials": [["m_1", "Done 😀 next 👍"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "!", "offset": 15}}}, "applied": "changed", "expect": {"partials": [["m_1", "Done 😀 next 👍!"]]}}
+  ]},
   {"name": "a whole delta replaces the text, and an empty one removes it", "steps": [
     {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
     {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "One"}}}},

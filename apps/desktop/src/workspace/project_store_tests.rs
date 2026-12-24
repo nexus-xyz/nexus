@@ -18,6 +18,7 @@ use crate::code::CodeProject;
 use crate::gateway::{Account, Verb};
 use crate::models::gateway_projects::{REFRESH, RETRY, refresh_after};
 use crate::projects_mode::Mode;
+use nexus_remote::engine::LinkRefusal;
 
 fn account(org: &str, person: &str) -> Account {
     let mut account = Account::from_json(&json!({
@@ -49,7 +50,7 @@ fn seeded() -> Value {
     ])
 }
 
-fn folder(id: &str, remote: Option<&str>, pinned: bool) -> CodeProject {
+pub(super) fn folder(id: &str, remote: Option<&str>, pinned: bool) -> CodeProject {
     CodeProject {
         id: id.into(),
         name: id.into(),
@@ -804,6 +805,7 @@ fn a_pick_keeps_its_revision_so_a_stale_window_cannot_outrun_an_unlink() {
         repo_key: "github.com/me/notes".into(),
         local_project_id: "l-mine".into(),
         manual,
+        rev: 0,
     };
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("project-groups.json");
@@ -876,9 +878,89 @@ fn links_found_before_the_runner_are_written_once_it_holds_the_store(cx: &mut Te
 }
 
 /// Send the window's pending links through `sink`, as its next link pass does.
-fn send_pending(workspace: &Entity<Workspace>, sink: &std::rc::Rc<Sink>, cx: &mut VisualTestContext) {
+pub(super) fn send_pending(workspace: &Entity<Workspace>, sink: &std::rc::Rc<Sink>, cx: &mut VisualTestContext) {
     let sink = sink.clone();
     workspace.update_in(cx, |workspace, _, cx| workspace.send_links(None, Some(sink), cx));
+}
+
+/// A window in organization `org`, in Gateway mode, that sent one folder's links through the returned sink. The write
+/// still waits for [`Sink::answer`].
+pub(super) fn sent_links<'a>(
+    org: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Workspace>, std::rc::Rc<Sink>, &'a mut VisualTestContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    // The callers move the clock: the inbox polls would ask the scripted backend what it doesn't answer.
+    workspace.update_in(cx, |workspace, _, _| {
+        workspace._inbox_polls = [Task::ready(()), Task::ready(())];
+    });
+    crate::projects_mode::save(&scope(org, "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account(org, "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    let sink = std::rc::Rc::new(Sink::default());
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
+        workspace.groups.groups.set_gateway_link("l-mine", "web");
+        workspace.link_project_folders(cx);
+    });
+    send_pending(&workspace, &sink, cx);
+    (workspace, sink, cx)
+}
+
+/// #2099 step 3: what the groups file holds reaches the store even when the window's links name the same folders. A
+/// drop another window saved goes with the links, and a pick made again at a newer revision is sent again.
+#[gpui_kit::test]
+fn a_saved_drop_and_a_new_revision_alone_are_written(cx: &mut TestAppContext) {
+    use crate::project_groups::save_at;
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("drops", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("drops", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("project-groups.json");
+    let mut groups = crate::project_groups::Groups::default();
+    groups.set_gateway_link("l-mine", "web");
+    groups.set_gateway_link("l-gone", "web");
+    let picked = save_at(&file, "org", &groups).unwrap();
+    let sink = std::rc::Rc::new(Sink::default());
+    let send = |groups: crate::project_groups::Groups, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, _, cx| {
+            workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
+            workspace.groups.groups = groups;
+            workspace.link_project_folders(cx);
+        });
+        send_pending(&workspace, &sink, cx);
+        if !sink.answers.borrow().is_empty() {
+            sink.answer(Ok(()));
+        }
+        cx.run_until_parked();
+    };
+    send(picked.clone(), cx);
+    assert_eq!(sink.writes.borrow().len(), 1);
+    // Another window took l-gone out; this window has no folder for it, so its links are the same.
+    let mut dropped = picked.clone();
+    dropped.remove_gateway_link("l-gone");
+    let dropped = save_at(&file, "org", &dropped).unwrap();
+    let gone = dropped.gateway_link_rev("l-gone").expect("the drop's revision");
+    send(dropped.clone(), cx);
+    assert_eq!(sink.writes.borrow().len(), 2, "the drop alone is a change");
+    assert_eq!(
+        sink.drops.borrow()[1],
+        [nexus_workbench::project_links::LinkDrop {
+            local_project_id: "l-gone".into(),
+            rev: i64::try_from(gone).unwrap(),
+        }]
+    );
+    // l-mine taken out and put back in the same project: only its revision changed.
+    let mut out = dropped.clone();
+    out.remove_gateway_link("l-mine");
+    let mut back = save_at(&file, "org", &out).unwrap();
+    back.set_gateway_link("l-mine", "web");
+    let back = save_at(&file, "org", &back).unwrap();
+    let rev = back.gateway_link_rev("l-mine").expect("the pick's revision");
+    send(back, cx);
+    assert_eq!(sink.writes.borrow().len(), 3, "a new revision alone is a change");
+    assert_eq!(sink.writes.borrow()[2].1[0].rev, i64::try_from(rev).unwrap());
 }
 
 /// A write the store refused is held, not sent again on the refresh the refusal causes (no loop). Changed links go.
@@ -897,7 +979,7 @@ fn links_the_store_did_not_take_are_written_again(cx: &mut TestAppContext) {
     });
     send_pending(&workspace, &sink, cx);
     assert_eq!(sink.writes.borrow().len(), 1);
-    sink.answer(Err("database is locked".into()));
+    sink.answer(Err(LinkRefusal::Lasting("workbench store: constraint failed".into())));
     cx.run_until_parked();
     send_pending(&workspace, &sink, cx);
     assert_eq!(sink.writes.borrow().len(), 1, "held until the links change: no loop");
@@ -937,7 +1019,9 @@ fn a_retry_cancelled_by_leaving_is_written_on_return(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, _, cx| workspace.leave_org(cx));
     assert!(!still(), "a write queued for the account the window left is dropped");
     // The runner drops it, as the guard does.
-    sink.answer(Err("This command's original source authority expired.".into()));
+    sink.answer(Err(LinkRefusal::Lasting(
+        "This command's original source authority expired.".into(),
+    )));
     cx.run_until_parked();
     // Back in the same account: its projects list is kept, so nothing is read again.
     read(&workspace, account("leaving", "p1"), cx);
@@ -962,17 +1046,25 @@ fn a_retry_cancelled_by_leaving_is_written_on_return(cx: &mut TestAppContext) {
 
 /// The runner's side of the window's links, for a test. Each write's answer waits for [`Sink::answer`].
 #[derive(Default)]
-struct Sink {
-    writes: std::cell::RefCell<Vec<(String, Vec<nexus_workbench::project_links::ProjectLink>)>>,
-    answers: std::cell::RefCell<Vec<futures::channel::oneshot::Sender<Result<(), String>>>>,
+pub(super) struct Sink {
+    pub(super) writes: std::cell::RefCell<Vec<(String, Vec<nexus_workbench::project_links::ProjectLink>)>>,
+    /// Each write's drops.
+    drops: std::cell::RefCell<Vec<Vec<nexus_workbench::project_links::LinkDrop>>>,
+    answers: std::cell::RefCell<Vec<futures::channel::oneshot::Sender<Result<(), LinkRefusal>>>>,
     /// Each write's check, which the runner reads as the write goes.
     stills: std::cell::RefCell<Vec<Box<dyn Fn() -> bool + Send + Sync>>>,
 }
 
 impl Sink {
     /// Answer the oldest write still waiting.
-    fn answer(&self, result: Result<(), String>) {
+    pub(super) fn answer(&self, result: Result<(), LinkRefusal>) {
         let waiting = self.answers.borrow_mut().remove(0);
+        let _ = waiting.send(result);
+    }
+
+    /// Answer the newest write still waiting, ahead of older ones, as the runner can.
+    pub(super) fn answer_newest(&self, result: Result<(), LinkRefusal>) {
+        let waiting = self.answers.borrow_mut().pop().expect("a write waits");
         let _ = waiting.send(result);
     }
 }
@@ -982,9 +1074,11 @@ impl super::LinkSink for Sink {
         &self,
         scope: String,
         rows: Vec<nexus_workbench::project_links::ProjectLink>,
+        drops: Vec<nexus_workbench::project_links::LinkDrop>,
         still: Box<dyn Fn() -> bool + Send + Sync>,
-    ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
+    ) -> futures::channel::oneshot::Receiver<Result<(), LinkRefusal>> {
         self.writes.borrow_mut().push((scope, rows));
+        self.drops.borrow_mut().push(drops);
         self.stills.borrow_mut().push(still);
         let (done, answer) = futures::channel::oneshot::channel();
         self.answers.borrow_mut().push(done);

@@ -70,6 +70,11 @@ pub struct Session {
     pub state: State,
     pub title: Option<String>,
     pub error: Option<String>,
+    /// Gateway's code for `error` on a failed session, such as [`START_TIMED_OUT`]. An older Gateway sends none.
+    pub error_code: Option<String>,
+    /// What Gateway noted about a start that goes on, such as [`HOST_NOT_WANTED`]: read it with
+    /// [`Session::start_note`]. Kept raw, so a note in a form this build does not know never fails the session.
+    pub start_note: Option<Value>,
     /// GitHub `owner/name`.
     pub repo: Option<String>,
     pub agent: Option<String>,
@@ -103,13 +108,39 @@ impl Session {
     pub fn ended(&self) -> bool {
         self.state.ended()
     }
+
+    /// Gateway's readable reason when it ended the start at its deadline ([`START_TIMED_OUT`]); None otherwise.
+    pub fn timed_out(&self) -> Option<&str> {
+        (self.ended() && self.error_code.as_deref() == Some(START_TIMED_OUT))
+            .then_some(self.error.as_deref())
+            .flatten()
+    }
+
+    /// Gateway's note on a start that goes on, when it has one with a text.
+    pub fn start_note(&self) -> Option<StartNote> {
+        let note = self.start_note.as_ref()?;
+        let field = |name: &str| text(note.get(name)?.as_str().map(str::to_string));
+        Some(StartNote {
+            code: field("code").unwrap_or_default(),
+            text: field("text")?,
+        })
+    }
 }
 
-/// A session id: `cs_` and 40 lowercase hex digits, as Gateway makes them. Nothing else goes in a path.
-pub fn valid_id(id: &str) -> bool {
-    id.strip_prefix("cs_")
-        .is_some_and(|rest| rest.len() == 40 && rest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+/// `errorCode` of a session Gateway failed because it did not start within its deadline.
+pub const START_TIMED_OUT: &str = "start_timed_out";
+
+/// `startNote.code` when Gateway's hold for the wanted host ended on another host.
+pub const HOST_NOT_WANTED: &str = "host_not_wanted";
+
+/// What Gateway noted about a start that goes on (`startNote`): its code, and its words for the person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartNote {
+    pub code: String,
+    pub text: String,
 }
+
+pub use nexus_client_core::url::valid_session_id as valid_id;
 
 /// A session from Gateway's answer. An answer that is not a session, or names no valid id, is an error.
 pub fn session_of(answer: Value) -> Result<Session> {
@@ -120,6 +151,7 @@ pub fn session_of(answer: Value) -> Result<Session> {
     for field in [
         &mut session.title,
         &mut session.error,
+        &mut session.error_code,
         &mut session.repo,
         &mut session.agent,
         &mut session.model,

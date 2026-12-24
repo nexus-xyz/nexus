@@ -212,7 +212,7 @@ impl SideChat {
         };
         self.set_input(body, window, cx);
         if !files.is_empty() {
-            self.attach_files(files.iter().map(|file| file.incoming()).collect(), cx);
+            self.attach_files(files.iter().map(crate::models::attached_files::incoming).collect(), cx);
         }
         self.rewrite = Some(Rewrite::new(self, seq, before, mine));
         self.note = None;
@@ -671,15 +671,21 @@ impl SideChat {
             }
             chip.into_any_element()
         });
+        // They wait for the person: Resume lets them go.
+        let header = if rewriting.is_none() && self.resumable().is_some() {
+            crate::ui::dock_pieces::held_header(queued.len(), None, p).child(
+                crate::ui::card_buttons::text_button("side-queue-resume", crate::i18n::tr("Resume"), true, p)
+                    .debug_selector(|| "side-queue-resume".into())
+                    .on_click(cx.listener(|this, _, window, cx| this.resume_queue(window, cx))),
+            )
+        } else {
+            crate::ui::dock_pieces::queued_header(queued.len(), "sent in order when this turn ends", p)
+        };
         Some(
             v_flex()
                 .w_full()
                 .gap(px(4.))
-                .child(crate::ui::dock_pieces::queued_header(
-                    queued.len(),
-                    "sent in order when this turn ends",
-                    p,
-                ))
+                .child(header)
                 .children(rows)
                 .when(rewriting.is_some(), |rows| rows.child(queued_edit_look::hold_note(p)))
                 .into_any_element(),

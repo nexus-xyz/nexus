@@ -1,4 +1,4 @@
-//! A server in the same program, for tests: no socket, and the test plays the server's side.
+//! A server in the same program, with no socket: an app that runs the engine itself, or a test that plays the server.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -64,6 +64,21 @@ impl ServerSide {
     /// The client's next frame, if one is here already.
     pub fn try_receive(&mut self) -> Option<String> {
         self.received.try_recv().ok()
+    }
+
+    /// The client's frames, and the way to answer them, for a server that reads and writes at once. The frames end
+    /// once the client closed.
+    pub fn split(
+        self,
+    ) -> (
+        impl Stream<Item = String> + Send + use<>,
+        impl Fn(Incoming) + Send + use<>,
+    ) {
+        let ServerSide { received, sent } = self;
+        let answer = move |incoming| {
+            let _ = sent.unbounded_send(incoming);
+        };
+        (received, answer)
     }
 
     pub fn send(&self, incoming: Incoming) {

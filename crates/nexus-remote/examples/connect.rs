@@ -55,7 +55,7 @@ async fn main() {
         },
         fetch: None,
     };
-    let remote = Remote::start(Arc::new(SshLink { installer }), Arc::new(Print), Backoff::default());
+    let remote = Remote::start(Arc::new(SshLink::new(installer)), Arc::new(Print), Backoff::default());
     connected(&remote).await;
     println!(
         "overview {}",

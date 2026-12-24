@@ -68,7 +68,9 @@ fn plan(agent: Agent, installation: &Installation, version: Option<&str>, writab
     let managed_node = |manager: &str, command: &str| match agent {
         Agent::Claude => terminal(format!("{command} {CLAUDE_NPM_PACKAGE}")),
         Agent::Codex => terminal(format!("{command} {CODEX_NPM_PACKAGE}")),
-        Agent::Antigravity | Agent::Grok | Agent::Opencode => managed(manager),
+        Agent::Antigravity | Agent::Grok | Agent::Copilot | Agent::Vibe | Agent::Muse | Agent::Opencode => {
+            managed(manager)
+        }
     };
     let run = |action| {
         UpdatePlan::Run(UpdateCommand {
@@ -140,7 +142,7 @@ fn plan(agent: Agent, installation: &Installation, version: Option<&str>, writab
                 let package = opencode_brew_package(&installation.binary);
                 terminal(format!("brew upgrade{cask} {package}"))
             }
-            Agent::Antigravity | Agent::Grok => managed("Homebrew"),
+            Agent::Antigravity | Agent::Grok | Agent::Copilot | Agent::Vibe | Agent::Muse => managed("Homebrew"),
         },
         Method::Npm { prefix } => match agent {
             Agent::Claude if writable => run(Action::Native(NATIVE_ARGUMENT)),
@@ -161,7 +163,7 @@ fn plan(agent: Agent, installation: &Installation, version: Option<&str>, writab
                 || managed("npm"),
                 |package| terminal(format!("npm update -g --prefix {} {package}", shell_path(prefix))),
             ),
-            Agent::Antigravity | Agent::Grok => managed("npm"),
+            Agent::Antigravity | Agent::Grok | Agent::Copilot | Agent::Vibe | Agent::Muse => managed("npm"),
         },
         Method::ClaudeInstaller => native(Agent::Claude, NATIVE_ARGUMENT),
         Method::GrokInstaller => native(Agent::Grok, NATIVE_ARGUMENT),
@@ -177,9 +179,13 @@ fn plan(agent: Agent, installation: &Installation, version: Option<&str>, writab
                 terminal(codex_installer_command(installation, root))
             }
             Agent::Codex => show("Update Codex with its installer.", None),
-            Agent::Claude | Agent::Antigravity | Agent::Grok | Agent::Opencode => {
-                show(&format!("Update {name} with its installer."), None)
-            }
+            Agent::Claude
+            | Agent::Antigravity
+            | Agent::Grok
+            | Agent::Copilot
+            | Agent::Vibe
+            | Agent::Muse
+            | Agent::Opencode => show(&format!("Update {name} with its installer."), None),
         },
         Method::Nix => managed("Nix"),
         Method::Volta if agent == Agent::Opencode => opencode_package.map_or_else(
@@ -197,7 +203,9 @@ fn plan(agent: Agent, installation: &Installation, version: Option<&str>, writab
         Method::WinGet => match agent {
             Agent::Claude => terminal("winget upgrade --id Anthropic.ClaudeCode --exact".into()),
             Agent::Codex => terminal("winget upgrade --id OpenAI.Codex --exact".into()),
-            Agent::Antigravity | Agent::Grok | Agent::Opencode => managed("WinGet"),
+            Agent::Antigravity | Agent::Grok | Agent::Copilot | Agent::Vibe | Agent::Muse | Agent::Opencode => {
+                managed("WinGet")
+            }
         },
         Method::Unknown => show(&format!("Update {name} the same way you installed it."), None),
     }

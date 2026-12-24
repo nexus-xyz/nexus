@@ -18,6 +18,13 @@ fn words(request: &ConsentRequest) -> (String, &'static str) {
         Scope::Act => "read, start, message and stop your Code sessions",
         Scope::Read => "read your Code sessions",
     };
+    if request.from_session {
+        return (
+            format!("Allow an agent in a Nexus session, as “{}”, to {what}?", request.client),
+            "A process that one of your Nexus sessions started asks for it, not you. Approve only if you asked that \
+             agent for it. Revoke it any time in Settings, MCP servers.",
+        );
+    }
     (
         format!("Allow “{}” to {what}?", request.client),
         "A program on this computer asks for it. The name is what it says about itself: approve only a request you \
@@ -165,6 +172,7 @@ mod tests {
             client: "nexus CLI".into(),
             scope: Scope::Read,
             at: 0,
+            from_session: false,
         };
         assert_eq!(words(&request).0, "Allow “nexus CLI” to read your Code sessions?");
         request.scope = Scope::Act;
@@ -172,5 +180,14 @@ mod tests {
             words(&request).0,
             "Allow “nexus CLI” to read, start, message and stop your Code sessions?"
         );
+        // A session's process is named as such, whatever it calls itself.
+        request.from_session = true;
+        request.client = "nexus CLI in a session".into();
+        let (title, detail) = words(&request);
+        assert_eq!(
+            title,
+            "Allow an agent in a Nexus session, as “nexus CLI in a session”, to read, start, message and stop your Code sessions?"
+        );
+        assert!(detail.contains("not you"));
     }
 }

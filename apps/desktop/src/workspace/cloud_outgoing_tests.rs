@@ -336,7 +336,13 @@ fn a_refused_message_stays_in_the_transcript_with_try_again_and_edit(cx: &mut Te
     wait_sent(&calls, 1, cx);
     // The machine refuses each send waiting for its answer, by the id it carries.
     let refuse = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
-        let answers: Vec<(String, Answer)> = unanswered.lock().unwrap().drain(..).collect();
+        // A read of the session waits there too, with no message id: it is not a send, so it stays unanswered.
+        let answers: Vec<(String, Answer)> = {
+            let mut waiting = unanswered.lock().unwrap();
+            let (sends, reads) = waiting.drain(..).partition(|(message_id, _)| !message_id.is_empty());
+            *waiting = reads;
+            sends
+        };
         assert!(!answers.is_empty(), "a send waits for its answer");
         for (message_id, answer) in answers {
             let _ = answer.send(Err(format!("No session {SESSION}.")));
@@ -393,6 +399,39 @@ fn a_refused_message_stays_in_the_transcript_with_try_again_and_edit(cx: &mut Te
             workspace.composer.text.read(cx).value().as_ref(),
             "Find why the login test fails"
         );
+    });
+}
+
+/// A message held for a session that has no route yet, as a start hands over the messages it did not send, goes once
+/// the session is routed, with the id its sends carried (#2352). Before, it waited until the next send to the session.
+#[gpui_kit::test]
+fn a_held_message_goes_once_its_session_is_routed(cx: &mut TestAppContext) {
+    const SESSION: &str = "cs_routed";
+    let (workspace, cx) = starting_machine_for(cx, SESSION);
+    workspace.update(cx, |workspace, cx| {
+        let message = crate::cloud::waiting::Message {
+            text: "And the changelog".into(),
+            send_id: "m_kept".into(),
+            ..Default::default()
+        };
+        let held = workspace.cloud_ui.held.hold_back_sent(SESSION, message);
+        assert!(matches!(held, crate::cloud::waiting::Push::Queued));
+        workspace.flush_held_outgoing(SESSION, cx);
+        assert!(workspace.cloud_ui.held.holds(SESSION), "no route yet: it waits here");
+    });
+    let (calls, _unanswered) = record_calls(&workspace, SESSION, cx);
+    workspace.update(cx, |workspace, cx| workspace.cloud_listed(cx));
+    wait_sent(&calls, 1, cx);
+    assert_eq!(sent_texts(&calls), ["And the changelog"]);
+    let ids: Vec<String> = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(_, args)| args["messageId"].as_str().map(String::from))
+        .collect();
+    assert_eq!(ids, ["m_kept"], "the id its sends carried");
+    workspace.read_with(cx, |workspace, _| {
+        assert!(!workspace.cloud_ui.held.holds(SESSION), "nothing waits here now");
     });
 }
 

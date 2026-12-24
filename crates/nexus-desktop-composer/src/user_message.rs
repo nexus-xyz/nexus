@@ -4,10 +4,11 @@
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_models::{attached_files, stacked_replies};
+use nexus_desktop_models::attached_files;
 use nexus_desktop_services::{artifact_refs, attachments};
-use nexus_desktop_ui::message_text::MessageText;
 use nexus_desktop_ui::palette::Palette;
+
+pub use nexus_desktop_transcript::user_message::user_bubble;
 
 /// What a sent message shows as its text: without the files list and the artifacts block the agent read
 /// (`attached_files.rs`, `artifact_refs.rs`), which show as cards and chips. Copy copies this.
@@ -66,88 +67,4 @@ pub fn user_prompt(
         .children(cards)
         .children(chips)
         .children(bubble)
-}
-
-/// A person's message as a bubble at the column's right (`.msg-user`: the bubble tone, 14/22).
-/// `marks`: find's matches in the text (`code_find.rs`).
-pub fn user_bubble(
-    text: impl Into<SharedString>,
-    marks: Vec<(std::ops::Range<usize>, HighlightStyle)>,
-    palette: Palette,
-) -> impl IntoElement {
-    let text = text.into();
-    let empty = text.is_empty();
-    // A message that quotes passages (stacked replies, `stacked_replies.rs`) draws each quote muted behind a bar. A
-    // search's marks index the whole text, so a marked message stays one run.
-    let segments = stacked_replies::segments(&text);
-    let quoted = marks.is_empty() && segments.iter().any(|(quote, _)| *quote);
-    let body = if quoted {
-        v_flex()
-            .min_w(px(0.))
-            .gap(px(4.))
-            .children(segments.into_iter().enumerate().map(|(ix, (quote, part))| {
-                let part = MessageText::new(("user-text", ix), part);
-                if quote {
-                    h_flex()
-                        .items_stretch()
-                        .gap(px(10.))
-                        .text_color(palette.muted)
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(2.))
-                                .my(px(2.))
-                                .rounded(px(1.))
-                                .bg(palette.border),
-                        )
-                        .child(div().min_w(px(0.)).child(part))
-                        .into_any_element()
-                } else {
-                    div().min_w(px(0.)).child(part).into_any_element()
-                }
-            }))
-            .into_any_element()
-    } else if marks.is_empty() {
-        // A sent message's mentions read as the composer drew them: pills of a glyph and a label.
-        let (shown, pills) = crate::mention::pills::display(&text);
-        let glyphs = pills
-            .iter()
-            .map(|pill| {
-                (
-                    pill.glyph.clone(),
-                    crate::mention::pills::shown_glyph(&pill.mentioned, palette),
-                )
-            })
-            .collect();
-        let ranges = pills.into_iter().map(|pill| pill.range).collect();
-        div()
-            .min_w(px(0.))
-            .child(
-                MessageText::new("user-text", shown)
-                    .with_pills(ranges, palette.selected)
-                    .with_pill_glyphs(glyphs),
-            )
-            .into_any_element()
-    } else {
-        div()
-            .min_w(px(0.))
-            .child(MessageText::new("user-text", text).with_highlights(marks))
-            .into_any_element()
-    };
-    h_flex().w_full().justify_end().when(!empty, |row| {
-        row.child(
-            h_flex()
-                .debug_selector(|| "user-bubble".into())
-                .max_w(relative(0.8))
-                .items_end()
-                .gap(px(10.))
-                .px(px(14.))
-                .py(px(8.))
-                .rounded(px(12.))
-                .bg(palette.bubble)
-                .text_size(px(14.))
-                .line_height(px(22.))
-                .child(body),
-        )
-    })
 }

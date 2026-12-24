@@ -100,7 +100,8 @@ impl Workbench {
             }
             let took_prompt = matches!(started, Ok(true));
             if let Err(text) = started {
-                if let Err(error) = this.unread(&thread_id, retry_unread, "The agent stopped before it read") {
+                let again = (retry_unread > 0).then_some(seq);
+                if let Err(error) = this.keep(&thread_id, again.as_slice()) {
                     eprintln!("nexus-workbench: {thread_id}: {error}");
                 }
                 if text == crate::linked::inbox::QUIT {

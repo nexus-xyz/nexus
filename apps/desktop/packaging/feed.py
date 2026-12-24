@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """Write a release's update feed: `latest.json` and `SHA256SUMS`, from a folder of signed packages.
 
-    feed.py --dir <packages> --version 0.12.0-beta.1 --channel beta \
+    feed.py --dir <packages> --cef-ids <folder> --version 0.12.0-beta.1 --channel beta \
         --base https://downloads.nexus.inc/desktop-oss/beta/0.12.0-beta.1 --commit <sha> --date <RFC 3339>
 
 The channel is `beta` (`<x.y.z>-beta.<N>`, or a rehearsal's `0.0.0-test.<N>`) or `stable` (`<x.y.z>`), and the base
 must be that channel's folder for this version: `desktop-oss/beta/<version>` or `desktop/stable/<version>`.
 
-The folder holds each package and host, with its signature beside it as `<file>.sig`: the base64 of a minisign
-signature file, the format the app's updater reads (crates/nexus-desktop-updates, `verify`).
+The folder holds each package, its thin package (`<name>-thin.<ext>`, the package without CEF's files) and each host,
+with its signature beside it as `<file>.sig`: the base64 of a minisign signature file, the format the app's updater
+reads (crates/nexus-desktop-updates, `verify`). The `--cef-ids` folder holds `<thin package>.cef`, the first line of
+the thin package's `cef-version.txt` (packaging/package.sh, package.ps1): the CEF it needs.
 
 The app reads `platforms["<os>-<arch>-<format>"]` for its update and `downloads["linux-<arch>-nexus-host"]` for the
-Nexus host. A download page reads `downloads`, every file by kind. The text is laid out as Nexus's earlier release
+Nexus host. A build with thin updates also reads `thin` under the same key: the thin package, its signature, its
+size and its CEF id (`manifest::Thin`). Builds before it ignore `thin`, and `platforms` stays the full package. A
+download page reads `downloads`, every file by kind; thin packages are not there. The text is laid out as Nexus's earlier release
 wrote `desktop/stable/latest.json` (its updater-manifest.mjs): each `downloads` entry on one line, so a script without
 a JSON parser can read it.
 
@@ -48,12 +52,33 @@ CHANNELS = {
 }
 
 
+# A thin package's CEF id: `<CEF version>+<sha256 of its file list>` (crates/nexus-desktop-updates, `cef`).
+CEF_ID = re.compile(r"^[^+\s]+\+[0-9a-f]{64}$")
+
+
 class FeedError(Exception):
     """The folder cannot make a feed. The message says which file and why."""
 
 
 def package_file(version: str, suffix: str) -> str:
     return f"nexus-desktop-{version}-{suffix}"
+
+
+def thin_suffix(suffix: str) -> str:
+    """A package's thin package, by its suffix: `linux-x86_64.tar.xz` gives `linux-x86_64-thin.tar.xz`."""
+    name, _, extension = suffix.partition(".")
+    return f"{name}-thin.{extension}"
+
+
+def cef_id(folder: Path, file: str) -> str:
+    """The CEF id a thin package needs, from `<file>.cef` in `folder`."""
+    path = folder / f"{file}.cef"
+    if not path.is_file():
+        raise FeedError(f"{file} has no CEF id ({file}.cef)")
+    text = path.read_text().strip()
+    if not CEF_ID.match(text):
+        raise FeedError(f"{file}.cef is not a CEF id (<version>+<sha256>): {text[:80]!r}")
+    return text
 
 
 def host_file(version: str, arch: str) -> str:
@@ -95,7 +120,9 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def build(folder: Path, version: str, channel: str, base: str, commit: str, date: str) -> tuple[dict, str]:
+def build(
+    folder: Path, cef_ids: Path, version: str, channel: str, base: str, commit: str, date: str
+) -> tuple[dict, str]:
     """The manifest and the text of SHA256SUMS."""
     if not VERSION.match(version):
         raise FeedError(f"{version!r} is not a version (MAJOR.MINOR.PATCH[-prerelease])")
@@ -108,6 +135,7 @@ def build(folder: Path, version: str, channel: str, base: str, commit: str, date
     if not base.endswith(f"/{channel_folder}/{version}"):
         raise FeedError(f"{base} is not the {channel} folder of {version} (…/{channel_folder}/{version})")
     expected = [package_file(version, suffix) for _, _, suffix in PACKAGES]
+    expected += [package_file(version, thin_suffix(suffix)) for _, _, suffix in PACKAGES]
     expected += [host_file(version, arch) for arch in HOST_ARCHES]
     for file in expected:
         if not (folder / file).is_file():
@@ -121,13 +149,20 @@ def build(folder: Path, version: str, channel: str, base: str, commit: str, date
     if extra:
         raise FeedError(f"files that are not part of the release: {', '.join(extra)}")
 
-    platforms, downloads = {}, {}
+    platforms, thin, downloads = {}, {}, {}
     for kind, key, suffix in PACKAGES:
         file = package_file(version, suffix)
         path = folder / file
         url = f"{base}/{file}"
         platforms[key] = {"url": url, "signature": signature_of(folder, file, version)}
         downloads[kind] = {"url": url, "sha256": sha256(path), "size": path.stat().st_size}
+        file = package_file(version, thin_suffix(suffix))
+        thin[key] = {
+            "url": f"{base}/{file}",
+            "signature": signature_of(folder, file, version),
+            "size": (folder / file).stat().st_size,
+            "cef": cef_id(cef_ids, file),
+        }
     for arch in HOST_ARCHES:
         file = host_file(version, arch)
         path = folder / file
@@ -144,6 +179,7 @@ def build(folder: Path, version: str, channel: str, base: str, commit: str, date
         "channel": channel,
         "commit": commit,
         "platforms": platforms,
+        "thin": thin,
         "downloads": downloads,
     }
     sums = "".join(f"{sha256(folder / file)}  {file}\n" for file in sorted(expected))
@@ -163,12 +199,14 @@ def render(manifest: dict) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    for name in ("dir", "version", "channel", "base", "commit", "date"):
+    for name in ("dir", "cef-ids", "version", "channel", "base", "commit", "date"):
         parser.add_argument(f"--{name}", required=True)
     args = parser.parse_args()
     folder = Path(args.dir)
     try:
-        manifest, sums = build(folder, args.version, args.channel, args.base, args.commit, args.date)
+        manifest, sums = build(
+            folder, Path(args.cef_ids), args.version, args.channel, args.base, args.commit, args.date
+        )
     except FeedError as error:
         print(f"feed.py: {error}", file=sys.stderr)
         return 1
