@@ -1,37 +1,62 @@
 //! The person's sandbox settings in a local engine that an app other than Nexus for desktop starts. Desktop's binary
 //! sets both before it runs the service, and then nothing here applies. A server's host has neither setting.
 //!
-//! - The agent sandbox (`NEXUS_DESKTOP_AGENT_SANDBOX`). This engine cannot make that sandbox, so each agent, probe and
-//!   shared terminal that needs it is refused with the reason. The saved sessions stay readable.
+//! - The agent sandbox (`NEXUS_DESKTOP_AGENT_SANDBOX`), the one Desktop uses ([`crate::agent_sandbox`]). It closes this
+//!   engine's token and socket, Desktop's own, and the folders that the app named (`--close`). An agent that cannot
+//!   start in the sandbox does not start, and its session says why. The saved sessions stay readable.
 //! - Antigravity's Sandbox switch (Settings, Agents), read from the shared `settings.json` each time agy starts.
 
-use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nexus_desktop_core::{agent_sandbox as policy, settings};
-use nexus_workbench::agent_sandbox::{Policy, Unavailable, Use};
-use nexus_workbench::event::SessionAgent;
-use nexus_workbench::process::Spawn;
+use nexus_workbench::{accounts, secret_files};
 
-/// What the person reads where they start an agent.
-const REFUSED: &str =
-    "The agent sandbox is on, and this app cannot start agents in it. To start this agent, turn the sandbox off.";
+use crate::agent_sandbox::{self, Places, desktop_service_files};
+use crate::local::Options;
 
 /// Applies both settings to this process, before it serves. What the app's binary set first stays.
-pub(crate) fn apply() {
-    if policy::enabled() {
-        nexus_workbench::agent_sandbox::install(refuse, policy::this_policy);
+pub(crate) fn apply(options: &Options) {
+    if !agent_sandbox::served() {
+        let named = options.clone();
+        agent_sandbox::serve(move || places(&named, home()));
+        if policy::enabled() {
+            // The sandbox opens to a session its own secrets only, in this folder.
+            secret_files::clear_files(&options.data.join(crate::SERVICE_SECRETS));
+            crate::local::set_desktop_secrets(|data| match home() {
+                Some(home) => secret_files::store_base(&policy::secrets_base(&home), data),
+                None => data.join(crate::SERVICE_SECRETS),
+            });
+        }
     }
     crate::local::set_antigravity_sandbox(Arc::new(|| {
         settings::config_dir().is_some_and(|dir| antigravity_sandboxed(&settings::path(&dir)))
     }));
 }
 
-fn refuse(_: &Spawn, _: SessionAgent, _: Option<&str>, purpose: Use<'_>) -> io::Result<Option<Spawn>> {
-    match purpose {
-        Use::Agent(Policy::Exempt, _) | Use::Probe(Policy::Exempt, ..) => Ok(None),
-        _ => Err(io::Error::other(Unavailable(REFUSED.into()))),
+fn home() -> Option<PathBuf> {
+    let home = nexus_client::config::home_dir(&|name| std::env::var(name).ok());
+    home.is_absolute().then_some(home)
+}
+
+/// Where this engine's own things are, Desktop's, and what the app named.
+fn places(options: &Options, home: Option<PathBuf>) -> Places {
+    let env = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let mut files = Vec::new();
+    if cfg!(unix) {
+        files.extend([options.paths().token(), options.socket.clone()]);
+        if let Some(data) = accounts::desktop_data_dir(home.as_deref(), &env) {
+            files.extend(desktop_service_files(&data));
+        }
+    }
+    Places {
+        home,
+        data: Some(options.data.clone()),
+        config: cfg!(target_os = "linux").then(settings::config_dir).flatten(),
+        sealed: None,
+        keyring: options.secret_service,
+        closed: options.closed.clone(),
+        files,
     }
 }
 
@@ -50,6 +75,30 @@ fn antigravity_sandboxed(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sandbox_closes_the_token_the_socket_and_each_folder_the_app_named() {
+        let root = tempfile::tempdir().expect("a folder");
+        let at = |name: &str| root.path().join(name);
+        let args = [
+            ("--data", at("data")),
+            ("--socket", at("s.sock")),
+            ("--close", at("sign-in")),
+            ("--close", at("browser")),
+        ];
+        let args: Vec<String> = args
+            .into_iter()
+            .flat_map(|(flag, path)| [flag.to_string(), path.to_string_lossy().into_owned()])
+            .collect();
+        let options = Options::from_args(&args).expect("options");
+
+        let places = places(&options, Some(at("home")));
+
+        assert_eq!(places.closed, [at("sign-in"), at("browser")]);
+        for file in [options.paths().token(), at("s.sock")] {
+            assert_eq!(places.files.contains(&file), cfg!(unix), "{}", file.display());
+        }
+    }
 
     #[test]
     fn agy_runs_in_its_sandbox_when_the_settings_do_not_read() {

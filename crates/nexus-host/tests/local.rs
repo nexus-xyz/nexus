@@ -1234,12 +1234,45 @@ async fn given_the_apps_device_key_it_syncs_as_this_computer() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_that_needs_the_agent_sandbox_does_not_start() {
+/// The person turned the agent sandbox on, and the app named the folder of its sign-in. The stand-in agent writes there.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_starts_in_the_agent_sandbox_or_not_at_all() {
     let root = common::root("svc-sandbox");
+    let gateway = Gateway::start().await;
+    let sign_in = root.join("sign-in");
+    std::fs::create_dir_all(&sign_in).expect("the app's folder");
+    let written = sign_in.join("launch.json");
+    let mut local = service(&root, &gateway.url, Duration::from_secs(600), None);
+    local
+        .command
+        .extend(["--close".into(), sign_in.to_string_lossy().into_owned()]);
+    local.env.extend([
+        ("FAKE_LAUNCH_RECORD".into(), written.to_string_lossy().into_owned()),
+        ("NEXUS_DESKTOP_AGENT_SANDBOX".into(), "on".into()),
+    ]);
+    let _stop = StopService(local.clone());
+    let (app, mut heard, mut view) = connected(&local).await;
+
+    started(&root, &app, &mut heard, &mut view, "hello", "turnEnd").await;
+
+    // A Linux computer may have no working bubblewrap. Then the agent does not start.
+    if ends(&view) != ["completed"] {
+        assert!(cfg!(target_os = "linux"), "{:?}", view.events);
+        assert_eq!(refusal(&view), "agent_sandbox_unavailable");
+    }
+    assert!(!written.exists(), "the agent reached the closed folder");
+    drop(app);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The sandbox cannot close a `.nexus` that is not a folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_does_not_start_when_its_sandbox_cannot() {
+    let root = common::root("svc-no-sandbox");
     let gateway = Gateway::start().await;
     let record = root.join("launch.json");
     let mut local = service(&root, &gateway.url, Duration::from_secs(600), None);
+    std::fs::write(root.join("home").join(".nexus"), "").expect("a file");
     local.env.extend([
         ("FAKE_LAUNCH_RECORD".into(), record.to_string_lossy().into_owned()),
         ("NEXUS_DESKTOP_AGENT_SANDBOX".into(), "on".into()),
@@ -1250,12 +1283,20 @@ async fn an_agent_that_needs_the_agent_sandbox_does_not_start() {
     started(&root, &app, &mut heard, &mut view, "hello", "turnEnd").await;
 
     assert_eq!(ends(&view), ["error"]);
-    let error = view.events.values().map(|e| &e["event"]).find(|e| e["kind"] == "error");
-    let error = error.unwrap_or_else(|| panic!("no reason in {:?}", view.events));
-    assert_eq!(error["code"], "agent_sandbox_unavailable", "{error}");
+    assert_eq!(refusal(&view), "agent_sandbox_unavailable");
     assert!(!record.exists(), "the agent started");
     drop(app);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The code of the error that ended the turn.
+fn refusal(view: &View) -> String {
+    let error = view.events.values().map(|e| &e["event"]).find(|e| e["kind"] == "error");
+    let error = error.unwrap_or_else(|| panic!("no reason in {:?}", view.events));
+    error["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no code: {error}"))
+        .to_owned()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

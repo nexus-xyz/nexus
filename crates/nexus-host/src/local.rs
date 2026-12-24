@@ -124,6 +124,12 @@ pub struct Options {
     /// The app's own binary, which serves the built-in Nexus server with `--mcp` ([`crate::app_relay`]). None: the
     /// agents get no built-in server.
     pub app_program: Option<PathBuf>,
+    /// More folders the agent sandbox closes, with everything in them: where the app that starts this engine keeps its
+    /// own sign-in ([`crate::person_sandbox`]).
+    pub closed: Vec<PathBuf>,
+    /// Linux: that app keeps a sign-in in the Secret Service. An agent in the sandbox then does not start when the
+    /// session bus cannot be closed.
+    pub secret_service: bool,
 }
 
 impl Options {
@@ -147,6 +153,12 @@ impl Options {
                 args.push(dir.to_string_lossy().into_owned());
             }
         }
+        for dir in &self.closed {
+            args.extend(["--close".to_string(), dir.to_string_lossy().into_owned()]);
+        }
+        if self.secret_service {
+            args.push("--secret-service".to_string());
+        }
         args
     }
 
@@ -164,14 +176,40 @@ impl Options {
             Some(secs) => Duration::from_secs(secs.parse().map_err(|_| format!("Not a number of seconds: {secs}"))?),
             None => IDLE_EXIT,
         };
-        Ok(Options {
+        let options = Options {
             data: PathBuf::from(data),
             socket: PathBuf::from(socket),
             worktrees: flag("--worktrees").map(PathBuf::from),
             reviews: flag("--reviews").map(PathBuf::from),
             idle_exit,
             app_program: flag("--app-program").map(PathBuf::from),
-        })
+            closed: args
+                .windows(2)
+                .filter(|pair| pair[0] == "--close")
+                .map(|pair| PathBuf::from(&pair[1]))
+                .collect(),
+            secret_service: args.iter().any(|arg| arg == "--secret-service"),
+        };
+        options.check_closed()?;
+        Ok(options)
+    }
+
+    /// A closed folder must not hold a folder that the agents work in: its worktrees and attachments would be gone.
+    fn check_closed(&self) -> Result<(), String> {
+        for closed in &self.closed {
+            if !closed.is_absolute() {
+                return Err("Name each folder to close in full: --close <absolute folder>.".into());
+            }
+            let used = [Some(&self.data), self.worktrees.as_ref(), self.reviews.as_ref()];
+            if let Some(used) = used.into_iter().flatten().find(|used| used.starts_with(closed)) {
+                return Err(format!(
+                    "Agents use {}, so {} cannot be closed. Keep the sign-in in a folder of its own.",
+                    used.display(),
+                    closed.display()
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The service's files: everything in the app's data folder but the socket.
@@ -228,7 +266,7 @@ pub fn main(args: &[String]) -> i32 {
             return 2;
         }
     };
-    crate::person_sandbox::apply();
+    crate::person_sandbox::apply(&options);
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -344,6 +382,11 @@ mod tests {
             reviews: None,
             idle_exit: Duration::from_secs(90),
             app_program: Some("/Applications/Nexus.app/Contents/MacOS/nexus-desktop".into()),
+            closed: vec![
+                std::env::temp_dir().join("sign-in"),
+                std::env::temp_dir().join("browser"),
+            ],
+            secret_service: true,
         };
         assert_eq!(Options::from_args(&options.to_args()), Ok(options.clone()));
         let paths = options.paths();
@@ -353,5 +396,19 @@ mod tests {
         let bare = Options::from_args(&["--data".into(), "/d".into(), "--socket".into(), "/s".into()]);
         assert_eq!(bare.map(|o| o.idle_exit), Ok(IDLE_EXIT));
         assert!(Options::from_args(&["--data".into(), "/d".into()]).is_err());
+    }
+
+    #[test]
+    fn a_folder_that_agents_use_cannot_be_closed() {
+        let app = std::env::temp_dir().join("app");
+        let text = |path: PathBuf| path.to_string_lossy().into_owned();
+        let with = |closed: String| {
+            let data = text(app.join("engine"));
+            let args = ["--data", &data, "--socket", "/s", "--close", &closed].map(String::from);
+            Options::from_args(&args)
+        };
+        assert!(with(text(app.join("sign-in"))).is_ok());
+        assert!(with(text(app.clone())).is_err(), "it holds the data folder");
+        assert!(with("sign-in".into()).is_err(), "not a full path");
     }
 }

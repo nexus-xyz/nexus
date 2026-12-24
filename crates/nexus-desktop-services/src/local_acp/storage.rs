@@ -99,7 +99,7 @@ fn prepare_registry(home: &Path, path: &Path, create: bool) -> Result<(), String
     #[cfg(target_os = "macos")]
     {
         check_directory_acl(nexus, AclPolicy::NoExtendedAcl).map_err(|_| IDENTITY_ERROR)?;
-        crate::agent_sandbox::check_reopened_nexus_folders(nexus, false).map_err(|_| IDENTITY_ERROR)?;
+        nexus_host::agent_sandbox::check_reopened_nexus_folders(nexus, false).map_err(|_| IDENTITY_ERROR)?;
     }
     prepare_private_directory(path, create)
 }

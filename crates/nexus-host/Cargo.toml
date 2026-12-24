@@ -39,6 +39,10 @@ nexus-workbench = { path = "../nexus-workbench", features = ["opencode", "memory
 # The core protocol, version 2 (src/v2/).
 nexus-protocol = { path = "../nexus-protocol" }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
+# The agent sandbox (src/agent_sandbox.rs): the restricted token and the Job Object on Windows, `PR_SET_DUMPABLE` on Linux.
+nexus-process-tree = { path = "../nexus-process-tree" }
+# The sandbox's warnings, which reach Nexus for desktop's own log.
+log = "=0.4.35"
 # The pull request watch and its tools, which the app's service runs while no app is connected (`src/pull_watch.rs`).
 nexus-pull-requests = { path = "../nexus-pull-requests" }
 # Which calls are the person using the machine (`activity::background`), shared with the desktop app's cloud machines.
@@ -82,6 +86,12 @@ nix = { version = "=0.31.3", default-features = false, features = ["hostname", "
 # Ending a host whose folder was replaced (src/one_host.rs): a pidfd, so the signal reaches the process it read. The
 # version already in the lockfile.
 rustix = { version = "=1.1.6", features = ["event", "process"] }
+# The agent sandbox checks each folder that it closes through directory descriptors.
+nix = { version = "=0.31.3", default-features = false, features = ["fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The agent sandbox opens Claude Code's settings without blocking on a pipe (src/agent_sandbox/claude_settings.rs).
+libc = "=0.2.191"
 
 [dev-dependencies]
 # Paused time: src/server.rs's write stall tests run their 30 seconds at once.

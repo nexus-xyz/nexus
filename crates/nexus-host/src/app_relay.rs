@@ -1101,6 +1101,8 @@ mod tests {
             reviews: None,
             idle_exit: Duration::from_secs(60),
             app_program: Some("desktop".into()),
+            closed: Vec::new(),
+            secret_service: false,
         });
         let mut features = vec![];
         let custom = data.join("custom-store");
