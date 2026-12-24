@@ -136,11 +136,31 @@ fn list_of(conversations: &Conversations) -> Value {
     json!({ "entries": entries, "legacyWaiting": conversations.legacy_waiting })
 }
 
-async fn reserve(shared: &Shared, bot: &str, body: &Value) -> (u16, Value) {
-    let account = body["accountId"].as_str().unwrap_or_default().to_string();
-    if account.is_empty() || body["computerId"].as_str().is_none_or(str::is_empty) {
-        return refusal(400, "invalid_request", "computerId and accountId are required.");
+/// Gateway's shape for a sign-in's body, as its refusals name it.
+const SIGN_IN_SHAPE: &str = "a sign-in is { accountId }";
+
+/// Gateway's checks of a sign-in's body: any field but `accountId` is refused, and `accountId` is required.
+fn sign_in_account(body: &Value) -> Result<String, (u16, Value)> {
+    let fields = body.as_object().into_iter().flat_map(|object| object.keys());
+    if let Some(field) = fields.into_iter().find(|field| field.as_str() != "accountId") {
+        let message = format!("unknown field {field}: {SIGN_IN_SHAPE}");
+        return Err(refusal(400, "invalid_request", &message));
     }
+    match body["accountId"].as_str().map(str::trim) {
+        Some(account) if !account.is_empty() => Ok(account.to_string()),
+        _ => Err(refusal(
+            400,
+            "invalid_request",
+            &format!("accountId is required: {SIGN_IN_SHAPE}"),
+        )),
+    }
+}
+
+async fn reserve(shared: &Shared, bot: &str, body: &Value) -> (u16, Value) {
+    let account = match sign_in_account(body) {
+        Ok(account) => account,
+        Err(refused) => return refused,
+    };
     let known = shared
         .conversations
         .lock()

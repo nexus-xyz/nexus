@@ -1,10 +1,11 @@
-//! The fake's sign-in list keeps Gateway's shape: each entry has the keys of its kind in the client's fixture.
+//! The fake keeps Gateway's shapes: a sign-in's body is `{accountId}` only, and each entry of the sign-in list has the
+//! keys of its kind in the client's fixture.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::{Conversations, list_of};
+use super::{Conversations, list_of, sign_in_account};
 
 const FIXTURE: &str = include_str!("../../nexus-client/tests/fixtures/bot_conversation/plan_sign_ins.json");
 
@@ -24,6 +25,25 @@ fn keys_by_kind(list: &Value) -> BTreeMap<String, BTreeSet<String>> {
         kinds.entry(kind).or_default().extend(keys(entry));
     }
     kinds
+}
+
+#[test]
+fn a_sign_in_takes_only_an_account_and_refuses_other_fields_as_gateway_does() {
+    assert_eq!(sign_in_account(&json!({ "accountId": "c_0" })), Ok("c_0".to_string()));
+    // Gateway's `only(…, &["accountId"], "a sign-in is { accountId }")`: a 400 that names the field.
+    let Err((status, refused)) = sign_in_account(&json!({ "computerId": "pc_1", "accountId": "c_0" })) else {
+        panic!("a computerId is refused");
+    };
+    assert_eq!(status, 400);
+    assert_eq!(refused["error"]["code"], "invalid_request");
+    assert_eq!(
+        refused["error"]["message"],
+        "unknown field computerId: a sign-in is { accountId }"
+    );
+    let Err((status, _)) = sign_in_account(&json!({})) else {
+        panic!("an account is required");
+    };
+    assert_eq!(status, 400);
 }
 
 #[test]

@@ -330,7 +330,7 @@ async fn an_account_without_its_token_here_or_a_file_that_did_not_take_is_never_
     // Gateway reserved the machine for an account this computer has no token for: nothing else is written instead.
     let rig = Rig::new(true, &[]).await;
     rig.gateway.serve_bot_conversations(&[BOT], false);
-    let reserve = json!({ "computerId": "another-computer", "accountId": "c_9" });
+    let reserve = json!({ "accountId": "c_9" });
     rig.env
         .client
         .post(&nexus_client::bot_conversation::sign_in(BOT), reserve)

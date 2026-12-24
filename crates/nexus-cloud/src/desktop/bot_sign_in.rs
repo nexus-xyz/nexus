@@ -15,7 +15,7 @@
 //! Every machine the sign-ins name is a bot's, and no sync connects to it. A sync that runs before any read of them
 //! for the sign-in now (a focus, a sign-in change) reads them first ([`Inner::name_bot_machines`]).
 //!
-//! A sign-in reserves the machine (`POST …/conversation/sign-in {computerId, accountId}`) unless Gateway already
+//! A sign-in reserves the machine (`POST …/conversation/sign-in {accountId}`) unless Gateway already
 //! reserved one, then writes `agent.env` for exactly the account Gateway names, over SSH
 //! ([`crate::link::write_bot_agent_env`]), replacing any older file. While the machine sets itself up it asks again
 //! over SSH, never through Gateway. It checks the file holds that account, reads the list again, and acknowledges
@@ -355,7 +355,6 @@ impl Inner {
             (_, Some(answer)) => Signing::Conversation { bot, answer },
             (_, None) => {
                 let body = bc::SignInRequest {
-                    computer_id: self.computer_id()?,
                     account_id: self.sign_in_account(owner, &bot)?,
                 };
                 let answer = gateway
