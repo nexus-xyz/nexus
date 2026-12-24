@@ -15,11 +15,11 @@ nexus-protocol.workspace = true
 nexus-session-store.workspace = true
 nexus-session-types.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 time.workspace = true
 
 [dev-dependencies]
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
-serde_json.workspace = true
 
 [lints]
 workspace = true

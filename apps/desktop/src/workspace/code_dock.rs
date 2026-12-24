@@ -526,7 +526,11 @@ impl Workspace {
         }
         let answers = question_answers(&questions, &values);
         let receipt = question_receipt(&questions, &values);
-        self.clear_others(window, cx);
+        // The words typed stay until the answer lands, so a refusal does not lose them. A secret goes now.
+        let others = self.dock_mut().map(|dock| dock.others.clone()).unwrap_or_default();
+        for (_, other) in questions.iter().zip(others).filter(|(question, _)| question.secret) {
+            other.update(cx, |state, cx| state.set_value("", window, cx));
+        }
         self.answer(Decision::Allow, Some(receipt), None, Some(answers), cx);
     }
 
@@ -1432,6 +1436,17 @@ impl Workspace {
     fn render_card_problem(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         if let Some(line) = self.render_card_limit(palette, cx) {
             return line;
+        }
+        // The answer is on its way. A sleeping cloud machine wakes for it first, which can take a minute.
+        if let (View::Code(view), Some((_, request, ..))) = (&self.view, self.pending_request())
+            && view.dock.permissions.is_busy(&request)
+        {
+            return div()
+                .debug_selector(|| "card-sending".into())
+                .text_size(px(13.))
+                .text_color(palette.muted)
+                .child(tr("Sending your answer…"))
+                .into_any_element();
         }
         // Why the answer to this card failed comes first: it is about the card.
         let failed = match (&self.view, self.pending_request()) {

@@ -13,7 +13,7 @@ use std::sync::Weak;
 
 use futures::{FutureExt as _, StreamExt as _};
 use nexus_protocol::args::WatchSessionsArgs;
-use nexus_protocol::rows::{SessionKind, SessionRow};
+use nexus_protocol::rows::{SessionKind, SessionRow, SessionState};
 use nexus_protocol::session::SessionsChanged;
 use nexus_protocol_client::{Status, Watch, WatchItem};
 use nexus_task::SpawnBoxed as _;
@@ -108,6 +108,24 @@ impl Machines {
     /// The row of cloud session `session` (Gateway's id), as the server last told it.
     pub fn session_row(&self, session: &str) -> Option<SessionRow> {
         self.core_sessions.lock().ok()?.known.get(session).cloned()
+    }
+
+    /// Ends once the server's row of cloud session `session` (Gateway's id) says that it no longer starts. It never ends
+    /// while no server tells its rows. It asks nothing: the rows come by themselves.
+    pub(crate) fn session_runs(&self, session: &str) -> impl Future<Output = ()> + use<> {
+        let mut changes = self.subscribe();
+        let (machines, session) = (self.me.clone(), session.to_owned());
+        async move {
+            loop {
+                let row = machines.upgrade().and_then(|machines| machines.session_row(&session));
+                if row.is_some_and(|row| row.state != SessionState::Starting) {
+                    return;
+                }
+                if changes.next().await.is_none() {
+                    std::future::pending::<()>().await;
+                }
+            }
+        }
     }
 
     /// For the app's tests: the server told this row.

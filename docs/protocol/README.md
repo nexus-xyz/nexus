@@ -645,10 +645,18 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
 - A server that keeps the words of waiting messages lists them in `sessionLive`: `queue` holds `{turn, text, held}`, the next one first.
   After each change it sends the whole list again, in a `sessionQueue` push: `{session, queue}`.
   Without `queue`, the server does not say which messages wait. The row's `queued` still counts them.
-- In a chat, a stopped or failed answer holds what waits: each message is then `held` until a person lets it go.
-  `hold` with `held: false` lets one go. `sendNow` lets them all go, its own message first.
-  A message that a person held keeps its hold. A new message does not wait for the held ones.
-  In a code session the next message starts, however the turn ended.
+- When a person stops a turn or its agent, or a turn fails, each message that waits is then `held`, in its order.
+  This is the same in every session. A held message stays when the agent's process ends or the server restarts.
+  When another agent or a spending limit stops the turn, a server can hold them or go on.
+  A person lets them all go with a new message, or with `sendNow` on one of them.
+  - A new message goes first when no turn runs, or when the turn that runs was stopped and has yet to end.
+    Behind any other turn it goes last. `sendNow` puts its own message first.
+  - An `edit`, a `move`, a `cancel`, the answer to a prompt and another agent's message let none go.
+  - When the server goes on by itself, such as after a crash or at a limit's reset, the held messages follow that turn.
+- `hold` is a person's own hold on one message, such as during an edit. `held: false` ends it.
+  A new message, or `sendNow` on another message, keeps it.
+  On a message that a stop or a failure held, `held: false` lets that one go on some servers, and does nothing on others.
+  So an app goes on with `sendNow`, and does not `hold` a message that is `held` already.
 - When the server cannot start a message, such as at a limit, the message is `held` and its `error` says why.
 - `changeQueuedMessage` takes a message by its `turn`: `sendNow` sends it, `cancel` takes it back.
   Whoever may read the session may read the queue. A change needs `sessions.steer`.

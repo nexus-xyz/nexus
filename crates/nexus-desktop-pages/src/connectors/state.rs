@@ -46,7 +46,7 @@ pub(super) struct ConnectorsPage {
     pub(super) access_review: Option<access_review::AccessReview>,
     pub(super) chat: Option<Load<bool>>,
     pub(super) chat_editor: chat_review::Editor,
-    /// The open row's connector.
+    /// The connector whose details are open.
     pub(super) open: Option<String>,
     /// A key form's inputs (`<connector>|<scope>|<field>`) and the teams inputs (`<connector>|teams`).
     pub(super) inputs: HashMap<String, Entity<InputState>>,
@@ -174,25 +174,15 @@ impl ConnectorsPage {
         });
     }
 
-    /// Open or close a row. Opening makes the inputs its forms need.
+    /// Open or close a connector's details. Opening makes the inputs its forms need.
     pub(super) fn toggle(&mut self, card: &Card, window: &mut Window, cx: &mut Context<Self>) {
-        self.access_review = None;
-        if self.chat_editor.draft.is_some() {
-            self.chat_editor.review = None;
-        }
         if self.open.as_deref() == Some(card.connector.name.as_str()) {
-            if self.side == Side::Mine {
-                self.dismiss(window, cx);
-            } else {
-                self.open = None;
-                cx.notify();
-            }
+            self.dismiss(window, cx);
             return;
         }
+        self.drop_reviews();
         self.open = Some(card.connector.name.clone());
-        if self.side == Side::Mine {
-            self.drawer.open(window, cx);
-        }
+        self.drawer.open(window, cx);
         self.confirm = None;
         let name = &card.connector.name;
         let needs_detail = match self.side {

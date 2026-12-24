@@ -10,8 +10,8 @@ pub(super) struct TeamsPage {
     pub(super) ctx: Ctx,
     pub(super) me: Load<Me>,
     pub(super) tree: Load<Vec<TreeRow>>,
-    /// The tree as bands and cards, made from `tree` and `folded` whenever either changes.
-    pub(super) blocks: Vec<Block>,
+    /// The tree as indented rows, made from `tree` and `folded` whenever either changes.
+    pub(super) blocks: Vec<Line>,
     /// The teams folded shut in the tree, by slug.
     pub(super) folded: HashSet<String>,
     /// Owners and admins only.
