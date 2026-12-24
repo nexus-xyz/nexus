@@ -45,8 +45,9 @@ pub struct Range {
 
 impl Range {
     /// The part that `listSessionEvents` asks for. None: the events after `after`, as ever.
-    pub fn of_list(args: &ListSessionEventsArgs) -> Result<Option<Range>, ErrorObject> {
-        let refused = |param: &str, message: &str| Err(ErrorObject::new("invalid_request", message).with_param(param));
+    pub fn of_list(args: &ListSessionEventsArgs) -> Result<Option<Range>, Box<ErrorObject>> {
+        let refused =
+            |param: &str, message: &str| Err(Box::new(ErrorObject::new("invalid_request", message).with_param(param)));
         if args.before.is_none() && args.last.is_none() {
             return match args.count_turns {
                 true => refused("countTurns", "countTurns goes with before or last."),

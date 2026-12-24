@@ -10,11 +10,15 @@ const PAGE_BYTES: usize = 512 << 10;
 
 /// Where the part up to event `end` starts.
 pub(crate) fn part(events: &[Value], end: u64, range: &Range, bytes: usize) -> Part {
-    let marks = events[..end as usize].iter().zip(1..).rev().map(|(stored, seq)| Mark {
-        seq,
-        kind: Kind::of(stored["event"]["kind"].as_str().unwrap_or_default()),
-        bytes: stored["event"].to_string().len(),
-    });
+    let marks = events[..end as usize]
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(index, stored)| Mark {
+            seq: index as u64 + 1,
+            kind: Kind::of(stored["event"]["kind"].as_str().unwrap_or_default()),
+            bytes: stored["event"].to_string().len(),
+        });
     let (first, cut) = parts::start(marks, range, bytes);
     Part {
         first: Seq(first),

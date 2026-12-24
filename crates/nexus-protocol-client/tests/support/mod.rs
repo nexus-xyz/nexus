@@ -311,7 +311,7 @@ impl<T: Transport> ClientTarget<T> {
                     let after = after.unwrap_or_default();
                     let named = |name: &str| args[name].as_str().expect("a name").to_owned();
                     let watch = match call {
-                        "watchSession" => Watching::Session(match args["last"].as_u64() {
+                        "watchSession" => Watching::Session(match args.get("last").and_then(Value::as_u64) {
                             None => running.client.watch_session(named("session"), Seq(after)),
                             Some(last) => {
                                 let last = u32::try_from(last).expect("a few turns");

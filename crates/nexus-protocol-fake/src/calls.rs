@@ -263,7 +263,7 @@ impl FakeServer {
             "listSessionEvents" => {
                 let args: ListSessionEventsArgs = parse(args)?;
                 let session = self.session(&args.session)?;
-                if let Some(range) = Range::of_list(&args)? {
+                if let Some(range) = Range::of_list(&args).map_err(|error| *error)? {
                     return parts::list(&session.events, &range, args.count_turns);
                 }
                 let from = within(args.after.0, session.head())?;

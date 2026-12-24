@@ -3,9 +3,8 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{OptionalExtension, params};
-
 use nexus_protocol::parts::{Kind, Mark};
+use rusqlite::{OptionalExtension, params};
 
 use super::{Reader, read_events, sql};
 use crate::Result;

@@ -201,7 +201,7 @@ impl Client {
     }
 
     async fn events(&self, args: ListSessionEventsArgs) -> Answer {
-        let part = Range::of_list(&args)?;
+        let part = Range::of_list(&args).map_err(|error| *error)?;
         let most = PageSize::default();
         let size = PageSize {
             events: args
@@ -213,15 +213,14 @@ impl Client {
             if !workbench.holds_session(&args.session).map_err(failed)? {
                 return Err(no_session(&args.session));
             }
-            let page = match &part {
+            match &part {
                 Some(range) => workbench
                     .session_part(&args.session, range, size, args.count_turns)
                     .map_err(part_error),
                 None => workbench
                     .session_page(&args.session, args.after.0, size)
                     .map_err(page_error),
-            };
-            page
+            }
         });
         ok::<ops::ListSessionEvents>(&page.await?)
     }
