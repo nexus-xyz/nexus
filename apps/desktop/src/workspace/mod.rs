@@ -2443,6 +2443,10 @@ impl Workspace {
                 self.reload_inbox();
             }
         }
+        // The bots list reads slowly while no window has the focus (`Bots::refresh`).
+        if let Some(bots) = self.org_scope.bots.clone() {
+            bots.update(cx, |bots, cx| bots.catch_up(cx));
+        }
     }
 
     /// A Code session's notification was clicked (`notify.rs`): open its session, or its pull request page for a
