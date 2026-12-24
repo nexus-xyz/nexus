@@ -387,6 +387,7 @@ impl FileView {
     /// lines, its text is drawn): a verified quote's lines tinted; one to check, the place it most nearly is outlined,
     /// else the page. A verified quote the page does not hold flashes nothing.
     fn flash_quote(&mut self, page: usize, quote: &str, check: bool, cx: &mut Context<Self>) -> Select {
+        let pane = self.width;
         let Some(pdf) = self.pdf_mut() else {
             return Select::Later;
         };
@@ -406,6 +407,20 @@ impl FileView {
             pdf.canvas.as_ref().is_some_and(|canvas| canvas.texts.contains_key(&at))
         };
         let page_known = super::pdf_passages::page_size(pdf, at).is_some();
+        if let (Some((first, last)), true) = (lines, text_drawn) {
+            // The jump lands on the page's top: the words, further down, are brought into view as find brings a match.
+            let room = pane - pdf.contents.pushes(pane);
+            if let Some(canvas) = pdf.canvas.as_mut().filter(|_| pdf.mode != ReadMode::OnePage)
+                && let Some(text) = canvas.texts.get(&at)
+            {
+                let boxed = super::super::reader::line_boxes(&text.glyphs, first, last)
+                    .into_iter()
+                    .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+                if let Some(rect) = boxed {
+                    canvas.reveal(at, rect, [0.; 4], room);
+                }
+            }
+        }
         match (lines, check) {
             (Some(_), _) if !text_drawn => return Select::Later,
             (Some((first, last)), false) => {
