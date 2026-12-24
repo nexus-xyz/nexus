@@ -32,7 +32,8 @@ pub mod app_actions;
 pub mod app_socket;
 pub mod app_store;
 pub mod app_tools;
-pub mod attachment_upload;
+pub use nexus_session_types::approval_preview;
+pub use nexus_session_types::attachment_upload;
 pub mod attachments;
 pub use nexus_session_types::attention;
 pub mod attribution;
@@ -40,9 +41,9 @@ pub mod awake;
 pub mod branch_changes;
 pub mod browser_routing;
 pub mod changes_source;
-pub mod chat_queue;
+pub use nexus_session_types::chat_queue;
 mod checkpoint_scope;
-pub mod cite;
+pub use nexus_session_types::cite;
 pub mod claude;
 pub mod claude_transcripts;
 pub mod claude_trust;
@@ -61,16 +62,19 @@ mod deleted_copies;
 pub mod folder_setup;
 pub use nexus_local_agents::codex_models;
 pub mod code_skills;
+pub mod command_answers;
 mod commands;
-pub mod composer_drafts;
+pub use nexus_session_types::composer_drafts;
 pub mod computer;
 pub mod connection;
 pub mod connection_view;
 pub mod context_breakdown;
+#[cfg(feature = "core-test-support")]
+pub mod core_test;
 pub mod created_pulls;
 pub mod credential_env;
 pub use nexus_session_types::crew_chips;
-pub mod crew_fold;
+pub use nexus_session_types::crew_fold;
 pub mod cycle;
 #[cfg(unix)]
 pub mod desktop_service;
@@ -96,15 +100,17 @@ pub mod hooks;
 pub mod idle_hold;
 pub mod inline_media;
 mod input_receipts;
-pub mod interrupt;
+pub use nexus_session_types::hidden_chars;
+pub use nexus_session_types::interrupt;
 pub mod lease;
 pub use nexus_session_types::limit_stop;
 pub mod lines;
 pub mod link_menu;
+pub mod link_revokes;
 pub mod linked;
 pub mod machine_awake;
-pub mod markdown_indent;
-pub mod markdown_newline;
+pub use nexus_session_types::markdown_indent;
+pub use nexus_session_types::markdown_newline;
 pub mod mcp_bridge;
 mod mcp_calls;
 pub mod mcp_launch;
@@ -114,6 +120,8 @@ pub mod memory;
 pub mod memory_sharing;
 pub mod mentions;
 pub mod moving;
+#[cfg(feature = "muse")]
+pub mod muse;
 pub mod nexus;
 pub mod nexus_runtime;
 pub mod open;
@@ -149,10 +157,12 @@ mod provider_retry;
 pub mod provision;
 pub mod pty;
 pub mod pull_link;
+pub mod pull_owner;
 pub mod pushed_branches;
 mod queue_hold;
 mod queue_races;
-pub mod queued_delivery;
+pub use nexus_session_types::queued_delivery;
+mod kept_line;
 mod queued_turns;
 pub mod reader;
 mod receipt;
@@ -177,45 +187,56 @@ pub mod send_back;
 mod send_now_hold;
 pub mod send_once;
 pub mod send_step;
+mod session_asks;
 pub mod session_choice;
 pub use nexus_session_types::session_name;
+pub mod session_commands;
+pub mod session_feed;
 pub mod session_notices;
 pub mod session_pulls;
 pub mod session_results;
+pub mod session_rows;
 pub mod session_scope;
 pub mod session_share;
 pub mod session_sync;
+pub mod session_tools;
 pub use nexus_session_types::session_tree;
 mod settle;
 pub mod setup;
-pub mod setup_timeline;
+pub use nexus_session_types::setup_timeline;
 #[cfg(target_os = "linux")]
 pub mod setup_user;
 pub mod shell_pty;
+pub mod shown_turns;
 pub mod side_chat;
 pub mod snooze;
 pub mod source_host;
+pub mod start_resolver;
 mod start_timing;
 mod startup_memory;
 mod steered_notices;
 pub mod store;
 pub mod stream_snapshot;
-pub mod subagent;
+pub use nexus_session_types::subagent;
 pub mod subscription_usage;
 pub mod sync;
 pub mod terminal;
 pub mod tied_spawn;
 mod title;
 mod tool_images;
-pub mod tool_rows;
+pub use nexus_session_types::tool_rows;
 pub mod turn_files;
 pub mod turn_results;
+mod turn_state;
 mod turn_stop;
+pub mod ui_prompts;
 pub mod update_restart;
 pub mod usage;
 mod voice_call;
+mod waiting_words;
 pub mod wake;
-pub mod work_folds;
+pub use nexus_session_types::work_folds;
+pub mod workspace;
 
 use crate::session_scope::SessionScope;
 use nexus_task::SpawnBoxed;
@@ -265,7 +286,7 @@ pub(crate) struct SendContext<'a> {
     creating: bool,
     /// True only when the person typed this message (`send_message`, `send_message_as`, `send_from` with no sender),
     /// not for automated `queue` wakes such as the pull request watcher. It resets the watch notice budget, as a message
-    /// from the session's parent does; a peer's message does not.
+    /// from the session's parent does; a peer's message does not. The kept messages follow it (`kept_line`).
     typed_by_person: bool,
     admitted_execution: Option<&'a AdmittedExecution>,
     /// The inbox messages this message carries (`linked::inbox`): its `User` row names them, and they become delivered
@@ -280,6 +301,10 @@ pub(crate) struct SendContext<'a> {
     /// Nexus starts this turn by itself (a resume, a retry): the agent gets the text, and the log shows a notice in its
     /// place. The transcript never shows a message the person did not write.
     by_nexus: Option<ByNexus>,
+    /// Nexus goes on with the person's work by itself: the kept messages follow this turn (`kept_line`).
+    goes_on: bool,
+    /// The kept message this sends again: its `User` row is in the log already (`kept_line`).
+    kept: Option<i64>,
 }
 
 /// The row that stands for a turn Nexus starts by itself ([`SendContext::by_nexus`]).
@@ -295,14 +320,7 @@ pub(crate) enum ByNexus {
 /// features: the app hides those actions on an older host.
 pub const PROJECT_PIN_ARCHIVE: &str = "project-pin-archive";
 
-/// The refusal of an answer to an approval or question the agent no longer waits on. A client that still shows the
-/// request drops it on this refusal ([`request_gone`]): no answer can reach it.
-pub const REQUEST_GONE: &str = "That request was already answered, or the agent withdrew it.";
-
-/// Whether `error`, as a client got it (a relay may add words around it), is [`REQUEST_GONE`].
-pub fn request_gone(error: &str) -> bool {
-    error.contains(REQUEST_GONE)
-}
+pub use nexus_session_types::event::{REQUEST_GONE, request_gone};
 
 /// How long a request about one task (`Workbench::task_stop` and the others) waits for the agent's answer.
 const TASK_ASK_WAIT: Duration = Duration::from_secs(5);
@@ -354,6 +372,10 @@ pub trait Host: Send + Sync + 'static {
     fn local_providers_opt_in(&self) -> &provider::LocalProvidersOptIn {
         &provider::LocalProvidersOptIn::Disabled
     }
+
+    /// Something changed that an app watching a session or the list has to hear ([`session_feed::Moved`]). Called with
+    /// the session's state locked, so it only passes the news on. [`Host::emit`] tells of events and rows.
+    fn moved(&self, _moved: session_feed::Moved) {}
 
     /// Desktop owners can present the account-free ledger alongside the current account.
     fn shows_account_free_sessions(&self) -> bool {
@@ -415,6 +437,15 @@ pub trait Host: Send + Sync + 'static {
     /// agent's binary with `request.args` and the environment that routes it through Nexus).
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch>>;
 
+    #[cfg(test)]
+    fn test_launch_steps(
+        &self,
+        steps: Option<Box<dyn harness::LaunchSteps>>,
+        payer_check: harness::PayerCheck,
+    ) -> (Option<Box<dyn harness::LaunchSteps>>, harness::PayerCheck) {
+        (steps, payer_check)
+    }
+
     /// Prepare the Nexus agent's local state and return a pending notice if its model context was skipped.
     fn prepare_nexus_agent<'a>(
         &'a self,
@@ -425,6 +456,10 @@ pub trait Host: Send + Sync + 'static {
     /// Current model choices for changing a saved server session.
     fn saved_server_models(&self, _provider: &nexus_providers::InstanceId) -> Result<Vec<String>> {
         Err("This computer cannot look up saved server models.".into())
+    }
+    /// The providers saved on this computer, read now. It reads a file.
+    fn saved_providers(&self) -> Result<nexus_providers::ProviderSettings> {
+        Ok(Default::default())
     }
     /// After it exited: end the Nexus agent session. True when Gateway took the end, or answered that it never will;
     /// false when asking again later could still end it.
@@ -496,6 +531,10 @@ pub trait Host: Send + Sync + 'static {
     fn cloud_sessions(&self) -> Option<Arc<dyn linked::cloud::CloudSessions>> {
         None
     }
+    /// Whether this computer is a cloud machine that Gateway started.
+    fn on_cloud_machine(&self) -> bool {
+        false
+    }
     /// The cloud session (`cs_…`) that session `thread_id` runs as, when Gateway started it on this host. None: a
     /// session this computer started.
     fn cloud_session(&self, _thread_id: &str) -> Option<String> {
@@ -542,6 +581,12 @@ pub trait Host: Send + Sync + 'static {
     /// Publishes a workbench update. A delta can arrive while the session's live state is locked.
     /// Defer any work that needs that state until this callback returns.
     fn emit(&self, emit: Emit);
+    /// Whether a client asked for streamed text before the "Show replies" filter ([`reply_stream::RAW_FEATURE`]).
+    fn wants_raw_deltas(&self) -> bool {
+        false
+    }
+    /// Publishes streamed text before the filter, for those clients only. The same rules as [`Host::emit`] hold.
+    fn emit_raw_delta(&self, _delta: Delta) {}
 }
 
 /// The app's call to its own background service when Settings saves the worktree and review folders
@@ -746,6 +791,10 @@ pub struct Config {
     /// host vouched for on the desktop's computer hosts the link under that computer ([`device_link`]). None elsewhere,
     /// and by default.
     pub desktop_link: Option<PathBuf>,
+    /// While Remote control is off, the link host keeps a path open on which one of the person's phones may only ask
+    /// to turn it on, and the desktop app asks the person ([`device_link::turn_on`]). The desktop app and its service
+    /// turn it on: a person sees their window. Off elsewhere, and by default.
+    pub remote_control_asks: bool,
 }
 
 impl Default for Config {
@@ -784,6 +833,7 @@ impl Default for Config {
             resume_cut_turns: false,
             machine_awake: None,
             desktop_link: None,
+            remote_control_asks: false,
         }
     }
 }
@@ -922,6 +972,11 @@ pub struct ThreadPatch {
     pub account: Option<Option<String>>,
 }
 
+struct UpdatedThread {
+    summary: ThreadSummary,
+    expired_message_ids: Vec<i64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StopReason {
     /// The person stopped the agent.
@@ -941,12 +996,15 @@ enum StartKind {
     Person,
     Linked,
     Inbox,
+    ChildResult,
     IdleResult,
 }
 
 #[derive(Clone)]
 struct StartTurn {
     kind: StartKind,
+    /// The kept messages follow this turn (`kept_line`).
+    goes_on: bool,
     setup_authority: Option<app_actions::setup_rights::Authority>,
 }
 
@@ -954,11 +1012,13 @@ impl StartTurn {
     const PERSON: Self = Self::of(StartKind::Person);
     const LINKED: Self = Self::of(StartKind::Linked);
     const INBOX: Self = Self::of(StartKind::Inbox);
+    const CHILD_RESULT: Self = Self::of(StartKind::ChildResult);
     const IDLE_RESULT: Self = Self::of(StartKind::IdleResult);
 
     const fn of(kind: StartKind) -> Self {
         Self {
             kind,
+            goes_on: false,
             setup_authority: None,
         }
     }
@@ -977,7 +1037,7 @@ impl StartTurn {
     }
 
     fn cause(&self) -> steered_notices::TurnCause<'_> {
-        steered_notices::TurnCause::Message(self.setup_authority.as_ref())
+        steered_notices::TurnCause::Message(self)
     }
 }
 
@@ -1049,6 +1109,8 @@ struct Turn {
     /// The process stop claimed this turn. A concurrent result is interrupted if the stop wins the state lock.
     /// A result arriving after that still leaves the process stopping.
     stopping: bool,
+    /// The person asked to stop this turn. Their next message goes after it, not into it.
+    stopped_by_person: bool,
     /// A queued message the agent has not been given yet: it gets it once the turn before has ended and its checkpoint
     /// was taken, so the checkpoint never holds this turn's first edits.
     held: Option<Say>,
@@ -1067,12 +1129,17 @@ struct Turn {
     notice: bool,
     /// A terminal watch opened the turn or supplied its first input.
     watch_turn: bool,
+    /// Records who started the turn. Confirming input clears `spontaneous` but keeps this ownership.
+    started_by_agent: bool,
     /// An agent opened the turn without an explicit prompt.
     spontaneous: bool,
-    /// This input waits while a steered notice can still open a turn.
-    parked_for_notice: bool,
+    /// The log says it waits past a turn's end (`QueueNoticeHold`): a steered notice could still open a turn, or it
+    /// was kept (`kept_line`).
+    parked: bool,
     /// It waited behind another turn (`held` was set): giving it to the agent logs `QueueDelivered`.
     waited: bool,
+    /// The person sent it after they stopped the turn before it. It goes even when that turn's end takes the process.
+    after_stop: bool,
 }
 
 #[derive(Clone)]
@@ -1181,6 +1248,7 @@ impl Change {
 /// open, Running while a turn is under way, Idle between turns. None once its clean-up began (`finish` decides).
 /// Formal model: a private formal model (`derived`).
 fn live_status(state: &LiveState) -> Option<ThreadStatus> {
+    turn_state::watch(state);
     if state.done {
         None
     } else if !state.initialized {
@@ -1201,8 +1269,12 @@ fn unanswered_changes(changes: &mut HashMap<String, (u64, Change)>) -> Vec<(u64,
     changes
 }
 
+const INCOMPLETE_APPROVAL_ERROR: &str =
+    "The agent did not send enough information to approve this request. You can deny it.";
+
 /// An open approval: the input the agent asked about, and the sub-agent that asked (None: the session's own agent).
 struct Asked {
+    deny_only: bool,
     /// The tool asked about: a question or a plan is not a permission ([`driver::answers_ask`]).
     tool: String,
     input: Value,
@@ -1210,6 +1282,8 @@ struct Asked {
     tool_use_id: Option<String>,
     /// When the agent asked, epoch ms: a cloud machine's question counts as work for the person's answer wait.
     at: i64,
+    /// A tool that waits for an app ([`ui_prompts`]): where its answer goes. None: the agent itself asks.
+    ui: Option<tokio::sync::oneshot::Sender<ui_prompts::UiAnswer>>,
 }
 
 struct LiveState {
@@ -1257,6 +1331,8 @@ struct LiveState {
     usage_written: Option<Instant>,
     /// The text of each streamed message the screen has, by message id and parent (`delta_suffix`).
     streamed: HashMap<StreamKey, Sent>,
+    /// The same for the clients that take the text before the filter ([`Host::wants_raw_deltas`]).
+    raw_streamed: HashMap<StreamKey, Sent>,
     /// What of each streamed message the screen may see yet ("Show replies", [`reply_stream`]).
     replies: reply_stream::ReplyFilter,
     /// A task waits to show held text when it is due ([`Workbench::arm_reply_flush`]).
@@ -1290,6 +1366,8 @@ struct LiveState {
     interrupt_after_release: Option<DeferredInterrupt>,
     /// The previous turn's result is being saved. The inbox waits for its TurnEnd row.
     settling_turn: bool,
+    /// A waiting child result goes next after an inbox turn or when the inbox took no turn after results yielded.
+    results_next: bool,
     /// Include the cap interrupt in the next model prompt without starting another turn.
     spend_notice_pending: bool,
     /// Messages lined up for the agent, in the order they go out, each with its `User` event's number; the first
@@ -1441,6 +1519,7 @@ struct Live {
     identity: Option<String>,
     agent: SessionAgent,
     saved_provider: bool,
+    context_from_usage_update: bool,
     idle_result_seq: Option<i64>,
     started_mode: PermissionMode,
     antigravity_launch: Option<harness::antigravity::LaunchSettings>,
@@ -1451,8 +1530,11 @@ struct Live {
     tx: mpsc::UnboundedSender<Input>,
     state: Mutex<LiveState>,
     exited: watch::Receiver<bool>,
+    launch_stop: tokio::sync::Notify,
+    kills_when_closed_early: bool,
     /// The agent's protocol for this run: what goes on its stdin, what its stdout means.
     protocol: Mutex<Box<dyn Protocol>>,
+    protocol_wake: tokio::sync::Notify,
     /// Orders turn state transitions and their log rows. Take before state, and release before status writes.
     turn_order: Mutex<()>,
     /// Held across each status write of this run (`refresh_status`, a turn end, the final one), so the writes land
@@ -1534,6 +1616,10 @@ impl Live {
                     self.send(line);
                     None
                 }
+                Out::ProtocolWake => {
+                    self.protocol_wake.notify_one();
+                    None
+                }
                 // A response can release the driver's queued prompt as soon as this lock drops.
                 Out::TurnQueued(turn) => reserve(turn),
                 out => Some(out),
@@ -1544,8 +1630,11 @@ impl Live {
 
     /// Records the result before releasing the protocol lock, so a late cancel cannot reach the next turn.
     fn mark_result(&self, outs: &[Out]) {
-        if outs.iter().any(|out| matches!(out, Out::Result { .. }))
+        let result = outs.iter().any(|out| matches!(out, Out::Result { .. }));
+        let own = outs.iter().any(|out| matches!(out, Out::OwnTurnResult { .. }));
+        if (result || own)
             && let Some(turn) = self.state().turns.front_mut()
+            && (result || turn.started_by_agent)
         {
             turn.phase = TurnPhase::ResultReady;
         }
@@ -1590,6 +1679,8 @@ struct Inner {
     control_streams: std::sync::atomic::AtomicUsize,
     /// The last presence this computer published, for whom: whether it said Remote control is on, or why it failed.
     computer_presence: Mutex<Option<session_sync::control::Presence>>,
+    /// The person turned Remote control on or off here: the presence goes out again now, not at the next heartbeat.
+    presence_wake: tokio::sync::Notify,
     /// The last decision on a phone's pairing this computer failed to send, while it retries.
     pairing_send: Mutex<Option<session_sync::control::PairingFailure>>,
     /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
@@ -1623,6 +1714,8 @@ struct Inner {
     update_activities: std::sync::atomic::AtomicUsize,
     /// Nexus sessions whose agent was running when the app last stopped without ending them, and when each started.
     lost: Mutex<Vec<(String, i64)>>,
+    /// The scopes whose cut turns this run already looked at (`restart_resume`).
+    resumed_scopes: Mutex<HashSet<String>>,
     /// The limits and active account of each agent that supports extra subscription accounts.
     accounts: HashMap<SessionAgent, Mutex<Accounts>>,
     usage: usage::Usage,
@@ -1658,6 +1751,8 @@ struct Inner {
     /// Whether agy offers its `auto` mode on this computer's sign-in, as its last run said ([`Out::AutoOffered`]);
     /// None until a run says. agy's arguments depend on it ([`harness::antigravity::args`]).
     agy_auto: Mutex<HashMap<Option<String>, bool>>,
+    /// What the agent reads for each message that waits outside a run ([`kept_line`]).
+    kept_words: Mutex<kept_line::KeptWords>,
 }
 
 /// Protect session preparation, setup scripts, and messages before they register a live agent. Each one is a
@@ -2015,7 +2110,7 @@ earlier turn of this conversation. The changes made in the turns after it are go
 them.)";
 
 /// The most of a diff shown at once.
-const MAX_DIFF: usize = 2 << 20;
+pub const MAX_DIFF: usize = 2 << 20;
 
 /// A session's folder as git sees it (the session's git panel).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -2189,6 +2284,12 @@ pub(crate) fn repo_names(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The repositories a project at `dir` holds, by folder name, when it is a folder of repositories: the `repo` a
+/// session or a schedule there names. Empty when `dir` is a repository itself.
+pub fn folder_repos(dir: &Path) -> Vec<String> {
+    if git::in_repo(dir) { Vec::new() } else { repo_names(dir) }
+}
+
 fn several_repos(project: &Path, names: &[String]) -> String {
     format!(
         "{} holds several repositories. Name the one to work in with repo: {}.",
@@ -2295,8 +2396,7 @@ fn branch_for(prefix: &str, text: &str, id: &str) -> String {
     }
 }
 
-/// What "Continue" sends: after an interruption, and the plan limit stop's Continue now (`limit_stop.rs`).
-pub const CONTINUE: &str = "Continue where you left off.";
+pub use limit_stop::CONTINUE;
 
 /// A plan's limit counts as reset this long after the time its agent gave: the plan's clock and this computer's may
 /// differ.
@@ -2507,6 +2607,7 @@ impl Workbench {
                 control_policy: Mutex::new(None),
                 control_streams: std::sync::atomic::AtomicUsize::new(0),
                 computer_presence: Mutex::new(None),
+                presence_wake: tokio::sync::Notify::new(),
                 pairing_send: Mutex::new(None),
                 control_notices: Mutex::new(HashMap::new()),
                 control_read_failed: Mutex::new(None),
@@ -2528,6 +2629,7 @@ impl Workbench {
                 reply_streaming: std::sync::atomic::AtomicU8::new(0),
                 update_activities: std::sync::atomic::AtomicUsize::new(0),
                 lost: Mutex::new(Vec::new()),
+                resumed_scopes: Mutex::new(HashSet::new()),
                 accounts: SessionAgent::ALL
                     .into_iter()
                     .filter(|agent| harness::harness(*agent).accounts().is_some())
@@ -2551,6 +2653,7 @@ impl Workbench {
                 hooks: Mutex::new(None),
                 first_action: Mutex::default(),
                 agy_auto: Mutex::default(),
+                kept_words: Mutex::default(),
             }),
         };
         // A shared-terminal command that starts or ends changes what its session left running: show it again.
@@ -2571,6 +2674,12 @@ impl Workbench {
 
     fn store(&self) -> MutexGuard<'_, Store> {
         self.inner.store.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The store, held as a write in progress holds it: another crate's test makes a write wait for it.
+    #[cfg(feature = "test-support")]
+    pub fn store_held(&self) -> MutexGuard<'_, Store> {
+        self.store()
     }
 
     fn reader(&self) -> &Reader {
@@ -2674,6 +2783,7 @@ impl Workbench {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .scope = scope.to_string();
+            self.inner.host.moved(session_feed::Moved::Every);
         }
         // A new sign-in: whose it is, and whose deletions may go now.
         self.inner.deleted_copies.notify_one();
@@ -3273,8 +3383,13 @@ impl Workbench {
     /// Replaces `gateway`'s automatic links to its projects (`wb_project_links_set`); the person's own links stay, and
     /// one given (`manual`) is saved. No session moves: the links only say which Gateway project a local project's
     /// sessions show in.
-    pub fn set_project_links(&self, gateway: &str, links: &[project_links::ProjectLink]) -> Result<()> {
-        self.store().set_project_links(gateway, links)
+    pub fn set_project_links(
+        &self,
+        gateway: &str,
+        links: &[project_links::ProjectLink],
+        drops: &[project_links::LinkDrop],
+    ) -> Result<()> {
+        self.store().set_project_links(gateway, links, drops)
     }
 
     /// [`Workbench::set_project_links`] for a caller whose authority can end: `still` is asked once the store's lock is
@@ -3284,13 +3399,14 @@ impl Workbench {
         &self,
         gateway: &str,
         links: &[project_links::ProjectLink],
+        drops: &[project_links::LinkDrop],
         still: &dyn Fn() -> bool,
     ) -> Result<()> {
         let store = self.store();
         if !still() {
             return Err("This command's original source authority expired.".into());
         }
-        store.set_project_links(gateway, links)
+        store.set_project_links(gateway, links, drops)
     }
 
     /// Removes the project from the list and archives its sessions. Then a subsession another project's session
@@ -4016,6 +4132,14 @@ impl Workbench {
         Ok(())
     }
 
+    /// The account that is signed in now, for [`Self::check_start_scope`].
+    pub fn start_authority(&self) -> api::StartAuthority {
+        api::StartAuthority {
+            scope: self.config().scope,
+            identity: self.inner.host.session_choice_identity(),
+        }
+    }
+
     pub fn check_start_scope(&self, source: &api::StartAuthority) -> Result<()> {
         if self.in_scope(&source.scope) && self.inner.host.session_choice_identity() == source.identity {
             Ok(())
@@ -4384,6 +4508,10 @@ impl Workbench {
     /// With confirmation (`discard_uncommitted`), remove the entire session worktree, whatever it holds or however git
     /// refuses ([`git::force_drop_worktree`]). Its local branch stays.
     pub async fn delete_thread_with_options(&self, thread_id: &str, discard_uncommitted: bool) -> Result<Vec<String>> {
+        // A cloud child whose machine is gone is only its row here: deleting it forgets that row.
+        if self.forget_cloud_child(thread_id)? {
+            return Ok(Vec::new());
+        }
         let record = self.record(thread_id)?;
         let project = self.store().project(&record.summary.project_id)?;
         let worktree = record.summary.worktree.clone();
@@ -4475,8 +4603,11 @@ impl Workbench {
         // Under its message gate no new message lands: each waiting one bounces, then its rows go with the session.
         let gate = self.creation_gate(&linked::halts::message_gate(thread_id));
         let _gate = gate.lock().await;
-        self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted);
+        self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted, None);
         self.store().delete_thread(thread_id)?;
+        self.inner
+            .host
+            .moved(session_feed::Moved::Session(thread_id.to_owned()));
         self.inner.deleted_copies.notify_one();
         self.forget_transcripts(thread_id);
         self.forget_links(thread_id);
@@ -4723,9 +4854,9 @@ impl Workbench {
             .map(|stored| (stored.at, &stored.event));
         let sync_identity =
             sync_identity.filter(|identity| self.session_sync_identity(&source.scope).as_ref() == Some(identity));
-        let saved =
-            self.store()
-                .insert_thread_with_identity(&record, copied.chain([(now, &notice)]), sync_identity.as_ref());
+        let saved = self
+            .store()
+            .insert_thread_copy(&record, copied, (now, &notice), sync_identity.as_ref());
         // Not saved (a full disk): the worktree made for it goes too, so a failed fork leaves nothing behind.
         if let Err(error) = saved {
             if let Some(worktree) = record.summary.worktree.clone() {
@@ -4932,6 +5063,19 @@ impl Workbench {
         path: &str,
         footer: Option<&attribution::PrFooter>,
     ) -> Result<ThreadSummary> {
+        self.pull_request_url(thread_id, title, body, path, footer).await?;
+        Ok(self.record(thread_id)?.summary)
+    }
+
+    /// As [`Self::open_pull_request`]: the pull request's address.
+    pub(crate) async fn pull_request_url(
+        &self,
+        thread_id: &str,
+        title: &str,
+        body: &str,
+        path: &str,
+        footer: Option<&attribution::PrFooter>,
+    ) -> Result<String> {
         let record = self.record(thread_id)?;
         let worktree = record
             .summary
@@ -4975,7 +5119,8 @@ impl Workbench {
             if let Some(worktree) = record.summary.worktree.as_mut() {
                 worktree.add_pull(&url);
             }
-        })
+        })?;
+        Ok(url)
     }
 
     /// The folder the session's agent works in: its worktree, else its project's folder.
@@ -5182,6 +5327,7 @@ impl Workbench {
             );
         }
         self.refuse_revert_with_crew(thread_id)?;
+        self.refuse_revert_with_kept(thread_id)?;
         let (dir, target) = self.revert_target(thread_id, turn)?;
         // Until the revert is logged, a message to the session is refused: it would start the agent while its files
         // are rewritten, and before the log asks it to rewind.
@@ -5430,6 +5576,8 @@ impl Workbench {
             setup_authority,
             message_id,
             by_nexus,
+            goes_on,
+            kept,
         } = context;
         let _update_activity = UpdateActivity::begin(self)?;
         let text = text.trim_end();
@@ -5515,7 +5663,8 @@ impl Workbench {
             return Err("This session's project is no longer open.".into());
         }
         // A slash command goes alone: Claude Code runs it only as the whole message. The results go after its turn.
-        let batch = if person && !text.trim_start().starts_with('/') {
+        // Nor with a kept message, whose row is in the log already.
+        let batch = if person && kept.is_none() && !text.trim_start().starts_with('/') {
             // A result still being measured goes with this message too.
             let count = self.children_measuring(thread_id);
             if count > 0 {
@@ -5574,10 +5723,12 @@ impl Workbench {
         let mut inbox_delivery = matches!(&user, WbEvent::User { inbox_ids, .. } if !inbox_ids.is_empty())
             .then(|| linked::inbox::InboxAdmission::begin(self, thread_id))
             .transpose()?;
-        let user_seq = match by_nexus {
-            Some(ByNexus::Logged(seq)) => seq,
-            Some(ByNexus::Notice(row)) => self.append(thread_id, *row)?.seq,
-            None => match &mut inbox_delivery {
+        let user_seq = match (by_nexus, kept) {
+            (Some(ByNexus::Logged(seq)), _) => seq,
+            (Some(ByNexus::Notice(row)), _) => self.append(thread_id, *row)?.seq,
+            (None, Some(seq)) if self.take_kept(thread_id, seq)? => seq,
+            (None, Some(_)) => return Ok(None),
+            (None, None) => match &mut inbox_delivery {
                 Some(admission) => admission.log(user)?.seq,
                 None if owed => match self.log_person(thread_id, message_id, user)? {
                     Some(user) => user.seq,
@@ -5653,17 +5804,13 @@ impl Workbench {
         } else {
             setup_authority
         };
-        let turn = turn.with_setup(setup_authority);
+        let mut turn = turn.with_setup(setup_authority);
+        turn.goes_on = typed_by_person || goes_on;
         let started = Box::pin(self.start(record, say, user_seq, turn, 0, admitted_execution))
             .await
             .inspect_err(|_| {
-                // A refused message is not owed: the sender has the error. One that a shutdown cut stays owed, and the
-                // next start sends it (`queued_turns`).
-                if owed
-                    && !self.shutting_down()
-                    && let Err(error) = self.drop_owed(thread_id, &[user_seq])
-                {
-                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                if owed {
+                    self.settle_refused(thread_id, user_seq, kept.is_some());
                 }
             })?;
         if let Some(admission) = &mut inbox_delivery {
@@ -5913,9 +6060,8 @@ impl Workbench {
             .and_then(|seq| self.unused_turn_id(thread_id, seq))
             .unwrap_or_else(|| format!("turn_{}", short_id()));
         let setup_authority = match cause {
-            TurnCause::DriverInput(authority) | TurnCause::DeferredInput(authority) | TurnCause::Message(authority) => {
-                authority.cloned()
-            }
+            TurnCause::DriverInput(authority) | TurnCause::DeferredInput(authority) => authority.cloned(),
+            TurnCause::Message(turn) => turn.setup_authority.clone(),
             _ => (person && seq.is_some())
                 .then(app_actions::setup_rights::direct_input)
                 .flatten(),
@@ -5952,6 +6098,10 @@ impl Workbench {
             }
         };
         let mut cleared_halt = false;
+        // The person's message that goes ahead of the kept ones: the log says it waits no more.
+        let mut ahead = None;
+        // The person's message and the kept one it goes before, when the turn they stopped has yet to end.
+        let mut before_kept = None;
         let turn_order = live.turn_order();
         let (first, first_in_line, steering, parked) = {
             let mut state = live.state();
@@ -6012,6 +6162,16 @@ impl Workbench {
             }
             if first && person && seq.is_some() {
                 cleared_halt = self.person_turn_begins(thread_id);
+                ahead = seq.filter(|_| self.kept(thread_id, Some(&state)).is_ok_and(|kept| !kept.is_empty()));
+            }
+            // The person goes on, or Nexus does for them: the kept messages wait behind this turn again.
+            let goes_on = matches!(cause, TurnCause::Message(turn) if turn.goes_on);
+            // The person stopped the turn under way, and it has yet to end. Their message goes next, not into it.
+            let after_stop =
+                person && goes_on && has_open_turn && state.turns.front().is_some_and(|turn| turn.stopped_by_person);
+            let steerable = steerable && !after_stop;
+            if goes_on && !after_stop {
+                self.take_back_line(thread_id, &mut state)?;
             }
             match (first, person, seq, say) {
                 (_, _, seq, Some(say @ Say::LinkedSteer { .. })) => {
@@ -6085,6 +6245,7 @@ impl Workbench {
                         phase,
                         started: Instant::now(),
                         stopping: false,
+                        stopped_by_person: false,
                         held,
                         editing: false,
                         seq,
@@ -6093,11 +6254,20 @@ impl Workbench {
                         setup_authority,
                         notice,
                         watch_turn,
+                        started_by_agent: matches!(cause, TurnCause::Own),
                         spontaneous: matches!(cause, TurnCause::Own),
-                        parked_for_notice: park_message,
+                        parked: park_message,
                         waited,
+                        after_stop,
                     };
                     if first {
+                        match cause {
+                            TurnCause::Message(turn) if turn.kind == StartKind::Inbox => state.results_next = true,
+                            TurnCause::Message(turn) if turn.kind == StartKind::ChildResult => {
+                                state.results_next = false;
+                            }
+                            _ => {}
+                        }
                         state.paused = false;
                         state.turns.push_front(turn);
                     } else if (notice || matches!(cause, TurnCause::DriverInput(_)))
@@ -6107,6 +6277,11 @@ impl Workbench {
                     } else {
                         state.paused |= park_message && !has_open_turn;
                         state.turns.push_back(turn);
+                        if after_stop {
+                            let behind = state.turns.len();
+                            self.take_back_line(thread_id, &mut state)?;
+                            before_kept = seq.zip(state.turns.get(behind).and_then(|turn| turn.seq));
+                        }
                     }
                     if first && notice {
                         state.notice_due = Some(turn_id.clone());
@@ -6117,12 +6292,27 @@ impl Workbench {
                 }
             }
         };
+        if !first {
+            // It waits in line only now, after its event: an app that read the log in between saw no message wait.
+            self.inner
+                .host
+                .moved(session_feed::Moved::Session(thread_id.to_owned()));
+        }
+        if let Some((seq, kept)) = before_kept {
+            let before = Some(kept);
+            self.append_from(thread_id, live, WbEvent::QueueMove { seq, before })?;
+        }
         if let Some(seq) = parked
             && let Err(error) = self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: true })
         {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
-        let started = first.then(|| self.append_from(thread_id, live, WbEvent::TurnStart { turn_id }));
+        let started = first.then(|| {
+            if let Some(seq) = ahead {
+                self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: false })?;
+            }
+            self.append_from(thread_id, live, WbEvent::TurnStart { turn_id })
+        });
         drop(turn_order);
         if notice_text.is_some() {
             self.arm_notice_expiry(thread_id, live);
@@ -6257,6 +6447,9 @@ impl Workbench {
     /// Pressed just as the agent got it, or as the run ended, it has nothing left to take back: Ok (`queue_races.rs`).
     pub fn queue_cancel(&self, thread_id: &str, seq: i64) -> Result<()> {
         let Some(live) = self.live(thread_id) else {
+            if self.is_kept(thread_id, seq)? {
+                return self.cancel_kept(thread_id, seq);
+            }
             return self.cancel_left(thread_id, seq, true);
         };
         {
@@ -6264,6 +6457,9 @@ impl Workbench {
             let Some(at) = queue_races::place(&state, seq) else {
                 let ended = state.done || state.reaped;
                 drop(state);
+                if self.is_kept(thread_id, seq)? {
+                    return self.cancel_kept(thread_id, seq);
+                }
                 return self.cancel_left(thread_id, seq, ended);
             };
             state.turns.remove(at);
@@ -6302,6 +6498,9 @@ impl Workbench {
             return Err("Run slash commands from the composer after the current turn finishes.".into());
         }
         let Some(live) = self.live(thread_id) else {
+            if lead.is_empty() && self.is_kept(thread_id, seq)? {
+                return self.edit_kept(thread_id, seq, text, added);
+            }
             return self.edit_left(thread_id, seq, (lead, text, added), desktop_authority, true);
         };
         {
@@ -6309,6 +6508,9 @@ impl Workbench {
             let Some(at) = queue_races::place(&state, seq) else {
                 let ended = state.done || state.reaped;
                 drop(state);
+                if lead.is_empty() && self.is_kept(thread_id, seq)? {
+                    return self.edit_kept(thread_id, seq, text, added);
+                }
                 return self.edit_left(thread_id, seq, (lead, text, added), desktop_authority, ended);
             };
             if let Some(Say::User { text: said, images }) = &mut state.turns[at].held {
@@ -6329,43 +6531,6 @@ impl Workbench {
         self.resume_queue(thread_id, &live, false)
     }
 
-    /// Moves the queued message numbered `seq` to just before the queued message `before`, or to the end of the queue
-    /// when `before` is None. Both must still be waiting: the agent has neither yet.
-    pub fn queue_move(&self, thread_id: &str, seq: i64, before: Option<i64>) -> Result<()> {
-        if before == Some(seq) {
-            return Ok(());
-        }
-        let live = self.live(thread_id).ok_or("That message is no longer waiting.")?;
-        {
-            let mut state = live.state();
-            let from = Self::waiting(&mut state, seq)?;
-            if let Some(before) = before {
-                Self::waiting(&mut state, before)?;
-            }
-            let Some(turn) = state.turns.remove(from) else {
-                return Ok(());
-            };
-            match before.and_then(|before| state.turns.iter().position(|turn| turn.seq == Some(before))) {
-                Some(to) => state.turns.insert(to, turn),
-                None => state.turns.push_back(turn),
-            }
-        }
-        self.append(thread_id, WbEvent::QueueMove { seq, before })?;
-        Ok(())
-    }
-
-    /// The queue holds while the person rewrites the queued message numbered `seq` (`on`), or no longer. Paused, it
-    /// moves on once no message is being rewritten (`queue_hold.rs`).
-    pub fn queue_hold(&self, thread_id: &str, seq: i64, on: bool) -> Result<()> {
-        let live = self.live(thread_id).ok_or("That message is no longer waiting.")?;
-        {
-            let mut state = live.state();
-            let at = Self::waiting(&mut state, seq)?;
-            state.turns[at].editing = on;
-        }
-        self.resume_queue(thread_id, &live, false)
-    }
-
     /// Sends the queued message numbered `seq` into the turn under way now, rather than after it ("Send now"): Claude
     /// Code takes it in at its next step, Codex as a steer (`turn/steer`). When the turn has no step left, the agent
     /// runs it as its next turn, ahead of the rest of the queue.
@@ -6373,6 +6538,9 @@ impl Workbench {
     /// A steer joins the active turn without another placeholder. Codex reserves a fallback turn after refusal.
     /// Claude Code can start a separate turn when no step remains.
     pub fn queue_steer(&self, thread_id: &str, seq: i64) -> Result<()> {
+        if self.is_kept(thread_id, seq)? {
+            return self.send_kept(thread_id, seq);
+        }
         // The run ended with it: it starts the agent, as a message sent now does (`queue_races.rs`).
         let Some(live) = self.live(thread_id) else {
             return self.steer_left(thread_id, seq);
@@ -6396,7 +6564,7 @@ impl Workbench {
             // A paused queue has no turn to join: the message goes first and starts one (`queue_hold.rs`).
             if state.steered_notices.holds() && !state.paused {
                 let before = state.turns.iter().skip(1).find_map(|turn| turn.seq);
-                queue_hold::to_position(&mut state, at, 1);
+                queue_hold::to_next(&mut state, at);
                 drop(state);
                 if before != Some(seq) {
                     self.append(thread_id, WbEvent::QueueMove { seq, before })?;
@@ -6658,7 +6826,11 @@ impl Workbench {
             }
             _ => None,
         };
-        let after: Vec<&str> = [place.as_deref(), trust.instructions.as_deref(), footer.as_deref()]
+        let inline_project = trust
+            .instructions
+            .as_deref()
+            .filter(|_| !matches!(instruction_channel, harness::Instructions::SessionFile(_)));
+        let after: Vec<&str> = [place.as_deref(), inline_project, footer.as_deref()]
             .into_iter()
             .flatten()
             .collect();
@@ -6739,7 +6911,14 @@ impl Workbench {
         args.extend(trust.args);
         let antigravity_launch =
             is_agy.then(|| harness::antigravity::LaunchSettings::new(run.mode, sandbox, agy_auto_offered));
-        let protocol = driver::protocol(agent, &run);
+        let behavior = harness::harness(agent);
+        debug_assert_eq!(run.mode, record.summary.permission_mode);
+        let harness::Launching { protocol, steps } = behavior.launch(&run);
+        let payer_check = behavior.payer_check();
+        #[cfg(test)]
+        let (steps, payer_check) = self.inner.host.test_launch_steps(steps, payer_check);
+        let mut steps = steps;
+        let kills_when_closed_early = steps.as_ref().is_some_and(|steps| steps.kills_when_closed_early());
         // A new conversation asks its agent for a title, and so does a fork's first start: a side chat forked at its
         // session's end resumes the session's conversation, but is still a new session the agent names.
         let protocol = if !resumed && record.automatic_title {
@@ -6755,16 +6934,20 @@ impl Workbench {
             identity: self.inner.host.session_choice_identity(),
             agent,
             saved_provider: record.summary.provider.is_some(),
+            context_from_usage_update: protocol.context_from_usage_update(),
             idle_result_seq: idle_result.then_some(seq),
             started_mode: run.mode,
             antigravity_launch,
             recovery_identity: self.inner.host.update_recovery_identity().unwrap_or_default(),
             scope: record.scope.clone(),
             protocol: Mutex::new(protocol),
+            protocol_wake: tokio::sync::Notify::new(),
             status: Mutex::new(()),
             turn_order: Mutex::new(()),
             tx,
             exited,
+            launch_stop: tokio::sync::Notify::new(),
+            kills_when_closed_early,
             state: Mutex::new(LiveState {
                 sandbox: None,
                 pid: None,
@@ -6791,6 +6974,7 @@ impl Workbench {
                 unwritten: None,
                 usage_written: None,
                 streamed: HashMap::new(),
+                raw_streamed: HashMap::new(),
                 replies: reply_stream::ReplyFilter::default(),
                 reply_timer: false,
                 stderr: String::new(),
@@ -6808,6 +6992,7 @@ impl Workbench {
                 release_queued: false,
                 interrupt_after_release: None,
                 settling_turn: false,
+                results_next: false,
                 spend_notice_pending: linked::spend::notice_pending(&events),
                 unsent: VecDeque::new(),
                 unreserved_steers: UnreservedSteers::default(),
@@ -6928,34 +7113,40 @@ impl Workbench {
         };
         // The launch failed: the run ends here. Like `finish`, it leaves `live` only after its last write, so a message
         // sent meanwhile waits for it rather than start a run this would then mark failed.
-        let fail = |this: &Workbench, text: String, detail: Option<String>| -> Result<bool> {
-            let (turns, changes, steered, stopped) = {
+        let fail = |this: &Workbench,
+                    steps: Option<Box<dyn harness::LaunchSteps>>,
+                    text: String,
+                    detail: Option<String>|
+         -> Result<bool> {
+            drop(steps);
+            let (opener, kept, changes, stopped) = {
                 let _turn_order = live.turn_order();
                 let mut state = live.state();
+                let state = &mut *state;
                 state.done = true;
-                let turns: Vec<(String, bool, Option<i64>)> = state
-                    .turns
-                    .drain(..)
-                    .map(|turn| (turn.id, turn.person_input, turn.seq))
-                    .collect();
+                // The agent never got the messages behind the first, those sent into its turn, or a first one it was
+                // sent before: they wait (`kept_line`). A new first message failed with its turn, which says why.
+                let mut kept = this.take_line(&thread_id, state);
+                let steered = state
+                    .steering
+                    .iter()
+                    .filter(|(_, source)| **source == SteerSource::Person);
+                kept.extend(steered.map(|(seq, _)| *seq));
+                kept.extend((retry_unread > 0).then_some(seq));
+                kept.sort_unstable();
                 (
-                    turns,
+                    state.turns.drain(..).next().map(|turn| turn.id),
+                    kept,
                     unanswered_changes(&mut state.changes),
-                    state
-                        .steering
-                        .values()
-                        .filter(|source| **source == SteerSource::Person)
-                        .count(),
                     state.stop.is_some(),
                 )
             };
-            // The agent never got the queued messages or an unread prompt carried over from a failed resume.
-            let unread = retry_unread + steered + turns.iter().skip(1).filter(|(_, person, _)| *person).count();
-            let seqs: Vec<i64> = turns.iter().filter_map(|(_, _, seq)| *seq).collect();
             let written = (|| {
-                // No run is left to give them to (`queued_turns`).
-                this.drop_owed(&thread_id, &seqs)?;
-                if let Some((turn_id, _, _)) = turns.into_iter().next() {
+                this.keep(&thread_id, &kept)?;
+                if !kept.contains(&seq) {
+                    this.drop_owed(&thread_id, &[seq])?;
+                }
+                if let Some(turn_id) = opener {
                     this.append(
                         &thread_id,
                         WbEvent::TurnEnd {
@@ -6968,7 +7159,6 @@ impl Workbench {
                         },
                     )?;
                 }
-                this.unread(&thread_id, unread, "The agent could not start, so it did not read")?;
                 this.append(&thread_id, WbEvent::Error { text, detail })?;
                 let _status = live.status_lock();
                 let changes = live.state().newer_changes(changes);
@@ -7003,13 +7193,20 @@ impl Workbench {
             written.map(|()| false)
         };
 
+        let launch_refusal = behavior
+            .refuse_request(&request)
+            .and_then(|()| steps.as_ref().map_or(Ok(()), |steps| steps.refuse_start(&run)))
+            .err();
+
         // From here on, a write that fails ends the run as a failed launch does, rather than leave the session
         // registered as running with no agent reading it.
         let opened = (|| {
             self.set_status(&thread_id, ThreadStatus::Starting)?;
-            let opening = live.protocol().open();
-            for out in opening {
-                self.handle(&thread_id, &live, out)?;
+            if launch_refusal.is_none() {
+                let opening = live.protocol().open();
+                for out in opening {
+                    self.handle(&thread_id, &live, out)?;
+                }
             }
             if let Some(text) = trust.notice {
                 self.append(&thread_id, WbEvent::notice(text))?;
@@ -7019,11 +7216,20 @@ impl Workbench {
         })();
         match opened {
             Ok(true) => {}
-            Ok(false) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
-            Err(error) if error == linked::inbox::QUIT || (idle_result && linked::is_halt_refusal(&error)) => {
-                return self.cancel_launch(&thread_id, &live, None, &exited_tx).await;
+            Ok(false) => {
+                return self
+                    .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
+                    .await;
             }
-            Err(error) => return fail(self, UNSAVED.into(), Some(error)),
+            Err(error) if error == linked::inbox::QUIT || (idle_result && linked::is_halt_refusal(&error)) => {
+                return self
+                    .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
+                    .await;
+            }
+            Err(error) => return fail(self, steps.take(), UNSAVED.into(), Some(error)),
+        }
+        if let Some(error) = launch_refusal {
+            return fail(self, steps.take(), error, None);
         }
         start_timing::mark("prepare");
 
@@ -7033,7 +7239,7 @@ impl Workbench {
         let pinned = if record.summary.parent_thread_id.is_some() && Self::plan_accounts(&record.summary).is_some() {
             match self.reader().account_is_pinned(&thread_id) {
                 Ok(pinned) => pinned,
-                Err(error) => return fail(self, UNSAVED.into(), Some(error)),
+                Err(error) => return fail(self, steps.take(), UNSAVED.into(), Some(error)),
             }
         } else {
             false
@@ -7045,8 +7251,12 @@ impl Workbench {
         } else if let Some(folders) = Self::plan_accounts(&record.summary) {
             match self.rotate(&record, folders).await {
                 Ok(account) => account,
-                Err(_) if stopped(&live) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
-                Err(error) => return fail(self, error, None),
+                Err(_) if stopped(&live) => {
+                    return self
+                        .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
+                        .await;
+                }
+                Err(error) => return fail(self, steps.take(), error, None),
             }
         } else {
             record.summary.account.clone()
@@ -7054,8 +7264,12 @@ impl Workbench {
         let _account_lock = if let Some(id) = account.as_deref().filter(|_| pinned) {
             match self.hold_start_account(agent, id) {
                 Ok(lock) => Some(lock),
-                Err(_) if stopped(&live) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
-                Err(error) => return fail(self, error.message, None),
+                Err(_) if stopped(&live) => {
+                    return self
+                        .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
+                        .await;
+                }
+                Err(error) => return fail(self, steps.take(), error.message, None),
             }
         } else {
             None
@@ -7063,12 +7277,18 @@ impl Workbench {
         if let Some(account) = &account {
             match self.account_dir(record.summary.agent, account) {
                 Ok(dir) => request.account_dir = Some(dir),
-                Err(_) if stopped(&live) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
-                Err(error) => return fail(self, error, None),
+                Err(_) if stopped(&live) => {
+                    return self
+                        .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
+                        .await;
+                }
+                Err(error) => return fail(self, steps.take(), error, None),
             }
         }
         if live.state().stop.is_some() {
-            return self.cancel_launch(&thread_id, &live, None, &exited_tx).await;
+            return self
+                .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
+                .await;
         }
         // Rotation or a settings edit may change the choice between admission and launch.
         // Reuse admission on an exact match. A pre-spawn retry without it checks the current choice.
@@ -7089,23 +7309,32 @@ impl Workbench {
             if !admitted {
                 let spawned = match self.reader().has_spawned_agent(&thread_id) {
                     Ok(spawned) => spawned,
-                    Err(error) => return fail(self, UNSAVED.into(), Some(error)),
+                    Err(error) => return fail(self, steps.take(), UNSAVED.into(), Some(error)),
                 };
                 if !spawned {
                     let checked = self
                         .check_execution_selection(agent, request.account_dir.clone(), &selection)
                         .await;
                     if stopped(&live) {
-                        return self.cancel_launch(&thread_id, &live, None, &exited_tx).await;
+                        return self
+                            .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
+                            .await;
                     }
                     if let Err(error) = checked {
-                        return fail(self, error, None);
+                        return fail(self, steps.take(), error, None);
                     }
                 }
             }
         }
         start_timing::mark("account");
         live.state().account_dir = request.account_dir.clone();
+        // The Desktop host requests an MCP key before it checks the launch route.
+        #[cfg(feature = "vibe")]
+        if agent == SessionAgent::Vibe
+            && let Err(error) = harness::harness(agent).launch_refusal(request.via, None)
+        {
+            return fail(self, steps.take(), error, None);
+        }
         // The person's instructions and skills from their Nexus account, on the disk before the agent reads it.
         if let Some(text) = self.inner.host.agent_context(agent).await
             && let Err(error) = self.append(&thread_id, WbEvent::notice(text))
@@ -7113,14 +7342,19 @@ impl Workbench {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
         start_timing::mark("context");
+        let mut payer_request = (payer_check == harness::PayerCheck::BeforeSpawn).then(|| request.clone());
         let mut launch = match self.inner.host.launch(request).await {
             Ok(launch) => launch,
-            Err(_) if stopped(&live) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
+            Err(_) if stopped(&live) => {
+                return self
+                    .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
+                    .await;
+            }
             Err(error) => {
                 if !live.saved_provider {
                     faults::agent_failed(agent, "launch_refused");
                 }
-                return fail(self, error, None);
+                return fail(self, steps.take(), error, None);
             }
         };
         start_timing::mark("launch");
@@ -7133,15 +7367,30 @@ impl Workbench {
         if live.state().stop.is_some() {
             drop(local_run.take());
             return self
-                .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
+                .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx, steps.take())
                 .await;
+        }
+        #[cfg(feature = "vibe")]
+        if agent == SessionAgent::Vibe {
+            match nexus_local_agents::agents::vibe_acp_program(
+                &launch.spawn.program,
+                &launch.spawn.env,
+                &launch.spawn.cwd,
+            ) {
+                Ok(program) => launch.spawn.program = program,
+                Err(error) => {
+                    drop(local_run.take());
+                    self.end_unspawned(launch.nexus_session.clone()).await;
+                    return fail(self, steps.take(), error, None);
+                }
+            }
         }
         let context_reset = if agent == SessionAgent::Nexus {
             let prepared = self.inner.host.prepare_nexus_agent(&mut launch.spawn).await;
             if stopped(&live) {
                 drop(local_run.take());
                 return self
-                    .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
+                    .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx, steps.take())
                     .await;
             }
             match prepared {
@@ -7156,7 +7405,7 @@ impl Workbench {
                 Err(error) => {
                     drop(local_run.take());
                     self.end_unspawned(launch.nexus_session.clone()).await;
-                    return fail(self, error, None);
+                    return fail(self, steps.take(), error, None);
                 }
             }
         } else {
@@ -7167,7 +7416,7 @@ impl Workbench {
         {
             drop(local_run.take());
             self.end_unspawned(launch.nexus_session.clone()).await;
-            return fail(self, error, None);
+            return fail(self, steps.take(), error, None);
         }
         // An agent that takes its servers in its session says which it skipped itself; for the others, the host lists
         // the servers it could not start (`mcp_servers::through_launcher_or_builtin`).
@@ -7178,8 +7427,24 @@ impl Workbench {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
         live.state().sandbox = windows_policy;
+        let startup_directory = if let Some(project) = trust.limited_project {
+            let prepared =
+                live.protocol()
+                    .limit_project_settings(project, &mut launch.spawn, config.instructions.as_deref());
+            match prepared {
+                Ok(directory) => directory,
+                Err(error) => {
+                    drop(local_run.take());
+                    self.end_unspawned(launch.nexus_session.clone()).await;
+                    return fail(self, steps.take(), error, None);
+                }
+            }
+        } else {
+            None
+        };
+        let startup_path = startup_directory.as_ref().map(tempfile::TempDir::path);
         if record.summary.provider.is_none() && !launch.session_mcp.cloud_without_tools {
-            self.arm(&record, &live, &mut launch.spawn, &mut launch.session_mcp)
+            self.arm(&record, &live, &mut launch.spawn, &mut launch.session_mcp, startup_path)
                 .await;
         }
         start_timing::mark("arm");
@@ -7216,8 +7481,55 @@ impl Workbench {
                 session_memory.as_ref(),
             );
         }
+        #[cfg(feature = "vibe")]
+        let vibe_instructions = if agent == SessionAgent::Vibe {
+            let configured = harness::vibe::launch::instructions_base(
+                config.instructions.as_deref(),
+                Path::new(&project.path),
+                &launch.spawn.cwd,
+            )
+            .and_then(|directory| {
+                harness::vibe::launch::configure(
+                    &mut launch.spawn.env,
+                    &launch.session_mcp,
+                    &directory,
+                    trust.instructions.as_deref(),
+                    session_memory.as_ref().and_then(startup_memory::SessionPrompt::file),
+                )
+            });
+            match configured {
+                Ok(instructions) => {
+                    live.protocol()
+                        .additional_directories(vec![instructions.path().to_path_buf()]);
+                    Some(instructions)
+                }
+                Err(error) => {
+                    drop(local_run.take());
+                    self.end_unspawned(launch.nexus_session.clone()).await;
+                    return fail(self, steps.take(), error, None);
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(step) = &mut steps {
+            let facts = harness::SpawnFacts {
+                session_mcp: &launch.session_mcp,
+                project_settings_limited: trust.project_settings_limited,
+            };
+            let prepared = step.prepare_spawn(&mut launch.spawn, live.protocol().as_mut(), &facts);
+            if let Err(error) = prepared {
+                // Revoke the tools that `arm` granted before notifying the host that the run ended.
+                live.state().grant = None;
+                drop(local_run.take());
+                self.end_unspawned(launch.nexus_session.clone()).await;
+                return fail(self, steps.take(), error, None);
+            }
+        }
         self.attach_startup_memory(&live, &record, resumed || fork.is_some(), session_memory);
-        // The conversation opens only once the agent answers `initialize`, which it cannot do before it spawns below.
+        let mut stderr_filter = steps
+            .as_ref()
+            .and_then(|steps| steps.stderr_filter(&launch.session_mcp));
         live.protocol().session_mcp(std::mem::take(&mut launch.session_mcp));
         if launch
             .local_provider
@@ -7239,7 +7551,7 @@ impl Workbench {
                 drop(local_run.take());
                 self.end_unspawned(launch.nexus_session.clone()).await;
                 if idle_result {
-                    return fail(self, UNSAVED.into(), Some(error));
+                    return fail(self, steps.take(), UNSAVED.into(), Some(error));
                 }
                 return Err(error);
             }
@@ -7269,6 +7581,10 @@ impl Workbench {
                 .filter(|local| &local.id == provider && launch.nexus_session.is_none() && local_run.is_some())
                 .ok_or_else(|| "This computer did not prepare the session's saved provider.".to_string())
                 .and_then(|local| local.check_payer(required_payer))
+        } else if let Some(request) = &mut payer_request {
+            // The run confirms the account after preparing the sandbox. The saved intent may have changed during launch.
+            request.required_payer = required_payer;
+            behavior.refuse_request(request)
         } else if local_run.is_some() {
             agent_launch::check_local_subscription(agent, required_payer, &launch.spawn).await
         } else {
@@ -7285,13 +7601,13 @@ impl Workbench {
         if let Err(error) = payer_checked {
             drop(local_run.take());
             self.end_unspawned(launch.nexus_session.clone()).await;
-            return fail(self, error, None);
+            return fail(self, steps.take(), error, None);
         }
         start_timing::mark("payer check");
         if stopped(&live) {
             drop(local_run.take());
             return self
-                .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
+                .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx, steps.take())
                 .await;
         }
         let usage_run = match launch.subscription_usage.take() {
@@ -7318,23 +7634,26 @@ impl Workbench {
         }
         if let Some(local) = &launch.local_provider {
             if let Err(error) = self.check_saved_provider_record(&record) {
-                return fail(self, error, None);
+                return fail(self, steps.take(), error, None);
             }
             if local.kind == nexus_providers::ProviderKind::OpenAiCompatible
                 && let Some(model) = launch.model.as_deref()
                 && record.summary.model.as_deref() != Some(model)
                 && let Err(error) = self.change(&thread_id, |row| row.summary.model = Some(model.into()))
             {
-                return fail(self, UNSAVED.into(), Some(error));
+                return fail(self, steps.take(), UNSAVED.into(), Some(error));
             }
             if let Some(text) = local.mcp_warning()
                 && let Err(error) = self.append(&thread_id, WbEvent::notice(text))
             {
-                return fail(self, UNSAVED.into(), Some(error));
+                return fail(self, steps.take(), UNSAVED.into(), Some(error));
             }
         }
-        live.protocol()
-            .agent_temp_dir(process::child_temp_dir(&launch.spawn.env, &launch.spawn.cwd));
+        {
+            let mut protocol = live.protocol();
+            protocol.agent_temp_dir(process::child_temp_dir(&launch.spawn.env, &launch.spawn.cwd));
+            protocol.agent_working_directory(&launch.spawn.cwd);
+        }
         launch.spawn.env.insert("NEXUS_SESSION_ID".into(), thread_id.clone());
         // Every process of this run carries it, also one that leaves the harness's process group ([`run_mark`]).
         let run = run_mark::RunMark::new();
@@ -7345,17 +7664,52 @@ impl Workbench {
         // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
         let sandbox = windows_policy.unwrap_or_else(|| agent_sandbox::policy(agent));
         live.state().sandbox = Some(sandbox);
-        let mut sandbox_notice = None;
-        let spawned = agent_sandbox::prepare_launch(&launch.spawn, agent, &thread_id, sandbox)
-            .await
-            .and_then(|(start, notice)| {
-                sandbox_notice = notice;
-                if live.saved_provider {
-                    local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))?
-                } else {
-                    tied_spawn::spawn_tied(&start)
-                }
+        let process_spawn = launch.spawn.with_working_directory(startup_path);
+        let prepared = agent_sandbox::prepare_launch(&process_spawn, agent, &thread_id, sandbox).await;
+        let checked = {
+            let check = steps.as_mut().and_then(|step| {
+                let (start, _) = prepared.as_ref().ok()?;
+                step.before_spawn(&launch.spawn, start)
             });
+            match check {
+                Some(check) => {
+                    let checked = tokio::select! {
+                        biased;
+                        () = live.launch_stop.notified() => None,
+                        checked = check => Some(checked),
+                    };
+                    checked.filter(|_| !stopped(&live))
+                }
+                None if payer_request.is_some() && prepared.is_ok() => {
+                    Some(Err("Nexus could not confirm who pays for this session.".into()))
+                }
+                None => Some(Ok(())),
+            }
+        };
+        match checked {
+            None => {
+                drop(local_run.take());
+                return self
+                    .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx, steps.take())
+                    .await;
+            }
+            Some(Err(error)) => {
+                live.state().grant = None;
+                drop(local_run.take());
+                self.end_unspawned(launch.nexus_session.clone()).await;
+                return fail(self, steps.take(), error, None);
+            }
+            Some(Ok(())) => {}
+        }
+        let mut sandbox_notice = None;
+        let spawned = prepared.and_then(|(start, notice)| {
+            sandbox_notice = notice;
+            if live.saved_provider {
+                local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))?
+            } else {
+                tied_spawn::spawn_tied(&start)
+            }
+        });
         start_timing::mark("spawn");
         let mut child = match spawned {
             Ok(child) => {
@@ -7390,7 +7744,7 @@ impl Workbench {
                 } else {
                     format!("Could not start {program} in {}.", launch.spawn.cwd.display())
                 };
-                return fail(self, title, Some(error.to_string()));
+                return fail(self, steps.take(), title, Some(error.to_string()));
             }
         };
         // A stop that came in since the check above found no process to signal: the agent is killed before it reads
@@ -7442,9 +7796,13 @@ impl Workbench {
             )
         })();
         if let Err(error) = saved {
-            self.end_unread(&thread_id, &live, child, started).await;
-            run_mark::end_run(run);
-            return fail(self, UNSAVED.into(), Some(error));
+            let swept = steps.is_some();
+            let end = Self::reap_unread(&live, child, &run, steps.take()).await;
+            self.end_unread(&thread_id, &live, end, started).await;
+            if !swept {
+                run_mark::end_run(run);
+            }
+            return fail(self, None, UNSAVED.into(), Some(error));
         }
 
         #[cfg(all(test, unix))]
@@ -7454,9 +7812,13 @@ impl Workbench {
         let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
-            let run = live.state().local_run.take();
-            drop(run);
-            let _ = child.start_kill();
+            if steps.is_some() {
+                Self::reap_unread(&live, child, &run, steps.take()).await;
+            } else {
+                let local_run = live.state().local_run.take();
+                drop(local_run);
+                let _ = child.start_kill();
+            }
             let session = live.state().nexus_session.take();
             if let Some(session) = session {
                 self.store().close_session(&session)?;
@@ -7467,13 +7829,14 @@ impl Workbench {
                 };
                 self.inner.host.ended(session, end).await;
             }
-            return fail(self, "Could not talk to the agent.".into(), None);
+            return fail(self, steps.take(), "Could not talk to the agent.".into(), None);
         };
         let mut rx = rx;
         // A killed agent gets no input: its stdin closes here.
         if !stopped_before_input {
             self.arm_live_result_resume(&thread_id, &live);
             let owner = live.saved_provider.then(|| self.inner.host.clone());
+            live.protocol().child_ready();
             nexus_task::spawn(async move {
                 while let Some(input) = rx.recv().await {
                     match input {
@@ -7498,11 +7861,14 @@ impl Workbench {
         nexus_task::spawn(async move {
             let mut buffer = [0u8; 4096];
             while let Ok(read) = stderr.read(&mut buffer).await {
-                if read == 0 {
-                    break;
+                let mut bytes = &buffer[..read];
+                let cleaned;
+                if let Some(filter) = &mut stderr_filter {
+                    cleaned = filter(bytes, read == 0);
+                    bytes = &cleaned;
                 }
                 let mut state = stderr_live.state();
-                state.stderr.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                state.stderr.push_str(&String::from_utf8_lossy(bytes));
                 // The last few kilobytes are enough to say why it failed.
                 if state.stderr.len() > 8192 {
                     let cut = state.stderr.len() - 8192;
@@ -7510,6 +7876,9 @@ impl Workbench {
                         .find(|i| state.stderr.is_char_boundary(*i))
                         .unwrap_or(0);
                     state.stderr.drain(..cut);
+                }
+                if read == 0 {
+                    break;
                 }
             }
         });
@@ -7519,14 +7888,26 @@ impl Workbench {
             let pid = child.id();
             let mut exit = Box::pin(async move { child.wait().await.ok() });
             let mut status = None;
+            let mut leftovers = None;
+            let wait_for_leftovers = steps.is_some();
+            let reap = || {
+                live.mark_reaped();
+                harness::end_launch_leftovers(pid, run.clone(), wait_for_leftovers)
+            };
             let mut drained_by = None;
             let mut reader = lines::Lines::new(BufReader::new(stdout), lines::MAX_LINE, thread_id.clone());
             let mut buffer = Vec::new();
             let mut last_line = tokio::time::Instant::now();
             loop {
-                let quiet = live.protocol().quiet_after();
+                let wake = live.protocol().wake_at(last_line);
                 tokio::select! {
+                    saved = this.flush_context_when_due(&thread_id, &live) => {
+                        if let Err(error) = saved {
+                            eprintln!("nexus-workbench: {thread_id}: {error}");
+                        }
+                    }
                     () = billing.tick(&live) => {}
+                    () = live.protocol_wake.notified() => {}
                     // Raw lines, decoded leniently: one bad byte must not stop the reading, or the agent blocks on a
                     // full pipe. A line cut off by another branch stays in `buffer`, and the next read goes on with it.
                     read = reader.next(&mut buffer) => {
@@ -7559,7 +7940,7 @@ impl Workbench {
                         this.notice_turn_begun(&thread_id, &live);
                         buffer.clear();
                     }
-                    () = tokio::time::sleep_until(last_line + quiet.unwrap_or_default()), if quiet.is_some() => {
+                    () = tokio::time::sleep_until(wake.unwrap_or(last_line)), if wake.is_some() => {
                         let outs = live.read_output(None);
                         for out in outs {
                             if let Err(error) = this.handle(&thread_id, &live, out) {
@@ -7574,9 +7955,7 @@ impl Workbench {
                         // Set before the Gateway call in `finish`, which can take a while: a stop's escalation must
                         // not signal a pid the system may already have given to another process. The grant goes
                         // with it: a process the agent left behind keeps its token, and no call from it is taken.
-                        live.mark_reaped();
-                        process::end_leftovers(pid);
-                        run_mark::end_run(run.clone());
+                        leftovers = reap();
                         drained_by = Some(tokio::time::Instant::now() + process::DRAIN);
                     }
                     () = tokio::time::sleep_until(drained_by.unwrap_or_else(tokio::time::Instant::now)),
@@ -7587,12 +7966,17 @@ impl Workbench {
                 Some(status) => status,
                 None => {
                     let status = exit.await;
-                    live.mark_reaped();
-                    process::end_leftovers(pid);
-                    run_mark::end_run(run.clone());
+                    leftovers = reap();
                     status
                 }
             };
+            if let Some(leftovers) = leftovers {
+                let _ = leftovers.await;
+            }
+            drop(steps);
+            drop(startup_directory);
+            #[cfg(feature = "vibe")]
+            drop(vibe_instructions);
             this.finish(&thread_id, &live, exit_of(status), started).await;
             let _ = exited_tx.send(true);
         });
@@ -7615,15 +7999,35 @@ impl Workbench {
         Ok(())
     }
 
-    /// An agent spawned that nothing will read: killed and waited for, and the Nexus session its launch opened ended.
-    async fn end_unread(&self, thread_id: &str, live: &Live, mut child: tokio::process::Child, started: Instant) {
-        let run = live.state().local_run.take();
-        drop(run);
-        process::kill(child.id());
-        let (exit_code, signal) = exit_of(child.wait().await.ok());
-        // Before the Gateway call below, as the read loop does: a stop's escalation must not signal a pid the system
-        // may already have given to another process.
+    // A spawned child that cannot be used must still be reaped before dropping its steps.
+    async fn reap_unread(
+        live: &Live,
+        mut child: tokio::process::Child,
+        run: &run_mark::RunMark,
+        steps: Option<Box<dyn harness::LaunchSteps>>,
+    ) -> (i32, Option<String>) {
+        let local = live.state().local_run.take();
+        drop(local);
+        let pid = child.id();
+        process::kill(pid);
+        let end = exit_of(child.wait().await.ok());
         live.mark_reaped();
+        if steps.is_some()
+            && let Some(leftovers) = harness::end_launch_leftovers(pid, run.clone(), true)
+        {
+            let _ = leftovers.await;
+        }
+        drop(steps);
+        end
+    }
+
+    async fn end_unread(
+        &self,
+        thread_id: &str,
+        live: &Live,
+        (exit_code, signal): (i32, Option<String>),
+        started: Instant,
+    ) {
         let session = live.state().nexus_session.take();
         if let Some(session) = session {
             if let Err(error) = self.store().close_session(&session) {
@@ -7659,11 +8063,45 @@ impl Workbench {
         live: &Arc<Live>,
         nexus_session: Option<String>,
         exited: &watch::Sender<bool>,
+        steps: Option<Box<dyn harness::LaunchSteps>>,
     ) -> Result<bool> {
+        drop(steps);
         live.state().nexus_session = nexus_session;
         self.finish(thread_id, live, (0, None), Instant::now()).await;
         let _ = exited.send(true);
         Ok(false)
+    }
+
+    async fn flush_context_when_due(&self, thread_id: &str, live: &Live) -> Result<()> {
+        let deadline = if live.context_from_usage_update {
+            let state = live.state();
+            state
+                .unwritten
+                .and(state.usage_written)
+                .map(|written| written + USAGE_EVERY)
+        } else {
+            None
+        };
+        let Some(deadline) = deadline else {
+            return std::future::pending().await;
+        };
+        tokio::time::sleep_until(deadline.into()).await;
+        self.flush_usage(thread_id, live)
+    }
+
+    fn flush_usage(&self, thread_id: &str, live: &Live) -> Result<()> {
+        let (due, touch) = {
+            let state = &mut *live.state();
+            let touch = !live.context_from_usage_update || state.has_open_turn();
+            (
+                usage_due(&mut state.unwritten, &mut state.usage_written, None, Instant::now()),
+                touch,
+            )
+        };
+        if let Some(due) = due {
+            self.change_at(thread_id, touch, |record| due.apply(record))?;
+        }
+        Ok(())
     }
 
     fn handle(&self, thread_id: &str, live: &Live, out: Out) -> Result<()> {
@@ -7676,7 +8114,7 @@ impl Workbench {
 
         // An answer to our own request about a task is not the agent at work: an output view that keeps reading must
         // not keep an idle agent alive.
-        if !matches!(out, Out::Answered { .. } | Out::Observe(_)) {
+        if !matches!(out, Out::Answered { .. } | Out::Observe(_) | Out::ContextUsage { .. }) {
             live.state().last_activity = Instant::now();
         }
         match out {
@@ -7721,13 +8159,7 @@ impl Workbench {
                     self.change(thread_id, |_| {})?;
                 }
                 // Calls' cost and context held back (`usage_due`) go out with the next event a second on.
-                let due = {
-                    let state = &mut *live.state();
-                    usage_due(&mut state.unwritten, &mut state.usage_written, None, Instant::now())
-                };
-                if let Some(due) = due {
-                    self.change(thread_id, |record| due.apply(record))?;
-                }
+                self.flush_usage(thread_id, live)?;
                 // A task's report goes through the book, which may hold it or drop it; tool rows tell it whose work
                 // shows in the log. Held progress now due goes first.
                 let (held, event, agent_ended) = {
@@ -7791,6 +8223,7 @@ impl Workbench {
                     tool,
                     input,
                     parent,
+                    feature,
                     ..
                 } = &event
                 {
@@ -7804,29 +8237,32 @@ impl Workbench {
                         return self.outs(thread_id, live, outs);
                     }
                     let asked = Asked {
+                        deny_only: !tool_rows::can_allow_request(tool, input, feature.as_deref()),
                         tool: tool.clone(),
                         input: input.clone(),
                         owner: parent.clone(),
                         tool_use_id: tool_use_id.clone(),
                         at: now_ms(),
+                        ui: None,
                     };
                     // A one-time answer carries no permission rules.
-                    let unasked = self.record(thread_id).is_ok_and(|record| {
-                        let mut state = live.state();
-                        let LiveState {
-                            terminal_review_due,
-                            grant,
-                            ..
-                        } = &mut *state;
-                        driver::answers_ask(live.agent, record.summary.permission_mode, &asked.tool)
-                            || terminal::defer_review(
+                    let unasked = !asked.deny_only
+                        && self.record(thread_id).is_ok_and(|record| {
+                            let mut state = live.state();
+                            let LiveState {
                                 terminal_review_due,
-                                grant.as_ref(),
-                                live.agent,
-                                record.summary.permission_mode,
-                                &asked,
-                            )
-                    });
+                                grant,
+                                ..
+                            } = &mut *state;
+                            driver::answers_ask(live.agent, record.summary.permission_mode, &asked.tool)
+                                || terminal::defer_review(
+                                    terminal_review_due,
+                                    grant.as_ref(),
+                                    live.agent,
+                                    record.summary.permission_mode,
+                                    &asked,
+                                )
+                        });
                     if unasked {
                         let say = Say::Allow {
                             request_id: request_id.clone(),
@@ -7983,6 +8419,20 @@ impl Workbench {
                     self.quiet_if_tripped(thread_id);
                 }
             }
+            Out::ContextUsage { used, size } => {
+                {
+                    let mut state = live.state();
+                    let total = state.base_cost + state.confirmed + state.estimate;
+                    let held = state.unwritten.get_or_insert(Unwritten {
+                        total,
+                        context: None,
+                        window: None,
+                    });
+                    held.context = used.or(held.context);
+                    held.window = size.or(held.window);
+                }
+                self.flush_usage(thread_id, live)?;
+            }
             Out::Call { model, usage, parent } => {
                 if parent.is_none() && live.state().connection.model.as_ref() != Some(&model) {
                     live.state().connection.model = Some(model.clone());
@@ -7994,12 +8444,12 @@ impl Workbench {
                 }
                 let held = live.state().book.due(Some(Instant::now()));
                 self.append_held(thread_id, live, held);
-                let cost = if live.saved_provider && live.agent.coding() == Some(nexus_agents::Agent::Opencode) {
-                    0.0
-                } else {
-                    self.inner.host.price(&model, &usage).unwrap_or(0.0)
+                let cost = match live.agent.coding() {
+                    Some(nexus_agents::Agent::Vibe) => 0.0,
+                    Some(nexus_agents::Agent::Opencode) if live.saved_provider => 0.0,
+                    _ => self.inner.host.price(&model, &usage).unwrap_or(0.0),
                 };
-                let context = parent.is_none().then_some(
+                let context = (parent.is_none() && !live.context_from_usage_update).then_some(
                     usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens + usage.output_tokens,
                 );
                 let due = {
@@ -8061,6 +8511,29 @@ impl Workbench {
             Out::TurnQueued(queued) => self.reserve_turn(thread_id, live, queued)?,
             Out::NoticeInjected { text } => self.notice_injected(thread_id, live, &text),
             Out::Busy(busy) => live.state().busy = Some(busy),
+            Out::OwnTurnStarted => self.begin_own_turn(thread_id, live)?,
+            Out::OwnTurnResult {
+                duration_ms,
+                error,
+                interrupted,
+            } => {
+                if live.state().turns.front().is_some_and(|turn| turn.started_by_agent) {
+                    return self.handle(
+                        thread_id,
+                        live,
+                        Out::Result {
+                            duration_ms,
+                            error,
+                            interrupted,
+                            total_cost_usd: None,
+                            context_window: None,
+                        },
+                    );
+                }
+                if let Some(error) = error {
+                    self.append_from(thread_id, live, WbEvent::notice(error))?;
+                }
+            }
             Out::Result {
                 total_cost_usd,
                 duration_ms: _,
@@ -8088,7 +8561,20 @@ impl Workbench {
                 let interrupted = interrupted
                     || (automatic && (self.message_refusal(thread_id).is_some() || self.tripped(thread_id)));
                 let mut cleared_halt = false;
-                let (turn, interrupted, turn_cost, total, next, first, written, expired, cursor, unwritten, parked) = {
+                let (
+                    turn,
+                    interrupted,
+                    turn_cost,
+                    total,
+                    next,
+                    first,
+                    written,
+                    expired,
+                    cursor,
+                    unwritten,
+                    parked,
+                    kept,
+                ) = {
                     let mut state = live.state();
                     let Some(mut turn) = state.turns.pop_front() else {
                         return Ok(());
@@ -8117,6 +8603,12 @@ impl Workbench {
                         state.cut_short = true;
                     }
                     let cursor = state.cursor.take();
+                    // The turn failed: what waits behind it would fail too, or go on from work that is not there.
+                    let kept = if error.is_some() && !interrupted {
+                        self.take_line(thread_id, &mut state)
+                    } else {
+                        Vec::new()
+                    };
                     // The person is rewriting a queued message: the queue waits for it (`queue_hold.rs`).
                     let parks = queue_hold::parks(&state);
                     let can_send = state.can_send_input();
@@ -8133,7 +8625,7 @@ impl Workbench {
                             .front_mut()
                             // A stopping run cannot send a held input. Keep it for the unread notice in `finish`.
                             .filter(|turn| can_send || turn.held.is_none())
-                            .map(|t| (t.id.clone(), t.seq, t.held.take(), t.parked_for_notice))
+                            .map(|t| (t.id.clone(), t.seq, t.held.take(), t.parked))
                     };
                     state.paused = state.turns.front().is_some_and(|turn| turn.held.is_some());
                     // The person's message queued behind it begins: an Interrupt since it was sent holds no longer. Not
@@ -8193,6 +8685,7 @@ impl Workbench {
                         cursor,
                         unwritten,
                         parked,
+                        kept,
                     )
                 };
                 self.decline_unanswered_steers(thread_id, live, &turn.id);
@@ -8267,6 +8760,7 @@ impl Workbench {
                     for seq in parked {
                         self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: true })?;
                     }
+                    self.keep(thread_id, &kept)?;
                     self.record_watch_turn(thread_id, live, Some(&turn))?;
                     self.end_main_replies(thread_id, live);
                     // The same words as the turn's error, inside the turn: the screen shows them once, as a quiet line.
@@ -8352,11 +8846,14 @@ impl Workbench {
                 sent?;
             }
             Out::Ack { request_id, error } => {
+                // From here to its save: `configure_session` reads the setting once no change waits.
+                let status = live.status_lock();
                 let change = live.state().changes.remove(&request_id);
                 match (error.filter(|_| request_id != "init"), change) {
                     // Refused: nothing to save, but the session is shown again (a newer `updated_at`) without the
                     // change it showed as pending, so it reads the value in force.
                     (Some(error), change) => {
+                        drop(status);
                         // The agent's own words are protocol text ("Invalid model", "busy"): the log keeps them.
                         eprintln!("nexus-workbench: {thread_id}: the agent refused a setting change: {error}");
                         let text =
@@ -8364,7 +8861,7 @@ impl Workbench {
                         self.append_from(thread_id, live, WbEvent::notice(text))?;
                         self.change(thread_id, |_| {})?;
                     }
-                    (None, Some((n, change))) => self.accepted(thread_id, live, n, change)?,
+                    (None, Some((n, change))) => self.accepted(thread_id, live, status, n, change)?,
                     (None, None) => {}
                 }
             }
@@ -8419,8 +8916,15 @@ impl Workbench {
                 self.quiet_if_tripped(thread_id);
             }
             Out::Reply(line) => live.send(line),
-            Out::Close => {
-                live.state().explained = true;
+            Out::ProtocolWake => live.protocol_wake.notify_one(),
+            Out::Close | Out::Terminate => {
+                let mut state = live.state();
+                state.explained = true;
+                if !state.reaped
+                    && (matches!(out, Out::Terminate) || (live.kills_when_closed_early && !state.initialized))
+                {
+                    process::kill(state.pid);
+                }
                 let _ = live.tx.send(Input::Close);
             }
             Out::Cursor(at) => {
@@ -8551,6 +9055,7 @@ impl Workbench {
             // First: no call from this run is taken from here on.
             state.grant = None;
             state.done = true;
+            self.remember_words(thread_id, state.turns.iter());
             state.steered_notices = Default::default();
             // Whoever waits for an answer about a task hears the agent stopped.
             state.task_asks.clear();
@@ -8625,6 +9130,11 @@ impl Workbench {
                 // A refused steer's reserved turn has no sequence; `steering` already counts its message.
                 .filter_map(|turn| turn.seq.filter(|_| turn.person_input)),
         );
+        let after_stop = turns
+            .iter()
+            .find(|turn| turn.after_stop && turn.held.is_some())
+            .and_then(|turn| turn.seq)
+            .filter(|_| stop == Some(StopReason::Stop));
         let resent_seq = resend.as_ref().map(resume_recovery::Resend::seq);
         // A resume that exits before initialization can lose the prompt after it left the input queue.
         let retry_unread = usize::from(
@@ -8632,7 +9142,6 @@ impl Workbench {
         );
         let mut unread: Vec<i64> = unread.filter(|&seq| Some(seq) != resent_seq).collect();
         unread.sort_unstable();
-        let unanswered = unread.len();
         // A run that started, then crashed in a turn the person did not stop: the turn resumes by itself, and the
         // messages it never read follow ([`restart_resume::should_resume_crash`]). Only a crash of the resumed turn,
         // soon after, shows the error.
@@ -8641,7 +9150,7 @@ impl Workbench {
             && spawned
             && !explained
             && resend.is_none()
-            && (mid_turn || unanswered > 0)
+            && (mid_turn || !unread.is_empty())
             && self.crash_resume_due(thread_id);
         // The crash notice's row, once logged: the resumed turn goes in under it.
         let mut crash_notice = None;
@@ -8674,6 +9183,8 @@ impl Workbench {
                     },
                 )?;
             }
+            // The agent never read these: they wait (`kept_line`). A crash that resumes takes them back into its line.
+            self.keep(thread_id, &unread)?;
             if let Some(turn) = turns.first().filter(|_| had_turn) {
                 self.record_watch_turn(thread_id, live, Some(turn))?;
                 self.append_from(
@@ -8701,17 +9212,6 @@ impl Workbench {
                 .filter_map(|turn| turn.seq.filter(|seq| !turn.person_input && Some(*seq) != resent_seq))
             {
                 self.restore_inbox_prompt(thread_id, seq)?;
-            }
-            if !crash_resume {
-                // A host that resumes cut turns keeps what it owed past its own stop: its next start sends them
-                // (`queued_turns`). Otherwise they are dropped here.
-                let kept = if stop == Some(StopReason::Quit) && self.config().resume_cut_turns {
-                    self.owed_among(thread_id, &unread)?.len()
-                } else {
-                    self.drop_owed(thread_id, &unread)?;
-                    0
-                };
-                self.unread(thread_id, unanswered - kept, "The agent stopped before it read")?;
             }
             // A resume that goes on from Nexus's copy says so instead (`restart_unresumed`). A crash that resumes keeps
             // its notice's row: the resumed turn goes in under it (`resume_crashed_turn`).
@@ -8786,7 +9286,8 @@ impl Workbench {
         if let Err(error) = result {
             eprintln!("nexus-workbench: {thread_id}: {error}");
             if !reseeded {
-                if let Err(error) = self.unread(thread_id, retry_unread, "The agent stopped before it read") {
+                let again = resent_seq.filter(|_| retry_unread > 0);
+                if let Err(error) = self.keep(thread_id, again.as_slice()) {
                     eprintln!("nexus-workbench: {thread_id}: {error}");
                 }
                 if let Some(seq) = resent_seq
@@ -8874,21 +9375,14 @@ impl Workbench {
         {
             admission.keep();
         }
-        if crash_resume && let Some(notice) = crash_notice {
-            self.resume_crashed_turn(thread_id, unread, notice);
+        if let Some(seq) = after_stop
+            && let Err(error) = self.send_kept(thread_id, seq)
+        {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
         }
-    }
-
-    /// Says that the agent never read the person's last `count` messages, if any; `lead` says why ("The agent
-    /// stopped before it read").
-    fn unread(&self, thread_id: &str, count: usize, lead: &str) -> Result<()> {
-        let text = match count {
-            0 => return Ok(()),
-            1 => format!("{lead} your last message. Send it again to continue."),
-            n => format!("{lead} your last {n} messages. Send them again to continue."),
-        };
-        self.append(thread_id, WbEvent::notice(text))?;
-        Ok(())
+        if crash_resume && let Some(notice) = crash_notice {
+            self.resume_crashed_turn(thread_id, notice);
+        }
     }
 
     /// Answers an approval. `suggestion` picks one of the agent's "always allow" suggestions (for `allowSession`);
@@ -8968,6 +9462,9 @@ impl Workbench {
         mut remember: Option<Value>,
         answers: Option<Map<String, Value>>,
     ) -> Result<()> {
+        if let Some(answered) = self.answer_as_permission(thread_id, request_id, decision) {
+            return answered;
+        }
         // The agent stopped before the answer came: its request ended with it, and the next message resumes the
         // session. An answer to nothing is not the person's mistake, so it does nothing and says nothing.
         let Some(live) = self.live(thread_id) else {
@@ -8980,6 +9477,9 @@ impl Workbench {
                 return Ok(());
             }
             let asked = state.pending.get(request_id).ok_or(no_request)?;
+            if asked.deny_only && matches!(decision, Decision::Allow | Decision::AllowSession) {
+                return Err(INCOMPLETE_APPROVAL_ERROR.into());
+            }
             let terminal =
                 live.agent == SessionAgent::Claude && orchestra::claude_terminal_operation(&asked.tool).is_some();
             (asked.input.clone(), terminal)
@@ -9061,14 +9561,13 @@ impl Workbench {
 
     /// Saves `change`, from the line numbered `n`, which the agent accepted. Saved only now: the session never shows a
     /// mode the running agent does not have. Not over a mode an answer sent after it saved already: the agent read
-    /// that one last.
-    fn accepted(&self, thread_id: &str, live: &Live, n: u64, change: Change) -> Result<()> {
+    /// that one last. `status` is the lock of `live`.
+    fn accepted(&self, thread_id: &str, live: &Live, status: MutexGuard<'_, ()>, n: u64, change: Change) -> Result<()> {
         let mode = if let Change::Mode(mode) = change {
             Some(mode)
         } else {
             None
         };
-        let status = live.status_lock();
         if live.state().newer(n, &change) {
             // An accepted setting does not report its resolved runtime value. Drop the older
             // observation until a new init or model call reports it; keep the saved choice separate.
@@ -9173,14 +9672,15 @@ impl Workbench {
     /// time, it is stopped. The session is halted until the person writes to it ([`linked::halts`]): it takes no
     /// result message, and a turn its agent starts on its own ends at once. The sessions below it are untouched.
     ///
-    /// Only the turn under way stops. The person's message queued behind it runs as the next turn, and its turn lifts
-    /// the halt as it begins; a second Interrupt stops that turn too.
+    /// The person's messages behind the turn wait until the person goes on (`kept_line`). A message sent after the
+    /// Interrupt goes on: it runs once the turn has ended, and its turn lifts the halt as it begins.
     pub fn interrupt(&self, thread_id: &str) -> Result<()> {
         // The turn is interrupted whether or not the halt could be saved; that error is said after.
         let halted = self.halt_for_interrupt(thread_id);
+        let kept = self.keep_line(thread_id);
         self.stop_turn(thread_id, InterruptSource::Person)?;
         self.emit_summary(thread_id);
-        halted
+        halted.and(kept)
     }
 
     /// Stops one task of the running agent: a sub-agent or a background command (`wb_task_stop`). Claude Code also stops
@@ -9349,10 +9849,11 @@ impl Workbench {
     /// process it reaches stopped, its own at least, and is said after. Idle, Move, Restart and Quit stop a process
     /// without this.
     pub fn stop(&self, thread_id: &str) -> Result<()> {
+        let kept = self.keep_line(thread_id);
         let stopped = self.stop_tree(thread_id, Some(linked::Halt::Person));
         // Each halt shows on its session's chip: one that was not running changes no status, so nothing else shows it.
         self.emit_tree(thread_id);
-        stopped.map(|_| ())
+        stopped.and(kept)
     }
 
     /// Restarts the agent: ends its process as [`Self::stop`] does, so the next message starts a new one that resumes
@@ -9433,6 +9934,7 @@ impl Workbench {
         drop(run);
         // Still starting: `start` sees the stop before it spawns the agent, or as it stores the pid, and ends the run.
         if !spawned {
+            live.launch_stop.notify_one();
             return Some(false);
         }
         if busy {
@@ -9477,9 +9979,19 @@ impl Workbench {
     }
 
     pub fn update(&self, thread_id: &str, patch: ThreadPatch) -> Result<ThreadSummary> {
+        self.update_with_archiver(thread_id, patch, None)
+            .map(|updated| updated.summary)
+    }
+
+    fn update_with_archiver(
+        &self,
+        thread_id: &str,
+        patch: ThreadPatch,
+        archiver: Option<&str>,
+    ) -> Result<UpdatedThread> {
         let gate = self.settings_gate(thread_id);
         let _guard = gate.lock().unwrap_or_else(|p| p.into_inner());
-        self.update_inner(thread_id, patch)
+        self.update_inner(thread_id, patch, archiver)
     }
 
     fn settings_gate(&self, id: &str) -> Arc<Mutex<()>> {
@@ -9490,7 +10002,7 @@ impl Workbench {
         gate
     }
 
-    fn update_inner(&self, thread_id: &str, patch: ThreadPatch) -> Result<ThreadSummary> {
+    fn update_inner(&self, thread_id: &str, patch: ThreadPatch, archiver: Option<&str>) -> Result<UpdatedThread> {
         let mut patch = patch;
         let before = self.record(thread_id)?.summary;
         if let Some(model) = &patch.model
@@ -9575,6 +10087,17 @@ impl Workbench {
         // A running agent gets the change first; the session saves it once the agent accepts it (see `Out::Ack`), or
         // when the agent ends without answering (`finish`). An agent on its way out gets nothing: saved now.
         let live = self.live(thread_id);
+        #[cfg(feature = "vibe")]
+        if patch
+            .model
+            .as_ref()
+            .is_some_and(|model| model.as_deref().is_none_or(str::is_empty))
+            && live
+                .as_ref()
+                .is_some_and(|live| live.agent == SessionAgent::Vibe && live.state().can_send_input())
+        {
+            return Err(acp::LIVE_DEFAULT_MODEL_REFUSAL.into());
+        }
         if let Some(live) = &live {
             if let Some(mode) = patch.permission_mode
                 && self.tell_change(thread_id, live, Change::Mode(mode), |request| Say::Mode {
@@ -9687,9 +10210,11 @@ impl Workbench {
         drop(status);
         // A running agent's mode is marked when it accepts it (`accepted`); this one was saved at once.
         self.mark_mode(thread_id, mode_was, &summary)?;
-        if archiving {
-            self.on_archived(&summary);
-        }
+        let expired_message_ids = if archiving {
+            self.on_archived(&summary, archiver)
+        } else {
+            Vec::new()
+        };
         // Dormant now: nothing of it runs on (`rest`).
         if (archiving || settling) && summary.dormant() {
             self.put_to_rest(&summary);
@@ -9706,7 +10231,10 @@ impl Workbench {
             self.lower_descendants(thread_id, mode);
         }
         self.forward_name(thread_id, renamed);
-        Ok(summary)
+        Ok(UpdatedThread {
+            summary,
+            expired_message_ids,
+        })
     }
 
     /// A name the store accepted reaches a running Claude Code as its own `/rename` (`Say::Rename`): no turn, no cost.
@@ -9755,13 +10283,13 @@ impl Workbench {
         }
     }
 
-    fn on_archived(&self, summary: &ThreadSummary) {
-        // Messages waiting for it never go out: they expire, and their senders are told (`linked::inbox`).
-        self.expire_inbox_of(&summary.id, linked::inbox::frame::Expiry::Archived);
+    fn on_archived(&self, summary: &ThreadSummary, archiver: Option<&str>) -> Vec<i64> {
+        let expired_message_ids = self.expire_inbox_of(&summary.id, linked::inbox::frame::Expiry::Archived, archiver);
         self.forget_held_end(&summary.id);
         self.drop_checkpoints(summary);
         self.forget_transcripts(&summary.id);
         self.fire_hooks(hooks::Fire::archived(summary));
+        expired_message_ids
     }
 
     /// Deletes an archived session's checkpoint refs from its project's repository (a worktree shares them), so they
@@ -9975,6 +10503,7 @@ struct Unwritten {
     total: f64,
     /// The latest main-agent call's context (a sub-agent's calls leave it as it was).
     context: Option<u64>,
+    window: Option<u64>,
 }
 
 impl Unwritten {
@@ -9982,6 +10511,9 @@ impl Unwritten {
         record.summary.cost_usd = self.total;
         if let Some(context) = self.context {
             record.summary.context_tokens = Some(context);
+        }
+        if let Some(window) = self.window {
+            record.summary.context_window = Some(window);
         }
     }
 }
@@ -10039,7 +10571,11 @@ fn usage_due(
     now: Instant,
 ) -> Option<Unwritten> {
     if let Some((total, context)) = call {
-        let held = unwritten.get_or_insert(Unwritten { total, context: None });
+        let held = unwritten.get_or_insert(Unwritten {
+            total,
+            context: None,
+            window: None,
+        });
         held.total = total;
         if context.is_some() {
             held.context = context;
@@ -10121,6 +10657,9 @@ fn exit_of(status: Option<std::process::ExitStatus>) -> (i32, Option<String>) {
 }
 
 #[cfg(all(test, unix))]
+mod launch_steps_tests;
+
+#[cfg(all(test, unix))]
 mod local_run_tests;
 
 #[cfg(test)]
@@ -10129,7 +10668,7 @@ mod saved_provider_tests;
 #[cfg(test)]
 mod project_links_while_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "core-test-support"))]
 mod test_live;
 
 #[cfg(test)]
@@ -10234,7 +10773,8 @@ mod tests {
             first,
             Some(Unwritten {
                 total: 1.0,
-                context: Some(10)
+                context: Some(10),
+                window: None,
             })
         );
         // Held back within the second; a sub-agent's call keeps the main context.
@@ -10253,7 +10793,8 @@ mod tests {
             due,
             Some(Unwritten {
                 total: 3.0,
-                context: Some(20)
+                context: Some(20),
+                window: None,
             })
         );
         // Nothing held: nothing due, and the clock does not move.

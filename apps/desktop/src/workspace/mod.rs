@@ -63,6 +63,7 @@ mod cloud_slept;
 mod cloud_stale_tests;
 mod cloud_start_account;
 mod cloud_starts;
+mod cloud_unmade;
 mod cloud_view;
 pub(crate) use crate::ui::code_block;
 mod code_dock;
@@ -80,7 +81,6 @@ mod agent_project_create;
 #[cfg(test)]
 mod agent_project_create_tests;
 mod controlled_from;
-mod diff_fold;
 mod gateway_chat;
 mod gateway_groups;
 mod gateway_pick;
@@ -148,6 +148,7 @@ mod auto_preview;
 mod auto_route_preview;
 pub(crate) mod browser_detach;
 mod cloud_outgoing;
+mod cloud_unsent;
 mod code_session;
 #[cfg(test)]
 mod code_start_tests;
@@ -196,10 +197,9 @@ mod file_open;
 mod file_picker;
 pub(crate) mod find_bar;
 pub(crate) mod find_query;
-mod find_reveal;
 mod floating_dock;
 use crate::ui::folder_motion;
-mod foot_fade;
+use crate::ui::foot_fade;
 mod fork_points;
 #[cfg(test)]
 mod fork_tests;
@@ -346,6 +346,7 @@ mod session_export;
 pub(crate) mod session_keys;
 mod session_menu;
 mod session_menu_offer;
+mod session_menu_restart;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use first_connection::tests as first_connection_tests;
 #[cfg(test)]
@@ -363,6 +364,7 @@ mod chat_voice;
 mod queued_edit;
 mod restart_prompt;
 mod revoked_notice;
+mod schedule_card;
 use nexus_desktop_sidebar::section_pick;
 mod session_drag;
 mod session_drag_edge;
@@ -416,6 +418,7 @@ mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_host;
 mod sidebar_machines;
+mod sidebar_schedules;
 // The sidebar's session marks (`crates/nexus-desktop-ui/src/status_marks.rs`), at their old path.
 use nexus_desktop_composer::status_marks as sidebar_marks;
 mod session_hints;
@@ -830,7 +833,7 @@ pub struct Workspace {
     models_page: models_view::ModelsState,
     /// The page being opened and the versions seen of each page (`page_opening.rs`).
     page_open: page_opening::PageOpening,
-    inbox_state: inbox_view::InboxState,
+    inbox_state: nexus_desktop_inbox::state::InboxState,
     docs: docs_view::DocsState,
     issues: issues_view::IssuesState,
     /// Where the person has been, and where in that list they are (Back and Forward).
@@ -1013,7 +1016,15 @@ impl Workspace {
                 cx.notify();
             }),
             // A resize closes the cite toolbar over a selection (`cite_selection.rs`).
-            cx.observe_window_bounds(window, |this, window, cx| this.cite_window_changed(window, cx)),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                // A new text size moves the head's icons (`zoom::set`), and the traffic lights go with them.
+                #[cfg(target_os = "macos")]
+                if !this.panel {
+                    window
+                        .set_traffic_light_position(window_head::traffic_lights(crate::frost::INSET, gpui::ui_zoom()));
+                }
+                this.cite_window_changed(window, cx)
+            }),
             // The system went light or dark: the kit follows the choice, which may be System (`apply_kit_theme`).
             cx.observe_window_appearance(window, |this, window, cx| {
                 crate::appearance::seen(window.appearance());
@@ -1053,6 +1064,8 @@ impl Workspace {
                 if crate::cloud::get().is_some() && (this.cloud_ui.on || this.cloud_ui.account.is_some()) {
                     this.load_cloud_account(window, cx);
                 }
+                // A project's setup status can name a step that just finished, such as GitHub.
+                this.projects_reread(cx);
             }),
         );
         subscriptions.push(
@@ -1237,14 +1250,21 @@ impl Workspace {
             while let Some(change) = changes.next().await {
                 // A burst of pushes is read once; streamed text alone only draws the open view again.
                 let mut streamed = change.streamed;
+                // A cloud machine list names no single machine. Keep it through a burst of status changes.
+                let mut list_changed = change.machine.is_empty();
                 while let Ok(change) = changes.try_recv() {
                     streamed &= change.streamed;
+                    list_changed |= change.machine.is_empty();
                 }
                 let changed = this.update(cx, |this, cx| {
                     if streamed {
                         this.sync_stream(cx);
                     } else {
                         this.machines_changed(cx);
+                        if list_changed {
+                            // Gateway may have listed the sessions before their machines arrived.
+                            this.learn_threads(cx);
+                        }
                     }
                 });
                 if changed.is_err() {
@@ -1291,7 +1311,7 @@ impl Workspace {
             window,
             |this, _, event: &sidebar::SidebarEvent, window, cx| this.on_sidebar_event(event, window, cx),
         ));
-        let open_chat = open_chat::OpenChat::new("New chat".into(), cx, |_, cx| cx.notify());
+        let open_chat = open_chat::OpenChat::new("New session".into(), cx, |_, cx| cx.notify());
         let transcripts = pane::Transcripts::new(&this, &center_pane, open_chat.entries_entity(), cx);
         let title_bar = cx.new(|cx| title_bar::TitleBar::new(&this, cx));
         let code_transcript = cx.new(|cx| code_view::CodeTranscript::new(&this, cx));
@@ -1428,7 +1448,7 @@ impl Workspace {
             accounts: Default::default(),
             models_page: models_view::ModelsState::new(window, cx),
             page_open: Default::default(),
-            inbox_state: inbox_view::InboxState::new(),
+            inbox_state: inbox_view::new_state(),
             docs: docs_view::DocsState::new(),
             issues: issues_view::IssuesState::new(),
             journal: navigation::Journal::default(),
@@ -1466,6 +1486,9 @@ impl Workspace {
             onboarding: onboarding::Onboarding::new(cx),
         };
         workspace.side.side_chat_arc = Some(cx.new(|_| side_chat_status::TurningMark));
+        if !panel {
+            sidebar_schedules::watch(cx);
+        }
         if remembered_local
             && matches!(workspace.auth, Auth::Restoring)
             && workspace.gateway.saved_sign_in() == Some(false)
@@ -1655,7 +1678,7 @@ impl Workspace {
                     let prompt = &self.prompts.remote_control_prompt;
                     prompt.update(cx, |prompt, cx| prompt.ask(projects.clone(), signed_in_at, cx));
                     let asks = &self.prompts.control_ask_prompt;
-                    asks.update(cx, |prompt, cx| prompt.watch(projects, cx));
+                    asks.update(cx, |prompt, cx| prompt.watch(projects, signed_in_at, cx));
                 }
                 if let Some(account) = self.account_gateway() {
                     account.list_sessions();
@@ -2027,6 +2050,7 @@ impl Workspace {
                     .shown(&chat.id, chat.messages, self.open_chat.entries(cx));
                 self.chat_open.loading = false;
                 self.scroll.scroll_to_bottom();
+                self.follow_gateway_chat(cx);
                 self.measure_opened(&chat.id, window, cx);
             }
             Event::Opened(Ok(_)) => {}
@@ -2154,7 +2178,7 @@ impl Workspace {
             Event::ChatText(Err(error)) => {
                 self.artifact_failed();
                 self.library.opening = None;
-                let note: SharedString = format!("The chat did not open: {error}").into();
+                let note: SharedString = format!("The session did not open: {error}").into();
                 if !self.library_open_failed(note.clone()) {
                     self.library.note = Some(note);
                 }
@@ -2398,6 +2422,7 @@ impl Workspace {
         self.cloud_panel_follow(cx);
         cloud_saved::SavedStarts::go_on(self);
         cloud_saved::SavedStarts::sync(self);
+        self.place_going_starts();
         self.cloud_ui.codex_pages.open_once(&self.view, cx);
         self.refresh_code(cx);
         cx.notify();
@@ -2608,7 +2633,9 @@ impl Workspace {
     }
 
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ide_active() {
+        if self.compact_settings(window) {
+            self.toggle_settings_nav(window, cx);
+        } else if self.ide_active() {
             self.toggle_ide_explorer(window, cx);
         } else {
             self.toggle_sidebar(cx);
@@ -2658,6 +2685,15 @@ impl Workspace {
             return;
         }
         if self.project_dialog_key(keystroke, window, cx) {
+            return;
+        }
+        // The modal still owns Escape when a control disappears and takes its focus path with it.
+        if let View::Settings(
+            section @ SettingsSection::Page(crate::pages::PageId::Connectors | crate::pages::PageId::ConnectorRules),
+        ) = self.view
+            && let Some((_, Some(page))) = self.settings.shell.views.iter().find(|(id, _)| *id == section)
+            && crate::pages::connector_details_key(page, keystroke, window, cx)
+        {
             return;
         }
         if self.new_bot_key(keystroke, cx) {
@@ -3112,22 +3148,36 @@ impl Workspace {
         side_head: Option<AnyElement>,
         side_maximized: bool,
         show_navigation: bool,
+        compact_settings: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // The head starts and ends `frost::INSET` further in inside the sidebar card (`window_head::head`).
         let ide = self.ide_active();
-        let open = self.sidebar.open && !ide;
-        let head = window_head::head(open, show_navigation, self.sidebar_width()).when(show_navigation, |head| {
+        let open = self.sidebar.open && !ide && !compact_settings;
+        let head = window_head::head(open, show_navigation, self.sidebar_width());
+        // With no traffic lights, the first icon is the head's: over the rail's, whose hairline sets them 1.5 further in.
+        let head = head.when(
+            open && show_navigation && cfg!(not(target_os = "macos")) && crate::paths::new_design(),
+            |head| head.pl(px(window_head::lead(true) + 1.5)),
+        );
+        let head = head.when(show_navigation, |head| {
             head.children(self.render_ide_explorer_toggle(palette, cx))
                 .when(!ide, |head| {
-                    let name = if open { "Hide sidebar" } else { "Show sidebar" };
+                    let name = if open || self.settings.shell.nav_overlay {
+                        "Hide sidebar"
+                    } else {
+                        "Show sidebar"
+                    };
                     head.child(
                         bar_button("toggle-sidebar", Lucide::PanelLeft, palette)
+                            .debug_selector(|| "toggle-sidebar".into())
                             .tip_icon_with(name, move |window, cx| {
                                 Tooltip::new(name).action(&ToggleSidebar, None).build(window, cx)
                             })
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.on_toggle_sidebar(&ToggleSidebar, window, cx)),
+                            ),
                     )
                 })
                 .child(
@@ -3139,7 +3189,7 @@ impl Workspace {
                         })
                         .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
                 )
-                .when(!open, |head| {
+                .when(!open && !compact_settings, |head| {
                     head.child(
                         bar_button("title-new-chat", Lucide::SquarePen, palette)
                             .tip_icon_with("New session", |window, cx| {
@@ -3163,8 +3213,7 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
                 )
         });
-        // The rule under the session and the Workbench is `under_head`'s, beside the sidebar card. The head is
-        // art-free: a screen's art starts under it.
+        // The head is art-free: a screen's art starts under it.
         window_head::bar().child(
             window_head::content()
                 // A double click follows the desktop's setting (`title_bar.rs`), before GPUI Kit's bar maximizes.
@@ -3298,7 +3347,6 @@ impl Render for Workspace {
         let onboarding = matches!(self.auth, Auth::SignedIn) && self.onboarding.active();
         let show_navigation = self.workspace_open() && !onboarding;
         let board = show_navigation && self.org_scope.active_board().is_some();
-        let board_workspace = show_navigation && channels::ChannelsOpen::available(self, cx);
         let (side_pane, side_head) = if show_navigation && !board {
             self.render_side_pane(side_frame, palette, window, cx)
                 .map_or((None, None), |(pane, head)| (Some(pane), head))
@@ -3314,6 +3362,15 @@ impl Render for Workspace {
             self.render_bottom_panel(palette, window, cx)
         };
         let bottom_maximized = self.bottom_maximized();
+        let compact = self.compact_settings(window);
+        if !compact {
+            self.settings.shell.nav_overlay = false;
+        } else if !self.settings.shell.nav_overlay
+            && (self.settings.shell.nav_focus.is_focused(window)
+                || self.settings.shell.query.read(cx).focus_handle(cx).is_focused(window))
+        {
+            window.focus(&self.focus, cx);
+        }
         let mut shows_center = false;
         let body = match self.auth {
             // First-run onboarding, in place of the workspace (`onboarding.rs`).
@@ -3334,7 +3391,6 @@ impl Render for Workspace {
                 .size_full()
                 .child(self.render_sidebar(cx))
                 .child(with_bottom_panel(
-                    palette,
                     side_pane.into_iter().collect(),
                     bottom,
                     bottom_maximized,
@@ -3370,13 +3426,13 @@ impl Render for Workspace {
                 h_flex()
                     .relative()
                     .size_full()
-                    .child(self.render_sidebar(cx))
+                    .when(!compact, |body| body.child(self.render_sidebar(cx)))
                     .child(with_bottom_panel(
-                        palette,
                         std::iter::once(main.into_any_element()).chain(side_pane).collect(),
                         bottom,
                         bottom_maximized,
                     ))
+                    .children(self.settings_nav_overlay(palette, window, cx))
                     .into_any_element()
             }
             Auth::Restoring => self.render_startup_shell(palette),
@@ -3463,7 +3519,7 @@ impl Render for Workspace {
                 foot_fade::paint_ground(window, paint)
             }))
             .when(!onboarding, |root| {
-                root.when(!ide, |root| root.children(self.render_pane_ground(look)))
+                root.when(!ide, |root| root.children(self.render_pane_ground(look, compact)))
                     .child(self.render_backdrop_layer(palette, cx))
                     .when(board, |root| {
                         let solid = palette.solid();
@@ -3473,16 +3529,12 @@ impl Render for Workspace {
                             solid.raised
                         }))
                     })
-                    .when(!ide && !board_workspace, |root| {
-                        root.children(self.render_sidebar_card(look))
-                    })
-                    .when(!ide && board_workspace, |root| {
-                        root.children(self.render_board_sidebar_ground(palette))
-                    })
+                    // The same card for every organization, with or without Board.
+                    .when(!ide && !compact, |root| root.children(self.render_sidebar_card(look)))
             })
             .child(usage::listener(self.panel, &self.view, window))
             .child(crate::selection::release_ends_selection())
-            .child(self.render_title_bar(side_head, side_maximized && !ide, show_navigation, palette, cx))
+            .child(self.render_title_bar(side_head, side_maximized && !ide, show_navigation, compact, palette, cx))
             .children(self.render_offline_strip(palette))
             .child(div().flex_1().min_h(px(0.)).child(body))
             .children(acp_review::retry_card(self, cx).map(|card| self.dock_column().child(card)))
@@ -3674,11 +3726,11 @@ pub(super) fn hairline(palette: Palette) -> Div {
 pub(super) use nexus_desktop_ui::window_head::under_head;
 
 /// [`under_head`] holding `row`, with the bottom panel under it; maximized, the panel alone.
-fn with_bottom_panel(palette: Palette, row: Vec<AnyElement>, panel: Option<AnyElement>, maximized: bool) -> Div {
+fn with_bottom_panel(row: Vec<AnyElement>, panel: Option<AnyElement>, maximized: bool) -> Div {
     let Some(panel) = panel else {
-        return under_head(palette).children(row);
+        return under_head().children(row);
     };
-    under_head(palette).child(
+    under_head().child(
         v_flex()
             .flex_1()
             .min_w(px(0.))

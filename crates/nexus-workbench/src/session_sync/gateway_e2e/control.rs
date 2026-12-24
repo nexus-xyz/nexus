@@ -80,6 +80,7 @@ impl Host for ControlHost {
         use crate::computer::{AgentChoices, Availability, BillingPayer, RouteChoices};
         Box::pin(async move {
             Ok(crate::computer::settings::NativeChoices {
+                installed: agents.clone(),
                 agents: agents
                     .into_iter()
                     .map(|agent| AgentChoices {

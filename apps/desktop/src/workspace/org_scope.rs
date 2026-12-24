@@ -280,7 +280,7 @@ impl Workspace {
         self.projects.clear();
         self.code_list.archived.clear();
         self.code_list.archived_projects.clear();
-        self.inbox_state = inbox_view::InboxState::new();
+        self.inbox_state = inbox_view::new_state();
         self.org_scope.team_presence = Default::default();
         // A rename or a project page still open names the old organization's project.
         self.org_scope.project_ui = Default::default();
@@ -709,6 +709,14 @@ impl Workspace {
             .update(cx, |mode, cx| mode.refresh(gateway, cx));
     }
 
+    /// Read the Gateway's projects again now, after a change they show, such as a setup step done elsewhere.
+    pub(super) fn projects_reread(&mut self, cx: &mut Context<Self>) {
+        let gateway = self.projects_gateway();
+        self.org_scope
+            .projects_mode
+            .update(cx, |mode, cx| mode.reread(gateway, cx));
+    }
+
     /// Gateway mode, and the last read could not reach the Gateway: the offline line, and no writes.
     pub(super) fn projects_offline(&self, cx: &App) -> bool {
         self.org_scope.projects_mode.read(cx).offline()
@@ -746,10 +754,12 @@ impl Workspace {
         // A folder the person put in a project (Import) is linked as their own pick.
         let groups = &self.groups.groups;
         let picks = |local: &str| groups.gateway_link(local).map(str::to_string);
+        let rev = |local: &str| groups.gateway_link_rev(local).unwrap_or(0);
+        let drops = groups.gateway_drops();
         let changed = self
             .org_scope
             .projects_mode
-            .update(cx, |mode, _| mode.link(&self.projects, &picks, folder));
+            .update(cx, |mode, _| mode.link(&self.projects, &picks, &rev, drops, folder));
         // Every call, not only on a change: a sign-in again to the same account restarts the syncs. The syncs run
         // under this sign-in's account handle, and only for links read in the account recorded for it.
         let sign_in = self
@@ -815,28 +825,54 @@ impl Workspace {
             return;
         };
         let rows = link_rows(links.clone(), &self.groups.groups, crate::code::now_ms());
+        let drops = drop_rows(&self.groups.groups);
         let still = self.org_scope.still_writes_for(scope.clone());
         let stayed = self.org_scope.still_writes_for(scope.clone());
-        let answer = runner.set_project_links(scope.clone(), rows, still);
+        let answer = runner.set_project_links(scope.clone(), rows, drops, still);
         cx.spawn(async move |this, cx| {
-            if matches!(answer.await, Ok(Ok(()))) {
-                return;
-            }
+            // A dropped answer (the runner went away) lasts: nothing would take a retry.
+            let passes = match answer.await {
+                Ok(Ok(())) => return,
+                Ok(Err(refusal)) => refusal.passes(),
+                Err(_) => false,
+            };
             let left = !stayed();
             if !left {
-                // Held until the links change: the refusal refreshes the window, which would otherwise send them again
-                // at once, in a loop. A timed retry is a follow-up (#2061).
-                log::warn!("project links: the store didn't take them; written again when they change");
+                // Held: the refusal refreshes the window, which would otherwise send them again at once, in a loop. A
+                // refusal that can clear by itself tries again after a paced wait (`link_retry.rs`).
+                log::warn!("project links: the store didn't take them (passing: {passes})");
             }
-            let _ = this.update(cx, |this, cx| {
+            let armed = this.update(cx, |this, cx| {
                 this.org_scope.projects_mode.update(cx, |mode, _| {
                     if left {
                         // Dropped because the window left: its next links there are written whole.
                         mode.forget_if_sent(&scope, &links);
-                    } else {
-                        mode.mark_unwritten_if_sent(&scope, &links);
+                        return None;
                     }
+                    // Armed only for the links this answer held: a passing answer for older links never arms a retry
+                    // for newer links that a lasting refusal held.
+                    let held = mode.mark_unwritten_if_sent(&scope, &links);
+                    (held && passes)
+                        .then(|| mode.arm_retry(crate::models::link_retry::jitter()))
+                        .flatten()
                 })
+            });
+            let Ok(Some((generation, wait))) = armed else {
+                return;
+            };
+            cx.background_executor().timer(crate::wakeups::pace(wait, cx)).await;
+            // The same account and visit as the write (`still_writes_for`), and the same hold (`release_retry`).
+            if !stayed() {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                let released = this
+                    .org_scope
+                    .projects_mode
+                    .update(cx, |mode, _| mode.release_retry(generation));
+                if released {
+                    this.send_links(None, Some(runner), cx);
+                }
             });
         })
         .detach();
@@ -996,16 +1032,31 @@ fn link_rows(
         .collect()
 }
 
+/// The drops the store gets with the window's links: each folder the groups file took out of its Gateway project, at
+/// its revision (`project_links::replace_automatic`). A drop another window made, or a rename's move brought, reaches
+/// the store this way, not only through the action that made it.
+fn drop_rows(groups: &crate::project_groups::Groups) -> Vec<nexus_workbench::project_links::LinkDrop> {
+    groups
+        .gateway_drops()
+        .into_iter()
+        .map(|(local, rev)| nexus_workbench::project_links::LinkDrop {
+            local_project_id: local,
+            rev: i64::try_from(rev).unwrap_or(i64::MAX),
+        })
+        .collect()
+}
+
 /// Where the window's links go: the runner, which writes them to the store (`project_links`).
 pub(super) trait LinkSink {
-    /// Write `rows` for `scope`, unless `still` says no when the write runs. The answer says whether the store took
-    /// them; a dropped answer is a failure.
+    /// Write `rows` and `drops` for `scope`, unless `still` says no when the write runs. The answer says whether the
+    /// store took them; a dropped answer is a failure.
     fn set_project_links(
         &self,
         scope: String,
         rows: Vec<nexus_workbench::project_links::ProjectLink>,
+        drops: Vec<nexus_workbench::project_links::LinkDrop>,
         still: Box<dyn Fn() -> bool + Send + Sync>,
-    ) -> futures::channel::oneshot::Receiver<Result<(), String>>;
+    ) -> futures::channel::oneshot::Receiver<Result<(), nexus_remote::engine::LinkRefusal>>;
 }
 
 impl LinkSink for crate::code_run::CodeRunner {
@@ -1013,12 +1064,17 @@ impl LinkSink for crate::code_run::CodeRunner {
         &self,
         scope: String,
         rows: Vec<nexus_workbench::project_links::ProjectLink>,
+        drops: Vec<nexus_workbench::project_links::LinkDrop>,
         still: Box<dyn Fn() -> bool + Send + Sync>,
-    ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
-        crate::code_run::CodeRunner::set_project_links(self, scope, rows, still)
+    ) -> futures::channel::oneshot::Receiver<Result<(), nexus_remote::engine::LinkRefusal>> {
+        crate::code_run::CodeRunner::set_project_links(self, scope, rows, drops, still)
     }
 }
 
 #[cfg(test)]
 #[path = "project_store_tests.rs"]
 mod project_store_tests;
+
+#[cfg(test)]
+#[path = "link_retry_tests.rs"]
+mod link_retry_tests;

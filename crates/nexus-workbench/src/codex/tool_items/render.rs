@@ -17,7 +17,13 @@ impl ToolKind {
     pub(in crate::codex) fn calls(self, item: &Value) -> Vec<(String, String, Value)> {
         let id = text(item.get("id"));
         match self {
-            Self::Command => vec![(id, "Bash".into(), json!({"command": command(item)}))],
+            Self::Command => {
+                let mut input = json!({"command": command(item)});
+                if let Some(cwd) = item["cwd"].as_str().filter(|cwd| !cwd.is_empty()) {
+                    input["cwd"] = json!(cwd);
+                }
+                vec![(id, "Bash".into(), input)]
+            }
             Self::FileChange => item
                 .get("changes")
                 .and_then(Value::as_array)

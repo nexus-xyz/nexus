@@ -15,13 +15,14 @@ use crate::connection::{Command, WatchKey};
 #[derive(Debug, Clone, PartialEq)]
 pub enum WatchItem<P> {
     /// The server took the watch, the first time or again after a drop. A session goes on after `after`, up to `head`
-    /// for its stored events. A list starts from its first page.
+    /// for its stored events. A list starts from its first page. A terminal's numbers are its byte cursors.
     Started {
         after: Seq,
         head: Seq,
     },
     Push(P),
-    /// The server has fewer events than the app (`seq_ahead`). Drop the copy of the session: it starts from 0.
+    /// The server has fewer events than the app (`seq_ahead`), or fewer bytes of a terminal. Drop the copy of the
+    /// session, or clear the terminal: it starts from 0.
     Restarted(Box<ErrorObject>),
     /// The last item: the server refused the watch or ended it. Do not watch again unless the person asks.
     Ended(Box<ErrorObject>),

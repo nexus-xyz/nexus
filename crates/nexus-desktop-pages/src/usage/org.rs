@@ -379,7 +379,7 @@ impl UsagePage {
                 .child(kpi(
                     "Shared",
                     ui::count(usage.published()),
-                    "pages, chats and sessions",
+                    "pages and sessions",
                     palette,
                 ))
                 .child(kpi("Pages", ui::count(usage.pages), "with an active share", palette))
@@ -399,7 +399,7 @@ impl UsagePage {
         if usage.published() == 0 {
             return body.child(ui::empty(
                 "Nothing shared in this range",
-                "Pages, chats and coding sessions that people share show here. Opens by members are not recorded.",
+                "Pages and sessions that people share show here. Opens by members are not recorded.",
                 palette,
             ));
         }

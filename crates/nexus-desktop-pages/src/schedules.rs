@@ -1,17 +1,25 @@
-//! Settings › Projects & worktrees › Scheduled sessions (the Nexus app's `schedule-settings.tsx` and
-//! `workbench/schedules.ts`): a prompt that starts a new session on a project at an interval, at a time on chosen days,
-//! or from its webhook. The list shows each one's next run and last runs; the form adds or edits one.
+//! Settings › Schedules (the Nexus app's `schedule-settings.tsx` and `workbench/schedules.ts`): a prompt that starts a
+//! new session on a project at an interval, at a time on chosen days, or from its webhook. The page lists every
+//! schedule, by project, with its state, next run and last runs; the form adds or edits one.
 //!
-//! The schedules live in the Code sessions store, and `nexus-workbench` decides when they run. While this build owns
-//! the store, the list and every change go through the runner's [`Schedules`] commands, and its upkeep starts the runs
-//! (`code_run.rs`). Otherwise the list is read from the store and nothing changes here: the Nexus app runs them.
+//! Every schedule stays in sight, and the person can always turn it off or delete it: whoever added it, on any
+//! project or machine, and whichever app runs it. While this build owns the Code sessions store, the list and every
+//! change go through the runner's [`Schedules`] commands, and its upkeep starts the runs (`code_run.rs`). Otherwise
+//! the list is read from the store, and Turn off and Delete write the store the owner reads at its next tick
+//! (`nexus_workbench::schedules::elsewhere`); turning on, editing and Run now stay with the app that runs them.
 //!
-//! [`Draft`] is the form as data, so the edit flow is tested without a window.
+//! [`Draft`] is the form as data, so the edit flow is tested without a window. [`rows`] holds what a row says.
 //!
 //! Each connected server's and cloud machine's own schedules list below, under the machine's name. The person turns
 //! them on or off, or deletes them, on that machine's host ([`on_machines`]).
+//!
+//! The sidebar and the `schedule.open` app action open the page at one schedule ([`focus_schedule`]): it shows first,
+//! in a card of its own.
 
 mod on_machines;
+pub(crate) mod rows;
+
+use rows::Control;
 
 use std::time::Duration;
 
@@ -23,7 +31,8 @@ use gpui_kit::*;
 use nexus_workbench::driver::label as agent_label;
 use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
 use nexus_workbench::schedules::{
-    DEFAULT_RUNS_PER_DAY, Run, RunStatus, Schedule, ScheduleInput, ScheduleView, Trigger, WebhookSecret, When,
+    DEFAULT_RUNS_PER_DAY, Overlap, RUNS_WHILE_OPEN, Run, RunStatus, Schedule, ScheduleInput, ScheduleView, Trigger,
+    WebhookSecret, When,
 };
 
 use super::desktop_app::{off_thread, owned_note};
@@ -36,7 +45,38 @@ const DAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const AGENTS: [SessionAgent; 2] = [SessionAgent::Claude, SessionAgent::Codex];
 /// How often the list is read again, for the next runs and the last ones (the Nexus app's 30 seconds).
 const REFRESH: Duration = Duration::from_secs(30);
-const READ_ONLY: &str = "The Nexus app runs the schedules while it holds the Code sessions. They are read-only here.";
+const READ_ONLY: &str = "Another Nexus app runs these schedules.";
+/// What the person can still do here while another app runs them.
+const READ_ONLY_CONTROLS: &str =
+    "You can turn a schedule off or delete it here. Turn it on, edit or run it in the app that runs it.";
+
+/// The schedule the page opens at, until the person acts on it or another one is asked for.
+static FOCUS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Open Settings › Schedules at schedule `id`: it shows first. The sidebar's "waiting for you" and `schedule.open`
+/// call this before they open the page.
+pub fn focus_schedule(id: &str) {
+    *FOCUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(id.to_string());
+}
+
+fn focused() -> Option<String> {
+    FOCUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
+/// The person acted on the focused schedule: the page lists it in its place again.
+fn unfocus(id: &str) {
+    let mut focus = FOCUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if focus.as_deref() == Some(id) {
+        *focus = None;
+    }
+}
+
+/// The page: the schedules' own Settings destination.
+pub(super) fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut App) -> Option<AnyView> {
+    let view = cx.new(|cx| SchedulesSection::new(ctx, account, window, cx));
+    view.update(cx, |section, cx| section.load(cx));
+    Some(view.into())
+}
 
 /// `09:30` from minutes after midnight.
 pub(super) fn clock_label(minute: u16) -> String {
@@ -55,7 +95,7 @@ pub(super) fn parse_clock(text: &str) -> Option<u16> {
 }
 
 /// "Every 2 hours", "Mon, Thu at 09:00", "Weekdays at 08:30", "Only when started".
-pub(super) fn describe_when(when: &When) -> String {
+pub fn describe_when(when: &When) -> String {
     const DAY: u32 = 24 * 60;
     match when {
         When::Manual => "Only when started".into(),
@@ -124,10 +164,13 @@ pub(super) fn input_of(schedule: &Schedule) -> ScheduleInput {
         effort: schedule.effort,
         via: schedule.via,
         worktree: schedule.worktree,
+        repo: schedule.repo.clone(),
         when: schedule.when.clone(),
         enabled: schedule.enabled,
         max_runs_per_day: Some(schedule.max_runs_per_day),
         catch_up: schedule.catch_up,
+        overlap: schedule.overlap,
+        timeout_minutes: schedule.timeout_minutes,
     }
 }
 
@@ -157,11 +200,16 @@ pub(super) struct Draft {
     /// Kept as saved: the form does not pick a model or effort, as the Nexus app's does not.
     pub model: Option<String>,
     pub effort: Option<Effort>,
+    /// Kept as saved too: the person or an agent sets them, and the form does not show them.
+    pub overlap: Overlap,
+    pub timeout_minutes: Option<u32>,
     pub mode: PermissionMode,
     pub via: Via,
     pub kind: Kind,
     pub days: Vec<u8>,
     pub worktree: bool,
+    /// In a project that is a folder of repositories, the one each run's worktree comes from.
+    pub repo: Option<String>,
     pub catch_up: bool,
     pub enabled: bool,
     pub title: String,
@@ -180,11 +228,14 @@ impl Draft {
             agent: SessionAgent::Claude,
             model: None,
             effort: None,
+            overlap: Overlap::default(),
+            timeout_minutes: None,
             mode: PermissionMode::Default,
             via: if signed_in { Via::Nexus } else { Via::Subscription },
             kind: Kind::Interval,
             days: vec![1, 2, 3, 4, 5],
             worktree: true,
+            repo: None,
             catch_up: true,
             enabled: true,
             title: String::new(),
@@ -203,9 +254,12 @@ impl Draft {
             agent: schedule.agent,
             model: schedule.model.clone(),
             effort: schedule.effort,
+            overlap: schedule.overlap,
+            timeout_minutes: schedule.timeout_minutes,
             mode: schedule.permission_mode,
             via: schedule.via,
             worktree: schedule.worktree,
+            repo: schedule.repo.clone(),
             catch_up: schedule.catch_up,
             enabled: schedule.enabled,
             title: schedule.title.clone(),
@@ -285,34 +339,49 @@ impl Draft {
             effort: self.effort,
             via: self.via,
             worktree: self.worktree,
+            repo: self.repo.clone(),
             when,
             enabled: self.enabled,
             max_runs_per_day: Some(max_runs_per_day),
             catch_up: self.catch_up,
+            overlap: self.overlap,
+            timeout_minutes: self.timeout_minutes,
         })
     }
 }
 
-/// The store's open projects (id, name) and, when this build does not own it, its schedules for `scope`.
-type Read = Result<(Vec<(String, String)>, Option<Vec<Schedule>>), String>;
+/// The repositories of each open project that is a folder of repositories, by project id.
+type FolderRepos = std::collections::HashMap<String, Vec<String>>;
+
+/// The store's open projects (id, name), the repositories of those that are folders of repositories, and, when this
+/// build does not own the store, its schedules for `scope`.
+type Read = Result<(Vec<(String, String)>, FolderRepos, Option<Vec<Schedule>>), String>;
 
 fn read_store(scope: Option<String>, owned: bool) -> Read {
     let Some(store) = crate::local_store::open()? else {
-        return Ok((Vec::new(), Some(Vec::new())));
+        return Ok((Vec::new(), FolderRepos::new(), Some(Vec::new())));
     };
-    let projects = store
+    let open: Vec<_> = store
         .projects()
         .map_err(|error| error.to_string())?
         .into_iter()
         .filter(|project| !project.archived)
-        .map(|project| (project.id, project.name))
         .collect();
+    let repos = open
+        .iter()
+        .map(|project| {
+            let names = nexus_workbench::folder_repos(std::path::Path::new(&project.path));
+            (project.id.clone(), names)
+        })
+        .filter(|(_, names)| !names.is_empty())
+        .collect();
+    let projects = open.into_iter().map(|project| (project.id, project.name)).collect();
     let schedules = match (owned, scope) {
         (true, _) => None,
-        (false, Some(scope)) => Some(store.schedules(&scope).map_err(|error| error.to_string())?),
+        (false, Some(scope)) => Some(store.listed_schedules(&scope).map_err(|error| error.to_string())?),
         (false, None) => Some(Vec::new()),
     };
-    Ok((projects, schedules))
+    Ok((projects, repos, schedules))
 }
 
 /// The section, a view inside the Projects & worktrees page.
@@ -321,6 +390,8 @@ pub(super) struct SchedulesSection {
     account: Option<Ctx>,
     list: Load<Vec<ScheduleView>>,
     projects: Vec<(String, String)>,
+    /// The repositories of the open projects that are folders of repositories: the form's picker.
+    repos: FolderRepos,
     /// This build owns the store: the list changes here.
     owned: bool,
     note: Option<String>,
@@ -344,6 +415,12 @@ pub(super) struct SchedulesSection {
     /// The servers' and cloud machines' schedules, read on their hosts. Their busy state, problem and confirmation use
     /// [`on_machines::key`].
     on_machines: Vec<on_machines::OnMachine>,
+    /// The store's scope, for Turn off and Delete while another app owns the store.
+    scope: Option<String>,
+    /// This computer's time zone, named beside each next run.
+    zone: String,
+    /// Opens a bot's page: where a schedule that moved to a local bot runs, and is turned off or deleted, now.
+    open_bot: Option<std::rc::Rc<dyn Fn(String, &mut App)>>,
     _refresh: Task<()>,
 }
 
@@ -368,6 +445,7 @@ impl SchedulesSection {
             account,
             list: Load::Loading,
             projects: Vec::new(),
+            repos: FolderRepos::new(),
             owned: false,
             note: None,
             plans: false,
@@ -383,8 +461,16 @@ impl SchedulesSection {
             started: None,
             confirm: None,
             on_machines: Vec::new(),
+            scope: None,
+            zone: nexus_workbench::schedules::to_bots::local_timezone(),
+            open_bot: None,
             _refresh: refresh,
         }
+    }
+
+    /// A next run's time, with this computer's time zone.
+    fn next_at(&self) -> impl Fn(i64) -> String + '_ {
+        |ms| rows::at_in(ms, &Local, &self.zone)
     }
 
     /// Read the list again, once the update that asked for it ends: the page is built inside the workspace's update,
@@ -398,7 +484,12 @@ impl SchedulesSection {
     fn load_now(&mut self, cx: &mut Context<Self>) {
         let access = (self.ctx.code)(cx);
         self.owned = access.schedules.is_some();
-        self.note = (!self.owned).then(|| access.note.unwrap_or_else(|| READ_ONLY.into()));
+        self.scope = access.scope.clone();
+        self.open_bot = access.open_bot.clone();
+        self.note = (!self.owned).then(|| {
+            let who = access.note.unwrap_or_else(|| READ_ONLY.into());
+            format!("{who} {READ_ONLY_CONTROLS}")
+        });
         self.plans = access.plans;
         if !self.owned {
             self.draft = None;
@@ -408,8 +499,9 @@ impl SchedulesSection {
             cx,
             move || read_store(access.scope, owned),
             move |this, read, _| match read {
-                Ok((projects, schedules)) => {
+                Ok((projects, repos, schedules)) => {
                     this.projects = projects;
+                    this.repos = repos;
                     if let Some(schedules) = schedules {
                         this.list = Load::Ready(
                             schedules
@@ -480,6 +572,43 @@ impl SchedulesSection {
             .ok();
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Turn schedule `id` off (`delete` false) or delete it while another app owns the store: in the store file, off
+    /// the UI thread, then read the list again.
+    fn act_elsewhere(&mut self, id: String, delete: bool, cx: &mut Context<Self>) {
+        let Some(scope) = self.scope.clone() else {
+            self.problem = Some((Some(id), "Nexus doesn't know the organization yet. Try again.".into()));
+            cx.notify();
+            return;
+        };
+        self.busy = Some(Some(id.clone()));
+        self.problem = None;
+        self.started = None;
+        let target = id.clone();
+        off_thread(
+            cx,
+            move || {
+                use nexus_workbench::schedules::elsewhere;
+                let store = crate::local_store::open_writing()?.ok_or_else(|| {
+                    "The app that runs these schedules keeps them in its memory. Turn it off there.".to_string()
+                })?;
+                if delete {
+                    elsewhere::delete(&store, &scope, &target)
+                } else {
+                    elsewhere::pause(&store, &scope, &target)
+                }
+            },
+            move |this, done, cx| {
+                this.busy = None;
+                match done {
+                    Ok(()) => unfocus(&id),
+                    Err(problem) => this.problem = Some((Some(id), problem)),
+                }
+                this.load(cx);
+            },
+        );
         cx.notify();
     }
 
@@ -566,7 +695,10 @@ impl SchedulesSection {
         answer(cx, command(schedules), move |this, result, cx| {
             this.busy = None;
             match result {
-                Ok(value) => done(this, value),
+                Ok(value) => {
+                    unfocus(&id);
+                    done(this, value)
+                }
                 Err(problem) => this.problem = Some((Some(id), problem)),
             }
             this.load(cx);
@@ -630,26 +762,7 @@ impl SchedulesSection {
     fn render_row(&self, view: &ScheduleView, cx: &mut Context<Self>) -> Div {
         let palette = palette(cx);
         let schedule = &view.schedule;
-        let project = self
-            .projects
-            .iter()
-            .find(|(id, _)| *id == schedule.project_id)
-            .map_or("A closed project", |(_, name)| name.as_str());
-        let next = match (schedule.enabled, schedule.next_run_at) {
-            (false, _) => "Off".to_string(),
-            (true, Some(next)) => format!("Next: {}", at(next)),
-            (true, None) => "Runs when started".to_string(),
-        };
-        let by = if schedule.created_by.is_some() {
-            " · Added by an agent"
-        } else {
-            ""
-        };
-        let detail = format!(
-            "{project} · {} · {} · {next}{by}",
-            describe_when(&schedule.when),
-            agent_label(schedule.agent)
-        );
+        let detail = rows::detail(schedule, self.next_at());
         let sid = schedule.id.as_str();
         let busy = self.busy.is_some();
         let button = |key: &str, text: &str| -> Stateful<Div> {
@@ -660,88 +773,105 @@ impl SchedulesSection {
             }
         };
         let mut actions = h_flex().flex_wrap().gap(px(6.));
-        if self.owned {
-            let (s, on) = (schedule.clone(), schedule.webhook);
-            let toggle = s.clone();
-            actions = actions
-                .child(
-                    button("toggle", if schedule.enabled { "Turn off" } else { "Turn on" }).when(!busy, |b| {
-                        b.on_click(cx.listener(move |this, _, _, cx| {
-                            let id = toggle.id.clone();
-                            this.act(id.clone(), move |s| s.update(id, toggled), |_, _| {}, cx);
-                        }))
-                    }),
-                )
-                .child(button("run", "Run now").when(!busy, |b| {
-                    let id = s.id.clone();
+        let owned = self.owned;
+        for control in rows::controls(schedule, owned, self.open_bot.is_some()) {
+            let sid_ = schedule.id.clone();
+            let element = match control {
+                // Where it runs now: the bot's page turns its trigger off or deletes it.
+                Control::OpenBot => {
+                    let (open_bot, bot) = (
+                        self.open_bot.clone(),
+                        schedule
+                            .moved
+                            .as_ref()
+                            .map(|moved| moved.bot_id.clone())
+                            .unwrap_or_default(),
+                    );
+                    ui::button(id(&["bot", sid]), "Open where it runs", palette).on_click(move |_, _, cx| {
+                        if let Some(open_bot) = &open_bot {
+                            open_bot(bot.clone(), cx);
+                        }
+                    })
+                }
+                // Another app runs it: the person still turns it off, through the store file.
+                Control::TurnOff if !owned => button("toggle", "Turn off").when(!busy, |b| {
+                    b.on_click(cx.listener(move |this, _, _, cx| this.act_elsewhere(sid_.clone(), false, cx)))
+                }),
+                // Turn off only flips `enabled` (`wb_schedule_pause`): it works whatever the project's state.
+                Control::TurnOff => button("toggle", "Turn off").when(!busy, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| {
-                        let run = id.clone();
+                        let id = sid_.clone();
+                        this.act(id.clone(), move |s| s.pause(id), |_, _| {}, cx);
+                    }))
+                }),
+                Control::TurnOn => button("toggle", "Turn on").when(!busy, |b| {
+                    b.on_click(cx.listener(move |this, _, _, cx| {
+                        let id = sid_.clone();
+                        this.act(id.clone(), move |s| s.update(id, toggled), |_, _| {}, cx);
+                    }))
+                }),
+                Control::RunNow => button("run", "Run now").when(!busy, |b| {
+                    b.on_click(cx.listener(move |this, _, _, cx| {
+                        let run = sid_.clone();
                         this.act(
-                            id.clone(),
+                            sid_.clone(),
                             move |s| s.run_now(run),
                             |this, _| this.started = Some("Started a session. It is in Code.".into()),
                             cx,
                         );
                     }))
-                }))
-                .child(button("edit", "Edit").when(!busy, |b| {
-                    let edit = s.clone();
+                }),
+                Control::Edit => button("edit", "Edit").when(!busy, |b| {
+                    let edit = schedule.clone();
                     b.on_click(cx.listener(move |this, _, window, cx| {
                         this.open_form(Draft::edit(&edit), window, cx);
                     }))
-                }))
-                .child(
-                    button("webhook", if on { "Turn webhook off" } else { "Add a webhook" }).when(!busy, |b| {
-                        let id = s.id.clone();
+                }),
+                Control::Webhook | Control::NewToken => {
+                    let on = schedule.webhook;
+                    // Webhook turns it on or off; New token turns it on again with a new token.
+                    let (key, text, wanted) = match control {
+                        Control::NewToken => ("token", "New token", true),
+                        _ if on => ("webhook", "Turn webhook off", false),
+                        _ => ("webhook", "Add a webhook", true),
+                    };
+                    button(key, text).when(!busy, |b| {
                         b.on_click(cx.listener(move |this, _, _, cx| {
-                            let target = id.clone();
-                            let key = id.clone();
+                            let (target, key) = (sid_.clone(), sid_.clone());
                             this.act(
-                                id.clone(),
-                                move |s| s.webhook(target, !on),
+                                sid_.clone(),
+                                move |s| s.webhook(target, wanted),
                                 move |this, secret| this.show_secret(key, secret),
                                 cx,
                             );
                         }))
-                    }),
-                )
-                .when(on, |actions| {
-                    actions.child(button("token", "New token").when(!busy, |b| {
-                        let id = s.id.clone();
-                        b.on_click(cx.listener(move |this, _, _, cx| {
-                            let target = id.clone();
-                            let key = id.clone();
-                            this.act(
-                                id.clone(),
-                                move |s| s.webhook(target, true),
-                                move |this, secret| this.show_secret(key, secret),
-                                cx,
-                            );
-                        }))
+                    })
+                }
+                Control::Delete if busy => ui::disabled_button(id(&["delete", sid]), "Delete", palette),
+                Control::Delete => {
+                    let confirming = self.confirm.as_deref() == Some(sid);
+                    ui::danger_button(
+                        id(&["delete", sid]),
+                        if confirming { "Delete it" } else { "Delete" },
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.confirm.as_deref() != Some(sid_.as_str()) {
+                            this.confirm = Some(sid_.clone());
+                            cx.notify();
+                            return;
+                        }
+                        this.confirm = None;
+                        if this.owned {
+                            let target = sid_.clone();
+                            this.act(sid_.clone(), move |s| s.delete(target), |_, _| {}, cx);
+                        } else {
+                            this.act_elsewhere(sid_.clone(), true, cx);
+                        }
                     }))
-                });
-            let confirming = self.confirm.as_deref() == Some(sid);
-            let delete = if busy {
-                ui::disabled_button(id(&["delete", sid]), "Delete", palette)
-            } else {
-                let id_ = s.id.clone();
-                ui::danger_button(
-                    id(&["delete", sid]),
-                    if confirming { "Delete it" } else { "Delete" },
-                    palette,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.confirm.as_deref() != Some(id_.as_str()) {
-                        this.confirm = Some(id_.clone());
-                        cx.notify();
-                        return;
-                    }
-                    this.confirm = None;
-                    let target = id_.clone();
-                    this.act(id_.clone(), move |s| s.delete(target), |_, _| {}, cx);
-                }))
+                }
             };
-            actions = actions.child(delete);
+            actions = actions.child(element);
         }
         let secret = self
             .secret
@@ -753,11 +883,28 @@ impl SchedulesSection {
             .as_ref()
             .filter(|(key, _)| key.as_deref() == Some(sid))
             .map(|(_, problem)| problem.clone());
+        // In a folder of repositories: say where its runs work when it names none, or one that left the folder.
+        let repo_note = (!schedule.newer && schedule.moved.is_none())
+            .then(|| {
+                rows::repo_note(
+                    schedule.worktree,
+                    schedule.repo.as_deref(),
+                    self.repos.get(&schedule.project_id).map_or(&[][..], Vec::as_slice),
+                )
+            })
+            .flatten();
         v_flex()
             .gap(px(6.))
             .py(px(12.))
             .child(ui::two_lines(schedule.title.clone(), detail, palette))
-            .when(self.owned, |row| row.child(actions))
+            .when_some(repo_note, |row, note| {
+                let text = note.text();
+                row.child(match note {
+                    rows::RepoNote::InFolder => ui::note(text, palette).text_size(px(12.)),
+                    rows::RepoNote::Gone(_) => ui::error_line(text, palette),
+                })
+            })
+            .child(actions)
             .when(schedule.webhook && secret.is_none(), |row| {
                 row.child(
                     ui::note(
@@ -847,10 +994,17 @@ impl SchedulesSection {
             .py(px(12.))
             .child(ui::two_lines(
                 schedule.title.clone(),
-                on_machines::detail(on, schedule),
+                on_machines::detail(on, schedule, self.next_at()),
                 palette,
             ))
-            .child(h_flex().flex_wrap().gap(px(6.)).child(toggle).child(delete))
+            // A newer Nexus made it: its host may turn it off, never on.
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .when(schedule.enabled || !schedule.newer, |row| row.child(toggle))
+                    .child(delete),
+            )
             .children(
                 schedule
                     .runs
@@ -903,6 +1057,9 @@ impl SchedulesSection {
                 ui::chip(id(&["project", &pid]), name.clone(), draft.project_id == pid, palette).on_click(cx.listener(
                     move |this, _, _, cx| {
                         if let Some(mut draft) = this.typed(cx) {
+                            if draft.project_id != pid {
+                                draft.repo = None;
+                            }
                             draft.project_id = pid.clone();
                             this.draft = Some(draft);
                             cx.notify();
@@ -993,6 +1150,33 @@ impl SchedulesSection {
                         .into_any_element()
                 }))
         });
+        // A project that is a folder of repositories: each run's worktree comes from the one picked here. With none,
+        // each run starts in the project folder.
+        let repos = self
+            .repos
+            .get(&draft.project_id)
+            .filter(|_| draft.worktree)
+            .map(|names| {
+                let choices = std::iter::once(None).chain(names.iter().map(|name| Some(name.clone())));
+                row()
+                    .child(ui::label("Repository", palette).w(px(64.)))
+                    .children(choices.map(|choice| {
+                        let picked = draft.repo == choice;
+                        let (key, text) = match &choice {
+                            Some(name) => (name.clone(), name.clone()),
+                            None => (String::new(), "Project folder".to_string()),
+                        };
+                        ui::chip(id(&["repo", &key]), text, picked, palette).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if let Some(mut draft) = this.typed(cx) {
+                                    draft.repo = choice.clone();
+                                    this.draft = Some(draft);
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                    }))
+            });
         let problem = self
             .problem
             .as_ref()
@@ -1049,6 +1233,7 @@ impl SchedulesSection {
                 |draft, _| draft.worktree = !draft.worktree,
                 cx,
             ))
+            .children(repos)
             .child(Self::switch(
                 "catch-up",
                 "Run a missed run when Nexus opens",
@@ -1089,10 +1274,11 @@ impl Render for SchedulesSection {
             .child(ui::section_head("Scheduled sessions", palette))
             .child(ui::note(
                 "A prompt that starts a new session on a project at an interval, at a time on chosen days, or when \
-                 its webhook is called. Schedules run while Nexus is open. A run Nexus missed runs once when it \
-                 opens, unless the schedule skips missed runs. Each schedule runs at most its daily limit.",
+                 its webhook is called. A run Nexus missed runs once when it opens, unless the schedule skips \
+                 missed runs. Each schedule runs at most its daily limit.",
                 palette,
             ))
+            .child(ui::note(RUNS_WHILE_OPEN, palette))
             .when_some(self.note.clone(), |section, note| {
                 section.child(owned_note(note, palette).mt(px(10.)))
             })
@@ -1118,13 +1304,31 @@ impl Render for SchedulesSection {
                     ));
                 }
                 let list = list.clone();
-                for view in &list {
-                    section = match &draft {
-                        Some(draft) if draft.id.as_deref() == Some(view.schedule.id.as_str()) => {
-                            section.child(self.render_form(draft, cx))
-                        }
-                        _ => section.child(self.render_row(view, cx)),
-                    };
+                // The schedule the sidebar or an agent opened the page at shows first, in a card of its own.
+                let focus = focused().filter(|id| list.iter().any(|view| view.schedule.id == *id));
+                if let Some(view) = list.iter().find(|view| Some(&view.schedule.id) == focus.as_ref()) {
+                    section = section.child(div().mt(px(10.)).px(px(12.)).rounded(px(10.)).bg(palette.raised).child(
+                        match &draft {
+                            Some(draft) if draft.id.as_deref() == Some(view.schedule.id.as_str()) => {
+                                self.render_form(draft, cx)
+                            }
+                            _ => self.render_row(view, cx),
+                        },
+                    ));
+                }
+                for (project, views) in rows::by_project(&list, &self.projects) {
+                    section = section.child(div().mt(px(16.)).child(ui::label(project, palette)));
+                    for view in views
+                        .into_iter()
+                        .filter(|view| Some(&view.schedule.id) != focus.as_ref())
+                    {
+                        section = match &draft {
+                            Some(draft) if draft.id.as_deref() == Some(view.schedule.id.as_str()) => {
+                                section.child(self.render_form(draft, cx))
+                            }
+                            _ => section.child(self.render_row(view, cx)),
+                        };
+                    }
                 }
             }
         }
@@ -1166,10 +1370,13 @@ mod tests {
             effort: Some(Effort::High),
             via: Via::Subscription,
             worktree: false,
+            repo: None,
             when,
             enabled: true,
             max_runs_per_day: Some(4),
             catch_up: false,
+            overlap: Overlap::Queue,
+            timeout_minutes: Some(30),
         };
         Schedule::build(input, "s_1".into(), None, None, 1_000_000, &chrono::Utc).expect("a valid schedule")
     }

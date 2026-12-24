@@ -3,13 +3,14 @@
 //! message sessions, on the app's workbench or its background service. Each app starts a session its own way.
 
 use nexus_remote::engine::Engine;
-use nexus_workbench::event::{PermissionMode, Project, StoredEvent, ThreadSummary, TurnStatus, WbEvent};
+use nexus_workbench::event::{PermissionMode, Project, StoredEvent, ThreadSummary};
 use nexus_workbench::harness::RunFacts;
 use nexus_workbench::runs_as::runs_as;
+use nexus_workbench::shown_turns::{self, ShownTurn};
 use serde_json::{Map, Value, json};
 
 use super::grants::Scope;
-use super::pull_owner::{PullKey, pull_key};
+use nexus_workbench::pull_owner::{PullKey, pull_key};
 
 pub const LIST: &str = "list_sessions";
 pub const SHOW: &str = "show_session";
@@ -51,7 +52,7 @@ pub async fn run(
         }
         DO => Some(do_action(engine, args).await),
         ADD_PROJECT => Some(add_project(engine, args).await),
-        _ => None,
+        _ => super::schedules::run(engine, name, args).await,
     }
 }
 
@@ -87,6 +88,11 @@ async fn do_action(engine: &Engine, args: &Map<String, Value>) -> Result<Value, 
         .and_then(Value::as_str)
         .unwrap_or("An outside client");
     let action_args = args.get("args").cloned().unwrap_or(Value::Null);
+    // The same rule as `delete_schedule`: a session's process deletes only a schedule an agent added.
+    if id == "schedule.delete" {
+        let schedule = action_args["schedule_id"].as_str().unwrap_or_default();
+        super::schedules::refuse_session_delete(engine, schedule, args).await?;
+    }
     engine
         .call(
             "wb_app_action",
@@ -161,20 +167,20 @@ pub fn reject_custom_as_session(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether a call of `name` with `args` acts as the person: a start, a stop, or a message without `as_session`. A
-/// process that one of the app's sessions started may not make one ([`super::caller`]). A malformed `as_session` is
-/// the tool's own error.
+/// Whether a call of `name` with `args` acts as the person: a start, a stop, a message without `as_session`, or a
+/// schedule's run, resume or delete. A process that one of the app's sessions started may not make one
+/// ([`super::caller`]). A malformed `as_session` is the tool's own error.
 pub fn person_acts(name: &str, args: &Map<String, Value>) -> bool {
     match name {
         START | STOP | ANSWER_APPROVAL => true,
         SEND => matches!(as_session(args), Ok(None)),
-        _ => false,
+        _ => super::schedules::person_acts(name),
     }
 }
 
 /// Whether `name` changes something, and so needs a grant that may act.
 pub fn acts(name: &str) -> bool {
-    matches!(name, START | SEND | STOP | NAME | ADD_PROJECT | DO | ANSWER_APPROVAL)
+    matches!(name, START | SEND | STOP | NAME | ADD_PROJECT | DO | ANSWER_APPROVAL) || super::schedules::acts(name)
 }
 
 /// Whether a call of `name` with `args` changes something. An app action that only reads (its tier is Read) needs only
@@ -386,6 +392,7 @@ pub fn definitions(scope: Scope, custom_acp: bool) -> Vec<Value> {
             }),
         ]);
     }
+    tools.extend(super::schedules::definitions(scope));
     if custom_acp && scope == Scope::Act {
         if let Some(start) = tools.iter_mut().find(|tool| tool["name"] == START) {
             start["inputSchema"]["properties"]["profile_id"] = json!({
@@ -507,13 +514,6 @@ pub fn turn_page(events: &[StoredEvent], turn: usize, part: &str, offset: usize)
     }))
 }
 
-struct Turn {
-    prompt: String,
-    answer: String,
-    status: &'static str,
-    error: Option<String>,
-}
-
 /// The last `count` turns in `events`: each prompt, the agent's last top-level answer, and how the turn ended
 /// (`running` while it has not; `approval` while it waits for the person). A text cut to [`MAX_TURN_TEXT`] also gives
 /// its length, `promptChars` or `answerChars`.
@@ -536,45 +536,8 @@ pub fn turns(events: &[StoredEvent], count: usize) -> Vec<Value> {
         .collect()
 }
 
-fn collect_turns(events: &[StoredEvent]) -> Vec<Turn> {
-    let mut turns: Vec<Turn> = Vec::new();
-    for stored in events {
-        match &stored.event {
-            WbEvent::User { text, .. } => turns.push(Turn {
-                prompt: text.clone(),
-                answer: String::new(),
-                status: "running",
-                error: None,
-            }),
-            WbEvent::Text { text, parent: None, .. } => {
-                if let Some(turn) = turns.last_mut() {
-                    turn.answer = text.clone();
-                }
-            }
-            WbEvent::Approval { parent: None, .. } => {
-                if let Some(turn) = turns.last_mut() {
-                    turn.status = "approval";
-                }
-            }
-            WbEvent::ApprovalResolved { .. } => {
-                if let Some(turn) = turns.last_mut().filter(|turn| turn.status == "approval") {
-                    turn.status = "running";
-                }
-            }
-            WbEvent::TurnEnd { status, error, .. } => {
-                if let Some(turn) = turns.last_mut() {
-                    turn.status = match status {
-                        TurnStatus::Completed => "completed",
-                        TurnStatus::Interrupted => "interrupted",
-                        TurnStatus::Error => "error",
-                    };
-                    turn.error = error.clone();
-                }
-            }
-            _ => {}
-        }
-    }
-    turns
+fn collect_turns(events: &[StoredEvent]) -> Vec<ShownTurn> {
+    shown_turns::collect(events.iter().map(|stored| (stored.seq, &stored.event)))
 }
 
 /// The project a start or a list names: the workbench's lookup, shared with `start_session`'s `project`.
@@ -605,6 +568,8 @@ pub fn text_arg(args: &serde_json::Map<String, Value>, key: &str) -> Result<Stri
 
 #[cfg(test)]
 mod tests {
+    use nexus_workbench::event::{TurnStatus, WbEvent};
+
     use super::*;
 
     fn project(id: &str, path: &str, remotes: &[&str]) -> Project {
@@ -652,9 +617,9 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap_or_default().to_string())
             .collect();
-        assert_eq!(read, [LIST, SHOW, FIND, DO]);
+        assert_eq!(read, [LIST, SHOW, FIND, DO, super::super::schedules::LIST]);
         assert!(read.iter().filter(|name| *name != DO).all(|name| !acts(name)));
-        assert_eq!(definitions(Scope::Act, false).len(), 9);
+        assert_eq!(definitions(Scope::Act, false).len(), 13);
         assert!(acts(START) && acts(SEND) && acts(STOP) && acts(NAME) && acts(ADD_PROJECT) && acts(DO));
     }
 

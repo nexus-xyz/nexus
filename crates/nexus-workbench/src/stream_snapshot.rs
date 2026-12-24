@@ -100,6 +100,11 @@ impl Partial {
         self.revision += 1;
         true
     }
+    /// The text that streams now.
+    pub(crate) fn messages(&self) -> Vec<Message> {
+        self.messages.clone()
+    }
+
     pub(crate) fn event(&mut self, event: &WbEvent) {
         if let Some(boundary) = DraftBoundary::of(event) {
             self.settle(&boundary);

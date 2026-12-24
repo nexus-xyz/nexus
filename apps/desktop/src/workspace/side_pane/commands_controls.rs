@@ -64,7 +64,7 @@ impl Workspace {
     pub(super) fn commands_move_button(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let move_key = self.selected_commands_key(cx)?;
         let commands = self.side.shared_terminal()?;
-        if !commands.read(cx).is_current() {
+        if !commands.read(cx).is_current() || !self.commands_can_move() {
             return None;
         }
         let expected = commands.entity_id();

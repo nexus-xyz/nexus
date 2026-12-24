@@ -26,3 +26,29 @@ pub fn connect(config: Config, url: &str, cx: &gpui_kit::App) -> Client {
     cx.foreground_executor().spawn(driver.run()).detach();
     client
 }
+
+/// Whether a Gateway that answered a plain GET of the socket's address this way has no core protocol: an older one does
+/// not know the address, and one with the protocol switched off says so.
+pub fn is_unsupported(status: u16, body: &[u8]) -> bool {
+    let code = || {
+        let answer: serde_json::Value = serde_json::from_slice(body).ok()?;
+        Some(answer.pointer("/error/code")?.as_str()? == "core_socket_off")
+    };
+    matches!(status, 404 | 501) || (status == 503 && code().unwrap_or(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_gateway_without_the_protocol_is_unsupported() {
+        assert!(is_unsupported(404, b"not found"));
+        assert!(is_unsupported(
+            503,
+            br#"{"error":{"code":"core_socket_off","message":"Off."}}"#
+        ));
+        assert!(!is_unsupported(503, b"<html>busy</html>"));
+        assert!(!is_unsupported(426, b""));
+    }
+}

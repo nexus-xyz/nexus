@@ -3,6 +3,7 @@ import { CoreError, type CloudHistoryEventPage, type CoreClient, type Session, t
 import { act, createElement, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { CoreSession, CoreSessionEvents, OpenCoreSession } from "./core-session";
 
 // A cloud session's screen reads only the events it does not hold yet, reads a resting session less often, and runs a
 // refresh asked for during a read (after Send, Allow or Stop) right after that read. A session Gateway started follows
@@ -78,11 +79,11 @@ function gateway(state: Session["state"] = "running", { stream: streaming = "old
 
 let root: Root;
 let shown: ReturnType<typeof useCloudSession>;
-function Screen({ core }: { core: CoreClient }) {
-  shown = useCloudSession(core, "cs_1");
+function Screen({ core, openCore }: { core: CoreClient; openCore?: OpenCoreSession }) {
+  shown = useCloudSession(core, "cs_1", undefined, openCore);
   return null;
 }
-const render = (core: CoreClient) => act(async () => root.render(createElement(Screen, { core })));
+const render = (core: CoreClient, openCore?: OpenCoreSession) => act(async () => root.render(createElement(Screen, { core, openCore })));
 const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const queries = (core: { cloudHistoryEvents: { mock: { calls: unknown[][] } } }) => core.cloudHistoryEvents.mock.calls.map((call) => call[2]);
 const seqs = () => shown.page?.events.map((event) => event.seq);
@@ -330,4 +331,58 @@ it("reads a session that ended now and then, so it follows the session again whe
   await wait(60_000);
   expect(shown.session?.lifecycle).toBe("running");
   expect(streamAfters().length).toBe(2);
+});
+
+/** The core protocol's connection, played by the test: `at` holds where each one started. */
+function coreProtocol() {
+  const at: number[] = [];
+  let on: CoreSessionEvents | undefined;
+  const close = vi.fn();
+  const open: OpenCoreSession = (_session, after, events) => { at.push(after); on = events; return { close } as unknown as CoreSession; };
+  return { open, at, close, tell: (say: (on: CoreSessionEvents) => void) => act(async () => say(on!)) };
+}
+const event = (seq: number) => ({ seq, at: seq, body: null });
+
+it("takes new events and streaming text from the core protocol while it is up, and reads no history then", async () => {
+  const { core, add, announce } = gateway("running", { stream: "open" });
+  const protocol = coreProtocol();
+  add(1, 3);
+  await render(core, protocol.open);
+  expect(protocol.at).toEqual([3]);
+  expect(shown.commands).toBeUndefined();
+  await protocol.tell((on) => { on.live(true); on.events([event(4)], false); on.text([{ id: "m_1", text: "Now" }]); });
+  expect(seqs()).toEqual([1, 2, 3, 4]);
+  expect(shown.streaming).toEqual([{ id: "m_1", text: "Now" }]);
+  expect(shown.commands).toBeDefined();
+  const reads = core.cloudHistoryEvents.mock.calls.length;
+  add(4, 5);
+  await announce("history", { sessionId: "cs_1", machineId: "cm_1", threadId: "t_1", lastSeq: 5 });
+  expect(core.cloudHistoryEvents).toHaveBeenCalledTimes(reads);
+
+  // It drops: what came meanwhile is read the older way, and no streaming text stays.
+  await protocol.tell((on) => on.live(false));
+  expect(seqs()).toEqual([1, 2, 3, 4, 5]);
+  expect(shown.streaming).toEqual([]);
+  expect(shown.commands).toBeUndefined();
+});
+
+it("replaces the events held when the session's copy starts again", async () => {
+  const { core, add } = gateway("running", { stream: "open" });
+  const protocol = coreProtocol();
+  add(1, 3);
+  await render(core, protocol.open);
+  await protocol.tell((on) => { on.live(true); on.events([event(1)], true); });
+  expect(seqs()).toEqual([1]);
+});
+
+it("polls as before when the Gateway does not serve the core protocol, and asks for it once", async () => {
+  const { core, add } = gateway();
+  const protocol = coreProtocol();
+  add(1, 1);
+  await render(core, protocol.open);
+  await protocol.tell((on) => on.refused());
+  add(2, 2);
+  await wait(5_000);
+  expect(seqs()).toEqual([1, 2]);
+  expect(protocol.at).toEqual([1]);
 });

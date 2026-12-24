@@ -1,6 +1,6 @@
 // The fake engine's folder for one session: files, links and a small git, as the Rust fake's
-// (crates/nexus-protocol-fake/src/workspace.rs). Its git has no remote, and compares every `against` with the last
-// commit. A diff is one hunk from the first changed line to the last.
+// (crates/nexus-protocol-fake/src/workspace.rs). Its git has no remote. It compares every `against` with the last commit,
+// except a commit with the one before it. A diff is one hunk from the first changed line to the last.
 import { sha256 } from "@noble/hashes/sha2.js";
 import type { Json, JsonObject, SetupWorkspace } from "./conformance";
 import { Refusal } from "./fake-refusal";
@@ -22,6 +22,23 @@ interface Change {
   file: JsonObject & { added: number; removed: number };
   hunks: (JsonObject & { lines: string[] })[];
 }
+
+/** A repository's branches and commits, the newest first. Its files are the folder's. */
+interface Repo {
+  branch: string;
+  branches: string[];
+  commits: { view: JsonObject; changed: Change[] }[];
+}
+
+/** Which changes an app asks for: the `against` and `repo` of its call. */
+export interface Ask {
+  against: JsonObject;
+  repo?: string | undefined;
+}
+
+export const repoOf = ({ repo }: JsonObject): string | undefined => (typeof repo === "string" ? repo : undefined);
+
+export const askOf = (args: JsonObject): Ask => ({ against: args.against as JsonObject, repo: repoOf(args) });
 
 const bytesOf = (text: string) => new TextEncoder().encode(text);
 
@@ -58,22 +75,44 @@ function unfinished(bytes: Uint8Array): number {
 }
 
 export class FakeWorkspace {
-  private readonly repository: boolean;
+  /** By folder: the empty path is the session's own. */
+  private readonly repos: Map<string, Repo>;
+  private readonly outside: Map<string, string>;
   private readonly files = new Map<string, File>();
   private readonly links: Map<string, string>;
-  private branch = "main";
-  private branches = ["main"];
-  private readonly commits: JsonObject[];
 
   constructor(setup: SetupWorkspace, at: string) {
-    this.repository = setup.repository ?? true;
     this.links = new Map(Object.entries(setup.links ?? {}));
-    this.commits = [commit(1, "Start", at)];
+    this.outside = new Map(Object.entries(setup.outside ?? {}));
     for (const [path, { text, base64, was, git = "tracked" }] of Object.entries(setup.files ?? {})) {
       const now = base64 !== undefined ? decode(base64, "base64") : text !== undefined ? bytesOf(text) : undefined;
       const before = was !== undefined ? bytesOf(was) : now;
       this.files.set(path, { now, was: git === "tracked" ? before : undefined, ignored: git === "ignored" });
     }
+    const folders = [...((setup.repository ?? true) ? [""] : []), ...(setup.repositories ?? [])];
+    this.repos = new Map(folders.map((folder) => [folder, this.started(folder, at)]));
+  }
+
+  /** A repository with one commit. */
+  private started(folder: string, at: string): Repo {
+    const changed = this.byPath().flatMap(([path, { was }]) => {
+      const change = within(path, folder) === undefined ? undefined : compare(path, { now: was, ignored: false });
+      return change ? [change] : [];
+    });
+    return { branch: "main", branches: ["main"], commits: [{ view: commit(1, "Start", at), changed }] };
+  }
+
+  private get repository(): boolean {
+    return this.repos.has("");
+  }
+
+  /** The repository that a call names, with its folder. Undefined: there is none. */
+  private repo(name: string | undefined, guest: boolean): [string, Repo] | undefined {
+    if (name !== undefined && guest) throw new Refusal("path_private", `Only the session's owner reads ${name}.`, "repo");
+    const repo = this.repos.get(name ?? "");
+    if (repo && name !== "") return [name ?? "", repo];
+    if (name === undefined) return undefined;
+    throw new Refusal("invalid_request", `${name} is not a repository in the session's folder.`, "repo");
   }
 
   /** The path a request means, with its links followed. A path that leaves the folder at any point is refused. */
@@ -150,16 +189,42 @@ export class FakeWorkspace {
     return [...entries].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, entry]) => entry);
   }
 
-  search(query: string, by: string, path: string, guest: boolean): JsonObject[] {
+  /** Every file below a folder. A folder with ignored files alone is one entry. */
+  listAll(path: string, guest: boolean): JsonObject[] {
     const folder = this.resolve(path);
-    const wanted = query.toLowerCase();
+    if (this.files.get(folder)?.now) throw new Refusal("invalid_request", `${path} is a file.`, "path");
+    if (!this.isFolder(folder)) throw missing(path);
+    const files = this.visible(guest);
+    const allIgnored = (dir: string) =>
+      files.every(([file, , { ignored }]) => ignored || within(file, dir) === undefined);
+    const entries = new Map<string, JsonObject>();
+    for (const [file, , { ignored }] of files) {
+      const rest = within(file, folder);
+      if (rest === undefined) continue;
+      const folders = rest.split("/").slice(0, -1);
+      const above = folders.map((_, index) => join(folder, folders.slice(0, index + 1).join("/")));
+      const whole = ignored ? above.find(allIgnored) : undefined;
+      const at = whole ?? file;
+      const name = at.split("/").at(-1) ?? "";
+      entries.set(at, { name, path: at, kind: whole ? "folder" : "file", ...(ignored && { ignored }) });
+    }
+    return [...entries.values()];
+  }
+
+  search(query: string, by: string, path: string, caseSensitive: boolean, guest: boolean): JsonObject[] {
+    const folder = this.resolve(path);
+    const folded = (text: string) => (caseSensitive ? text : text.toLowerCase());
+    const wanted = folded(query);
     return this.visible(guest).flatMap(([file, bytes, { ignored }]): JsonObject[] => {
       if (within(file, folder) === undefined) return [];
       const mark: JsonObject = ignored ? { ignored } : {};
-      if (by === "name") return file.toLowerCase().includes(wanted) ? [{ path: file, ...mark }] : [];
+      if (by === "name") return folded(file).includes(wanted) ? [{ path: file, ...mark }] : [];
       return lines(textOf(bytes) ?? "").flatMap((line, index) => {
         const text = line.replace(/\r?\n$/, "");
-        return text.toLowerCase().includes(wanted) ? [{ path: file, line: index + 1, text, ...mark }] : [];
+        const start = folded(text).indexOf(wanted);
+        if (start < 0) return [];
+        const found = { start, length: wanted.length };
+        return [{ path: file, line: index + 1, text, column: start + 1, mark: found, ...mark }];
       });
     });
   }
@@ -172,20 +237,15 @@ export class FakeWorkspace {
       if (this.isFolder(file)) throw new Refusal("invalid_request", `${path} is a folder.`, "path");
       throw missing(path);
     }
-    const start = Math.min(offset, bytes.length);
-    const range = bytes.slice(start, start + length);
-    // A character that the range cuts goes to the next range.
-    const cut = textOf(range) === undefined ? unfinished(range) : 0;
-    const whole = range.slice(0, range.length - cut);
-    const text = whole.length > 0 || range.length === 0 ? textOf(whole) : undefined;
-    const next = start + (text === undefined ? range.length : whole.length);
-    return {
-      content: text ?? encode(range),
-      encoding: text === undefined ? "base64" : "utf8",
-      size: bytes.length,
-      sha256: hash(bytes),
-      nextOffset: next < bytes.length ? next : null,
-    };
+    return ranged(bytes, file, offset, length);
+  }
+
+  /** Reads a file that an answer names, also one outside the folder. */
+  readOutput(path: string, offset: number, length: number): JsonObject {
+    const text = this.outside.get(path);
+    if (text !== undefined) return ranged(bytesOf(text), path, offset, length);
+    if (path.startsWith("../")) throw missing(path);
+    return this.read(path, offset, length, false);
   }
 
   /** Writes a file when it still has the hash the app read. Answers the new hash. */
@@ -206,77 +266,162 @@ export class FakeWorkspace {
     this.files.set(path, { ...file, now: text === undefined ? undefined : bytesOf(text) });
   }
 
-  /** The changed files the caller may read, by path. */
-  changes(guest: boolean): Change["file"][] {
+  /** The changes the caller may read, by path. */
+  private compared({ against, repo }: Ask, guest: boolean): Change[] {
+    const found = this.repo(repo, guest);
+    if (!found) return [];
+    const [folder, { commits }] = found;
+    const mine = (path: string) => within(path, folder) !== undefined && this.readable(path, guest);
+    if (against.kind === "commit") {
+      const commit = commits.find(({ view }) => view.id === against.id);
+      if (!commit) throw new Refusal("invalid_request", `There is no commit ${String(against.id)} here.`, "against");
+      return commit.changed.filter(({ file }) => mine(String(file.path)));
+    }
     return this.byPath().flatMap(([path, file]) => {
-      if (file.ignored || inGit(path) || !this.readable(path, guest)) return [];
-      const change = compare(path, file);
-      return change ? [change.file] : [];
+      const change = file.ignored || inGit(path) || !mine(path) ? undefined : compare(path, file);
+      return change ? [change] : [];
     });
   }
 
-  diff(path: string, guest: boolean, most: number): JsonObject {
+  /** The changed files the caller may read, by path. */
+  changes(ask: Ask, guest: boolean): Change["file"][] {
+    return this.compared(ask, guest).map(({ file }) => file);
+  }
+
+  diff(path: string, ask: Ask, guest: boolean, most: number): JsonObject {
     const name = this.resolve(path);
     if (!this.readable(name, guest)) throw hidden(path);
-    const file = this.files.get(name);
-    if (!file) throw missing(path);
-    const change = compare(name, file);
-    if (!change) return { file: null, hunks: [] };
-    const size = change.hunks.flatMap((hunk) => hunk.lines).reduce((sum, line) => sum + bytesOf(line).length, 0);
-    if (size > most) {
+    const change = this.compared(ask, guest).find(({ file }) => file.path === name);
+    if (!change) {
+      if (!this.files.has(name)) throw missing(path);
+      return { file: null, hunks: [] };
+    }
+    if (sizeOf(change) > most) {
       const { added, removed } = change.file;
       throw new Refusal("diff_too_large", `A diff holds at most ${most} bytes.`, undefined, { added, removed });
     }
     return { file: change.file, hunks: change.hunks };
   }
 
-  git(): JsonObject {
-    if (!this.repository) return { repository: false, branches: [], commits: [], pullRequests: [] };
+  /** The changed files with their hunks, each page of at most `files` files and about `bytes` bytes. */
+  diffs(args: JsonObject, guest: boolean, most: { files: number; bytes: number }): JsonObject {
+    const { items, next } = page(this.compared(askOf(args), guest), args, most.files);
+    const diffs: JsonObject[] = [];
+    let bytes = 0;
+    for (const change of items) {
+      const size = sizeOf(change);
+      const tooLarge = size > most.bytes;
+      bytes += tooLarge ? 0 : size;
+      if (bytes > most.bytes) return { diffs, next: String(Number(args.cursor ?? 0) + diffs.length) };
+      diffs.push({ file: change.file, hunks: tooLarge ? [] : change.hunks, ...(tooLarge && { tooLarge }) });
+    }
+    return { diffs, ...next };
+  }
+
+  git(repo: string | undefined, guest: boolean): JsonObject {
+    const found = this.repo(repo, guest);
+    if (!found) {
+      const none = { repository: false, branches: [], commits: [], pullRequests: [] };
+      if (guest || this.repos.size === 0) return none;
+      const repositories = [...this.repos].map(([path, { branch }]) => {
+        const files = this.changes({ against: HEAD, repo: path }, false);
+        return { clean: files.length === 0, view: { path, branch, uncommitted: total(files) } };
+      });
+      repositories.sort((a, b) => Number(a.clean) - Number(b.clean));
+      return { ...none, repositories: repositories.map(({ view }) => view) };
+    }
+    const [, { branch, branches, commits }] = found;
     return {
       repository: true,
-      branch: this.branch,
-      branches: this.branches,
-      uncommitted: total(this.changes(false)),
-      commits: [...this.commits],
+      branch,
+      branches,
+      ...(branch !== "main" && { baseBranch: "main" }),
+      uncommitted: total(this.changes({ against: HEAD, repo }, false)),
+      commits: commits.map(({ view }) => view),
       pullRequests: [],
     };
   }
 
-  runGit(action: JsonObject, at: string): void {
+  runGit(action: JsonObject, name: string | undefined, at: string): void {
     const failed = (output: string) => new Refusal("git_failed", "Git refused the action.", undefined, { output });
-    if (!this.repository) throw failed("fatal: not a git repository (or any of the parent directories): .git");
-    const name = String(action.name);
+    const found = this.repo(name, false);
+    if (!found) throw failed("fatal: not a git repository (or any of the parent directories): .git");
+    const [folder, repo] = found;
+    const branch = String(action.name);
     switch (action.kind) {
       case "commit": {
-        if (this.changes(false).length === 0) throw failed("nothing to commit, working tree clean");
+        const changed = this.compared({ against: HEAD, repo: name }, false);
+        if (changed.length === 0) throw failed("nothing to commit, working tree clean");
         for (const [path, file] of [...this.files]) {
+          if (within(path, folder) === undefined) continue;
           if (!file.now) this.files.delete(path);
           else if (!file.ignored) this.files.set(path, { ...file, was: file.now });
         }
-        this.commits.unshift(commit(this.commits.length + 1, String(action.message).split("\n")[0] ?? "", at));
+        const subject = String(action.message).split("\n")[0] ?? "";
+        repo.commits.unshift({ view: commit(repo.commits.length + 1, subject, at), changed });
         break;
       }
       case "fetch":
         break;
       case "pull":
         throw failed("There is no tracking information for the current branch.");
+      case "push":
+        throw failed("fatal: 'origin' does not appear to be a git repository");
       case "createBranch":
-        if (this.branches.includes(name)) throw failed(`fatal: a branch named '${name}' already exists`);
-        this.switch(name);
+        if (repo.branches.includes(branch)) throw failed(`fatal: a branch named '${branch}' already exists`);
+        switchTo(repo, branch);
         break;
       case "switchBranch":
-        if (!this.branches.includes(name)) throw failed(`fatal: invalid reference: ${name}`);
-        this.switch(name);
+        if (!repo.branches.includes(branch)) throw failed(`fatal: invalid reference: ${branch}`);
+        switchTo(repo, branch);
         break;
       default:
         throw new Refusal("invalid_request", `Unknown git action ${String(action.kind)}.`, "action");
     }
   }
+}
 
-  private switch(name: string): void {
-    this.branches = [name, ...this.branches.filter((branch) => branch !== name)];
-    this.branch = name;
-  }
+function switchTo(repo: Repo, name: string): void {
+  repo.branches = [name, ...repo.branches.filter((branch) => branch !== name)];
+  repo.branch = name;
+}
+
+const HEAD: JsonObject = { kind: "head" };
+
+/** What a file is by its name. The fake knows a few. */
+const MEDIA_TYPES: Record<string, string> = {
+  md: "text/markdown",
+  png: "image/png",
+  mp4: "video/mp4",
+  pdf: "application/pdf",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+};
+
+function mediaType(path: string): { mediaType?: string } {
+  const type = MEDIA_TYPES[/\.([^./]+)$/.exec(path)?.[1] ?? ""];
+  return type === undefined ? {} : { mediaType: type };
+}
+
+const sizeOf = ({ hunks }: Change) =>
+  hunks.flatMap((hunk) => hunk.lines).reduce((sum, line) => sum + bytesOf(line).length, 0);
+
+/** At most `length` bytes of a file from byte `offset`. */
+function ranged(bytes: Uint8Array, path: string, offset: number, length: number): JsonObject {
+  const start = Math.min(offset, bytes.length);
+  const range = bytes.slice(start, start + length);
+  // A character that the range cuts goes to the next range.
+  const cut = textOf(range) === undefined ? unfinished(range) : 0;
+  const whole = range.slice(0, range.length - cut);
+  const text = whole.length > 0 || range.length === 0 ? textOf(whole) : undefined;
+  const next = start + (text === undefined ? range.length : whole.length);
+  return {
+    content: text ?? encode(range),
+    encoding: text === undefined ? "base64" : "utf8",
+    size: bytes.length,
+    sha256: hash(bytes),
+    nextOffset: next < bytes.length ? next : null,
+    ...mediaType(path),
+  };
 }
 
 export function total(files: Change["file"][]): JsonObject {

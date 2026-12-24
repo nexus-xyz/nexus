@@ -1,0 +1,21 @@
+{
+  "name": "workspace-whole-patch",
+  "about": "listSessionDiffs gives the changed files with their hunks, in pages. A page ends when its lines reach the diff limit. A file whose own changes are over the limit comes with no hunks and `tooLarge`.",
+  "covers": ["workspace", "paging", "sizes"],
+  "needs": ["workspace"],
+  "setup": {"limits": {"diffBytes": 50}, "sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"},
+    "workspace": {"files": {"a.txt": {"text": "new\n", "was": "old\n"}, "b.txt": {"text": "0123456789\n0123456789\n0123456789\n0123456789\n0123456789\n0123456789\n0123456789\n0123456789\n0123456789\n", "git": "untracked"}, "c.txt": {"was": "gone\n"}, "d.txt": {"text": "0123456789012345678901234567890123456789\n", "git": "untracked"}, "e.txt": {"text": "same\n"}, "f.png": {"base64": "iVBORwD/", "git": "untracked"}}}}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "listSessionDiffs", "args": {"session": "cs_a", "against": {"kind": "head"}}}},
+    {"expect": {"id": 1, "ok": {"diffs": [{"file": {"path": "a.txt", "status": "modified", "added": 1, "removed": 1}, "hunks": [{"oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 1, "lines": ["-old", "+new"]}], "tooLarge": "$absent"}, {"file": {"path": "b.txt", "status": "added", "added": 9}, "hunks": [], "tooLarge": true}, {"file": {"path": "c.txt", "status": "deleted", "removed": 1}, "hunks": [{"lines": ["-gone"]}]}], "next": "$save:next"}}},
+    {"send": {"id": 2, "call": "listSessionDiffs", "args": {"session": "cs_a", "against": {"kind": "head"}, "cursor": "$var:next"}}},
+    {"expect": {"id": 2, "ok": {"diffs": [{"file": {"path": "d.txt", "status": "added"}, "hunks": ["$object"]}, {"file": {"path": "f.png", "binary": true}, "hunks": [], "tooLarge": "$absent"}], "next": "$absent"}}},
+    {"send": {"id": 3, "call": "listSessionDiffs", "args": {"session": "cs_a", "against": {"kind": "head"}, "limit": 1}}},
+    {"expect": {"id": 3, "ok": {"diffs": [{"file": {"path": "a.txt"}}], "next": "$string"}}},
+    {"send": {"id": 4, "call": "listSessionDiffs", "args": {"session": "cs_a", "against": {"kind": "turn", "turn": "t_none"}}}},
+    {"expect": {"id": 4, "error": {"type": "not_found", "code": "turn_not_found"}}},
+    {"expectQuiet": null}
+  ]
+}

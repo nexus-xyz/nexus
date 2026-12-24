@@ -7,7 +7,7 @@ fn db() -> Connection {
 }
 
 fn replace(db: &Connection, gateway: &str, links: &[ProjectLink]) {
-    replace_automatic(db, gateway, links).expect("the links are replaced");
+    replace_automatic(db, gateway, links, &[]).expect("the links are replaced");
 }
 
 fn links(db: &Connection, gateway: &str) -> Vec<ProjectLink> {
@@ -42,6 +42,24 @@ fn automatic_links_are_replaced_per_gateway_and_keep_when_they_were_made() {
     replace(&db, "g1", &[link("p1", "l1", 99)]);
     assert_eq!(links(&db, "g1"), vec![link("p1", "l1", 10)]);
     assert_eq!(links(&db, "g2"), vec![link("p9", "l1", 10)]);
+}
+
+#[test]
+fn a_folder_is_in_a_project_of_its_own_gateway_and_organization_only() {
+    let db = db();
+    replace(&db, "https://gw|user_1|org_1", &[link("p1", "l1", 10)]);
+    let within = |local, scope| in_gateway_project(&db, local, scope).expect("the links read");
+    assert!(within("l1", "https://gw|org_1"));
+    assert!(within("l1", "https://gw/|org_1"));
+    for (local, scope) in [
+        ("l2", "https://gw|org_1"),
+        ("l1", "https://gw|org_2"),
+        ("l1", "https://other|org_1"),
+        ("l1", "|"),
+        ("l1", ""),
+    ] {
+        assert!(!within(local, scope), "{local} {scope}");
+    }
 }
 
 #[test]
@@ -226,4 +244,47 @@ fn a_move_in_the_picks_millisecond_from_before_revisions_moves_the_folder() {
     replace(&db, "g1", &[pick("p1", 0, 100)]);
     replace(&db, "g1", &[pick("p2", 0, 100)]);
     assert_eq!(links(&db, "g1"), vec![pick("p2", 0, 100)]);
+}
+
+/// #2099 step 3: a drop the window's groups file holds reaches the store with the links. A newer drop takes the pick
+/// away and is kept, so the older pick sent again later is left out; a drop older than the pick changes nothing.
+#[test]
+fn a_drop_sent_with_the_links_applies_by_revision() {
+    let db = db();
+    replace(&db, "g1", &[pick("p1", 2, 100)]);
+    let drop_at = |rev| LinkDrop {
+        local_project_id: "l1".into(),
+        rev,
+    };
+    replace_automatic(&db, "g1", &[], &[drop_at(1)]).expect("an older drop");
+    assert_eq!(
+        links(&db, "g1"),
+        vec![pick("p1", 2, 100)],
+        "an older drop changes nothing"
+    );
+    replace_automatic(&db, "g1", &[], &[drop_at(3)]).expect("a newer drop");
+    assert!(links(&db, "g1").is_empty(), "the newer drop takes the pick away");
+    replace(&db, "g1", &[pick("p1", 2, 100)]);
+    assert!(links(&db, "g1").is_empty(), "the older pick sent again is left out");
+    replace(&db, "g1", &[pick("p1", 4, 100)]);
+    assert_eq!(
+        links(&db, "g1"),
+        vec![pick("p1", 4, 100)],
+        "a pick after the drop is saved"
+    );
+}
+
+/// D226: a pick saved while its folder's remote was missing has no repository. The same pick, sent again once the
+/// remote is back, takes its key.
+#[test]
+fn the_same_pick_sent_again_takes_the_repository_that_came_back() {
+    let db = db();
+    let without = ProjectLink {
+        repo_key: String::new(),
+        ..pick("p1", 2, 100)
+    };
+    replace(&db, "g1", std::slice::from_ref(&without));
+    assert_eq!(links(&db, "g1"), vec![without]);
+    replace(&db, "g1", &[pick("p1", 2, 100)]);
+    assert_eq!(links(&db, "g1"), vec![pick("p1", 2, 100)]);
 }

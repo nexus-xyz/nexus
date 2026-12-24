@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { CONNECTOR_PURPOSES, connectorPurpose } from "./connector-names";
 
 /** GPUI's mirror of the map (`nexus-desktop-core`'s `agent_cards.rs`). */
-const RUST = new URL("../../../crates/nexus-desktop-core/src/agent_cards.rs", import.meta.url);
+const RUST = new URL("../../../crates/nexus-assistant/src/agent_cards.rs", import.meta.url);
 
 describe("a connector's plain words (A6·e)", () => {
   it("says what Nexus reads, then that a change asks first, in one sentence", () => {

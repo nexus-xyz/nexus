@@ -32,6 +32,9 @@ fn cloud_server(cloud: CloudSetting) -> Server {
         threads: Default::default(),
         followed: Default::default(),
         since_read: None,
+        changes: Default::default(),
+        engine: None,
+        shells: Default::default(),
     }
 }
 

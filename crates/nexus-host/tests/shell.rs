@@ -126,7 +126,15 @@ async fn a_command_in_the_persons_shell_keeps_the_machine_busy_until_it_ends() {
     let id = opened["id"].as_str().unwrap_or_default().to_string();
     let beat = || host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
     assert!(!beat().busy, "a shell at its prompt");
-    type_in(&mut connection, &id, "sleep 300\n").await;
+    // The shell gives the build the terminal before the build's program starts, and a Ctrl+C in between can be lost. So
+    // the build says when it runs. Quoted apart: only the output, not the echo of the typed line, holds the marker.
+    type_in(
+        &mut connection,
+        &id,
+        "sh -c 'echo \"build\"\"-runs\"; exec sleep 300'\n",
+    )
+    .await;
+    read_until(&mut connection, &id, 0, |text, _| text.contains("build-runs\r\n")).await;
     let started = Instant::now();
     while !beat().busy {
         assert!(
@@ -136,13 +144,15 @@ async fn a_command_in_the_persons_shell_keeps_the_machine_busy_until_it_ends() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(beat().agent_idle_since, None);
-    type_in(&mut connection, &id, "\u{3}").await;
+    // Ctrl-C each time round: the shell's child is already the foreground job before it becomes `sleep`, and one sent
+    // in that moment is lost.
     let started = Instant::now();
     while beat().busy {
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "the machine stayed busy after the build ended"
         );
+        type_in(&mut connection, &id, "\u{3}").await;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let ended = beat().agent_idle_since.unwrap_or_default();

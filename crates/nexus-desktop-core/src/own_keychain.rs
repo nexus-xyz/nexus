@@ -27,6 +27,10 @@ use serde::{Deserialize, Serialize};
 pub trait Store: Send + Sync {
     /// The secret, or `Ok(None)` when there is no item. Preserve the platform error so callers can tell why a read failed.
     fn read(&self, service: &str, account: &str) -> Result<Option<String>, keyring::Error>;
+    /// [`Store::read`] with no prompt: a store that is locked or not there is an `Err`.
+    fn read_unasked(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+        self.read(service, account).map_err(|error| error.to_string())
+    }
     fn write(&self, service: &str, account: &str, secret: &str) -> Result<(), String>;
     /// [`Store::write`] with the platform error kept, so a caller can tell a store the person left locked from one
     /// that is not there. By default [`Store::write`]'s text, as a platform failure.
@@ -42,6 +46,12 @@ pub trait Store: Send + Sync {
 pub struct OsStore;
 
 impl Store for OsStore {
+    #[cfg(target_os = "linux")]
+    fn read_unasked(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+        crate::provider_keys::read_unasked(service, account)
+            .map_err(|()| "The keyring is locked or not there.".to_string())
+    }
+
     fn read(&self, service: &str, account: &str) -> Result<Option<String>, keyring::Error> {
         match keyring::Entry::new(service, account).and_then(|entry| entry.get_password()) {
             Ok(secret) => Ok(Some(secret)),

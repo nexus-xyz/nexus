@@ -394,10 +394,15 @@ pub(crate) fn create_body(args: &Map<String, Value>) -> Result<Value, OrchError>
         },
     };
     let agent = string(args, "agent")?;
-    if SessionAgent::parse(agent.strip_suffix("-code").unwrap_or(&agent)).is_none() {
-        return Err(bad(format!(
-            "Unknown bot agent {agent}. Choose a supported coding agent."
-        )));
+    match SessionAgent::parse(agent.strip_suffix("-code").unwrap_or(&agent)) {
+        None => {
+            return Err(bad(format!(
+                "Unknown bot agent {agent}. Choose a supported coding agent."
+            )));
+        }
+        #[cfg(feature = "muse")]
+        Some(SessionAgent::Muse) => return Err(bad(crate::schedules::to_bots::MUSE_BOT_REFUSAL)),
+        Some(_) => {}
     }
     let mut body = json!({
         "name": string(args, "name")?,
@@ -648,6 +653,18 @@ mod tests {
             json!({"name": "x", "job": "y", "agent": "a", "projects": "acme/site"}),
         ] {
             assert!(create_body(&args(refused.clone())).is_err(), "{refused}");
+        }
+    }
+
+    #[cfg(feature = "muse")]
+    #[test]
+    fn create_bot_refuses_muse_code() {
+        for agent in ["muse", "muse-code"] {
+            let refusal = create_body(&args(
+                json!({"name": "CI Doctor", "job": "Keep CI green", "agent": agent}),
+            ))
+            .expect_err("Muse cannot run bots");
+            assert_eq!(refusal.message, "Muse Code cannot run bots in this version of Nexus.");
         }
     }
 

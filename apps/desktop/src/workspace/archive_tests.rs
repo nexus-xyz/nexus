@@ -17,10 +17,13 @@ const ID: &str = "leaving-row";
 
 type Reply = oneshot::Sender<Result<Value, String>>;
 
-/// The updates asked for, each answered when the test says.
+/// A call asked for: its name, its arguments and where its answer goes.
+type Call = (&'static str, Value, Reply);
+
+/// The updates and deletes asked for, each answered when the test says.
 #[derive(Clone, Default)]
 struct Rpc {
-    updates: Arc<Mutex<Vec<(Value, Reply)>>>,
+    updates: Arc<Mutex<Vec<Call>>>,
 }
 
 impl Rpc {
@@ -34,7 +37,7 @@ impl Rpc {
             Arc::new(move |name, args| {
                 let (send, receive) = oneshot::channel();
                 match name {
-                    "wb_thread_update" => rpc.updates.lock().unwrap().push((args, send)),
+                    "wb_thread_update" | "wb_thread_delete" => rpc.updates.lock().unwrap().push((name, args, send)),
                     _ => drop(send.send(Err("Not in this fixture".into()))),
                 }
                 receive
@@ -47,13 +50,23 @@ impl Rpc {
     }
 
     fn answer(&self, answer: Result<Value, String>) -> Value {
-        let (args, reply) = self.updates.lock().unwrap().pop().expect("an update was asked for");
+        self.answer_call(answer).1
+    }
+
+    /// The last call's name and arguments, once answered with `answer`.
+    fn answer_call(&self, answer: Result<Value, String>) -> (&'static str, Value) {
+        let (name, args, reply) = self.updates.lock().unwrap().pop().expect("a call was asked for");
         reply.send(answer).unwrap();
-        args
+        (name, args)
     }
 }
 
 fn fixture<'a>(cx: &'a mut TestAppContext, rpc: &Rpc) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    fixture_with(cx, rpc, ID)
+}
+
+/// The sidebar with one session `id` on this computer, which `rpc` answers for.
+fn fixture_with<'a>(cx: &'a mut TestAppContext, rpc: &Rpc, id: &str) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     cx.update(gpui_kit::init);
     let (gateway, _gateway_events) = crate::gateway::Gateway::start();
@@ -78,7 +91,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, rpc: &Rpc) -> (Entity<Workspace>, &'a
     cx.run_until_parked();
     let runs = rpc.runs();
     workspace.update_in(cx, |workspace, _, _| {
-        let mut session = crate::workspace::session_keys::tests::session(ID);
+        let mut session = crate::workspace::session_keys::tests::session(id);
         session.project_id = "proj".into();
         session.title = "Fix the build".into();
         workspace.projects = vec![crate::code::CodeProject {
@@ -92,7 +105,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, rpc: &Rpc) -> (Entity<Workspace>, &'a
             added_at: 0,
             empty_workspace: false,
         }];
-        workspace.code_state.run_fixtures.insert(ID.into(), runs);
+        workspace.code_state.run_fixtures.insert(id.into(), runs);
     });
     (workspace, cx)
 }
@@ -144,6 +157,31 @@ fn an_archived_row_leaves_before_its_call_and_offers_undo(cx: &mut TestAppContex
     // Undo shows the row at once.
     workspace.update_in(cx, |workspace, _, cx| workspace.restore_sessions(vec![ID.into()], cx));
     assert_eq!(row(&workspace, cx), None);
+}
+
+/// A cloud child whose machine is gone has no session to archive: Archive forgets its row, as Delete does, with no Undo.
+#[gpui_kit::test]
+fn archiving_a_cloud_child_with_no_machine_forgets_it(cx: &mut TestAppContext) {
+    const CHILD: &str = "cs_0123456789abcdef0123456789abcdef01234567";
+    let rpc = Rpc::default();
+    let (workspace, cx) = fixture_with(cx, &rpc, CHILD);
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.archive_with_undo(vec![CHILD.into()], cx)
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(row_exit::leave_length(false));
+    cx.run_until_parked();
+    let (name, args) = rpc.answer_call(Ok(Value::Null));
+    assert_eq!((name, &args["threadId"]), ("wb_thread_delete", &json!(CHILD)));
+    cx.run_until_parked();
+    let shown = workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .notices
+            .read(cx)
+            .current()
+            .map(|notice| (notice.text.clone(), notice.action.is_some()))
+    });
+    assert_eq!(shown, Some((row_exit::deleted_text("Fix the build"), false)));
 }
 
 /// The moving marks the sidebar's overlay draws, once the row has left `since` ago.

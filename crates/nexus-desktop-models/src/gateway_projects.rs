@@ -76,11 +76,16 @@ pub struct ProjectStore {
     writes: HashMap<String, Task<()>>,
     /// The links last written to the workbench store, with the scope they were written for.
     sent: Option<(String, Vec<AutoLink>)>,
+    /// The groups file's drops (folder, revision) when `sent` was returned: a new drop is a change too, so it reaches
+    /// the store.
+    sent_drops: Vec<(String, u64)>,
     /// `sent` changed while nothing could write the store (no runner yet): the next chance writes it.
     unwritten: bool,
-    /// The store refused `sent`: it stays pending but isn't sent again until the links change. Each refusal refreshes
-    /// the window, which would otherwise send it again at once, in a loop.
+    /// The store refused `sent`: it stays pending but isn't sent again until the links change, or a paced retry
+    /// releases it (`retry`). Each refusal refreshes the window, which would otherwise send it again at once, in a loop.
     held: bool,
+    /// The held links' retries after refusals that can clear by themselves (`link_retry.rs`).
+    retry: crate::link_retry::Retry,
     /// The next refresh.
     next: Option<Task<()>>,
     /// Each linked local project's folder, read once.
@@ -94,9 +99,15 @@ pub struct ProjectStore {
 }
 
 impl ProjectStore {
-    /// Another account, organization or Gateway: nothing of this one shows there.
+    /// Another account, organization or Gateway: nothing of this one shows there. The retry generation goes on, so a
+    /// timer armed before never releases a hold made after.
     pub fn forget(&mut self) {
-        *self = Self::default();
+        let mut retry = std::mem::take(&mut self.retry);
+        retry.reset();
+        *self = Self {
+            retry,
+            ..Self::default()
+        };
     }
 
     /// Take a good read of the list, made at `at`. One that does not parse changes nothing.
@@ -340,7 +351,9 @@ impl ProjectsMode {
     /// scope they are for, when they changed since the last ones returned. The window writes them to the workbench,
     /// which keeps them; the sidebar places sessions by the same rule, so a store that cannot be written (the Nexus app
     /// holds it) changes nothing on screen. `folder` reads a linked local project's folder, once each. `picks` is the
-    /// Gateway project the person put a local project in (Import), by the local project's id.
+    /// Gateway project the person put a local project in (Import), by the local project's id, and `rev` its revision
+    /// (0 before its first save). `drops` are the groups file's drops (folder, revision): the window sends them with the
+    /// links, and a change of a pick's revision or of the drops alone counts as a change.
     /// The links [`Self::link`] last returned, with their scope.
     pub fn links(&self) -> Option<(&str, &[AutoLink])> {
         self.store
@@ -353,10 +366,15 @@ impl ProjectsMode {
         &mut self,
         local: &[CodeProject],
         picks: &dyn Fn(&str) -> Option<String>,
+        rev: &dyn Fn(&str) -> u64,
+        drops: Vec<(String, u64)>,
         folder: impl Fn(&str) -> Option<SharedString>,
     ) -> Option<(String, Vec<AutoLink>)> {
         let scope = self.scope.clone()?;
-        let links = auto_links(&self.gateway_projects()?.projects, local, picks);
+        let mut links = auto_links(&self.gateway_projects()?.projects, local, picks);
+        for link in links.iter_mut().filter(|link| link.manual) {
+            link.rev = rev(&link.local_project_id);
+        }
         for link in &links {
             if !self.store.folders.contains_key(&link.local_project_id) {
                 let path = folder(&link.local_project_id);
@@ -368,12 +386,15 @@ impl ProjectsMode {
             .sent
             .as_ref()
             .is_some_and(|(sent, old)| *sent == scope && *old == links)
+            && self.store.sent_drops == drops
         {
             return None;
         }
         self.store.sent = Some((scope.clone(), links.clone()));
+        self.store.sent_drops = drops;
         self.store.unwritten = false;
         self.store.held = false;
+        self.store.retry.reset();
         Some((scope, links))
     }
 
@@ -385,8 +406,9 @@ impl ProjectsMode {
 
     /// The store didn't take `links` for `scope`, or the write was dropped because the window left that account. When
     /// they are still the last links returned they stay pending, held: they go again only once they change, or whole
-    /// when the window comes back to Gateway mode or that account ([`Self::take_unwritten`]).
-    pub fn mark_unwritten_if_sent(&mut self, scope: &str, links: &[AutoLink]) {
+    /// when the window comes back to Gateway mode or that account ([`Self::take_unwritten`]). Answers whether it held
+    /// them: only then may a retry be armed for them.
+    pub fn mark_unwritten_if_sent(&mut self, scope: &str, links: &[AutoLink]) -> bool {
         let last = self
             .store
             .sent
@@ -395,7 +417,34 @@ impl ProjectsMode {
         if last {
             self.store.unwritten = true;
             self.store.held = true;
+            self.store.retry.hold();
         }
+        last
+    }
+
+    /// Take a retry of the links held now, after a refusal that can clear by itself: the timer's generation and wait.
+    /// None when nothing is held, or every retry of these links was taken.
+    pub fn arm_retry(&mut self, jitter: f64) -> Option<(u64, Duration)> {
+        if !self.store.held {
+            return None;
+        }
+        self.store.retry.arm(jitter)
+    }
+
+    /// A retry's timer, armed with `generation`, ran out. When its hold is still the current one, in Gateway mode and
+    /// the same account, the held links are released: the next [`Self::take_unwritten`] gives them. Answers whether
+    /// it released them.
+    pub fn release_retry(&mut self, generation: u64) -> bool {
+        let same_account = self
+            .store
+            .sent
+            .as_ref()
+            .is_some_and(|(scope, _)| self.scope.as_deref() == Some(scope.as_str()));
+        let release = self.store.held && self.store.retry.current(generation) && self.mode().gateway() && same_account;
+        if release {
+            self.store.held = false;
+        }
+        release
     }
 
     /// The write of `links` for `scope` was dropped because the window left that account or visit. When they are still
@@ -410,6 +459,7 @@ impl ProjectsMode {
             self.store.sent = None;
             self.store.unwritten = false;
             self.store.held = false;
+            self.store.retry.reset();
         }
     }
 
@@ -424,6 +474,7 @@ impl ProjectsMode {
         if !self.mode().gateway() || self.scope.as_deref() != Some(scope.as_str()) {
             self.store.unwritten = false;
             self.store.sent = None;
+            self.store.retry.reset();
             return None;
         }
         if self.store.held {
@@ -448,6 +499,7 @@ mod tests {
             repo_key: "github.com/acme/web".into(),
             local_project_id: "l-web".into(),
             manual: true,
+            rev: 1,
         }];
         let mut mode = ProjectsMode {
             scope: Some("s".into()),

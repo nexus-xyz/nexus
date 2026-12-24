@@ -21,6 +21,7 @@ use nexus_workbench::inline_media::{self, MediaKind};
 
 use super::artifact_switcher::SessionArtifact;
 use super::{Workspace, bar_button};
+pub(super) use crate::attachments::download;
 use crate::code_media::{self, Media};
 use crate::palette::Palette;
 use crate::ui::tooltip::Tip as _;
@@ -275,36 +276,6 @@ pub(super) fn media_neighbor(paths: &[String], shown: &str, forward: bool) -> Op
         at.checked_sub(1)?
     };
     paths.get(to).cloned()
-}
-
-/// Ask where to save `name`, in Downloads under its own name, then write the image's `bytes` or copy the file `from`
-/// there off the UI thread.
-pub(super) fn download(name: String, bytes: Option<Arc<Vec<u8>>>, from: Option<PathBuf>, cx: &mut App) {
-    let picked = cx.prompt_for_new_path(&crate::attachments::downloads_dir(), Some(&name));
-    cx.spawn(async move |cx| {
-        let path = match picked.await {
-            Ok(Ok(Some(path))) => path,
-            Ok(Ok(None)) | Err(_) => return,
-            Ok(Err(error)) => {
-                log::warn!("download dialog: {error}");
-                return;
-            }
-        };
-        let written = cx
-            .background_spawn(async move {
-                match (bytes, from) {
-                    (Some(bytes), _) => std::fs::write(&path, bytes.as_slice()),
-                    (None, Some(from)) => std::fs::copy(from, &path).map(|_| ()),
-                    (None, None) => Ok(()),
-                }
-                .map_err(|error| (path, error))
-            })
-            .await;
-        if let Err((path, error)) = written {
-            log::warn!("download {}: {error}", path.display());
-        }
-    })
-    .detach();
 }
 
 #[cfg(test)]

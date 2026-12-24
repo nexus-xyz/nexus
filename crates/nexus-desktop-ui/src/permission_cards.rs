@@ -1,11 +1,12 @@
 //! The pieces of a permission request card, shared by a session's tray and a side chat's: the request's row, its
 //! folder, reason, exact text and error, the remembered rule, the footer, and the tray's header. The app wires the
-//! clicks (`permission_queue.rs`).
+//! clicks (`permission_queue.rs`). What the person approves shows its hidden characters written out.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_session_types::hidden_chars::show_hidden;
 
 use crate::buttons::{glyph, permission_button, permission_footer};
 use crate::message_text::MessageText;
@@ -27,6 +28,14 @@ pub fn needs_dot(palette: Palette) -> Div {
         .child(div().size(px(8.)).rounded_full().bg(palette.primary))
 }
 
+/// Whether the heading may abbreviate the input.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RequestHeading {
+    Open,
+    Complete,
+    Preview,
+}
+
 /// A request's row: its chevron, its tool's icon, what it runs in mono, and "Sending…" while it is answered. The open
 /// request's row is the card's title instead: the agent's mark and what it wants (`title`); its command shows below.
 pub fn request_head(
@@ -34,25 +43,24 @@ pub fn request_head(
     tool: &str,
     summary: &str,
     title: Option<(AnyElement, String)>,
-    open: bool,
+    heading: RequestHeading,
     busy: bool,
     palette: Palette,
 ) -> Stateful<Div> {
     let (mark, label) = match title {
         Some((mark, title)) => (
             mark,
-            div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(title),
+            div()
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(show_hidden(&title).into_owned()),
         ),
         None => (
             glyph(crate::fold_rows::tool_icon(tool), palette.icon).into_any_element(),
             div()
                 .font_family("Geist Mono")
                 .text_size(px(13.))
-                .child(if summary.is_empty() {
-                    tool.to_string()
-                } else {
-                    summary.to_string()
-                }),
+                .child(show_hidden(if summary.is_empty() { tool } else { summary }).into_owned()),
         ),
     };
     h_flex()
@@ -64,7 +72,7 @@ pub fn request_head(
         .gap(px(8.))
         .cursor_pointer()
         .child(glyph(
-            if open {
+            if heading == RequestHeading::Open {
                 Lucide::ChevronDown
             } else {
                 Lucide::ChevronRight
@@ -72,7 +80,12 @@ pub fn request_head(
             palette.faint,
         ))
         .child(mark)
-        .child(label.flex_1().min_w(px(0.)).truncate())
+        .child(
+            label
+                .flex_1()
+                .min_w(px(0.))
+                .when(heading != RequestHeading::Complete, |label| label.truncate()),
+        )
         .when(busy, |row| {
             row.child(div().text_size(px(12.)).text_color(palette.muted).child("Sending…"))
         })
@@ -88,7 +101,7 @@ pub fn request_folder(request_id: &str, cwd: String, palette: Palette) -> Div {
         .text_color(palette.faint)
         .child(MessageText::new(
             SharedString::from(format!("permission-folder-{request_id}")),
-            cwd,
+            show_hidden(&cwd).into_owned(),
         ))
 }
 
@@ -101,13 +114,14 @@ pub fn request_reason(request_id: &str, reason: String, palette: Palette) -> Div
         .text_color(palette.muted)
         .child(MessageText::new(
             SharedString::from(format!("permission-reason-{request_id}")),
-            reason,
+            show_hidden(&reason).into_owned(),
         ))
 }
 
-/// The exact command, or the full request, in mono, with its copy button at the right.
+/// The exact command, or the full request, in mono, with its copy button at the right: it copies the text as it runs.
 pub fn exact_request(request_id: &str, exact: String, palette: Palette) -> Div {
     let copy = exact.clone();
+    let copy_id = SharedString::from(format!("permission-copy-{request_id}"));
     h_flex()
         .items_start()
         .py(px(8.))
@@ -124,12 +138,13 @@ pub fn exact_request(request_id: &str, exact: String, palette: Palette) -> Div {
                 .font_family("Geist Mono")
                 .child(MessageText::new(
                     SharedString::from(format!("permission-exact-{request_id}")),
-                    exact,
+                    show_hidden(&exact).into_owned(),
                 )),
         )
         .child(
             div()
-                .id(SharedString::from(format!("permission-copy-{request_id}")))
+                .id(copy_id.clone())
+                .debug_selector(move || copy_id.to_string())
                 .flex_none()
                 .pt(px(2.))
                 .cursor_pointer()
@@ -165,7 +180,7 @@ pub fn request_footer(summary: String, actions: Div, palette: Palette) -> Div {
                 .text_size(px(12.))
                 .text_color(palette.muted)
                 .truncate()
-                .child(summary),
+                .child(show_hidden(&summary).into_owned()),
         )
         .child(permission_footer("Allows this exact request once.", actions, palette))
 }
@@ -213,7 +228,7 @@ pub fn remember_rule(title: String, scope: impl Into<SharedString>, button: impl
         .px(px(12.))
         .rounded(px(6.))
         .bg(palette.sidebar)
-        .child(div().text_size(px(13.)).child(title))
+        .child(div().text_size(px(13.)).child(show_hidden(&title).into_owned()))
         .child(div().text_size(px(12.)).text_color(palette.muted).child(scope))
         .child(button)
 }

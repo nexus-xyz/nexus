@@ -1,7 +1,8 @@
 //! The fake engine's folder for one session: files, links and a small git. It holds no real files.
 //!
-//! Its git has one branch at a time, no remote, and compares every `against` with the last commit. A diff is one hunk
-//! from the first changed line to the last, which is what git writes for one run of changes.
+//! Its git has one branch at a time and no remote. It compares every `against` with the last commit, except a commit
+//! with the one before it. A diff is one hunk from the first changed line to the last, which is what git writes for one
+//! run of changes.
 
 use std::collections::BTreeMap;
 
@@ -11,8 +12,8 @@ use nexus_protocol::conformance::{FileGit, SetupWorkspace};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::wire::Bytes;
 use nexus_protocol::workspace::{
-    ChangeStatus, ChangedFile, DiffTotal, Encoding, EntryKind, FileEntry, FileMatch, GitAction, Hunk,
-    ReadSessionFileAnswer, SearchBy,
+    Against, ChangeStatus, ChangedFile, DiffTotal, Encoding, EntryKind, FileDiff, FileEntry, FileMatch, GitAction,
+    Hunk, ReadSessionFileAnswer, SearchBy, TextRange,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -40,14 +41,39 @@ struct File {
     ignored: bool,
 }
 
+/// A repository's branches and commits. Its files are the folder's.
 #[derive(Debug, Clone)]
-pub struct Workspace {
-    repository: bool,
-    files: BTreeMap<String, File>,
-    links: BTreeMap<String, String>,
+struct Repo {
     branch: String,
     branches: Vec<String>,
-    commits: Vec<Value>,
+    /// Newest first.
+    commits: Vec<Commit>,
+}
+
+#[derive(Debug, Clone)]
+struct Commit {
+    id: String,
+    view: Value,
+    changed: Vec<Change>,
+}
+
+type Change = (ChangedFile, Vec<Hunk>);
+
+#[derive(Debug, Clone)]
+pub struct Workspace {
+    files: BTreeMap<String, File>,
+    links: BTreeMap<String, String>,
+    outside: BTreeMap<String, String>,
+    /// By folder: the empty path is the session's own.
+    repos: BTreeMap<String, Repo>,
+}
+
+/// Which changes an app asks for.
+#[derive(Debug, Clone, Copy)]
+pub struct Ask<'a> {
+    pub against: &'a Against,
+    pub repo: Option<&'a str>,
+    pub reader: Reader,
 }
 
 impl Workspace {
@@ -63,13 +89,57 @@ impl Workspace {
             let ignored = file.git == FileGit::Ignored;
             (path.clone(), File { now, was, ignored })
         });
+        let files: BTreeMap<String, File> = files.collect();
+        let own = setup.repository.then(String::new);
+        let repos = own.into_iter().chain(setup.repositories.iter().cloned()).map(|folder| {
+            let changed = files
+                .iter()
+                .filter(|(path, _)| within(path, &folder).is_some())
+                .filter_map(|(path, file)| {
+                    let first = File {
+                        now: file.was.clone(),
+                        ..File::default()
+                    };
+                    compare(path, &first)
+                });
+            let repo = Repo {
+                branch: "main".into(),
+                branches: vec!["main".into()],
+                commits: vec![commit(1, "Start", at, changed.collect())],
+            };
+            (folder, repo)
+        });
         Workspace {
-            repository: setup.repository,
-            files: files.collect(),
+            repos: repos.collect(),
+            files,
             links: setup.links.clone(),
-            branch: "main".into(),
-            branches: vec!["main".into()],
-            commits: vec![commit(1, "Start", at)],
+            outside: setup.outside.clone(),
+        }
+    }
+
+    fn repository(&self) -> bool {
+        self.repos.contains_key("")
+    }
+
+    /// The folder of the repository that a call names. `None`: there is none.
+    fn repo(&self, repo: Option<&str>, reader: Reader) -> Answer<Option<String>> {
+        let Some(name) = repo else {
+            return Ok(self.repository().then(String::new));
+        };
+        if reader == Reader::Guest {
+            return Err(refuse(
+                "path_private",
+                format!("Only the session's owner reads {name}."),
+                "repo",
+            ));
+        }
+        match name.is_empty() || !self.repos.contains_key(name) {
+            true => Err(refuse(
+                "invalid_request",
+                format!("{name} is not a repository in the session's folder."),
+                "repo",
+            )),
+            false => Ok(Some(name.to_owned())),
         }
     }
 
@@ -109,7 +179,7 @@ impl Workspace {
     /// Whether this reader may read the file at a resolved path. A guest gets tracked files, and untracked files that git does not ignore.
     fn readable(&self, path: &str, reader: Reader) -> bool {
         reader == Reader::Owner
-            || (self.repository && !in_git(path) && !self.files.get(path).is_some_and(|file| file.ignored))
+            || (self.repository() && !in_git(path) && !self.files.get(path).is_some_and(|file| file.ignored))
     }
 
     /// The files that exist now and that the reader may read.
@@ -144,7 +214,7 @@ impl Workspace {
     pub fn list(&self, path: &str, reader: Reader) -> Answer<Vec<FileEntry>> {
         let folder = match self.folder(path) {
             // With no repository a guest learns nothing, not even which folders exist.
-            Err(error) if error.code == "path_outside_session" || self.repository || reader == Reader::Owner => {
+            Err(error) if error.code == "path_outside_session" || self.repository() || reader == Reader::Owner => {
                 return Err(error);
             }
             Err(_) => return Ok(Vec::new()),
@@ -164,7 +234,7 @@ impl Workspace {
             // A folder counts as ignored when everything in it is.
             entry.ignored &= state.ignored;
         }
-        if self.repository || reader == Reader::Owner {
+        if self.repository() || reader == Reader::Owner {
             for link in self.links.keys() {
                 let Some(name) = within(link, &folder).filter(|rest| !rest.contains('/')) else {
                     continue;
@@ -182,27 +252,80 @@ impl Workspace {
         Ok(entries.into_values().collect())
     }
 
-    pub fn search(&self, query: &str, by: &SearchBy, path: &str, reader: Reader) -> Answer<Vec<FileMatch>> {
+    /// Every file below a folder. A folder with ignored files alone is one entry.
+    pub fn list_all(&self, path: &str, reader: Reader) -> Answer<Vec<FileEntry>> {
+        let folder = self.folder(path)?;
+        let ignored = |dir: &str| {
+            let mut inside = self.visible(reader).filter(|(file, ..)| within(file, dir).is_some());
+            inside.all(|(.., file)| file.ignored)
+        };
+        let mut entries: Vec<FileEntry> = Vec::new();
+        for (file, _, state) in self.visible(reader) {
+            let Some(rest) = within(file, &folder) else { continue };
+            let folders = rest.match_indices('/').map(|(at, _)| join(&folder, &rest[..at]));
+            let whole = folders.into_iter().find(|dir| state.ignored && ignored(dir));
+            let (path, kind) = match whole {
+                Some(dir) => (dir, EntryKind::Folder),
+                None => (file.clone(), EntryKind::File),
+            };
+            if entries.last().is_some_and(|last| last.path == path) {
+                continue;
+            }
+            entries.push(FileEntry {
+                name: path.rsplit('/').next().unwrap_or_default().to_owned(),
+                path,
+                kind,
+                size: None,
+                ignored: state.ignored,
+            });
+        }
+        Ok(entries)
+    }
+
+    pub fn search(
+        &self,
+        query: &str,
+        by: &SearchBy,
+        path: &str,
+        case_sensitive: bool,
+        reader: Reader,
+    ) -> Answer<Vec<FileMatch>> {
         let folder = self.resolve(path)?;
-        let query = query.to_lowercase();
+        let folded = |text: &str| match case_sensitive {
+            true => text.to_owned(),
+            false => text.to_lowercase(),
+        };
+        let query = folded(query);
         let mut found = Vec::new();
         for (file, bytes, state) in self.visible(reader) {
             if within(file, &folder).is_none() {
                 continue;
             }
-            let hit = |line: Option<u32>, text: Option<String>| FileMatch {
+            let named = FileMatch {
                 path: file.clone(),
-                line,
-                text,
+                line: None,
+                text: None,
+                column: None,
+                mark: None,
                 ignored: state.ignored,
             };
             if *by == SearchBy::Name {
-                found.extend(file.to_lowercase().contains(&query).then(|| hit(None, None)));
+                found.extend(folded(file).contains(&query).then_some(named));
             } else if let Ok(text) = std::str::from_utf8(bytes) {
                 for (index, line) in text.lines().enumerate() {
-                    if line.to_lowercase().contains(&query) {
-                        found.push(hit(Some(index as u32 + 1), Some(line.to_owned())));
-                    }
+                    let folded = folded(line);
+                    let Some(at) = folded.find(&query) else { continue };
+                    let start = units(&folded[..at]);
+                    found.push(FileMatch {
+                        line: Some(index as u32 + 1),
+                        text: Some(line.to_owned()),
+                        column: Some(start + 1),
+                        mark: Some(TextRange {
+                            start,
+                            length: units(&query),
+                        }),
+                        ..named.clone()
+                    });
                 }
             }
         }
@@ -220,26 +343,16 @@ impl Workspace {
             }
             return Err(missing(path));
         };
-        let start = usize::try_from(offset).unwrap_or(usize::MAX).min(bytes.len());
-        let range = &bytes[start..start.saturating_add(length as usize).min(bytes.len())];
-        let (content, encoding, read) = match std::str::from_utf8(range) {
-            Ok(text) => (text.to_owned(), Encoding::Utf8, range.len()),
-            // Only the last character is cut: it goes to the next range.
-            Err(error) if error.error_len().is_none() && error.valid_up_to() > 0 => {
-                let whole = error.valid_up_to();
-                let text = String::from_utf8_lossy(&range[..whole]).into_owned();
-                (text, Encoding::Utf8, whole)
-            }
-            Err(_) => (STANDARD.encode(range), Encoding::Base64, range.len()),
-        };
-        let next = start + read;
-        Ok(ReadSessionFileAnswer {
-            content,
-            encoding,
-            size: Bytes(bytes.len() as u64),
-            sha256: hash(bytes),
-            next_offset: (next < bytes.len()).then_some(Bytes(next as u64)),
-        })
+        Ok(ranged(bytes, &file, offset, length))
+    }
+
+    /// Reads a file that an answer names, also one outside the folder.
+    pub fn read_output(&self, path: &str, offset: u64, length: u32) -> Answer<ReadSessionFileAnswer> {
+        match self.outside.get(path) {
+            Some(text) => Ok(ranged(text.as_bytes(), path, offset, length)),
+            None if path.starts_with("../") => Err(missing(path)),
+            None => self.read(path, offset, length, Reader::Owner),
+        }
     }
 
     /// Writes a file when it still has the hash the app read. Answers the new hash.
@@ -273,26 +386,44 @@ impl Workspace {
         file.now = text.map(|text| text.as_bytes().to_vec());
     }
 
-    /// The changed files the reader may read, by path.
-    pub fn changes(&self, reader: Reader) -> Vec<ChangedFile> {
-        self.files
+    /// The changes the reader may read, by path.
+    fn compared(&self, ask: Ask<'_>) -> Answer<Vec<Change>> {
+        let Some(folder) = self.repo(ask.repo, ask.reader)? else {
+            return Ok(Vec::new());
+        };
+        let mine = |path: &str| within(path, &folder).is_some() && self.readable(path, ask.reader);
+        if let Against::Commit { id } = ask.against {
+            let commit = self.repos[&folder].commits.iter().find(|commit| commit.id == *id);
+            let commit =
+                commit.ok_or_else(|| refuse("invalid_request", format!("There is no commit {id} here."), "against"))?;
+            let changed = commit.changed.iter().filter(|(file, _)| mine(&file.path));
+            return Ok(changed.cloned().collect());
+        }
+        let changed = self
+            .files
             .iter()
-            .filter(|(path, file)| !file.ignored && !in_git(path) && self.readable(path, reader))
-            .filter_map(|(path, file)| Some(compare(path, file)?.0))
-            .collect()
+            .filter(|(path, file)| !file.ignored && !in_git(path) && mine(path));
+        Ok(changed.filter_map(|(path, file)| compare(path, file)).collect())
     }
 
-    pub fn diff(&self, path: &str, reader: Reader, most: u32) -> Answer<Value> {
+    /// The changed files the reader may read, by path.
+    pub fn changes(&self, ask: Ask<'_>) -> Answer<Vec<ChangedFile>> {
+        Ok(self.compared(ask)?.into_iter().map(|(file, _)| file).collect())
+    }
+
+    pub fn diff(&self, path: &str, ask: Ask<'_>, most: u32) -> Answer<Value> {
         let name = self.resolve(path)?;
-        if !self.readable(&name, reader) {
+        if !self.readable(&name, ask.reader) {
             return Err(private(path));
         }
-        let file = self.files.get(&name).ok_or_else(|| missing(path))?;
-        let Some((changed, hunks)) = compare(&name, file) else {
-            return Ok(json!({"file": null, "hunks": []}));
+        let mut changes = self.compared(ask)?.into_iter();
+        let Some((changed, hunks)) = changes.find(|(file, _)| file.path == name) else {
+            return match self.files.contains_key(&name) {
+                true => Ok(json!({"file": null, "hunks": []})),
+                false => Err(missing(path)),
+            };
         };
-        let size: usize = hunks.iter().flat_map(|hunk| &hunk.lines).map(String::len).sum();
-        if size > most as usize {
+        if size(&hunks) > most as usize {
             let error = ErrorObject::new("diff_too_large", format!("A diff holds at most {most} bytes."));
             return Err(error
                 .with_detail("added", changed.added.into())
@@ -301,61 +432,172 @@ impl Workspace {
         Ok(json!({"file": changed, "hunks": hunks}))
     }
 
-    pub fn git(&self) -> Value {
-        if !self.repository {
-            return json!({"repository": false, "branches": [], "commits": [], "pullRequests": []});
+    /// The changed files with their hunks, each page of at most `limit` files and about `most` bytes.
+    pub fn diffs(
+        &self,
+        ask: Ask<'_>,
+        cursor: Option<&str>,
+        limit: (Option<u32>, Option<u32>),
+        most: u32,
+    ) -> Answer<(Vec<FileDiff>, Option<String>)> {
+        let (all, next) = page(self.compared(ask)?, cursor, limit.0, limit.1)?;
+        let first: usize = cursor.and_then(|cursor| cursor.parse().ok()).unwrap_or(0);
+        let mut diffs: Vec<FileDiff> = Vec::new();
+        let mut bytes = 0;
+        for (file, hunks) in all {
+            let this = size(&hunks);
+            let too_large = this > most as usize;
+            bytes += if too_large { 0 } else { this };
+            if bytes > most as usize {
+                let next = Some((first + diffs.len()).to_string());
+                return Ok((diffs, next));
+            }
+            diffs.push(FileDiff {
+                file,
+                hunks: if too_large { Vec::new() } else { hunks },
+                too_large,
+            });
         }
-        json!({
-            "repository": true,
-            "branch": self.branch,
-            "branches": self.branches,
-            "uncommitted": total(&self.changes(Reader::Owner)),
-            "commits": self.commits,
-            "pullRequests": [],
-        })
+        Ok((diffs, next))
     }
 
-    pub fn run_git(&mut self, action: &GitAction, at: &str) -> Answer<()> {
+    pub fn git(&self, repo: Option<&str>, reader: Reader) -> Answer<Value> {
+        let ask = |repo| Ask {
+            against: &Against::Head,
+            repo,
+            reader: Reader::Owner,
+        };
+        let Some(folder) = self.repo(repo, reader)? else {
+            let mut git = json!({"repository": false, "branches": [], "commits": [], "pullRequests": []});
+            if reader == Reader::Owner && !self.repos.is_empty() {
+                let mut repositories = Vec::new();
+                for (path, repo) in &self.repos {
+                    let uncommitted = total(&self.changes(ask(Some(path)))?);
+                    let view = json!({"path": path, "branch": repo.branch, "uncommitted": uncommitted});
+                    repositories.push((uncommitted.files == 0, view));
+                }
+                repositories.sort_by_key(|(clean, _)| *clean);
+                git["repositories"] = repositories.into_iter().map(|(_, view)| view).collect();
+            }
+            return Ok(git);
+        };
+        let state = &self.repos[&folder];
+        let commits: Vec<&Value> = state.commits.iter().map(|commit| &commit.view).collect();
+        let mut git = json!({
+            "repository": true,
+            "branch": state.branch,
+            "branches": state.branches,
+            "uncommitted": total(&self.changes(ask(repo))?),
+            "commits": commits,
+            "pullRequests": [],
+        });
+        if state.branch != "main" {
+            git["baseBranch"] = "main".into();
+        }
+        Ok(git)
+    }
+
+    pub fn run_git(&mut self, action: &GitAction, repo: Option<&str>, at: &str) -> Answer<()> {
         let failed = |output: &str| {
             Err(ErrorObject::new("git_failed", "Git refused the action.").with_detail("output", output.into()))
         };
-        if !self.repository {
+        let Some(folder) = self.repo(repo, Reader::Owner)? else {
             return failed("fatal: not a git repository (or any of the parent directories): .git");
-        }
+        };
+        let changed = self.compared(Ask {
+            against: &Against::Head,
+            repo,
+            reader: Reader::Owner,
+        })?;
+        let Some(state) = self.repos.get_mut(&folder) else {
+            return Ok(());
+        };
         match action {
             GitAction::Commit { message } => {
-                if self.changes(Reader::Owner).is_empty() {
+                if changed.is_empty() {
                     return failed("nothing to commit, working tree clean");
                 }
-                self.files.retain(|_, file| file.now.is_some());
-                for file in self.files.values_mut().filter(|file| !file.ignored) {
+                let mine = |path: &String| within(path, &folder).is_some();
+                self.files.retain(|path, file| !mine(path) || file.now.is_some());
+                let files = self.files.iter_mut().filter(|(path, file)| mine(path) && !file.ignored);
+                for (_, file) in files {
                     file.was = file.now.clone();
                 }
                 let subject = message.lines().next().unwrap_or_default();
-                self.commits.insert(0, commit(self.commits.len() + 1, subject, at));
+                let number = state.commits.len() + 1;
+                state.commits.insert(0, commit(number, subject, at, changed));
             }
             GitAction::Fetch => {}
-            GitAction::Pull => return failed("There is no tracking information for the current branch."),
+            GitAction::Pull { .. } => return failed("There is no tracking information for the current branch."),
+            GitAction::Push => return failed("fatal: 'origin' does not appear to be a git repository"),
             GitAction::CreateBranch { name } => {
-                if self.branches.contains(name) {
+                if state.branches.contains(name) {
                     return failed(&format!("fatal: a branch named '{name}' already exists"));
                 }
-                self.switch(name);
+                state.switch(name);
             }
             GitAction::SwitchBranch { name } => {
-                if !self.branches.contains(name) {
+                if !state.branches.contains(name) {
                     return failed(&format!("fatal: invalid reference: {name}"));
                 }
-                self.switch(name);
+                state.switch(name);
             }
         }
         Ok(())
     }
+}
 
+impl Repo {
     fn switch(&mut self, name: &str) {
         self.branches.retain(|branch| branch != name);
         self.branches.insert(0, name.to_owned());
         self.branch = name.to_owned();
+    }
+}
+
+fn size(hunks: &[Hunk]) -> usize {
+    hunks.iter().flat_map(|hunk| &hunk.lines).map(String::len).sum()
+}
+
+fn units(text: &str) -> u32 {
+    text.encode_utf16().count() as u32
+}
+
+/// What a file is by its name. The fake knows a few.
+fn media_type(path: &str) -> Option<String> {
+    let kind = match path.rsplit_once('.')?.1 {
+        "md" => "text/markdown",
+        "png" => "image/png",
+        "mp4" => "video/mp4",
+        "pdf" => "application/pdf",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        _ => return None,
+    };
+    Some(kind.to_owned())
+}
+
+/// At most `length` bytes of a file from byte `offset`.
+fn ranged(bytes: &[u8], path: &str, offset: u64, length: u32) -> ReadSessionFileAnswer {
+    let start = usize::try_from(offset).unwrap_or(usize::MAX).min(bytes.len());
+    let range = &bytes[start..start.saturating_add(length as usize).min(bytes.len())];
+    let (content, encoding, read) = match std::str::from_utf8(range) {
+        Ok(text) => (text.to_owned(), Encoding::Utf8, range.len()),
+        // Only the last character is cut: it goes to the next range.
+        Err(error) if error.error_len().is_none() && error.valid_up_to() > 0 => {
+            let whole = error.valid_up_to();
+            let text = String::from_utf8_lossy(&range[..whole]).into_owned();
+            (text, Encoding::Utf8, whole)
+        }
+        Err(_) => (STANDARD.encode(range), Encoding::Base64, range.len()),
+    };
+    let next = start + read;
+    ReadSessionFileAnswer {
+        content,
+        encoding,
+        size: Bytes(bytes.len() as u64),
+        sha256: hash(bytes),
+        next_offset: (next < bytes.len()).then_some(Bytes(next as u64)),
+        media_type: media_type(path),
     }
 }
 
@@ -367,8 +609,13 @@ pub fn total(files: &[ChangedFile]) -> DiffTotal {
     }
 }
 
-fn commit(number: usize, subject: &str, at: &str) -> Value {
-    json!({"id": format!("{number:07x}"), "subject": subject, "author": "Nexus", "at": at})
+fn commit(number: usize, subject: &str, at: &str, changed: Vec<Change>) -> Commit {
+    let id = format!("{number:07x}");
+    Commit {
+        view: json!({"id": id, "subject": subject, "author": "Nexus", "at": at}),
+        id,
+        changed,
+    }
 }
 
 /// A path's parts, last first, without empty ones and `.`.
@@ -419,7 +666,7 @@ fn private(path: &str) -> ErrorObject {
 }
 
 /// A file's changes since the last commit: its counts and its hunk. `None` when nothing changed.
-fn compare(path: &str, file: &File) -> Option<(ChangedFile, Vec<Hunk>)> {
+fn compare(path: &str, file: &File) -> Option<Change> {
     if file.now == file.was {
         return None;
     }
@@ -488,6 +735,7 @@ fn hunk(was: &str, now: &str) -> (Option<Hunk>, u32, u32) {
         old_lines: old_lines as u32,
         new_start: start(new_lines),
         new_lines: new_lines as u32,
+        heading: None,
         lines,
     };
     (Some(hunk), added.len() as u32, removed.len() as u32)

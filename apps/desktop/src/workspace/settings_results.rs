@@ -13,30 +13,7 @@ use super::{View, Workspace};
 use crate::pages::ui;
 use crate::palette::Palette;
 
-/// Below this window width the page's margins narrow.
-pub(super) const NARROW_WIDTH: f32 = 900.;
-
-/// The page's side padding: the settings gutter, or 24px in a narrow window.
-pub(super) fn settings_gutter(narrow: bool) -> Pixels {
-    px(if narrow { 24. } else { ui::SETTINGS_GUTTER })
-}
-
-/// The room between the pane's header and a settings page's title, as above a place's title (`ui::place`).
-pub(super) const SETTINGS_TOP: f32 = 28.;
-
-/// A settings page's title, the one large heading on it. Sections and search draw it the same way.
-pub(super) fn page_title(title: impl Into<SharedString>, palette: Palette) -> Div {
-    div()
-        .debug_selector(|| "settings-page-title".into())
-        .flex_1()
-        .min_w(px(0.))
-        .truncate()
-        .text_size(px(20.))
-        .line_height(px(28.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(palette.strong)
-        .child(title.into())
-}
+pub(super) use nexus_desktop_settings::frame::{NARROW_WIDTH, SETTINGS_TOP, page_title, settings_gutter};
 
 /// The head before each hit: its nav row when that differs from the hit before it, else None.
 fn result_heads(hits: &[Hit]) -> Vec<Option<&'static str>> {

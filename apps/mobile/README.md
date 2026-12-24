@@ -77,6 +77,14 @@ TestFlight ("TestFlight" below).
   turns into a sign-in card. The app holds the chat, and a guest id stays in secure storage. Each round's Turnstile
   token comes from Nexus UI's challenge page in a small web view (`src/guest-challenge.tsx`, `src/guest.ts`). A
   computer's pairing link still opens sign-in.
+- **Bots**: a build with `EXPO_PUBLIC_NEXUS_BOTS=on` shows bots when Gateway's `features.bots` is on.
+  The drawer lists Nexus and up to six bots, with what each is doing, then All bots (`src/bots-drawer.tsx`).
+  In that case the Nexus row opens Nexus as a bot, with its many conversations, in place of the Assistant.
+  A bot's chat sends a message as a run and shows the run's answer (`bot/[id]`, `src/bot-run-card.tsx`).
+  Open shows the run's cloud session.
+  The bot's page shows its state, Pause or Resume, Rename, Delete, its triggers and its runs (`bot-overview/[id]`).
+  New bot makes a cloud bot (`src/new-bot-sheet.tsx`). Bots on a computer or a Claude plan are made on the desktop.
+  The rules follow the desktop's (`src/bot-rules.ts`, `src/bot-run-line.ts`, `src/bot-triggers.ts`).
 - **Sign-in:** Apple, Google and email open the system sign-in sheet and use an authorization code with PKCE.
   On iOS 17.4 and later, the sheet returns directly to Nexus through its verified HTTPS callback on `nexus.inc`.
   iOS uses a private browser session so people can switch accounts after they sign out.
@@ -186,6 +194,10 @@ TestFlight ("TestFlight" below).
     (`src/use-cloud-list.ts`). The served screen links to the cloud screen for files, changes and the machine.
   - Otherwise, a working session opens on its transcript, from Gateway's history of its machine, read again every 5 s
     while it is on screen (`src/use-cloud-session.ts`). The head of the transcript is `src/cloud-session-header.tsx`.
+    - Where Gateway serves the core protocol, the new events come over it as they happen, with the answer the agent
+      writes (`src/core-session.ts`). Send, an answer to a request and Stop go the same way, with no stream to the
+      machine. Files, and the answers to an agent's questions, still go to the machine.
+    - A Gateway without it closes the connection. After three tries the screen reads the history as before.
   - A finished or paused session with output opens on its Summary. A control under the head switches Summary and
     Transcript. The screen goes back to the transcript when the agent starts again.
     - The Summary (`src/session-output-summary.tsx`) shows what changed in plain words, the preview, the agent's
@@ -208,21 +220,23 @@ TestFlight ("TestFlight" below).
   - A message to a Gateway session goes through Gateway (`POST /v1/sessions/{id}/messages`). A desktop session's
     message, an answer and Stop go to the machine's host over its stream (`GET /v1/cloud/machines/{id}/connect`), as
     the desktop sends them (`src/cloud-steer.ts`, `kit/src/cloud-relay.ts`). A sleeping machine wakes first.
-- **Push**: the phone registers as the sign-in's push device after the person allows notifications. It will ask
-  once, on a cloud session, when Gateway sends push to phones (`PHONE_PUSH`). Sign-out revokes the device
-  (`src/use-push.ts`, `src/push-device.ts`).
-  - A tap on a push opens the session it names. "A session needs you" opens it with its requests in a sheet. A push that
-    names only its inbox item opens that item's session (`src/push.ts`).
+- **Push**: the phone registers as the sign-in's push device after the person allows notifications. Sign-out revokes
+  the device (`src/use-push.ts`, `src/push-device.ts`).
+  - Gateway says if it can push to each platform (`GET /v1/notifications/phone-push`). It can when it holds APNs
+    credentials for iOS or FCM credentials for Android. An older Gateway answers 404 or 503, which means no.
+  - The app asks for notifications only when Gateway can push to this phone's platform (App Review 5.6). It asks
+    once, on a cloud session or a computer's session, or when the person turns on a Phone push switch.
+  - Settings › Notifications shows Phone push, with two switches: "Push when a session needs you" and "Push when a
+    session finishes" (`PUT /v1/notifications/phone-push`). The section is hidden when Gateway cannot push to this
+    platform. When the system blocks notifications, a row opens the system's Settings (`src/use-phone-push.ts`).
+  - A tap on a push opens the session it names. A computer's session (`computerId`, `sessionId`) opens on its
+    session screen, with its requests above the composer. A cloud session's "A session needs you" opens it with its
+    requests in a sheet. A push that names only its inbox item opens that item's session (`src/push.ts`).
   - Push needs a native build: `expo-notifications` is a native module. iOS needs the App ID's Push Notifications
     capability and an APNs key on Gateway. Android needs the Firebase project's `google-services.json`, named by
     `NEXUS_MOBILE_GOOGLE_SERVICES_FILE` at build time (`app.config.ts`), and its FCM credentials on Gateway. Without
-    the file, the build works and the phone registers no token.
-  - Gateway sends `sessions.needs_you` to the inbox only by default. Turn on Push for Your sessions in Settings ›
-    Notifications to get it on the phone.
-  - Not yet: Gateway's push sender is Web Push only (`notify_push.rs` refuses a device that is not `web`), so no
-    phone gets a push today. Until a phone sender exists, the app never asks for notifications (`PHONE_PUSH` in
-    `src/use-push.ts` is off), and Notification settings says Push goes to browsers. When the
-    APNs sender lands, its iOS payload uses titles with no call to pay, built in Gateway's APNs delivery.
+    the file, the build works and the phone registers no token. A release build writes the file from the
+    `NEXUS_MOBILE_GOOGLE_SERVICES_JSON` secret, when it is set (`.github/workflows/mobile-release.yml`).
 - **Agent activity**: Agents shows each run's reported person, usually an email, in both the list and detail.
   Owners and admins can see their organization's runs. Members see their own runs.
   Direct links fetch the authorized run by ID, including runs outside the recent list.
@@ -460,7 +474,7 @@ What the App Store build declares, and what it shows in each storefront:
   The build switches are `EXPO_PUBLIC_NEXUS_*` variables, which Metro writes into the bundle at build time, and the
   app has no `expo-updates`, so no new JavaScript reaches a store build without a new review. Only the route
   blocklist takes a switched-off feature's code out of the bundle: `metro.config.js` leaves out guest mode
-  (`EXPO_PUBLIC_NEXUS_GUEST`), and in a production bundle the `dev/` and `diagnostics/` routes
+  (`EXPO_PUBLIC_NEXUS_GUEST`), the bot screens (`EXPO_PUBLIC_NEXUS_BOTS`), and in a production bundle the `dev/` and `diagnostics/` routes
   (`scripts/route-blocklist.js`). The other switches the store build leaves off (`EXPO_PUBLIC_NEXUS_INTEGRATIONS`,
   `EXPO_PUBLIC_NEXUS_ORG_WAITING`, `EXPO_PUBLIC_NEXUS_THREAD_ANSWER_RATINGS`, `EXPO_PUBLIC_NEXUS_AGENT_VIA_GATEWAY`,
   `EXPO_PUBLIC_NEXUS_COLOUR_THEMES`)

@@ -7,6 +7,7 @@ use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
 use super::super::git_panel::{GitAnswer, GitCall};
+use crate::code_run::local_workspace::LocalWorkspace;
 use crate::workspace::runs::Runs;
 
 /// What a relayed command answers, by the call that asked.
@@ -49,6 +50,21 @@ impl GitCall {
                 Answer::Pulled,
             ),
         }
+    }
+
+    /// What `workspace`'s engine answers. None: it did not do it. A read that failed has the older way's words.
+    pub(in crate::workspace) async fn told(
+        &self,
+        workspace: &LocalWorkspace,
+        thread: &str,
+        repo: Option<&str>,
+    ) -> Option<Result<GitAnswer, String>> {
+        let (name, args, kind) = self.wire(thread, repo);
+        if !self.writes() {
+            return Some(answer_of(kind, workspace.read(name, args).await?));
+        }
+        let done = workspace.change(name, args).await?;
+        Some(done.and_then(|value| answer_of(kind, value)))
     }
 
     /// Ask session `thread`'s folder, or `repo` inside it, wherever the session runs: this computer's runner, or its

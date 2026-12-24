@@ -52,6 +52,13 @@ pub const COMPOSER_PADDING: f32 = 10.;
 /// The height of the heads that use it: the sidebar's and the main pane's top bar. Icons center on 22.
 /// Monospace face for source buffers and their gutters.
 pub const CODE_FONT: &str = "Geist Mono";
+/// The mono face of the sidebar's counts, ages and shortcuts: the system's own. A browser has only the fonts the app
+/// brings, and a name it does not know stops the page.
+pub const FIGURE_FONT: &str = if cfg!(target_family = "wasm") {
+    CODE_FONT
+} else {
+    "monospace"
+};
 
 /// The interface font: the system's own on macOS (SF Pro) and Windows (Segoe UI), as t3code and native apps use. GPUI
 /// maps `.SystemUIFont` to it. Linux has no one system font GPUI resolves, so it keeps DM Sans, bundled with the app
@@ -64,19 +71,20 @@ pub const UI_FONT: &str = if cfg!(any(target_os = "macos", target_os = "windows"
 
 pub const HEAD: f32 = 44.;
 
-/// A hairline's weight: the dividers between panes and the rule under the window's head. Colour is `Palette::border`.
+/// A hairline's weight: the dividers between panes. Colour is `Palette::border`.
 pub const HAIRLINE: f32 = 1.;
 
 /// The sidebar pane's width.
 pub const SIDEBAR: f32 = 256.;
 
-/// The macOS traffic-light slot, after the head's 12 px leading inset. Native buttons end near x 80;
-/// the first toolbar button starts at x 100, leaving space around both hit targets.
-pub const TRAFFIC_LIGHTS: f32 = 88.;
+/// How far in the macOS traffic lights start, in the app's pixels (`window_head::traffic_lights`): over the left edge
+/// of the sidebar's icons, and as far in from the card's side as they are from its top.
+pub const TRAFFIC_LIGHT_X: f32 = 24.;
 
-/// The native buttons' top-left. macOS draws 14 pt controls, centered on the 44 pt head at y 22.
-/// Every main window uses this position; GPUI reapplies it after resize and fullscreen transitions.
-pub const TRAFFIC_LIGHT_ORIGIN: (f32, f32) = (20., 15.);
+/// The traffic lights' height, and the three with their gaps end to end, in macOS points. The system draws them at
+/// this size at every text size of the app's.
+pub const TRAFFIC_LIGHT_SIZE: f32 = 14.;
+pub const TRAFFIC_LIGHTS_SPAN: f32 = 60.;
 
 /// Menus size to their longest row, never narrower than a sidebar row.
 pub mod menu {

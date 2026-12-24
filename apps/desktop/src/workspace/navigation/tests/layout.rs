@@ -15,6 +15,234 @@ pub(super) fn draw(cx: &mut VisualTestContext) {
         cx.run_until_parked();
     }
 }
+#[gpui_kit::test]
+fn narrow_connector_settings_keeps_navigation_without_changing_the_sidebar(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.sidebar.open = true;
+        crate::paths::save_sidebar_open(true);
+        workspace.open_settings(SettingsSection::Page(PageId::Connectors), window, cx);
+    });
+    for width in [390., 320.] {
+        cx.simulate_resize(gpui_kit::size(px(width), px(820.)));
+        draw(cx);
+        let pane = cx.debug_bounds("settings").expect("Settings scroll pane");
+        assert!(pane.size.width >= px(width - 1.), "{width}: {pane:?}");
+        let toggle = cx.debug_bounds("toggle-sidebar").expect("Navigation toggle");
+        cx.simulate_click(toggle.center(), Modifiers::none());
+        draw(cx);
+        let backdrop = cx.debug_bounds("settings-nav-backdrop").expect("Settings navigation");
+        assert!(backdrop.size.width >= px(32.));
+        cx.simulate_click(backdrop.center(), Modifiers::none());
+        draw(cx);
+        assert!(cx.debug_bounds("settings-nav-backdrop").is_none());
+        workspace.update_in(cx, |workspace, window, cx| workspace.focus_settings_search(window, cx));
+        draw(cx);
+        assert!(cx.debug_bounds("settings-nav-backdrop").is_some());
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(cx.debug_bounds("settings-nav-backdrop").is_none());
+        assert!(cx.debug_bounds("settings").is_some());
+        workspace.update_in(cx, |workspace, window, cx| {
+            use crate::workspace::search::{ACTIONS, Go, Target};
+            let toggle = ACTIONS.iter().find(|entry| entry.go == Go::ToggleSidebar).unwrap();
+            workspace.dispatch(Target::Entry(*toggle), window, cx);
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("settings-nav-backdrop").is_some(), "palette toggle");
+        assert_eq!(crate::paths::sidebar_open(), Some(true));
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+    }
+    cx.simulate_resize(gpui_kit::size(px(1280.), px(820.)));
+    draw(cx);
+    let pane = cx.debug_bounds("settings").expect("Settings scroll pane");
+    assert!(pane.left() >= px(220.));
+    assert!(workspace.read_with(cx, |workspace, _| workspace.sidebar.open));
+}
+
+#[gpui_kit::test]
+fn escape_stays_in_settings_after_a_drawer_control_disappears(cx: &mut TestAppContext) {
+    use crate::gateway::Verb;
+    use serde_json::json;
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    backend.answers.lock().unwrap().extend([
+        (
+            Verb::Get,
+            nexus_client::account::TENANT.into(),
+            json!({"permissions":["connections.manage_own"]}),
+        ),
+        (
+            Verb::Get,
+            nexus_client::connectors::CATALOG.into(),
+            json!({"connectors":[{"name":"github","connects":["user"],"usable":true}]}),
+        ),
+        (
+            Verb::Get,
+            nexus_client::connectors::CONNECTIONS.into(),
+            json!({"connections":[{"connector":"github","scope":"user","status":"active","account":"one"}]}),
+        ),
+    ]);
+    let (workspace, cx) = fixture(cx, &backend);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_settings(SettingsSection::Page(PageId::Connectors), window, cx);
+    });
+    // The slide uses wall time, not the test executor's clock. Click only fully visible controls.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.simulate_resize(gpui_kit::size(px(390.), px(820.)));
+    draw(cx);
+    for selector in ["connector-github", "disconnect-account", "keep-account"] {
+        let target = cx.debug_bounds(selector).expect(selector);
+        assert!(target.right() <= px(390.), "{selector}: {target:?}");
+        cx.simulate_click(target.center(), Modifiers::none());
+        draw(cx);
+    }
+    assert!(cx.debug_bounds("keep-account").is_none());
+    cx.update(|window, cx| {
+        assert!(
+            gpui_kit::base::active_focus_trap(window, cx).is_some(),
+            "Cancel left the modal"
+        );
+        // A disappearing control must not let the parent consume Escape, even before focus recovers.
+        window.blur(cx);
+    });
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("settings").is_some());
+    assert!(cx.debug_bounds("connector-details").is_none());
+}
+
+#[gpui_kit::test]
+fn connector_details_keep_settings_focus_and_scroll(cx: &mut TestAppContext) {
+    use crate::gateway::Verb;
+    use serde_json::json;
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let services: Vec<_> = (0..30)
+        .map(|i| json!({"name":format!("service{i:02}"),"connects":["user"],"offered":true,"usable":true}))
+        .collect();
+    backend.answers.lock().unwrap().extend([
+        (
+            Verb::Get,
+            nexus_client::account::TENANT.into(),
+            json!({"permissions":["connections.manage_own"]}),
+        ),
+        (
+            Verb::Get,
+            nexus_client::connectors::CATALOG.into(),
+            json!({"connectors": services}),
+        ),
+        (
+            Verb::Get,
+            nexus_client::connectors::CONNECTIONS.into(),
+            json!({"connections":[]}),
+        ),
+    ]);
+    let (workspace, cx) = fixture(cx, &backend);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.sidebar.open = true;
+        workspace.open_settings(SettingsSection::Page(PageId::Connectors), window, cx);
+    });
+    cx.simulate_resize(gpui_kit::size(px(1280.), px(820.)));
+    draw(cx);
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.settings.scroll.set_offset(point(px(0.), px(-250.)));
+        cx.notify();
+    });
+    draw(cx);
+    let tile = cx.debug_bounds("connector-service06").expect("connector tile");
+    cx.simulate_click(tile.center(), Modifiers::none());
+    draw(cx);
+    assert!(cx.debug_bounds("connector-details").is_some());
+    for key in ["ctrl-f", "ctrl-k", "ctrl-j", "ctrl-,", "tab", "shift-tab"] {
+        cx.simulate_keystrokes(key);
+        draw(cx);
+        cx.update(|window, cx| {
+            let trap = gpui_kit::base::active_focus_trap(window, cx).expect("drawer focus trap");
+            assert!(trap.contains_focused(window, cx), "{key}");
+        });
+    }
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("connector-details").is_none());
+    assert!(cx.debug_bounds("settings").is_some());
+    assert_eq!(cx.debug_bounds("connector-service06"), Some(tile));
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.settings.scroll.offset().y, px(-250.))
+    });
+}
+
+#[gpui_kit::test]
+fn escape_disarms_the_focused_team_menu_before_leaving_settings(cx: &mut TestAppContext) {
+    use crate::gateway::Verb;
+    use nexus_client::org_teams;
+    use serde_json::json;
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let team = json!({"id":"web", "slug":"web", "name":"Web", "members":1,
+        "memberList":[{"userId":"other", "name":"Grace", "email":"grace@example.test"}]});
+    let me = json!({"tenant":{"id":"org-a","slug":"org-a","name":"Acme","kind":"company"},
+        "user":{"id":"person-a","name":"Ada","email":"person-a@example.test"}, "role":"admin", "permissions":["teams.manage"]});
+    backend.answers.lock().unwrap().extend([
+        (Verb::Get, nexus_client::account::TENANT.into(), me),
+        (Verb::Get, org_teams::TREE.into(), json!({"tree":[team]})),
+        (Verb::Get, org_teams::team("web"), team),
+    ]);
+    let (workspace, cx) = fixture(cx, &backend);
+    let section = SettingsSection::Page(PageId::Teams);
+    let click = |cx: &mut VisualTestContext, selector: &'static str| {
+        let target = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws"));
+        cx.simulate_click(target.center(), Modifiers::none());
+        draw(cx);
+    };
+    for width in [620., 1280.] {
+        cx.simulate_resize(gpui_kit::size(px(width), px(1100.)));
+        workspace.update_in(cx, |workspace, window, cx| {
+            window.activate_window();
+            workspace.open_settings(section, window, cx);
+        });
+        draw(cx);
+        click(cx, "teams-row-0");
+        click(cx, "teams-member-actions-0");
+        click(cx, "teams-member-remove-0");
+        assert!(cx.debug_bounds("teams-member-keep-0").is_some());
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(
+            workspace.read_with(cx, |w, _| matches!(w.view, View::Settings(s) if s == section)),
+            "Escape left Teams"
+        );
+        assert!(cx.debug_bounds("teams-member-menu-0").is_none());
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui_kit::KeyUpEvent {
+            keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("teams-member-menu-0").is_some());
+        assert!(cx.debug_bounds("teams-member-keep-0").is_none());
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(!workspace.read_with(cx, |w, _| matches!(w.view, View::Settings(_))));
+    }
+    assert!(
+        backend
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(verb, _, _)| *verb != Verb::Delete)
+    );
+}
+
 fn pending(
     workspace: &mut Workspace,
     window: &mut gpui_kit::Window,
