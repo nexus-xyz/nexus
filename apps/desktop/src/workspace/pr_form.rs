@@ -243,7 +243,7 @@ impl Workspace {
         let original_title = form.title.read(cx).value().to_string();
         let original_body = form.body.read(cx).value().to_string();
         let (id, title) = (form.id.clone(), form.title.clone());
-        let Some(work) = self.write_draft(&id, None, nexus_workbench::draft::Kind::PullRequest) else {
+        let Some(work) = self.write_draft(&id, None, nexus_workbench::draft::Kind::PullRequest, None) else {
             return;
         };
         if let Some(form) = self.pr_form.as_mut() {

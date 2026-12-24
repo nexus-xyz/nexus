@@ -1675,22 +1675,28 @@ impl CodeRunner {
         });
     }
 
-    /// Commit everything that changed in the session's folder (or `repo`, a repository directly inside it) as
-    /// `message`, with the person's own git identity.
+    /// Commit `files` as `message`, with the person's own git identity. None: everything that changed in the session's
+    /// folder (or `repo`, a repository directly inside it).
     pub fn commit(
         &self,
         thread_id: String,
         repo: Option<String>,
         message: String,
+        files: Option<Vec<String>>,
     ) -> futures::channel::oneshot::Receiver<Result<GitState, String>> {
         let workspace = self.workspace(&thread_id);
         self.ask(move |api| async move {
-            let args = json!({ "repo": repo, "message": message, "push": false });
+            let args = json!({ "repo": repo, "message": message, "push": false, "files": files });
             if let Some(done) = workspace.change("wb_commit", args).await {
                 return done;
             }
-            api.commit(&thread_id, repo.as_deref(), &message, false).await
+            api.commit(&thread_id, repo.as_deref(), &message, false, files).await
         })
+    }
+
+    /// Whether a commit and its drafted message take only some files, on every way that the call can go.
+    pub(crate) fn picks_files(&self) -> bool {
+        self.api.picks_files()
     }
 
     /// A git question or action for the top bar's git panel and pull request form (`workspace/git_panel.rs`).

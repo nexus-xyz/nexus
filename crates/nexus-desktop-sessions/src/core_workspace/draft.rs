@@ -6,9 +6,9 @@ use nexus_workbench::draft::{BRANCH_COMMITS, Context, DIFF_CAP, Kind, STYLE_SUBJ
 use nexus_workbench::git::{PR_TEMPLATES, cut_at};
 use serde_json::Value;
 
-use super::changes::{cut_patch, write_file};
+use super::changes::{MOST, cut_patch, write_file};
 use super::files::Named;
-use super::{CoreWorkspace, Got, Miss, json, said};
+use super::{CoreWorkspace, Got, Miss, json, picked, said};
 
 impl CoreWorkspace {
     /// `wb_draft_context`. The protocol does not tell a new file that git tracks from one it does not, and a commit
@@ -22,7 +22,16 @@ impl CoreWorkspace {
             (Kind::PullRequest, Some(base)) => (Against::Base, Some(base)),
             (Kind::PullRequest, None) => return said("This branch has no base to compare with."),
         };
-        let (mut diffs, more) = self.diffs(against, repo, DIFF_CAP).await?;
+        let files = picked(args)?.filter(|_| kind == Kind::Commit);
+        // The files that others take room from can come late.
+        let most = if files.is_some() { MOST } else { DIFF_CAP };
+        let (mut diffs, more) = self.diffs(against, repo, most).await?;
+        if let Some(files) = files {
+            diffs.retain(|diff| {
+                let paths = [Some(&diff.file.path), diff.file.from.as_ref()];
+                paths.into_iter().flatten().any(|path| files.contains(path))
+            });
+        }
         diffs.sort_by_key(|file| file.file.status == ChangeStatus::Added);
         let mut diff = String::new();
         for file in &diffs {

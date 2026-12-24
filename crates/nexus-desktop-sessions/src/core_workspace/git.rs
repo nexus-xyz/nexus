@@ -12,7 +12,7 @@ use nexus_workbench::sync::Pull;
 use nexus_workbench::{GitState, Repo, git};
 use serde_json::{Value, json};
 
-use super::{CoreWorkspace, Got, Miss, json, text};
+use super::{CoreWorkspace, Got, Miss, json, picked, text};
 
 /// What git says when a commit has nothing to take.
 const NOTHING_TO_COMMIT: &str = "Nothing to commit.";
@@ -135,10 +135,14 @@ impl CoreWorkspace {
     /// Commits when there is a message, then pushes when `push`.
     pub(super) async fn commit(&self, repo: Option<&str>, args: &Value) -> Got<Value> {
         let (message, push) = (text(args, "message")?.trim(), args["push"].as_bool().unwrap_or(false));
+        let files = picked(args)?;
+        if files.is_some() && !self.picks_files() {
+            return Err(Miss::Elsewhere);
+        }
         let mut committed = false;
         if !message.is_empty() || !push {
             let message = message.to_owned();
-            match self.act(repo, GitAction::Commit { message, files: None }).await {
+            match self.act(repo, GitAction::Commit { message, files }).await {
                 Ok(git) if !push => return json(state(git)?),
                 Ok(_) => committed = true,
                 // There can be older commits to push.

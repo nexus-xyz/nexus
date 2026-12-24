@@ -570,20 +570,34 @@ impl Engine {
         }
     }
 
+    /// `files`: only these. An older service would take every change ([`Engine::picks_files`]).
     pub async fn commit(
         &self,
         thread_id: &str,
         repo: Option<&str>,
         message: &str,
         push: bool,
+        files: Option<Vec<String>>,
     ) -> Result<GitState, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "repo": repo, "message": message, "push": push });
+                let args =
+                    json!({ "threadId": thread_id, "repo": repo, "message": message, "push": push, "files": files });
                 Self::relay(remote, "wb_commit", args).await
             }
-            None => self.api.commit(thread_id, repo, message, push).await,
+            None => {
+                let wb = self.api.workbench();
+                wb.commit_files(thread_id, repo, message, push, files).await
+            }
         }
+    }
+
+    /// Whether a commit and its drafted message take only some files.
+    pub fn picks_files(&self) -> bool {
+        self.service.as_ref().is_none_or(|remote| {
+            matches!(remote.status(), Status::Connected { host, .. }
+                if host.features.iter().any(|named| named == nexus_workbench::commit_files::FEATURE))
+        })
     }
 
     /// What "Write it" drafts from: the change in the session's folder (or `repo` inside it), read where it is.
@@ -592,13 +606,17 @@ impl Engine {
         thread_id: &str,
         repo: Option<&str>,
         kind: draft::Kind,
+        files: Option<Vec<String>>,
     ) -> Result<draft::Context, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "repo": repo, "kind": kind });
+                let args = json!({ "threadId": thread_id, "repo": repo, "kind": kind, "files": files });
                 Self::relay(remote, "wb_draft_context", args).await
             }
-            None => self.api.draft_context(thread_id, repo, kind).await,
+            None => {
+                let wb = self.api.workbench();
+                wb.draft_context_of(thread_id, repo, kind, files).await
+            }
         }
     }
 
