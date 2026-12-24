@@ -270,6 +270,7 @@ pub struct HeadlessHost {
     /// The desktop app's service only: the agents of the person's own ([`crate::custom_agents::service`]).
     custom_agents: OnceLock<Arc<ServiceAgents>>,
     pull_watch: OnceLock<Arc<crate::pull_watch::PullRequests>>,
+    settings: OnceLock<crate::engine_settings::EngineSettings>,
     /// Where Codex's catalog is written.
     data: PathBuf,
     hub: Hub,
@@ -421,6 +422,7 @@ impl HeadlessHost {
             own_account: Default::default(),
             custom_agents: OnceLock::new(),
             pull_watch: OnceLock::new(),
+            settings: OnceLock::new(),
             files: Arc::new(
                 AgentFiles::new(data.clone())
                     .with_history_secrets(history_secrets.clone())
@@ -589,6 +591,15 @@ impl HeadlessHost {
         if let Some(agents) = agents {
             agents.signed_in();
         }
+    }
+
+    /// The settings that this service shares with the person's apps.
+    pub(crate) fn set_settings(&self, settings: crate::engine_settings::EngineSettings) {
+        let _ = self.settings.set(settings);
+    }
+
+    pub(crate) fn settings(&self) -> Option<&crate::engine_settings::EngineSettings> {
+        self.settings.get()
     }
 
     /// Ends the sign-in, back to the local workspace: agents started from now on have none.

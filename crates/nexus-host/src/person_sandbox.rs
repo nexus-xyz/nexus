@@ -6,7 +6,7 @@
 //! - Antigravity's Sandbox switch (Settings, Agents), read from the shared `settings.json` each time agy starts.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nexus_desktop_core::{agent_sandbox as policy, settings};
@@ -24,8 +24,14 @@ pub(crate) fn apply() {
         nexus_workbench::agent_sandbox::install(refuse, policy::this_policy);
     }
     crate::local::set_antigravity_sandbox(Arc::new(|| {
-        settings::config_dir().is_some_and(|dir| antigravity_sandboxed(&settings::path(&dir)))
+        shared_settings().is_some_and(|path| antigravity_sandboxed(&path))
     }));
+}
+
+/// The settings that this engine was started with (`--settings`), else those of the Nexus app on this computer.
+fn shared_settings() -> Option<PathBuf> {
+    let named = crate::local::settings().map(|file| file.path.clone());
+    named.or_else(|| settings::config_dir().map(|dir| settings::path(&dir)))
 }
 
 fn refuse(_: &Spawn, _: SessionAgent, _: Option<&str>, purpose: Use<'_>) -> io::Result<Option<Spawn>> {

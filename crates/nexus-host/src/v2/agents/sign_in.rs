@@ -364,13 +364,16 @@ impl Agents {
     }
 
     /// Changes the person's settings, and the running sessions' workbench with them. Nothing on a host without them.
-    async fn settle(&self, server: &Arc<Server>, mut change: impl FnMut(&mut Settings) + Send + 'static) -> Answer<()> {
+    async fn settle(&self, server: &Arc<Server>, change: impl FnOnce(&mut Settings) + Send + 'static) -> Answer<()> {
         let Some(settings) = self.programs.settings() else {
             return Ok(());
         };
         let workbench = server.api.workbench().clone();
         let saved = nexus_task::spawn_blocking(move || {
-            let saved = settings.update(&mut change)?;
+            let (saved, ()) = settings.change(|settings| {
+                change(settings);
+                Ok(())
+            })?;
             workbench.apply_account_choices(&saved.account_choices());
             Ok::<_, String>(())
         });

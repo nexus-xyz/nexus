@@ -33,6 +33,9 @@ mod conformance_tests;
 mod custom_agents;
 #[cfg(all(test, target_os = "linux"))]
 mod custom_agents_tests;
+mod engine_settings;
+#[cfg(test)]
+mod engine_settings_tests;
 mod extras;
 #[cfg(test)]
 mod extras_tests;
@@ -263,6 +266,9 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     };
     if actions::offered(server, peer) {
         ours.features.push(Feature::Actions);
+    }
+    if engine_settings::offered(server, peer).is_some() {
+        ours.features.push(Feature::EngineSettings);
     }
     if agents::offered(server, peer) {
         ours.features.push(Feature::AgentAccounts);

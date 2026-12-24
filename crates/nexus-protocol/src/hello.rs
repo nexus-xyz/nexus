@@ -107,6 +107,7 @@ open_enum! {
         PullRequests = "pullRequests",
         DeleteFile = "deleteFile",
         Machines = "machines",
+        EngineSettings = "engineSettings",
         MergeBack = "mergeBack",
         Agents = "agents",
         AgentAccounts = "agentAccounts",

@@ -28,6 +28,7 @@ mod clock;
 mod computer;
 mod custom_agents;
 mod engine;
+mod engine_settings;
 mod extras;
 mod lists;
 mod machines;
@@ -181,6 +182,8 @@ pub struct FakeServer {
     kept_projects: BTreeMap<String, project_settings::Kept>,
     /// By id.
     clones: BTreeMap<String, ProjectClone>,
+    /// `None`: the person changed none.
+    settings: Option<nexus_protocol::engine_settings::EngineSettings>,
     schedules: Vec<SetupSchedule>,
     schedule_counter: u64,
     /// The tools that wait for an app.
@@ -257,6 +260,7 @@ impl FakeServer {
                 Feature::NoProject,
                 Feature::DeleteFile,
                 Feature::Machines,
+                Feature::EngineSettings,
                 Feature::Schedules,
                 Feature::Agents,
                 Feature::AgentAccounts,
