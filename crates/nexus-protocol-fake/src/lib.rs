@@ -239,6 +239,7 @@ impl FakeServer {
                 Feature::Projects,
                 Feature::NoProject,
                 Feature::Machines,
+                Feature::MessageDelivery,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
@@ -340,7 +341,10 @@ impl FakeServer {
         let payload = json!({"session": session_id, "events": [stored]});
         self.fan_out(session_id, "sessionEvents", &payload, seq);
         if let Some((turn, status)) = ended {
-            self.answer_waits(|wait| wait.session == session_id && wait.turn == turn);
+            let joined = self.session(session_id)?.joined.clone();
+            self.answer_waits(|wait| {
+                wait.session == session_id && (wait.turn == turn || joined.get(&wait.turn) == Some(&turn))
+            });
             self.hold_queue(session_id, &status);
             self.run_queue(session_id);
         }

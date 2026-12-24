@@ -539,7 +539,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "machines" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "machines" | "messageDelivery" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1113,6 +1113,8 @@ export type MergePullRequestArgs = {
   method: MergeMethod;
   idempotencyKey: string;
 };
+
+export type MessageDelivery = "steer" | "wait" | (string & {});
 
 /** One model of an agent. */
 export type Model = {
@@ -1703,7 +1705,7 @@ export type SearchSessionFilesArgs = {
 export type SendSessionMessageAnswer = {
   /** The id the message's turn has, or will have. */
   turn: string;
-  /** The message waits in the queue. */
+  /** The message waits in the queue. `false`: it started a turn, or joined the one that runs. */
   queued: boolean;
   /** Its place in the queue, from 1, when it waits. */
   position?: number | null;
@@ -1726,6 +1728,11 @@ export type SendSessionMessageArgs = {
    * Only for a server with the `chatSettings` feature.
    */
   webSearch?: boolean | null;
+  /**
+   * When the message reaches the agent while a turn runs. Absent: `wait`.
+   * Only for a server with the `messageDelivery` feature.
+   */
+  delivery?: MessageDelivery | null;
   idempotencyKey: string;
 };
 

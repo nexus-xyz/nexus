@@ -481,7 +481,7 @@
     },
     {
       "name": "sendSessionMessage",
-      "summary": "Sends a message. It starts a turn, or waits in the queue.",
+      "summary": "Sends a message. It starts a turn, joins the running one, or waits in the queue.",
       "level": "stable",
       "scope": "sessions.steer",
       "servers": [
@@ -3517,7 +3517,8 @@
         "projects",
         "noProject",
         "pullRequests",
-        "machines"
+        "machines",
+        "messageDelivery"
       ],
       "x-nexus-open": true
     },
@@ -5386,6 +5387,14 @@
       ],
       "description": "A merge, as the person saw and confirmed it. Any difference by now refuses it."
     },
+    "MessageDelivery": {
+      "type": "string",
+      "enum": [
+        "steer",
+        "wait"
+      ],
+      "x-nexus-open": true
+    },
     "Model": {
       "type": "object",
       "properties": {
@@ -7249,7 +7258,7 @@
         },
         "queued": {
           "type": "boolean",
-          "description": "The message waits in the queue."
+          "description": "The message waits in the queue. `false`: it started a turn, or joined the one that runs."
         },
         "position": {
           "type": [
@@ -7302,6 +7311,17 @@
             "null"
           ],
           "description": "A chat: whether the model may search the web, from this message's turn on. Absent: as it is.\nOnly for a server with the `chatSettings` feature."
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessageDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the message reaches the agent while a turn runs. Absent: `wait`.\nOnly for a server with the `messageDelivery` feature."
         },
         "idempotencyKey": {
           "type": "string"

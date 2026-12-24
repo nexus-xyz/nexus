@@ -181,6 +181,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::Folders,
         Feature::Projects,
         Feature::NoProject,
+        Feature::MessageDelivery,
     ];
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {

@@ -254,7 +254,7 @@ operations! {
     ListModels = "listModels" (Empty => ListModelsAnswer) {
         scope: Some("models.use"), level: Stable, servers: Both, feature: SESSIONS, changes_state: false, pushes: []
     }
-    /// Sends a message. It starts a turn, or waits in the queue.
+    /// Sends a message. It starts a turn, joins the running one, or waits in the queue.
     SendSessionMessage = "sendSessionMessage" (SendSessionMessageArgs => SendSessionMessageAnswer) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }

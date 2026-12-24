@@ -616,6 +616,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "50-machines",
     "58-last-turn",
     "59-fork",
+    "61-steer",
     "computer/01-connects-out",
     "computer/02-offline",
     "computer/03-waiting-message",

@@ -105,6 +105,7 @@ open_enum! {
         NoProject = "noProject",
         PullRequests = "pullRequests",
         Machines = "machines",
+        MessageDelivery = "messageDelivery",
     }
 }
 
