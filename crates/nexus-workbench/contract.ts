@@ -1266,7 +1266,8 @@ export type WbEvent =
   | ({ kind: "receipt" } & Receipt)
   /** The session's mode changed; it applies to this session alone. Label `mode` in your own words, or show `text`. */
   | { kind: "modeChanged"; agent: Agent; mode: PermissionMode; text: string }
-  | { kind: "error"; text: string; detail: string | null };
+  /** `code` says why, as a stable word: `agent_sandbox_unavailable`. Absent: `text` says it all. */
+  | { kind: "error"; text: string; detail: string | null; code?: string };
 
 /**
  * What a `notice` means. A reader skips a `type` it does not know, and shows the notice's `text`.

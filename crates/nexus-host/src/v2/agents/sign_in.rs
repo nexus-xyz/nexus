@@ -141,13 +141,15 @@ fn wrong(param: &str, message: impl Into<String>) -> ErrorObject {
 }
 
 impl Held {
+    pub(super) fn installed(&self) -> bool {
+        self.install
+            .as_ref()
+            .is_some_and(|install| install.state == InstallState::Installed)
+    }
+
     /// What this host can do for `agent` now. `settings`: it may change the person's settings.
     pub(super) fn can(&self, server: &Server, agent: SessionAgent, settings: bool) -> Vec<AgentAbility> {
-        let installed = self
-            .install
-            .as_ref()
-            .is_some_and(|install| install.state == InstallState::Installed);
-        let Some(way) = way(agent).filter(|_| installed) else {
+        let Some(way) = way(agent).filter(|_| self.installed()) else {
             return Vec::new();
         };
         let mut can = vec![AgentAbility::SignIn, AgentAbility::SignOut];
