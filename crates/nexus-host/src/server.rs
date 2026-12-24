@@ -586,8 +586,9 @@ pub struct Server {
     /// Where `host_provision` puts a cloud machine's setup ([`crate::provision`]). None: it is refused (the app's own
     /// service).
     pub provision: Option<crate::provision::Places>,
-    /// The person's own shells (`wb_shell_*`, [`nexus_workbench::shell_pty`]) on a server or a cloud machine. None:
-    /// refused (the app's own service: the app runs its shells itself).
+    /// The person's own shells ([`nexus_workbench::shell_pty`]), which version 2 has as a session's terminals. The
+    /// `wb_shell_*` calls of version 1 reach them on a server or a cloud machine only: on the app's own service, an app
+    /// of that version runs its shells itself. None: an app that runs the workbench itself ([`crate::in_app`]).
     pub shells: Option<nexus_workbench::shell_pty::Shells>,
     /// The native sessions this server runs ([`crate::session_runner`]). None: the app's own service.
     pub runners: Option<Arc<crate::session_runner::SessionRunners>>,
@@ -857,6 +858,7 @@ impl Server {
         let shells = self
             .shells
             .as_ref()
+            .filter(|_| self.local.is_none())
             .ok_or("This Nexus host opens no shells: the app runs its own.")?;
         let workbench = self.api.workbench();
         shells

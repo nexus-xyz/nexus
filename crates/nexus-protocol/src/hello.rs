@@ -101,7 +101,17 @@ open_enum! {
         ProjectSettings = "projectSettings",
         Folders = "folders",
         NestedSessions = "nestedSessions",
+        Projects = "projects",
+        NoProject = "noProject",
         Machines = "machines",
+    }
+}
+
+impl Feature {
+    /// Whether a request for this feature waits for a person, so it is also an open prompt of its session. The app does
+    /// the work of the others by itself.
+    pub fn opens_prompt(&self) -> bool {
+        !matches!(self, Feature::Browser | Feature::Window)
     }
 }
 

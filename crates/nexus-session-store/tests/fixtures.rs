@@ -46,6 +46,8 @@ fn part(store: &SessionStore, name: &str) -> Value {
             .iter()
             .map(|item| json!([item.id, item.text]))
             .collect(),
+        "partialKinds" => store.partials().iter().map(|item| json!(item.kind)).collect(),
+        "questions" => json!(store.prompts()[0].questions),
         "prompts" => store.prompts().iter().map(|prompt| json!(prompt.request_id)).collect(),
         "asks" => store
             .prompts()

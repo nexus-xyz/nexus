@@ -69,6 +69,40 @@ fn a_shell_is_not_reached_through_another_session() {
     });
 }
 
+/// On a person's computer too. The agent's tools read what the workbench has, and a private terminal is not there: a
+/// shell, or a command that the person runs in one.
+#[test]
+fn the_agent_sees_nothing_of_a_private_terminal() {
+    on_a_still_clock(async {
+        let mut host = made(&["a"], json!({})).await;
+        host.signs_out();
+        host.connect().await;
+        host.send(json!({"hello": {"protocol": 2, "token": "t"}})).await;
+        let hello = frame(&mut host).await;
+        assert!(hello["hello"]["limits"]["terminals"].is_u64(), "{hello}");
+        for (key, command) in [("k1", Value::Null), ("k2", json!("make deploy"))] {
+            let mut args = json!({"session": "a", "cols": 80, "rows": 24, "idempotencyKey": key});
+            if command.is_string() {
+                args["command"] = command;
+            }
+            let opened = call(&mut host, "openTerminal", args).await;
+            let terminal = &opened["ok"]["terminal"];
+            assert_eq!(terminal["kind"], "shell", "{opened}");
+            let id = terminal["id"].as_str().expect("an id");
+            let workbench = host.server.api.workbench();
+            assert!(workbench.follow_command("a", id).is_err(), "{opened}");
+            let (shared, _) = workbench.session_commands("a", None, None).expect("a page");
+            assert!(shared.is_empty(), "{shared:?}");
+        }
+        let listed = call(&mut host, "listTerminals", json!({"session": "a"})).await;
+        assert_eq!(
+            listed["ok"]["terminals"].as_array().map(Vec::len),
+            Some(2),
+            "the person's app has both"
+        );
+    });
+}
+
 /// The frames up to the first that `is`, on a clock that runs.
 #[cfg(unix)]
 async fn until(host: &mut Host, is: impl Fn(&Value) -> bool) -> Value {

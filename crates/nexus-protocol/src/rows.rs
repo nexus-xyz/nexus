@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::details::SessionDetails;
+use crate::facts::LastTurn;
 use crate::open_enum;
 use crate::wire::Time;
 
@@ -26,6 +27,7 @@ pub struct SessionRow {
     #[serde(rename = "where")]
     pub place: Place,
     pub org: Option<String>,
+    /// `null`: a session with no project. Its files are in a folder that the server keeps for such sessions.
     pub project: Option<String>,
     /// The agent's id, such as `claude`. Kept as text: the catalog of agents grows.
     pub agent: Option<String>,
@@ -60,6 +62,12 @@ pub struct SessionRow {
     /// A server that keeps names sends it on every row. Absent: `updateSession` does not take `name` here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// How the latest turn ended. Absent while a turn runs, and when none ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn: Option<LastTurn>,
+    /// The session that this one is a fork of. It may be deleted since. Absent: it is no fork.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_of: Option<String>,
     /// The person's plan refused the last turn at its usage limit. Absent once they send a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limited: Option<Limited>,
@@ -215,12 +223,25 @@ pub struct Org {
     pub handle: Option<String>,
 }
 
-/// A project. On an engine, a local project is a folder.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// A project. On an engine, a local project is a folder. A server with the `projects` feature sends the optional facts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Project {
     pub id: String,
     pub name: String,
     pub org: Option<String>,
+    /// Its folder is in a git repository. Absent: the server does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<bool>,
+    /// The repositories it holds, the main one first, as `github.com/acme/web`: the host in lower case, with no scheme,
+    /// no credentials and no `.git`. A remote that is a folder is left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<String>,
+    /// Held at the top of the list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// Out of the list. Its sessions and files stay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 }
 
 /// An agent the person can pick, and its models.

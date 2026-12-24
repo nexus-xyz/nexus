@@ -2,13 +2,14 @@
 //! worktree folders and rules, the servers, the cloud sign-ins' hints and the App choices. It reads and writes the file
 //! through `nexus-desktop-core`'s `settings`, so every app that reads the file keeps one schema.
 //!
-//! Only the store's owner writes (`owner::owns_store`). While the Nexus app runs, it
-//! holds the settings in memory and its next save would undo a change made here, so [`update`] refuses and the
-//! Settings pages say why in one line ([`READ_ONLY`]).
+//! Two processes write: the app that owns the store (`owner::owns_store`), and its background service
+//! ([`update_as_service`]). `nexus-desktop-core`'s `settings_file` keeps the changes of both. In an app that does not
+//! own the store, [`update`] refuses and the Settings pages say why in one line ([`READ_ONLY`]).
 
 use std::path::{Path, PathBuf};
 
 use nexus_desktop_core::settings::{self, Settings};
+use nexus_desktop_core::settings_file::{self, Lock};
 
 /// A saved settings change, shared by open settings views.
 pub struct Changed {
@@ -51,32 +52,28 @@ pub fn writable() -> bool {
     crate::owner::owns_store()
 }
 
-/// Read the file again, change it, and save it, as the Nexus app does (`AppState::update_settings`). `change` checks
-/// its input first and refuses with a reason for the person; then nothing is saved. Answers the settings as saved and
-/// what `change` answered.
+/// Read the file again, change it, and save what changed ([`settings_file`]). `change` checks its input first and
+/// refuses with a reason for the person; then nothing is saved. Answers the settings as saved and what `change`
+/// answered.
 pub fn update<T>(change: impl FnOnce(&mut Settings) -> Result<T, String>) -> Result<(Settings, T), String> {
     let file = file().ok_or("This computer has no config folder.")?;
     update_at(&file, writable(), change)
 }
 
-/// A change by the background service while no app is connected. It holds the store's lock then, so it is the one
-/// writer. It keeps every value it does not change, a newer build's too (`settings::change_only`).
-pub fn update_as_service(change: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+/// A change by the background service, while an app is connected too.
+pub fn update_as_service<T>(change: impl FnOnce(&mut Settings) -> Result<T, String>) -> Result<(Settings, T), String> {
     let file = file().ok_or("This computer has no config folder.")?;
-    let _one = WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let _held = hold(&file)?;
-    settings::change_only(&file, change)
+    settings_file::change(&file, Lock::Needed, change)
 }
 
-/// Update settings under a required file lock and a strict read, with no related writes.
+/// Update settings under a required file lock, with no related writes.
 pub(crate) fn update_strict_at<T>(
     file: &Path,
     owns: bool,
     change: impl FnOnce(&mut Settings) -> Result<T, String>,
 ) -> Result<(Settings, T), String> {
-    write_at(file, owns, LockPolicy::Required, |settings| {
-        Ok((change(settings)?, || Ok(())))
-    })
+    owned(owns)?;
+    settings_file::change(file, Lock::Needed, change)
 }
 
 /// Undo a related write before releasing the settings lock if the file cannot be saved.
@@ -84,93 +81,22 @@ pub fn update_with_rollback<T, F: FnOnce() -> Result<(), String>>(
     change: impl FnOnce(&mut Settings) -> Result<(T, F), String>,
 ) -> Result<(Settings, T), String> {
     let file = file().ok_or("This computer has no config folder.")?;
-    write_at(&file, writable(), LockPolicy::Required, change)
+    owned(writable())?;
+    settings_file::change_with_rollback(&file, Lock::Needed, change)
 }
 
-/// One read-change-write of the settings at a time in this process: the Settings pages, the pull request watch and
-/// the cloud sign-ins each change the file from their own thread.
-static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// [`update`] on the file at `file`, by an owner (`owns`) or not. The read, the change and the write run as one under
-/// [`WRITES`]: without it, two changes at once each read the file before the other wrote, and the later write drops
-/// the earlier change. Only the store's owner writes ([`writable`]), so that lock covers this app's writers. The
-/// advisory lock on `<file>.lock` ([`hold`]) only guards against a second writer that does not check ownership, such
-/// as an older build of this app.
+/// [`update`] on the file at `file`, by an owner (`owns`) or not.
 fn update_at<T>(
     file: &Path,
     owns: bool,
     change: impl FnOnce(&mut Settings) -> Result<T, String>,
 ) -> Result<(Settings, T), String> {
-    write_at(file, owns, LockPolicy::BestEffort, |settings| {
-        Ok((change(settings)?, || Ok(())))
-    })
+    owned(owns)?;
+    settings_file::change(file, Lock::IfPossible, change)
 }
 
-enum LockPolicy {
-    BestEffort,
-    Required,
-}
-
-fn write_at<T, F: FnOnce() -> Result<(), String>>(
-    file: &Path,
-    owns: bool,
-    policy: LockPolicy,
-    change: impl FnOnce(&mut Settings) -> Result<(T, F), String>,
-) -> Result<(Settings, T), String> {
-    if !owns {
-        return Err(READ_ONLY.into());
-    }
-    let _one = WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (_held, mut settings) = match policy {
-        LockPolicy::BestEffort => (hold(file).ok(), settings::load(file)),
-        LockPolicy::Required => {
-            if let Some(parent) = file.parent() {
-                nexus_client::config::create_private_dir(parent)
-                    .map_err(|_| "Could not create the settings folder. Check folder permissions and retry.")?;
-            }
-            let held = hold(file)?;
-            (Some(held), settings::read_for_update(file)?)
-        }
-    };
-    let (answer, rollback) = change(&mut settings)?;
-    if let Err(error) = settings::save(file, &settings) {
-        let mut message = format!("Could not save the settings: {error}");
-        if let Err(problem) = rollback() {
-            message.push_str(&format!(". {problem}"));
-        }
-        return Err(message);
-    }
-    Ok((settings, answer))
-}
-
-/// Bound the wait for cooperating writers in other processes.
-const HOLD_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
-
-/// Keep the handle alive through the settings write and any rollback.
-fn hold(file: &Path) -> Result<std::fs::File, String> {
-    let failure =
-        |error: std::io::Error| format!("Could not lock settings. Check folder permissions and retry. {error}");
-    let mut name = file.as_os_str().to_owned();
-    name.push(".lock");
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(PathBuf::from(name))
-        .map_err(failure)?;
-    let until = std::time::Instant::now() + HOLD_WAIT;
-    loop {
-        match lock.try_lock() {
-            Ok(()) => return Ok(lock),
-            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err("Another process is updating settings. Try again in a moment.".into());
-            }
-            Err(std::fs::TryLockError::Error(error)) => return Err(failure(error)),
-        }
-    }
+fn owned(owns: bool) -> Result<(), String> {
+    if owns { Ok(()) } else { Err(READ_ONLY.into()) }
 }
 
 /// Settings' Gateway switch, on the settings (the Nexus app's `point_at`): make `to` the Gateway, keeping `from`'s
@@ -204,7 +130,7 @@ impl TempFile {
         &self,
         change: impl FnOnce(&mut Settings) -> Result<(T, F), String>,
     ) -> Result<(Settings, T), String> {
-        write_at(&self.0, true, LockPolicy::Required, change)
+        settings_file::change_with_rollback(&self.0, Lock::Needed, change)
     }
 
     /// [`update`] on this file, as its owner.
@@ -273,12 +199,17 @@ mod tests {
         assert!(file.path().is_file());
     }
 
+    /// Without the lock, the save would drop what the other process is about to write.
     #[test]
-    fn ordinary_updates_keep_their_best_effort_lock() {
+    fn an_update_never_writes_past_another_process() {
         let file = TempFile::new("ordinary-lock");
         std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();
         let lock = std::fs::File::create(file.path().with_extension("json.lock")).unwrap();
         lock.try_lock().unwrap();
+        let refused = file.update(|_| Ok(()));
+        assert!(refused.is_err_and(|reason| reason.contains("Try again")));
+        assert!(!file.path().exists());
+        drop(lock);
         file.update(|_| Ok(())).unwrap();
         assert!(file.path().is_file());
     }

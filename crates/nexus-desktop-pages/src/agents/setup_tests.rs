@@ -398,3 +398,17 @@ fn an_isolated_antigravity_fixture_loads_without_a_retry(cx: &mut TestAppContext
     assert!(cx.debug_bounds("agents-antigravity-reads-retry").is_none());
     assert!(cx.debug_bounds("agents-antigravity-reads-toggle").is_some());
 }
+
+/// Check again is one of the first agent's controls, not a row of its own above it.
+#[gpui_kit::test]
+fn check_again_sits_on_the_first_agents_heading(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (mut cx, _) = fixture(cx, access(true), true, Some(Login::SignedOut));
+    let heading = bounds(&mut cx, "agents-first-heading");
+    let check = bounds(&mut cx, "agents-check-page");
+    assert!(
+        (heading.center().y - check.center().y).abs() <= px(1.),
+        "{heading:?} {check:?}"
+    );
+    assert!(check.right() <= heading.right() + px(0.5), "{heading:?} {check:?}");
+}

@@ -66,6 +66,7 @@ winreg = "=0.56.0"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [dev-dependencies]
+tempfile = "=3.27.0"
 # src/path_notices.rs's and src/signals.rs's tests run against a fake Gateway on a local port.
 tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 

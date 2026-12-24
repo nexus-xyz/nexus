@@ -104,8 +104,9 @@ impl FakeServer {
     pub(crate) fn interrupt(&mut self, id: &str) {
         let Ok(session) = self.session(id) else { return };
         let Some(turn) = session.running.clone() else { return };
-        for (text_id, text) in session.partials.clone() {
-            let event = json!({"kind": "text", "id": text_id, "text": text, "parent": null});
+        for partial in session.partials.clone() {
+            let kind = partial.kind.as_deref().unwrap_or("text");
+            let event = json!({"kind": kind, "id": partial.id, "text": partial.text, "parent": null});
             let _ = self.store(id, event, Some(turn.clone()));
         }
         let event = json!({

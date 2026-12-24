@@ -3,6 +3,7 @@ import { pendingCodeApprovals } from "@nexus/kit/remote-control";
 import { router } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useAimed } from "./aim";
 import { approvalPreview, type PreviewBody } from "./approval-preview";
 import { useAuth } from "./auth";
 import { deliveryPending, deliveryText, deliveryUnderway, SLOW_DELIVERY_MS, slotOf, type ControlState, type Delivery, type Slot } from "./code-control";
@@ -16,6 +17,7 @@ import { ComposerSend, composerControls, INPUT_PAD } from "./composer-controls";
 import { linesOf } from "./composer-text";
 import { TextInput } from "./controls";
 import { haptic } from "./haptics";
+import { showHidden } from "./hidden-chars";
 import { Icon } from "./icon";
 import { Markdown } from "./markdown";
 import { SessionMark } from "./nav-row";
@@ -300,6 +302,7 @@ function ApprovalCard({ approval, agent, disabled, onSubmit }: { approval: Appro
     answers: question && decision === "allow" ? codeAnswers(questions, choices) : null,
   });
   const preview = useMemo(() => (question ? null : approvalPreview(approval.tool, approval.input, agent)), [question, approval.tool, approval.input, agent]);
+  const aimed = useAimed(approval.requestId);
   const heading = question ? "The agent has a question" : preview?.verb ?? approval.tool;
   return (
     <View style={[styles.approval, { backgroundColor: theme.card, borderColor: theme.border }]} testID={`code-approval-${approval.requestId}`}>
@@ -312,7 +315,7 @@ function ApprovalCard({ approval, agent, disabled, onSubmit }: { approval: Appro
         {preview?.extra ? <Text style={[styles.extra, { color: theme.tertiary }]}>{preview.extra}</Text> : null}
       </View>
       {preview?.folder ? <Text selectable style={[styles.description, { color: theme.muted }]}>{preview.folder}</Text> : null}
-      {approval.description ? <Text style={[styles.description, { color: theme.muted }]}>{approval.description}</Text> : null}
+      {approval.description ? <Text style={[styles.description, { color: theme.muted }]}>{showHidden(approval.description)}</Text> : null}
       {question ? questions.map((item) => {
         const choice = choices[item.key] ?? { selected: [], own: "" };
         return (
@@ -385,11 +388,11 @@ function ApprovalCard({ approval, agent, disabled, onSubmit }: { approval: Appro
           <Text style={[styles.buttonText, { color: theme.foreground }]}>{question ? "Skip" : instead ? "Deny with note" : preview?.choices.deny ?? "Deny"}</Text>
         </Pressable>
         {preview?.choices.always ? (
-          <Pressable onPress={() => answer("allowSession")} disabled={disabled} style={[styles.button, { borderColor: theme.border }, disabled && styles.dim]} accessibilityRole="button" accessibilityState={{ disabled }} accessibilityHint="Allows this kind of request for the rest of the session" testID={`code-approval-always-${approval.requestId}`}>
+          <Pressable {...aimed(() => answer("allowSession"))} disabled={disabled} style={[styles.button, { borderColor: theme.border }, disabled && styles.dim]} accessibilityRole="button" accessibilityState={{ disabled }} accessibilityHint="Allows this kind of request for the rest of the session" testID={`code-approval-always-${approval.requestId}`}>
             <Text style={[styles.buttonText, { color: theme.foreground }]}>{preview.choices.always}</Text>
           </Pressable>
         ) : null}
-        <Pressable onPress={() => answer("allow")} disabled={disabled || (question && !complete)} style={[styles.button, { backgroundColor: theme.primary, borderColor: theme.primary }, (disabled || (question && !complete)) && styles.dim]} accessibilityRole="button" accessibilityState={{ disabled: disabled || (question && !complete) }}>
+        <Pressable {...aimed(() => answer("allow"))} disabled={disabled || (question && !complete)} style={[styles.button, { backgroundColor: theme.primary, borderColor: theme.primary }, (disabled || (question && !complete)) && styles.dim]} accessibilityRole="button" accessibilityState={{ disabled: disabled || (question && !complete) }}>
           <Text style={[styles.buttonText, { color: theme.onPrimary }]}>{question ? "Submit answer" : preview?.choices.allow ?? "Allow once"}</Text>
         </Pressable>
       </View>

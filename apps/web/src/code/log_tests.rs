@@ -30,6 +30,7 @@ fn prompt(id: &str, kind: PromptKind, takes: &[Decision]) -> OpenPrompt {
         summary: format!("Asks {id}"),
         options: takes.iter().map(option).collect(),
         feature: None,
+        questions: Vec::new(),
     }
 }
 

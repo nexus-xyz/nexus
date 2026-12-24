@@ -207,7 +207,7 @@ fn intent(new: &NewSession, attachments: Vec<String>) -> StartIntent {
         None => route_id(new.via, new.agent),
     };
     StartIntent {
-        project: new.project_id.clone(),
+        project: Some(new.project_id.clone()),
         text: new.text.clone(),
         place: None,
         agent: Some(new.agent.as_str().into()),

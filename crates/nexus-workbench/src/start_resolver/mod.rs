@@ -96,6 +96,12 @@ fn refused(param: &str, why: impl Into<String>) -> ErrorObject {
     ErrorObject::new("start_refused", why).with_param(param)
 }
 
+/// The project of a start. This engine starts no session without one, and its hello has no `noProject`.
+fn named(intent: &StartIntent) -> Result<&str, ErrorObject> {
+    let project = intent.project.as_deref();
+    project.ok_or_else(|| refused("project", "A session here needs a project."))
+}
+
 fn text(value: Option<impl Into<String>>, from: StartSource) -> StartText {
     StartText {
         value: value.map(Into::into),
