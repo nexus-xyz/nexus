@@ -6,7 +6,7 @@ use std::{
 use nexus_task::SpawnBoxed;
 use nexus_workbench::acp_profile::{Declaration, ProfileConflict, ProfileId, Profiles, ToolGroup, setup::SaveReview};
 
-use super::{AcpProposalReview, AcpProposalSurface, Adapter, Authority, STALE, UNAVAILABLE, Uuid, local_acp};
+use super::{Access, AcpProposalReview, AcpProposalSurface, Adapter, Authority, STALE, UNAVAILABLE, Uuid};
 use super::{Outcome, SaveError, message, owner_epoch};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,7 +84,7 @@ impl AcpProposalSave {
     }
 }
 
-impl AcpProposalSurface {
+impl<A: Access> AcpProposalSurface<A> {
     pub async fn prepare_save(
         &self,
         review: &AcpProposalReview,
@@ -99,7 +99,7 @@ impl AcpProposalSurface {
                 return Err("Desktop cannot save this profile until local configuration for its environment values is available.");
             }
             let organization = adapter.organization(&authority)?;
-            let path = local_acp::profile_database()?;
+            let path = adapter.setup.registry.profile_database()?;
             // Scope recovery uses Workbench's store. Complete it before taking the review queue.
             wb.restore_local_acp_scope(&path, &authority.scope, authority.local_scope, &organization)
                 .map_err(|_| "Could not verify the local ACP profile scope.")?;
@@ -159,7 +159,7 @@ impl AcpProposalSurface {
     }
 }
 
-impl Adapter {
+impl<A: Access> Adapter<A> {
     fn organization(&self, expected: &Authority) -> Result<String, &'static str> {
         let control = self.control.lock().map_err(|_| UNAVAILABLE)?;
         if control
@@ -185,7 +185,10 @@ impl Adapter {
         }
         self.check_save(surface, &save.authority, &save.prepared.review)
             .map_err(|_| AcpProposalSaveError::Stale)?;
-        local_acp::existing_profile_database().map_err(|_| AcpProposalSaveError::Retryable)?;
+        self.setup
+            .registry
+            .existing_profile_database()
+            .map_err(|_| AcpProposalSaveError::Retryable)?;
         self.commit(surface, &save.authority, &save.prepared)
     }
 

@@ -95,6 +95,22 @@ impl FakeServer {
                 Err(refused("This session has no answer to bring back yet."))
             }
             SessionFinish::SendBack => Err(refused("This session is not a fork.")),
+            SessionFinish::Merge if !is("child") && !is("sideChat") => {
+                let merged = self.session_mut(&args.session)?.workspace.merge_back()?;
+                if merged["kind"] == "merged" {
+                    let text = format!(
+                        "Merged {} into {} on this computer.",
+                        merged["branch"].as_str().unwrap_or_default(),
+                        merged["into"].as_str().unwrap_or_default()
+                    );
+                    after.push(Effect::Store {
+                        session: args.session,
+                        event: json!({"kind": "notice", "text": text}),
+                        turn: None,
+                    });
+                }
+                Ok(json!({"merge": merged}))
+            }
             SessionFinish::Merge | SessionFinish::Keep | SessionFinish::Discard if !is("child") => {
                 Err(refused("This session is not a subsession."))
             }

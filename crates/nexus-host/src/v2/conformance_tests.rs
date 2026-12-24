@@ -108,6 +108,12 @@ const SKIPPED: &[(&str, &str)] = &[
         "the engine's list has every session already, so it takes no `within`",
     ),
     (
+        "merge-back",
+        "this test's sessions have no project on disk (the workbench's `linked_merge.rs` merges real ones)",
+    ),
+    ("merge-back-owner-only", GUEST),
+    ("merge-back-third-party", GUEST),
+    (
         "machines",
         "Gateway has the person's cloud machines, and an engine knows none",
     ),

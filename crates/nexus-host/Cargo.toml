@@ -36,6 +36,8 @@ default = ["grok", "muse", "vibe"]
 grok = ["nexus-workbench/grok"]
 muse = ["nexus-workbench/muse"]
 vibe = ["nexus-workbench/vibe"]
+# What the tests of a program that uses this crate wait for and read (src/custom_agents/).
+test-support = []
 
 [dependencies]
 nexus-task = { path = "../nexus-task" }
@@ -47,6 +49,8 @@ nexus-workbench = { path = "../nexus-workbench", features = ["opencode", "memory
 # The core protocol, version 2 (src/v2/).
 nexus-protocol = { path = "../nexus-protocol" }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
+# A custom agent's icon (src/custom_agents/).
+nexus-session-types.workspace = true
 # The pull request watch and its tools, which the app's service runs while no app is connected (`src/pull_watch.rs`).
 nexus-pull-requests = { path = "../nexus-pull-requests" }
 # Which calls are the person using the machine (`activity::background`), shared with the desktop app's cloud machines.
@@ -78,9 +82,11 @@ toml = { version = "=1.1.8", default-features = false, features = ["std", "parse
 tempfile = "=3.27.0"
 # Project memory (src/project_memory): the record of each write sent, and its note IDs. The workbench's versions.
 rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }
-uuid = { version = "=1.28.0", features = ["v5", "v7"] }
+uuid = { version = "=1.28.0", features = ["v4", "v5", "v7"] }
 # A project note's version names its note and its cache (src/project_memory/request.rs), as Desktop's does.
 sha2.workspace = true
+# The custom agents' log lines (src/custom_agents/), which the desktop app writes to its log. The app's version.
+log = { version = "=0.4.35", features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 # The root warning (geteuid), the machine's name (gethostname), `stop` (kill), the boot service's user (getuid).

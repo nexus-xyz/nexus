@@ -196,7 +196,7 @@ fn blocked_commit_releases_guards_and_finishes_only_for_the_original_account() {
         }
         assert!(prepared.profiles.try_lock().is_ok());
         assert!(adapter.control.try_lock().is_ok());
-        assert!(SESSION_AUTH_TRANSITION.try_write().is_ok());
+        assert!(adapter.setup.account_switch.try_write().is_ok());
         assert!(adapter.proposals.pending(owner_epoch(&r.authority)).is_none());
         assert!(matches!(r.fixture.status(&r.run), Outcome::Pending));
         live.store(false, Ordering::SeqCst);
