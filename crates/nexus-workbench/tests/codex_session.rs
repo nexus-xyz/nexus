@@ -297,6 +297,60 @@ async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A host that does not know yet whose sessions it may work in finds the cut turns, and resumes them when it knows. A
+/// session the person worked in meanwhile stays as they left it.
+#[tokio::test]
+async fn a_held_cut_turn_resumes_later_unless_the_person_worked_in_its_session() {
+    for person_works in [false, true] {
+        let Setup {
+            host,
+            workbench,
+            project,
+            root,
+        } = setup(&format!("held-resume-{person_works}"), &[]);
+        let id = create_on(&workbench, &project, "slow").await;
+        wait_for(&workbench, &id, |events| {
+            events.iter().any(|event| matches!(event.event, WbEvent::Read { .. }))
+        })
+        .await;
+        workbench.shutdown_machine().await;
+        drop(workbench);
+
+        let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+        let config = Config {
+            scope: "|".into(),
+            worktrees: Some(root.join("worktrees")),
+            shell: nexus_workbench::process::Shell::sh(),
+            resume_cut_turns: true,
+            ..Config::default()
+        };
+        let again = Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
+        again.set_scope("gw|org");
+        again.hold_cut_turns();
+        let resumed = |events: &[StoredEvent]| {
+            let notices = events
+                .iter()
+                .filter(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text == RESUMING));
+            notices.count()
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(resumed(&again.events(&id, 0).expect("events")), 0, "it waits");
+        if person_works {
+            again.send(&id, "go on").await.expect("send");
+            wait_for(&again, &id, |events| turn_ends(events).len() == 2).await;
+        }
+
+        again.resume_cut_turns();
+        // A second call finds nothing more.
+        again.resume_cut_turns();
+        let events = wait_for(&again, &id, |events| turn_ends(events).len() == 2).await;
+        assert_eq!(resumed(&events), usize::from(!person_works));
+        assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
+        again.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 /// A workbench on `root`'s store again, as a host that starts after a stop.
 fn open(host: &Arc<TestHost>, root: &std::path::Path, resume_cut_turns: bool) -> Workbench {
     let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));

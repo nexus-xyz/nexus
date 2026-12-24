@@ -22,6 +22,8 @@ mod agent_work_tests;
 pub(crate) mod agents;
 #[cfg(test)]
 mod agents_tests;
+#[cfg(test)]
+mod bare_machine;
 mod calls;
 mod commands;
 #[cfg(test)]
@@ -40,6 +42,10 @@ mod independence_tests;
 #[cfg(test)]
 mod played_folder;
 mod project_settings;
+mod projects;
+#[cfg(test)]
+mod projects_tests;
+mod pull_requests;
 #[cfg(test)]
 mod requests_tests;
 #[cfg(test)]
@@ -106,7 +112,6 @@ pub(crate) fn limits(server: &Server) -> Limits {
     let shells = server.shells.as_ref().map(|shells| shells.limits().buffer);
     match shells.into_iter().chain(shared).min() {
         Some(kept) => Limits {
-            // The app's own service opens no shells: the app runs its own.
             terminals: limits.terminals.filter(|_| shells.is_some()),
             terminal_kept_bytes: u32::try_from(kept).ok(),
             ..limits
@@ -176,8 +181,11 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::WorkspaceExtras,
         Feature::AgentWork,
         Feature::SessionDetails,
+        Feature::PullRequests,
         Feature::ProjectSettings,
         Feature::Folders,
+        Feature::Projects,
+        Feature::NoProject,
         Feature::Agents,
     ];
     let shares = server.api.workbench().shares_commands();

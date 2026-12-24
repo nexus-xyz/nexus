@@ -10,7 +10,7 @@ use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::Limits;
 use nexus_protocol::ops::{self, Operation};
-use nexus_protocol::rows::{Place, Project};
+use nexus_protocol::rows::Place;
 use nexus_workbench::Workbench;
 use nexus_workbench::session_rows::{PageError, PageSize, agents_to_pick};
 use serde_json::{Map, Value};
@@ -65,16 +65,6 @@ pub(super) fn no_session(id: &str) -> ErrorObject {
     ErrorObject::new("session_not_found", format!("This Nexus host has no session {id}.")).with_param("session")
 }
 
-/// A project here is a folder, which no organization owns.
-pub(super) fn project(project: nexus_workbench::event::Project) -> Project {
-    Project {
-        id: project.id,
-        name: project.name,
-        org: None,
-        ..Project::default()
-    }
-}
-
 /// Reads the store off the async threads.
 pub(super) async fn read<T: Send + 'static>(
     workbench: &Workbench,
@@ -91,6 +81,14 @@ impl Client {
         self.server.api.workbench()
     }
 
+    /// Until this host knows whose sessions it shows, for a call that needs it ([`crate::own_account`]). An app that
+    /// signs the service in does not wait for the service's own try.
+    pub(super) async fn knows_whose(&self, call: &str) {
+        if call != ops::SignInEngine::INFO.name && call != ops::Ping::INFO.name {
+            self.server.own_first_try().await;
+        }
+    }
+
     /// A service nobody signed in belongs to the computer's own user, who does not come through Gateway.
     pub(super) fn reachable(&self) -> Answer<()> {
         let local = self.server.local.as_ref();
@@ -104,6 +102,7 @@ impl Client {
     }
 
     pub(super) async fn answer(&self, call: Call) -> Answer {
+        self.knows_whose(&call.call).await;
         self.reachable()?;
         match call.call.as_str() {
             name if name == ops::Ping::INFO.name => {
@@ -162,6 +161,7 @@ impl Client {
             name if name == ops::ListTerminals::INFO.name => self.terminals(call).await,
             name if name == ops::ListAgentInputs::INFO.name => self.agent_inputs(call).await,
             name if super::agent_work::READS.contains(&name) => self.read_agent_work(call).await,
+            name if name == ops::GetPullRequest::INFO.name => self.pull_request(call).await,
             name if name == ops::ListFolders::INFO.name => self.folders(call).await,
             name if name == ops::GetProjectSettings::INFO.name => self.project_settings(call).await,
             name if super::extras::READS.contains(&name) => self.read_extras(call).await,
@@ -173,15 +173,15 @@ impl Client {
         }
     }
 
-    /// An archived project is out of every picker, and no organization owns one here.
+    /// No organization owns a project here.
     async fn projects(&self, args: ListProjectsArgs) -> Answer<ListProjectsAnswer> {
         if args.org.is_some() {
             return Ok(ListProjectsAnswer { projects: Vec::new() });
         }
-        read(self.workbench(), |workbench| {
-            let projects = workbench.projects().map_err(failed)?.into_iter();
+        read(self.workbench(), move |workbench| {
+            let projects = workbench.listed_projects().map_err(failed)?.into_iter();
             Ok(ListProjectsAnswer {
-                projects: projects.filter(|project| !project.archived).map(project).collect(),
+                projects: projects.filter(|project| project.archived == args.archived).collect(),
             })
         })
         .await

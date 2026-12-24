@@ -28,6 +28,10 @@ pub enum Moved {
     Session(String),
     /// The session's streamed text.
     Text(String),
+    /// The projects, or that a clone started or ended.
+    Projects,
+    /// How far a clone is. git says it many times a second.
+    Clone,
     /// Which sessions this computer shows.
     Every,
 }

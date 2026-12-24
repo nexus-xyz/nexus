@@ -33,6 +33,7 @@ mod machines;
 mod own_computer;
 mod project_settings;
 mod projects;
+mod pull_requests;
 mod queue;
 mod related;
 mod requests;
@@ -159,6 +160,8 @@ pub struct FakeServer {
     chunks: BTreeMap<(Option<String>, String), Vec<u8>>,
     /// The session of each finished upload, and its bytes.
     uploads: BTreeMap<String, (String, Vec<u8>)>,
+    /// What people did on each pull request, by its URL.
+    on_host: BTreeMap<String, pull_requests::OnHost>,
     project_commands: BTreeMap<String, Vec<ProjectCommand>>,
     start: SetupStart,
     orgs: Vec<Org>,
@@ -237,6 +240,7 @@ impl FakeServer {
                 Feature::SessionDetails,
                 Feature::ProjectSettings,
                 Feature::NestedSessions,
+                Feature::PullRequests,
                 Feature::Folders,
                 Feature::Projects,
                 Feature::NoProject,

@@ -22,7 +22,13 @@ pub async fn codex_web_search(client: &Client, agent: Agent, route: Route) -> bo
 /// Read the organization's subscription policy. A failed or invalid answer is not a policy denial. A read still refused
 /// by Gateway's rate limit after the client's retries says the limit and when to try again.
 pub async fn subscriptions_allowed(client: &Client) -> Result<bool, String> {
-    let settings = client.get(crate::team::ORG_SETTINGS).await.map_err(|error| {
+    subscriptions_answer(client, client.get(crate::team::ORG_SETTINGS).await)
+}
+
+/// [`subscriptions_allowed`] for an answer the caller has: Gateway's organization settings, or why they could not be
+/// read.
+pub fn subscriptions_answer(client: &Client, answer: crate::Result<Value>) -> Result<bool, String> {
+    let settings = answer.map_err(|error| {
         if let Error::Core(core) = &error
             && let Some(limited) = core.rate_limited_message()
         {
