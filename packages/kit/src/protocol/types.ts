@@ -1622,6 +1622,11 @@ export type ProjectSettings = {
   archived: boolean;
   /** The shell script that runs in each new worktree of the project before the agent's first turn. */
   setup?: string | null;
+  /**
+   * The names of the secrets that [`Project::cloud`] has. A cloud session gets them, and a session here does not.
+   * Empty: that project has none of its own. Absent: the folder has no `cloud`, or the engine could not ask.
+   */
+  missingSecrets?: string[] | null;
 };
 
 /** `projectsChanged`: projects in the same way as `sessionsChanged`, archived ones too. */
