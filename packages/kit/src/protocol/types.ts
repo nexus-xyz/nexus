@@ -107,6 +107,90 @@ export type AppAction = {
   };
 };
 
+/** The app action that an agent wants to run. */
+export type AskedAction = {
+  /** The action's id, such as `session.delete`. */
+  action: string;
+  /** What the app asks, such as "Delete “Fix the build”?". */
+  question: string;
+  /** What the action does, in one line. */
+  detail: string;
+  /** With `schedule.enable`: the schedule that `approve` turns on. Show all of it: it is what the person agrees to. */
+  schedule?: AskedSchedule | null;
+};
+
+export type AskedOverlap = "skip" | "queue" | "allow" | (string & {});
+
+/** A schedule that an agent wants to turn on, as it would run. */
+export type AskedSchedule = {
+  id: string;
+  title: string;
+  /** The message that each run starts with. */
+  prompt: string;
+  agent: string;
+  /** `null`: the agent's default model. */
+  model?: string | null;
+  mode: string;
+  /** Who pays, by the id that a start takes as `provider`. */
+  provider: string;
+  /** Each run works in a new git worktree. */
+  worktree: boolean;
+  /** The repository of that worktree, in a project that holds many. */
+  repo?: string | null;
+  when: AskedTimes;
+  /** The first run once it is on. Absent: no time starts it. */
+  nextRunAt?: Time | null;
+  /** That run in the time zone of the schedule, in words. */
+  nextRun?: string | null;
+  maxRunsPerDay: number;
+  /** A run that was missed starts later. */
+  catchUp: boolean;
+  /** A call to its web address starts it too. */
+  webhook: boolean;
+  overlap: AskedOverlap;
+  /** A run stops after so many minutes. Absent: no limit. */
+  timeoutMinutes?: number | null;
+};
+
+/** The session that an agent wants to start. */
+export type AskedStart = {
+  title: string;
+  /** The new session's first message. */
+  prompt: string;
+  agent: string;
+  /** `null`: the agent's default model. */
+  model?: string | null;
+  /** What the new agent may do on its own, such as `plan`. */
+  mode: string;
+  /** Who pays, by the id that a start takes as `provider`: `nexus` or `subscription:claude:own`. */
+  provider?: string | null;
+  /** The name of the project that it starts in. */
+  project: string;
+  /** It starts in another project than the session that asks. */
+  crossProject?: boolean;
+  /** Where it starts when `new` names no `place`. Absent: on this computer, and the answer may name no place. */
+  place?: StartPlace | null;
+  /** `new` may name `cloud`. */
+  cloud?: boolean;
+  /** The answer may have `remember`. */
+  canRemember?: boolean;
+  /** The number of the pull request that the new session reviews. */
+  review?: number | null;
+};
+
+/** When a schedule runs. */
+export type AskedTimes = {
+  kind: AskedTimesKind;
+  /** With `interval`: the minutes from one run to the next. */
+  minutes?: number | null;
+  /** With `weekly`: the days, from 0 for Sunday to 6 for Saturday. */
+  days?: number[];
+  /** With `weekly`: the minute of the day. */
+  minute?: number | null;
+};
+
+export type AskedTimesKind = "interval" | "weekly" | "manual" | (string & {});
+
 /** Who the connection acts for, and when its token ends. */
 export type Auth = {
   person: string;
@@ -155,6 +239,12 @@ export type Call = {
   args?: {
     [key: string]: unknown;
   };
+};
+
+export type ChangeMachineArgs = {
+  machine: string;
+  change: MachineChange;
+  idempotencyKey: string;
 };
 
 export type ChangeQueuedMessageArgs = {
@@ -242,6 +332,24 @@ export type ClientInfo = {
   version: string;
 };
 
+export type CloneProjectAnswer = {
+  clone: ProjectClone;
+};
+
+/** A repository that the engine clones into a new folder, to add it as a project. */
+export type CloneProjectArgs = {
+  /** The repository's URL, or GitHub's `owner/name`. */
+  source: string;
+  /**
+   * The folder on the engine's computer that gets the clone's own folder, as a full path. `~` stands for the
+   * person's home folder. Absent: the home folder.
+   */
+  into?: string | null;
+  idempotencyKey: string;
+};
+
+export type CloneState = "running" | "done" | "failed" | (string & {});
+
 export type CloseTerminalArgs = {
   session: string;
   terminal: string;
@@ -299,7 +407,8 @@ export type CreateSessionAnswer = {
  * `start_refused`, with `param` naming the field.
  */
 export type CreateSessionArgs = {
-  project: string;
+  /** Absent: a session with no project, only on a server with the `noProject` feature. It has no worktree. */
+  project?: string | null;
   /** The first message. It may be empty in `resolveSessionStart`, while the person still types. */
   text: string;
   /** Where to run it. */
@@ -406,7 +515,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "machines" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -483,6 +592,10 @@ export type GetSessionAnswer = {
   row: SessionRow;
   prompts: OpenPrompt[];
   turn?: Turn | null;
+  /** What the agent asks the person for beside its prompts, as in `sessionLive`. Absent: the server does not say. */
+  requests?: SessionRequest[] | null;
+  /** What the agent changed in the app that can still be undone, as in `sessionLive`. */
+  actions?: SessionAction[] | null;
 };
 
 export type GetSessionChangesAnswer = {
@@ -707,6 +820,11 @@ export type ListProjectsAnswer = {
 export type ListProjectsArgs = {
   /** Only this organization's projects. */
   org?: string | null;
+  /**
+   * `true`: only archived projects. Absent: only projects not archived. Only for a server with the `projects`
+   * feature.
+   */
+  archived?: boolean;
 };
 
 /** The changed files with their hunks. `getSessionChanges` gives the totals. */
@@ -832,6 +950,96 @@ export type Listing = {
   snoozedUntil?: Time | null;
 };
 
+/** A machine that sessions run on. A field that is absent does not apply, or the server does not know it. */
+export type Machine = {
+  /** As in a session's `where.machine`. */
+  id: string;
+  name: string;
+  /** `cloud`, or `server` for one that the person brought. */
+  kind: PlaceKind;
+  state: MachineState;
+  /** Nexus on the machine is connected to the server now. */
+  online: boolean;
+  /** The session it was made for. Absent for a server. */
+  session?: string | null;
+  /** A bot uses it. Show it as the bot's: the person sends it nothing. */
+  bot?: boolean;
+  /** When a machine that waits for a place stops waiting. While `queued`. */
+  queuedUntil?: Time | null;
+  /** When it goes to sleep if nothing more happens. Absent while something keeps it awake with no end. */
+  sleepAt?: Time | null;
+  sleepingSince?: Time | null;
+  /** Why it sleeps. Absent when the person put it to sleep. */
+  sleepReason?: SleepReason | null;
+  /** When its next scheduled run is due. It wakes for that by itself. */
+  nextRunAt?: Time | null;
+  /** What keeps it awake, as it last said. While it sleeps: what still ran, but did not count, when it went to sleep. */
+  work?: MachineWork[];
+  /** The person asked to keep it awake. It is not in `work`. */
+  hold?: MachineHold | null;
+  /** The steps of its session's start so far, in order. At most the last one runs. */
+  start?: StartStep[];
+  /** Why it did not start or wake, or why its session did not start. */
+  failure?: MachineFailure | null;
+};
+
+export type MachineAnswer = {
+  machine: Machine;
+};
+
+/** What to do with a machine. */
+export type MachineChange = {
+  kind: "wake";
+} | {
+  kind: "sleep";
+} | {
+  kind: "hold";
+  /** From now. Absent: until the session is archived. */
+  minutes?: number | null;
+} | {
+  kind: "release";
+};
+
+/** Why a machine or its session did not start. */
+export type MachineFailure = {
+  /** The reason, for people. */
+  message: string;
+  /** The same for a program, such as `out_of_capacity`. Show `message` for a code that you do not know. */
+  code?: string | null;
+  /** The step of the start that failed. */
+  step?: StartStepKind | null;
+  /** Whether the same again can work with nothing changed. Absent: the server does not know. */
+  retry?: boolean | null;
+};
+
+/** Until when the person keeps a machine awake. */
+export type MachineHold = {
+  /** Absent: until the session is archived. */
+  until?: Time | null;
+};
+
+export type MachineState = "queued" | "starting" | "ready" | "stopping" | "sleeping" | "failed" | (string & {});
+
+/** One thing that runs on a machine. */
+export type MachineWork = {
+  kind: MachineWorkKind;
+  /** What it is, for people, such as the command. */
+  label: string;
+  /** Why it does not keep the machine awake. Absent: it does. */
+  ignored?: WorkIgnored | null;
+};
+
+export type MachineWorkKind = "turn" | "question" | "command" | "preview" | "browser" | "mcp" | "subagent" | "agentRequest" | (string & {});
+
+/** `machinesChanged`: the person's machines, in the same way as `sessionsChanged`. */
+export type MachinesChanged = {
+  reset?: boolean;
+  more?: boolean;
+  rows?: Machine[];
+  /** The ids of the machines that are gone. */
+  removed?: string[];
+};
+
 /** One model of an agent. */
 export type Model = {
   id: string;
@@ -934,15 +1142,42 @@ export type PlaceChoice = {
 
 export type PlaceKind = "cloud" | "local" | "server" | (string & {});
 
-/** A project. On an engine, a local project is a folder. */
+/** A project. On an engine, a local project is a folder. A server with the `projects` feature sends the optional facts. */
 export type Project = {
   id: string;
   name: string;
   org?: string | null;
+  /** Its folder is in a git repository. Absent: the server does not say. */
+  git?: boolean | null;
+  /**
+   * The repositories it holds, the main one first, as `github.com/acme/web`: the host in lower case, with no scheme,
+   * no credentials and no `.git`. A remote that is a folder is left out.
+   */
+  repositories?: string[];
+  /** Held at the top of the list. */
+  pinned?: boolean;
+  /** Out of the list. Its sessions and files stay. */
+  archived?: boolean;
 };
 
 export type ProjectAnswer = {
   project: Project;
+};
+
+/** Where a clone stands. */
+export type ProjectClone = {
+  id: string;
+  /** The repository as `cloneProject` named it, with no credentials. */
+  source: string;
+  state: CloneState;
+  /** What git does now, such as `Receiving objects`. Only while it runs. */
+  stage?: string | null;
+  /** How far that stage is, from 0 to 100. Absent: git does not say. */
+  percent?: number | null;
+  /** The id of the project it became. */
+  project?: string | null;
+  /** Why it failed. */
+  error?: ErrorObject | null;
 };
 
 /** A named shell command that a person starts in a session's terminal. The server only keeps it. */
@@ -968,6 +1203,20 @@ export type ProjectSettings = {
   archived: boolean;
   /** The shell script that runs in each new worktree of the project before the agent's first turn. */
   setup?: string | null;
+};
+
+/** `projectsChanged`: projects in the same way as `sessionsChanged`, archived ones too. */
+export type ProjectsChanged = {
+  reset?: boolean;
+  more?: boolean;
+  projects?: Project[];
+  /** The ids of projects that are gone, or that the person can no longer see. */
+  removed?: string[];
+  /**
+   * The clones that changed, each by its `id`. After a `reset`: those that run, and those that ended a short time
+   * ago. Only a Nexus app on the engine gets them.
+   */
+  clones?: ProjectClone[];
 };
 
 export type PromptKind = "approval" | "question" | "ui" | (string & {});
@@ -1324,6 +1573,19 @@ export type ServerInfo = {
 
 export type ServerKind = "gateway" | "engine" | (string & {});
 
+/** A change that a session's agent made in the app and that can still be undone. */
+export type SessionAction = {
+  /** `undoSessionAction` takes it. */
+  run: string;
+  /** The action's id, such as `session.archive`. */
+  action: string;
+  /** What the agent did, such as "archived 2 sessions". */
+  text: string;
+  at: Time;
+  /** The undo is gone after this time. */
+  until: Time;
+};
+
 export type SessionArgs = {
   session: string;
 };
@@ -1461,6 +1723,13 @@ export type SessionLive = {
    * it changes. Absent: the server does not say, and the row's `queued` only counts them.
    */
   queue?: QueuedMessage[] | null;
+  /**
+   * What the agent asks the person for beside its prompts, the oldest first. A server that sends it also sends
+   * `sessionRequests` when it changes. Absent: the server does not say.
+   */
+  requests?: SessionRequest[] | null;
+  /** What the agent changed in the app that can still be undone. It comes with `requests`. */
+  actions?: SessionAction[] | null;
 };
 
 export type SessionMerge = {
@@ -1491,15 +1760,25 @@ export type SessionQueue = {
   queue: QueuedMessage[];
 };
 
+/** One request to the person. `answerSessionRequest` answers it by its `id`. */
+export type SessionRequest = {
+  id: string;
+  kind: SessionRequestKind;
+  /** With `startSession`: the session that the agent wants to start. */
+  start?: AskedStart | null;
+  /** With `runAction`: the action that the agent wants to run. */
+  action?: AskedAction | null;
+};
+
 /** The person's answer. The first three answer a request to start a session, the last two a request to run an action. */
 export type SessionRequestAnswer = {
   kind: "new";
   /** Where: `computer` or `cloud`. Absent: the place that the request names. */
-  place?: StartPlace2 | null;
+  place?: StartPlace | null;
   /** Do the same for each later request in this project. */
   remember?: boolean;
   /** With `remember`: where those start. */
-  later?: StartPlace2 | null;
+  later?: StartPlace | null;
 } | {
   kind: "here";
   /** Do the same for each later request in this project. */
@@ -1510,6 +1789,20 @@ export type SessionRequestAnswer = {
   kind: "approve";
 } | {
   kind: "decline";
+};
+
+export type SessionRequestKind = "startSession" | "runAction" | (string & {});
+
+/**
+ * What a session's agent waits for the person to answer, and what it changed in the app that can still be undone.
+ * Whoever may read the session may read it. Only the person's app may answer or undo.
+ */
+export type SessionRequests = {
+  session: string;
+  /** The requests that wait, the oldest first. */
+  requests: SessionRequest[];
+  /** The changes that `undoSessionAction` can take back, the oldest first. */
+  actions: SessionAction[];
 };
 
 /** One session, as lists and `getSession` give it. */
@@ -1527,6 +1820,7 @@ export type SessionRow = {
   queued: number;
   where: Place;
   org?: string | null;
+  /** `null`: a session with no project. Its files are in a folder that the server keeps for such sessions. */
   project?: string | null;
   /** The agent's id, such as `claude`. Kept as text: the catalog of agents grows. */
   agent?: string | null;
@@ -1579,7 +1873,7 @@ export type SessionRow = {
  * caller's own. To start exactly what a preview showed, send its values as the intent.
  */
 export type SessionStart = {
-  where: StartPlace;
+  where: StartPlace2;
   agent: StartText;
   /** `null`: the agent's default model. */
   model: StartText;
@@ -1667,6 +1961,8 @@ export type SignInEngineArgs = {
   org: string;
 };
 
+export type SleepReason = "idle" | "budget" | "longestRun" | "notEnabled" | "resize" | (string & {});
+
 /** What a tree of sessions may spend, and what it spent when that stopped it. */
 export type SpendLimit = {
   capUsd: number;
@@ -1709,7 +2005,8 @@ export type StartFromSessionArgs = {
  * `start_refused`, with `param` naming the field.
  */
 export type StartIntent = {
-  project: string;
+  /** Absent: a session with no project, only on a server with the `noProject` feature. It has no worktree. */
+  project?: string | null;
   /** The first message. It may be empty in `resolveSessionStart`, while the person still types. */
   text: string;
   /** Where to run it. */
@@ -1740,15 +2037,25 @@ export type StartIntent = {
   attachments?: string[];
 };
 
+export type StartPlace = "computer" | "cloud" | "agent" | (string & {});
+
 /** Where the session runs, and where that value came from. */
-export type StartPlace = {
+export type StartPlace2 = {
   value: Place;
   from: StartSource;
 };
 
-export type StartPlace2 = "computer" | "cloud" | "agent" | (string & {});
-
 export type StartSource = "asked" | "project" | "person" | "policy" | "default" | (string & {});
+
+/** One step of a start, on the server's clock. */
+export type StartStep = {
+  kind: StartStepKind;
+  startedAt: Time;
+  /** Absent while it runs, and on the step that failed. */
+  finishedAt?: Time | null;
+};
+
+export type StartStepKind = "machine" | "connect" | "code" | "setup" | "agent" | (string & {});
 
 /** A field of the start that holds text, and where its value came from. */
 export type StartText = {
@@ -2115,6 +2422,8 @@ export type WhoamiAnswer = {
   org?: Org | null;
 };
 
+export type WorkIgnored = "off" | "limit" | (string & {});
+
 export type WorktreeChange = "move" | "remove" | (string & {});
 
 export type WriteSessionFileAnswer = {
@@ -2169,6 +2478,10 @@ export interface Operations {
 
   listProjects: { args: ListProjectsArgs; answer: ListProjectsAnswer };
 
+  watchProjects: { args: Empty; answer: WatchAnswer };
+
+  cloneProject: { args: CloneProjectArgs; answer: CloneProjectAnswer };
+
   addProject: { args: AddProjectArgs; answer: ProjectAnswer };
 
   listFolders: { args: ListFoldersArgs; answer: ListFoldersAnswer };
@@ -2180,6 +2493,10 @@ export interface Operations {
   removeProject: { args: RemoveProjectArgs; answer: Empty };
 
   watchAccount: { args: Empty; answer: WatchAnswer };
+
+  watchMachines: { args: Empty; answer: WatchAnswer };
+
+  changeMachine: { args: ChangeMachineArgs; answer: MachineAnswer };
 
   listSessions: { args: ListSessionsArgs; answer: ListSessionsAnswer };
 
@@ -2381,6 +2698,33 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "watchProjects",
+    "level": "beta",
+    "scope": "projects.use",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "projects",
+    "idempotencyKey": false,
+    "pushes": [
+      "projectsChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "cloneProject",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "projects",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
     "name": "addProject",
     "level": "internal",
     "scope": null,
@@ -2451,6 +2795,32 @@ export const OPERATIONS = [
     ]
   },
   {
+    "name": "watchMachines",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway"
+    ],
+    "feature": "machines",
+    "idempotencyKey": false,
+    "pushes": [
+      "machinesChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "changeMachine",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway"
+    ],
+    "feature": "machines",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
     "name": "listSessions",
     "level": "stable",
     "scope": "sessions.read",
@@ -2517,6 +2887,7 @@ export const OPERATIONS = [
       "sessionLive",
       "sessionDelta",
       "sessionQueue",
+      "sessionRequests",
       "lagged",
       "subscriptionEnded"
     ]
@@ -3225,13 +3596,19 @@ export interface Pushes {
 
   sessionQueue: SessionQueue;
 
+  sessionRequests: SessionRequests;
+
   lagged: Lagged;
 
   subscriptionEnded: SubscriptionEnded;
 
   sessionsChanged: SessionsChanged;
 
+  projectsChanged: ProjectsChanged;
+
   accountChanged: AccountChanged;
+
+  machinesChanged: MachinesChanged;
 
   sessionChanges: SessionChanges;
 
@@ -3286,6 +3663,11 @@ export const ERROR_CODES = [
     "code": "start_refused",
     "type": "invalid_request_error",
     "meaning": "The caller may not use this value for a new session. `param` names the field."
+  },
+  {
+    "code": "clone_failed",
+    "type": "invalid_request_error",
+    "meaning": "The repository could not be cloned. The message has git's reason."
   },
   {
     "code": "name_taken",

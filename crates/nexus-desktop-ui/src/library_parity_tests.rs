@@ -48,7 +48,7 @@ fn ownership_kind_counts_search_and_open_targets_use_the_same_rows() {
     );
     assert_eq!(
         Kind::ALL.map(Kind::label),
-        ["All", "Sites", "Docs", "Sheets", "Designs", "Chats"]
+        ["All", "Sites", "Docs", "Sheets", "Designs", "Sessions"]
     );
     assert_eq!(lists.count(Tab::All, Kind::All), "6+");
     assert_eq!(lists.count(Tab::Pages, Kind::All), "4+");

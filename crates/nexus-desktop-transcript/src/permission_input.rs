@@ -1,7 +1,8 @@
 //! Exact input and concise previews for command approvals.
 
+use nexus_session_types::approval_preview::compact_command;
 use nexus_session_types::event::{ApprovalReview, SessionAgent};
-use nexus_session_types::tool_rows::{COMMAND_KEYS, FOLDER_KEYS, RequestFolder, request_folder};
+use nexus_session_types::tool_rows::{RequestFolder, request_folder};
 pub use nexus_view_models::tool_words::target as summarize;
 use nexus_view_models::tool_words::target_line;
 use serde_json::Value;
@@ -26,36 +27,6 @@ pub(crate) fn payload_for_review(
         return text.to_owned();
     }
     serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string())
-}
-
-fn compact_command<'a>(agent: Option<SessionAgent>, tool: &str, input: &'a Value) -> Option<&'a str> {
-    if !matches!(tool, "Bash" | "exec_command") {
-        return None;
-    }
-    let claude_shell = agent == Some(SessionAgent::Claude) && tool == "Bash";
-    let codex_shell = agent == Some(SessionAgent::Codex);
-    let mut folders = FOLDER_KEYS.iter().filter_map(|key| input.get(*key));
-    match (folders.next(), folders.next(), folders.next()) {
-        (None, None, None) => {}
-        (Some(folder), None, None) if folder.is_string() => {}
-        (Some(first), Some(second), None) if first.is_string() && first == second => {}
-        _ => return None,
-    }
-    let mut fields = input.as_object()?.iter().filter(|(key, value)| {
-        !(FOLDER_KEYS.contains(&key.as_str())
-            || matches!(key.as_str(), "description" | "timeout")
-            || (claude_shell && key.as_str() == "run_in_background")
-            || (codex_shell
-                && (matches!(
-                    key.as_str(),
-                    "timeout_ms" | "yield_time_ms" | "max_output_tokens" | "justification"
-                ) || (key.as_str() == "environmentId" && value.as_str() == Some("local")))))
-    });
-    let (key, value) = fields.next()?;
-    if fields.next().is_some() || !COMMAND_KEYS.contains(&key.as_str()) {
-        return None;
-    }
-    value.as_str()
 }
 
 pub fn directory(input: &Value) -> Option<&str> {

@@ -12,6 +12,7 @@ use futures::channel::oneshot;
 use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::envelope::{CallId, SubId};
 use nexus_protocol::hello::{Limits, ServerKind};
+use nexus_protocol::machines::MachinesChanged;
 use nexus_protocol::projects::ProjectsChanged;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged};
 use nexus_protocol::terminals::TerminalPush;
@@ -85,6 +86,9 @@ pub(crate) enum Subject {
     },
     Projects {
         items: Items<ProjectsChanged>,
+    },
+    Machines {
+        items: Items<MachinesChanged>,
     },
     Changes {
         args: WatchSessionChangesArgs,

@@ -249,6 +249,7 @@ impl Subject {
             Subject::Sessions { filter, .. } => ("watchSessions", object(json!(filter))),
             Subject::Account { .. } => ("watchAccount", Map::new()),
             Subject::Projects { .. } => ("watchProjects", Map::new()),
+            Subject::Machines { .. } => ("watchMachines", Map::new()),
             Subject::Changes { args, .. } => ("watchSessionChanges", object(json!(args))),
             Subject::Terminal {
                 session,
@@ -268,6 +269,7 @@ impl Subject {
             Subject::Sessions { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Account { items } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Projects { items } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::Machines { items } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Changes { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Terminal { after, items, .. } => items.send(WatchItem::Started {
                 after: Seq(after.0),
@@ -282,6 +284,7 @@ impl Subject {
             Subject::Sessions { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::Account { items } => items.send(WatchItem::Ended(error)),
             Subject::Projects { items } => items.send(WatchItem::Ended(error)),
+            Subject::Machines { items } => items.send(WatchItem::Ended(error)),
             Subject::Changes { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::Terminal { items, .. } => items.send(WatchItem::Ended(error)),
         }
@@ -312,6 +315,7 @@ impl Subject {
             Subject::Sessions { items, .. } => list_push(items, "sessionsChanged", push, bytes),
             Subject::Account { items } => list_push(items, "accountChanged", push, bytes),
             Subject::Projects { items } => list_push(items, "projectsChanged", push, bytes),
+            Subject::Machines { items } => list_push(items, "machinesChanged", push, bytes),
             Subject::Changes { items, .. } => list_push(items, "sessionChanges", push, bytes),
             Subject::Terminal { after, items, .. } => terminal_push(after, items, push, bytes),
         }
@@ -324,6 +328,7 @@ impl Subject {
             Subject::Sessions { items, .. } => items.behind(),
             Subject::Account { items } => items.behind(),
             Subject::Projects { items } => items.behind(),
+            Subject::Machines { items } => items.behind(),
             Subject::Changes { items, .. } => items.behind(),
             Subject::Terminal { items, .. } => items.behind(),
         }
@@ -363,7 +368,7 @@ fn session_push(after: &mut Seq, items: &Items<SessionPush>, push: Push, bytes: 
             items.send(WatchItem::Ended(Box::new(error)));
             (false, Then::Remove { unwatch: false })
         }
-        SessionPush::Live(_) | SessionPush::Delta(_) | SessionPush::Queue(_) => {
+        SessionPush::Live(_) | SessionPush::Delta(_) | SessionPush::Queue(_) | SessionPush::Requests(_) => {
             items.push(push, bytes);
             (false, Then::GoOn)
         }

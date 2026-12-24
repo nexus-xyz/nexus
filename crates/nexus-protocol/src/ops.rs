@@ -9,6 +9,7 @@ use crate::agent_work::*;
 use crate::args::*;
 use crate::extras::*;
 use crate::folders::*;
+use crate::machines::*;
 use crate::project_settings::*;
 use crate::projects::*;
 use crate::related::*;
@@ -144,6 +145,7 @@ const AGENT_WORK: Option<&str> = Some("agentWork");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
 const PROJECTS: Option<&str> = Some("projects");
+const MACHINES: Option<&str> = Some("machines");
 const TERMINALS: Option<&str> = Some("terminals");
 const SESSION_CARDS: Option<&str> = Some("sessionCards");
 const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
@@ -207,6 +209,15 @@ operations! {
         scope: Some("org.read"), level: Beta, servers: Gateway, feature: ACCOUNT, changes_state: false,
         pushes: ["accountChanged", "lagged", "subscriptionEnded"]
     }
+    /// The person's cloud machines, then each change.
+    WatchMachines = "watchMachines" (Empty => WatchAnswer) {
+        scope: None, level: Internal, servers: Gateway, feature: MACHINES, changes_state: false,
+        pushes: ["machinesChanged", "lagged", "subscriptionEnded"]
+    }
+    /// Wakes a cloud machine, puts it to sleep, or keeps it awake.
+    ChangeMachine = "changeMachine" (ChangeMachineArgs => MachineAnswer) {
+        scope: None, level: Internal, servers: Gateway, feature: MACHINES, changes_state: true, pushes: []
+    }
     /// A page of session rows.
     ListSessions = "listSessions" (ListSessionsArgs => ListSessionsAnswer) {
         scope: Some("sessions.read"), level: Stable, servers: Both, feature: SESSIONS, changes_state: false, pushes: []
@@ -227,7 +238,7 @@ operations! {
     /// Events after a `seq`, then live events and deltas.
     WatchSession = "watchSession" (WatchSessionArgs => WatchSessionAnswer) {
         scope: Some("sessions.read"), level: Stable, servers: Both, feature: SESSIONS, changes_state: false,
-        pushes: ["sessionEvents", "sessionLive", "sessionDelta", "sessionQueue", "lagged", "subscriptionEnded"]
+        pushes: ["sessionEvents", "sessionLive", "sessionDelta", "sessionQueue", "sessionRequests", "lagged", "subscriptionEnded"]
     }
     /// A turn's state and result. It can wait for the turn's end.
     GetTurn = "getTurn" (GetTurnArgs => crate::turns::Turn) {
@@ -519,6 +530,9 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
     ("sessionLive", |g| g.subschema_for::<crate::session::SessionLive>()),
     ("sessionDelta", |g| g.subschema_for::<crate::session::SessionDelta>()),
     ("sessionQueue", |g| g.subschema_for::<crate::session::SessionQueue>()),
+    ("sessionRequests", |g| {
+        g.subschema_for::<crate::requests::SessionRequests>()
+    }),
     ("lagged", |g| g.subschema_for::<crate::session::Lagged>()),
     ("subscriptionEnded", |g| {
         g.subschema_for::<crate::session::SubscriptionEnded>()
@@ -530,6 +544,7 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
     ("accountChanged", |g| {
         g.subschema_for::<crate::session::AccountChanged>()
     }),
+    ("machinesChanged", |g| g.subschema_for::<MachinesChanged>()),
     ("sessionChanges", |g| g.subschema_for::<SessionChanges>()),
     ("terminalOutput", |g| g.subschema_for::<TerminalOutput>()),
     ("terminalExit", |g| g.subschema_for::<TerminalExit>()),

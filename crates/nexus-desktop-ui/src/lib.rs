@@ -4,6 +4,7 @@
 //! sessions, machines and their cards are left out: they read `nexus-workbench` and `nexus-remote`, which are native.
 
 pub mod actions;
+pub mod aimed;
 pub mod appearance;
 pub mod art_glass;
 pub mod artifact_refs;
@@ -91,6 +92,7 @@ pub mod title_fade;
 pub mod tokens;
 pub mod tooltip;
 pub mod usage_donut;
+pub mod usage_summary;
 pub mod where_fit;
 pub mod window_head;
 pub mod zoom;

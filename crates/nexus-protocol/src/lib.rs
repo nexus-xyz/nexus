@@ -17,6 +17,7 @@
 //! - [`agent_work`]: the agent's tasks, its context, its connection, and the files and the folder it works on.
 //! - [`extras`]: large saves, a session's pull requests and its project's commands.
 //! - [`folders`]: the folders of the engine's computer.
+//! - [`machines`]: the cloud machines that sessions run on.
 //! - [`project_settings`]: a project's name, its place in the list and its setup script.
 //! - [`projects`]: the list of projects as it changes, and the clones that become projects.
 //! - [`turn_events`]: how a turn ended and what it gave, by the session's events.
@@ -37,6 +38,7 @@ pub mod folders;
 pub mod fuzz;
 pub mod hello;
 pub mod lint;
+pub mod machines;
 pub mod ops;
 pub mod project_settings;
 pub mod projects;
