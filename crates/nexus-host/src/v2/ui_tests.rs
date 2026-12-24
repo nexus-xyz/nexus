@@ -106,7 +106,7 @@ fn a_request_goes_on_to_the_next_app() {
 }
 
 /// The next frame, on a clock that runs.
-async fn comes(host: &mut Host) -> Value {
+pub(super) async fn comes(host: &mut Host) -> Value {
     for _ in 0..500 {
         if let Received::Frame(frame) = host.receive().await {
             return frame;

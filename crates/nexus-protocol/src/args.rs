@@ -148,6 +148,12 @@ pub struct GetSessionAnswer {
     pub row: SessionRow,
     pub prompts: Vec<OpenPrompt>,
     pub turn: Option<Turn>,
+    /// What the agent asks the person for beside its prompts, as in `sessionLive`. Absent: the server does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<Vec<crate::requests::SessionRequest>>,
+    /// What the agent changed in the app that can still be undone, as in `sessionLive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<crate::requests::SessionAction>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

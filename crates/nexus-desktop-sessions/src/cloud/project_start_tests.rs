@@ -172,6 +172,12 @@ fn every_refusal_says_why_in_words() {
         (api(429, "cloud_trial_busy"), "free cloud machine"),
         (api(402, "payment_past_due"), "past due"),
         (Error::OverBudget, "budget"),
+        (
+            Error::AgentModel {
+                agent: SessionAgent::Codex,
+            },
+            "runs on Codex. Pick Codex",
+        ),
         (api(403, "cloud_not_enabled"), "turned on"),
         (api(403, "forbidden"), "role"),
         (Error::NotFound, "gone"),

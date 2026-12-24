@@ -185,6 +185,7 @@ pub mod send_back;
 mod send_now_hold;
 pub mod send_once;
 pub mod send_step;
+mod session_asks;
 pub mod session_choice;
 pub use nexus_session_types::session_name;
 pub mod session_commands;

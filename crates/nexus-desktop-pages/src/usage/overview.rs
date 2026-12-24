@@ -2,16 +2,10 @@ use super::format::axis_text;
 use super::*;
 use crate::usage_caps::{self, Cap, Verdict};
 use nexus_desktop_ui::tooltip::Tip as _;
+use nexus_desktop_ui::usage_summary::{self, Metric};
 
 /// The chart's height.
 const CHART_H: f32 = 220.;
-
-/// The budget panel's figures column, beside the budget or under it.
-const FIGURES_W: f32 = 320.;
-
-/// The least width the budget column takes beside the figures. Under both widths together (about 720 px of
-/// content) the figures wrap under the budget.
-const BUDGET_MIN_W: f32 = 400.;
 
 fn ready<T>(load: &Load<T>) -> Option<&T> {
     match load {
@@ -63,41 +57,13 @@ impl UsagePage {
             Load::Ready(spend) if spend.budget.is_some_and(|b| b > 0.) => self.render_pace(spend, palette),
             _ => self.render_spent(palette, cx),
         };
-        // The two columns wrap: side by side when both fit, the figures under the budget when not. The figures carry a
-        // left and a top divider, and the row sits 1 px up and left inside the clipping card, so only the divider
-        // between the columns shows: the left one beside, the top one stacked.
-        ui::card_frame(palette).child(
-            h_flex()
-                .flex_wrap()
-                .items_stretch()
-                .ml(px(-1.))
-                .mt(px(-1.))
-                .child(
-                    v_flex()
-                        .debug_selector(|| "usage-budget".into())
-                        // Beside the figures it takes all the spare width; on its own line it fills it.
-                        .flex_grow(1000.)
-                        .flex_basis(px(BUDGET_MIN_W))
-                        .min_w(px(0.))
-                        .justify_center()
-                        .px(px(24.))
-                        .py(px(20.))
-                        .child(main),
-                )
-                .child(
-                    v_flex()
-                        .debug_selector(|| "usage-figures".into())
-                        .flex_grow(1.)
-                        .flex_basis(px(FIGURES_W))
-                        .min_w(px(0.))
-                        .justify_center()
-                        .py(px(6.))
-                        .border_l_1()
-                        .border_t_1()
-                        .border_color(palette.border)
-                        .children(self.figures(palette)),
-                ),
-        )
+        let primary = main.debug_selector(|| "usage-budget".into());
+        let metrics = self
+            .metric_rows()
+            .into_iter()
+            .map(|(label, value, note)| Metric { label, value, note })
+            .collect();
+        usage_summary::summary(primary, metrics, palette)
     }
 
     fn render_pace(&self, spend: &Spend, palette: Palette) -> Div {
@@ -271,7 +237,7 @@ impl UsagePage {
     }
 
     /// The four figures beside the budget: calls, who is active, who is at a limit, and what the limits stopped.
-    fn figures(&self, palette: Palette) -> Vec<Div> {
+    pub(super) fn metric_rows(&self) -> Vec<(String, String, String)> {
         let wait = || "…".to_string();
         let now = ready(&self.now);
         let before = ready(&self.before);
@@ -336,10 +302,7 @@ impl UsagePage {
                 ),
             ));
         }
-        rows.into_iter()
-            .enumerate()
-            .map(|(ix, (label, value, note))| parts::figure(label, value, note, ix == 0, palette))
-            .collect()
+        rows
     }
 
     /* -------------------------------------------------------------- the chart */

@@ -52,7 +52,7 @@ impl FakeServer {
         let Ok(session) = self.session_mut(id) else { return };
         session.row["where"]["online"] = online.into();
         if !online {
-            return self.end_watches(id, |follows| !matches!(follows, Follows::Events(_)), &offline());
+            return self.end_watches(id, |follows| !matches!(follows, Follows::Events { .. }), &offline());
         }
         // The first message that waited starts. The others wait for its turn, as on any engine.
         self.run_queue(id);

@@ -241,7 +241,7 @@ operations! {
     /// Events after a `seq`, then live events and deltas.
     WatchSession = "watchSession" (WatchSessionArgs => WatchSessionAnswer) {
         scope: Some("sessions.read"), level: Stable, servers: Both, feature: SESSIONS, changes_state: false,
-        pushes: ["sessionEvents", "sessionLive", "sessionDelta", "sessionQueue", "lagged", "subscriptionEnded"]
+        pushes: ["sessionEvents", "sessionLive", "sessionDelta", "sessionQueue", "sessionRequests", "lagged", "subscriptionEnded"]
     }
     /// A turn's state and result. It can wait for the turn's end.
     GetTurn = "getTurn" (GetTurnArgs => crate::turns::Turn) {
@@ -533,6 +533,9 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
     ("sessionLive", |g| g.subschema_for::<crate::session::SessionLive>()),
     ("sessionDelta", |g| g.subschema_for::<crate::session::SessionDelta>()),
     ("sessionQueue", |g| g.subschema_for::<crate::session::SessionQueue>()),
+    ("sessionRequests", |g| {
+        g.subschema_for::<crate::requests::SessionRequests>()
+    }),
     ("lagged", |g| g.subschema_for::<crate::session::Lagged>()),
     ("subscriptionEnded", |g| {
         g.subschema_for::<crate::session::SubscriptionEnded>()

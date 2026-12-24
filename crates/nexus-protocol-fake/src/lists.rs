@@ -100,9 +100,10 @@ impl FakeServer {
         }
     }
 
-    /// Sends each watch what changed since its last push: the messages that wait, and the list.
+    /// Sends each watch what changed since its last push: the messages that wait, what an agent asks for, and the list.
     pub(crate) fn send_news(&mut self) {
         self.send_queues();
+        self.send_asks();
         self.send_lists();
     }
 
