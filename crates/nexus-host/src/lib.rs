@@ -206,6 +206,28 @@ fn build_host(
     host
 }
 
+/// How long the service waits for the agents of the person's own to end, before it kills them.
+const CUSTOM_AGENTS_END: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The agents of the person's own, on the computers where they run today. A server and a cloud machine have none.
+fn own_agents(
+    host: &Arc<HeadlessHost>,
+    hub: &Hub,
+    paths: &Paths,
+    home: &std::path::Path,
+) -> Option<Arc<custom_agents::service::ServiceAgents>> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    custom_agents::service::install_launch(&paths.dir);
+    let allowed = Arc::new(nexus_desktop_core::local_acp::allowed_policy);
+    let agents =
+        custom_agents::service::ServiceAgents::new(host, hub.clone(), paths.dir.clone(), home.to_path_buf(), allowed);
+    host.set_custom_agents(agents.clone());
+    Some(agents)
+}
+
 /// One heartbeat: a wake's fresh token first, so the next launch and upload use it, then the beat itself.
 async fn beat_once(host: &HeadlessHost, server: &Server, sources: &cloud::Sources) {
     host.reload_credentials();
@@ -471,6 +493,10 @@ pub async fn serve_locked(
     });
     let api = Api::open(store, host.clone(), config, machine.clone())?;
     let workbench = api.workbench().clone();
+    let custom_agents = local.as_ref().and_then(|_| own_agents(&host, &hub, &paths, &home));
+    let follows_sign_in = custom_agents
+        .as_ref()
+        .map(|agents| nexus_task::spawn(agents.clone().follow_sign_in(workbench.clone())));
     // The app's service runs the app's hooks, which only the app's binary hands it. A server runs none: the
     // app that is connected to it runs them, on the person's computer.
     if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
@@ -909,6 +935,12 @@ pub async fn serve_locked(
     }
     if let Some(idle) = idle {
         idle.abort();
+    }
+    if let Some(follows_sign_in) = follows_sign_in {
+        follows_sign_in.abort();
+    }
+    if let Some(agents) = custom_agents {
+        agents.shutdown(&workbench, CUSTOM_AGENTS_END).await;
     }
     // The sessions it cuts say what happened: on a cloud machine the machine stopped (it sleeps or restarts), not Nexus.
     if on_cloud {

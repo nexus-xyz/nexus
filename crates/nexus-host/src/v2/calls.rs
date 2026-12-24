@@ -157,6 +157,7 @@ impl Client {
             name if name == ops::ListSessionTools::INFO.name => self.tools(call).await,
             name if name == ops::ListAppActions::INFO.name => self.list_actions(call),
             name if name == ops::AnswerUiRequest::INFO.name => self.answer_ui(call).await,
+            name if super::custom_agents::READS.contains(&name) => self.read_custom_agents(call).await,
             name if name == ops::CheckAgents::INFO.name => self.check_agents(call),
             name if name == ops::ListTerminals::INFO.name => self.terminals(call).await,
             name if name == ops::ListAgentInputs::INFO.name => self.agent_inputs(call).await,

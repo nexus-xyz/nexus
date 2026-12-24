@@ -26,6 +26,7 @@ mod agents;
 mod calls;
 mod clock;
 mod computer;
+mod custom_agents;
 mod engine;
 mod extras;
 mod lists;
@@ -169,6 +170,7 @@ pub struct FakeServer {
     projects: Vec<Project>,
     machines: Vec<Machine>,
     agents: Vec<AgentStatus>,
+    custom: custom_agents::CustomAgents,
     /// The sign-ins of agents so far.
     sign_ins: u32,
     /// By the project's id.
@@ -249,6 +251,7 @@ impl FakeServer {
                 Feature::Machines,
                 Feature::Agents,
                 Feature::AgentAccounts,
+                Feature::CustomAgents,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
