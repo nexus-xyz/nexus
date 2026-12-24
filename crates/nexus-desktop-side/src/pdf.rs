@@ -727,6 +727,171 @@ pub(crate) mod tests {
         }
     }
 
+    /// Each page of `bytes`: its glyphs, the boxes it draws besides text, and its height.
+    fn read_pages(bytes: Vec<u8>) -> Vec<(Vec<PageGlyph>, Vec<[f32; 4]>, f32)> {
+        let pdf = Pdf::new(Arc::new(bytes)).expect("the PDF reads");
+        pdf.pages()
+            .iter()
+            .map(|sheet| {
+                let (_, glyphs, ink) = content_of(sheet, sheet.initial_transform(true).to_kurbo());
+                (glyphs, ink, sheet.render_dimensions().1)
+            })
+            .collect()
+    }
+
+    /// The text of a selection from the first glyph of page 1 to the last of page `pages`, as copying gives it.
+    fn copied(read: &[(Vec<PageGlyph>, Vec<[f32; 4]>, f32)]) -> String {
+        use crate::reader::{Mark, Page, text_across};
+        let first = Mark { page: 0, glyph: 0 };
+        let last = Mark {
+            page: read.len() - 1,
+            glyph: read[read.len() - 1].0.len() - 1,
+        };
+        text_across(first, last, |n| {
+            read.get(n).map_or(Page::default(), |(glyphs, ink, height)| Page {
+                glyphs,
+                height: *height,
+                ink,
+            })
+        })
+    }
+
+    /// The whole text of `read` as passages anchor to it (`DocText`).
+    fn anchored(read: &[(Vec<PageGlyph>, Vec<[f32; 4]>, f32)]) -> crate::pdf_anchor::DocText {
+        use crate::pdf_anchor::{DocText, Leaf};
+        let indexes: Vec<crate::pdf_find::PageIndex> = read
+            .iter()
+            .map(|(glyphs, _, _)| crate::pdf_find::PageIndex::of(glyphs))
+            .collect();
+        DocText::joined(indexes.iter().map(|index| Leaf {
+            text: Some(index.folded()),
+            lead: index.lead(),
+        }))
+    }
+
+    const BROKEN: &str = "BT /F1 12 Tf 72 700 Td (Deep networks learn a word hyphen-) Tj ET";
+
+    #[test]
+    fn a_word_hyphenated_over_a_page_break_copies_whole_when_the_next_page_opens_with_a_figure_and_its_caption() {
+        // A drawing with a label in it, then its caption in a smaller size, then the body that goes on.
+        let next = "0.9 g 72 500 300 150 re f 0 g BT /F1 12 Tf 90 560 Td (loss) Tj ET \
+                    BT /F1 9 Tf 72 480 Td (Figure 3.1 A shallow network of a few) Tj 0 -11 Td (layers.) Tj ET \
+                    BT /F1 12 Tf 72 440 Td (ated and read whole.) Tj 0 -16 Td (A second line.) Tj ET";
+        let read = read_pages(pdf_pages(&[BROKEN, next]));
+        assert_eq!(
+            copied(&read),
+            "Deep networks learn a word hyphenated loss Figure 3.1 A shallow network of a few layers. and read whole. A second line."
+        );
+    }
+
+    #[test]
+    fn a_page_that_opens_with_a_capital_after_a_hyphen_keeps_the_hyphen_and_a_new_sentence_is_not_joined() {
+        let next = "BT /F1 9 Tf 72 700 Td (Figure 3.1 A caption.) Tj ET BT /F1 12 Tf 72 660 Td (Bayesian methods start here.) Tj ET";
+        let read = read_pages(pdf_pages(&[BROKEN, next]));
+        assert_eq!(
+            copied(&read),
+            "Deep networks learn a word hyphen- Figure 3.1 A caption. Bayesian methods start here."
+        );
+    }
+
+    #[test]
+    fn the_documents_text_joins_a_hyphenated_word_over_a_page_break_past_a_header_and_a_caption() {
+        let next = "BT /F1 12 Tf 72 760 Td (40 3 Shallow neural networks) Tj ET \
+                    BT /F1 9 Tf 72 700 Td (Figure 3.1 A shallow network.) Tj ET \
+                    BT /F1 12 Tf 72 660 Td (ated and read whole.) Tj ET";
+        let doc = anchored(&read_pages(pdf_pages(&[BROKEN, next])));
+        assert!(
+            doc.whole()
+                .starts_with("deep networks learn a word hyphenated 40 3 shallow neural networks figure 3.1"),
+            "{:?}",
+            doc.whole()
+        );
+        assert_eq!(doc.page(1), "deep networks learn a word hyphenated");
+        assert!(doc.page(2).ends_with("ated and read whole."));
+    }
+
+    #[test]
+    fn the_documents_text_joins_a_hyphenated_word_whole_when_the_next_page_opens_with_its_end() {
+        let doc = anchored(&read_pages(pdf_pages(&[
+            BROKEN,
+            "BT /F1 12 Tf 72 700 Td (ated and read whole.) Tj ET",
+        ])));
+        assert_eq!(doc.whole(), "deep networks learn a word hyphenated and read whole.");
+        assert_eq!(doc.page(1), "deep networks learn a word hyphen");
+        assert_eq!(doc.page(2), "ated and read whole.");
+    }
+
+    /// Words hyphenated over a page break in a real book, and how many of them copying and the document's text join
+    /// whole: `PDF_BENCH=book.pdf cargo test -p nexus-desktop-side -- pdf::tests::real_book_hyphen_breaks --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_book_hyphen_breaks() {
+        use crate::reader::{self, Mark, Page, text_between};
+        let Ok(path) = std::env::var("PDF_BENCH") else {
+            return;
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let read = read_pages(bytes);
+        let leaf = |n: usize| {
+            read.get(n).map_or(Page::default(), |(glyphs, ink, height)| Page {
+                glyphs,
+                height: *height,
+                ink,
+            })
+        };
+        let (mut breaks, mut copy_whole, mut doc_whole) = (0, 0, 0);
+        let doc = anchored(&read);
+        for at in 0..read.len().saturating_sub(1) {
+            let glyphs = &read[at].0;
+            let running = reader::running_lines(at, leaf);
+            let last = reader::lines(glyphs)
+                .into_iter()
+                .filter(|line| !running.contains(line))
+                .max_by(|a, b| glyphs[a.0].rect[1].total_cmp(&glyphs[b.0].rect[1]));
+            let Some((first, end)) = last else { continue };
+            let line = text_between(glyphs, first, end);
+            if !reader::broken(&line) {
+                continue;
+            }
+            breaks += 1;
+            let tail = line.split(' ').next_back().unwrap_or_default().to_string();
+            let stem = tail.trim_end_matches(['-', '\u{2010}', '\u{ad}']).to_string();
+            let from = Mark { page: at, glyph: 0 };
+            // Up to two pages on: a page of nothing but a figure may part the word from its end.
+            let stop = (at + 2).min(read.len() - 1);
+            let to = Mark {
+                page: stop,
+                glyph: read[stop].0.len().saturating_sub(1),
+            };
+            let copy = reader::text_across(from, to, leaf);
+            // The word whole where the next page has its end; where only a later page has it (a page of a figure
+            // between), the hyphen gone and a space not after it. Other line breaks on the pages copy as they read.
+            let resume = reader::resumes(leaf(at + 1), &reader::running_lines(at + 1, leaf));
+            let copy_ok = match resume {
+                reader::Resume::Word(from, to) => {
+                    copy.contains(&format!("{stem}{}", text_between(&read[at + 1].0, from, to)))
+                }
+                _ => !copy.contains(&format!("{tail} ")),
+            };
+            let doc_ok = !reader::broken(doc.page(at + 1));
+            copy_whole += usize::from(copy_ok);
+            doc_whole += usize::from(doc_ok);
+            let resumed = match resume {
+                reader::Resume::Word(from, to) => text_between(&read[at + 1].0, from, to),
+                other => format!("{other:?}"),
+            };
+            println!(
+                "page {}: ends {tail:?}, continues {resumed:?}; copy {}, doc {}",
+                at + 1,
+                if copy_ok { "joined" } else { "NOT joined" },
+                if doc_ok { "joined" } else { "NOT joined" }
+            );
+        }
+        println!("{breaks} breaks: copy joins {copy_whole} of {breaks}, the document text {doc_whole} of {breaks}");
+    }
+
     #[test]
     fn a_spread_draws_two_pages_side_by_side_and_places_the_right_pages_glyphs_after_the_left_ones() {
         let stream = "BT /F1 18 Tf 72 700 Td (AB) Tj ET";
