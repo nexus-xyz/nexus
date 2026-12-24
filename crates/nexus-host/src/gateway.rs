@@ -170,7 +170,7 @@ async fn project_secrets_into(dir: &Path, agent: &str, env: &mut HashMap<String,
 /// The environment agents start with: the host's, with a `PATH` that also has where agents are usually installed
 /// (`~/.local/bin`, npm's global folder). Provisioned machines use the GitHub CLI wrapper for a credential per call.
 /// Other machines use the session's GitHub token when the host holds one. The login shell's `PATH` is asked once.
-fn agent_env(shell: &Shell) -> HashMap<String, String> {
+pub(crate) fn agent_env(shell: &Shell) -> HashMap<String, String> {
     static PATH: OnceLock<String> = OnceLock::new();
     let mut env: HashMap<String, String> = std::env::vars().collect();
     let home = env.get("HOME").map(PathBuf::from);
@@ -199,10 +199,22 @@ fn agent_env(shell: &Shell) -> HashMap<String, String> {
     env
 }
 
-fn find(agent: SessionAgent, shell: &Shell) -> Option<PathBuf> {
+pub(crate) fn find(agent: SessionAgent, shell: &Shell) -> Option<PathBuf> {
     let env = agent_env(shell);
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     nexus_workbench::agent_launch::find(agent, &env, &cwd)
+}
+
+/// [`agent_env`] for a session on the person's own plan: nothing in it bills elsewhere.
+pub(crate) fn plan_env(agent: SessionAgent, shell: &Shell) -> HashMap<String, String> {
+    let mut env = agent_env(shell);
+    for name in agent
+        .coding()
+        .map_or(&[][..], |coding| coding.entry().billing.plan_overrides)
+    {
+        remove_env_var(&mut env, name);
+    }
+    env
 }
 
 /// A server's own plan readings: each installed agent's own login and its limits, as the agent reports them, with
@@ -218,13 +230,7 @@ pub fn host_plans(shell: Shell) -> crate::local::PlanProbe {
             .filter(|agent| nexus_workbench::harness::harness(*agent).plan_payer().is_some())
             .filter_map(|agent| {
                 let program = find(agent, &shell)?;
-                let mut env = agent_env(&shell);
-                for name in agent
-                    .coding()
-                    .map_or(&[][..], |coding| coding.entry().billing.plan_overrides)
-                {
-                    remove_env_var(&mut env, name);
-                }
+                let env = plan_env(agent, &shell);
                 nexus_workbench::harness::harness(agent).read_plan(
                     nexus_workbench::harness::PlanProbe {
                         program,
@@ -361,6 +367,16 @@ impl SignIn {
 }
 
 impl HeadlessHost {
+    /// The shell that its agents' `PATH` comes from.
+    pub(crate) fn shell(&self) -> &Shell {
+        &self.shell
+    }
+
+    /// Whether sessions of `agent` can run here. A server refuses an agent that runs on the person's computer only.
+    pub(crate) fn runs(&self, agent: SessionAgent) -> bool {
+        !(self.on_server && nexus_workbench::harness::harness(agent).session_features().local_only)
+    }
+
     /// Gives `.agents/resume` the host environment and GitHub credentials from `agent.env`.
     /// Returns `None` until `agent.env` contains an allowed pair.
     /// The filter keeps plan sign-ins out of the hook environment and provides no OS-level isolation.

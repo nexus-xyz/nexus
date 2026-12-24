@@ -23,7 +23,7 @@ use super::history::{HistoryPage, Page};
 use super::{CloudRepo, MACHINE_ONLY_FOR_A_SESSION, bot_plan};
 
 /// Gateway's machine (`{id, name, sessionId, title, provider, size, state, error, createdAt, sleepingSince, queuedUntil,
-/// stopReason, hostOnline}`).
+/// stopReason, hostOnline, managedBy}`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GatewayMachine {
     pub id: String,
@@ -50,6 +50,9 @@ pub struct GatewayMachine {
     /// Whether its host's line to Gateway is up (the relay), so the app reaches it through Gateway.
     /// None from a Gateway that does not say (before the relay): the app reaches it over SSH at once.
     pub host_online: Option<bool>,
+    /// The bot it runs for (`managedBy`: `bot_conversation`, `bot_worker`); None for the person's own machine. The app
+    /// never connects to a bot's machine in the ordinary way (`managed.rs`).
+    pub managed_by: Option<String>,
 }
 
 /// Whether cloud machines can be used at all, as Gateway answered: the screens' `CloudAvailability`.
@@ -130,6 +133,17 @@ fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
+/// Gateway's `managedBy`. Anything but absent, null, `false` or empty marks a bot's machine, so a value this app does
+/// not know yet still keeps the person's setup off it.
+fn managed_by(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::Null | Value::Bool(false) => None,
+        Value::String(text) if text.trim().is_empty() => None,
+        Value::String(text) => Some(text.trim().to_string()),
+        _ => Some("unknown".into()),
+    }
+}
+
 impl GatewayMachine {
     pub fn from_json(value: &Value) -> Option<GatewayMachine> {
         let id = text(value, "id").filter(|id| valid_machine_id(id))?;
@@ -152,6 +166,7 @@ impl GatewayMachine {
             stop_reason: text(value, "stopReason").filter(|r| !r.is_empty()),
             // Present: a bool, and anything else counts as false.
             host_online: value.get("hostOnline").map(|online| online.as_bool().unwrap_or(false)),
+            managed_by: managed_by(value.get("managedBy")),
             id,
         })
     }

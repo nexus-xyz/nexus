@@ -15,6 +15,7 @@ pub mod acp;
 pub mod acp_profile;
 pub mod agent_cli_config;
 pub mod agent_launch;
+pub mod agent_login;
 pub mod agent_models;
 mod agent_notices;
 pub mod agent_sandbox;
@@ -3429,7 +3430,8 @@ impl Workbench {
 
     // Accounts.
 
-    fn accounts_root(&self) -> Result<PathBuf> {
+    /// Where the extra accounts are. An error: this host has none.
+    pub fn accounts_root(&self) -> Result<PathBuf> {
         self.config()
             .accounts
             .ok_or_else(|| "Extra plan accounts aren't available here.".to_string())

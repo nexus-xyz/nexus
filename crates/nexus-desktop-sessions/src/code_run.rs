@@ -1436,7 +1436,7 @@ impl CodeRunner {
         let Some(remote) = self.api.remote().cloned() else {
             return;
         };
-        let choices = account_choices(settings);
+        let choices = settings.account_choices();
         self.runtime.spawn_boxed(async move {
             if let Err(error) = remote
                 .call(nexus_workbench::accounts::SERVICE_CALL, json!(choices))
@@ -2555,32 +2555,9 @@ fn home() -> PathBuf {
     test_agents::home()
 }
 
-/// New work's and reviews' worktree folders: the person's, else `~/nexus-worktrees` and `~/nexus-reviews` (the Nexus
-/// app's `workbench::worktree_roots`).
-/// The plan accounts new sessions start on, and whether they switch near a limit, for Claude and for Codex, as
-/// Settings saved them ([`nexus_workbench::accounts::Choice`]).
-fn account_choices(settings: &nexus_desktop_core::settings::Settings) -> Vec<nexus_workbench::accounts::Choice> {
-    [
-        (SessionAgent::Claude, &settings.claude_account, settings.rotate_accounts),
-        (
-            SessionAgent::Codex,
-            &settings.codex_account,
-            settings.rotate_codex_accounts,
-        ),
-    ]
-    .into_iter()
-    .map(|(agent, account, rotation)| nexus_workbench::accounts::Choice {
-        agent,
-        account: account.clone(),
-        rotate: rotation.unwrap_or_else(|| nexus_workbench::rotate::auto_rotate_by_default(agent)),
-        skip: settings.rotation_skips_of(agent.as_str()),
-    })
-    .collect()
-}
-
-/// [`account_choices`] on this build's workbench. An account removed since falls back to the agent's own login.
+/// The account choices of `settings` on this build's workbench. An account removed since falls back to the agent's own login.
 fn apply_accounts(workbench: &Workbench, settings: &nexus_desktop_core::settings::Settings) {
-    workbench.apply_account_choices(&account_choices(settings));
+    workbench.apply_account_choices(&settings.account_choices());
 }
 
 /// The worktrees and reviews folders that `settings` choose, as the sessions use them.
@@ -2660,7 +2637,7 @@ pub(crate) fn service_sign_in(gateway: &str, token: &str, scope: &str) -> Value 
         settings.opencode_allows_mcp_reads(),
     );
     // Settings' plan accounts: the service's new sessions start on them, as this build's own.
-    sign_in["accounts"] = json!(account_choices(&settings));
+    sign_in["accounts"] = json!(settings.account_choices());
     sign_in["branchPrefix"] = json!(settings.branch_prefix_or_default());
     sign_in
 }
@@ -2760,7 +2737,7 @@ impl GpuiHost {
             let settings = crate::desktop_settings::load();
             Some(json!({
                 (mcp_field): crate::mcp::for_service(&crate::mcp::session_servers(&settings), settings.opencode_allows_mcp_reads()),
-                "accounts": account_choices(&settings),
+                "accounts": settings.account_choices(),
             }))
         })
     }
@@ -4252,7 +4229,7 @@ pub mod tests {
             ..Default::default()
         };
         assert_eq!(
-            account_choices(&settings),
+            settings.account_choices(),
             vec![
                 Choice {
                     agent: SessionAgent::Claude,

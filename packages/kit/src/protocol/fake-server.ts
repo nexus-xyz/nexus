@@ -3,6 +3,7 @@
 // limit and does not merge waiting deltas: a queue fills by message count only.
 import type { Json, JsonObject, Received, Setup, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { changeAgentWork, readAgentWork } from "./fake-agent-work";
+import { FakeAgents, ownComputer } from "./fake-agents";
 import { FakeCodeHost } from "./fake-pull-requests";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { FakeMachines } from "./fake-machines";
@@ -63,6 +64,11 @@ const INTERNAL = new Set([
   "signInEngine",
   "watchMachines",
   "changeMachine",
+  "watchAgents",
+  "checkAgents",
+  "signInAgent",
+  "continueAgentSignIn",
+  "changeAgent",
   "deleteSession",
   "startFromSession",
   "finishSession",
@@ -71,6 +77,7 @@ const INTERNAL = new Set([
   "undoSessionAction",
   "readSessionOutput",
   "writeSessionFile",
+  "deleteSessionFile",
   "runSessionGit",
   "openSessionPullRequest",
   "writeSessionUpload",
@@ -105,6 +112,9 @@ const CHANGES_STATE = new Set([
   "changeMachine",
   "updateProject",
   "removeProject",
+  "signInAgent",
+  "continueAgentSignIn",
+  "changeAgent",
   "sendSessionMessage",
   "changeQueuedMessage",
   "answerSessionPrompt",
@@ -124,6 +134,7 @@ const CHANGES_STATE = new Set([
   "runAppAction",
   "undoAppAction",
   "writeSessionFile",
+  "deleteSessionFile",
   "runSessionGit",
   "openSessionPullRequest",
   "writeSessionUpload",
@@ -153,6 +164,11 @@ const REQUIRED: Record<string, string[]> = {
   watchAccount: [],
   watchMachines: [],
   changeMachine: ["machine", "change"],
+  watchAgents: [],
+  checkAgents: [],
+  signInAgent: ["agent"],
+  continueAgentSignIn: ["signIn", "step"],
+  changeAgent: ["agent", "change"],
   listProjects: [],
   watchProjects: [],
   cloneProject: ["source"],
@@ -188,6 +204,7 @@ const REQUIRED: Record<string, string[]> = {
   listSessionFiles: ["session"],
   searchSessionFiles: ["session", "query", "by"],
   readSessionFile: ["session", "path"],
+  deleteSessionFile: ["session", "path", "baseSha256"],
   writeSessionFile: ["session", "path", "content", "encoding", "baseSha256"],
   readSessionOutput: ["session", "path"],
   getSessionChanges: ["session", "against"],
@@ -356,6 +373,7 @@ interface Watch {
     | { kind: "account" }
     | { kind: "projects"; told: Told }
     | { kind: "machines" }
+    | { kind: "agents" }
     | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
     | ({ kind: "sessions" } & ListWatch);
@@ -438,6 +456,7 @@ export class FakeServer implements Target {
   private account: Pick<Setup, "orgs" | "projects"> = {};
   private projects = new FakeProjects([]);
   private machines = new FakeMachines([]);
+  private agents = new FakeAgents([]);
   private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
@@ -457,6 +476,7 @@ export class FakeServer implements Target {
     this.account = { orgs: setup.orgs ?? [], projects: setup.projects ?? [] };
     this.projects = new FakeProjects(setup.projects ?? []);
     this.machines = new FakeMachines(setup.machines ?? []);
+    this.agents = new FakeAgents(setup.agents ?? []);
     this.connectsOut = setup.connectsOut ?? false;
     for (const session of setup.sessions ?? []) this.add(session);
   }
@@ -651,7 +671,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "pullRequests"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "agents", "agentAccounts", "pullRequests", "deleteFile"],
       limits: this.limits,
       now: this.now(),
     };
@@ -802,6 +822,21 @@ export class FakeServer implements Target {
         });
         return { sub };
       }
+      case "watchAgents": {
+        ownComputer(args);
+        const sub = this.newSub();
+        after.push(() => {
+          this.app.watches.set(sub, { session: "", follows: { kind: "agents" }, read: 0 });
+          this.sendTo(sub, "agentsChanged", this.agents.list());
+        });
+        return { sub };
+      }
+      case "checkAgents": {
+        ownComputer(args);
+        const answer = this.agents.check(args);
+        after.push(() => this.tellAgents());
+        return answer;
+      }
       case "watchSessions": {
         if (args.within !== undefined) this.session(args.within);
         const sub = this.newSub();
@@ -879,6 +914,13 @@ export class FakeServer implements Target {
     }
     if (name === "addProject") return this.projects.add(args);
     if (name === "changeMachine") return this.changeMachine(args, after);
+    if (name === "signInAgent" || name === "continueAgentSignIn" || name === "changeAgent") {
+      ownComputer(args);
+      const does = { signInAgent: "signIn", continueAgentSignIn: "continue", changeAgent: "change" } as const;
+      const answer = this.agents[does[name]](args);
+      after.push(() => this.tellAgents());
+      return answer;
+    }
     if (name === "updateProject") return this.projects.update(args);
     if (name === "removeProject") return this.projects.remove(args);
     if (name === "setProjectCommands") return this.commands.set(this.namedProject(args), args.commands);
@@ -1408,6 +1450,15 @@ export class FakeServer implements Target {
     return { machine };
   }
 
+  /** The agents changed: each watch on them gets them all. */
+  private tellAgents(): void {
+    this.each(() => {
+      for (const [sub, { follows }] of [...this.app.watches]) {
+        if (follows.kind === "agents") this.sendTo(sub, "agentsChanged", this.agents.list());
+      }
+    });
+  }
+
   private sendAsks(): void {
     this.each(() => {
       for (const [sub, { session, follows }] of [...this.app.watches]) {
@@ -1551,6 +1602,10 @@ export class FakeServer implements Target {
     const sessionId = String(args.session);
     const { limits } = this;
     switch (name) {
+      case "deleteSessionFile":
+        session.workspace.delete(String(args.path), args.baseSha256);
+        after.push(() => this.changed(sessionId));
+        return {};
       case "writeSessionFile": {
         if (args.encoding !== "utf8" && args.encoding !== "base64") {
           throw new Refusal("invalid_request", "encoding is utf8 or base64.", "encoding");

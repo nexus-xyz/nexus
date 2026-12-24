@@ -75,6 +75,106 @@ fn a_bot_session_carries_its_conversation() {
 }
 
 #[test]
+fn a_conversation_field_that_does_not_read_drops_only_itself() {
+    let session = crate::bot_sessions::read_session(&json!({
+        "id": "bss_1",
+        "conversation": { "sessionId": 9, "generation": "two", "startedAt": "2026-12-21", "needsSignIn": true, "enrolled": true }
+    }))
+    .expect("a session");
+    let conversation = session.conversation.expect("the conversation still reads");
+    assert!(conversation.needs_sign_in);
+    assert!(conversation.enrolled);
+    assert_eq!(
+        (
+            conversation.session_id,
+            conversation.generation,
+            conversation.started_at
+        ),
+        (None, 0, None)
+    );
+}
+
+/// Gateway's answers, as its serializer writes them. Gateway's own tests check that it writes exactly these files.
+fn fixture(name: &str) -> serde_json::Value {
+    let path = format!("{}/tests/fixtures/bot_conversation/{name}", env!("CARGO_MANIFEST_DIR"));
+    serde_json::from_str(&std::fs::read_to_string(&path).expect("the fixture")).expect("the fixture is JSON")
+}
+
+#[test]
+fn gateways_bot_session_reads_with_its_conversation() {
+    let session = crate::bot_sessions::read_session(&fixture("bot_session.json")).expect("a session");
+    assert_eq!(
+        session.conversation,
+        Some(Conversation {
+            session_id: Some("cs_conv_4".into()),
+            generation: 4,
+            started_at: Some(1_799_050_000_000),
+            needs_sign_in: true,
+            enrolled: true,
+        })
+    );
+}
+
+#[test]
+fn gateways_account_features_turn_the_conversation_on() {
+    assert!(served(&fixture("tenants_me_features.json")));
+}
+
+#[test]
+fn gateways_event_turn_reads_whole() {
+    let card = read_card(&fixture("run_card_turn.json")).expect("a card");
+    let turn = card.turn.expect("a turn");
+    assert_eq!(
+        (turn.kind, turn.state, turn.generation),
+        (TurnKind::Event, TurnState::Accepted, 4)
+    );
+    assert_eq!((turn.start_event, turn.end_event), (Some(41), None));
+    let titles: Vec<_> = turn
+        .members
+        .iter()
+        .map(|member| member.event.as_ref().and_then(|event| event.title.as_deref()))
+        .collect();
+    assert_eq!(titles, [Some("PR #2241 opened"), Some("PR #2241 synchronized")]);
+    assert_eq!(
+        turn.members[0].event.as_ref().and_then(|event| event.kind.as_deref()),
+        Some("pull_request.opened")
+    );
+    assert_eq!(turn.posted[0].delivered_at.as_deref(), Some("2026-12-21T10:43:10Z"));
+    assert_eq!(card.sessions[1].role, crate::bot_sessions::CardRole::Worker);
+    assert!(!turn.quiet && !turn.skipped && turn.worker.is_none());
+}
+
+#[test]
+fn gateways_quiet_turn_reads_with_its_reason() {
+    let turn = read_card(&fixture("run_card_quiet.json"))
+        .and_then(|card| card.turn)
+        .expect("a turn");
+    assert!(turn.quiet);
+    assert_eq!(
+        turn.quiet_reason.as_deref(),
+        Some("Nothing to do: CI is still running.")
+    );
+    assert_eq!((turn.start_event, turn.end_event), (Some(52), Some(58)));
+    assert!(turn.posted.is_empty());
+}
+
+#[test]
+fn gateways_worker_end_turn_reads_with_the_turn_that_started_the_worker() {
+    let card = read_card(&fixture("run_card_worker_end.json")).expect("a card");
+    let turn = card.turn.expect("a turn");
+    assert_eq!(turn.kind, TurnKind::WorkerEnd);
+    assert_eq!(
+        turn.worker,
+        Some(TurnWorker {
+            session_id: "cs_worker_2".into(),
+            origin_run: "brun_7".into(),
+            title: Some("Fix CI on #2241".into()),
+        })
+    );
+    assert_eq!(turn.members[0].run_id.as_deref(), Some("brun_11"));
+}
+
+#[test]
 fn sign_ins_keep_only_what_this_client_can_sign_in() {
     let read = read_sign_ins(&json!({
         "signIns": [

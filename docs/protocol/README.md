@@ -74,7 +74,7 @@ Calls about different resources do not wait for each other.
 | --- | --- |
 | A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `finishSession`, `addSessionCard`, `compactSession`, `restoreSessionFiles`, `changeSessionWorktree` and `deleteSession` |
 | What a session's agent asks of the app | `answerSessionRequest` and `undoSessionAction` |
-| A session's workspace changes | `writeSessionFile` and `runSessionGit` |
+| A session's workspace changes | `writeSessionFile`, `deleteSessionFile` and `runSessionGit` |
 | One terminal | `writeTerminal`, `resizeTerminal`, `changeTerminal` and `closeTerminal` |
 | One upload | The chunks of one `uploadAttachment` |
 
@@ -139,6 +139,9 @@ The server answers:
   `listProjects`. An engine that lists it also offers `cloneProject`.
 - A server lists `noProject` when `resolveSessionStart` and `createSession` take an intent with no `project`.
 - A server lists `machines` when it offers `watchMachines` and `changeMachine`.
+- A server lists `agents` when it offers `watchAgents` and `checkAgents`.
+- A server lists `agentAccounts` when it offers `signInAgent`, `continueAgentSignIn` and `changeAgent`.
+- A server lists `deleteFile` when it offers `deleteSessionFile`.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -222,6 +225,11 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `watchAccount` | Organizations and projects, then each change. | Gateway | `org.read` | beta |
 | `watchMachines` | The person's cloud machines, then each change. | Gateway | none | internal |
 | `changeMachine` | Wakes a cloud machine, puts it to sleep, or keeps it awake. | Gateway | none | internal |
+| `watchAgents` | The coding agents of the server, their accounts and what is left of their plans, then each change. | both | none | internal |
+| `checkAgents` | Reads the agents and their accounts again now. | both | none | internal |
+| `signInAgent` | Starts the sign-in of an agent's account. The agent's `signIn` says how it goes. | both | none | internal |
+| `continueAgentSignIn` | Gives a sign-in the code from its page, starts it again with a device code, or cancels it. | both | none | internal |
+| `changeAgent` | Picks the account of new sessions, sets how sessions move between accounts, signs one out, or uses a reset. | both | none | internal |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
 | `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |
 | `getSession` | One row, its open prompts and its current turn. | both | `sessions.read` | stable |
@@ -252,6 +260,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |
 | `answerUiRequest` | Answers a request that the server sent to this app. | both | none | internal |
 | `signInEngine` | Signs the local engine in to an account. | engine | none | internal |
+| `deleteSessionFile` | Deletes a file, if it still has the `sha256` the app read. So a person discards a new one. | both | none | internal |
 | `listAgentInputs` | What the agent typed in a shared shell, as the engine recorded it. | both | none | internal |
 
 <!-- /protocol.json -->
@@ -550,6 +559,9 @@ too, so an app filters them itself.
 
 `watchMachines` sends `machinesChanged` pushes in the same way. See [Cloud machines](#cloud-machines).
 
+`watchAgents` sends `agentsChanged` pushes. Each one has every agent: replace what you have. See
+[Agents](#agents).
+
 ### When an app falls behind
 
 Each server bounds what waits for each connection.
@@ -844,6 +856,54 @@ Both operations are internal. The token of an agent or a machine signs nobody in
 - `release` ends the hold. The machine then sleeps when it has nothing to do.
 - A server that the person brought never sleeps, so each of these gets `invalid_request` for it.
 
+## Agents
+
+A server runs coding agents, such as Claude Code and Codex. Under the `agents` feature, a person's own app sees what
+the server has of each one. Every operation here is internal. A token that an agent or a machine holds gets none of
+them.
+
+```json
+{"agent": "codex", "name": "Codex", "plan": "ChatGPT", "install": {"state": "installed", "version": "0.169.0"},
+ "checkedAt": "2026-12-21T09:00:00Z", "switchesAccounts": false, "can": ["signIn", "addAccount", "deviceCode"],
+ "accounts": [{"id": "", "state": "signedIn", "email": "ana@example.com", "plan": "ChatGPT Plus", "starts": true,
+   "limits": [{"label": "Weekly", "usedPercent": 92, "resetsAt": "2026-12-25T09:00:00Z"}]}]}
+```
+
+- Every call here takes a `machine`, as in a session's `where.machine`. Gateway needs it, since install and sign-ins
+  differ from machine to machine. An engine has only its own computer. Each refuses the other form with
+  `invalid_request` and `param: "machine"`.
+- A watch never wakes a machine that sleeps. It sends what the server knew last, with its `checkedAt`, or no agents.
+  Every other call on that machine gets `host_offline`.
+- To read an agent, the server starts it and asks. This can take seconds. `checking` says that it does this now.
+  Until then the values are those of the last read. Without `checkedAt` there was none.
+- The server reads the agents again now and then while an app watches. `checkAgents` reads them at once.
+- An account's `id` goes in the `account` of `configureSession`. The empty id is the agent's own sign-in.
+- `limits` is empty when the plan reports none, or when `problem` says why the server could not read it.
+
+Under the `agentAccounts` feature, the app also changes them. `can` says what works for each agent.
+The engine of a person's own computer offers it only to an app on that computer, not to one that comes through Gateway.
+
+`signInAgent` starts the agent's own sign-in, and answers its id. The rest comes in the agent's `signIn`:
+
+1. It is `waiting`, with a `link`. When `opened` is not set, the app opens the link in the person's browser.
+2. In `deviceCode` mode, the person types `code` on that page.
+   With `takesCode`, the page can show a code. The app gives it back with `continueAgentSignIn`.
+3. The person signs in. The server reads the account, and the sign-in is `done`.
+
+- A server that has no browser uses a mode that works from another computer.
+- A `new` account shows in `accounts` once it is signed in. When its sign-in does not end well, nothing of it stays.
+- `duplicate` means that the new account is one the agent has already. The server keeps the older one.
+- One sign-in of an agent runs at a time. A second one gets `sign_in_running`.
+- The sign-in goes on when the app disconnects. It ends by itself when the person does nothing.
+
+`changeAgent` takes a `change` with a `kind`:
+
+- `startOn` picks the account that new sessions start on. Open sessions keep theirs.
+- `switchAccounts` lets sessions move to another account near a limit. `skipAccount` keeps them off one account.
+- `signOut` signs an account out. An account that the person added goes away. A session on it needs another account.
+- `useReset` clears the account's limits now, for one of its `resets`. Ask the person first: nothing brings it back.
+  Send the same `idempotencyKey` again after a lost answer, so that it uses one reset and no more.
+
 ## Workspace
 
 For a cloud session, Gateway checks access, then forwards each call to the machine's engine.
@@ -865,6 +925,10 @@ For a session on a person's computer, Gateway forwards in the same way and answe
   from 1, and `mark` is its place in `text`. Both count UTF-16 units.
 - `writeSessionFile` takes `baseSha256`: the hash the app read, or `null` for a new file.
   If the file changed since, the answer is `file_changed`.
+- `deleteSessionFile`, under the `deleteFile` feature, is for a new file that the person discards. To discard the change of
+  another file, write what it held before. `baseSha256` is the hash of the file that the person looked at. If the file
+  changed since, the answer is `file_changed`, and it stays. A folder and a link are refused with `invalid_request`: they
+  stand for files that the person did not look at. The file goes for good, so ask first.
 - `against` picks what changes are compared with: `turn` with a turn id, `base` or `head`.
   With `fullWorkspace` also `session`, for all that the session's turns changed, and `commit` with an `id` from
   `getSessionGit`, for that commit against its first parent.
@@ -945,8 +1009,9 @@ Access:
   A write can change a build script, an `.envrc`, a hooks file or `.gitmodules`, which the next command runs.
 - `readSessionOutput` reads any file that the engine's own user can read. An agent can name such a file in an answer.
   Read one only when the person asks to see it.
-- So `writeSessionFile`, `runSessionGit`, `openSessionPullRequest`, `readSessionOutput`, every terminal operation and
-  every operation under `workspaceExtras`, `agentWork` and `pullRequests` are internal, and owner-only, in this version.
+- So `writeSessionFile`, `deleteSessionFile`, `runSessionGit`, `openSessionPullRequest`, `readSessionOutput`, every
+  terminal operation and every operation under `workspaceExtras`, `agentWork` and `pullRequests` are internal, and
+  owner-only, in this version.
   Anyone else gets `owner_only`, before any other check.
   Nothing under `.git` is readable for anyone else either: a read gets `path_private`.
 - Only the person's own app merges a pull request or writes on it. No tool of an agent offers these operations, and
