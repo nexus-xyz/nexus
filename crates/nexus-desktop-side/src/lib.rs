@@ -52,6 +52,7 @@ pub mod pdf_anchor;
 mod pdf_citation;
 pub mod pdf_engine;
 pub mod pdf_export;
+mod pdf_export_fonts;
 mod pdf_export_syntax;
 pub mod pdf_find;
 mod pdf_history;
