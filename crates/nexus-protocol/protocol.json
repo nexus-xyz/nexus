@@ -8606,6 +8606,26 @@
       ],
       "description": "A command on one session, with no other argument."
     },
+    "SessionCustomAgent": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "As in `listCustomAgents`. An agent that is not there any more was revoked: its sessions stay readable, and take\nno message."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Absent: the server cannot read it."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "The agent of the person's own that a session runs on."
+    },
     "SessionDelta": {
       "type": "object",
       "properties": {
@@ -9479,6 +9499,17 @@
             }
           ],
           "description": "The session that handed its work to this one, as it was then."
+        },
+        "customAgent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCustomAgent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The agent of the person's own that it runs on. `agent` is then `acp`. Only an app that lists the `customAgents`\nfeature gets such a session."
         },
         "details": {
           "anyOf": [

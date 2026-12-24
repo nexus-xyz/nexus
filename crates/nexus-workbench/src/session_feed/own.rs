@@ -14,7 +14,7 @@ use crate::session_rows::{PageError, PageSize, current_turn, own::prompts, read_
 enum Next {
     Events(Vec<StoredEvent>),
     /// The app has every event.
-    Now(Now, Vec<QueuedMessage>),
+    Now(Box<Now>, Vec<QueuedMessage>),
 }
 
 impl SessionFeed {
@@ -26,7 +26,7 @@ impl SessionFeed {
             Ok(Next::Now(now, queue)) => {
                 let moved = self.waiting.said != queue;
                 self.waiting.said = queue;
-                Ok(self.say(now, moved, Asks::default(), text))
+                Ok(self.say(*now, moved, Asks::default(), text))
             }
             Err(PageError::Store(_)) if !workbench.has_local_acp_thread(id)? => Ok(Feed::Deleted),
             Err(PageError::Store(_)) if history.thread(id).is_err() => Ok(Feed::Hidden),
@@ -74,7 +74,7 @@ impl History<'_> {
                 held: false,
                 error: None,
             });
-            Ok(Ok(Next::Now(Now { head, messages, live }, queue.collect())))
+            Ok(Ok(Next::Now(Box::new(Now { head, messages, live }), queue.collect())))
         })?
     }
 }
