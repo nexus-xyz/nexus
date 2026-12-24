@@ -40,6 +40,10 @@ pub trait Machine: Send + Sync + 'static {
     /// Where the agent is installed, and its `--version`; for Nexus's agent, the `nexus` that answers its handshake
     /// (`nexus_runtime`). Called off the async workers: it runs the agent.
     fn agent(&self, agent: SessionAgent) -> AgentInfo;
+    /// Whether this machine lists `agent`. By default it lists each agent of the build.
+    fn offers(&self, _agent: SessionAgent) -> bool {
+        true
+    }
     /// Whether the organization allows sessions on a person's own subscription (`agentSubscriptions`). False when
     /// it cannot be read.
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool>;
