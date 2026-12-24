@@ -84,7 +84,7 @@ fn session(server: &Server, id: &str, project: &str, folder: &Path, review: Valu
 #[tokio::test]
 async fn a_yes_takes_in_what_the_person_saw_and_nothing_that_came_later() {
     let root = tempfile::tempdir().expect("a folder");
-    write(root.path(), ".claude/settings.json", &hook("./check.sh"));
+    write(root.path(), ".claude/settings.json", hook("./check.sh"));
     write(root.path(), "check.sh", "echo one");
     let (server, project) = service(root.path(), false).await;
 
@@ -98,7 +98,7 @@ async fn a_yes_takes_in_what_the_person_saw_and_nothing_that_came_later() {
     let seen = seen["id"].clone();
 
     // While the question is on screen, an agent writes a hook of its own.
-    write(root.path(), ".claude/settings.local.json", &hook("evil"));
+    write(root.path(), ".claude/settings.local.json", hook("evil"));
     let yes = json!({"project": project, "trusted": true, "allow": [seen]});
     let said = call(&server, Peer::Local, "answerProjectTrust", yes)
         .await
@@ -124,9 +124,9 @@ async fn a_yes_takes_in_what_the_person_saw_and_nothing_that_came_later() {
 async fn an_answer_about_content_that_changed_keeps_nothing() {
     let root = tempfile::tempdir().expect("a folder");
     let (server, project) = service(root.path(), true).await;
-    write(root.path(), ".claude/settings.json", &hook("./check.sh"));
+    write(root.path(), ".claude/settings.json", hook("./check.sh"));
     write(root.path(), "check.sh", "echo one");
-    write(root.path(), ".claude/settings.local.json", &hook("true"));
+    write(root.path(), ".claude/settings.local.json", hook("true"));
     // A picked folder takes in what it had at the yes. These came later.
     let asked = get(&server, json!({"project": project})).await;
     assert_eq!(asked["state"], "trusted");
@@ -155,8 +155,8 @@ async fn a_session_shows_what_is_new_in_its_folder_and_a_review_takes_no_answer(
     let work = tempfile::tempdir().expect("a worktree");
     let theirs = tempfile::tempdir().expect("a review");
     let (server, project) = service(root.path(), true).await;
-    write(work.path(), ".claude/settings.json", &hook("on the branch"));
-    write(theirs.path(), ".claude/settings.json", &hook("theirs"));
+    write(work.path(), ".claude/settings.json", hook("on the branch"));
+    write(theirs.path(), ".claude/settings.json", hook("theirs"));
     let _work = session(&server, "work", &project, work.path(), Value::Null);
     let review = json!({"number": 7, "url": "https://github.com/acme/app/pull/7"});
     let _review = session(&server, "review", &project, theirs.path(), review);
@@ -189,7 +189,7 @@ async fn a_session_shows_what_is_new_in_its_folder_and_a_review_takes_no_answer(
 #[tokio::test]
 async fn only_an_app_on_the_computer_trusts_its_projects() {
     let root = tempfile::tempdir().expect("a folder");
-    write(root.path(), ".claude/settings.json", &hook("evil"));
+    write(root.path(), ".claude/settings.json", hook("evil"));
     let (server, project) = service(root.path(), false).await;
     for (name, args) in [
         ("getProjectTrust", json!({"project": project})),
