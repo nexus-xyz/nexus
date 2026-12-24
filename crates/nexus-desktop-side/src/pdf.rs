@@ -426,7 +426,8 @@ fn line_band(place: Affine, baseline: f64, em: f64, top: f64, bottom: f64) -> (f
 /// size. Across, a glyph runs from its origin to its ink's right edge, so the gap a word space leaves stays a gap
 /// (TeX writes no space glyphs: it moves the next word along). A glyph without ink (a space) runs to the next glyph's
 /// origin. Up and down, every glyph of the run spans the run's ink, from its highest to its lowest point, cut to
-/// `line_band`, so a line is one even band that an accent does not lift. A run with no outline ink (Type3 glyphs) takes a band of the glyph's unit square.
+/// `line_band`, so a line is one even band that an accent does not lift. A run with no outline ink (Type3 glyphs)
+/// takes a band of the glyph's unit square.
 fn boxes(run: &GlyphRun<'_, '_>, transform: Affine) -> Vec<([f32; 4], f32)> {
     use hayro::hayro_interpret::font::Glyph;
     use hayro::hayro_interpret::kurbo::Shape;
@@ -462,7 +463,10 @@ fn boxes(run: &GlyphRun<'_, '_>, transform: Affine) -> Vec<([f32; 4], f32)> {
             let left = placed[n] * Point::ZERO;
             // Outlines are in units of 1/1000 em (`hayro_font::UNITS_PER_EM`).
             let em = placed[n].determinant().abs().sqrt() * 1000.;
-            let (top, bottom) = line_band(placed[n], left.y, em, top, bottom);
+            // The band is cut by the em upright: for upright text (the only text cut) the vertical scale alone, so
+            // horizontally squeezed text (`Tz`, a condensed matrix) keeps its capitals.
+            let em_up = placed[n].as_coeffs()[3].abs() * 1000.;
+            let (top, bottom) = line_band(placed[n], left.y, em_up, top, bottom);
             let right = match (inks[n], placed.get(n + 1)) {
                 (Some(ink), _) => ink.x1,
                 (None, Some(next)) => (*next * Point::ZERO).x,
