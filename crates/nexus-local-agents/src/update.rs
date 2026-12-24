@@ -312,7 +312,7 @@ impl UpdateCommand {
     pub async fn execute_guarded(
         &self,
         path: Vec<PathBuf>,
-        env: &dyn Fn(&str) -> Option<String>,
+        env: &(dyn Fn(&str) -> Option<String> + Sync),
         said: Said<'_>,
     ) -> Result<(), Failure> {
         let guard = NoPassword::required(env)?;

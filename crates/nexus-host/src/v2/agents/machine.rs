@@ -109,16 +109,15 @@ impl Programs for Machine {
             let coding = agent
                 .coding()
                 .ok_or_else(|| "This agent has no installer.".to_owned())?;
+            let installs = kind == InstallKind::Install;
             let looked = nexus_task::spawn_blocking(move || {
                 let env = installer_env(&shell);
-                let program = (kind == InstallKind::Update)
-                    .then(|| crate::gateway::find(agent, &shell))
-                    .flatten();
+                let program = (!installs).then(|| crate::gateway::find(agent, &shell)).flatten();
                 let plan = program.map(|program| update::plan_at(coding, &program, &env, None).1);
                 (env, plan)
             });
             let (env, plan) = looked.await.map_err(|error| error.to_string())?;
-            if kind == InstallKind::Install {
+            if installs {
                 return install::install(coding, &env, &*said).await;
             }
             let Some(UpdatePlan::Run(command)) = plan else {
