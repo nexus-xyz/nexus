@@ -9,7 +9,7 @@ pub(super) fn live() -> Hsla {
     rgb(0x30D158).into()
 }
 
-/// The page's frame: it scrolls inside Settings' gutters and holds a left-aligned column.
+/// The page's frame: it scrolls and holds a centred column at most 920 px wide.
 /// The head goes in the column, so the range and Export sit beside the title. It draws no fill of its own: the pane's
 /// ground shows through, as on every other page, so a translucent window has no darker block behind it.
 pub(super) fn frame() -> (Stateful<Div>, Div) {
@@ -17,7 +17,8 @@ pub(super) fn frame() -> (Stateful<Div>, Div) {
     let column = v_flex()
         .debug_selector(|| "usage-column".into())
         .w_full()
-        .max_w(px(ui::PLACE_WIDTH - 2. * ui::PAGE_GUTTER))
+        .max_w(px(920.))
+        .mx_auto()
         .pt(px(28.))
         .pb(px(40.));
     (outer, column)

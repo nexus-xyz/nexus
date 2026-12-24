@@ -178,6 +178,71 @@ fn connector_details_keep_settings_focus_and_scroll(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui_kit::test]
+fn escape_disarms_the_focused_team_menu_before_leaving_settings(cx: &mut TestAppContext) {
+    use crate::gateway::Verb;
+    use nexus_client::org_teams;
+    use serde_json::json;
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let team = json!({"id":"web", "slug":"web", "name":"Web", "members":1,
+        "memberList":[{"userId":"other", "name":"Grace", "email":"grace@example.test"}]});
+    let me = json!({"tenant":{"id":"org-a","slug":"org-a","name":"Acme","kind":"company"},
+        "user":{"id":"person-a","name":"Ada","email":"person-a@example.test"}, "role":"admin", "permissions":["teams.manage"]});
+    backend.answers.lock().unwrap().extend([
+        (Verb::Get, nexus_client::account::TENANT.into(), me),
+        (Verb::Get, org_teams::TREE.into(), json!({"tree":[team]})),
+        (Verb::Get, org_teams::team("web"), team),
+    ]);
+    let (workspace, cx) = fixture(cx, &backend);
+    let section = SettingsSection::Page(PageId::Teams);
+    let click = |cx: &mut VisualTestContext, selector: &'static str| {
+        let target = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws"));
+        cx.simulate_click(target.center(), Modifiers::none());
+        draw(cx);
+    };
+    for width in [620., 1280.] {
+        cx.simulate_resize(gpui_kit::size(px(width), px(1100.)));
+        workspace.update_in(cx, |workspace, window, cx| {
+            window.activate_window();
+            workspace.open_settings(section, window, cx);
+        });
+        draw(cx);
+        click(cx, "teams-row-0");
+        click(cx, "teams-member-actions-0");
+        click(cx, "teams-member-remove-0");
+        assert!(cx.debug_bounds("teams-member-keep-0").is_some());
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(
+            workspace.read_with(cx, |w, _| matches!(w.view, View::Settings(s) if s == section)),
+            "Escape left Teams"
+        );
+        assert!(cx.debug_bounds("teams-member-menu-0").is_none());
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui_kit::KeyUpEvent {
+            keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("teams-member-menu-0").is_some());
+        assert!(cx.debug_bounds("teams-member-keep-0").is_none());
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(!workspace.read_with(cx, |w, _| matches!(w.view, View::Settings(_))));
+    }
+    assert!(
+        backend
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(verb, _, _)| *verb != Verb::Delete)
+    );
+}
+
 fn pending(
     workspace: &mut Workspace,
     window: &mut gpui_kit::Window,

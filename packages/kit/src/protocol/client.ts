@@ -7,34 +7,40 @@
  * - It sends a call again only when that is safe: a read, or a change with an `idempotencyKey`.
  * - It calls `ping` when the server goes quiet, and reconnects when nothing answers.
  * - It puts a new token on a Gateway connection before the old one ends.
+ * - It offers the screen work that the app does for agents, and gives the app each request.
  */
 import { newIdempotencyKey } from "../idempotency-key";
 import { Calls } from "./client/calls";
-import { type Fields, readFrame } from "./client/frames";
+import { type Fields, isObject, readFrame } from "./client/frames";
 import { Link, type Ping } from "./client/link";
 import { type End, Reconnect, Waits } from "./client/reconnect";
 import { type Runtime, systemRuntime } from "./client/runtime";
 import type { Socket, Transport } from "./client/transport";
-import { type SessionPush, type Subject, type Watch, Watches, type WatchItem } from "./client/watches";
+import { type SessionPush, type Subject, type TerminalPush, type Watch, Watches, type WatchItem } from "./client/watches";
 import {
   type AccountChanged,
+  type Bytes,
   type ClientHello,
   type ClientInfo,
   type ErrorObject,
+  type Feature,
   type OperationName,
   OPERATIONS,
   type Operations,
   PROTOCOL_VERSION,
   type Seq,
   type ServerHello,
+  type SessionChanges,
   type SessionsChanged,
+  type UiRequest,
+  type WatchSessionChangesArgs,
   type WatchSessionsArgs,
 } from "./types";
 
 export { CallError, type CallErrorKind } from "./client/errors";
 export { type Runtime, systemRuntime } from "./client/runtime";
 export { messagePortTransport, type PortClosed, type Socket, type SocketEvents, type Transport, webSocketTransport } from "./client/transport";
-export type { SessionPush, Watch, WatchItem } from "./client/watches";
+export type { SessionPush, TerminalPush, Watch, WatchItem } from "./client/watches";
 
 /**
  * Where the client gets the token for its hello: a token that never changes, such as the local engine's, or a function.
@@ -58,11 +64,22 @@ export interface Timings {
 
 const TIMINGS: Timings = { connectMs: 20_000, answerMs: 30_000, refreshBeforeMs: 60_000 };
 
+/**
+ * The screen work that the app does for agents: a function for each feature, such as `secret`. The client offers these
+ * features in its hello, and gives each request to its feature's function.
+ *
+ * Answer with `answerUiRequest`, or say no with `answerSessionPrompt` and `deny`. A request that still waits comes again
+ * after a reconnect, with the same `id`. Someone else may close it first: then its prompt leaves the session, and an
+ * answer gets `prompt_not_open`.
+ */
+export type ScreenWork = { readonly [Name in Feature]?: (request: UiRequest) => void };
+
 export interface Config {
   /** The app's name and version, for the server's logs and for consent on an engine. */
   client: ClientInfo;
   /** Leave it out when the process behind a `MessagePort` holds the token and adds it to the hello. */
   tokens?: Tokens;
+  screenWork?: ScreenWork;
   timings?: Partial<Timings>;
 }
 
@@ -81,7 +98,8 @@ export type Status =
 
 /** Calls about the connection they go out on. On the next one they mean something else, or nothing. */
 const OF_ONE_CONNECTION = new Set<string>([
-  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchSession", "watchSessions",
+  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchSession", "watchSessionChanges",
+  "watchSessions", "watchTerminal",
 ] satisfies OperationName[]);
 const READS = new Set<string>(
   OPERATIONS.filter((operation) => !operation.idempotencyKey && !OF_ONE_CONNECTION.has(operation.name)).map(({ name }) => name),
@@ -179,6 +197,20 @@ export class Client {
   /** Watches the person's organizations and projects. */
   watchAccount(onItem: (item: WatchItem<AccountChanged>) => void): Watch {
     return this.#watch(onItem, (give) => ({ call: "watchAccount", push: "accountChanged", args: {}, give }));
+  }
+
+  /** Watches the files a session changed. Each change brings the whole list again, in pages, with `reset` on the first. */
+  watchSessionChanges(args: WatchSessionChangesArgs, onItem: (item: WatchItem<SessionChanges>) => void): Watch {
+    return this.#watch(onItem, (give) => ({ call: "watchSessionChanges", push: "sessionChanges", args: { ...args }, give }));
+  }
+
+  /**
+   * Watches a terminal from the cursor after the last byte the app has, or 0. No byte is lost or comes twice, through
+   * every reconnect. Output with `truncated` starts later than that: clear the screen first. No item comes after
+   * `terminalExit`.
+   */
+  watchTerminal(session: string, terminal: string, after: Bytes, onItem: (item: WatchItem<TerminalPush>) => void): Watch {
+    return this.#watch<TerminalPush>(onItem, (give) => ({ call: "watchTerminal", session, terminal, after, give }));
   }
 
   status(): Status {
@@ -317,8 +349,8 @@ export class Client {
   }
 
   #open(attempt: Attempt, token: string | undefined): void {
-    // The client takes no `uiRequest` yet, so it offers no screen work.
-    const hello: ClientHello = { protocol: PROTOCOL_VERSION, token, client: this.#config.client, features: [] };
+    const { client, screenWork = {} } = this.#config;
+    const hello: ClientHello = { protocol: PROTOCOL_VERSION, token, client, features: Object.keys(screenWork) };
     try {
       attempt.socket = this.#transport.open({
         open: () => this.#during(attempt, () => attempt.socket?.send(JSON.stringify({ hello }))),
@@ -352,8 +384,20 @@ export class Client {
       case "unreadable":
         return this.#calls.answered(frame.id, { unreadable: true });
       case "push":
+        // The one push that belongs to no subscription.
+        if (frame.event === "uiRequest") return this.#requested(frame.payload);
         return this.#watches.pushed(frame.event, frame.sub, frame.payload);
     }
+  }
+
+  #requested(request: unknown): void {
+    if (!isObject(request) || typeof request.id !== "string" || typeof request.feature !== "string") return;
+    const { screenWork = {} } = this.#config;
+    const work = Object.hasOwn(screenWork, request.feature) ? screenWork[request.feature] : undefined;
+    if (!work) return;
+    this.#notices.push(() => {
+      if (this.#status.kind !== "closed") work(request as unknown as UiRequest);
+    });
   }
 
   #up(attempt: Attempt, hello: ServerHello, now: number): void {

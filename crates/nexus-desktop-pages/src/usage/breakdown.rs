@@ -1,6 +1,54 @@
 use super::*;
 use nexus_desktop_ui::tooltip::Tip as _;
 
+#[cfg(test)]
+#[path = "breakdown_tests.rs"]
+mod breakdown_tests;
+
+const PRIMARY_BASIS: f32 = 260.;
+const GAP: f32 = 12.;
+const SHARE_W: f32 = 150.;
+const DAYS_W: f32 = 84.;
+const CALLS_W: f32 = 70.;
+const TOKENS_W: f32 = 110.;
+const ERRORS_W: f32 = 60.;
+const METRICS_W: f32 = SHARE_W + DAYS_W + CALLS_W + TOKENS_W + ERRORS_W + GAP * 4.;
+
+fn primary() -> Div {
+    h_flex()
+        .flex_grow(1.)
+        .flex_basis(px(PRIMARY_BASIS))
+        .min_w(px(0.))
+        .gap(px(GAP))
+}
+
+fn metrics() -> Div {
+    h_flex()
+        .w(px(METRICS_W))
+        .max_w_full()
+        .flex_none()
+        .flex_wrap()
+        .gap_x(px(GAP))
+        .gap_y(px(4.))
+}
+
+fn header_cell(width: f32, text: impl Into<SharedString>, color: Hsla) -> Div {
+    cell(width, text, color).text_size(px(11.))
+}
+
+fn header_right(width: f32, text: impl Into<SharedString>, color: Hsla) -> Div {
+    header_cell(width, text, color).text_right()
+}
+
+fn focus_breakdown_tab(page: &UsagePage, window: &mut Window, cx: &mut Context<UsagePage>) {
+    let scroll = page.ctx.settings_fields.scroll();
+    if scroll.offset().y != px(0.) {
+        scroll.set_offset(point(px(0.), px(0.)));
+        window.refresh();
+    }
+    window.focus(&page.breakdown_focus, cx);
+}
+
 impl UsagePage {
     /* -------------------------------------------------------------- breakdown */
 
@@ -74,7 +122,7 @@ impl UsagePage {
                 crumbs = crumbs.child(ui::label(
                     format!(
                         "{} · {} of {org}",
-                        cents(report.totals.spent),
+                        spend_text(report.totals.spent),
                         share_percent(share(report.totals.spent, whole.totals.spent))
                     ),
                     palette,
@@ -147,16 +195,56 @@ impl UsagePage {
             }
         });
         body = body.child(
-            ui::head_row(palette)
-                .child(div().w(px(16.)))
-                .child(div().flex_1().child(by.label()))
-                .child(cell(150., format!("Share of {share_of}"), palette.faint).text_size(px(11.)))
-                .child(cell(84., format!("{} days", self.days()), palette.faint).text_size(px(11.)))
-                .child(right(70., "Calls", palette.faint).text_size(px(11.)))
-                .child(right(110., "Tokens in / out", palette.faint).text_size(px(11.)))
-                .child(right(60., "Errors", palette.faint).text_size(px(11.)))
-                .child(right(NUM_W, "Spent", palette.faint).text_size(px(11.)))
-                .child(div().w(px(16.))),
+            h_flex()
+                .flex_wrap()
+                .min_h(px(28.))
+                .mx(px(-ui::ROW_BLEED))
+                .gap_x(px(GAP))
+                .gap_y(px(4.))
+                .px(px(ui::ROW_BLEED))
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.faint)
+                .child(
+                    primary()
+                        .child(div().w(px(16.)).flex_none())
+                        .child(
+                            div()
+                                .debug_selector(|| "usage-break-head-label".into())
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(by.label()),
+                        )
+                        .child(
+                            header_right(NUM_W, "Spent", palette.faint)
+                                .debug_selector(|| "usage-break-head-spent".into()),
+                        )
+                        .child(div().w(px(16.)).flex_none()),
+                )
+                .child(
+                    metrics()
+                        .debug_selector(|| "usage-break-head-metrics".into())
+                        .child(
+                            header_cell(SHARE_W, format!("Share of {share_of}"), palette.faint)
+                                .debug_selector(|| "usage-break-head-share".into()),
+                        )
+                        .child(
+                            header_cell(DAYS_W, format!("{} days", self.days()), palette.faint)
+                                .debug_selector(|| "usage-break-head-days".into()),
+                        )
+                        .child(
+                            header_right(CALLS_W, "Calls", palette.faint)
+                                .debug_selector(|| "usage-break-head-calls".into()),
+                        )
+                        .child(
+                            header_right(TOKENS_W, "Tokens in / out", palette.faint)
+                                .debug_selector(|| "usage-break-head-tokens".into()),
+                        )
+                        .child(
+                            header_right(ERRORS_W, "Errors", palette.faint)
+                                .debug_selector(|| "usage-break-head-errors".into()),
+                        ),
+                ),
         );
         for (ix, group) in rows.into_iter().enumerate() {
             let expandable = by == By::Team
@@ -235,32 +323,47 @@ impl UsagePage {
         body.child(
             h_flex()
                 .min_h(px(40.))
-                .gap(px(12.))
-                .px(px(8.))
+                .flex_wrap()
+                .mx(px(-ui::ROW_BLEED))
+                .gap_x(px(GAP))
+                .gap_y(px(4.))
+                .px(px(ui::ROW_BLEED))
                 .text_size(px(13.))
-                .child(div().w(px(16.)))
                 .child(
-                    div()
-                        .flex_1()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.strong)
-                        .child(total),
+                    primary()
+                        .child(div().w(px(16.)).flex_none())
+                        .child(
+                            div()
+                                .debug_selector(|| "usage-break-total-label".into())
+                                .flex_1()
+                                .min_w(px(0.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.strong)
+                                .child(total),
+                        )
+                        .child(
+                            right(NUM_W, spend_text(report.totals.spent), palette.strong)
+                                .debug_selector(|| "usage-break-total-spent".into()),
+                        )
+                        .child(div().w(px(16.)).flex_none()),
                 )
-                .child(div().w(px(150.)))
-                .child(div().w(px(84.)))
-                .child(right(70., ui::count(report.totals.calls), palette.strong))
-                .child(right(
-                    110.,
-                    format!(
-                        "{} / {}",
-                        compact_with_billions(report.totals.input_tokens),
-                        compact_with_billions(report.totals.output_tokens)
-                    ),
-                    palette.strong,
-                ))
-                .child(right(60., error_text(report.totals.error_rate), palette.strong))
-                .child(right(NUM_W, cents(report.totals.spent), palette.strong))
-                .child(div().w(px(16.))),
+                .child(
+                    metrics()
+                        .debug_selector(|| "usage-break-total-metrics".into())
+                        .child(div().w(px(SHARE_W)).flex_none())
+                        .child(div().w(px(DAYS_W)).flex_none())
+                        .child(right(CALLS_W, ui::count(report.totals.calls), palette.strong))
+                        .child(right(
+                            TOKENS_W,
+                            format!(
+                                "{} / {}",
+                                compact_with_billions(report.totals.input_tokens),
+                                compact_with_billions(report.totals.output_tokens)
+                            ),
+                            palette.strong,
+                        ))
+                        .child(right(ERRORS_W, error_text(report.totals.error_rate), palette.strong)),
+                ),
         )
         .when(by == By::Team, |body| {
             let path = match &report.under {
@@ -301,89 +404,120 @@ impl UsagePage {
             .map(|day| *day.groups.get(&group.key).unwrap_or(&0.))
             .collect();
         let expander: AnyElement = match expand {
-            Some((open, slug)) => div()
-                .id(SharedString::from(format!("{}-{}-x", id.0, id.1)))
-                .w(px(16.))
-                .cursor_pointer()
-                .child(ui::icon(
-                    if open {
-                        gpui_kit::assets::IconName::ChevronDown
-                    } else {
-                        gpui_kit::assets::IconName::ChevronRight
-                    },
-                    palette.icon,
-                ))
-                .when(!self.everyone, |x| {
-                    x.on_click(cx.listener(move |this, _, _, cx| this.toggle_team(slug.clone(), cx)))
-                })
-                .into_any_element(),
-            None => div().w(px(16.)).into_any_element(),
+            Some((open, slug)) => {
+                let label = format!("People in {}", group.label);
+                div()
+                    .id(SharedString::from(format!("{}-{}-x", id.0, id.1)))
+                    .debug_selector(|| "usage-break-expander".into())
+                    .w(px(16.))
+                    .flex_none()
+                    .child(ui::icon(
+                        if open {
+                            gpui_kit::assets::IconName::ChevronDown
+                        } else {
+                            gpui_kit::assets::IconName::ChevronRight
+                        },
+                        palette.icon,
+                    ))
+                    .when(!self.everyone, |x| {
+                        ui::focusable(x, palette)
+                            .cursor_pointer()
+                            .role(Role::Button)
+                            .aria_label(label.clone())
+                            .aria_expanded(open)
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_team(slug.clone(), cx)))
+                    })
+                    .into_any_element()
+            }
+            None => div().w(px(16.)).flex_none().into_any_element(),
         };
+        let title_name = name.clone();
         let title = div()
             .id(SharedString::from(format!("{}-{}-t", id.0, id.1)))
+            .debug_selector(|| "usage-break-title".into())
             .text_size(px(13.))
             .text_color(palette.strong)
             .truncate()
             .child(name)
             .when_some(drill, |title, slug| {
-                title
+                ui::focusable(title, palette)
+                    .role(Role::Link)
+                    .aria_label(format!("Open {title_name}"))
                     .cursor_pointer()
                     .hover(|s| s.underline())
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_by(By::Team, Some(slug.clone()), cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        focus_breakdown_tab(this, window, cx);
+                        this.set_by(By::Team, Some(slug.clone()), cx);
+                    }))
             });
         ui::row(palette)
             .id(id)
-            .child(expander)
+            .flex_wrap()
+            .gap_y(px(4.))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(2.))
-                    .child(title)
-                    .when(!sub.is_empty(), |c| {
-                        c.child(div().text_size(px(12.)).text_color(palette.faint).truncate().child(sub))
+                primary()
+                    .child(expander)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(2.))
+                            .child(title)
+                            .when(!sub.is_empty(), |c| {
+                                c.child(div().text_size(px(12.)).text_color(palette.faint).truncate().child(sub))
+                            }),
+                    )
+                    .child(
+                        right(NUM_W, spend_text(group.figures.spent), palette.strong)
+                            .debug_selector(|| "usage-break-spent".into()),
+                    )
+                    .child(match filter {
+                        Some(filter) => div()
+                            .id(SharedString::from(format!("{}-{}-calls", id.0, id.1)))
+                            .w(px(16.))
+                            .flex_none()
+                            .cursor_pointer()
+                            .tip_icon("Its calls")
+                            .child(ui::icon(gpui_kit::assets::IconName::ArrowRight, palette.icon))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let filter = filter.clone();
+                                this.tab = Tab::Calls;
+                                this.set_filters(|f| *f = filter, cx);
+                            }))
+                            .into_any_element(),
+                        None => div().w(px(16.)).flex_none().into_any_element(),
                     }),
             )
             .child(
-                h_flex()
-                    .w(px(150.))
-                    .gap(px(8.))
-                    .child(meter(90., group.share, 0., palette.muted, palette))
+                metrics()
+                    .debug_selector(|| "usage-break-row-metrics".into())
                     .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(palette.faint)
-                            .child(share_percent(group.share)),
-                    ),
+                        h_flex()
+                            .debug_selector(|| "usage-break-share".into())
+                            .w(px(SHARE_W))
+                            .flex_none()
+                            .gap(px(8.))
+                            .child(meter(90., group.share, 0., palette.muted, palette))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(palette.faint)
+                                    .child(share_percent(group.share)),
+                            ),
+                    )
+                    .child(sparkline(&spark, DAYS_W, palette))
+                    .child(right(CALLS_W, ui::count(group.figures.calls), palette.foreground))
+                    .child(right(
+                        TOKENS_W,
+                        format!(
+                            "{} / {}",
+                            compact_with_billions(group.figures.input_tokens),
+                            compact_with_billions(group.figures.output_tokens)
+                        ),
+                        palette.faint,
+                    ))
+                    .child(right(ERRORS_W, error_text(group.figures.error_rate), palette.faint)),
             )
-            .child(sparkline(&spark, 84., palette))
-            .child(right(70., ui::count(group.figures.calls), palette.foreground))
-            .child(right(
-                110.,
-                format!(
-                    "{} / {}",
-                    compact_with_billions(group.figures.input_tokens),
-                    compact_with_billions(group.figures.output_tokens)
-                ),
-                palette.faint,
-            ))
-            .child(right(60., error_text(group.figures.error_rate), palette.faint))
-            .child(right(NUM_W, cents(group.figures.spent), palette.strong))
-            .child(match filter {
-                Some(filter) => div()
-                    .id(SharedString::from(format!("{}-{}-calls", id.0, id.1)))
-                    .w(px(16.))
-                    .cursor_pointer()
-                    .tip_icon("Its calls")
-                    .child(ui::icon(gpui_kit::assets::IconName::ArrowRight, palette.icon))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let filter = filter.clone();
-                        this.tab = Tab::Calls;
-                        this.set_filters(|f| *f = filter, cx);
-                    }))
-                    .into_any_element(),
-                None => div().w(px(16.)).into_any_element(),
-            })
     }
 
     pub(super) fn render_team_people(&self, slug: &str, palette: Palette, cx: &mut Context<Self>) -> Div {

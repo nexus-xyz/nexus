@@ -6,7 +6,7 @@ import { CallError, Client, type Config, type SessionPush, type Status, type Wat
 import { FakeClock, type Side, WIRES, type Wire } from "./client/wires";
 import type { JsonObject } from "./conformance";
 import { FakeServer } from "./fake-server";
-import type { SendSessionMessageAnswer } from "./types";
+import type { SendSessionMessageAnswer, UiRequest } from "./types";
 
 const ENGINE = { kind: "engine", version: "1", connection: "co_1" };
 const GATEWAY = { kind: "gateway", version: "1", connection: "co_1" };
@@ -671,6 +671,136 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       await bench.send({ id: (await bench.take("watchSessions")).id, ok: { sub: 2 } });
       expect(seen).toEqual(["started", "started"]);
       expect(bench.client.status()).toEqual({ kind: "closed" });
+    });
+  });
+
+  describe("terminals", () => {
+    /** Takes the next `watchTerminal` and answers it. Gives the cursor it asked from. */
+    const terminal = async (sub: number): Promise<unknown> => {
+      const { id, args } = await bench.take("watchTerminal");
+      await bench.send({ id, ok: { sub, head: 99 } });
+      return args.after;
+    };
+    const output = (sub: number, at: number, data: string, truncated?: boolean) =>
+      bench.send({ event: "terminalOutput", sub, payload: { terminal: "tm_1", at, data, ...(truncated && { truncated }) } });
+    /** Watches from `after`. The items read as `start 4`, `4 oSBv` for output at 4, `restarted`, `lagged`, `terminalExit`. */
+    const watch = (after: number): string[] => {
+      const items: string[] = [];
+      start().client.watchTerminal("cs_a", "tm_1", after, (item) => {
+        if (item.kind === "started") items.push(`start ${item.after}`);
+        else if (item.kind !== "push") items.push(item.kind);
+        else items.push(item.push.event === "terminalOutput" ? `${item.push.payload.at} ${item.push.payload.data}` : item.push.event);
+      });
+      return items;
+    };
+
+    it("goes on from the last byte after a drop, a lag and a hole", async () => {
+      const items = watch(0);
+      await bench.up();
+      expect(await terminal(1)).toBe(0);
+      // "abc", then the first byte of "á": three, two and one bytes have other paddings.
+      await output(1, 0, "YWJj");
+      await output(1, 3, "ww==");
+      expect(items.splice(0)).toEqual(["start 0", "0 YWJj", "3 ww=="]);
+
+      await bench.end(1012);
+      await bench.pass(1_000);
+      await bench.up();
+      expect(await terminal(2), "from the byte after the last one").toBe(4);
+      await output(2, 4, "oSBvaw==");
+      expect(items.splice(0)).toEqual(["start 4", "4 oSBvaw=="]);
+
+      await bench.send({ event: "lagged", sub: 2, payload: { session: "cs_a", terminal: "tm_1" } });
+      expect(await terminal(3)).toBe(8);
+      // A hole that the server does not name: the app never sees what comes after it.
+      await output(3, 10, "eA==");
+      expect((await bench.take("unwatch")).args).toEqual({ sub: 3 });
+      await bench.pass(1_000);
+      expect(await terminal(4)).toBe(8);
+      // The server says that it no longer keeps bytes 8 and 9.
+      await output(4, 10, "eA==", true);
+      await output(4, 11, "eQ==");
+      expect(items).toEqual(["lagged", "start 8", "start 8", "10 eA==", "11 eQ=="]);
+    });
+
+    it("reads one that started over from its first byte, and its exit is the end", async () => {
+      const items = watch(50);
+      await bench.up();
+      const { id, args } = await bench.take("watchTerminal");
+      expect(args.after).toBe(50);
+      const past = { type: "invalid_request_error", code: "invalid_request", message: "Past the last byte.", param: "after" };
+      await bench.send({ id, error: past });
+      expect(await terminal(1)).toBe(0);
+      await output(1, 0, "YQ==");
+      await bench.send({ event: "terminalExit", sub: 1, payload: { terminal: "tm_1", exitCode: 0 } });
+      await output(1, 1, "YQ==");
+      expect(items).toEqual(["restarted", "start 0", "0 YQ==", "terminalExit"]);
+
+      await bench.end(1012);
+      await bench.pass(1_000);
+      await bench.up();
+      await bench.none();
+    });
+  });
+
+  it("gives a session's changed files, from the first page again after a drop", async () => {
+    const items: unknown[] = [];
+    const args = { session: "cs_a", against: { kind: "head" as const } };
+    start().client.watchSessionChanges(args, (item) => items.push(item.kind === "push" ? item.push : item.kind));
+    const page = { reset: true, more: false, files: [], filesChanged: 0, additions: 0, deletions: 0 };
+    for (const sub of [1, 2]) {
+      await bench.up();
+      const { id, args: sent } = await bench.take("watchSessionChanges");
+      expect(sent).toEqual(args);
+      await bench.send({ id, ok: { sub } });
+      await bench.send({ event: "sessionChanges", sub, payload: page });
+      await bench.end(1012);
+      await bench.pass(1_000);
+    }
+    expect(items).toEqual(["started", page, "started", page]);
+  });
+
+  describe("screen work", () => {
+    const request = (feature: string, id = "rq_1") =>
+      ({ event: "uiRequest", payload: { id, session: "cs_a", feature, command: "ask", args: { name: "TOKEN" } } });
+
+    it("is offered in each hello, and each request goes to its feature", async () => {
+      const secrets: UiRequest[] = [];
+      const browsers: UiRequest[] = [];
+      start({ screenWork: { secret: (asked) => secrets.push(asked), browser: (asked) => browsers.push(asked) } });
+      expect((await bench.up()).features).toEqual(["secret", "browser"]);
+      await bench.send(request("secret"));
+      expect(secrets).toEqual([request("secret").payload]);
+
+      await bench.end(1012);
+      await bench.pass(1_000);
+      expect((await bench.up()).features).toEqual(["secret", "browser"]);
+      await bench.send(request("secret"));
+      expect(secrets.map(({ id }) => id), "one that still waits comes again").toEqual(["rq_1", "rq_1"]);
+      expect(browsers).toEqual([]);
+    });
+
+    it("is not offered by an app without it, and a request it cannot take does no harm", async () => {
+      start();
+      expect((await bench.up()).features).toEqual([]);
+      bench.client.close();
+      await bench.settle();
+
+      const taken: string[] = [];
+      const { client } = start({ screenWork: { secret: ({ id }) => {
+        taken.push(id);
+        if (id === "rq_2") client.close();
+      } } });
+      await bench.up();
+      for (const feature of ["valueOf", "browser"]) await bench.send(request(feature));
+      await bench.send({ event: "uiRequest", payload: { feature: "secret" } });
+      await bench.send({ event: "uiRequest", payload: null as unknown as JsonObject });
+      await bench.send(request("secret", "rq_1"));
+      expect(client.status()).toEqual({ kind: "up" });
+      bench.side.send(request("secret", "rq_2"));
+      bench.side.send(request("secret", "rq_3"));
+      await bench.settle();
+      expect(taken, "nothing comes after close").toEqual(["rq_1", "rq_2"]);
     });
   });
 

@@ -62,7 +62,7 @@ pub(super) use crate::models::permission_rules::describe_all;
 pub(super) use crate::ui::card_buttons::{answer_button, card, card_head, text_button};
 #[cfg(test)]
 use crate::ui::dock_pieces::QUEUE_LINE;
-use crate::ui::dock_pieces::{QUEUE_OPEN_EXTRA, queue_actions, queue_opens};
+use crate::ui::dock_pieces::{QUEUE_OPEN_EXTRA, held_header, queue_actions, queue_opens};
 pub(super) use crate::ui::dock_pieces::{action_button, queue_line};
 
 pub(super) use crate::models::effort::{self, EFFORTS};
@@ -526,7 +526,11 @@ impl Workspace {
         }
         let answers = question_answers(&questions, &values);
         let receipt = question_receipt(&questions, &values);
-        self.clear_others(window, cx);
+        // The words typed stay until the answer lands, so a refusal does not lose them. A secret goes now.
+        let others = self.dock_mut().map(|dock| dock.others.clone()).unwrap_or_default();
+        for (_, other) in questions.iter().zip(others).filter(|(question, _)| question.secret) {
+            other.update(cx, |state, cx| state.set_value("", window, cx));
+        }
         self.answer(Decision::Allow, Some(receipt), None, Some(answers), cx);
     }
 
@@ -1076,6 +1080,17 @@ impl Workspace {
         // much as it can open, so the list never clips it. In the tray, a rewrite adds a note that the queue waits; the
         // classic box says it in the composer's head instead.
         let held = (editing && !classic).then(|| super::queued_edit::hold_note(palette));
+        // They wait for the person: Resume lets them go.
+        let resume = (!editing && self.resumable().is_some()).then(|| {
+            held_header(queued.len(), None, palette)
+                .pb(px(4.))
+                .child(
+                    text_button("code-queue-resume", tr("Resume"), true, palette)
+                        .debug_selector(|| "code-queue-resume".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))),
+                )
+                .into_any_element()
+        });
         let cap = ON_QUEUE_CAP + if any_open { QUEUE_OPEN_EXTRA } else { 0. };
         Some(
             v_flex()
@@ -1084,6 +1099,7 @@ impl Workspace {
                 .pt(px(8.))
                 .pb(px(4.))
                 .when(classic, |rows| rows.border_b_1().border_color(palette.border))
+                .child(motion::reveal("code-on-queue-resume", resume.is_some(), resume))
                 .child(
                     v_flex()
                         .id("code-on-queue-rows")
@@ -1420,6 +1436,17 @@ impl Workspace {
     fn render_card_problem(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         if let Some(line) = self.render_card_limit(palette, cx) {
             return line;
+        }
+        // The answer is on its way. A sleeping cloud machine wakes for it first, which can take a minute.
+        if let (View::Code(view), Some((_, request, ..))) = (&self.view, self.pending_request())
+            && view.dock.permissions.is_busy(&request)
+        {
+            return div()
+                .debug_selector(|| "card-sending".into())
+                .text_size(px(13.))
+                .text_color(palette.muted)
+                .child(tr("Sending your answer…"))
+                .into_any_element();
         }
         // Why the answer to this card failed comes first: it is about the card.
         let failed = match (&self.view, self.pending_request()) {

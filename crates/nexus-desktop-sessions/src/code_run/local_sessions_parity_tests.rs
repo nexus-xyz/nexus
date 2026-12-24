@@ -238,7 +238,7 @@ impl Session {
             Step::List | Step::ListAfterSwitch | Step::ListAfterReturn => {
                 // Both accounts use this organization scope. The built-in history follows that scope.
                 let visible = !matches!(step, Step::ListAfterSwitch) || !custom;
-                let (projects, _) = cx.sidebar.sidebar_overview(Some(local)).await;
+                let (projects, _) = cx.sidebar.sidebar_overview(None, Some(local)).await;
                 let projects = projects?;
                 let sidebar_row = projects
                     .iter()
@@ -457,7 +457,7 @@ impl Session {
                     _ => unreachable!(),
                 }
                 local.update(args).await?;
-                let (projects, archive) = cx.sidebar.sidebar_overview(Some(local)).await;
+                let (projects, archive) = cx.sidebar.sidebar_overview(None, Some(local)).await;
                 let (projects, archive) = (projects?, archive?);
                 let active = projects
                     .iter()

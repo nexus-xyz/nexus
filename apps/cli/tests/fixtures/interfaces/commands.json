@@ -3220,7 +3220,7 @@
     {
       "name": "routines",
       "usage": "nexus routines <command> [options]",
-      "description": "Routines: work Nexus does for you without being asked, such as a morning brief on a schedule. A routine runs as you only, reads and notifies only, and reports to your Slack direct messages. You manage your own; your organization's owners and admins may read, pause and delete them",
+      "description": "Routines: work Nexus does for you without being asked, such as a morning brief on a schedule. A routine runs as you only, reads and notifies only, and reports to your Slack direct messages. You manage your own; your organization's owners and admins may read, pause and delete them. Scheduled Code sessions of Nexus for desktop are nexus schedules",
       "flags": [],
       "examples": [
         "nexus routines create --at 08:00 --days mon-fri --timezone America/Costa_Rica",
@@ -4435,6 +4435,119 @@
               "name": "--name",
               "value": "<N>",
               "description": "The name the app shows for this client (default: nexus CLI)"
+            }
+          ],
+          "examples": []
+        }
+      ],
+      "flags": [
+        {
+          "name": "--json",
+          "description": "Print only JSON on stdout"
+        }
+      ]
+    },
+    {
+      "name": "schedules",
+      "usage": "nexus schedules [list|show|history|run|pause|resume|delete] [--json]",
+      "description": "Scheduled Code sessions in Nexus for desktop, every project's: list them, read one and its recent runs, run one now, pause or delete one. Through Outside access, like nexus sessions. Times are in this computer's time zone. A pause always works. Nothing outside the app turns a schedule on: resume opens Settings › Schedules at it, where you do. Not nexus routines, which are Gateway's morning briefs.",
+      "examples": [
+        "nexus schedules list",
+        "nexus schedules history s_…",
+        "nexus schedules pause s_…",
+        "nexus schedules resume s_…",
+        "nexus schedules delete s_… --yes"
+      ],
+      "subcommands": [
+        {
+          "name": "schedules list",
+          "usage": "nexus schedules list [--project P] [--json]",
+          "description": "Every project's scheduled sessions: id, on or off, title, when it runs and its next run, in this computer's time zone",
+          "flags": [
+            {
+              "name": "--project",
+              "value": "<P>",
+              "description": "Only this project's schedules: its folder (. is the current one), its id, GitHub owner/repo or name"
+            },
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "schedules show",
+          "usage": "nexus schedules show <id> [--json]",
+          "description": "A schedule's prompt, project, agent, mode, times, daily cap and last run",
+          "flags": [
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "schedules history",
+          "usage": "nexus schedules history <id> [--json]",
+          "description": "A schedule's recent runs, newest first: when, what started it, how it went and the session it started",
+          "flags": [
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "schedules run",
+          "usage": "nexus schedules run <id> [--json]",
+          "description": "Start a session now from a schedule that is on. It counts against the daily cap",
+          "flags": [
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "schedules pause",
+          "usage": "nexus schedules pause <id> [--json]",
+          "description": "Turn a schedule off. This always works, from any terminal, even when its project is closed",
+          "flags": [
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "schedules resume",
+          "usage": "nexus schedules resume <id> [--json]",
+          "description": "Open Settings › Schedules at the schedule in Nexus for desktop, where you turn it on. Nothing outside the app turns a schedule on",
+          "flags": [
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "schedules delete",
+          "usage": "nexus schedules delete <id> [--yes] [--json]",
+          "description": "Delete a schedule and its run history; the sessions it started stay. It asks first; --yes skips the question. In a Nexus session, only a schedule an agent added",
+          "flags": [
+            {
+              "name": "--yes",
+              "description": "Delete without the question, such as from a script"
+            },
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
             }
           ],
           "examples": []

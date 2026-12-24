@@ -165,6 +165,7 @@ mod tests {
             effort: None,
             via: Via::Subscription,
             worktree: true,
+            repo: None,
             when: When::Manual,
             enabled,
             max_runs_per_day: None,

@@ -28,6 +28,7 @@ const PARTS: Record<string, (store: SessionStore) => unknown> = {
   phase: ({ phase }) => (phase.kind === "ended" ? phase.error.code : phase.kind),
   partials: (store) => store.partials.map(({ id, text }) => [id, text]),
   prompts: (store) => store.prompts.map(({ requestId }) => requestId),
+  asks: (store) => store.prompts.map(({ kind, feature }) => [kind, feature ?? null]),
   options: (store) => store.prompts[0]?.options.map(({ decision }) => decision),
   turn: (store) => store.currentTurn?.id ?? null,
   queue: (store) => store.queue?.map(({ text }) => text) ?? null,

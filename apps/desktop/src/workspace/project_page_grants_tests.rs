@@ -119,6 +119,32 @@ fn a_member_sees_no_bot_list_and_reads_no_grants(cx: &mut TestAppContext) {
     assert!(!waits(&backend, &nexus_client::project_memory::grants("web")));
 }
 
+/// #2779: in a narrow pane the switch row keeps room for its "On" and quiet line, and its buttons go under them.
+#[gpui_kit::test]
+fn a_narrow_pane_keeps_the_memory_state_readable(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    general_with_memory(&workspace, &backend, seeded(), cx);
+    answer(
+        &backend,
+        &nexus_client::project_memory::memory("web"),
+        memory_state(true),
+        cx,
+    );
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(560.), gpui_kit::px(900.)));
+    cx.run_until_parked();
+    let row = cx.debug_bounds("project-memory-state").expect("the row");
+    let label = cx.debug_bounds("project-memory-state-label").expect("its label");
+    let switch = cx.debug_bounds("project-memory-switch").expect("its switch");
+    assert!(
+        label.size.width >= gpui_kit::px(crate::workspace::project_page::LABEL_MIN),
+        "the state reads: {label:?} in {row:?}"
+    );
+    assert!(
+        switch.right() <= row.right(),
+        "the switch stays in its row: {switch:?} in {row:?}"
+    );
+}
+
 #[gpui_kit::test]
 fn a_gateway_without_grants_shows_no_list(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);

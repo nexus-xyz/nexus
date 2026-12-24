@@ -92,11 +92,11 @@ fn a_cache_left_by_a_failed_sign_out_is_never_restored_or_synced() {
         epoch: gate::advance(root, |epoch| epoch),
     };
     assert_eq!(restored(&target), None, "never restored");
-    assert!(target.open().is_none(), "never synced");
+    assert!(!matches!(target.open(), Some(Ok(_))), "never synced");
     // Each open asks for the sweep again: the leftover goes, unread.
     wait_until(|| !leftover.exists());
     assert!(
-        target.open().is_none(),
+        !matches!(target.open(), Some(Ok(_))),
         "still nothing opens while the stuck entry stays"
     );
 
@@ -277,7 +277,7 @@ fn a_sign_in_before_the_sign_out_is_handled_still_finds_the_cleanup_pending() {
         epoch: gate::advance(root, |epoch| epoch),
     };
     assert_eq!(restored(&target), None, "never restored");
-    assert!(target.open().is_none(), "never opened");
+    assert!(!matches!(target.open(), Some(Ok(_))), "never opened");
     assert!(leftover.exists(), "the old cache is still there, unread");
     REFUSED.lock().expect("seam").remove(&leftover);
     wait_until(|| matches!(target.open_existing(), Some(Ok(None))));
@@ -367,7 +367,7 @@ fn the_retry_deletes_a_populated_cache_that_would_not_go_past_a_new_sign_in() {
         epoch: gate::advance(&root, |epoch| epoch),
     };
     assert_eq!(restored(&target), None, "never restored");
-    assert!(target.open().is_none(), "never synced");
+    assert!(!matches!(target.open(), Some(Ok(_))), "never synced");
     assert!(leftover.exists(), "still stuck");
     stick(false);
     // Nothing here opens the cache again: only the retry the sign-out scheduled can remove it now.

@@ -12,7 +12,8 @@
 //! Gateway's relay. On a cloud machine, several of the person's apps may be connected: the first answer wins.
 //!
 //! A cloud session's `remember`, `edit` and `forget` go the same way (`MEMORY_TOOLS`): the app writes the person's
-//! notes and sends a fresh copy first. With no app connected, a cloud machine keeps the change for the next connect
+//! notes and sends a fresh copy first. They go only to the app that holds the session ([`crate::session_apps`]), when
+//! one does. While that app is not connected, a cloud machine keeps the change for its next connect
 //! ([`crate::memory_queue`]).
 //!
 //! The agents also get the MCP servers from the app's Settings, with their keychain values, which the app hands the
@@ -391,9 +392,16 @@ impl AppRelay {
                                "error": {"code": nexus_workbench::memory::NO_COPY_CODE, "message": "this host keeps no copy of the notes"}}),
             };
         }
+        // A session's write goes to the app that holds it alone: another app of the person's may have memory off, or
+        // another store. While that app is away, the change waits for it.
+        let holder = memory.then(|| self.hub.session_apps.of(&grant.thread)).flatten();
+        let connected = match &holder {
+            Some(app) => self.hub.has_app(app),
+            None => self.hub.clients() > 0,
+        };
         if memory
             && let Some(queue) = self.memory.get()
-            && let Some(kept) = queue.answer(&grant.thread, message, self.hub.clients() > 0)
+            && let Some(kept) = queue.answer(&grant.thread, message, connected)
         {
             return kept;
         }
@@ -404,7 +412,7 @@ impl AppRelay {
         }
         let local_secret =
             input["tools"] == SECRET_TOOLS && matches!(self.secret_files.get(), Some((FileLocation::Desktop(_), _)));
-        if !local_secret && self.nobody_answers() {
+        if !local_secret && (self.nobody_answers() || !connected) {
             if memory {
                 return nexus_workbench::memory::no_app(message);
             }
@@ -440,6 +448,8 @@ impl AppRelay {
                     },
                 );
             }
+        } else if let Some(app) = &holder {
+            self.hub.push_to(app, CALL_EVENT, &call.payload());
         } else {
             self.hub.push(CALL_EVENT, &call.payload());
         }

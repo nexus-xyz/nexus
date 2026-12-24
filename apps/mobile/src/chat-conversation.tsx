@@ -1218,6 +1218,7 @@ export default function Session() {
                   scrollEnabled
                   textAlignVertical="top"
                   accessibilityLabel="Message"
+                  testID="chat-composer-input"
                 />
               </GestureDetector>
               {/* From the third line, the editor (P65·A): 16 pt in muted, at the box's top right, in a 44 pt target. */}

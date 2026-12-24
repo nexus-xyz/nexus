@@ -13,7 +13,7 @@
 //! - `catch_up` becomes `catchUp`: `latest`, or `none`.
 //! - `max_runs_per_day` becomes the trigger's `maxRunsPerDay`.
 //! - The agent and model become the bot's. What a local run needs and a bot does not hold (the project, a new
-//!   worktree, the permission mode, the effort and how it is paid) rides in the trigger's `filter`, under `workbench`.
+//!   worktree and its repository, the permission mode, the effort and how it is paid) rides in the trigger's `filter`, under `workbench`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -99,6 +99,7 @@ pub fn trigger_body(schedule: &Schedule, timezone: &str) -> Value {
         "scheduleId": schedule.id,
         "projectId": schedule.project_id,
         "worktree": schedule.worktree,
+        "repo": schedule.repo,
         "permissionMode": schedule.permission_mode,
         "effort": schedule.effort,
         "via": schedule.via,
@@ -288,6 +289,7 @@ mod tests {
             effort: None,
             via: Via::Subscription,
             worktree: true,
+            repo: None,
             when,
             enabled: true,
             max_runs_per_day: 12,

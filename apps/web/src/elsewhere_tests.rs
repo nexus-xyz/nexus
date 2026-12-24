@@ -36,6 +36,13 @@ fn a_page_that_is_not_here_keeps_its_address_and_leads_back(cx: &mut TestAppCont
     assert_eq!(address(&app, cx), "/acme/sessions/cs_1");
     assert!(!drawn("elsewhere", cx));
 
+    // The Inbox takes its place.
+    app.update(cx, |app, cx| app.show(Route::parse("", "/acme/usage"), cx));
+    app.update(cx, |app, cx| app.show_inbox_page(cx));
+    draw(cx);
+    assert_eq!(address(&app, cx), "/acme/notifications");
+    assert!(!drawn("elsewhere", cx));
+
     app.update(cx, |app, cx| app.show(Route::parse("", "/acme/usage"), cx));
     app.update_in(cx, |app, window, cx| app.new_chat(window, cx));
     draw(cx);

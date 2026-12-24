@@ -22,14 +22,14 @@ impl ConnectorsPage {
                 .text_size(px(14.))
                 .text_color(palette.muted)
                 .child(if rights.own {
-                    "Agents use your accounts on these services."
+                    "Agents use your accounts, and the ones your organization shares."
                 } else {
                     "See which services your agents can use."
                 }),
         );
         if link.is_some() {
             let scope = if rights.own {
-                "Only you see and change these"
+                "Only you can change your own accounts"
             } else {
                 "Personal accounts are restricted"
             };
@@ -40,8 +40,8 @@ impl ConnectorsPage {
             page = page.child(self.refresh_banner(palette));
         }
         if let Load::Failed(error) = &self.connections {
-            page = page
-                .child(ui::error_line(format!("Your connections could not be loaded: {error}"), palette).mt(px(12.)));
+            page =
+                page.child(ui::error_line(format!("The accounts could not be loaded: {error}"), palette).mt(px(12.)));
         }
         match &self.catalog {
             Load::Loading => return page.child(ui::skeleton(5, palette).mt(px(24.))),
@@ -118,7 +118,7 @@ impl ConnectorsPage {
         if !connector.offered {
             details = details.child(ui::note(
                 format!(
-                    "In preview: this Gateway does not offer {} yet. Your accounts are kept, and no call uses them.",
+                    "In preview: this Gateway does not offer {} yet. Its accounts are kept, and no call uses them.",
                     card.name
                 ),
                 palette,
@@ -165,7 +165,11 @@ impl ConnectorsPage {
                 palette,
             )),
             (false, Access::Usable) => details.child(ui::note(
-                "Agents use your organization's setup for this. You have nothing to connect.",
+                if card.org.is_empty() {
+                    "Agents use your organization's setup for this. You have nothing to connect."
+                } else {
+                    "Agents use your organization's account for this. You have nothing to connect."
+                },
                 palette,
             )),
         };
@@ -175,6 +179,16 @@ impl ConnectorsPage {
                 heading,
                 None,
                 self.render_holder(card, "user", &card.mine, true, false, palette, cx),
+                palette,
+            ));
+        }
+        // The organization's accounts are read-only here: owners and admins change them in Integrations.
+        if !card.org.is_empty() {
+            details = details.child(block(
+                &format!("Shared by {}", self.org_words()),
+                // Refused, unknown or preview access: no call uses it, and the text above says why.
+                (usable && connector.offered).then_some("Agents use it when you have no account of your own."),
+                self.render_holder(card, "org", &card.org, false, false, palette, cx),
                 palette,
             ));
         }

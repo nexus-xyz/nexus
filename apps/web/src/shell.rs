@@ -204,6 +204,7 @@ impl NexusWeb {
     fn on_sidebar_event(&mut self, event: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SidebarEvent::NewSession => self.new_chat(window, cx),
+            SidebarEvent::OpenInbox => self.open_inbox(cx),
             SidebarEvent::OpenAssistant => self.open_assistant(cx),
             SidebarEvent::OpenChannels => self.open_channels(cx),
             _ => {}
@@ -228,7 +229,7 @@ impl NexusWeb {
             div()
                 .h_full()
                 .map(|pane| match beside {
-                    // Its hairline is the divider, which meets the one under the head.
+                    // Its hairline is the divider, which runs on up through the head.
                     Some(width) => pane
                         .flex_none()
                         .w(px(width))
@@ -240,7 +241,7 @@ impl NexusWeb {
         });
         let main = main.filter(|_| side.is_none() || beside.is_some());
         let columns =
-            (main.is_some() || side.is_some()).then(|| window_head::under_head(palette).children(main).children(side));
+            (main.is_some() || side.is_some()).then(|| window_head::under_head().children(main).children(side));
         v_flex()
             .id("window")
             .relative()
@@ -353,6 +354,7 @@ impl NexusWeb {
         let heading = self.channels.heading().filter(|_| !covers);
         let assistant = self.render_assistant_head(palette, cx).filter(|_| !covers);
         let chat = !covers && !self.covered();
+        let inbox = !covers && self.inbox.open;
         let titled = chat && !self.open().is_empty() && !(side && side_width(window, open).is_none());
         let offers = titled && !side && !self.shell.side_tabs.is_empty() && self.code.is_some();
         window_head::bar().child(
@@ -361,21 +363,25 @@ impl NexusWeb {
                 .child(head)
                 .children(heading)
                 .children(assistant)
-                .when(titled, |content| {
+                .when(titled || inbox, |content| {
                     content.child(
                         window_head::chat_title().pr(px(16.)).h_full().overflow_hidden().child(
                             div()
                                 .min_w(px(0.))
                                 .truncate()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(self.open().title.clone()),
+                                .child(if inbox {
+                                    tr("Inbox")
+                                } else {
+                                    SharedString::from(self.open().title.clone())
+                                }),
                         ),
                     )
                 })
                 .when(offers, |content| {
                     content.child(
                         focusable(bar_button("toggle-side-pane", Lucide::PanelRightOpen, palette), palette)
-                            .mr(px(8.))
+                            .mr(px(window_head::TRAIL))
                             .debug_selector(|| "toggle-side-pane".into())
                             .tip_icon("Show the Workbench")
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))),
@@ -447,7 +453,7 @@ impl NexusWeb {
             .h_full()
             // The first tab's icon sits over the pane's content.
             .pl(px(INSET - 8.))
-            .pr(px(8.))
+            .pr(px(window_head::TRAIL))
             .gap(px(4.))
             .map(|head| match side_width(window, sidebar) {
                 Some(width) => head.flex_none().w(px(width)),
@@ -494,7 +500,14 @@ impl NexusWeb {
         let board = self.channels.row(sb, narrow(window), palette);
         // First, as on Desktop.
         let assistant = self.assistant.row(sb, palette, cx);
-        let places = assistant.into_iter().chain([new_session]).chain(board).collect();
+        let inbox = self.inbox.row(palette);
+        let inbox = inbox.map(|row| row.on_click(sb.ask(SidebarEvent::OpenInbox)).into_any_element());
+        let places = assistant
+            .into_iter()
+            .chain([new_session])
+            .chain(inbox)
+            .chain(board)
+            .collect();
         let Names {
             person,
             organization,
