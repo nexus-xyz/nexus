@@ -63,10 +63,10 @@ const STRIP_GAP: f32 = 6.;
 
 /// A passage's share of one page: the page (from 0), and the first and last glyph it covers there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Span {
-    pub(super) page: usize,
-    pub(super) first: usize,
-    pub(super) last: usize,
+pub(crate) struct Span {
+    pub(crate) page: usize,
+    pub(crate) first: usize,
+    pub(crate) last: usize,
 }
 
 /// A page's glyphs, held to anchor a passage off the UI thread: a page's text read for the canvas, or the page drawn
@@ -163,7 +163,7 @@ fn leaf(index: Option<&PageIndex>) -> Leaf<'_> {
 
 /// The anchor of the passage over `spans`, from the indexes of its pages and of the pages around (by page, from 0),
 /// which give it its context. None for a passage without text.
-pub(super) fn anchor_of(spans: &[Span], indexes: &HashMap<usize, PageIndex>) -> Option<TextAnchor> {
+pub(crate) fn anchor_of(spans: &[Span], indexes: &HashMap<usize, PageIndex>) -> Option<TextAnchor> {
     let (first, last) = (spans.first()?, spans.last()?);
     let pages = indexes.keys().copied().max().unwrap_or(0).max(last.page) + 1;
     let doc = DocText::joined((0..pages).map(|page| leaf(indexes.get(&page))));

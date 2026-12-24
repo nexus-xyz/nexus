@@ -19,6 +19,8 @@ pub(super) enum Change {
     Erased(Target, Vec<(NoteId, Vec<[f32; 2]>)>),
     /// A note deleted, exactly as it was: its id, kind, anchor, card, ink, colour and lifted place.
     Deleted(Box<Note>),
+    /// Notes brought in from other apps' marks, all at once (`pdf_bring_in.rs`).
+    Imported(Vec<NoteId>),
 }
 
 /// What ⌘Z takes back, the last change at the end; the oldest go past `MOST_UNDO`.
@@ -55,7 +57,17 @@ impl FileView {
         if pdf.notes.ink.takes_escape() {
             return false;
         }
-        let (Some(change), Some(notes)) = (pdf.notes.undo.pop(), pdf.notes.notes.as_mut()) else {
+        let Some(change) = pdf.notes.undo.pop() else {
+            return false;
+        };
+        // An import comes back whole, and its marks are offered again (`pdf_bring_in.rs`).
+        if let Change::Imported(ids) = change {
+            let kept = pdf.notes.take_back_import(&ids);
+            self.kept_after_undo(kept, cx);
+            self.notes_changed(cx);
+            return true;
+        }
+        let Some(notes) = pdf.notes.notes.as_mut() else {
             return false;
         };
         match change {
@@ -69,6 +81,7 @@ impl FileView {
                 }
                 pdf.notes.selected = Some(id);
             }
+            Change::Imported(_) => {}
         }
         self.notes_changed(cx);
         true
