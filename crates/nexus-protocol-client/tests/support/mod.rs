@@ -10,43 +10,29 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use futures::{Stream, StreamExt};
-use nexus_protocol::conformance::{AsyncTarget, Need, Received, Scenario, Setup, Step, bundled};
-use nexus_protocol::session::{SessionPush, SubscriptionEnded};
+use nexus_protocol::conformance::{AsyncTarget, Need, Received, Scenario, Setup, bundled};
+use nexus_protocol::machines::MachinesChanged;
+use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged, SubscriptionEnded};
 use nexus_protocol::terminals::TerminalPush;
 use nexus_protocol::wire::{Bytes, Seq};
 use nexus_protocol::workspace::SessionChanges;
 use nexus_protocol_client::transport::{Incoming, MemoryServer, ServerSide, Socket, Transport, pair};
 use nexus_protocol_client::{BoxFuture, CallError, Client, Config, Runtime, Status, Watch, WatchItem};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-/// The scenarios this target does not play: a subscription to a list, or work that an app does for the agent. Take a
-/// name out when it does.
-const NOT_YET: [&str; 8] = [
-    "session-list",
-    "account",
-    "session-details",
-    "nested-sessions",
-    "tools-list",
-    "ui-prompt",
-    "ui-ends",
-    "ui-who-answers",
-];
+/// The scenarios this target does not play: work that an app does for the agent. Take a name out when it does.
+const NOT_YET: [&str; 4] = ["tools-list", "ui-prompt", "ui-ends", "ui-who-answers"];
 
 /// Every scenario but [`NOT_YET`]. That list holds exactly the scenarios that need what the client lacks.
 pub fn scenarios() -> Vec<Scenario> {
-    let (skipped, played): (Vec<Scenario>, Vec<Scenario>) =
-        bundled().expect("scenarios").into_iter().partition(|scenario| {
-            scenario.needs.contains(&Need::Tools) || scenario.steps.iter().any(opens_unknown_subscription)
-        });
+    let (skipped, played): (Vec<Scenario>, Vec<Scenario>) = bundled()
+        .expect("scenarios")
+        .into_iter()
+        .partition(|scenario| scenario.needs.contains(&Need::Tools));
     let skipped: Vec<&str> = skipped.iter().map(|scenario| scenario.name.as_str()).collect();
     assert_eq!(skipped, NOT_YET);
     played
-}
-
-fn opens_unknown_subscription(step: &Step) -> bool {
-    let Step::Send(frame) = step else { return false };
-    let call = frame["call"].as_str().unwrap_or_default();
-    call.starts_with("watch") && !matches!(call, "watchSession" | "watchSessionChanges" | "watchTerminal")
 }
 
 /// A clock that stands still: a scenario moves only the server's.
@@ -79,22 +65,33 @@ struct Subscription {
     watch: Watching,
 }
 
+/// An item with its push as a name and a payload.
+type Named = WatchItem<(&'static str, Value)>;
+
 enum Watching {
     Session(Watch<SessionPush>),
     Changes(Watch<SessionChanges>),
+    Sessions(Watch<SessionsChanged>),
+    Account(Watch<AccountChanged>),
+    Machines(Watch<MachinesChanged>),
     Terminal(Watch<TerminalPush>),
 }
 
 impl Watching {
     /// The next item, with a push as its name and its payload.
-    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<WatchItem<(&'static str, Value)>>> {
-        fn named<P>(item: WatchItem<P>, name: impl Fn(P) -> (&'static str, Value)) -> WatchItem<(&'static str, Value)> {
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<Named>> {
+        fn named<P>(item: WatchItem<P>, name: impl Fn(P) -> (&'static str, Value)) -> Named {
             match item {
                 WatchItem::Started { after, head } => WatchItem::Started { after, head },
                 WatchItem::Push(push) => WatchItem::Push(name(push)),
                 WatchItem::Restarted(error) => WatchItem::Restarted(error),
                 WatchItem::Ended(error) => WatchItem::Ended(error),
             }
+        }
+        fn list<P: Serialize>(watch: &mut Watch<P>, event: &'static str, cx: &mut Context<'_>) -> Poll<Option<Named>> {
+            watch
+                .poll_next_unpin(cx)
+                .map(|item| Some(named(item?, |push| (event, json!(push)))))
         }
         match self {
             Watching::Session(watch) => watch.poll_next_unpin(cx).map(|item| {
@@ -109,9 +106,10 @@ impl Watching {
                     SessionPush::Ended(ended) => panic!("an end came as a push: {ended:?}"),
                 }))
             }),
-            Watching::Changes(watch) => watch
-                .poll_next_unpin(cx)
-                .map(|item| Some(named(item?, |changes| ("sessionChanges", json!(changes))))),
+            Watching::Changes(watch) => list(watch, "sessionChanges", cx),
+            Watching::Sessions(watch) => list(watch, "sessionsChanged", cx),
+            Watching::Account(watch) => list(watch, "accountChanged", cx),
+            Watching::Machines(watch) => list(watch, "machinesChanged", cx),
             Watching::Terminal(watch) => watch.poll_next_unpin(cx).map(|item| {
                 Some(named(item?, |push| match push {
                     TerminalPush::Output(output) => ("terminalOutput", json!(output)),
@@ -285,7 +283,7 @@ impl<T: Transport> ClientTarget<T> {
         let running = self.running.as_mut().expect("a hello comes first");
         let mut real = Value::Object(args.clone());
         match call {
-            "watchSession" | "watchSessionChanges" | "watchTerminal" => {
+            _ if call.starts_with("watch") => {
                 let mut from_start = args.clone();
                 let after = from_start.remove("after").and_then(|after| after.as_u64());
                 let follows = (call.to_owned(), from_start);
@@ -307,10 +305,17 @@ impl<T: Transport> ClientTarget<T> {
                             named("terminal"),
                             Bytes(after),
                         )),
-                        _ => {
+                        "watchSessionChanges" => {
                             let args = serde_json::from_value(real.clone()).expect("what to compare with");
                             Watching::Changes(running.client.watch_changes(args))
                         }
+                        "watchSessions" => {
+                            let filter = serde_json::from_value(real.clone()).expect("a filter");
+                            Watching::Sessions(running.client.watch_sessions(filter))
+                        }
+                        "watchAccount" => Watching::Account(running.client.watch_account()),
+                        "watchMachines" => Watching::Machines(running.client.watch_machines()),
+                        other => panic!("the client has no {other}"),
                     };
                     running.subscriptions.push(Subscription {
                         watch,

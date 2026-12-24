@@ -132,6 +132,7 @@ The server answers:
 - A server lists `agentWork` when it offers the operations on the work of a session's agent.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
 - An engine lists `folders` when it offers `listFolders`.
+- A server lists `machines` when it offers `watchMachines` and `changeMachine`.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -208,6 +209,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `updateProject` | Renames a project, pins it, archives it, or changes its setup script. | engine | none | internal |
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
 | `watchAccount` | Organizations and projects, then each change. | Gateway | `org.read` | beta |
+| `watchMachines` | The person's cloud machines, then each change. | Gateway | none | internal |
+| `changeMachine` | Wakes a cloud machine, puts it to sleep, or keeps it awake. | Gateway | none | internal |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
 | `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |
 | `getSession` | One row, its open prompts and its current turn. | both | `sessions.read` | stable |
@@ -520,6 +523,8 @@ The first pushes carry `reset: true` and the whole list in pages, with `more: tr
 Later pushes carry `rows`, to add or replace, and `removed`, a list of ids.
 After a reconnect, watch again and replace your list.
 
+`watchMachines` sends `machinesChanged` pushes in the same way. See [Cloud machines](#cloud-machines).
+
 ### When an app falls behind
 
 Each server bounds what waits for each connection.
@@ -773,6 +778,38 @@ When remote control goes off, on the computer, from another device or for the or
 - The sessions leave every list, and their subscriptions end with `access_revoked`.
 - Messages that wait are deleted.
 - Gateway closes the engine's connection with code 4002.
+
+## Cloud machines
+
+Under the `machines` feature, a person's own app sees the machines that their cloud sessions run on.
+Both operations are internal. The token of an agent or a machine signs nobody in here, and a third-party token gets
+`client_scope`.
+
+```json
+{"id": "cm_…", "name": "calm-otter", "kind": "cloud", "state": "ready", "online": true, "session": "cs_…",
+ "sleepAt": "2026-12-21T09:30:00Z", "work": [{"kind": "command", "label": "npm run dev", "ignored": "off"}],
+ "hold": {"until": "2026-12-21T09:30:00Z"}}
+```
+
+- A session names its machine in `where.machine`. A machine names the session that it was made for in `session`.
+- `online: false` on a machine that is `ready` means that Nexus on it does not answer now. It connects again by itself.
+- `start` holds the steps of a session's start, with their times. The step that runs has no `finishedAt`.
+  A step that did not begin is not in it. A machine from a server that knows no steps has none.
+- `failure` says why, in words for the person. `step` names the step that failed.
+  `retry: false` means that the person must change something first.
+- `work` says what runs on the machine. An item with `ignored` does not keep it awake.
+  The server hears of it about once a minute, so it can be that old.
+- A message to the session wakes its machine. An app needs no `wake` for that.
+
+`changeMachine` takes a `change` with a `kind`, and answers the machine:
+
+- `wake` starts a machine that sleeps. The answer can come before it is `ready`: the pushes say when it is.
+- `sleep` stops what runs on it, and keeps its files.
+- `hold` keeps it awake for `minutes`, or until its session is archived. It never ends an earlier hold sooner:
+  for a shorter one, send `release` first.
+  A machine that does not run gets `invalid_request`.
+- `release` ends the hold. The machine then sleeps when it has nothing to do.
+- A server that the person brought never sleeps, so each of these gets `invalid_request` for it.
 
 ## Workspace
 

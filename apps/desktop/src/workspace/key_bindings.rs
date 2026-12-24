@@ -330,7 +330,10 @@ pub fn fixed_keys() -> Vec<(String, Key)> {
         ("Show or hide the sidebar".to_string(), Key::mod_key("b")),
         ("Open Nexus".to_string(), Key::mod_key("j")),
         ("Stash the draft".to_string(), Key::mod_key("s")),
-        ("Show or hide the chat browser".to_string(), Key::mod_key("b").shift()),
+        (
+            "Show or hide the session's browser".to_string(),
+            Key::mod_key("b").shift(),
+        ),
         (
             if crate::services::config::bottom_panel_enabled() {
                 "Maximize the terminal"

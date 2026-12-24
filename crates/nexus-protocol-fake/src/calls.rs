@@ -25,6 +25,8 @@ const OFFERED: &[&str] = &[
     "ping",
     "unwatch",
     "watchAccount",
+    "watchMachines",
+    "changeMachine",
     "listProjects",
     "addProject",
     "listFolders",
@@ -98,6 +100,10 @@ pub(crate) enum Effect {
     CatchUp { sub: u32, session: String, after: u64 },
     /// The first push of a new watch on the person's organizations and projects.
     Account { sub: u32 },
+    /// The first push of a new watch on the person's cloud machines.
+    Machines { sub: u32 },
+    /// A machine changed: each watch on them hears of it.
+    MachineChanged(String),
     /// The first pushes of a new watch on the list.
     List { sub: u32, filter: WatchSessionsArgs },
     /// The session's turn stops.
@@ -199,6 +205,11 @@ impl FakeServer {
             "watchAccount" => {
                 let sub = self.new_sub()?;
                 after.push(Effect::Account { sub });
+                Ok(json!({"sub": sub}))
+            }
+            "watchMachines" => {
+                let sub = self.new_sub()?;
+                after.push(Effect::Machines { sub });
                 Ok(json!({"sub": sub}))
             }
             "listSessions" => {
@@ -475,6 +486,7 @@ impl FakeServer {
             "startFromSession" => self.start_from(args, after),
             "finishSession" => self.finish(args, after),
             "addProject" => self.add_project(args),
+            "changeMachine" => self.change_machine(args, after),
             "updateProject" => self.update_project(args),
             "removeProject" => self.remove_project(args),
             "uploadAttachment" => self.upload(args),
@@ -634,6 +646,8 @@ impl FakeServer {
                 );
             }
             Effect::Account { sub } => self.start_account(sub),
+            Effect::Machines { sub } => self.start_machines(sub),
+            Effect::MachineChanged(machine) => self.tell_machine(&machine),
             Effect::List { sub, filter } => self.start_list(sub, filter),
             Effect::Interrupt(session) => self.interrupt(&session),
             Effect::RunQueue(session) => self.run_queue(&session),
