@@ -434,6 +434,18 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       expect(bench.connections).toBe(1);
     });
 
+    it("ends a save of 10 s well, and sends it once", async () => {
+      start();
+      await bench.up();
+      const saved = bench.client.call("runSessionGit", { session: "cs_a", action: { kind: "push" }, idempotencyKey: "k" });
+      const { id } = await bench.take("runSessionGit");
+      expect(await bench.alive(10_000), "after 2 and 6 s").toBe(2);
+      await bench.none();
+      await bench.send({ id, ok: { branch: "main" } });
+      expect(await saved).toMatchObject({ branch: "main" });
+      expect(bench.connections).toBe(1);
+    });
+
     it("on a slow line loses one connection at most, and then knows how long a page takes", async () => {
       start();
       await bench.up();

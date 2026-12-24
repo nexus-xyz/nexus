@@ -5,12 +5,12 @@ use std::time::Duration;
 use futures::{FutureExt, StreamExt};
 use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::wire::Seq;
-use nexus_protocol_client::transport::Incoming;
-use nexus_protocol_client::{CallError, WatchItem};
-use serde_json::{Map, json};
+use nexus_protocol_client::transport::{Incoming, pair_that_answers_pings};
+use nexus_protocol_client::{CallError, Client, Config, TokioRuntime, WatchItem};
+use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
-use crate::server::{Side, args, seqs, start, started};
+use crate::server::{Side, args, engine, seqs, start, started};
 
 fn error_code<P: std::fmt::Debug>(item: Option<WatchItem<P>>) -> String {
     match item {
@@ -207,6 +207,45 @@ async fn a_server_that_takes_a_minute_for_a_call_keeps_its_connection() {
     }
     side.send(json!({"id": turn, "ok": {"turn": {}}}));
     assert!(read.await.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_save_of_ten_seconds_ends_well_and_goes_out_once() {
+    let (client, mut server) = start("t".to_owned());
+    let mut side = server.up().await;
+    let begin = Instant::now();
+    let save = json!({"session": "cs_a", "action": {"kind": "push"}, "idempotencyKey": "k"});
+    let saved = client.request("runSessionGit", args(save));
+    let (id, _) = side.call("runSessionGit").await;
+    for at in [2, 6] {
+        let (ping, _) = side.call("ping").await;
+        assert_eq!(begin.elapsed().as_secs(), at);
+        side.send(json!({"id": ping, "ok": {"now": "2026-12-21T07:00:00Z"}}));
+    }
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    quiet(&mut side).await;
+    side.send(json!({"id": id, "ok": {"branch": "main"}}));
+    assert_eq!(saved.await.expect("saved")["branch"], "main");
+}
+
+/// The tests of an app use this server on a real clock, so only a slow machine would show a fault in it.
+#[tokio::test(start_paused = true)]
+async fn a_played_server_that_answers_pings_hears_none_and_still_ends_its_connection() {
+    let (transport, mut connections) = pair_that_answers_pings();
+    let config = Config::new("test", "1", "t".to_owned());
+    let (client, driver) = Client::new(config, transport, TokioRuntime::default());
+    nexus_task::spawn(driver.run());
+    let mut side = Side(connections.next().await.expect("a connection"));
+    side.frame().await;
+    side.hello(engine(), Value::Null);
+    let read = client.request("getSession", args(json!({"session": "cs_a"})));
+    let (id, _) = side.call("getSession").await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    quiet(&mut side).await;
+    side.send(json!({"id": id, "ok": {}}));
+    assert!(read.await.is_ok());
+    drop(side);
+    assert!(connections.next().await.is_some(), "the client comes back");
 }
 
 /// Each page takes 9 s, and the answer to a `ping` can only come after it.
