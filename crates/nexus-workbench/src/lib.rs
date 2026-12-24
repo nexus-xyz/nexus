@@ -10646,6 +10646,8 @@ fn exit_of(status: Option<std::process::ExitStatus>) -> (i32, Option<String>) {
     (status.and_then(|s| s.code()).unwrap_or(1), None)
 }
 
+#[cfg(test)]
+mod first_turn_tests;
 #[cfg(all(test, unix))]
 mod launch_steps_tests;
 
