@@ -367,8 +367,8 @@ mod runner {
         /// The fake's process, which wrote `$$` to `pid`.
         pub fn alive(&self) -> bool {
             let pid: i32 = self.read("pid").trim().parse().expect("the fake wrote its pid");
-            // SAFETY: signal 0 only asks whether the process exists.
-            unsafe { libc::kill(pid, 0) == 0 }
+            // No signal: it only asks whether the process exists.
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
         }
     }
 
