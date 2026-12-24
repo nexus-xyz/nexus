@@ -101,7 +101,6 @@ pub(crate) fn limits(server: &Server) -> Limits {
     let shells = server.shells.as_ref().map(|shells| shells.limits().buffer);
     match shells.into_iter().chain(shared).min() {
         Some(kept) => Limits {
-            // The app's own service opens no shells: the app runs its own.
             terminals: limits.terminals.filter(|_| shells.is_some()),
             terminal_kept_bytes: u32::try_from(kept).ok(),
             ..limits

@@ -5,7 +5,7 @@ use nexus_protocol::error::ErrorObject;
 use nexus_protocol::start::{CreateSessionArgs, ResolveSessionStartAnswer, SessionStart, StartIntent};
 
 use super::gather::{Ask, PersonPicks};
-use super::{refused, resolve};
+use super::{named, refused, resolve};
 use crate::api::{Api, CreateArgs, StartAuthority, WorktreeArgs};
 use crate::event::{SessionAgent, Via};
 use crate::provider::InstanceId;
@@ -83,7 +83,7 @@ impl Api {
         ask: Ask,
     ) -> std::result::Result<ResolveSessionStartAnswer, NotStarted> {
         self.workbench()
-            .project(&intent.project)
+            .project(named(intent)?)
             .map_err(|reason| refused("project", reason))?;
         let person = PersonPicks {
             cloud: Some(false),
@@ -126,7 +126,7 @@ impl Api {
             .thread_create_at_scope(
                 CreateArgs {
                     request_id: Some(request),
-                    project_id: intent.project,
+                    project_id: intent.project.unwrap_or_default(),
                     agent: agent.as_str().into(),
                     model: start.model.value.clone(),
                     permission_mode: start.mode.value.clone().unwrap_or_default(),

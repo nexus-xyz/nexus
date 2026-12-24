@@ -1904,4 +1904,4 @@ mod tests;
 
 #[path = "crew_fold/linked.rs"]
 mod linked;
-pub use linked::{ASLEEP, LinkedAsks, OutsideChild, answers_in_place, linked_status};
+pub use linked::{ASLEEP, LinkedAsks, OutsideChild, answers_in_place, linked_status, whole_ask};
