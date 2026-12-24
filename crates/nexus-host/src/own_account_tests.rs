@@ -261,21 +261,31 @@ async fn signs_in_from_memory(
     signs_in
 }
 
-/// Gateway answers nothing until the test lets it.
-async fn held_gateway(status: u16, answer: Value) -> (String, std::sync::mpsc::Sender<()>) {
+/// A Gateway that answers nothing until the test lets it.
+struct Held {
+    url: String,
+    /// It has the service's question.
+    asked: Arc<tokio::sync::Notify>,
+    go: std::sync::mpsc::Sender<()>,
+}
+
+async fn held_gateway(status: u16, answer: Value) -> Held {
     let (go, wait) = std::sync::mpsc::channel::<()>();
+    let asked = Arc::new(tokio::sync::Notify::new());
+    let asks = asked.clone();
     let wait = std::sync::Mutex::new(wait);
     let (url, _requests) = gateway_replies(1, move |_, _| {
+        asks.notify_one();
         let _ = wait.lock().expect("the wait").recv_timeout(Duration::from_secs(20));
         (status, answer.clone())
     })
     .await;
-    (url, go)
+    Held { url, asked, go }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn it_runs_on_what_it_remembers_until_gateway_answers() {
-    let (url, go) = held_gateway(200, tenant()).await;
+    let Held { url, go, .. } = held_gateway(200, tenant()).await;
     let (server, data) = (Arc::new(local_service(true)), folder());
     memory(&data).keep(&saved(&url, TOKEN), &acme());
     let signs_in = signs_in_from_memory(&server, Store::at(&url), &data).await;
@@ -292,7 +302,7 @@ async fn it_runs_on_what_it_remembers_until_gateway_answers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_refusal_ends_what_it_remembers() {
     for status in [401, 403] {
-        let (url, go) = held_gateway(status, json!({})).await;
+        let Held { url, go, .. } = held_gateway(status, json!({})).await;
         let (server, data) = (Arc::new(local_service(true)), folder());
         memory(&data).keep(&saved(&url, TOKEN), &acme());
         let signs_in = signs_in_from_memory(&server, Store::at(&url), &data).await;
@@ -308,7 +318,7 @@ async fn a_refusal_ends_what_it_remembers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn gateways_new_answer_takes_the_place_of_the_remembered_one() {
     let renamed = json!({ "tenant": { "id": "t_1", "slug": "acme-labs" } });
-    let (url, go) = held_gateway(200, renamed).await;
+    let Held { url, go, .. } = held_gateway(200, renamed).await;
     let (server, data) = (Arc::new(local_service(true)), folder());
     memory(&data).keep(&saved(&url, TOKEN), &acme());
     let signs_in = signs_in_from_memory(&server, Store::at(&url), &data).await;
@@ -324,11 +334,13 @@ async fn gateways_new_answer_takes_the_place_of_the_remembered_one() {
 /// Gateway's late refusal of the service's own sign-in does not end the app's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn an_apps_sign_in_takes_the_place_of_the_remembered_one() {
-    let (url, go) = held_gateway(401, json!({})).await;
+    let Held { url, asked, go } = held_gateway(401, json!({})).await;
     let (server, data) = (Arc::new(local_service(true)), folder());
     memory(&data).keep(&saved(&url, TOKEN), &acme());
     let signs_in = signs_in_from_memory(&server, Store::at(&url), &data).await;
     let app = body("https://gateway.test", "nxc_the_apps", "https://gateway.test|other");
+    // Before the question, the service would not ask at all.
+    asked.notified().await;
     server.sign_in(&app).expect("the app's");
 
     go.send(()).expect("Gateway answers");
