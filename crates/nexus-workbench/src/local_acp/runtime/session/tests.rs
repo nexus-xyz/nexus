@@ -862,7 +862,7 @@ pub async fn runtime_reports_startup_exit_without_child_stderr() {
         events
             .iter()
             .any(|row| matches!(&row.body, CustomEventBody::Event(event)
-        if matches!(event.as_ref(), WbEvent::Error { text, detail: None } if text == &error)))
+        if matches!(event.as_ref(), WbEvent::Error { text, detail: None, .. } if text == &error)))
     );
 }
 

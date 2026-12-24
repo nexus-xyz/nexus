@@ -160,18 +160,22 @@ impl Cache {
 
     /// Report the whole list as each agent finishes so a slow agent does not hold back other choices.
     pub(crate) async fn each(&self, mut landed: impl FnMut(Vec<AgentInfo>) + Send) -> Result<Vec<AgentInfo>> {
-        let mut agents: Vec<_> = SessionAgent::ALL
+        let listed: Vec<_> = SessionAgent::ALL
             .into_iter()
-            .map(|agent| {
+            .filter(|agent| self.machine.offers(*agent))
+            .collect();
+        let mut agents: Vec<_> = listed
+            .iter()
+            .map(|&agent| {
                 self.cached(agent)
                     .map_or_else(|| unavailable(agent), |entry| entry.info)
             })
             .collect();
-        let publish_partial = SessionAgent::ALL.into_iter().any(|agent| {
+        let publish_partial = listed.iter().any(|&agent| {
             agent.coding().is_some() && harness(agent).reads_model_catalog() && self.fresh(agent, TTL).is_none()
         });
         let mut pending = futures::stream::FuturesUnordered::new();
-        for (at, agent) in SessionAgent::ALL.into_iter().enumerate() {
+        for (at, agent) in listed.into_iter().enumerate() {
             pending.push(async move {
                 if !harness(agent).reads_model_catalog() {
                     return (at, Ok(None));

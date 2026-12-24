@@ -89,7 +89,7 @@ export type Against = {
   id: string;
 };
 
-export type AgentAbility = "signIn" | "addAccount" | "deviceCode" | "signOut" | "startOn" | "switchAccounts" | "useReset" | (string & {});
+export type AgentAbility = "signIn" | "addAccount" | "deviceCode" | "signOut" | "startOn" | "switchAccounts" | "useReset" | "moveSession" | (string & {});
 
 /** An account that an agent can run on. */
 export type AgentAccount = {
@@ -193,7 +193,7 @@ export type AgentStatus = {
   accounts?: AgentAccount[];
   /** Sessions move to another account near a limit. Absent: this agent's sessions never do. */
   switchesAccounts?: boolean | null;
-  /** What this server can do for the agent now. Only from a server with the `agentAccounts` feature. */
+  /** What this server can do for the agent now. Without the `agentAccounts` feature it has `moveSession` at most. */
   can?: AgentAbility[];
   /** The sign-in that runs, or the last one that ended. */
   signIn?: AgentSignIn | null;
