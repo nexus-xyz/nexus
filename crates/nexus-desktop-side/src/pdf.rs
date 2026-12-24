@@ -394,11 +394,39 @@ fn unicode(glyph: &hayro::hayro_interpret::font::Glyph<'_>) -> Option<String> {
     }
 }
 
+/// How far above the baseline, in ems, a line's band reaches at most: past the tallest letters (0.72 em) and brackets
+/// (0.75 em), short of an accent's own extent (a breve or acute reaches 0.75 to 0.95 em).
+const BAND_ABOVE: f64 = 0.74;
+
+/// How far below the baseline, in ems, a line's band reaches at most: a descender (0.2 em) and a bracket (0.25 em).
+const BAND_BELOW: f64 = 0.22;
+
+/// The band `(top, bottom)` of an upright glyph on `baseline`, from its run's ink band: the ink band cut to
+/// `BAND_ABOVE` and `BAND_BELOW`, so an accent on one letter does not lift the tints of the whole line. Rotated or
+/// mirrored text keeps its ink band.
+fn line_band(place: Affine, baseline: f64, em: f64, top: f64, bottom: f64) -> (f64, f64) {
+    let [a, b, c, d, _, _] = place.as_coeffs();
+    let upright = b.abs() <= a.abs() * 1e-3 && c.abs() <= d.abs() * 1e-3 && a > 0. && d < 0.;
+    if !upright {
+        return (top, bottom);
+    }
+    let (cut_top, cut_bottom) = (
+        top.max(baseline - BAND_ABOVE * em),
+        bottom.min(baseline + BAND_BELOW * em),
+    );
+    // A run wholly outside the band (a raised mark) keeps its ink.
+    if cut_top < cut_bottom {
+        (cut_top, cut_bottom)
+    } else {
+        (top, bottom)
+    }
+}
+
 /// The boxes of a run's glyphs, placed by `props.transform * glyph.transform()` as hayro draws them, and their font
 /// size. Across, a glyph runs from its origin to its ink's right edge, so the gap a word space leaves stays a gap
 /// (TeX writes no space glyphs: it moves the next word along). A glyph without ink (a space) runs to the next glyph's
-/// origin. Up and down, every glyph of the run spans the run's ink, from its highest to its lowest point, so a line
-/// is one even band. A run with no outline ink (Type3 glyphs) takes a band of the glyph's unit square.
+/// origin. Up and down, every glyph of the run spans the run's ink, from its highest to its lowest point, cut to
+/// `line_band`, so a line is one even band that an accent does not lift. A run with no outline ink (Type3 glyphs) takes a band of the glyph's unit square.
 fn boxes(run: &GlyphRun<'_, '_>, transform: Affine) -> Vec<([f32; 4], f32)> {
     use hayro::hayro_interpret::font::Glyph;
     use hayro::hayro_interpret::kurbo::Shape;
@@ -434,6 +462,7 @@ fn boxes(run: &GlyphRun<'_, '_>, transform: Affine) -> Vec<([f32; 4], f32)> {
             let left = placed[n] * Point::ZERO;
             // Outlines are in units of 1/1000 em (`hayro_font::UNITS_PER_EM`).
             let em = placed[n].determinant().abs().sqrt() * 1000.;
+            let (top, bottom) = line_band(placed[n], left.y, em, top, bottom);
             let right = match (inks[n], placed.get(n + 1)) {
                 (Some(ink), _) => ink.x1,
                 (None, Some(next)) => (*next * Point::ZERO).x,
@@ -539,7 +568,8 @@ pub(crate) mod tests {
         for (n, stream) in streams.iter().enumerate() {
             objects.push(format!(
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {} 0 R \
-                 /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> {} >>",
+                 /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> \
+                 /F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >> {} >>",
                 4 + 2 * n,
                 if n == 0 { first } else { "" }
             ));
@@ -646,6 +676,49 @@ pub(crate) mod tests {
             "9 px to the em: {}",
             drawn.glyphs[0].em
         );
+    }
+
+    #[test]
+    fn the_tints_of_a_line_with_accented_capitals_share_the_band_of_a_plain_line() {
+        use crate::reader;
+        // Helvetica in WinAnsi (`/F2`), 20 pt at half a pixel per point (10 px to the em): a plain line, and a line
+        // whose letters carry accents (É and Ã reach about 0.93 em, a plain capital 0.72).
+        let stream = "BT /F2 20 Tf 72 700 Td (HelloDad) Tj ET BT /F2 20 Tf 72 600 Td (Hello\\311\\303d) Tj ET";
+        let drawn = draw(Arc::new(pdf_of(1, stream)), 1, 306., 1.).expect("the page draws");
+        let texts: String = drawn.glyphs.iter().map(|glyph| glyph.text.as_str()).collect();
+        assert_eq!(texts, "HelloDadHello\u{c9}\u{c3}d", "the accents read as letters");
+        let (plain, accented) = (&drawn.glyphs[..8], &drawn.glyphs[8..]);
+        let em = accented[0].em;
+        let baseline = (792. - 600.) * 0.5;
+        for glyph in accented {
+            assert_eq!(
+                glyph.rect[1], accented[0].rect[1],
+                "one top on the line: {}",
+                glyph.text
+            );
+            assert_eq!(
+                glyph.rect[3], accented[0].rect[3],
+                "one bottom on the line: {}",
+                glyph.text
+            );
+        }
+        assert!(
+            accented[0].rect[1] >= baseline - 0.75 * em,
+            "the accents' extent is left out of the band: {:?}",
+            accented[0].rect
+        );
+        // The tints of the plain line and of the accented one are the same height, and the accented glyphs still
+        // count as hits where their letter is.
+        let height = |boxes: &[[f32; 4]]| boxes[0][3] - boxes[0][1];
+        let tint = reader::line_boxes(accented, 0, accented.len() - 1);
+        let plain_tint = reader::line_boxes(plain, 0, plain.len() - 1);
+        assert_eq!(tint.len(), 1);
+        assert!(
+            (height(&tint) - height(&plain_tint)).abs() < 0.5,
+            "{tint:?} vs {plain_tint:?}"
+        );
+        let hit = reader::glyph_at(accented, accented[6].rect[0] + 1., baseline - 0.3 * em);
+        assert_eq!(hit, Some(6), "the Ã still hits on its letter");
     }
 
     /// A page of four stacked rows of plots, from 92 to 522 points down, and a caption under them.
