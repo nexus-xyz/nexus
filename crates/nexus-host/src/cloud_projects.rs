@@ -6,6 +6,11 @@
 //! says who the person is and which projects they are in, with the person's own sign-in. It gives no route that answers
 //! a secret's value to a person's computer, so a session here gets none.
 
+#![allow(
+    clippy::result_large_err,
+    reason = "a refusal is the protocol's error object, and one call makes one"
+)]
+
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -73,9 +78,12 @@ pub(crate) async fn change(signed: Signed, cloud: &str) -> Result<CloudChange, E
     })
 }
 
+/// Whose instructions a text is: the sign-in, the scope and the project.
+type Asked = (Option<String>, String, String);
+
 /// The last instructions of each project, for a start with no connection. Another sign-in never gets them.
 #[derive(Default)]
-pub(crate) struct Instructions(Mutex<HashMap<(Option<String>, String, String), String>>);
+pub(crate) struct Instructions(Mutex<HashMap<Asked, String>>);
 
 impl Instructions {
     /// What Nexus keeps for project `project`, asked now.
