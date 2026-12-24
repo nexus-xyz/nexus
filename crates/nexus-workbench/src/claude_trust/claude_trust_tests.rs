@@ -443,7 +443,10 @@ fn instructions_never_reach_outside_the_sessions_folder() {
 
 #[test]
 fn a_limited_launch_passes_the_instructions_on_and_a_trusted_one_does_not() {
-    let dir = folder(&[("CLAUDE.md", "Project rule one.")]);
+    let dir = folder(&[
+        ("CLAUDE.md", "Project rule one."),
+        (".claude/settings.json", HOOKS_AND_RULES),
+    ]);
     for (trusted, review) in [(None, false), (Some(false), false), (Some(true), true)] {
         let passed = launch(at(trusted, &dir, &dir, review), &[]).instructions;
         assert!(
