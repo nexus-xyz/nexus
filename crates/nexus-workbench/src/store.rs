@@ -1182,6 +1182,16 @@ impl Store {
         crate::project_links::read(&self.db, gateway)
     }
 
+    /// The links to any of `projects` (Gateway project ids) on Gateway `gateway` (its URL), in any organization
+    /// (`project_links::to_projects`).
+    pub fn project_links_to(
+        &self,
+        gateway: &str,
+        projects: &[String],
+    ) -> Result<Vec<crate::project_links::ProjectLink>> {
+        crate::project_links::to_projects(&self.db, gateway, projects)
+    }
+
     /// Replace `gateway`'s automatic links; manual ones stay (`project_links.rs`).
     pub fn set_project_links(
         &self,

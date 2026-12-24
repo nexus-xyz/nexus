@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use futures::channel::oneshot;
+use nexus_protocol::agents::{AgentsChanged, WatchAgentsArgs};
 use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::envelope::{CallId, SubId};
 use nexus_protocol::hello::{Limits, ServerKind};
@@ -93,6 +94,10 @@ pub(crate) enum Subject {
     },
     PullRequests {
         items: Items<PullRequestPush>,
+    },
+    Agents {
+        args: WatchAgentsArgs,
+        items: Items<AgentsChanged>,
     },
     Changes {
         args: WatchSessionChangesArgs,

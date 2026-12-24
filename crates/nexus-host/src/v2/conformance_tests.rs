@@ -46,7 +46,13 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-owner-only", GUEST),
     ("workspace-shared-extras", GUEST),
     ("workspace-extras-owner-only", GUEST),
+    ("delete-file-owner-only", GUEST),
     ("agent-work-owner-only", GUEST),
+    (
+        "agents",
+        "the host reads the agents of its own computer (agents_tests.rs plays them)",
+    ),
+    ("agent-accounts", "agent_accounts_tests.rs plays the sign-ins"),
     (
         "pull-request",
         "the code host is behind this computer's `gh` (`pull_requests_tests.rs` has a stand-in)",
@@ -304,7 +310,9 @@ impl Host {
     pub(super) fn new(token: &str) -> Host {
         let root = tempfile::tempdir().expect("a folder");
         std::fs::write(root.path().join(crate::files::CLOUD), "{}").expect("cloud.json");
-        let hub = Hub::new();
+        // No test starts the agents of the computer it runs on.
+        let mut hub = Hub::new();
+        hub.agents = super::agents_tests::none_installed();
         let host = Arc::new(HeadlessHost::new(
             None,
             root.path().to_path_buf(),
@@ -316,6 +324,7 @@ impl Host {
         let config = Config {
             scope: SCOPE.into(),
             terminal: true,
+            accounts: Some(root.path().join("accounts")),
             ..Config::default()
         };
         let workbench = Workbench::new(Store::in_memory().expect("store"), host.clone(), config).expect("workbench");
@@ -327,7 +336,7 @@ impl Host {
         let server = Server {
             api: Api::new(
                 workbench,
-                Arc::new(BareMachine(HeadlessMachine {
+                Arc::new(BareMachine::new(HeadlessMachine {
                     home: home.clone(),
                     host: host.clone(),
                 })),

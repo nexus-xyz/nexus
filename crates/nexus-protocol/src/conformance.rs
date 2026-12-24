@@ -22,6 +22,7 @@ use std::task::{Context, Poll, Waker};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::agents::AgentStatus;
 use crate::machines::Machine;
 use crate::rows::{Org, Project};
 
@@ -105,6 +106,9 @@ pub struct Setup {
     /// The person's cloud machines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub machines: Vec<Machine>,
+    /// The agents of the server.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<AgentStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<SetupStart>,
     /// The server is a computer's engine, with remote control on, and it opened the connection itself. The scenario is
@@ -615,6 +619,8 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "48-agent-asks",
     "49-start-request",
     "50-machines",
+    "51-agents",
+    "52-agent-accounts",
     "58-last-turn",
     "59-fork",
     "computer/01-connects-out",
@@ -674,6 +680,9 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "workspace/20-write-upload",
     "workspace/21-pull-requests",
     "workspace/22-extras-owner-only",
+    "workspace/26-watch-git",
+    "workspace/27-delete-file",
+    "workspace/28-delete-file-owner-only",
 ];
 
 /// Every scenario, from the crate itself. For a server in another repository, whose tests have no checkout of this one.

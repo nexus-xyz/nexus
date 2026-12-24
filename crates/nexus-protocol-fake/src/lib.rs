@@ -22,6 +22,7 @@
 )]
 
 mod agent_work;
+mod agents;
 mod calls;
 mod clock;
 mod computer;
@@ -46,6 +47,7 @@ mod workspace_calls;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use nexus_protocol::agents::AgentStatus;
 use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::conformance::{Received, Setup, SetupStart, SetupWorkspace, Target};
 use nexus_protocol::error::ErrorObject;
@@ -100,10 +102,11 @@ enum Follows {
         queue: Value,
         asks: (Value, Value),
     },
-    /// The changed files, and the list it sent last.
+    /// The changed files, and the list and the state of git it sent last.
     Changes {
         args: WatchSessionChangesArgs,
         sent: Vec<ChangedFile>,
+        git: Value,
     },
     Terminal(String),
     /// The person's organizations and projects, which stay as the setup has them.
@@ -111,6 +114,8 @@ enum Follows {
     Projects(projects::Told),
     /// The person's cloud machines.
     Machines,
+    /// The agents of the server.
+    Agents,
     /// The rows a filter takes, and each row it sent last, by id.
     Sessions {
         filter: WatchSessionsArgs,
@@ -169,6 +174,9 @@ pub struct FakeServer {
     orgs: Vec<Org>,
     projects: Vec<Project>,
     machines: Vec<Machine>,
+    agents: Vec<AgentStatus>,
+    /// The sign-ins of agents so far.
+    sign_ins: u32,
     /// By the project's id.
     kept_projects: BTreeMap<String, project_settings::Kept>,
     /// By id.
@@ -244,7 +252,10 @@ impl FakeServer {
                 Feature::Folders,
                 Feature::Projects,
                 Feature::NoProject,
+                Feature::DeleteFile,
                 Feature::Machines,
+                Feature::Agents,
+                Feature::AgentAccounts,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
@@ -325,6 +336,7 @@ impl FakeServer {
                 Follows::Terminal(terminal) => json!({"session": watch.session, "terminal": terminal}),
                 Follows::Account
                 | Follows::Machines
+                | Follows::Agents
                 | Follows::Projects(_)
                 | Follows::Sessions { .. }
                 | Follows::PullRequests { .. } => json!({}),
@@ -408,6 +420,7 @@ impl Target for FakeServer {
         self.orgs.clone_from(&setup.orgs);
         self.projects.clone_from(&setup.projects);
         self.machines.clone_from(&setup.machines);
+        self.agents.clone_from(&setup.agents);
         self.connects_out = setup.connects_out;
         for start in &setup.sessions {
             let row = start.row.as_object().cloned().unwrap_or_else(Map::new);

@@ -124,6 +124,21 @@ pub const CODES: &[CodeInfo] = &[
         "invalid_request_error",
         "The repository could not be cloned. The message has git's reason.",
     ),
+    code(
+        "sign_in_running",
+        "invalid_request_error",
+        "A sign-in of this agent runs already. Cancel it first.",
+    ),
+    code(
+        "sign_in_not_open",
+        "invalid_request_error",
+        "The agent's sign-in is over.",
+    ),
+    code(
+        "no_reset_left",
+        "invalid_request_error",
+        "The account has no reset to use.",
+    ),
     code("name_taken", "invalid_request_error", "Another session has this name."),
     code(
         "engine_signed_out",

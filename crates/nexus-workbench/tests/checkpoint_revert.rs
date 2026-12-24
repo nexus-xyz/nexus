@@ -4,6 +4,7 @@ use crate::support;
 
 use std::path::{Path, PathBuf};
 
+use nexus_workbench::WentBack;
 use nexus_workbench::event::ThreadStatus;
 use support::*;
 
@@ -59,7 +60,7 @@ async fn delayed_checkpoint(preview: bool) {
     })
     .await;
     assert!(s.workbench.changed_turns(&lead.id).await.unwrap_or_default().is_empty());
-    // The held snapshot excludes this file. Preview counts it; revert removes it, after the ref is published.
+    // The held snapshot excludes this file. Nothing shows whose it is, so both name it, after the ref is published.
     let later = repo.join("later.txt");
     std::fs::write(&later, "after the snapshot").unwrap_or_else(|e| panic!("{e}"));
     let mut revert = Box::pin(async {
@@ -75,8 +76,9 @@ async fn delayed_checkpoint(preview: bool) {
     );
     assert!(later.exists(), "files stay untouched while the checkpoint is held");
     drop(gate);
-    assert_eq!(revert.await, Ok(1));
-    assert_eq!(later.exists(), preview);
+    let stayed = vec!["later.txt".to_owned()];
+    assert_eq!(revert.await, Ok(WentBack { files: 0, stayed }));
+    assert!(later.exists());
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
