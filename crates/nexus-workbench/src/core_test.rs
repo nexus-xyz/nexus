@@ -236,6 +236,22 @@ impl PlayedSession {
         StatusHeld(self.live.status_lock())
     }
 
+    /// Gives the agent's run the tokens that it has in the app. They are the test's own.
+    pub fn holds_tokens(&self) -> [String; 2] {
+        let grant = crate::orchestra::Grant::new();
+        let tokens = [grant.token.clone(), grant.send_token.clone()];
+        self.live.state().grant = Some(grant);
+        tokens
+    }
+
+    /// The agent runs an app action with its own tool. Answers what the tool says.
+    pub async fn runs_action(&self, action: &str, args: &Value) -> Value {
+        let call = Map::from_iter([("id".to_owned(), action.into()), ("args".to_owned(), args.clone())]);
+        crate::orchestra::actions::call(&self.workbench, &self.id, None, "do_app_action", &call)
+            .await
+            .unwrap_or_default()
+    }
+
     /// The agent takes back what it asked in `request_id`.
     pub fn withdraws(&self, request_id: &str) -> Result<()> {
         let request_id = request_id.to_owned();

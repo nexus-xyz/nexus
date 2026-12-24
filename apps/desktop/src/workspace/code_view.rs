@@ -2865,8 +2865,8 @@ impl Workspace {
             Some(block @ Block::Approval { input, .. }) if special_tool(block) == Some(QUESTION_TOOL) => {
                 self.render_question(view, input, palette, cx)
             }
-            Some(block @ Block::Approval { input, .. }) if special_tool(block) == Some(PLAN_TOOL) => {
-                self.render_plan(view, input, palette, cx)
+            Some(block @ Block::Approval { request_id, input, .. }) if special_tool(block) == Some(PLAN_TOOL) => {
+                self.render_plan(view, request_id, input, palette, cx)
             }
             approval => {
                 if !matches!(approval, Some(Block::Approval { .. }))

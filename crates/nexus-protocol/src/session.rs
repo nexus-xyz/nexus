@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::envelope::Push;
 use crate::error::ErrorObject;
+use crate::requests::{SessionAction, SessionRequest, SessionRequests};
 use crate::rows::{Org, Project, SessionRow};
 use crate::turns::{OpenPrompt, Turn};
 use crate::wire::{Seq, Time};
@@ -121,6 +122,13 @@ pub struct SessionLive {
     /// it changes. Absent: the server does not say, and the row's `queued` only counts them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<Vec<QueuedMessage>>,
+    /// What the agent asks the person for beside its prompts, the oldest first. A server that sends it also sends
+    /// `sessionRequests` when it changes. Absent: the server does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<Vec<SessionRequest>>,
+    /// What the agent changed in the app that can still be undone. It comes with `requests`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<SessionAction>>,
 }
 
 /// A message that waits for its turn. Whoever may read the session may read it.
@@ -195,6 +203,7 @@ pub enum SessionPush {
     Live(SessionLive),
     Delta(SessionDelta),
     Queue(SessionQueue),
+    Requests(SessionRequests),
     Lagged(Lagged),
     Ended(SubscriptionEnded),
 }
@@ -208,6 +217,7 @@ impl SessionPush {
             "sessionLive" => SessionPush::Live(serde_json::from_value(payload)?),
             "sessionDelta" => SessionPush::Delta(serde_json::from_value(payload)?),
             "sessionQueue" => SessionPush::Queue(serde_json::from_value(payload)?),
+            "sessionRequests" => SessionPush::Requests(serde_json::from_value(payload)?),
             "lagged" => SessionPush::Lagged(serde_json::from_value(payload)?),
             "subscriptionEnded" => SessionPush::Ended(serde_json::from_value(payload)?),
             _ => return Ok(None),

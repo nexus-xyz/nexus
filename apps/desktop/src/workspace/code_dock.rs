@@ -1401,6 +1401,7 @@ impl Workspace {
     pub(super) fn render_plan(
         &self,
         view: &CodeView,
+        request: &str,
         input: &Value,
         palette: Palette,
         cx: &mut Context<Self>,
@@ -1409,6 +1410,7 @@ impl Workspace {
             transcript::prose(crate::external_link::text_view(body).selectable(true), palette).into_any_element()
         });
         let card = PlanCard {
+            request,
             name: &self.asking_agent(),
             plan: plan_of(input),
             body,

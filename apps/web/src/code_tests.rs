@@ -56,6 +56,8 @@ fn press(selector: &'static str, server: &mut Server, cx: &mut VisualTestContext
     let at = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} is not drawn"));
+    // A press on a card counts once it has been up a moment.
+    cx.executor().advance_clock(std::time::Duration::from_millis(400));
     cx.simulate_click(at.center(), Modifiers::default());
     server.settle(cx);
     draw(cx);

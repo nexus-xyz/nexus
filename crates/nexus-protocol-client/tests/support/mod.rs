@@ -100,6 +100,7 @@ impl Watching {
                     SessionPush::Live(live) => ("sessionLive", json!(live)),
                     SessionPush::Delta(delta) => ("sessionDelta", json!(delta)),
                     SessionPush::Queue(queue) => ("sessionQueue", json!(queue)),
+                    SessionPush::Requests(requests) => ("sessionRequests", json!(requests)),
                     SessionPush::Lagged(lagged) => ("lagged", json!(lagged)),
                     // The client gives an end as `Ended`, never as a push.
                     SessionPush::Ended(ended) => panic!("an end came as a push: {ended:?}"),
