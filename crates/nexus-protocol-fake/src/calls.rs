@@ -35,6 +35,8 @@ const OFFERED: &[&str] = &[
     "getProjectSettings",
     "updateProject",
     "removeProject",
+    "getEngineSettings",
+    "updateEngineSettings",
     "signInEngine",
     "listSessions",
     "watchSessions",
@@ -278,6 +280,7 @@ impl FakeServer {
             "getSessionConnection" => self.session_connection(args),
             "listFolders" => self.list_folders(args),
             "getProjectSettings" => self.project_settings(args),
+            "getEngineSettings" => self.engine_settings(args),
             _ => self.read_workspace(name, args, after),
         }
     }
@@ -500,6 +503,7 @@ impl FakeServer {
             "addProject" => self.add_project(args),
             "changeMachine" => self.change_machine(args, after),
             "updateProject" => self.update_project(args),
+            "updateEngineSettings" => self.update_engine_settings(args),
             "removeProject" => self.remove_project(args),
             "uploadAttachment" => self.upload(args),
             "createSession" => self.create_session(args, after),

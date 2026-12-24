@@ -29,6 +29,7 @@ pub mod cloud;
 pub mod cloud_browser;
 pub mod cloud_history;
 pub mod cloud_tools;
+mod engine_settings;
 pub mod files;
 pub mod gateway;
 pub mod git_push;
@@ -474,6 +475,12 @@ pub async fn serve_locked(
     if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
         workbench.set_hooks(source);
     }
+    // The settings the person's apps share. The folders of the command line win until one of the apps changes them.
+    if let (Some(options), Some(file)) = (local.as_ref(), local::settings()) {
+        let settings = engine_settings::EngineSettings::new(file.clone(), home.clone());
+        settings.start(&workbench, options);
+        host.set_settings(settings);
+    }
     // The person's own shells, which no agent sees.
     let shells = {
         let machine = machine.clone();
@@ -585,7 +592,7 @@ pub async fn serve_locked(
             if local.is_some()
                 && let Some(relay) = &relay
             {
-                if let Some(settings) = local::watch_settings() {
+                if let Some(settings) = local::settings().cloned() {
                     let path = {
                         let machine = machine.clone();
                         move || nexus_workbench::api::Machine::tool_path(machine.as_ref())
@@ -1020,6 +1027,7 @@ mod tests {
             reviews: None,
             idle_exit: local::IDLE_EXIT,
             app_program: None,
+            settings: None,
         });
         let app = build_host(
             &local,
@@ -1048,6 +1056,7 @@ mod tests {
             reviews: None,
             idle_exit: local::IDLE_EXIT,
             app_program: None,
+            settings: None,
         });
         let (plain, lock) = service_auth(&mode, &mut paths, |_| Ok(None))
             .await
@@ -1139,6 +1148,7 @@ mod tests {
             reviews: None,
             idle_exit: local::IDLE_EXIT,
             app_program: None,
+            settings: None,
         });
         assert_eq!(
             subsession_config(&local, None).orchestration,

@@ -26,6 +26,7 @@ mod calls;
 mod clock;
 mod computer;
 mod engine;
+mod engine_settings;
 mod extras;
 mod lists;
 mod machines;
@@ -164,6 +165,8 @@ pub struct FakeServer {
     kept_projects: BTreeMap<String, project_settings::Kept>,
     /// By id.
     clones: BTreeMap<String, ProjectClone>,
+    /// `None`: the person changed none.
+    settings: Option<nexus_protocol::engine_settings::EngineSettings>,
     /// The tools that wait for an app.
     ui_waits: Vec<UiWait>,
     limits: Limits,
@@ -234,6 +237,7 @@ impl FakeServer {
                 Feature::Projects,
                 Feature::NoProject,
                 Feature::Machines,
+                Feature::EngineSettings,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {

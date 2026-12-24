@@ -136,6 +136,8 @@ The server answers:
   `listProjects`. An engine that lists it also offers `cloneProject`.
 - A server lists `noProject` when `resolveSessionStart` and `createSession` take an intent with no `project`.
 - A server lists `machines` when it offers `watchMachines` and `changeMachine`.
+- An engine lists `engineSettings` when it offers `getEngineSettings` and `updateEngineSettings`. It lists it only to an
+  app on the same computer, and only when it knows where the person's settings are.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -180,6 +182,14 @@ Local engine:
 - With `projects`, that app also clones a repository into a new folder with `cloneProject`, and the clone becomes a project.
   The call answers when the clone starts. Follow the clone by its `id` in `watchProjects`, to `done` or `failed`.
   Credentials in the address are used for the clone, and no answer or push has them.
+- With `engineSettings`, that app also reads the person's settings of the engine with `getEngineSettings`, and changes
+  them with `updateEngineSettings`: subsessions, worktrees, hooks and conversations from other tools.
+  - The apps on the computer share these settings. A change keeps every setting that the call leaves out, so no app loses
+    a change of another one. An app reads them again when it shows them: the engine sends no push for a change.
+  - The engine makes the whole change or none of it. `param` names the field that it refuses, such as
+    `worktrees.branchPrefix`. The change applies to new sessions at once.
+  - A hook is a shell command that runs as the person. So Gateway relays neither call, and an engine on a server or a
+    cloud machine offers neither.
 - An engine that starts with no app connected reads the sign-in and settings the Nexus app saved on that computer.
   It only reads them. A sign-in from a connected app replaces it.
 - A change of organization applies to new sessions only.
@@ -216,6 +226,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `getProjectSettings` | A project's name, whether it is pinned or archived, and its setup script. | engine | none | internal |
 | `updateProject` | Renames a project, pins it, archives it, or changes its setup script. | engine | none | internal |
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
+| `getEngineSettings` | What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools. | engine | none | internal |
+| `updateEngineSettings` | Changes some of these settings. It keeps every setting that the call leaves out. | engine | none | internal |
 | `watchAccount` | Organizations and projects, then each change. | Gateway | `org.read` | beta |
 | `watchMachines` | The person's cloud machines, then each change. | Gateway | none | internal |
 | `changeMachine` | Wakes a cloud machine, puts it to sleep, or keeps it awake. | Gateway | none | internal |

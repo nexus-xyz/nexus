@@ -3,6 +3,7 @@
 // limit and does not merge waiting deltas: a queue fills by message count only.
 import type { Json, JsonObject, Received, Setup, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { changeAgentWork, readAgentWork } from "./fake-agent-work";
+import { FakeEngineSettings } from "./fake-engine-settings";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { FakeMachines } from "./fake-machines";
 import { FakeProjects, projectsChange, type Told } from "./fake-projects";
@@ -59,6 +60,8 @@ const INTERNAL = new Set([
   "getProjectSettings",
   "updateProject",
   "removeProject",
+  "getEngineSettings",
+  "updateEngineSettings",
   "signInEngine",
   "watchMachines",
   "changeMachine",
@@ -101,6 +104,7 @@ const CHANGES_STATE = new Set([
   "changeMachine",
   "updateProject",
   "removeProject",
+  "updateEngineSettings",
   "sendSessionMessage",
   "changeQueuedMessage",
   "answerSessionPrompt",
@@ -155,6 +159,8 @@ const REQUIRED: Record<string, string[]> = {
   getProjectSettings: ["project"],
   updateProject: ["project"],
   removeProject: ["project"],
+  getEngineSettings: [],
+  updateEngineSettings: [],
   signInEngine: ["gateway", "token", "org"],
   listSessions: [],
   watchSessions: [],
@@ -428,6 +434,7 @@ export class FakeServer implements Target {
   private account: Pick<Setup, "orgs" | "projects"> = {};
   private projects = new FakeProjects([]);
   private machines = new FakeMachines([]);
+  private settings = new FakeEngineSettings();
   private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
@@ -447,6 +454,7 @@ export class FakeServer implements Target {
     this.account = { orgs: setup.orgs ?? [], projects: setup.projects ?? [] };
     this.projects = new FakeProjects(setup.projects ?? []);
     this.machines = new FakeMachines(setup.machines ?? []);
+    this.settings = new FakeEngineSettings();
     this.connectsOut = setup.connectsOut ?? false;
     for (const session of setup.sessions ?? []) this.add(session);
   }
@@ -641,7 +649,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings"],
       limits: this.limits,
       now: this.now(),
     };
@@ -844,6 +852,8 @@ export class FakeServer implements Target {
         return this.projects.folders(args);
       case "getProjectSettings":
         return this.projects.settings(args.project);
+      case "getEngineSettings":
+        return this.settings.now();
       case "getProjectCommands":
         return this.commands.of(this.namedProject(args));
       case "readTaskOutput":
@@ -869,6 +879,7 @@ export class FakeServer implements Target {
     if (name === "changeMachine") return this.changeMachine(args, after);
     if (name === "updateProject") return this.projects.update(args);
     if (name === "removeProject") return this.projects.remove(args);
+    if (name === "updateEngineSettings") return this.settings.update(args);
     if (name === "setProjectCommands") return this.commands.set(this.namedProject(args), args.commands);
     const session = this.session(args.session);
     const sessionId = String(args.session);

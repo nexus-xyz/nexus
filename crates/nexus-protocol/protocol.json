@@ -255,6 +255,42 @@
       }
     },
     {
+      "name": "getEngineSettings",
+      "summary": "What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "engineSettings",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/EngineSettings"
+      }
+    },
+    {
+      "name": "updateEngineSettings",
+      "summary": "Changes some of these settings. It keeps every setting that the call leaves out.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "engineSettings",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/UpdateEngineSettingsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/EngineSettings"
+      }
+    },
+    {
       "name": "watchAccount",
       "summary": "Organizations and projects, then each change.",
       "level": "beta",
@@ -2757,6 +2793,33 @@
       ],
       "description": "A value to pick, and its name for people."
     },
+    "CleanupChange": {
+      "type": "object",
+      "properties": {
+        "merged": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "archived": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "idleDays": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "From 1 to 365. 0: never."
+        }
+      },
+      "description": "As in [`WorktreeCleanup`]."
+    },
     "ClientFrame": {
       "anyOf": [
         {
@@ -3281,6 +3344,31 @@
       ],
       "x-nexus-open": true
     },
+    "EngineSettings": {
+      "type": "object",
+      "properties": {
+        "subsessions": {
+          "$ref": "#/$defs/SubsessionSettings"
+        },
+        "worktrees": {
+          "$ref": "#/$defs/WorktreeSettings"
+        },
+        "hooks": {
+          "$ref": "#/$defs/HookSettings"
+        },
+        "localHistory": {
+          "type": "boolean",
+          "description": "The person lets the apps on this computer show conversations from other coding tools. An organization can lock\nthis: the app that shows them applies the lock."
+        }
+      },
+      "required": [
+        "subsessions",
+        "worktrees",
+        "hooks",
+        "localHistory"
+      ],
+      "description": "The settings as they apply now: a setting that the person never changed has its default."
+    },
     "EntryKind": {
       "type": "string",
       "enum": [
@@ -3382,7 +3470,8 @@
         "nestedSessions",
         "projects",
         "noProject",
-        "machines"
+        "machines",
+        "engineSettings"
       ],
       "x-nexus-open": true
     },
@@ -3943,6 +4032,149 @@
         "agent"
       ],
       "description": "The session that handed its work to another one, as it was then."
+    },
+    "Hook": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "It changes with the hook's event or command."
+        },
+        "event": {
+          "$ref": "#/$defs/HookEvent"
+        },
+        "command": {
+          "type": "string",
+          "description": "A shell command. It runs as the person."
+        },
+        "timeoutSecs": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The engine ends a command that runs longer."
+        }
+      },
+      "required": [
+        "id",
+        "event",
+        "command",
+        "timeoutSecs"
+      ]
+    },
+    "HookChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "add"
+            },
+            "event": {
+              "$ref": "#/$defs/HookEvent"
+            },
+            "command": {
+              "type": "string"
+            },
+            "timeoutSecs": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0,
+              "description": "From 1 to 600. Absent: the default."
+            }
+          },
+          "required": [
+            "kind",
+            "event",
+            "command"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "replace"
+            },
+            "hook": {
+              "type": "string"
+            },
+            "event": {
+              "$ref": "#/$defs/HookEvent"
+            },
+            "command": {
+              "type": "string"
+            },
+            "timeoutSecs": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0,
+              "description": "From 1 to 600. Absent: the default."
+            }
+          },
+          "required": [
+            "kind",
+            "hook",
+            "event",
+            "command"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "remove"
+            },
+            "hook": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "hook"
+          ]
+        }
+      ],
+      "description": "A change of one hook. The other hooks stay."
+    },
+    "HookEvent": {
+      "type": "string",
+      "enum": [
+        "turnFinished",
+        "needsYou",
+        "settled",
+        "snoozed",
+        "archived",
+        "checkFailed"
+      ],
+      "x-nexus-open": true
+    },
+    "HookSettings": {
+      "type": "object",
+      "properties": {
+        "hooks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Hook"
+          }
+        },
+        "locked": {
+          "type": "boolean",
+          "description": "The organization turned hooks off: none runs, and no app can change them."
+        }
+      },
+      "required": [
+        "hooks",
+        "locked"
+      ],
+      "description": "The commands that run on this computer when something happens in a session."
     },
     "Hunk": {
       "type": "object",
@@ -8483,6 +8715,124 @@
       ],
       "description": "`subscriptionEnded`: the server ended one subscription and keeps the connection open. Drop its state, and do\nnot watch again unless the person asks. Codes: `access_revoked`, `session_deleted`, and any code an app does not\nknow."
     },
+    "SubsessionSettings": {
+      "type": "object",
+      "properties": {
+        "on": {
+          "type": "boolean",
+          "description": "The agent of a new session can start others. A session that runs keeps what it has."
+        },
+        "firstStart": {
+          "$ref": "#/$defs/SubsessionStart"
+        },
+        "runsOn": {
+          "$ref": "#/$defs/StartPlace",
+          "description": "Where a subsession runs when its project says nothing else."
+        },
+        "otherAgents": {
+          "type": "boolean",
+          "description": "A subsession can run another agent than its parent."
+        },
+        "otherProjects": {
+          "type": "boolean",
+          "description": "A subsession can run in another project."
+        },
+        "agents": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "Each agent, and whether a session can start it."
+        },
+        "commandWakes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The times that watched commands can wake a session before the person writes again. Absent: no limit."
+        }
+      },
+      "required": [
+        "on",
+        "firstStart",
+        "runsOn",
+        "otherAgents",
+        "otherProjects",
+        "agents"
+      ],
+      "description": "The sessions that an agent starts."
+    },
+    "SubsessionStart": {
+      "type": "string",
+      "enum": [
+        "ask",
+        "new",
+        "here"
+      ],
+      "x-nexus-open": true
+    },
+    "SubsessionsChange": {
+      "type": "object",
+      "properties": {
+        "on": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "firstStart": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubsessionStart"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runsOn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartPlace"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "otherAgents": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "otherProjects": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "agents": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "Only the agents to change."
+        },
+        "commandWakes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "From 1 to 1000. 0: no limit."
+        }
+      },
+      "description": "As in [`SubsessionSettings`]."
+    },
     "TaskChange": {
       "oneOf": [
         {
@@ -9194,6 +9544,54 @@
         "sub"
       ]
     },
+    "UpdateEngineSettingsArgs": {
+      "type": "object",
+      "properties": {
+        "subsessions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubsessionsChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "worktrees": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorktreesChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hooks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HookChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "localHistory": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "idempotencyKey"
+      ],
+      "description": "Each absent field keeps what it has. The engine refuses the whole change or makes all of it."
+    },
     "UpdateProjectArgs": {
       "type": "object",
       "properties": {
@@ -9593,6 +9991,111 @@
         "remove"
       ],
       "x-nexus-open": true
+    },
+    "WorktreeCleanup": {
+      "type": "object",
+      "properties": {
+        "merged": {
+          "type": "boolean",
+          "description": "After the session's pull request merged."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "After the session was archived."
+        },
+        "idleDays": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "After this many days with no activity. Absent: never."
+        }
+      },
+      "required": [
+        "merged",
+        "archived"
+      ],
+      "description": "The worktrees that go away by themselves. One with work that is nowhere else always stays."
+    },
+    "WorktreeFolder": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "chosen": {
+          "type": "boolean",
+          "description": "The person chose it. False: it is the default."
+        }
+      },
+      "required": [
+        "path",
+        "chosen"
+      ]
+    },
+    "WorktreeSettings": {
+      "type": "object",
+      "properties": {
+        "folder": {
+          "$ref": "#/$defs/WorktreeFolder",
+          "description": "Where the worktrees of new sessions go. Older worktrees stay where they are."
+        },
+        "reviews": {
+          "$ref": "#/$defs/WorktreeFolder",
+          "description": "The same, for a session that reviews a pull request."
+        },
+        "branchPrefix": {
+          "type": "string",
+          "description": "What the names of new branches start with. It can be empty."
+        },
+        "cleanup": {
+          "$ref": "#/$defs/WorktreeCleanup"
+        }
+      },
+      "required": [
+        "folder",
+        "reviews",
+        "branchPrefix",
+        "cleanup"
+      ]
+    },
+    "WorktreesChange": {
+      "type": "object",
+      "properties": {
+        "folder": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A full path. A blank one is the default folder."
+        },
+        "reviews": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A full path. A blank one is the default folder."
+        },
+        "branchPrefix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cleanup": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CleanupChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "description": "As in [`WorktreeSettings`]."
     },
     "WriteSessionFileAnswer": {
       "type": "object",

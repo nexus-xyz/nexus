@@ -27,6 +27,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nexus_desktop_core::settings_file::SettingsFile;
 use tokio::sync::watch;
 
 use crate::files::Paths;
@@ -72,7 +73,10 @@ pub fn set_subsessions_source(source: fn() -> nexus_workbench::Subsessions) {
 }
 
 pub(crate) fn subsessions() -> Option<nexus_workbench::Subsessions> {
-    std::sync::OnceLock::get(&SUBSESSIONS).map(|read| read())
+    match std::sync::OnceLock::get(&SUBSESSIONS) {
+        Some(read) => Some(read()),
+        None => settings().map(|settings| settings.load().subsessions()),
+    }
 }
 
 static DESKTOP_SECRETS: std::sync::OnceLock<fn(&std::path::Path) -> PathBuf> = std::sync::OnceLock::new();
@@ -124,6 +128,8 @@ pub struct Options {
     /// The app's own binary, which serves the built-in Nexus server with `--mcp` ([`crate::app_relay`]). None: the
     /// agents get no built-in server.
     pub app_program: Option<PathBuf>,
+    /// The settings that the apps on this computer share (`settings.json`). None: those the binary set, if any.
+    pub settings: Option<PathBuf>,
 }
 
 impl Options {
@@ -141,6 +147,7 @@ impl Options {
             ("--worktrees", &self.worktrees),
             ("--reviews", &self.reviews),
             ("--app-program", &self.app_program),
+            ("--settings", &self.settings),
         ] {
             if let Some(dir) = dir {
                 args.push(flag.to_string());
@@ -171,6 +178,7 @@ impl Options {
             reviews: flag("--reviews").map(PathBuf::from),
             idle_exit,
             app_program: flag("--app-program").map(PathBuf::from),
+            settings: flag("--settings").map(PathBuf::from),
         })
     }
 
@@ -228,6 +236,9 @@ pub fn main(args: &[String]) -> i32 {
             return 2;
         }
     };
+    if let Some(path) = options.settings.clone() {
+        follow_settings(path);
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -301,17 +312,33 @@ pub(crate) fn own_account() -> Option<Arc<dyn crate::own_account::Source>> {
     OWN_ACCOUNT.get().cloned()
 }
 
-/// The app's settings for the pull request watch: the app's binary sets them before [`main`]. Without them the service
-/// watches none.
-static WATCH_SETTINGS: std::sync::OnceLock<Arc<dyn crate::pull_watch::WatchSettings>> = std::sync::OnceLock::new();
+/// The settings that the service shares with the app: the app's binary sets them before [`main`], and any other app
+/// names them with `--settings`. Without them the service watches no pull request, and offers no `engineSettings`.
+static SETTINGS: std::sync::OnceLock<SettingsFile> = std::sync::OnceLock::new();
 
-/// Sets how the service reads and changes the pull request watch's settings, once, before [`main`].
-pub fn set_watch_settings(settings: Arc<dyn crate::pull_watch::WatchSettings>) {
-    let _ = WATCH_SETTINGS.set(settings);
+/// Sets the settings that the service reads and changes, once, before [`main`].
+pub fn set_settings(settings: SettingsFile) {
+    let _ = SETTINGS.set(settings);
 }
 
-pub(crate) fn watch_settings() -> Option<Arc<dyn crate::pull_watch::WatchSettings>> {
-    WATCH_SETTINGS.get().cloned()
+pub(crate) fn settings() -> Option<&'static SettingsFile> {
+    // Called as OnceLock::get: the desktop API inventory reads a method named get as a Gateway call.
+    std::sync::OnceLock::get(&SETTINGS)
+}
+
+/// Runs the service with the settings at `path`, for an app whose binary set nothing: subsessions, hooks and the agents'
+/// switches come from there, as with the Nexus app's own.
+fn follow_settings(path: PathBuf) {
+    set_hooks(Arc::new(nexus_desktop_core::hooks::FromSettings {
+        path: path.clone(),
+        notifier: None,
+    }));
+    let file = SettingsFile { path };
+    set_antigravity_sandbox(Arc::new({
+        let file = file.clone();
+        move || file.load().antigravity_sandboxed()
+    }));
+    set_settings(file);
 }
 
 /// Settings › Agents › Antigravity's Sandbox switch, as the app's binary reads it before [`main`] (its settings.json).
@@ -342,6 +369,7 @@ mod tests {
             reviews: None,
             idle_exit: Duration::from_secs(90),
             app_program: Some("/Applications/Nexus.app/Contents/MacOS/nexus-desktop".into()),
+            settings: Some("/c/settings.json".into()),
         };
         assert_eq!(Options::from_args(&options.to_args()), Ok(options.clone()));
         let paths = options.paths();

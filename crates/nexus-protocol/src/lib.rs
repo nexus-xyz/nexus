@@ -17,6 +17,7 @@
 //! - [`agent_work`]: the agent's tasks, its context, its connection, and the files and the folder it works on.
 //! - [`extras`]: large saves, a session's pull requests and its project's commands.
 //! - [`facts`]: small facts of rows, prompts and streamed text.
+//! - [`engine_settings`]: what the person set for the engine of their computer.
 //! - [`folders`]: the folders of the engine's computer.
 //! - [`machines`]: the cloud machines that sessions run on.
 //! - [`project_settings`]: a project's name, its place in the list and its setup script.
@@ -32,6 +33,7 @@ pub mod args;
 pub mod compat;
 pub mod conformance;
 pub mod details;
+pub mod engine_settings;
 pub mod envelope;
 pub mod error;
 pub mod extras;

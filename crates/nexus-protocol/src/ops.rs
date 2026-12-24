@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 
 use crate::agent_work::*;
 use crate::args::*;
+use crate::engine_settings::*;
 use crate::extras::*;
 use crate::folders::*;
 use crate::machines::*;
@@ -146,6 +147,7 @@ const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
 const PROJECTS: Option<&str> = Some("projects");
 const MACHINES: Option<&str> = Some("machines");
+const ENGINE_SETTINGS: Option<&str> = Some("engineSettings");
 const TERMINALS: Option<&str> = Some("terminals");
 const SESSION_CARDS: Option<&str> = Some("sessionCards");
 const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
@@ -203,6 +205,14 @@ operations! {
     /// Takes a project off the list and archives its sessions. Its folder stays.
     RemoveProject = "removeProject" (RemoveProjectArgs => Empty) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: true, pushes: []
+    }
+    /// What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools.
+    GetEngineSettings = "getEngineSettings" (Empty => EngineSettings) {
+        scope: None, level: Internal, servers: Engine, feature: ENGINE_SETTINGS, changes_state: false, pushes: []
+    }
+    /// Changes some of these settings. It keeps every setting that the call leaves out.
+    UpdateEngineSettings = "updateEngineSettings" (UpdateEngineSettingsArgs => EngineSettings) {
+        scope: None, level: Internal, servers: Engine, feature: ENGINE_SETTINGS, changes_state: true, pushes: []
     }
     /// Organizations and projects, then each change.
     WatchAccount = "watchAccount" (Empty => WatchAnswer) {

@@ -1035,6 +1035,7 @@ mod tests {
             reviews: None,
             idle_exit: Duration::from_secs(60),
             app_program: Some("desktop".into()),
+            settings: None,
         });
         let mut features = vec![];
         let custom = data.join("custom-store");

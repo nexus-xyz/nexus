@@ -104,6 +104,7 @@ open_enum! {
         Projects = "projects",
         NoProject = "noProject",
         Machines = "machines",
+        EngineSettings = "engineSettings",
     }
 }
 
