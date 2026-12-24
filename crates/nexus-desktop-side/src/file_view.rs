@@ -56,6 +56,7 @@ mod pdf_notes_list;
 mod pdf_outline;
 mod pdf_passages;
 mod pdf_peek;
+mod pdf_save_copy;
 mod pdf_smart_zoom;
 mod pdf_tiles;
 mod pdf_toolbar;
