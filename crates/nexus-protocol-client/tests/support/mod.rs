@@ -21,10 +21,13 @@ use serde_json::{Map, Value, json};
 
 /// The scenarios this target does not play: a subscription to a list, or work that an app does for the agent. Take a
 /// name out when it does.
-const NOT_YET: [&str; 7] = [
+const NOT_YET: [&str; 10] = [
     "session-list",
     "account",
     "session-details",
+    "nested-sessions",
+    "agents",
+    "agent-accounts",
     "tools-list",
     "ui-prompt",
     "ui-ends",
@@ -102,6 +105,7 @@ impl Watching {
                     SessionPush::Live(live) => ("sessionLive", json!(live)),
                     SessionPush::Delta(delta) => ("sessionDelta", json!(delta)),
                     SessionPush::Queue(queue) => ("sessionQueue", json!(queue)),
+                    SessionPush::Requests(requests) => ("sessionRequests", json!(requests)),
                     SessionPush::Lagged(lagged) => ("lagged", json!(lagged)),
                     // The client gives an end as `Ended`, never as a push.
                     SessionPush::Ended(ended) => panic!("an end came as a push: {ended:?}"),

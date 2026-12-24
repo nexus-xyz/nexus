@@ -582,7 +582,7 @@ mod tests {
         };
         assert_eq!(
             choose(&asked, &Value::Null, false, None, true).mode,
-            PermissionMode::Default
+            PermissionMode::Auto
         );
         let saved = json!({"agentModes": {"opencode": "acceptEdits"}});
         assert_eq!(

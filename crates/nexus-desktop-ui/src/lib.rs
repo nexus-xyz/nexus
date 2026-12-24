@@ -6,7 +6,9 @@
 pub mod actions;
 pub mod appearance;
 pub mod art_glass;
+pub mod artifact_refs;
 pub mod assets;
+pub mod attachments;
 pub mod badge;
 pub mod bounds;
 pub mod buttons;
@@ -44,6 +46,7 @@ pub mod glass;
 mod gpui_view_reuse_tests;
 pub mod i18n;
 pub mod kit_theme;
+pub mod library;
 pub mod logo;
 #[cfg(not(target_family = "wasm"))]
 pub mod machine_view;
@@ -88,6 +91,7 @@ pub mod title_fade;
 pub mod tokens;
 pub mod tooltip;
 pub mod usage_donut;
+pub mod usage_summary;
 pub mod where_fit;
 pub mod window_head;
 pub mod zoom;

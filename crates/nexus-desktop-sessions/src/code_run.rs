@@ -202,6 +202,8 @@ pub enum CodeEvent {
     Streamed,
     /// The engine told of new events in this session (`session_logs.rs`): only its open view reads again.
     SessionLog(String),
+    /// The engine told a change of the list of sessions (`session_list.rs`): only the list is read again.
+    SessionList,
     /// Session `thread_id`'s turn ended: a Keep updated share of it is shared again (`session_share.rs`).
     TurnEnded(String),
     /// An agent changed the app through an app action: a notice names its session, with Undo (`archive.rs`).
@@ -417,6 +419,7 @@ mod related_sessions;
 pub mod secret_request;
 mod service_handoff;
 mod session_drafts;
+mod session_list;
 pub mod session_logs;
 mod session_requests;
 mod team_sessions;

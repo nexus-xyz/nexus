@@ -13,6 +13,27 @@ pub const EVENT: &str = "cloud:codex";
 /// The page OpenAI's device sign-in names, when Codex printed none.
 const DEFAULT_LINK: &str = "https://auth.openai.com/codex/device";
 
+/// Why the sign-in ended, in Nexus's own words: the screens show these as they are ([`told`]).
+const EXPIRED: &str = "The ChatGPT code expired before it was entered. Start the session again for a new code.";
+const DECLINED: &str =
+    "ChatGPT wasn't connected: the sign-in was declined in the browser. Start the session again for a new code.";
+const NO_CODEX: &str = "Codex is not installed on this cloud machine.";
+/// It ended some other way. Codex's own line can follow, for the log only.
+const UNFINISHED: &str = "The ChatGPT sign-in did not finish.";
+
+/// What a person reads when a start failed with `error`, when the sign-in ended it: never Codex's raw line. None: the
+/// start failed on something else.
+pub fn told(error: &str) -> Option<&'static str> {
+    [EXPIRED, DECLINED, NO_CODEX]
+        .into_iter()
+        .find(|line| *line == error)
+        .or_else(|| {
+            error
+                .starts_with(UNFINISHED.trim_end_matches('.'))
+                .then_some(UNFINISHED)
+        })
+}
+
 /// How long a code lasts when Codex does not say.
 const CODE_MINUTES: u64 = 15;
 
@@ -152,11 +173,7 @@ pub(super) async fn follow(
             let left = limit.saturating_sub(started.elapsed());
             if left.is_zero() {
                 let _ = child.kill().await;
-                return Err(fail(
-                    emit,
-                    machine,
-                    "The ChatGPT code expired. Start the session again.",
-                ));
+                return Err(fail(emit, machine, EXPIRED));
             }
             // Short reads, so an end of the session is seen within a second.
             let line = match tokio::time::timeout(left.min(Duration::from_secs(1)), lines.next_line()).await {
@@ -167,7 +184,7 @@ pub(super) async fn follow(
             match reader.feed(&line) {
                 Some(Said::SignedIn) => signed_in = true,
                 Some(Said::Missing) => {
-                    return Err(fail(emit, machine, "Codex is not installed on this cloud machine."));
+                    return Err(fail(emit, machine, NO_CODEX));
                 }
                 Some(Said::Code { code, link, minutes }) => {
                     let expires_at = now_ms() + (minutes * 60_000) as i64;
@@ -197,12 +214,11 @@ fn unfinished(last: &str) -> String {
         .iter()
         .any(|word| lower.contains(word))
     {
-        "ChatGPT wasn't connected: the sign-in was declined in the browser. Start the session again for a new code."
-            .into()
+        DECLINED.into()
     } else if lower.contains("expired") {
-        "The ChatGPT code expired before it was entered. Start the session again for a new code.".into()
+        EXPIRED.into()
     } else if last.is_empty() {
-        "The ChatGPT sign-in did not finish.".into()
+        UNFINISHED.into()
     } else {
         format!("The ChatGPT sign-in did not finish: {last}")
     }

@@ -688,10 +688,23 @@ impl Workspace {
                 pushed_at: None,
             });
             // A start in a project goes back to it, as the person had it.
+            // The Gateway projects may not be read yet (just after a restart): the project keeps its id and the start's
+            // repository, so the start sent again still names it (#2820).
             if let Some(project) = start.run.project_id() {
+                let repo = self.cloud_ui.repo.clone();
                 self.cloud_ui.project = self
                     .gateway_view(cx)
-                    .and_then(|view| view.in_project(None, Some(project)));
+                    .and_then(|view| view.in_project(None, Some(project)))
+                    .or_else(|| {
+                        Some(super::cloud_default::InProject {
+                            id: project.to_string(),
+                            name: repo
+                                .as_ref()
+                                .map_or_else(|| project.to_string(), |repo| repo.name.clone()),
+                            keys: repo.iter().filter_map(super::repo_groups::cloud_repo_key).collect(),
+                            repo,
+                        })
+                    });
                 self.cloud_ui.run_picked = true;
             }
         } else {

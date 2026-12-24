@@ -15,6 +15,8 @@ export type AccountChanged = {
   removedProjects?: string[];
 };
 
+export type AccountState = "signedIn" | "apiKey" | "signedOut" | "unknown" | (string & {});
+
 export type ActionTier = "read" | "reversible" | "confirm" | (string & {});
 
 export type AddProjectArgs = {
@@ -51,9 +53,62 @@ export type Against = {
   id: string;
 };
 
+export type AgentAbility = "signIn" | "addAccount" | "deviceCode" | "signOut" | "startOn" | "switchAccounts" | "useReset" | (string & {});
+
+/** An account that an agent can run on. */
+export type AgentAccount = {
+  /** As in the `account` of `configureSession`. Empty: the agent's own sign-in. */
+  id: string;
+  state: AccountState;
+  email?: string | null;
+  /** The plan that it is on, for people, such as `Claude Max`. */
+  plan?: string | null;
+  /** New sessions start on it while it has room. */
+  starts?: boolean;
+  /** No session moves to it near a limit. */
+  skipped?: boolean;
+  limits?: PlanLimit[];
+  /** When the agent's maker reported `limits`. Absent: the server does not know. */
+  limitsAt?: Time | null;
+  /** Resets that the person can use to clear the limits now. */
+  resets?: PlanResets | null;
+  /** Why the server could not read the account or its limits, for people. */
+  problem?: string | null;
+  /** When the sign-in ends, and the person must sign in again. */
+  endsAt?: Time | null;
+};
+
+/** What the person changes of an agent. An empty `account` is the agent's own. */
+export type AgentChange = {
+  kind: "startOn";
+  account: string;
+} | {
+  kind: "switchAccounts";
+  on: boolean;
+} | {
+  kind: "skipAccount";
+  account: string;
+  skip: boolean;
+} | {
+  kind: "signOut";
+  account: string;
+} | {
+  kind: "useReset";
+  account: string;
+};
+
 /** One time that the agent typed. It says what the agent sent, not that a command ran. */
 export type AgentInput = {
   text: string;
+};
+
+export type AgentInstall = {
+  state: InstallState;
+  version?: string | null;
+  /** The shell command that installs it, as its maker gives it. Absent when it is installed. */
+  command?: string | null;
+  /** Why it does not answer, for people. */
+  problem?: string | null;
 };
 
 /** An agent the person can pick, and its models. */
@@ -62,6 +117,55 @@ export type AgentModels = {
   agent: string;
   name: string;
   models: Model[];
+};
+
+/** One sign-in of an agent. An agent has one at a time. */
+export type AgentSignIn = {
+  id: string;
+  /** The account that it signs in. Absent: a new one, until it is signed in. */
+  account?: string | null;
+  mode: SignInMode;
+  state: SignInState;
+  /** The page to sign in on. It is always one of the agent's maker. */
+  link?: string | null;
+  /** The agent opened the page itself, in the browser of the server's computer. Else the app opens `link`. */
+  opened?: boolean;
+  /** The code that the person types on the page, in `deviceCode` mode. */
+  code?: string | null;
+  /** When `code` ends. */
+  codeEndsAt?: Time | null;
+  /** The page can show a code that the person gives back, with `continueAgentSignIn`. */
+  takesCode?: boolean;
+  /** What the agent said last, for people. After `failed`: why. */
+  message?: string | null;
+};
+
+/** An agent as the server has it. */
+export type AgentStatus = {
+  /** As in a session's `agent`. */
+  agent: string;
+  /** Its name, for people, such as `Claude Code`. */
+  name: string;
+  /** The plan that its accounts are on, for people, such as `Claude`. Absent: it runs on no plan of its own. */
+  plan?: string | null;
+  install: AgentInstall;
+  /** The server reads the agent and its accounts now. Until it is done, the rest is what it read before. */
+  checking?: boolean;
+  /** When the server last read it. Absent: it did not yet, so `install` and `accounts` say nothing. */
+  checkedAt?: Time | null;
+  /** The agent's own account comes first. */
+  accounts?: AgentAccount[];
+  /** Sessions move to another account near a limit. Absent: this agent's sessions never do. */
+  switchesAccounts?: boolean | null;
+  /** What this server can do for the agent now. Only from a server with the `agentAccounts` feature. */
+  can?: AgentAbility[];
+  /** The sign-in that runs, or the last one that ended. */
+  signIn?: AgentSignIn | null;
+};
+
+/** `agentsChanged`: every agent, each time. Replace what you have. */
+export type AgentsChanged = {
+  agents: AgentStatus[];
 };
 
 export type AnswerSessionPromptArgs = {
@@ -106,6 +210,90 @@ export type AppAction = {
     [key: string]: unknown;
   };
 };
+
+/** The app action that an agent wants to run. */
+export type AskedAction = {
+  /** The action's id, such as `session.delete`. */
+  action: string;
+  /** What the app asks, such as "Delete “Fix the build”?". */
+  question: string;
+  /** What the action does, in one line. */
+  detail: string;
+  /** With `schedule.enable`: the schedule that `approve` turns on. Show all of it: it is what the person agrees to. */
+  schedule?: AskedSchedule | null;
+};
+
+export type AskedOverlap = "skip" | "queue" | "allow" | (string & {});
+
+/** A schedule that an agent wants to turn on, as it would run. */
+export type AskedSchedule = {
+  id: string;
+  title: string;
+  /** The message that each run starts with. */
+  prompt: string;
+  agent: string;
+  /** `null`: the agent's default model. */
+  model?: string | null;
+  mode: string;
+  /** Who pays, by the id that a start takes as `provider`. */
+  provider: string;
+  /** Each run works in a new git worktree. */
+  worktree: boolean;
+  /** The repository of that worktree, in a project that holds many. */
+  repo?: string | null;
+  when: AskedTimes;
+  /** The first run once it is on. Absent: no time starts it. */
+  nextRunAt?: Time | null;
+  /** That run in the time zone of the schedule, in words. */
+  nextRun?: string | null;
+  maxRunsPerDay: number;
+  /** A run that was missed starts later. */
+  catchUp: boolean;
+  /** A call to its web address starts it too. */
+  webhook: boolean;
+  overlap: AskedOverlap;
+  /** A run stops after so many minutes. Absent: no limit. */
+  timeoutMinutes?: number | null;
+};
+
+/** The session that an agent wants to start. */
+export type AskedStart = {
+  title: string;
+  /** The new session's first message. */
+  prompt: string;
+  agent: string;
+  /** `null`: the agent's default model. */
+  model?: string | null;
+  /** What the new agent may do on its own, such as `plan`. */
+  mode: string;
+  /** Who pays, by the id that a start takes as `provider`: `nexus` or `subscription:claude:own`. */
+  provider?: string | null;
+  /** The name of the project that it starts in. */
+  project: string;
+  /** It starts in another project than the session that asks. */
+  crossProject?: boolean;
+  /** Where it starts when `new` names no `place`. Absent: on this computer, and the answer may name no place. */
+  place?: StartPlace | null;
+  /** `new` may name `cloud`. */
+  cloud?: boolean;
+  /** The answer may have `remember`. */
+  canRemember?: boolean;
+  /** The number of the pull request that the new session reviews. */
+  review?: number | null;
+};
+
+/** When a schedule runs. */
+export type AskedTimes = {
+  kind: AskedTimesKind;
+  /** With `interval`: the minutes from one run to the next. */
+  minutes?: number | null;
+  /** With `weekly`: the days, from 0 for Sunday to 6 for Saturday. */
+  days?: number[];
+  /** With `weekly`: the minute of the day. */
+  minute?: number | null;
+};
+
+export type AskedTimesKind = "interval" | "weekly" | "manual" | (string & {});
 
 /** Who the connection acts for, and when its token ends. */
 export type Auth = {
@@ -155,6 +343,14 @@ export type Call = {
   args?: {
     [key: string]: unknown;
   };
+};
+
+export type ChangeAgentArgs = {
+  /** As in [`WatchAgentsArgs`]. */
+  machine?: string | null;
+  agent: string;
+  change: AgentChange;
+  idempotencyKey: string;
 };
 
 export type ChangeQueuedMessageArgs = {
@@ -208,6 +404,13 @@ export type ChangedFile = {
   /** Lines removed. */
   removed: number;
   binary?: boolean;
+};
+
+export type CheckAgentsArgs = {
+  /** As in [`WatchAgentsArgs`]. */
+  machine?: string | null;
+  /** Only this agent. Absent: all of them. */
+  agent?: string | null;
 };
 
 /** A value to pick, and its name for people. */
@@ -283,6 +486,14 @@ export type ConfigureSessionArgs = {
   account?: string | null;
   /** Whether the agent may start sessions of its own. */
   orchestration?: boolean | null;
+  idempotencyKey: string;
+};
+
+export type ContinueAgentSignInArgs = {
+  /** As in [`WatchAgentsArgs`]. */
+  machine?: string | null;
+  signIn: string;
+  step: SignInStep;
   idempotencyKey: string;
 };
 
@@ -406,7 +617,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "agents" | "agentAccounts" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -483,6 +694,10 @@ export type GetSessionAnswer = {
   row: SessionRow;
   prompts: OpenPrompt[];
   turn?: Turn | null;
+  /** What the agent asks the person for beside its prompts, as in `sessionLive`. Absent: the server does not say. */
+  requests?: SessionRequest[] | null;
+  /** What the agent changed in the app that can still be undone, as in `sessionLive`. */
+  actions?: SessionAction[] | null;
 };
 
 export type GetSessionChangesAnswer = {
@@ -593,6 +808,8 @@ export type Hunk = {
    */
   lines: string[];
 };
+
+export type InstallState = "installed" | "missing" | "unknown" | (string & {});
 
 /** `lagged`: the server ended this subscription because the app fell behind. Watch again from `after`. */
 export type Lagged = {
@@ -791,8 +1008,13 @@ export type ListSessionsArgs = {
   state?: SessionState[];
   /** `true`: only archived rows. `false`: only rows not archived. Absent: both. */
   archived?: boolean | null;
-  /** Each row has its `details`. Only for a server with the `sessionDetails` feature. */
+  /** Each row has its `details`. Only for a server with the `sessionDetails` feature, or in a list with `within`. */
   details?: boolean;
+  /**
+   * Only this session and every one below it, each with its `parent`. Only for a server with the `nestedSessions`
+   * feature.
+   */
+  within?: string | null;
   /** The `next` of the page before. */
   cursor?: string | null;
   /** At most 200. */
@@ -929,6 +1151,23 @@ export type PlaceChoice = {
 
 export type PlaceKind = "cloud" | "local" | "server" | (string & {});
 
+/** One limit of a plan. */
+export type PlanLimit = {
+  /** For people, such as `Weekly`. */
+  label: string;
+  /** The models that it covers. Empty: the whole plan. */
+  models?: string[];
+  /** From 0 to 100. */
+  usedPercent: number;
+  resetsAt?: Time | null;
+};
+
+export type PlanResets = {
+  available: number;
+  /** When the first one expires. */
+  expiresAt?: Time | null;
+};
+
 /** A project. On an engine, a local project is a folder. */
 export type Project = {
   id: string;
@@ -1052,10 +1291,7 @@ export type QueuedMessage = {
   /** The id its turn will have. `changeQueuedMessage` takes it as `message`. */
   turn: string;
   text: string;
-  /**
-   * It waits until a person lets it go: a person held it, or in a chat the answer before it was
-   * stopped or failed.
-   */
+  /** It waits until a person lets it go: a person held it, or the turn before it was stopped or failed. */
   held: boolean;
   /** Why the server could not start it, such as a limit that was reached. It is `held` then. */
   error?: ErrorObject | null;
@@ -1322,6 +1558,19 @@ export type ServerInfo = {
 
 export type ServerKind = "gateway" | "engine" | (string & {});
 
+/** A change that a session's agent made in the app and that can still be undone. */
+export type SessionAction = {
+  /** `undoSessionAction` takes it. */
+  run: string;
+  /** The action's id, such as `session.archive`. */
+  action: string;
+  /** What the agent did, such as "archived 2 sessions". */
+  text: string;
+  at: Time;
+  /** The undo is gone after this time. */
+  until: Time;
+};
+
 export type SessionArgs = {
   session: string;
 };
@@ -1353,6 +1602,8 @@ export type SessionDelta = {
 
 /** More facts about a session. A field that is absent, false or 0 does not apply. */
 export type SessionDetails = {
+  /** The id that its cloud machine itself gives it. Only in a list with `within`. `id` is its name in every call. */
+  machineSession?: string | null;
   status: SessionStatus;
   /** Who pays, by the id that a start takes as `provider`: `nexus`, `subscription:claude:own` or a saved provider. */
   provider: string;
@@ -1457,6 +1708,13 @@ export type SessionLive = {
    * it changes. Absent: the server does not say, and the row's `queued` only counts them.
    */
   queue?: QueuedMessage[] | null;
+  /**
+   * What the agent asks the person for beside its prompts, the oldest first. A server that sends it also sends
+   * `sessionRequests` when it changes. Absent: the server does not say.
+   */
+  requests?: SessionRequest[] | null;
+  /** What the agent changed in the app that can still be undone. It comes with `requests`. */
+  actions?: SessionAction[] | null;
 };
 
 export type SessionMerge = {
@@ -1487,15 +1745,25 @@ export type SessionQueue = {
   queue: QueuedMessage[];
 };
 
+/** One request to the person. `answerSessionRequest` answers it by its `id`. */
+export type SessionRequest = {
+  id: string;
+  kind: SessionRequestKind;
+  /** With `startSession`: the session that the agent wants to start. */
+  start?: AskedStart | null;
+  /** With `runAction`: the action that the agent wants to run. */
+  action?: AskedAction | null;
+};
+
 /** The person's answer. The first three answer a request to start a session, the last two a request to run an action. */
 export type SessionRequestAnswer = {
   kind: "new";
   /** Where: `computer` or `cloud`. Absent: the place that the request names. */
-  place?: StartPlace2 | null;
+  place?: StartPlace | null;
   /** Do the same for each later request in this project. */
   remember?: boolean;
   /** With `remember`: where those start. */
-  later?: StartPlace2 | null;
+  later?: StartPlace | null;
 } | {
   kind: "here";
   /** Do the same for each later request in this project. */
@@ -1506,6 +1774,20 @@ export type SessionRequestAnswer = {
   kind: "approve";
 } | {
   kind: "decline";
+};
+
+export type SessionRequestKind = "startSession" | "runAction" | (string & {});
+
+/**
+ * What a session's agent waits for the person to answer, and what it changed in the app that can still be undone.
+ * Whoever may read the session may read it. Only the person's app may answer or undo.
+ */
+export type SessionRequests = {
+  session: string;
+  /** The requests that wait, the oldest first. */
+  requests: SessionRequest[];
+  /** The changes that `undoSessionAction` can take back, the oldest first. */
+  actions: SessionAction[];
 };
 
 /** One session, as lists and `getSession` give it. */
@@ -1575,7 +1857,7 @@ export type SessionRow = {
  * caller's own. To start exactly what a preview showed, send its values as the intent.
  */
 export type SessionStart = {
-  where: StartPlace;
+  where: StartPlace2;
   agent: StartText;
   /** `null`: the agent's default model. */
   model: StartText;
@@ -1644,11 +1926,31 @@ export type SetProjectCommandsArgs = {
 /** A chat beside a session. */
 export type SideChat = {
   id: string;
+  /** The id that its cloud machine itself gives it, as in the details of a session. */
+  machineSession?: string | null;
   status: SessionStatus;
   updatedAt: Time;
   /** As on a row. */
   attentionAt?: Time | null;
   limited?: Limited | null;
+};
+
+export type SignInAgentAnswer = {
+  /** The `id` of the agent's `signIn`. */
+  signIn: string;
+};
+
+export type SignInAgentArgs = {
+  /** As in [`WatchAgentsArgs`]. */
+  machine?: string | null;
+  agent: string;
+  /** The account to sign in, or to sign in again. Empty or absent: the agent's own. */
+  account?: string | null;
+  /** Adds an account. It takes no `account`. */
+  new?: boolean;
+  /** Absent: the server picks what works on its computer. */
+  mode?: SignInMode | null;
+  idempotencyKey: string;
 };
 
 /** Whose account the engine works for from now on. */
@@ -1659,6 +1961,20 @@ export type SignInEngineArgs = {
   token: string;
   /** The organization's slug, or its id when it has no slug. New sessions belong to it. */
   org: string;
+};
+
+export type SignInMode = "browser" | "deviceCode" | (string & {});
+
+export type SignInState = "starting" | "waiting" | "reading" | "done" | "noPlan" | "duplicate" | "cancelled" | "timedOut" | "failed" | (string & {});
+
+/** What the person does in a sign-in that is not final. */
+export type SignInStep = {
+  kind: "code";
+  code: string;
+} | {
+  kind: "deviceCode";
+} | {
+  kind: "cancel";
 };
 
 /** What a tree of sessions may spend, and what it spent when that stopped it. */
@@ -1734,13 +2050,13 @@ export type StartIntent = {
   attachments?: string[];
 };
 
+export type StartPlace = "computer" | "cloud" | "agent" | (string & {});
+
 /** Where the session runs, and where that value came from. */
-export type StartPlace = {
+export type StartPlace2 = {
   value: Place;
   from: StartSource;
 };
-
-export type StartPlace2 = "computer" | "cloud" | "agent" | (string & {});
 
 export type StartSource = "asked" | "project" | "person" | "policy" | "default" | (string & {});
 
@@ -2051,6 +2367,14 @@ export type Wake = {
   reason: string;
 };
 
+export type WatchAgentsArgs = {
+  /**
+   * The machine whose agents these are, as in a session's `where.machine`. Gateway needs it. An engine has only the
+   * agents of its own computer, and takes none.
+   */
+  machine?: string | null;
+};
+
 /** The answer to every `watch…` call: the new subscription's number. */
 export type WatchAnswer = {
   sub: number;
@@ -2082,8 +2406,13 @@ export type WatchSessionsArgs = {
   state?: SessionState[];
   /** `true`: only archived rows. `false`: only rows not archived. Absent: both. */
   archived?: boolean | null;
-  /** Each row has its `details`. Only for a server with the `sessionDetails` feature. */
+  /** Each row has its `details`. Only for a server with the `sessionDetails` feature, or in a list with `within`. */
   details?: boolean;
+  /**
+   * Only this session and every one below it, each with its `parent`. Only for a server with the `nestedSessions`
+   * feature.
+   */
+  within?: string | null;
 };
 
 export type WatchTerminalAnswer = {
@@ -2169,6 +2498,16 @@ export interface Operations {
   removeProject: { args: RemoveProjectArgs; answer: Empty };
 
   watchAccount: { args: Empty; answer: WatchAnswer };
+
+  watchAgents: { args: WatchAgentsArgs; answer: WatchAnswer };
+
+  checkAgents: { args: CheckAgentsArgs; answer: Empty };
+
+  signInAgent: { args: SignInAgentArgs; answer: SignInAgentAnswer };
+
+  continueAgentSignIn: { args: ContinueAgentSignInArgs; answer: Empty };
+
+  changeAgent: { args: ChangeAgentArgs; answer: Empty };
 
   listSessions: { args: ListSessionsArgs; answer: ListSessionsAnswer };
 
@@ -2440,6 +2779,70 @@ export const OPERATIONS = [
     ]
   },
   {
+    "name": "watchAgents",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agents",
+    "idempotencyKey": false,
+    "pushes": [
+      "agentsChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "checkAgents",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agents",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "signInAgent",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentAccounts",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "continueAgentSignIn",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentAccounts",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "changeAgent",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentAccounts",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
     "name": "listSessions",
     "level": "stable",
     "scope": "sessions.read",
@@ -2506,6 +2909,7 @@ export const OPERATIONS = [
       "sessionLive",
       "sessionDelta",
       "sessionQueue",
+      "sessionRequests",
       "lagged",
       "subscriptionEnded"
     ]
@@ -3214,6 +3618,8 @@ export interface Pushes {
 
   sessionQueue: SessionQueue;
 
+  sessionRequests: SessionRequests;
+
   lagged: Lagged;
 
   subscriptionEnded: SubscriptionEnded;
@@ -3221,6 +3627,8 @@ export interface Pushes {
   sessionsChanged: SessionsChanged;
 
   accountChanged: AccountChanged;
+
+  agentsChanged: AgentsChanged;
 
   sessionChanges: SessionChanges;
 
@@ -3275,6 +3683,21 @@ export const ERROR_CODES = [
     "code": "start_refused",
     "type": "invalid_request_error",
     "meaning": "The caller may not use this value for a new session. `param` names the field."
+  },
+  {
+    "code": "sign_in_running",
+    "type": "invalid_request_error",
+    "meaning": "A sign-in of this agent runs already. Cancel it first."
+  },
+  {
+    "code": "sign_in_not_open",
+    "type": "invalid_request_error",
+    "meaning": "The agent's sign-in is over."
+  },
+  {
+    "code": "no_reset_left",
+    "type": "invalid_request_error",
+    "meaning": "The account has no reset to use."
   },
   {
     "code": "name_taken",

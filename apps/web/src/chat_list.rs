@@ -202,7 +202,7 @@ impl NexusWeb {
                 .into_any_element()
         });
         let row = if chat.kind == SessionKind::Code {
-            session_rows::row(sb, chat, menu.is_some(), more, palette)
+            focusable(session_rows::row(sb, chat, menu.is_some(), more, palette), palette)
         } else {
             // The list can hear of a new answer after the chat does.
             let answering = chat.mark == Mark::Running || (chat.open && self.open().streaming.is_some());
@@ -215,7 +215,7 @@ impl NexusWeb {
             chat_rows::chat_row(sb, &summary, chat.open, answering, menu.is_some(), more, true, palette)
         };
         let (opens, tab, asks) = (id.clone(), id.clone(), id.clone());
-        let row = focusable(row, palette)
+        let row = row
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 let modifiers = event.modifiers();
                 if modifiers.control || modifiers.platform {

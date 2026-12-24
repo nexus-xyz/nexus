@@ -133,6 +133,9 @@ pub const ASLEEP: &str = "Asleep";
 /// wake, not as a new machine.
 pub const WAKING: &str = "Waking the machine";
 
+/// The step a wake says while the machine still goes to sleep: it can wake only after that.
+pub const STOPPING: &str = "Waiting for it to finish going to sleep";
+
 /// The step a start says while it waits out an error that heals (a 502, a sandbox still starting, a lost network).
 pub const RECONNECTING: &str = "Reconnecting";
 
@@ -2925,6 +2928,16 @@ impl Inner {
         }
     }
 
+    /// `steps` once Gateway answered with the machine's state. The app can close while a machine starts, and the state it
+    /// saved then still says so at the next launch: a machine that runs, with no wake or create under way, is only
+    /// reconnected to.
+    fn steps_for(steps: Steps, live: &Live, state: &ProviderState) -> Steps {
+        match steps {
+            Steps::Start if *state == ProviderState::Ready && !live.waking() => Steps::Quiet,
+            other => other,
+        }
+    }
+
     /// Says a step of a connect, unless the connect is a reconnect to a running machine ([`Steps::Quiet`]).
     fn step(&self, steps: Steps, id: &str, step: CloudStep, detail: &str) {
         if steps != Steps::Quiet {
@@ -2950,6 +2963,10 @@ impl Inner {
                 return;
             };
             match progress {
+                Progress::Stopping => {
+                    inner.step(Steps::Wake, &machine_id, CloudStep::Start, STOPPING);
+                    inner.set_state(&machine_id, CloudState::Stopping, None, None);
+                }
                 Progress::Waking => {
                     inner.step(Steps::Wake, &machine_id, CloudStep::Start, WAKING);
                     inner.set_state(&machine_id, CloudState::Starting, None, None);
@@ -2995,6 +3012,7 @@ impl Inner {
         }
         self.still(owner)?;
         self.check_state(owner, id, live, &machine.machine())?;
+        let steps = Self::steps_for(steps, live, &machine.machine().state);
         let mut online = machine.host_online == Some(true) && machine.state == "ready";
         if machine.state != "ready" {
             let progress = self.progress_of(owner, id, steps);
@@ -3116,6 +3134,7 @@ impl Inner {
         let machine = found.machine();
         self.still(owner)?;
         self.check_state(owner, id, &live, &machine)?;
+        let steps = Self::steps_for(steps, &live, &machine.state);
         // A reconnect can outlive the local build. Stop before SSH and agent setup if its host is gone.
         let source = self.env.source();
         local_host::check(&source)

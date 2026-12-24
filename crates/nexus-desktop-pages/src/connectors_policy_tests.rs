@@ -317,6 +317,90 @@ fn reopening_checks_the_current_writes_without_cancelling_a_switch_review(cx: &m
 }
 
 #[gpui_kit::test]
+fn a_saved_write_without_detail_wraps_its_full_id_in_narrow_settings(cx: &mut TestAppContext) {
+    use gpui_kit::{VisualTestContext, px, size};
+    let (page, gateway, window) = fixture(cx);
+    *gateway.version.lock().unwrap() = Some("\"current\"".into());
+    settle_refresh(&gateway, "available", true, cx);
+    // The drawer slides in: measure it at rest.
+    cx.update(|cx| cx.set_reduce_motion(true));
+    page.update(cx, |page, cx| {
+        page.open = Some("github".into());
+        let saved = page.chat_editor.saved.as_mut().unwrap();
+        saved
+            .operations
+            .insert(("github".into(), "retired_operation_".repeat(8)));
+        cx.notify();
+    });
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_resize(size(px(320.), px(2400.)));
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    let caption = visual.debug_bounds("saved-write-caption").expect("retained write");
+    assert!(caption.right() <= px(320.), "{caption:?}");
+    assert!(caption.size.height > px(40.), "{caption:?}");
+    assert!(
+        visual.debug_bounds("listed-write-count").is_none(),
+        "No count without verified writes"
+    );
+}
+
+#[gpui_kit::test]
+fn refresh_requires_a_new_detail_before_an_operation_can_change(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture(cx);
+    *gateway.version.lock().unwrap() = Some("\"one\"".into());
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, cx| {
+        page.open = Some("github".into());
+        page.load(cx);
+    });
+    answer(
+        gateway.take("/v1/tenants/me"),
+        json!({"permissions":["policy.manage"]}),
+        cx,
+    );
+    answer(
+        gateway.take("/v1/connectors"),
+        json!({"connectors":[{"name":"github","offered":true,"operations":[{"name":"save"}]}]}),
+        cx,
+    );
+    answer(
+        gateway.take("/v1/policies/connectors"),
+        json!({"connectors":[availability("available")]}),
+        cx,
+    );
+    answer(
+        gateway.take("/v1/policies/chat-writes"),
+        json!({"enabled":true,"default":false,"operations":[{"connector":"github","operation":"retired"},{"connector":"other","operation":"keep"}]}),
+        cx,
+    );
+    let detail = gateway.take("/v1/connectors/github");
+    detail
+        .answer
+        .send(Err(nexus_client::error::Transport::Other("offline".into()).into()))
+        .unwrap();
+    cx.run_until_parked();
+    page.update(cx, |page, cx| {
+        assert!(matches!(page.abilities.get("github"), Some(Load::Failed(_))));
+        page.select_writes("github", &["save".into()], true, cx);
+        page.review_chat(Some("github"), cx);
+        assert!(page.chat_editor.review.is_none());
+        page.select_writes("github", &["retired".into()], false, cx);
+        page.review_chat(Some("github"), cx);
+        let review = page
+            .chat_editor
+            .review
+            .as_ref()
+            .expect("an existing permission can be revoked without granting another");
+        assert!(review.added.is_empty());
+        assert_eq!(review.removed, [("github".to_owned(), "retired".to_owned())]);
+        assert_eq!(
+            review.body["operations"],
+            json!([{"connector":"other","operation":"keep"}])
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn an_older_catalog_cannot_restore_a_removed_service(cx: &mut TestAppContext) {
     let (page, gateway, _window) = fixture_on(super::Side::Mine, cx);
     answer(gateway.take("/v1/tenants/me"), json!({"permissions":[]}), cx);
@@ -721,6 +805,8 @@ fn a_preview_explains_the_saved_access_in_narrow_settings(cx: &mut TestAppContex
     use gpui_kit::{VisualTestContext, px, size};
     let (page, gateway, window) = fixture(cx);
     settle_refresh(&gateway, "available", true, cx);
+    // The drawer slides in: measure it at rest.
+    cx.update(|cx| cx.set_reduce_motion(true));
     page.update(cx, |page, cx| {
         let Load::Ready(items) = &mut page.catalog else {
             panic!("catalog")
@@ -802,4 +888,38 @@ fn successful_policy_changes_refresh_the_catalog_access_in_both_directions(cx: &
         });
     }
     assert!(gateway.pending.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_organization_drawer_survives_a_reload_and_escape_keeps_typed_teams(cx: &mut TestAppContext) {
+    let (page, gateway, window) = fixture(cx);
+    settle_refresh(&gateway, "available", true, cx);
+    cx.update_window(window, |_, window, cx| {
+        page.update(cx, |page, cx| {
+            let card = page.org_groups()[0].1[0].clone();
+            page.toggle(&card, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    page.update(cx, |page, cx| {
+        page.load(cx);
+        assert!(matches!(page.drawer_card("github"), Some(None)));
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| assert_eq!(page.open.as_deref(), Some("github")));
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, cx| {
+        assert!(matches!(page.drawer_card("github"), Some(Some(_))));
+        page.review_access("github".into(), "enabled_for_all", cx);
+        assert!(page.access_review.is_some());
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window, "escape");
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| {
+        assert!(page.open.is_none());
+        assert!(page.access_review.is_none());
+        assert!(page.inputs.contains_key("github|teams"));
+    });
 }

@@ -310,8 +310,8 @@ fn open(host: &Arc<TestHost>, root: &std::path::Path, resume_cut_turns: bool) ->
     Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// A message that waited behind a turn when the host stopped is sent after the restart, once. A host that does not
-/// resume cut turns drops it and says so.
+/// A message that waited behind a turn when the host stopped follows the resumed turn after the restart, once. With a
+/// host that does not resume cut turns it waits for the person.
 #[tokio::test]
 async fn a_message_queued_at_a_restart_follows_the_resumed_turn_once() {
     for resume in [true, false] {
@@ -370,9 +370,12 @@ async fn a_message_queued_at_a_restart_follows_the_resumed_turn_once() {
             assert_eq!(logged, 1, "sent again from its row, not logged again");
             assert!(!dropped(&events));
         } else {
-            wait_for(&next, &id, dropped).await;
             tokio::time::sleep(Duration::from_millis(200)).await;
-            assert!(!read(&next.events(&id, 0).expect("events")));
+            let events = next.events(&id, 0).expect("events");
+            assert!(!read(&events) && !dropped(&events));
+            let rows: Vec<_> = events.iter().map(|e| (e.seq, e.at, e.event.clone())).collect();
+            let waiting = nexus_workbench::queued_delivery::Queue::of(&rows).waiting;
+            assert_eq!(waiting, [(seq, "after the restart".to_string())]);
         }
         let before = next.events(&id, 0).expect("events").len();
         next.shutdown().await;
@@ -1758,11 +1761,10 @@ async fn relays_codex_approvals() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// The person queues two messages during a Codex turn and presses Stop: only the turn under way stops, and the first
-/// queued message runs as the next turn. Stop again stops that turn too, and the last queued message then runs to its
-/// end.
+/// The person queues two messages during a Codex turn and presses Stop: both wait. Send now on the first lets it go, a
+/// second Stop ends its turn, and the last one waits still, until a new message goes ahead of it.
 #[tokio::test]
-async fn codex_stop_ends_only_the_turn_under_way_and_the_queued_messages_run_next() {
+async fn codex_stop_keeps_the_queued_messages_until_the_person_goes_on() {
     let s = setup("stop-keeps-queued", &[]);
     let id = create(&s, "slow work", None).await;
     let read = |events: &[StoredEvent], seq: i64| events.iter().any(|event| event.event == WbEvent::Read { seq });
@@ -1780,16 +1782,23 @@ async fn codex_stop_ends_only_the_turn_under_way_and_the_queued_messages_run_nex
     };
     let (second, last) = (seq("slow second"), seq("last one"));
     s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |events| read(events, second)).await;
-    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted]);
+    wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let events = s.workbench.events(&id, 0).unwrap_or_default();
+    assert!(!read(&events, second) && !read(&events, last), "nothing goes by itself");
+    s.workbench.queue_steer(&id, second).unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |events| read(events, second)).await;
     s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 3).await;
-    assert_eq!(
-        turn_ends(&events),
-        [TurnStatus::Interrupted, TurnStatus::Interrupted, TurnStatus::Completed]
-    );
-    assert!(read(&events, last));
-    assert!(texts(&events).iter().any(|text| text == "Message 3 of this thread."));
+    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted; 2]);
+    s.workbench.send(&id, "go on").await.unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 4).await;
+    assert_eq!(turn_ends(&events)[2..], [TurnStatus::Completed; 2]);
+    let at = |seq: i64| events.iter().position(|event| event.event == WbEvent::Read { seq });
+    let new = events
+        .iter()
+        .find(|e| matches!(&e.event, WbEvent::User { text, .. } if text == "go on"));
+    assert!(at(new.expect("the new message").seq) < at(last));
     assert_eq!(s.workbench.halt(&id).unwrap_or_else(|e| panic!("{e}")), None);
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
     assert!(s.workbench.is_live(&id), "neither Stop ends the agent");
