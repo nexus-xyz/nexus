@@ -123,12 +123,14 @@ impl FakeServer {
         if ended != Some(args.after.0) {
             return Err(refused("That is not the last turn that ended before this message.").with_param("after"));
         }
-        after.push(Effect::Store {
-            session: args.session,
-            event: json!({"kind": "rewind", "before": args.to, "files": 0}),
-            turn: None,
-        });
-        Ok(json!({"files": 0}))
+        if !args.dry_run {
+            after.push(Effect::Store {
+                session: args.session,
+                event: json!({"kind": "rewind", "before": args.to, "files": 0}),
+                turn: None,
+            });
+        }
+        Ok(json!({"files": 0, "stayed": [], "stayedCount": 0}))
     }
 
     pub(crate) fn change_worktree(&mut self, args: &Value) -> Answer {

@@ -3,7 +3,7 @@ use crate::support;
 
 use nexus_workbench::event::{Decision, SessionAgent, StoredEvent, ThreadStatus, WbEvent};
 use nexus_workbench::store::Store;
-use nexus_workbench::{Config, Workbench};
+use nexus_workbench::{Config, WentBack, Workbench};
 use support::*;
 
 async fn fixture(name: &str) -> (Setup, String) {
@@ -321,15 +321,23 @@ async fn refused_native_rewind_never_sends_into_discarded_history() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// A session in a repository with three turns. After the second one `edited.txt` said "then", and since then it says
-/// "now" and `new.txt` came. The answer has the third message and the end of the second turn.
+/// A session in a repository with three turns. After the second one `edited.txt` said "then". Since then it says "now",
+/// and the agent made `notes.txt`. The answer has the third message and the end of the second turn.
 async fn with_files(name: &str) -> (Setup, String, i64, i64) {
     let (s, id) = fixture_in(name, true).await;
     let repo = s.root.join("repo");
     let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).expect("rewind fixture");
     write("edited.txt", "then");
-    for (ends, text) in [(2, "second prompt"), (3, "third prompt")] {
+    for (ends, text) in [(2, "second prompt"), (3, "third prompt, an edit")] {
         s.workbench.send(&id, text).await.expect("rewind fixture");
+        if ends == 3 {
+            // The fake says that it makes the file, and leaves the disk alone.
+            let request = approval(&s.workbench, &id).await;
+            write("notes.txt", "one\n");
+            s.workbench
+                .approve(&id, &request, Decision::Allow, None, None, None)
+                .expect("rewind fixture");
+        }
         wait_for(&s.workbench, &id, |e| turn_ends(e).len() == ends).await;
         until("idle", || thread(&s.workbench, &id).status == ThreadStatus::Idle).await;
         // The end of a turn is in the log before its files are.
@@ -344,7 +352,6 @@ async fn with_files(name: &str) -> (Setup, String, i64, i64) {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         write("edited.txt", "now");
-        write("new.txt", "now");
     }
     let events = s.workbench.events(&id, 0).expect("rewind fixture");
     let user = |e: &&StoredEvent| matches!(e.event, WbEvent::User { .. });
@@ -354,7 +361,7 @@ async fn with_files(name: &str) -> (Setup, String, i64, i64) {
 
 fn files(s: &Setup) -> (Option<String>, Option<String>) {
     let read = |name: &str| std::fs::read_to_string(s.root.join("repo").join(name)).ok();
-    (read("edited.txt"), read("new.txt"))
+    (read("edited.txt"), read("notes.txt"))
 }
 
 fn names(s: &Setup) -> Vec<String> {
@@ -372,11 +379,39 @@ fn names(s: &Setup) -> Vec<String> {
     names
 }
 
+fn back(files: u32, stayed: &[&str]) -> WentBack {
+    let stayed = stayed.iter().map(|path| path.to_string()).collect();
+    WentBack { files, stayed }
+}
+
+#[tokio::test]
+async fn a_new_file_that_nothing_shows_as_the_agents_stays_and_is_named() {
+    let (s, id, to, turn) = with_files("rewind-files-mine").await;
+    let mine = s.root.join("repo/mine.txt");
+    std::fs::write(&mine, "the person's").expect("rewind fixture");
+    let count = || s.workbench.rewind_with_files_preview(&id, to, turn);
+    assert_eq!(count().await, Ok(back(2, &["mine.txt"])));
+    // The person changes the agent's file too, so it is not the agent's any more.
+    std::fs::write(s.root.join("repo/notes.txt"), "the person's").expect("rewind fixture");
+    let expected = back(1, &["mine.txt", "notes.txt"]);
+    assert_eq!(count().await, Ok(expected.clone()));
+    assert_eq!(
+        files(&s),
+        (Some("now".into()), Some("the person's".into())),
+        "it only counts"
+    );
+    assert_eq!(s.workbench.rewind_with_files(&id, to, turn).await, Ok(expected));
+    assert_eq!(files(&s), (Some("then".into()), Some("the person's".into())));
+    assert_eq!(std::fs::read_to_string(&mine).ok(), Some("the person's".into()));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[tokio::test]
 async fn going_back_with_the_files_does_both() {
     let (s, id, to, turn) = with_files("rewind-files").await;
     assert_eq!(s.workbench.revert_preview(&id, turn).await, Ok(2));
-    assert_eq!(s.workbench.rewind_with_files(&id, to, turn).await, Ok(2));
+    assert_eq!(s.workbench.rewind_with_files(&id, to, turn).await, Ok(back(2, &[])));
     assert_eq!(files(&s), (Some("then".into()), None));
     assert_eq!(names(&s), [".git", "edited.txt"], "nothing of the way back stays");
     let events = s.workbench.events(&id, 0).expect("rewind fixture");
@@ -410,12 +445,12 @@ async fn when_the_conversation_cannot_go_back_the_files_stay_too() {
     let refused = refused.expect_err("the cut cannot be written");
     assert!(refused.reason.contains("Nothing changed"), "{refused:?}");
     assert_eq!(refused.left, Vec::<String>::new());
-    assert_eq!(files(&s), (Some("now".into()), Some("now".into())));
-    assert_eq!(names(&s), [".git", "edited.txt", "new.txt"]);
+    assert_eq!(files(&s), (Some("now".into()), Some("one\n".into())));
+    assert_eq!(names(&s), [".git", "edited.txt", "notes.txt"]);
     assert_eq!(s.workbench.events(&id, 0).expect("rewind fixture").len(), before);
     // The same press works once the reason is gone.
     db.execute_batch("drop trigger reject_rewind").expect("rewind fixture");
-    assert_eq!(s.workbench.rewind_with_files(&id, to, turn).await, Ok(2));
+    assert_eq!(s.workbench.rewind_with_files(&id, to, turn).await, Ok(back(2, &[])));
     assert_eq!(files(&s), (Some("then".into()), None));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
@@ -430,12 +465,14 @@ async fn a_turn_that_is_not_the_last_one_before_the_message_changes_nothing() {
     for other in [ends[0], ends[2], turn + 1] {
         assert!(s.workbench.rewind_with_files(&id, to, other).await.is_err(), "{other}");
     }
-    assert_eq!(files(&s), (Some("now".into()), Some("now".into())));
+    assert_eq!(files(&s), (Some("now".into()), Some("one\n".into())));
     assert_eq!(s.workbench.events(&id, 0).expect("rewind fixture").len(), events.len());
     assert!(s.workbench.is_live(&id), "a refusal leaves the idle agent as it is");
     // The two older calls cannot do it: the first takes the message out of the conversation, so the second is refused.
     assert_eq!(s.workbench.revert_to_turn(&id, turn).await, Ok(2));
-    let second = s.workbench.rewind_message(&id, to).await;
+    let second = s.workbench.rewind_message(&id, to);
+    let second = tokio::time::timeout(std::time::Duration::from_secs(20), second);
+    let second = second.await.expect("it answers");
     assert!(second.is_err_and(|reason| reason.contains("no longer part")));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);

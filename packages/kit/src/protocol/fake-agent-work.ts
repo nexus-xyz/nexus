@@ -69,8 +69,8 @@ export function changeAgentWork(name: string, session: Works, args: JsonObject, 
       if (!ended || ended.seq !== args.after) {
         throw refused("That is not the last turn that ended before this message.", "after");
       }
-      store({ kind: "rewind", before: args.to ?? null, files: 0 });
-      return { files: 0 };
+      if (!args.dryRun) store({ kind: "rewind", before: args.to ?? null, files: 0 });
+      return { files: 0, stayed: [], stayedCount: 0 };
     }
     case "changeSessionWorktree":
       throw refused(

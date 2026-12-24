@@ -25,6 +25,8 @@
     {"expect": {"id": 3, "error": {"type": "invalid_request_error", "code": "invalid_request"}}},
     {"send": {"id": 4, "call": "rewindSessionWithFiles", "args": {"session": "cs_none", "to": 7, "after": 6, "idempotencyKey": "k-4"}}},
     {"expect": {"id": 4, "error": {"code": "session_not_found"}}},
+    {"send": {"id": 6, "call": "rewindSessionWithFiles", "args": {"session": "cs_a", "to": 7, "after": 3, "dryRun": true, "idempotencyKey": "k-6"}}},
+    {"expect": {"id": 6, "error": {"type": "invalid_request_error", "code": "invalid_request"}}},
     {"send": {"id": 5, "call": "listSessionEvents", "args": {"session": "cs_a"}}},
     {"expect": {"id": 5, "ok": {"head": 9}}},
     {"expectQuiet": null}

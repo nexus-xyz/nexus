@@ -1490,8 +1490,15 @@ export type RewindSessionArgs = {
 };
 
 export type RewindSessionWithFilesAnswer = {
-  /** How many files changed. */
+  /** How many files changed, or would change. */
   files: number;
+  /**
+   * The files that came since `after` and stay, because nothing shows that the agent made them as they are now. At
+   * most 200 paths.
+   */
+  stayed: string[];
+  /** How many files stay. */
+  stayedCount: number;
 };
 
 export type RewindSessionWithFilesArgs = {
@@ -1503,6 +1510,8 @@ export type RewindSessionWithFilesArgs = {
    * ended before `to`.
    */
   after: Seq;
+  /** Only says what would happen to the files. */
+  dryRun?: boolean;
   idempotencyKey: string;
 };
 

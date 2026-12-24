@@ -1185,6 +1185,8 @@ pub(crate) struct RevertStep {
     pub kept: bool,
     /// In the checkpoint it is a repository inside the folder: one entry, whose files git does not have.
     pub repository: bool,
+    /// What is there now, as [`entries`] says it.
+    pub now: String,
 }
 
 /// What putting `dir`'s files back as they are in the checkpoint `target` would change: each path (relative to `dir`)
@@ -1199,24 +1201,60 @@ pub(crate) fn revert_steps(dir: &Path, target: &str) -> Result<Vec<RevertStep>, 
     let now = snapshot(dir)?;
     let listed = git(
         dir,
-        &["diff", "--raw", "--no-renames", "--relative", "-z", &now, target, "--"],
+        &[
+            "diff",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            "--relative",
+            "-z",
+            &now,
+            target,
+            "--",
+        ],
     )?;
     // What the target left out was never looked at: its absence there does not mean the turn made it.
-    let skipped = checkpoint_scope::skipped_in(&git(dir, &["log", "-1", "--format=%B", target])?);
+    let skipped = left_out(dir, target)?;
     let mut fields = listed.split('\0').filter(|field| !field.is_empty());
     let mut steps = Vec::new();
     // `:<mode now> <mode there> <blob now> <blob there> <status>`, then the path.
     while let (Some(change), Some(path)) = (fields.next(), fields.next()) {
         let kept = !change.ends_with('D');
+        let change: Vec<&str> = change.trim_start_matches(':').split(' ').collect();
         if kept || !checkpoint_scope::kept(path, &skipped) {
             steps.push(RevertStep {
                 path: path.to_string(),
                 kept,
-                repository: change.split(' ').nth(1) == Some("160000"),
+                repository: change.get(1) == Some(&"160000"),
+                now: change.iter().step_by(2).take(2).copied().collect::<Vec<_>>().join(" "),
             });
         }
     }
     Ok(steps)
+}
+
+/// What the checkpoint `target` did not look at.
+pub(crate) fn left_out(dir: &Path, target: &str) -> Result<Vec<String>, String> {
+    Ok(checkpoint_scope::skipped_in(&git(
+        dir,
+        &["log", "-1", "--format=%B", target],
+    )?))
+}
+
+/// What the checkpoint `target` has at `paths`: each one's mode and object. A path it lacks is not in the answer.
+pub(crate) fn entries(dir: &Path, target: &str, paths: &[&str]) -> Result<HashMap<String, String>, String> {
+    let mut found = HashMap::new();
+    for chunk in paths.chunks(500) {
+        let mut args = vec!["--literal-pathspecs", "ls-tree", "-z", target, "--"];
+        args.extend(chunk);
+        let listed = git(dir, &args)?;
+        // `<mode> <type> <object>`, a tab, then the path.
+        for (entry, path) in listed.split('\0').filter_map(|line| line.split_once('\t')) {
+            let entry: Vec<&str> = entry.split(' ').step_by(2).collect();
+            found.insert(path.to_string(), entry.join(" "));
+        }
+    }
+    Ok(found)
 }
 
 /// Writes `paths` from `target` into `dir`, and leaves the index alone.

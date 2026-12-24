@@ -2,12 +2,44 @@
 //! Exact turn boundaries keep the provider's native context. Other boundaries start from the retained transcript.
 //! This also works before the first turn, between messages in one turn, and without a repository.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+
 use crate::event::{SessionAgent, StoredEvent, ThreadStatus, WbEvent};
+use crate::made_files::{self, Made};
 use crate::store::ThreadRecord;
 use crate::{
     Emit, Gated, Result, Reverting, Rewind, StopReason, Workbench, checkpoint_prefix, conversation, copied_until,
     files_back, git, now_ms, reverted_spans,
 };
+
+/// What going back did to the files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WentBack {
+    /// How many files changed.
+    pub files: u32,
+    /// The files that came since the turn and are still there: nothing shows that the agent made them as they are.
+    pub stayed: Vec<String>,
+}
+
+/// What there is to know before the folder is read.
+struct PlanBack {
+    dir: PathBuf,
+    target: String,
+    /// The prefix of the session's checkpoints.
+    checkpoints: String,
+    made: HashMap<String, Made>,
+}
+
+impl PlanBack {
+    /// What changes, and which new files stay.
+    fn read(&self) -> Result<(Vec<git::RevertStep>, Vec<String>)> {
+        let mut steps = git::revert_steps(&self.dir, &self.target)?;
+        let names = git::refs(&self.dir, &self.checkpoints)?;
+        let stayed = made_files::keep_others(&self.dir, &names, &mut steps, &self.made)?;
+        Ok((steps, stayed))
+    }
+}
 
 impl Workbench {
     /// A refused native rewind must never send another prompt into the discarded conversation.
@@ -67,23 +99,25 @@ impl Workbench {
 
     /// [`Workbench::rewind_message`] that also puts the files back as they were when the turn ending at event `turn`
     /// ended, the last one before the message. Both happen, or neither, or the error says which files are left changed.
-    /// The answer is how many files changed.
+    /// A new file goes only when the session's log shows that the agent made it, and the others are in the answer.
     pub async fn rewind_with_files(
         &self,
         thread_id: &str,
         seq: i64,
         turn: i64,
-    ) -> std::result::Result<u32, files_back::NotBack> {
+    ) -> std::result::Result<WentBack, files_back::NotBack> {
         let _reverting = self
             .rests_when(thread_id, || {
                 self.can_rewind_message(thread_id, seq)?;
                 self.is_last_turn_before(thread_id, seq, turn)
             })
             .await?;
-        let (dir, target) = self.revert_target(thread_id, turn)?;
-        let swapped = nexus_task::spawn_blocking(move || files_back::swap(&dir, &target))
-            .await
-            .map_err(|error| error.to_string())??;
+        let plan = self.plan_back(thread_id, turn)?;
+        let run = nexus_task::spawn_blocking(move || -> std::result::Result<_, files_back::NotBack> {
+            let (steps, stayed) = plan.read()?;
+            Ok((files_back::swap(&plan.dir, &plan.target, &steps)?, stayed))
+        });
+        let (swapped, stayed) = run.await.map_err(|error| error.to_string())??;
         let files = swapped.files;
         let cut = match self.cut_before(thread_id, seq, Some(files)) {
             Ok(cut) => cut,
@@ -102,7 +136,32 @@ impl Workbench {
         if let Err(error) = tidied.await.map_err(|error| error.to_string()).and_then(|done| done) {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
-        Ok(files)
+        Ok(WentBack { files, stayed })
+    }
+
+    /// What [`Workbench::rewind_with_files`] would do, for the person to confirm. Nothing changes.
+    pub async fn rewind_with_files_preview(&self, thread_id: &str, seq: i64, turn: i64) -> Result<WentBack> {
+        self.checkpoint_written(thread_id).await;
+        self.can_rewind_message(thread_id, seq)?;
+        self.is_last_turn_before(thread_id, seq, turn)?;
+        let plan = self.plan_back(thread_id, turn)?;
+        let (steps, stayed) = nexus_task::spawn_blocking(move || plan.read())
+            .await
+            .map_err(|error| error.to_string())??;
+        let files = u32::try_from(steps.len()).unwrap_or(u32::MAX);
+        Ok(WentBack { files, stayed })
+    }
+
+    fn plan_back(&self, thread_id: &str, turn: i64) -> Result<PlanBack> {
+        let (dir, target) = self.revert_target(thread_id, turn)?;
+        let made = made_files::made(&self.reader().events_after(thread_id, 0)?, turn, &dir);
+        let checkpoints = checkpoint_prefix(thread_id);
+        Ok(PlanBack {
+            dir,
+            target,
+            checkpoints,
+            made,
+        })
     }
 
     /// Stops the idle agent of a session that `can` go back. A refusal leaves the agent as it is. No message reaches the
@@ -243,6 +302,7 @@ fn rewound(files: Option<u32>) -> &'static str {
         }
         Some(_) => {
             "The person rewound this conversation, and put the files back as they were when an earlier turn ended. \
+             Some new files can still be there. \
              Continue from the saved transcript below. Inspect the files before relying on what it says of them."
         }
     }

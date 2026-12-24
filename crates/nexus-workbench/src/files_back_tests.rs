@@ -63,11 +63,15 @@ impl Folder {
     }
 }
 
+fn back(folder: &Folder) -> Result<Swapped, NotBack> {
+    let steps = git::revert_steps(folder.path(), THEN)?;
+    swap(folder.path(), THEN, &steps)
+}
+
 /// A folder that changed in each way since its checkpoint: an edit, a new file, a deleted one, a file where a folder
 /// was, a folder where a file was, and a repository that the agent cloned.
 fn changed() -> Folder {
     let folder = Folder::new();
-    folder.write(".gitignore", "secret\n");
     folder.write("edited.txt", "then\n");
     folder.write("deleted/deep/a.txt", "then\n");
     folder.write("was-folder/a.txt", "then\n");
@@ -80,7 +84,6 @@ fn changed() -> Folder {
     folder.write("was-folder", "now\n");
     folder.remove("was-file");
     folder.write("was-file/c.txt", "now\n");
-    folder.write("was-file/secret", "in no checkpoint\n");
     folder.write("cloned/d.txt", "now\n");
     let clone = folder.path().join("cloned");
     let run = |args: &[&str]| git::git(&clone, args).expect("git");
@@ -102,7 +105,7 @@ fn changed() -> Folder {
 #[test]
 fn the_files_come_back_and_nothing_else_stays() {
     let folder = changed();
-    let swapped = swap(folder.path(), THEN).expect("back");
+    let swapped = back(&folder).expect("back");
     assert_eq!(swapped.files, 8);
     swapped.keep();
     let files: Vec<_> = folder.all().into_iter().filter(|(_, said)| said != "folder").collect();
@@ -110,7 +113,6 @@ fn the_files_come_back_and_nothing_else_stays() {
     assert_eq!(
         files,
         [
-            (".gitignore".to_owned(), "secret\n".to_owned()),
             then("deleted/deep/a.txt"),
             then("edited.txt"),
             then("was-file"),
@@ -125,7 +127,7 @@ fn an_undo_leaves_every_file_as_it_was() {
     let before = folder.all();
     let head = || git::git(&folder.path().join("cloned"), &["rev-parse", "HEAD"]);
     let commit = head().expect("a commit");
-    let swapped = swap(folder.path(), THEN).expect("back");
+    let swapped = back(&folder).expect("back");
     assert_ne!(folder.all(), before);
     let undone = swapped.undo("The disk is full".into());
     assert_eq!(undone.left, Vec::<String>::new());
@@ -153,7 +155,7 @@ fn a_failure_half_way_changes_nothing() {
         folder.git(&["config", &format!("filter.locked.{key}"), value]);
     }
     let before = folder.all();
-    let refused = swap(folder.path(), THEN).expect_err("git cannot write one of them");
+    let refused = back(&folder).expect_err("git cannot write one of them");
     assert!(
         refused.left.is_empty() && refused.reason.contains("Nothing changed"),
         "{refused:?}"
@@ -169,7 +171,7 @@ fn an_undo_says_what_it_could_not_put_back() {
     folder.checkpoint();
     folder.write("a.txt", "now\n");
     folder.write("new.txt", "the only copy\n");
-    let swapped = swap(folder.path(), THEN).expect("back");
+    let swapped = back(&folder).expect("back");
     let aside = swapped.aside.clone();
     folder.write("new.txt", "written since\n");
     let undone = swapped.undo("No".into());
@@ -195,22 +197,52 @@ fn an_undo_says_what_it_could_not_put_back() {
 fn a_link_never_leads_out_of_the_folder() {
     let outside = tempfile::tempdir().expect("a folder");
     std::fs::write(outside.path().join("a.txt"), "outside\n").expect("a file");
-    for ignored in [false, true] {
+    let folder = Folder::new();
+    folder.write("inner/a.txt", "then\n");
+    folder.checkpoint();
+    folder.remove("inner");
+    std::os::unix::fs::symlink(outside.path(), folder.path().join("inner")).expect("a link");
+    let read = |path: &Path| std::fs::read_to_string(path.join("a.txt")).expect("a file");
+    let link = || std::fs::read_link(folder.path().join("inner")).expect("the link");
+    let swapped = back(&folder).expect("back");
+    assert_eq!(read(&folder.path().join("inner")), "then\n");
+    swapped.undo("No".into());
+    assert_eq!(
+        (read(outside.path()).as_str(), link().as_path()),
+        ("outside\n", outside.path())
+    );
+    // git ignores the link, so nothing says whose it is.
+    folder.write(".git/info/exclude", "inner\n");
+    let refused = back(&folder).expect_err("the link is in the way");
+    assert!(refused.left.is_empty(), "{refused:?}");
+    assert_eq!(
+        (read(outside.path()).as_str(), link().as_path()),
+        ("outside\n", outside.path())
+    );
+}
+
+/// Files that nothing shows as the agent's are where older ones must come back.
+#[test]
+fn a_file_in_the_way_stays_and_nothing_changes() {
+    for (then, now) in [("a", "a/deep/mine.txt"), ("a/b.txt", "a")] {
         let folder = Folder::new();
-        folder.write("inner/a.txt", "then\n");
+        folder.write(then, "then\n");
+        folder.write("edited.txt", "then\n");
         folder.checkpoint();
-        folder.remove("inner");
-        std::os::unix::fs::symlink(outside.path(), folder.path().join("inner")).expect("a link");
-        if ignored {
-            folder.write(".git/info/exclude", "inner\n");
-        }
-        let swapped = swap(folder.path(), THEN).expect("back");
-        let read = |path: &Path| std::fs::read_to_string(path.join("a.txt")).expect("a file");
-        assert_eq!(read(&folder.path().join("inner")), "then\n");
-        assert_eq!(read(outside.path()), "outside\n");
-        swapped.undo("No".into());
-        assert_eq!(read(outside.path()), "outside\n");
-        let link = std::fs::read_link(folder.path().join("inner")).expect("the link is back");
-        assert_eq!(link, outside.path());
+        folder.remove("a");
+        folder.write(now, "mine\n");
+        folder.write("edited.txt", "now\n");
+        let before = folder.all();
+        let mut steps = git::revert_steps(folder.path(), THEN).expect("steps");
+        steps.retain(|step| step.kept);
+        let refused = swap(folder.path(), THEN, &steps).expect_err("it is in the way");
+        assert!(
+            refused.left.is_empty()
+                && refused
+                    .reason
+                    .starts_with(&now.replace('/', std::path::MAIN_SEPARATOR_STR)),
+            "{refused:?}"
+        );
+        assert_eq!(folder.all(), before, "{now}");
     }
 }

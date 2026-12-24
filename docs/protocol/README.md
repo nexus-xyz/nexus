@@ -659,8 +659,12 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
 It is internal and owner-only.
 
 - `to` is the message, as in `rewindSession`. `after` is the last turn that ended before it, and any other turn is
-  refused. To say how many files would change, count them first: `restoreSessionFiles` with the same `after` and
-  `dryRun: true`.
+  refused. `dryRun: true` changes nothing and answers what would happen to the files.
+- `files` in the answer is how many files change. A file that was changed or deleted since comes back.
+- A new file goes only when the session's log shows that the agent made it with its own write call, and it is as the
+  agent's last turn with it left it. Every other new file stays: one that the person made or changed, and one that a
+  command made. `stayed` names the first 200 of them, and `stayedCount` says how many there are. Show them to the person.
+- When such a file is where an older one must come back, the call is refused and names it.
 - Do not call `restoreSessionFiles` and then `rewindSession`. The first one takes the later turns out of the conversation,
   and the message with them, so the second one is refused.
 - Both happen, or neither. When a step fails, the server puts each file as it was and refuses with the reason.

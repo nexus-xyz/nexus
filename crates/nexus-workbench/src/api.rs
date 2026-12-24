@@ -2910,8 +2910,13 @@ impl Api {
         thread_id: &str,
         seq: i64,
         turn: i64,
-    ) -> std::result::Result<u32, crate::files_back::NotBack> {
+    ) -> std::result::Result<crate::WentBack, crate::files_back::NotBack> {
         self.wb.rewind_with_files(thread_id, seq, turn).await
+    }
+
+    /// What [`Api::rewind_with_files`] would do to the files.
+    pub async fn rewind_with_files_preview(&self, thread_id: &str, seq: i64, turn: i64) -> Result<crate::WentBack> {
+        self.wb.rewind_with_files_preview(thread_id, seq, turn).await
     }
 
     /// Takes a session's worktree off the disk, unless that would lose work.

@@ -39,6 +39,9 @@ pub(super) const SLOW: &[&str] = &[
     ops::ChangeSessionWorktree::INFO.name,
 ];
 
+/// The most paths that an answer names of the files that stay.
+const MOST_STAYED: usize = 200;
+
 fn refused(reason: String) -> ErrorObject {
     ErrorObject::new("invalid_request", reason)
 }
@@ -117,18 +120,35 @@ impl Client {
                 })
             }
             name if name == ops::RewindSessionWithFiles::INFO.name => {
-                let RewindSessionWithFilesArgs { session, to, after, .. } =
-                    args::<ops::RewindSessionWithFiles>(call.args)?;
+                let RewindSessionWithFilesArgs {
+                    session,
+                    to,
+                    after,
+                    dry_run,
+                    ..
+                } = args::<ops::RewindSessionWithFiles>(call.args)?;
                 self.held(&session).await?;
                 let at = |seq: u64| i64::try_from(seq).unwrap_or(i64::MAX);
-                let rewound = api.rewind_with_files(&session, at(to.0), at(after.0)).await;
-                // Also after a refusal: it can say that files are left changed.
-                self.server.hub.moved(Moved::Session(session));
-                let files = rewound.map_err(|NotBack { reason, left }| match left.is_empty() {
-                    true => refused(reason),
-                    false => refused(reason).with_detail("left", left.into()),
-                })?;
-                ok::<ops::RewindSessionWithFiles>(&RewindSessionWithFilesAnswer { files })
+                let (to, after) = (at(to.0), at(after.0));
+                let back = if dry_run {
+                    api.rewind_with_files_preview(&session, to, after)
+                        .await
+                        .map_err(refused)?
+                } else {
+                    let back = api.rewind_with_files(&session, to, after).await;
+                    // Also after a refusal: it can say that files are left changed.
+                    self.server.hub.moved(Moved::Session(session));
+                    back.map_err(|NotBack { reason, left }| match left.is_empty() {
+                        true => refused(reason),
+                        false => refused(reason).with_detail("left", left.into()),
+                    })?
+                };
+                let stayed_count = u32::try_from(back.stayed.len()).unwrap_or(u32::MAX);
+                ok::<ops::RewindSessionWithFiles>(&RewindSessionWithFilesAnswer {
+                    files: back.files,
+                    stayed: back.stayed.into_iter().take(MOST_STAYED).collect(),
+                    stayed_count,
+                })
             }
             _ => {
                 let ChangeSessionWorktreeArgs { session, change, .. } = args::<ops::ChangeSessionWorktree>(call.args)?;

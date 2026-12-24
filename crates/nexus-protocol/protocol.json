@@ -6464,11 +6464,26 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0,
-          "description": "How many files changed."
+          "description": "How many files changed, or would change."
+        },
+        "stayed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The files that came since `after` and stay, because nothing shows that the agent made them as they are now. At\nmost 200 paths."
+        },
+        "stayedCount": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many files stay."
         }
       },
       "required": [
-        "files"
+        "files",
+        "stayed",
+        "stayedCount"
       ]
     },
     "RewindSessionWithFilesArgs": {
@@ -6484,6 +6499,10 @@
         "after": {
           "$ref": "#/$defs/Seq",
           "description": "The `turnEnd` event whose files come back: its `seq`, as in `restoreSessionFiles`. It must be the last turn that\nended before `to`."
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "Only says what would happen to the files."
         },
         "idempotencyKey": {
           "type": "string"
