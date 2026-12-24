@@ -377,6 +377,12 @@ export type ChangePullRequestArgs = {
   idempotencyKey: string;
 };
 
+export type ChangePullRequestWatchArgs = {
+  session: string;
+  change: WatchChange;
+  idempotencyKey: string;
+};
+
 export type ChangeQueuedMessageArgs = {
   session: string;
   /** The queued message: its `turn` from `sendSessionMessage`. */
@@ -644,6 +650,27 @@ export type DiffTotal = {
   removed: number;
 };
 
+export type DraftKind = "commit" | "pullRequest" | (string & {});
+
+/** Words for the person to read and change. Nothing is committed or opened. */
+export type DraftSessionTextAnswer = {
+  /** The whole message of a commit, or the title of a pull request. */
+  title: string;
+  /** The description of a pull request, in Markdown. */
+  body?: string;
+};
+
+export type DraftSessionTextArgs = {
+  session: string;
+  /**
+   * `commit` is a commit of every change. `pullRequest` is the pull request of the session's own branch, with what is
+   * not committed yet.
+   */
+  kind: DraftKind;
+  /** For a commit: a repository inside the session's folder, by its path in `repositories` of `getSessionGit`. */
+  repo?: string | null;
+};
+
 /** No fields: `{}`. */
 export type Empty = Record<string, unknown>;
 
@@ -675,7 +702,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "agents" | "agentAccounts" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "agents" | "agentAccounts" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -844,11 +871,30 @@ export type GitAction = {
 } | {
   kind: "push";
 } | {
+  kind: "init";
+} | {
   kind: "createBranch";
   name: string;
 } | {
   kind: "switchBranch";
   name: string;
+};
+
+/** Whose name a commit in the session's folder has. Both absent: git knows no name, and refuses to commit. */
+export type GitIdentity = {
+  name?: string | null;
+  email?: string | null;
+};
+
+/**
+ * A remote of a repository, such as `origin` at `owner/name` on `github.com`. It never has the URL, which can hold a
+ * password.
+ */
+export type GitRemote = {
+  name: string;
+  /** Absent, as `repository`, for a remote that is a folder or has another kind of URL. */
+  host?: string | null;
+  repository?: string | null;
 };
 
 /** The session that handed its work to another one, as it was then. */
@@ -1260,6 +1306,30 @@ export type Model = {
   default?: boolean;
 };
 
+/** One new thing on a pull request. */
+export type NewsItem = {
+  kind: "checkFailed";
+  name: string;
+  url?: string | null;
+} | {
+  kind: "checksPassed";
+} | {
+  kind: "reviewed";
+  author: string;
+  state: ReviewState;
+  body: string;
+} | {
+  kind: "commented";
+  author: string;
+  body: string;
+} | {
+  kind: "conflicts";
+} | {
+  kind: "merged";
+} | {
+  kind: "closed";
+};
+
 /**
  * A prompt that waits on a person. It opened with an `approval` event that carries the same `requestId`.
  * A `ui` prompt waits for an app that offers its `feature`. That app answers with `answerUiRequest`, or says no here
@@ -1548,6 +1618,16 @@ export type PullRequestFooter = {
   ownReposOnly?: boolean;
 };
 
+/** `pullRequestNews`: what changed for the better or the worse, once, for a notification. The first read is no news. */
+export type PullRequestNews = {
+  session: string;
+  url: string;
+  /** One for each thing that is new, in no order. */
+  news: NewsItem[];
+  /** The agent got it as a message, so the person has nothing to do. */
+  agentTold: boolean;
+};
+
 /** A pull request with its talk and its merge, read from the host for this call. */
 export type PullRequestPage = {
   pullRequest: PullRequestFacts;
@@ -1587,6 +1667,17 @@ export type PullRequestsChange = {
   number: number;
   /** It goes to the archive too. */
   archive?: boolean;
+};
+
+/**
+ * `pullRequestsChanged`: the first pushes carry `reset` and every session with a pull request, in pages, with `more`
+ * until the last page. Later pushes carry `sessions` to add or replace, and `removed` ids.
+ */
+export type PullRequestsChanged = {
+  reset?: boolean;
+  more?: boolean;
+  sessions?: WatchedPullRequests[];
+  removed?: string[];
 };
 
 /** A message the server sends on its own. A push of a subscription carries its `sub`. */
@@ -2065,6 +2156,11 @@ export type SessionGit = {
   pullRequests?: PullRequest[];
   /** The repositories right inside the folder, when the folder itself has none. The ones with changes come first. */
   repositories?: Repository[];
+  /**
+   * The repository's remotes, `origin` first. Empty: there is nowhere to push. Absent: there is no repository,
+   * the server has no `gitSetup` feature, or the caller is not the owner.
+   */
+  remotes?: GitRemote[] | null;
   /** The folder's full path on the session's computer. Only the owner gets it. */
   folder?: string | null;
 };
@@ -2294,6 +2390,13 @@ export type SessionsChanged = {
   more?: boolean;
   rows?: SessionRow[];
   removed?: string[];
+};
+
+/** The name and email for every repository on the computer that has none of its own. */
+export type SetGitIdentityArgs = {
+  name: string;
+  email: string;
+  idempotencyKey: string;
 };
 
 export type SetProjectCommandsArgs = {
@@ -2553,6 +2656,15 @@ export type Terminal = {
    * `commandHistory` feature.
    */
   agentInputs?: number;
+  /**
+   * Whether the person's own shell waits at its prompt, with no program running in it. Only for a shell that runs, from
+   * a server with the `terminalList` feature.
+   *
+   * Missing when the server cannot tell, as on Windows. Then never close the shell as an idle one: it can run
+   * something, so ask the person first. On macOS, `true` can miss a job in the background, and everywhere it can miss
+   * a loop of the shell's own commands.
+   */
+  idle?: boolean | null;
   /** When its process started. */
   startedAt?: Time | null;
   endedAt?: Time | null;
@@ -2621,6 +2733,20 @@ export type TerminalOutput = {
 };
 
 export type TerminalState = "awaitingUser" | "starting" | "running" | "completed" | "failed" | "interrupted" | "declined" | "cancelled" | "denied" | "lost" | (string & {});
+
+/**
+ * `terminalsChanged`: the first push carries `reset` and the first page of `listTerminals`. Later pushes carry the
+ * terminals to add or replace, and `removed` ids. Output alone moves `head` and sends nothing.
+ */
+export type TerminalsChanged = {
+  session: string;
+  reset?: boolean;
+  /** More pushes of the same change follow at once. */
+  more?: boolean;
+  terminals?: Terminal[];
+  /** Closed, or a command that ended and is no longer among the last ones of the first page. */
+  removed?: string[];
+};
 
 export type TextKind = "text" | "thinking" | (string & {});
 
@@ -2777,6 +2903,28 @@ export type WatchAnswer = {
   sub: number;
 };
 
+/** Who asked for what, beside the setting for every session. */
+export type WatchAsked = {
+  /** The agent asked to be told of every change. */
+  byAgent: boolean;
+  /** The person asked for this session, whatever the setting is. */
+  byPerson: boolean;
+  /** The agent is told by itself when there is something to fix. */
+  tellsAgent: boolean;
+};
+
+export type WatchChange = {
+  kind: "person";
+  on: boolean;
+} | {
+  kind: "stopAgent";
+} | {
+  kind: "tellAgent";
+  on: boolean;
+} | {
+  kind: "seen";
+};
+
 export type WatchSessionAnswer = {
   sub: number;
   /** The session's last stored `seq` when the watch began. */
@@ -2823,6 +2971,24 @@ export type WatchTerminalArgs = {
   terminal: string;
   /** The cursor after the last byte the app has, or 0 for none. Past the last byte: `invalid_request`. */
   after?: Bytes;
+};
+
+/** A session's pull requests, as the server read them last. */
+export type WatchedPullRequests = {
+  session: string;
+  /** The latest first. */
+  pullRequests: PullRequestFacts[];
+  /** The URL of the one to show: the one that most needs the person. */
+  shown?: string | null;
+  /** Absent: not read yet. */
+  readAt?: Time | null;
+  /** Why the last read failed, for the person. The facts are from the read before. */
+  problem?: string | null;
+  /** The server reads them again and again, and pushes what changes. */
+  watching: boolean;
+  /** Something is there to fix, and nobody took it: neither the agent, nor the person with `seen`. */
+  needsYou: boolean;
+  asked: WatchAsked;
 };
 
 export type WhoamiAnswer = {
@@ -3028,6 +3194,16 @@ export interface Operations {
 
   mergePullRequest: { args: MergePullRequestArgs; answer: Empty };
 
+  watchPullRequests: { args: Empty; answer: WatchAnswer };
+
+  changePullRequestWatch: { args: ChangePullRequestWatchArgs; answer: WatchedPullRequests };
+
+  getGitIdentity: { args: GetSessionGitArgs; answer: GitIdentity };
+
+  setGitIdentity: { args: SetGitIdentityArgs; answer: Empty };
+
+  draftSessionText: { args: DraftSessionTextArgs; answer: DraftSessionTextAnswer };
+
   getProjectCommands: { args: GetProjectCommandsArgs; answer: ProjectCommands };
 
   setProjectCommands: { args: SetProjectCommandsArgs; answer: ProjectCommands };
@@ -3035,6 +3211,8 @@ export interface Operations {
   listTerminals: { args: ListTerminalsArgs; answer: ListTerminalsAnswer };
 
   openTerminal: { args: OpenTerminalArgs; answer: TerminalAnswer };
+
+  watchTerminals: { args: SessionArgs; answer: WatchAnswer };
 
   watchTerminal: { args: WatchTerminalArgs; answer: WatchTerminalAnswer };
 
@@ -3997,6 +4175,69 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "watchPullRequests",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "pullRequestWatch",
+    "idempotencyKey": false,
+    "pushes": [
+      "pullRequestsChanged",
+      "pullRequestNews",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "changePullRequestWatch",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "pullRequestWatch",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "getGitIdentity",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "gitSetup",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "setGitIdentity",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "gitSetup",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "draftSessionText",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "gitSetup",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
     "name": "getProjectCommands",
     "level": "internal",
     "scope": null,
@@ -4043,6 +4284,22 @@ export const OPERATIONS = [
     "feature": "terminals",
     "idempotencyKey": true,
     "pushes": []
+  },
+  {
+    "name": "watchTerminals",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "terminalList",
+    "idempotencyKey": false,
+    "pushes": [
+      "terminalsChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
   },
   {
     "name": "watchTerminal",
@@ -4143,6 +4400,12 @@ export interface Pushes {
   sessionsChanged: SessionsChanged;
 
   projectsChanged: ProjectsChanged;
+
+  terminalsChanged: TerminalsChanged;
+
+  pullRequestsChanged: PullRequestsChanged;
+
+  pullRequestNews: PullRequestNews;
 
   accountChanged: AccountChanged;
 
@@ -4303,6 +4566,16 @@ export const ERROR_CODES = [
     "code": "code_host_failed",
     "type": "invalid_request_error",
     "meaning": "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`."
+  },
+  {
+    "code": "draft_failed",
+    "type": "server_error",
+    "meaning": "The model wrote no text. The message says why, for the person."
+  },
+  {
+    "code": "watch_elsewhere",
+    "type": "invalid_request_error",
+    "meaning": "Another app on that computer runs the watch of the pull requests. Change it there."
   },
   {
     "code": "terminal_not_found",
