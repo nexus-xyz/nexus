@@ -64,10 +64,11 @@ async fn asking_to_reconnect_while_connected_finds_a_dead_socket_soon() {
     side.call("ping").await;
     quiet(&mut side).await;
     server.up().await;
-    assert_eq!(
-        begin.elapsed().as_millis(),
-        2_501,
-        "1.5 s for the answer, then the first wait"
+    // Tokio's timers count whole milliseconds and round up, so each of the two waits can end 1 ms later.
+    let found = begin.elapsed().as_millis();
+    assert!(
+        (2_500..2_600).contains(&found),
+        "1.5 s for the answer, then the first wait of 1 s, not {found} ms"
     );
 }
 
