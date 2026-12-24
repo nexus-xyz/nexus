@@ -858,6 +858,7 @@ them.
 - `limits` is empty when the plan reports none, or when `problem` says why the server could not read it.
 
 Under the `agentAccounts` feature, the app also changes them. `can` says what works for each agent.
+The engine of a person's own computer offers it only to an app on that computer, not to one that comes through Gateway.
 
 `signInAgent` starts the agent's own sign-in, and answers its id. The rest comes in the agent's `signIn`:
 
