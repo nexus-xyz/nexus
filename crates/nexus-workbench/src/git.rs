@@ -3334,7 +3334,7 @@ esac"#
         // Ignored files are not the session's to revert; the person's staging stays as it was.
         assert_eq!(read("secret").as_deref(), Some("token\n"));
         assert_eq!(run(&["diff", "--cached", "--name-only"]), "a.txt");
-        assert!(revert_plan(&root, target).unwrap_or_else(|e| panic!("{e}")).is_empty());
+        assert!(revert_steps(&root, target).unwrap_or_else(|e| panic!("{e}")).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
