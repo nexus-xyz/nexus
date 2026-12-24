@@ -102,6 +102,7 @@ open_enum! {
         Folders = "folders",
         NestedSessions = "nestedSessions",
         PullRequests = "pullRequests",
+        Machines = "machines",
     }
 }
 

@@ -37,6 +37,8 @@ mod played_folder;
 mod project_settings;
 mod pull_requests;
 #[cfg(test)]
+mod requests_tests;
+#[cfg(test)]
 mod row_facts_tests;
 #[cfg(test)]
 mod security_tests;

@@ -6,12 +6,14 @@
 
 use std::collections::HashMap;
 
+use nexus_protocol::requests::SessionRequests;
 use nexus_protocol::session::{Delta, QueuedMessage, SessionLive, StoredEvent};
 use nexus_protocol::turns::Turn;
 use nexus_protocol::wire::Seq;
 
 use crate::draft_boundary::DraftKey;
 use crate::event::WbEvent;
+use crate::session_asks::Asks;
 use crate::session_rows::{PageError, PageSize, current_turn, read_page};
 use crate::store::ThreadRecord;
 use crate::stream_snapshot::Message;
@@ -36,6 +38,8 @@ pub enum Feed {
     Live(Box<SessionLive>),
     /// The messages that wait changed: all of them now.
     Queue(Vec<QueuedMessage>),
+    /// What the agent asks for or can have undone changed: all of it now.
+    Requests(SessionRequests),
     Deltas(Vec<Delta>),
     /// The app has everything.
     Nothing,
@@ -54,6 +58,8 @@ pub struct SessionFeed {
     sent: HashMap<DraftKey, Sent>,
     /// The messages that wait, as the app knows them.
     waiting: WaitingWords,
+    /// What the agent asks the person for, as the app knows it.
+    asks: Asks,
     /// The app has the live state.
     live: bool,
 }
@@ -88,18 +94,20 @@ impl SessionFeed {
             }
             // Before the log's head: a message that leaves the line after this moves the session, and is read again.
             let line = workbench.waiting_line(&self.thread_id);
+            let asks = workbench.session_asks(&self.thread_id);
             let now = workbench.after_the_log(&record, !self.live)?;
             // An event was stored between the two reads: it goes before the text that follows it.
             if now.head > self.after {
                 continue;
             }
             let queue_moved = self.waiting.update(workbench, &self.thread_id, now.head, line)?;
-            return Ok(self.say(now, queue_moved, text));
+            return Ok(self.say(now, queue_moved, asks, text));
         }
     }
 
-    fn say(&mut self, now: Now, queue_moved: bool, text: bool) -> Feed {
+    fn say(&mut self, now: Now, queue_moved: bool, asks: Asks, text: bool) -> Feed {
         if let Some((prompts, turn)) = now.live {
+            self.asks = asks.clone();
             self.live = true;
             return Feed::Live(Box::new(SessionLive {
                 session: self.thread_id.clone(),
@@ -108,10 +116,20 @@ impl SessionFeed {
                 prompts,
                 turn,
                 queue: Some(self.waiting.said.clone()),
+                requests: Some(asks.requests),
+                actions: Some(asks.actions),
             }));
         }
         if queue_moved {
             return Feed::Queue(self.waiting.said.clone());
+        }
+        if asks != self.asks {
+            self.asks = asks.clone();
+            return Feed::Requests(SessionRequests {
+                session: self.thread_id.clone(),
+                requests: asks.requests,
+                actions: asks.actions,
+            });
         }
         if !text {
             return Feed::Nothing;
@@ -195,6 +213,7 @@ impl Workbench {
             after,
             sent: HashMap::new(),
             waiting: WaitingWords::default(),
+            asks: Asks::default(),
             live: false,
         };
         Ok(Some((feed, Seq(head.unsigned_abs()))))

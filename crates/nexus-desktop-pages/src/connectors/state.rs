@@ -271,7 +271,25 @@ impl ConnectorsPage {
         self.busy = Some(format!("{connector}|availability"));
         let path = wire::availability(&connector);
         let revision = self.revision;
-        let request = self.ctx.gateway.request(Verb::Put, path, Some(body));
+        // With a version, the Gateway refuses the save when another admin saved first.
+        let request: crate::backend::Request = match &reviewed.version {
+            Some(version) => {
+                let key = uuid::Uuid::new_v4().to_string();
+                let write = self
+                    .ctx
+                    .gateway
+                    .write_matched(Verb::Put, path, Some(body), key, format!("\"{version}\""));
+                Box::pin(async move {
+                    write.await.map_err(|error| match error {
+                        nexus_client::Error::Core(error) if error.status == 412 => {
+                            "Someone else changed this. Review the current access before saving again.".to_string()
+                        }
+                        error => error.to_string(),
+                    })
+                })
+            }
+            None => Box::pin(self.ctx.gateway.request(Verb::Put, path, Some(body))),
+        };
         fetch(cx, request, move |this, answer, cx| {
             if revision != this.revision || !this.ctx.gateway.current() {
                 this.busy = None;
@@ -306,6 +324,8 @@ impl ConnectorsPage {
                 Err(error) => {
                     this.inputs.remove(&format!("{connector}|teams"));
                     this.done(&connector, Err(error));
+                    // Show the rule as it is now. The write is never replayed.
+                    this.load(cx);
                 }
             }
         });

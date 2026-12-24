@@ -225,6 +225,7 @@ async fn session(
                 let session = session.clone();
                 pushes.send("sessionQueue", &SessionQueue { session, queue }).await?;
             }
+            Feed::Requests(requests) => pushes.send("sessionRequests", &requests).await?,
             Feed::Deltas(deltas) => {
                 for delta in deltas {
                     let session = session.clone();

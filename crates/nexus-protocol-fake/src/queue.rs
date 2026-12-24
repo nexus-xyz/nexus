@@ -118,7 +118,7 @@ impl FakeServer {
     pub(crate) fn send_queues(&mut self) {
         let mut changed = Vec::new();
         for (sub, watch) in &mut self.watches {
-            if let Follows::Events(said) = &mut watch.follows
+            if let Follows::Events { queue: said, .. } = &mut watch.follows
                 && let Some(session) = self.sessions.get(&watch.session)
                 && *said != session.queue()
             {

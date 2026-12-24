@@ -26,6 +26,10 @@ fn overview(width: f32, cx: &mut TestAppContext) -> &mut VisualTestContext {
 }
 
 fn with_spend(width: f32, spent: f64, cx: &mut TestAppContext) -> &mut VisualTestContext {
+    with_spend_root(width, spent, cx).1
+}
+
+fn with_spend_root(width: f32, spent: f64, cx: &mut TestAppContext) -> (Entity<Sized>, &mut VisualTestContext) {
     support::init(cx);
     let gateway = support::backend::BackendFixture::new();
     let report = Report::parse(&json!({
@@ -37,18 +41,8 @@ fn with_spend(width: f32, spent: f64, cx: &mut TestAppContext) -> &mut VisualTes
         "series": [{"day": "2026-12-01", "spentUsd": spent, "groups": {"team": spent}}]
     }))
     .unwrap();
-    let budgets = Budgets::parse(&json!({
-        "period": "2026-12", "periodStart": "2026-12-01T00:00:00Z", "resetsAt": "2027-01-01T00:00:00Z",
-        "scope": "org", "canManage": true, "canGrant": true,
-        "people": [
-            { "userId": "u1", "role": "owner", "limitUsd": 5, "source": "default", "spentUsd": 1,
-              "reservedUsd": 0, "remainingUsd": 4, "atLimit": false, "overspendsPrevented": 0 },
-            { "userId": "u2", "role": "member", "limitUsd": 5, "source": "default", "spentUsd": 0,
-              "reservedUsd": 0, "remainingUsd": 5, "atLimit": false, "overspendsPrevented": 0 }
-        ]
-    }))
-    .unwrap();
-    let (_, cx) = cx.add_window_view(move |window, cx| {
+    let budgets = sample_budgets();
+    let (root, cx) = cx.add_window_view(move |window, cx| {
         let page = cx.new(|cx| {
             let mut ctx = support::ctx(window, gateway);
             ctx.org_name = "Nexus Labs".into();
@@ -72,7 +66,7 @@ fn with_spend(width: f32, spent: f64, cx: &mut TestAppContext) -> &mut VisualTes
     });
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    cx
+    (root, cx)
 }
 
 fn sample_budgets() -> Budgets {
@@ -214,6 +208,16 @@ fn inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
 
 fn close(a: Pixels, b: Pixels) -> bool {
     a >= b - px(0.5) && a <= b + px(0.5)
+}
+
+fn shaped_width(cx: &mut VisualTestContext, text: &'static str, size: f32) -> Pixels {
+    cx.update(|window, _| {
+        let run = window.text_style().to_run(text.len());
+        window
+            .text_system()
+            .shape_line(text.into(), px(size), &[run], None)
+            .width
+    })
 }
 
 fn draw(cx: &mut VisualTestContext) {
@@ -429,4 +433,149 @@ fn a_very_narrow_page_wraps_the_budget_text(cx: &mut TestAppContext) {
         bounds(cx, "usage-range").top() >= subtitle.bottom(),
         "the range takes a row of its own under the title"
     );
+}
+
+fn assert_metrics_follow_the_open_hierarchy(cx: &mut VisualTestContext) {
+    let summary = bounds(cx, "usage-summary");
+    let budget = bounds(cx, "usage-budget");
+    let figures = bounds(cx, "usage-figures");
+    assert!(
+        inside(budget, summary),
+        "the primary budget runs out of the summary card"
+    );
+    assert!(inside(figures, summary), "the metrics run out of the summary card");
+    assert!(!budget.intersects(&figures), "the primary budget and metrics overlap");
+    assert_budget_text_apart(cx);
+    let mut measure = |ids: [&'static str; 4]| ids.map(|id| bounds(cx, id));
+    let cells = measure(["usage-metric-0", "usage-metric-1", "usage-metric-2", "usage-metric-3"]);
+    let labels = measure([
+        "usage-metric-label-0",
+        "usage-metric-label-1",
+        "usage-metric-label-2",
+        "usage-metric-label-3",
+    ]);
+    let values = measure([
+        "usage-metric-value-0",
+        "usage-metric-value-1",
+        "usage-metric-value-2",
+        "usage-metric-value-3",
+    ]);
+    let notes = measure([
+        "usage-metric-note-0",
+        "usage-metric-note-1",
+        "usage-metric-note-2",
+        "usage-metric-note-3",
+    ]);
+    let label_texts = ["Calls", "Active people", "At their limit", "Stopped by limits"];
+    let note_texts = ["0%", "with an agent session", "", "4 calls"];
+    for ix in 0..4 {
+        let (cell, label, value, note) = (cells[ix], labels[ix], values[ix], notes[ix]);
+        assert!(inside(cell, figures) && close(cell.size.width, cells[0].size.width));
+        assert!([label, value, note].iter().all(|part| inside(*part, cell)));
+        assert!(
+            value.top() >= label.bottom() - px(0.5),
+            "metric {ix} needs a separate value line"
+        );
+        assert!(
+            note.top() >= value.bottom() - px(0.5),
+            "metric {ix} needs a separate note line"
+        );
+        assert!(close(label.left(), value.left()) && close(value.left(), note.left()));
+        assert!(shaped_width(cx, label_texts[ix], 12.) <= label.size.width + px(1.));
+        if !note_texts[ix].is_empty() {
+            assert!(
+                shaped_width(cx, note_texts[ix], 13.) <= note.size.width + px(1.),
+                "metric note {ix} must fit"
+            );
+        }
+    }
+    for row in cells.as_chunks::<2>().0 {
+        assert!(close(row[0].top(), row[1].top()));
+        assert!(row[1].left() >= row[0].right() - px(0.5));
+    }
+    for col in 0..2 {
+        assert!(close(cells[col].left(), cells[col + 2].left()));
+        assert!(close(values[col].left(), values[col + 2].left()));
+        assert!(cells[col + 2].top() >= cells[col].bottom() - px(0.5));
+    }
+}
+
+#[gpui_kit::test]
+fn summary_metrics_follow_the_open_hierarchy_at_a_compact_width(cx: &mut TestAppContext) {
+    let cx = with_spend(400., 0.002814, cx);
+    assert_metrics_follow_the_open_hierarchy(cx);
+}
+
+#[gpui_kit::test]
+fn summary_metrics_follow_the_open_hierarchy_at_a_wide_width(cx: &mut TestAppContext) {
+    let cx = with_spend(950., 0.002814, cx);
+    assert_metrics_follow_the_open_hierarchy(cx);
+}
+
+#[gpui_kit::test]
+fn metric_semantics_stay_unchanged(cx: &mut TestAppContext) {
+    let (root, _) = with_spend_root(400., 0.002814, cx);
+    let rows = root.read_with(cx, |root, cx| root.0.read_with(cx, |page, _| page.metric_rows()));
+    assert_eq!(
+        rows,
+        vec![
+            ("Calls".to_string(), "218".to_string(), "0%".to_string()),
+            (
+                "Active people".to_string(),
+                "…".to_string(),
+                "with an agent session".to_string()
+            ),
+            ("At their limit".to_string(), "0".to_string(), String::new()),
+            (
+                "Stopped by limits".to_string(),
+                "$6.17".to_string(),
+                "4 calls".to_string()
+            ),
+        ],
+    );
+}
+
+#[gpui_kit::test]
+fn missing_session_stats_leave_one_full_width_metric(cx: &mut TestAppContext) {
+    let (root, cx) = with_spend_root(540., 0.002814, cx);
+    let page = root.read_with(cx, |root, _| root.0.clone());
+    page.update(cx, |page, cx| {
+        page.org.sessions = Load::Ready(None);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("usage-metric-3").is_none());
+    let last = bounds(cx, "usage-metric-2");
+    assert!(close(last.left(), bounds(cx, "usage-metric-0").left()));
+    assert!(
+        close(last.right(), bounds(cx, "usage-metric-1").right()),
+        "last metric fills its row"
+    );
+}
+
+#[gpui_kit::test]
+fn a_long_amount_stays_in_its_metric_at_high_zoom(cx: &mut TestAppContext) {
+    let (root, cx) = with_spend_root(296., 0.002814, cx);
+    let page = root.read_with(cx, |root, _| root.0.clone());
+    page.update(cx, |page, cx| {
+        page.now = Load::Ready(
+            Report::parse(&json!({"scope":"org","totals":{
+                "overspendPrevented":{"calls":4,"amountUsd":987654321.12}
+            }}))
+            .unwrap(),
+        );
+        assert_eq!(page.metric_rows()[3].1, "$987,654,321.12");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let value = bounds(cx, "usage-metric-value-3");
+    let needed = shaped_width(cx, "$987,654,321.12", 20.);
+    assert!(inside(value, bounds(cx, "usage-metric-3")));
+    assert!(
+        value.size.width >= needed || value.size.height >= px(52.),
+        "amount {needed:?} in {value:?}"
+    );
+    assert!(value.bottom() <= bounds(cx, "usage-metric-note-3").top());
 }

@@ -14,11 +14,12 @@ fn item(id: String, label: &'static str, palette: Palette) -> Stateful<Div> {
 }
 
 fn create_team_button(palette: Palette, enabled: bool) -> Stateful<Div> {
-    if enabled {
+    let button = if enabled {
         ui::primary_button("teams-create-open", "Create team", palette)
     } else {
         ui::disabled_button("teams-create-open", "Create team", palette)
-    }
+    };
+    button.debug_selector(|| "teams-create-open".into())
 }
 
 pub(crate) fn build_locked(cx: &mut App) -> AnyView {
@@ -114,10 +115,17 @@ impl TeamsPage {
             page = page
                 .child(
                     ui::head_row(palette)
-                        .child(div().flex_1().child("Team"))
-                        .child(div().w(px(200.)).flex_none().child("Leads"))
-                        .child(div().w(px(110.)).flex_none().text_right().child("Members"))
-                        .child(div().w(px(80.)).flex_none().child("You")),
+                        .child(div().flex_basis(px(220.)).flex_grow(2.).min_w(px(0.)).child("Team"))
+                        .child(div().flex_basis(px(100.)).flex_grow(1.).min_w(px(0.)).child("Leads"))
+                        .child(
+                            div()
+                                .flex_basis(px(100.))
+                                .flex_grow(1.)
+                                .min_w(px(0.))
+                                .text_right()
+                                .child("Members"),
+                        )
+                        .child(div().flex_basis(px(80.)).flex_grow(1.).min_w(px(0.)).child("You")),
                 )
                 .children(
                     self.blocks
@@ -231,7 +239,8 @@ impl TeamsPage {
             None => div().flex_none().w(px(18.)).into_any_element(),
         };
         h_flex()
-            .flex_1()
+            .flex_basis(px(220.))
+            .flex_grow(2.)
             .h_full()
             .min_w(px(0.))
             .overflow_hidden()
@@ -241,7 +250,9 @@ impl TeamsPage {
             .child(fold)
             .child(
                 div()
-                    .min_w(px(0.))
+                    .debug_selector(|| format!("teams-name-{}", line.row))
+                    .flex_1()
+                    .min_w(px(80.))
                     .truncate()
                     .text_size(px(size))
                     .font_weight(weight)
@@ -266,7 +277,7 @@ impl TeamsPage {
                         .text_size(px(12.))
                         .text_color(palette.faint)
                         .font_family(ui::MONO)
-                        .flex_1()
+                        .max_w(px(120.))
                         .min_w(px(0.))
                         .truncate()
                         .child(row.slug.clone()),
@@ -295,6 +306,15 @@ impl TeamsPage {
             }))
         });
         ui::card(palette)
+            .debug_selector(|| "teams-create-form".into())
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                    this.creating = false;
+                    this.create_outcome = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .mb(px(14.))
             .gap(px(10.))
             .child(
@@ -306,14 +326,42 @@ impl TeamsPage {
             )
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap(px(10.))
-                    .child(labeled("Name", field(&self.create.name, palette), palette))
-                    .child(labeled("Slug", field(&self.create.slug, palette), palette))
-                    .child(labeled("Level", field(&self.create.level, palette), palette)),
+                    .child(
+                        labeled(
+                            "Name",
+                            field(&self.create.name, palette).debug_selector(|| "teams-create-name".into()),
+                            palette,
+                        )
+                        .flex_basis(px(220.))
+                        .flex_grow(2.)
+                        .min_w(px(220.)),
+                    )
+                    .child(
+                        labeled(
+                            "Slug",
+                            field(&self.create.slug, palette).debug_selector(|| "teams-create-slug".into()),
+                            palette,
+                        )
+                        .flex_basis(px(150.))
+                        .flex_grow(1.)
+                        .min_w(px(150.)),
+                    )
+                    .child(
+                        labeled(
+                            "Level",
+                            field(&self.create.level, palette).debug_selector(|| "teams-create-level".into()),
+                            palette,
+                        )
+                        .flex_basis(px(150.))
+                        .flex_grow(1.)
+                        .min_w(px(150.)),
+                    ),
             )
             .child(labeled(
                 "Description",
-                field(&self.create.description, palette),
+                field(&self.create.description, palette).debug_selector(|| "teams-create-description".into()),
                 palette,
             ))
             .child(
@@ -336,11 +384,13 @@ impl TeamsPage {
                     .gap(px(8.))
                     .justify_end()
                     .child(
-                        ui::button("teams-create-cancel", "Cancel", palette).on_click(cx.listener(|this, _, _, cx| {
-                            this.creating = false;
-                            this.create_outcome = None;
-                            cx.notify();
-                        })),
+                        ui::button("teams-create-cancel", "Cancel", palette)
+                            .debug_selector(|| "teams-create-cancel".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.creating = false;
+                                this.create_outcome = None;
+                                cx.notify();
+                            })),
                     )
                     .child(
                         ui::primary_button(
@@ -348,6 +398,7 @@ impl TeamsPage {
                             if self.working { "Creating…" } else { "Create team" },
                             palette,
                         )
+                        .debug_selector(|| "teams-create-submit".into())
                         .on_click(cx.listener(|this, _, window, cx| this.create_team(window, cx))),
                     ),
             )
@@ -1069,15 +1120,58 @@ impl TeamsPage {
             )
             .child(
                 ui::card(palette)
+                    .debug_selector(|| "teams-edit-form".into())
+                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape"
+                            && !event.keystroke.modifiers.modified()
+                            && this.confirm == Some(Confirm::DeleteTeam)
+                        {
+                            this.confirm = None;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
                     .gap(px(10.))
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap(px(10.))
-                            .child(labeled("Name", field(&self.edit.name, palette), palette))
-                            .child(labeled("Slug", field(&self.edit.slug, palette), palette))
-                            .child(labeled("Level", field(&self.edit.level, palette), palette)),
+                            .child(
+                                labeled(
+                                    "Name",
+                                    field(&self.edit.name, palette).debug_selector(|| "teams-edit-name".into()),
+                                    palette,
+                                )
+                                .flex_basis(px(220.))
+                                .flex_grow(2.)
+                                .min_w(px(220.)),
+                            )
+                            .child(
+                                labeled(
+                                    "Slug",
+                                    field(&self.edit.slug, palette).debug_selector(|| "teams-edit-slug".into()),
+                                    palette,
+                                )
+                                .flex_basis(px(150.))
+                                .flex_grow(1.)
+                                .min_w(px(150.)),
+                            )
+                            .child(
+                                labeled(
+                                    "Level",
+                                    field(&self.edit.level, palette).debug_selector(|| "teams-edit-level".into()),
+                                    palette,
+                                )
+                                .flex_basis(px(150.))
+                                .flex_grow(1.)
+                                .min_w(px(150.)),
+                            ),
                     )
-                    .child(labeled("Description", field(&self.edit.description, palette), palette))
+                    .child(labeled(
+                        "Description",
+                        field(&self.edit.description, palette).debug_selector(|| "teams-edit-description".into()),
+                        palette,
+                    ))
                     .child(
                         v_flex()
                             .gap(px(4.))
@@ -1088,6 +1182,7 @@ impl TeamsPage {
                     .child(
                         h_flex().justify_end().child(
                             ui::button("teams-edit-save", "Save changes", palette)
+                                .debug_selector(|| "teams-edit-save".into())
                                 .on_click(cx.listener(|this, _, window, cx| this.save_team(window, cx))),
                         ),
                     )
@@ -1138,8 +1233,9 @@ fn tail_cells(row: &TreeRow, palette: Palette) -> [Div; 3] {
     let empty = row_is_empty(row);
     [
         div()
-            .w(px(200.))
-            .flex_none()
+            .flex_basis(px(100.))
+            .flex_grow(1.)
+            .min_w(px(0.))
             .truncate()
             .text_size(px(13.))
             .text_color(if row.leads.is_empty() {
@@ -1153,15 +1249,18 @@ fn tail_cells(row: &TreeRow, palette: Palette) -> [Div; 3] {
                 row.leads.join(", ")
             }),
         div()
-            .w(px(110.))
-            .flex_none()
+            .flex_basis(px(100.))
+            .flex_grow(1.)
+            .min_w(px(0.))
             .text_right()
             .text_size(px(13.))
             .text_color(if empty { palette.faint } else { palette.foreground })
             .child(row_counts(row)),
         div()
-            .w(px(80.))
-            .flex_none()
+            .flex_basis(px(80.))
+            .flex_grow(1.)
+            .min_w(px(0.))
+            .truncate()
             .text_size(px(13.))
             .text_color(palette.muted)
             .child(you),
@@ -1204,13 +1303,9 @@ fn parent_chips(
     blocked: &HashSet<String>,
     palette: Palette,
 ) -> Vec<(Stateful<Div>, Option<String>)> {
+    let top = format!("{id}-top");
     let mut chips = vec![(
-        ui::chip(
-            SharedString::from(format!("{id}-top")),
-            "Top level",
-            picked.is_none(),
-            palette,
-        ),
+        ui::chip(SharedString::from(top.clone()), "Top level", picked.is_none(), palette).debug_selector(move || top),
         None,
     )];
     // Gateway refuses a team deeper than 10 levels.
@@ -1220,13 +1315,15 @@ fn parent_chips(
         .filter(|(_, row)| !blocked.contains(&row.slug) && row.depth < 10)
     {
         let label = format!("{}{}", "· ".repeat(row.depth.saturating_sub(1)), row.name);
+        let chip_id = format!("{id}-{ix}");
         chips.push((
             ui::chip(
-                SharedString::from(format!("{id}-{ix}")),
+                SharedString::from(chip_id.clone()),
                 label,
                 picked == Some(row.slug.as_str()),
                 palette,
-            ),
+            )
+            .debug_selector(move || chip_id),
             Some(row.slug.clone()),
         ));
     }

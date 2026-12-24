@@ -332,6 +332,10 @@ impl FakeServer {
             self.exited(&session, &exit);
         } else if let Some(ui) = emit.get("ui") {
             self.ask_app(&session, ui);
+        } else if let Some(request) = emit.get("request") {
+            self.agent_asks(&session, request.clone(), None);
+        } else if let Some(run) = emit.get("runs") {
+            self.agent_runs(&session, run);
         }
     }
 

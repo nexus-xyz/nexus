@@ -22,6 +22,7 @@ use std::task::{Context, Poll, Waker};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::machines::Machine;
 use crate::rows::{Org, Project};
 
 /// One scenario file.
@@ -48,7 +49,8 @@ pub struct Scenario {
 pub enum Need {
     /// `advance`: move the server's clock.
     Clock,
-    /// `emit`, `emitDelta`: make the engine act, such as store an event or stream text.
+    /// `emit`, `emitDelta`: make the engine act, such as store an event or stream text. An `emit` with `runs` makes the
+    /// session's agent run an app action, and one with `request` makes it ask the person for something.
     Engine,
     /// `pause`, `resume`: hold the app's reading, so the server's queue fills.
     Backpressure,
@@ -100,6 +102,9 @@ pub struct Setup {
     /// The projects the person can see.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<Project>,
+    /// The person's cloud machines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<Machine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<SetupStart>,
     /// The server is a computer's engine, with remote control on, and it opened the connection itself. The scenario is
@@ -606,6 +611,9 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "44-pull-request",
     "45-pull-request-owner-only",
     "46-pull-request-third-party",
+    "48-agent-asks",
+    "49-start-request",
+    "50-machines",
     "computer/01-connects-out",
     "computer/02-offline",
     "computer/03-waiting-message",
