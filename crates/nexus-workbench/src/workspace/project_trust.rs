@@ -207,7 +207,7 @@ pub(super) fn answer(workbench: &Workbench, args: &AnswerProjectTrustArgs) -> Fo
                 None => Ok(()),
             }
         };
-        keep().map_err(Problem::failed)?;
+        store.at_once(keep).map_err(Problem::failed)?;
     }
     trust_of(workbench, &asked, false)
 }

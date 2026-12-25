@@ -69,6 +69,13 @@ impl Store {
         Ok(())
     }
 
+    /// Runs `keep` so that all it writes stays, or nothing when it fails.
+    pub(crate) fn at_once(&self, keep: impl FnOnce() -> Result<()>) -> Result<()> {
+        let transaction = self.db.unchecked_transaction().map_err(sql)?;
+        keep()?;
+        transaction.commit().map_err(sql)
+    }
+
     /// Whether the folder's things were taken in with the person's yes ([`crate::claude_trust::allowed::adopt`]).
     pub(crate) fn adopted(&self, repository: &Repository) -> Result<bool> {
         self.db

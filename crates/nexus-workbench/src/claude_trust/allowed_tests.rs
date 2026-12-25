@@ -98,3 +98,24 @@ fn what_an_agent_writes_after_the_yes_stays_off() {
     assert_eq!(off(&answers), ["evil"]);
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn an_answer_that_fails_half_way_keeps_nothing() {
+    let store = Store::in_memory().expect("a store");
+    let here = Repository {
+        folder: "/one".into(),
+        remote: None,
+    };
+    let failed = store.at_once(|| {
+        store.set_adopted(&here)?;
+        store.answer_things(&here, ["one"], true)?;
+        Err("the disk is full".into())
+    });
+    assert!(failed.is_err());
+    assert_eq!(store.trust_answers(&here), Ok(Answers::new()));
+    assert_eq!(store.adopted(&here), Ok(false));
+    store
+        .at_once(|| store.answer_things(&here, ["one"], true))
+        .expect("saved");
+    assert_eq!(store.trust_answers(&here), Ok(Answers::from([("one".into(), true)])));
+}
