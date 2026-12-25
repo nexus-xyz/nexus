@@ -173,6 +173,7 @@ mod queue_races;
 pub use nexus_session_types::queued_delivery;
 mod kept_line;
 mod launch_failure;
+mod line_owner;
 mod queued_turns;
 pub mod reader;
 mod receipt;
@@ -1386,9 +1387,6 @@ struct LiveState {
     checkpoint: Option<watch::Receiver<bool>>,
     /// A message waits for the checkpoint (`release`): the agent has no turn yet, so an interrupt sent now would be lost.
     releasing: bool,
-    /// The message waiting for the checkpoint (`releasing`) was queued behind the turn that just ended: the person's
-    /// Interrupt now was meant for that turn, and spares it (`Workbench::stop_turn`).
-    release_queued: bool,
     /// An interrupt for a turn whose prompt has not gone out. It goes out right after the prompt.
     interrupt_after_release: Option<DeferredInterrupt>,
     /// The previous turn's result is being saved. The inbox waits for its TurnEnd row.
@@ -1397,9 +1395,11 @@ struct LiveState {
     results_next: bool,
     /// Include the cap interrupt in the next model prompt without starting another turn.
     spend_notice_pending: bool,
-    /// Messages lined up for the agent, in the order they go out, each with its `User` event's number; the first
-    /// stays until it is out (`line_up`, `Workbench::send_lined_up`).
+    /// Messages lined up for the agent, in the order they go out, each with its `User` event's number. One leaves in the
+    /// same step that hands it to the driver (`Workbench::say`).
     unsent: VecDeque<LinedInput>,
+    /// Who sends `unsent` (`line_up`, `Workbench::send_lined_up`).
+    line: line_owner::Line,
     unreserved_steers: UnreservedSteers,
     /// The person's messages the agent was given and has not said it read (`Out::Taken`), oldest first: each `User`
     /// event's number and its text.
@@ -1459,16 +1459,22 @@ struct LiveState {
 }
 
 impl LiveState {
-    /// Puts `say` (the message numbered `seq`) in line for the agent. True when it is first in line: the caller then
-    /// sends the line (`Workbench::send_lined_up`). Otherwise whoever is sending the line sends this one too, after
-    /// the ones before it.
-    fn line_up(&mut self, seq: Option<i64>, say: Say) -> bool {
+    /// Puts `say` (the message numbered `seq`) in line for the agent. When it is first in line, the caller owns the line
+    /// and sends it (`Workbench::send_lined_up`). Otherwise the line's owner sends this one too, after the ones before
+    /// it.
+    fn line_up(&mut self, seq: Option<i64>, say: Say) -> Option<line_owner::LineOwner> {
         let steer_turn = match &say {
             Say::Steer { .. } => self.turns.front().map(|turn| turn.id.clone()),
             _ => None,
         };
+        let empty = self.unsent.is_empty();
         self.unsent.push_back(LinedInput { seq, say, steer_turn });
-        self.unsent.len() == 1
+        self.line.claim(empty)
+    }
+
+    /// No message is lined up for the agent, and none is on its way to it.
+    fn line_is_empty(&self) -> bool {
+        self.unsent.is_empty() && !self.line.handing_over
     }
 
     /// A run that has started, is not ending, and has no turn, queued message or open approval: free to take a linked
@@ -1477,7 +1483,7 @@ impl LiveState {
         self.spawned
             && self.can_send_input()
             && self.turns.is_empty()
-            && self.unsent.is_empty()
+            && self.line_is_empty()
             && self.pending.is_empty()
     }
 
@@ -1616,29 +1622,24 @@ impl Live {
     /// (None). Under the protocol lock until the lines are out, so the numbers follow the order the agent reads.
     fn tell_if(&self, say: Say, ready: impl FnOnce(&mut LiveState, u64) -> bool) -> Option<(u64, Vec<Out>)> {
         self.tell_before_output(
-            say,
-            None,
-            |state, n, _, _| ready(state, n),
+            |state, n, _| ready(state, n).then_some((None, say)),
             |queued| Some(Out::TurnQueued(queued)),
         )
     }
 
+    /// [`Live::tell_if`], where `ready` also gives what to say and its `User` event's number.
     fn tell_before_output(
         &self,
-        mut say: Say,
-        seq: Option<i64>,
-        ready: impl FnOnce(&mut LiveState, u64, &mut Say, bool) -> bool,
+        ready: impl FnOnce(&mut LiveState, u64, bool) -> Option<(Option<i64>, Say)>,
         mut reserve: impl FnMut(QueuedTurn) -> Option<Out>,
     ) -> Option<(u64, Vec<Out>)> {
         let mut protocol = self.protocol();
-        let n = {
+        let (n, seq, say) = {
             let mut state = self.state();
             let n = state.said + 1;
-            if !ready(&mut state, n, &mut say, protocol.can_run_unreserved_steer()) {
-                return None;
-            }
+            let (seq, say) = ready(&mut state, n, protocol.can_run_unreserved_steer())?;
             state.said = n;
-            n
+            (n, seq, say)
         };
         let outs = protocol.say_with_seq(say, seq);
         self.mark_result(&outs);
@@ -5737,46 +5738,50 @@ impl Workbench {
         }
     }
 
-    /// Sends a lined-up input and handles its output. None when the run stopped before the send.
-    fn say(&self, thread_id: &str, live: &Live, input: LinedInput) -> Option<Result<()>> {
-        use steered_notices::TurnCause;
-        let LinedInput { seq, say, steer_turn } = input;
-        let linked_seq = match &say {
-            Say::LinkedSteer { seq, .. } => Some(*seq),
-            _ => None,
-        };
-        let opens_turn = matches!(say, Say::User { .. } | Say::Compact { .. });
+    /// Gives the agent the first message in line and handles what the driver answers. The message leaves the line under
+    /// the locks that hand it over, so nobody can give it a second time, and a message that cannot go never left.
+    fn say(&self, thread_id: &str, live: &Live, owner: &line_owner::LineOwner) -> line_owner::HandOver {
+        let mut linked_seq = None;
         let mut started = None;
         let mut reservation = Ok(());
         let mut deferred = None;
         // The person's message this input gives the agent, and whether it waited behind another turn.
         let mut given = None;
         let sent = live.tell_before_output(
-            say,
-            seq,
-            |state, _, say, can_run_unreserved_steer| {
-                if let Some(seq) = linked_seq {
-                    if !state.linked_steer_current(seq) || self.message_refusal(thread_id).is_some() {
-                        return false;
+            |state, _, can_run_unreserved_steer| {
+                if !state.line.is_owned_by(owner) {
+                    return None;
+                }
+                let linked = matches!(state.unsent.front()?.say, Say::LinkedSteer { .. });
+                if !linked && !state.can_send_input() {
+                    return None;
+                }
+                let mut input = state.unsent.pop_front()?;
+                state.line.handing_over = true;
+                let seq = input.seq;
+                let opens_turn = matches!(input.say, Say::User { .. } | Say::Compact { .. });
+                if let Say::LinkedSteer {
+                    seq, setup_authority, ..
+                } = &input.say
+                {
+                    linked_seq = Some(*seq);
+                    if !state.linked_steer_current(*seq) || self.message_refusal(thread_id).is_some() {
+                        return None;
                     }
-                    if let Say::LinkedSteer { setup_authority, .. } = say
-                        && let Some(turn) = state.turns.front_mut()
-                    {
+                    if let Some(turn) = state.turns.front_mut() {
                         turn.restrict_setup(setup_authority.as_ref());
                     }
-                } else if !state.can_send_input() {
-                    return false;
                 }
                 if let Say::Steer {
                     text,
                     person,
-                    images,
                     setup_authority,
-                } = say
+                    ..
+                } = &input.say
                 {
                     let turn = state.turns.front();
                     // The driver can accept a new prompt as soon as it decodes a result.
-                    if turn.map(|turn| &turn.id) != steer_turn.as_ref()
+                    if turn.map(|turn| &turn.id) != input.steer_turn.as_ref()
                         || turn.is_some_and(|turn| turn.phase == TurnPhase::ResultReady)
                     {
                         if let Some(seq) = seq {
@@ -5785,12 +5790,10 @@ impl Workbench {
                         if !*person {
                             state.steered_notices.sent(text);
                         }
-                        let prompt = Say::User {
-                            text: std::mem::take(text),
-                            images: std::mem::take(images),
-                        };
-                        deferred = Some((prompt, *person, setup_authority.take()));
-                        return false;
+                        // It stays first in line until its own turn has it.
+                        deferred = Some(input.clone());
+                        state.unsent.push_front(input);
+                        return None;
                     }
                     if !*person {
                         state.steered_notices.sent(text);
@@ -5799,7 +5802,7 @@ impl Workbench {
                     }
                 }
                 if let (Some(seq), Say::User { text, .. } | Say::Steer { text, .. } | Say::LinkedSteer { text, .. }) =
-                    (seq, &mut *say)
+                    (seq, &mut input.say)
                 {
                     if linked_seq.is_none()
                         && state.spend_notice_pending
@@ -5816,7 +5819,8 @@ impl Workbench {
                     let waited = state.turns.iter().any(|turn| turn.seq == Some(seq) && turn.waited);
                     given = Some((seq, waited));
                 }
-                if can_run_unreserved_steer && let Say::Steer { text, .. } | Say::LinkedSteer { text, .. } = say {
+                if can_run_unreserved_steer && let Say::Steer { text, .. } | Say::LinkedSteer { text, .. } = &input.say
+                {
                     state.unreserved_steers.sent(seq, text);
                 }
                 let armed = state.interrupt_after_release.is_some();
@@ -5830,7 +5834,7 @@ impl Workbench {
                         started = Some(turn.id.clone());
                     }
                 }
-                true
+                Some((seq, input.say))
             },
             |queued| {
                 let result = self.reserve_turn(thread_id, live, queued);
@@ -5840,23 +5844,13 @@ impl Workbench {
                 None
             },
         );
-        if let Some((prompt, person, authority)) = deferred {
-            let notice = match &prompt {
-                Say::User { text, .. } if !person => Some(text.clone()),
-                _ => None,
-            };
-            let cause = notice
-                .as_deref()
-                .map_or(TurnCause::DeferredInput(authority.as_ref()), TurnCause::QueuedNotice);
-            return Some(
-                self.begin_turn_if(thread_id, live, true, Some(prompt), seq, person, |_| true, cause)
-                    .map(drop),
-            );
+        if let Some(input) = deferred {
+            return self.start_late_steer(thread_id, live, input);
         }
         let outs = match (sent, linked_seq) {
             (Some((_, outs)), _) => outs,
             (None, Some(seq)) => vec![Out::LinkedSteer { seq, taken: false }],
-            (None, None) => return None,
+            (None, None) => return line_owner::HandOver::Stays(Ok(())),
         };
         if let Some((seq, waited)) = given
             && let Err(error) = self.give_owed(thread_id, seq, waited)
@@ -5867,7 +5861,46 @@ impl Workbench {
         if let Some(id) = started {
             linked::child_interrupt::interrupt_released(self, thread_id, live, &id);
         }
-        Some(reservation.and(result))
+        line_owner::HandOver::Given(reservation.and(result))
+    }
+
+    /// `input`, first in line, was to join a turn that has ended: it gets a turn of its own, and only then leaves the
+    /// line.
+    fn start_late_steer(&self, thread_id: &str, live: &Live, input: LinedInput) -> line_owner::HandOver {
+        use steered_notices::TurnCause;
+        let seq = input.seq;
+        let Say::Steer {
+            text,
+            images,
+            person,
+            setup_authority,
+        } = input.say
+        else {
+            return line_owner::HandOver::Stays(Ok(()));
+        };
+        let notice = (!person).then(|| text.clone());
+        let cause = notice.as_deref().map_or(
+            TurnCause::DeferredInput(setup_authority.as_ref()),
+            TurnCause::QueuedNotice,
+        );
+        let prompt = Say::User { text, images };
+        let begun = self.begin_turn_if(thread_id, live, true, Some(prompt), seq, person, |_| true, cause);
+        let mut state = live.state();
+        // Only the person's: another session's stays in its inbox.
+        let left_out = seq.filter(|&seq| person && !state.turns.iter().any(|turn| turn.seq == Some(seq)));
+        match (begun, left_out) {
+            (Ok(false), _) => line_owner::HandOver::Stays(Ok(())),
+            (Err(error), Some(seq)) => {
+                state.steering.insert(seq, SteerSource::Person);
+                line_owner::HandOver::Stays(Err(error))
+            }
+            (begun, _) => {
+                state
+                    .unsent
+                    .pop_front_if(|first| first.seq == seq && matches!(first.say, Say::Steer { .. }));
+                line_owner::HandOver::Given(begun.map(drop))
+            }
+        }
     }
 
     fn outs(&self, thread_id: &str, live: &Live, outs: Vec<Out>) -> Result<()> {
@@ -5905,57 +5938,71 @@ impl Workbench {
     // No caller on main yet: a follow-up will send a session's new name through it.
     #[allow(dead_code)]
     fn release(&self, thread_id: &str, live: &Live, seq: Option<i64>, say: Say) -> Result<()> {
-        let first = live.state().line_up(seq, say);
-        if first {
-            self.send_lined_up(thread_id, live)?;
+        let owner = live.state().line_up(seq, say);
+        if let Some(owner) = owner {
+            self.send_lined_up(thread_id, live, owner)?;
         }
         Ok(())
     }
 
-    /// Sends the messages lined up for the agent (`LiveState::unsent`), in order. Each waits for the last turn's
-    /// checkpoint, so a turn's first edits stay out of the turn before's diff: while one is being written, a task
-    /// waits for it and sends the rest. A run that ended or began stopping meanwhile gets nothing more: what is still
-    /// in line stays there for `finish` to report as unread. An interrupt that came while a message waited goes out
-    /// right after it.
-    fn send_lined_up(&self, thread_id: &str, live: &Live) -> Result<()> {
+    /// Sends the messages lined up for the agent (`LiveState::unsent`), in order, as the line's `owner`. Each waits for
+    /// the last turn's checkpoint, so a turn's first edits stay out of the turn before's diff: while one is being
+    /// written, a task takes the ownership over, waits for it and sends the rest. An owner whose line was emptied, and
+    /// taken over by the next message, sends nothing more (`line_owner.rs`). A run that ended or began stopping
+    /// meanwhile gets nothing more: what is still in line stays there for `finish` to report as unread. An interrupt
+    /// that came while a message waited goes out right after it.
+    fn send_lined_up(&self, thread_id: &str, live: &Live, owner: line_owner::LineOwner) -> Result<()> {
         let mut result = Ok(());
         loop {
-            let input = {
+            {
                 let mut state = live.state();
-                if !state.can_send_input() {
-                    state.releasing = false;
-                    state.release_queued = false;
-                    state.interrupt_after_release = None;
+                if !state.line.is_owned_by(&owner) {
                     return result;
                 }
-                if let Some(checkpoint) = state.pending_checkpoint() {
+                state.line.handing_over = false;
+                if !state.can_send_input() {
+                    state.releasing = false;
+                    state.line.release_queued = false;
+                    state.interrupt_after_release = None;
+                    state.line.leave(owner);
+                    return result;
+                }
+                if let Some(checkpoint) = state.pending_checkpoint().filter(|_| !state.unsent.is_empty()) {
                     state.releasing = true;
                     drop(state);
-                    self.send_after(thread_id, live, checkpoint);
+                    self.send_after(thread_id, live, checkpoint, owner);
                     return result;
                 }
                 state.releasing = false;
-                state.release_queued = false;
-                let Some(input) = state.unsent.front().cloned() else {
+                state.line.release_queued = false;
+                if state.unsent.is_empty() {
+                    state.line.leave(owner);
                     return result;
-                };
-                input
-            };
-            let Some(sent) = self.say(thread_id, live, input) else {
-                continue;
-            };
-            result = result.and(sent);
-            // Taken off only now, so a message lined up meanwhile goes after it rather than first.
-            let mut state = live.state();
-            state.unsent.pop_front();
-            if state.unsent.is_empty() {
-                return result;
+                }
+            }
+            match self.say(thread_id, live, &owner) {
+                line_owner::HandOver::Given(sent) => result = result.and(sent),
+                line_owner::HandOver::Stays(refused) => {
+                    let mut state = live.state();
+                    // A stopping run ends the line at the next look, as above.
+                    if state.can_send_input() {
+                        state.line.leave(owner);
+                        return result.and(refused);
+                    }
+                    result = result.and(refused);
+                }
             }
         }
     }
 
     /// [`Workbench::send_lined_up`] from a task, once `checkpoint` is written.
-    fn send_after(&self, thread_id: &str, live: &Live, mut checkpoint: watch::Receiver<bool>) {
+    fn send_after(
+        &self,
+        thread_id: &str,
+        live: &Live,
+        mut checkpoint: watch::Receiver<bool>,
+        owner: line_owner::LineOwner,
+    ) {
         let Some(live) = self
             .live(thread_id)
             .filter(|current| std::ptr::eq(Arc::as_ptr(current), live))
@@ -5966,7 +6013,7 @@ impl Workbench {
         nexus_task::spawn(async move {
             // A dropped sender (the checkpoint task panicked) also ends the wait.
             let _ = checkpoint.wait_for(|written| *written).await;
-            if let Err(error) = this.send_lined_up(&thread_id, &live) {
+            if let Err(error) = this.send_lined_up(&thread_id, &live, owner) {
                 eprintln!("nexus-workbench: {thread_id}: {error}");
             }
         });
@@ -6088,7 +6135,7 @@ impl Workbench {
             return self.steer_left(thread_id, seq);
         };
         // Out of the queue and in line in one hold of the lock: a turn end can't slip the next message in between.
-        let first = {
+        let owner = {
             let mut state = live.state();
             // The run's clean-up began: the queue it had never goes (`finish`).
             if state.done {
@@ -6145,11 +6192,7 @@ impl Workbench {
         // Sent even when the log write fails: left at the front of the line, it would hold every later message back.
         let logged = self.hold_message(thread_id, seq, false);
         let logged = logged.and_then(|_| self.append(thread_id, WbEvent::QueueSteer { seq }));
-        let sent = if first {
-            self.send_lined_up(thread_id, &live)
-        } else {
-            Ok(())
-        };
+        let sent = owner.map_or(Ok(()), |owner| self.send_lined_up(thread_id, &live, owner));
         logged?;
         sent
     }
@@ -6541,12 +6584,12 @@ impl Workbench {
                 // The last run's last checkpoint, if still being written: this run's first turn waits for it too (R5).
                 checkpoint: self.pending_checkpoint(&thread_id),
                 releasing: false,
-                release_queued: false,
                 interrupt_after_release: None,
                 settling_turn: false,
                 results_next: false,
                 spend_notice_pending: linked::spend::notice_pending(&events),
                 unsent: VecDeque::new(),
+                line: Default::default(),
                 unreserved_steers: UnreservedSteers::default(),
                 unread: VecDeque::new(),
                 steering: HashMap::new(),
@@ -8208,12 +8251,12 @@ impl Workbench {
                             let first = state.line_up(seq, say);
                             // From here an interrupt waits for the message it would stop (`send_lined_up`). The
                             // person's spares it: it was meant for the turn that just ended (`stop_turn`).
-                            state.releasing |= first;
-                            state.release_queued |= first;
+                            state.releasing |= first.is_some();
+                            state.line.release_queued |= first.is_some();
                             (Some((turn_id, seq.filter(|_| parked))), first)
                         }
-                        Some((turn_id, _, None, _)) => (Some((turn_id, None)), false),
-                        None => (None, false),
+                        Some((turn_id, _, None, _)) => (Some((turn_id, None)), None),
+                        None => (None, None),
                     };
                     // The session's turn ends the approvals asked inside it: its own agent's, and a foreground
                     // sub-agent's it started. A background sub-agent's, and any Codex child's, outlive it.
@@ -8380,11 +8423,7 @@ impl Workbench {
                 });
                 live.state().settling_turn = false;
                 // After the status lock: telling the agent can take it again.
-                let sent = if first {
-                    self.send_lined_up(thread_id, live)
-                } else {
-                    Ok(())
-                };
+                let sent = first.map_or(Ok(()), |owner| self.send_lined_up(thread_id, live, owner));
                 if recorded.is_ok() {
                     if moves {
                         self.continue_elsewhere(thread_id);

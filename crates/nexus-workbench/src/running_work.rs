@@ -38,7 +38,7 @@ impl Workbench {
             return list(terminals.running(&scope, thread_id), Vec::new(), false);
         };
         let state = live.state();
-        let idle = !state.done && state.turns.is_empty() && state.unsent.is_empty();
+        let idle = !state.done && state.turns.is_empty() && state.line_is_empty();
         if !idle && !state.done {
             return RunningWork::default();
         }

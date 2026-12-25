@@ -436,8 +436,7 @@ fn session_claims(
             ..Claim::new(id, Work::Approval)
         });
         true
-    } else if !state.initialized || !state.turns.is_empty() || !state.unsent.is_empty() || state.steered_notices.holds()
-    {
+    } else if !state.initialized || !state.turns.is_empty() || !state.line_is_empty() || state.steered_notices.holds() {
         claims.push(Claim::new(id, if waits_on_crew { Work::Linked } else { Work::Turn }));
         true
     } else {

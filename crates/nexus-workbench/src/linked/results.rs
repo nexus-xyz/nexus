@@ -1059,7 +1059,7 @@ impl Workbench {
                         && !state.done
                         && !state.settling_turn
                         && state.turns.is_empty()
-                        && state.unsent.is_empty(),
+                        && state.line_is_empty(),
                     held: state.agents_running() || owed || state.steered_notices.holds(),
                     approval: !state.pending.is_empty(),
                 }
