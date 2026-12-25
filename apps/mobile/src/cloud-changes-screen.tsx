@@ -1,9 +1,9 @@
 import type { CoreClient } from "@nexus/kit";
-import { relayCommit, relayDiffTargets, relayPullRequest } from "@nexus/kit/cloud-relay";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Keyboard, View } from "react-native";
+import { useAuth } from "@/auth";
 import { CloudChangeForm, type ChangeForm } from "@/cloud-change-form";
-import { readCloudChanges } from "@/cloud-changes";
+import { type CloudChanges, cloudChanges } from "@/cloud-changes";
 import { CloudFileDiff } from "@/cloud-file-diff";
 import { cloudError } from "@/cloud-sessions";
 import type { SteerTarget } from "@/cloud-steer";
@@ -13,8 +13,7 @@ import { pullRequestFromUrl } from "@/session-output";
 import { useCloudPull } from "@/use-cloud-pull";
 import { useCloudSteer } from "@/use-cloud-steer";
 
-type Changes = Awaited<ReturnType<typeof readCloudChanges>>;
-type Read = { kind: "loading" | "waking" } | { kind: "error"; message: string } | { kind: "ready"; changes: Changes };
+type Read = { kind: "loading" | "waking" } | { kind: "error"; message: string } | { kind: "ready"; changes: CloudChanges };
 
 export function CloudChangesScreen({ core, target, title, body, hasPull }: {
   core: CoreClient;
@@ -23,7 +22,9 @@ export function CloudChangesScreen({ core, target, title, body, hasPull }: {
   body: string;
   hasPull: boolean;
 }) {
-  const steer = useCloudSteer(core, `${target.machineId}:${target.threadId}`);
+  const { ui } = useAuth();
+  const steer = useCloudSteer(core, `${target.machineId}:${target.threadId}`, ui);
+  const host = useMemo(() => cloudChanges(steer, target), [steer, target]);
   const { pull, remember } = useCloudPull(core, target);
   const [read, setRead] = useState<Read>({ kind: "loading" });
   const [revision, setRevision] = useState(0);
@@ -43,14 +44,14 @@ export function CloudChangesScreen({ core, target, title, body, hasPull }: {
   useEffect(() => {
     let active = true;
     setRead({ kind: "loading" });
-    void steer.runOnMachine(target, readCloudChanges, () => {
+    void host.read(() => {
       if (active) setRead({ kind: "waking" });
     }).then(
       (changes) => { if (active) setRead({ kind: "ready", changes }); },
       (error: unknown) => { if (active) setRead({ kind: "error", message: cloudError(error, "session") }); },
     );
     return () => { active = false; };
-  }, [steer, target, revision]);
+  }, [host, revision]);
 
   const refresh = () => {
     if (!formOpen.current && !writing.current) setRevision((value) => value + 1);
@@ -72,20 +73,13 @@ export function CloudChangesScreen({ core, target, title, body, hasPull }: {
     setProblem(undefined);
     try {
       if (form.kind === "commit") {
-        const hash = await steer.runOnMachine(target, async (relay, threadId) => {
-          await relayCommit(relay, { threadId, message, push: form.push });
-          // The commit returns Git state. Read HEAD for the receipt even if the diff hasn't refreshed yet.
-          const targets = await relayDiffTargets(relay, { threadId }).catch(() => undefined);
-          return targets?.commits[0]?.short;
-        });
+        const hash = await host.commit(message, form.push);
         if (!mounted.current) return;
         setNote(`Committed${hash ? ` ${hash}` : ""}${form.push ? " and pushed" : ""}`);
       } else {
-        const thread = await steer.runOnMachine(target, (relay, threadId) =>
-          relayPullRequest(relay, { threadId, title: message, body: form.body.trim() }),
-        );
+        const url = await host.openPull(message, form.body.trim());
         if (!mounted.current) return;
-        const opened = pullRequestFromUrl(thread.worktree?.pullRequest ?? "", message);
+        const opened = pullRequestFromUrl(url ?? "", message);
         if (!opened) throw new Error("The host did not return a pull request link.");
         remember({ ...opened, state: "open" });
         setNote("Pull request opened");
@@ -108,10 +102,10 @@ export function CloudChangesScreen({ core, target, title, body, hasPull }: {
     action={{ label: "Retry", onPress: refresh }} />;
   if (read.kind !== "ready") return <Blank title={read.kind === "waking" ? "Waking…" : "Loading changes…"} body={note} />;
 
-  const { git, targets, files, truncated } = read.changes;
+  const { git, base: compared, files, truncated } = read.changes;
   const branch = git.branch ?? (git.repos === null ? "Detached HEAD" : "No Git branch");
   const tracking = git.upstream;
-  const base = (git.base?.name ?? targets.base)?.replace(/^origin\//, "") ?? null;
+  const base = (git.base?.name ?? compared)?.replace(/^origin\//, "") ?? null;
   const dirty = git.uncommitted ? git.uncommitted.files > 0 : git.repos === null && files.length > 0;
   return (
     <Page onRefresh={refresh}>

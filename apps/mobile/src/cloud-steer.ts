@@ -2,6 +2,7 @@ import { newIdempotencyKey, type CoreClient } from "@nexus/kit";
 import { openCloudRelay, relayApprove, relayRename, relayReserveSleep, relaySend, relaySendFiles, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelayApproval, type RelayFile, type RelaySocket, type SleepReservation } from "@nexus/kit/cloud-relay";
 import { steerRoute, type CloudRow } from "./cloud-sessions";
 import type { SessionCommands } from "./core-session";
+import type { OpenSessionCalls, SessionCalls } from "./core-session-calls";
 
 type Core = Pick<CoreClient, "sendCloudSessionMessage" | "answerCloudSession" | "stopCloudSession" | "cloudMachine" | "wakeCloudMachine" | "cloudMachineConnect">;
 export type SteerTarget = Pick<CloudRow, "sessionId" | "machineId" | "threadId">;
@@ -21,6 +22,7 @@ export class CloudSteer {
   commands: SessionCommands | undefined;
   private relay: CloudRelay | undefined;
   private opening: Promise<CloudRelay> | undefined;
+  private readonly sessions = new Map<string, SessionCalls>();
   private closed = false;
   /** A message's key, kept while it may not have reached Gateway, so a retry of the same text is the same message. */
   private sendKey: { text: string; key: string } | undefined;
@@ -29,6 +31,7 @@ export class CloudSteer {
     private readonly core: Core,
     private readonly open: (url: string, headers: Record<string, string>) => RelaySocket,
     private readonly wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    private readonly openCalls?: OpenSessionCalls,
   ) {}
 
   async send(target: SteerTarget, text: string, queued: boolean, files: readonly RelayFile[] = []): Promise<void> {
@@ -70,8 +73,9 @@ export class CloudSteer {
     return "interrupted";
   }
 
-  /** Rename through the host, as the desktop does: Gateway has no rename for a cloud session. */
+  /** Rename: Gateway keeps the new title and tells the machine, which can sleep on. Otherwise through the host. */
   async rename(target: SteerTarget, title: string): Promise<void> {
+    if (await this.calls(target)?.change("updateSession", { title })) return;
     await relayRename(await this.host(target), thread(target), title);
   }
 
@@ -117,8 +121,18 @@ export class CloudSteer {
     return relayReserveSleep(relay);
   }
 
-  /** Closes the stream; the next action opens it again. */
+  /** The session's calls over the core protocol. Undefined: Gateway does not have the session, or not this way. */
+  calls({ sessionId }: SteerTarget): SessionCalls | undefined {
+    if (!sessionId || this.closed) return undefined;
+    const calls = this.sessions.get(sessionId) ?? this.openCalls?.(sessionId);
+    if (calls) this.sessions.set(sessionId, calls);
+    return calls;
+  }
+
+  /** Closes the streams; the next action opens them again. */
   close(): void {
+    for (const calls of this.sessions.values()) calls.close();
+    this.sessions.clear();
     this.relay?.close();
     this.relay = undefined;
   }

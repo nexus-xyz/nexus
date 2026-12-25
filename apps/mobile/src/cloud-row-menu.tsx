@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Platform } from "react-native";
-import { useCore } from "@/auth";
+import { useAuth, useCore } from "@/auth";
 import { cloudEnd } from "@/cloud-end";
 import { cloudEndTarget, cloudPinId, cloudRowActionKeys, endCloudRows, type CloudRowActionKey } from "@/cloud-row-actions";
 import { CloudEndWarning, CloudSleepHeld, type CloudEndWarningStep, type EndAction } from "@/cloud-session-menu";
@@ -30,6 +30,7 @@ type SwipeColors = Record<"pin" | "archive", Pick<SwipeAction, "color" | "ink">>
  */
 export function useCloudRowActions(pins: Pins) {
   const core = useCore();
+  const { ui } = useAuth();
   const toast = useToast();
   const { refresh } = useCloud(core, false);
   const [warning, setWarning] = useState<Warning | null>(null);
@@ -76,7 +77,7 @@ export function useCloudRowActions(pins: Pins) {
     const { row } = renaming;
     setRenaming(null);
     // A stream of its own: a steer holds one machine's stream, and each row is on its own machine.
-    const steer = createCloudSteer(core);
+    const steer = createCloudSteer(core, ui);
     void steer.rename(row, title).then(() => {
       refresh();
       toast({ text: `Renamed “${title}”`, haptic: "success" });
