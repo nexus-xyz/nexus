@@ -148,9 +148,14 @@ fn a_commit_that_git_refuses_leaves_new_files_untracked() {
 #[test]
 fn a_merge_that_is_not_finished_takes_every_change() {
     let folder = Folder::new(&["a.txt"]);
+    folder.git(&["switch", "-q", "-c", "theirs"]);
+    folder.write("b.txt", "theirs\n");
+    folder.commit(&["b.txt"]).expect("a commit to merge");
+    folder.git(&["switch", "-q", "-"]);
     folder.write("a.txt", "changed\n");
-    let head = folder.git(&["rev-parse", "HEAD"]);
-    folder.git(&["update-ref", "MERGE_HEAD", &head]);
+    folder.commit(&["a.txt"]).expect("a commit of our own");
+    git_with(&folder.0, &["merge", "-q", "--no-commit", "theirs"], &ME).expect("a merge that waits");
+    folder.write("a.txt", "changed again\n");
     let refused = folder.commit(&["a.txt"]).expect_err("git takes all of a merge");
     assert!(refused.starts_with("A merge is not finished here"), "{refused}");
 }

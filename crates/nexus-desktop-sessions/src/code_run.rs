@@ -2846,6 +2846,10 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
+    fn own_sandbox_starts(&self, inside: bool) -> Option<bool> {
+        nexus_host::agent_sandbox::own_sandbox_starts(inside)
+    }
+
     fn skill_environment(&self) -> HashMap<String, String> {
         agent_env()
     }

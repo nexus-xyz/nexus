@@ -557,6 +557,11 @@ pub trait Host: Send + Sync + 'static {
     fn person_active(&self) -> Option<bool> {
         None
     }
+    /// Whether an agent's own sandbox can start on this computer, tried for real: alone, or inside the Nexus one. It
+    /// may take a moment. None, the default: not known.
+    fn own_sandbox_starts(&self, _inside: bool) -> Option<bool> {
+        None
+    }
     /// Gateway's session routes, for a subsession that runs on a cloud machine ([`linked::cloud`]). None, the default:
     /// this host starts no cloud subsessions.
     fn cloud_sessions(&self) -> Option<Arc<dyn linked::cloud::CloudSessions>> {
@@ -1328,7 +1333,7 @@ struct Asked {
 }
 
 struct LiveState {
-    sandbox: Option<agent_sandbox::Policy>,
+    sandbox: agent_sandbox::Run,
     pid: Option<u32>,
     /// Open approvals, by request id.
     pending: HashMap<String, Asked>,
@@ -6590,7 +6595,7 @@ impl Workbench {
             kills_when_closed_early,
             state: Mutex::new(LiveState {
                 starts_with: Some(seq),
-                sandbox: None,
+                sandbox: Default::default(),
                 pid: None,
                 pending: HashMap::new(),
                 app_work: HashMap::new(),
@@ -7073,7 +7078,7 @@ impl Workbench {
                 eprintln!("nexus-workbench: {thread_id}: {error}");
             }
         }
-        live.state().sandbox = windows_policy;
+        live.state().sandbox.policy = windows_policy;
         let startup_directory = if let Some(project) = trust.limited_project {
             let prepared =
                 live.protocol()
@@ -7310,7 +7315,7 @@ impl Workbench {
         // The app's sandbox opens this session's secrets folder ([`agent_sandbox`]).
         // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
         let sandbox = windows_policy.unwrap_or_else(|| agent_sandbox::policy(agent));
-        live.state().sandbox = Some(sandbox);
+        live.state().sandbox.policy = Some(sandbox);
         let process_spawn = launch.spawn.with_working_directory(startup_path);
         let prepared = agent_sandbox::prepare_launch(&process_spawn, agent, &thread_id, sandbox).await;
         let checked = {
@@ -7414,6 +7419,7 @@ impl Workbench {
             drop(local_run.take());
             process::kill(child.id());
         }
+        self.check_own_sandbox(&thread_id, &live, None);
         let saved = (|| {
             if let Some(text) = sandbox_notice {
                 self.record_claude_sandbox_notice(&thread_id, text)?;
@@ -8582,7 +8588,7 @@ impl Workbench {
                 }
                 live.state().cursor = Some(at);
             }
-            Out::OwnSandboxOff => self.own_sandbox_off(thread_id, live)?,
+            Out::OwnSandboxOff => self.own_sandbox_off(thread_id, live),
             Out::AutoOffered(offered) => {
                 let summary = self.record(thread_id)?.summary;
                 self.inner
@@ -9770,6 +9776,7 @@ impl Workbench {
                     mode,
                 })?
             {
+                self.check_own_sandbox(thread_id, live, Some(mode));
                 // A mode the running driver must refuse gives its descendants the same ceiling.
                 if harness::harness(live.agent).mode_change_requires_restart(live.started_mode, mode) {
                     lowered = None;

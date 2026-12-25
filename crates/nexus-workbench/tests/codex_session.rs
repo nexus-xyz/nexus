@@ -30,6 +30,10 @@ struct TestHost {
 }
 
 impl Host for TestHost {
+    /// `OWN_SANDBOX`: what trying the agent's own sandbox finds here.
+    fn own_sandbox_starts(&self, _inside: bool) -> Option<bool> {
+        self.extra.get("OWN_SANDBOX").map(|found| found == "starts")
+    }
     fn update_recovery_identity(&self) -> Option<String> {
         Some(self.recovery_identity.lock().expect("recovery identity lock").clone())
     }
@@ -2735,5 +2739,68 @@ async fn a_codex_session_on_the_plan_starts_on_the_active_account_and_keeps_it()
     assert_eq!(last_account_dir(), None);
 
     workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// How often the session said that Codex's own sandbox did not start.
+fn sandbox_notices(events: &[StoredEvent]) -> usize {
+    events
+        .iter()
+        .filter(|row| matches!(&row.event, WbEvent::Notice { text, .. } if text.starts_with("Codex's own sandbox")))
+        .count()
+}
+
+#[tokio::test]
+async fn a_session_says_when_codexs_own_sandbox_cannot_start() {
+    let s = setup("own-sandbox-blocked", &[("OWN_SANDBOX", "blocked")]);
+    let start = async |permission_mode| {
+        let new = NewThread {
+            name: None,
+            project_id: s.project.clone(),
+            agent: SessionAgent::Codex,
+            model: None,
+            permission_mode,
+            effort: None,
+            via: Via::Nexus,
+            provider: None,
+            text: "hello".into(),
+            images: vec![],
+            worktree: None,
+            parent: None,
+            orchestration: false,
+            fast: false,
+        };
+        s.workbench.create_thread(new).await.expect("start Codex").id
+    };
+    let id = start(PermissionMode::Auto).await;
+    wait_for(&s.workbench, &id, |e| {
+        turn_ends(e).len() == 1 && sandbox_notices(e) == 1
+    })
+    .await;
+    s.workbench.send(&id, "again").await.expect("a second turn");
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
+    assert_eq!(sandbox_notices(&events), 1, "once per start, not per turn");
+
+    // Without a sandbox by the person's own choice there is nothing to say, until they choose another mode.
+    let id = start(PermissionMode::BypassPermissions).await;
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    assert_eq!(sandbox_notices(&events), 0);
+    let patch = nexus_workbench::ThreadPatch {
+        permission_mode: Some(PermissionMode::Auto),
+        ..Default::default()
+    };
+    s.workbench.update(&id, patch).expect("change the mode");
+    wait_for(&s.workbench, &id, |e| sandbox_notices(e) == 1).await;
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_session_says_nothing_when_codexs_own_sandbox_starts() {
+    let s = setup("own-sandbox-starts", &[("OWN_SANDBOX", "starts")]);
+    let id = create(&s, "hello", None).await;
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    assert_eq!(sandbox_notices(&events), 0);
+    s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

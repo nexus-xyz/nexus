@@ -4204,8 +4204,8 @@ async fn the_claude_sandbox_notice_appears_once_across_start_and_resume() {
 /// start of the agent, not once per turn.
 #[tokio::test]
 async fn a_session_says_when_the_agents_own_sandbox_is_off() {
-    let said = |s: &Setup, id: &str| {
-        notices(&s.workbench.events(id, 0).expect("events"))
+    let said = |events: &[StoredEvent]| {
+        notices(events)
             .into_iter()
             .filter(|text| text.starts_with("Claude Code's own sandbox is on in your settings"))
             .count()
@@ -4225,16 +4225,15 @@ async fn a_session_says_when_the_agents_own_sandbox_is_off() {
         .await
         .expect("start Claude")
         .id;
-    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1 && said(e) == 1).await;
     s.workbench.send(&id, "again").await.expect("a second turn");
-    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
-    assert_eq!(said(&s, &id), 1);
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
+    assert_eq!(said(&events), 1);
 
     s.workbench.restart(&id).expect("restart Claude");
     until_stopped(&s.workbench, &id).await;
     s.workbench.send(&id, "more").await.expect("resume Claude");
-    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
-    assert_eq!(said(&s, &id), 2);
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3 && said(e) == 2).await;
 
     settings("{}");
     let plain = s
@@ -4243,8 +4242,8 @@ async fn a_session_says_when_the_agents_own_sandbox_is_off() {
         .await
         .expect("start Claude")
         .id;
-    wait_for(&s.workbench, &plain, |e| turn_ends(e).len() == 1).await;
-    assert_eq!(said(&s, &plain), 0);
+    let events = wait_for(&s.workbench, &plain, |e| turn_ends(e).len() == 1).await;
+    assert_eq!(said(&events), 0);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
