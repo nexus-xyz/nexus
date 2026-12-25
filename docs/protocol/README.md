@@ -1225,6 +1225,8 @@ Only the app's own service offers these operations, and only to a client on the 
 They are the person's own notes: a guest, a third-party app through Gateway and an agent's token get `unknown_call` or
 no connection. An agent uses the tools of its session.
 
+## App actions
+
 - `listAppActions` answers each action's `id`, `title`, `args` (a JSON Schema) and `tier`.
 - `tier` is `read`, `reversible` or `confirm`.
 - A `confirm` action first answers `confirmation_required`, with `nexus.summary` and `nexus.confirmToken`.
