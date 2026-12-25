@@ -662,6 +662,7 @@ impl Repo {
             branch: "main".into(),
             branches: Vec::new(),
             commits: Vec::new(),
+            own: None,
         }
     }
 
