@@ -1,6 +1,5 @@
 //! The person's answers about single things in each repository (`crate::claude_trust::allowed`).
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use rusqlite::params;
@@ -23,23 +22,29 @@ pub(super) fn kept_things(db: &rusqlite::Connection) -> rusqlite::Result<()> {
            name text primary key,
            at integer not null
          );
-         create table repository_trust_proven (
-           name text primary key,
+         create table repository_trust_cloned (
+           folder text primary key,
            remote text not null,
+           scope text not null,
+           number text not null,
+           mark text not null,
            at integer not null
          );",
     )
 }
 
 impl Store {
-    /// The answers about things under the repository's names. "Keep off" under either wins.
+    /// The answers about things in the repository's folder. "Keep off" in another copy of it counts here too.
     pub(crate) fn trust_answers(&self, repository: &Repository) -> Result<Answers> {
         let mut statement = self
             .db
-            .prepare_cached("select thing, allowed from repository_trust_things where name = ?1 or name = ?2")
+            .prepare_cached(
+                "select thing, allowed from repository_trust_things
+                 where name = ?1 or (name = ?2 and allowed = 0)",
+            )
             .map_err(sql)?;
         let rows = statement
-            .query_map([&repository.folder, repository.name()], |row| {
+            .query_map(params![repository.folder, repository.remote], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
             })
             .map_err(sql)?;
@@ -52,47 +57,25 @@ impl Store {
         Ok(answers)
     }
 
-    /// The things that have a yes in this very folder, and not only in another copy.
-    pub(crate) fn things_allowed_here(&self, repository: &Repository) -> Result<BTreeSet<String>> {
-        let mut statement = self
-            .db
-            .prepare_cached("select thing from repository_trust_things where name = ?1 and allowed = 1")
-            .map_err(sql)?;
-        let things = statement
-            .query_map([&repository.folder], |row| row.get(0))
-            .map_err(sql)?;
-        things.collect::<rusqlite::Result<_>>().map_err(sql)
-    }
-
-    /// Keeps one answer for each of `things`, in every copy of the repository.
+    /// Keeps one answer for each of `things`: a yes for the repository's folder, "keep off" for every copy. What is in one
+    /// copy says nothing about what the same command runs in another.
     pub(crate) fn answer_things<'a>(
         &self,
         repository: &'a Repository,
         things: impl IntoIterator<Item = &'a str>,
         allowed: bool,
     ) -> Result<()> {
-        let names = [Some(&repository.folder), repository.remote.as_ref()];
-        self.keep_things(names.into_iter().flatten(), things, allowed)
-    }
-
-    /// Allows `things` in this folder and its worktrees only: what is in one copy says nothing about the others.
-    pub(crate) fn allow_things_here<'a>(
-        &self,
-        repository: &'a Repository,
-        things: impl IntoIterator<Item = &'a str>,
-    ) -> Result<()> {
-        self.keep_things([&repository.folder].into_iter(), things, true)
-    }
-
-    fn keep_things<'a>(
-        &self,
-        names: impl Iterator<Item = &'a String> + Clone,
-        things: impl IntoIterator<Item = &'a str>,
-        allowed: bool,
-    ) -> Result<()> {
         let now = crate::now_ms();
         for thing in things.into_iter().filter(|thing| !thing.is_empty()) {
-            for name in names.clone() {
+            // The newest word ends an earlier "keep off".
+            self.db
+                .execute(
+                    "delete from repository_trust_things where name = ?1 and thing = ?2",
+                    params![repository.remote, thing],
+                )
+                .map_err(sql)?;
+            let everywhere = repository.remote.as_ref().filter(|_| !allowed);
+            for name in [Some(&repository.folder), everywhere].into_iter().flatten() {
                 self.db
                     .execute(
                         "insert or replace into repository_trust_things (name, thing, allowed, answered_at)
@@ -122,28 +105,6 @@ impl Store {
             .execute(
                 "insert or replace into repository_trust_adopted (name, at) values (?1, ?2)",
                 params![place(root), crate::now_ms()],
-            )
-            .map(drop)
-            .map_err(sql)
-    }
-
-    /// Whether the checkout at `top` was once the main branch of `remote`, file by file
-    /// ([`crate::claude_trust::main_branch::is_copy`]).
-    pub(crate) fn proven(&self, top: &Path, remote: &str) -> Result<bool> {
-        self.db
-            .query_row(
-                "select exists (select 1 from repository_trust_proven where name = ?1 and remote = ?2)",
-                [place(top).as_str(), remote],
-                |row| row.get(0),
-            )
-            .map_err(sql)
-    }
-
-    pub(crate) fn set_proven(&self, top: &Path, remote: &str) -> Result<()> {
-        self.db
-            .execute(
-                "insert or replace into repository_trust_proven (name, remote, at) values (?1, ?2, ?3)",
-                params![place(top), remote, crate::now_ms()],
             )
             .map(drop)
             .map_err(sql)

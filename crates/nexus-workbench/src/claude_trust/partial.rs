@@ -5,9 +5,12 @@
 //!
 //! - `--settings` takes the settings, and their hooks run with the same `$CLAUDE_PROJECT_DIR`.
 //! - A second `--mcp-config` adds the servers of `.mcp.json`, beside Nexus's own.
-//! - `--plugin-dir` takes the skills, subagents and slash commands, as a plugin with the name `project`. `/release` runs
-//!   `/project:release`. A slash command from a plugin has no short name, but a skill has, so commands go in as skills.
+//! - `--plugin-dir` takes the skills, subagents and slash commands, as a plugin with the name `nexus-project`. `/release`
+//!   runs `/nexus-project:release`. A slash command from a plugin has no short name, but a skill has, so commands go in as skills.
 //! - The instructions go in with Nexus's own, as in every limited session ([`super::project_instructions`]).
+//!
+//! In a worktree, what the project's folder does not have goes in as Nexus's own file that points to it
+//! ([`super::clean_copies`]), unless the person allowed it, and a setting that is no thing stays out.
 //!
 //! What is lost until the person answers: the project's output styles, a skill's path to its own files, which its copy
 //! names, and the hooks and servers of a plugin among the skills.
@@ -18,14 +21,19 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use super::claude_things::{Extra, Places, Role, kept_servers, kept_settings};
+use super::claude_things::{Extra, PLAIN_SETTINGS, Places, Role, kept_servers, kept_settings};
 use super::things::Thing;
+use super::{Place, clean_copies};
 
 /// The settings that a launch hands over: its arguments.
-pub(super) fn args(folder: &Path, kept: &Path, answers: &BTreeMap<String, bool>) -> std::io::Result<Vec<String>> {
+pub(super) fn args(place: Place) -> std::io::Result<Vec<String>> {
+    let Place { folder, kept, .. } = place;
     let places = Places::of(folder);
-    let mut on = |thing: Thing| !thing.is_off(answers);
-    let settings = joined(kept_settings(&places, &mut on), folder);
+    let mut on = |thing: Thing| !thing.is_off(place.answers);
+    let mut settings = joined(kept_settings(&places, &mut on), folder);
+    if folder != place.root {
+        only_known(&mut settings, place);
+    }
     let mut servers = kept_servers(&places, &mut on);
     for off in settings
         .get("disabledMcpjsonServers")
@@ -35,11 +43,7 @@ pub(super) fn args(folder: &Path, kept: &Path, answers: &BTreeMap<String, bool>)
     {
         servers.shift_remove(off.as_str().unwrap_or_default());
     }
-    // An earlier start of this session made it.
-    match std::fs::remove_dir_all(kept) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
+    empty(kept)?;
     let mut args = super::setting_sources(None);
     if !settings.is_empty() {
         args.extend(["--settings".into(), Value::Object(settings).to_string()]);
@@ -49,12 +53,59 @@ pub(super) fn args(folder: &Path, kept: &Path, answers: &BTreeMap<String, bool>)
         write(&file, &json!({ "mcpServers": servers }).to_string())?;
         args.push(format!("--mcp-config={}", file.display()));
     }
-    let extras = places.extras();
-    let extras = extras.iter().filter(|extra| extra.thing(&places).is_none_or(&mut on));
-    if plugin(&kept.join("project"), extras)? {
-        args.extend(["--plugin-dir".into(), kept.join("project").display().to_string()]);
+    let known: Vec<(PathBuf, Option<Vec<u8>>)> = match folder == place.root {
+        true => Vec::new(),
+        false => Places::of(place.root)
+            .extras()
+            .into_iter()
+            .map(|extra| (name(&extra), extra.text))
+            .collect(),
+    };
+    // By their name: one in a closer folder replaces one of the same name further out.
+    let mut files = BTreeMap::new();
+    for extra in places.extras() {
+        let whole = match extra.thing(&places) {
+            Some(thing) => {
+                if !on(thing) {
+                    continue;
+                }
+                true
+            }
+            None => {
+                folder == place.root
+                    || known
+                        .iter()
+                        .any(|(at, text)| *at == name(&extra) && *text == extra.text)
+            }
+        };
+        let text = match (&extra.text, whole) {
+            (Some(text), true) => Some(copy(&extra, &String::from_utf8_lossy(text))),
+            _ => clean_copies::pointer(&extra, &places),
+        };
+        files.extend(text.map(|text| (name(&extra), text)));
     }
+    args.extend(plugin(kept, &files)?);
     Ok(args)
+}
+
+/// Leaves out what no thing stands for and the project's folder does not have: a plain setting, and an `ask` rule.
+fn only_known(settings: &mut Map<String, Value>, place: Place) {
+    let known = joined(kept_settings(&Places::of(place.root), &mut |_| true), place.folder);
+    settings.retain(|key, value| !PLAIN_SETTINGS.contains(&key.as_str()) || known.get(key) == Some(value));
+    let rules = |settings: &Map<String, Value>| settings.get("permissions")?.get("ask")?.as_array().cloned();
+    let known = rules(&known).unwrap_or_default();
+    let asks = settings.get_mut("permissions").and_then(|rules| rules.get_mut("ask"));
+    if let Some(asks) = asks.and_then(Value::as_array_mut) {
+        asks.retain(|rule| known.contains(rule));
+    }
+}
+
+/// Removes what an earlier start of this session left in `kept`.
+pub(super) fn empty(kept: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(kept) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// The settings of all files as one: lists add up, and for the rest the strongest file wins, as in Claude Code.
@@ -94,30 +145,24 @@ fn whole_path(rule: &str, folder: &Path) -> Option<String> {
     files.then(|| format!("{tool}(//{}/{path}", folder.trim_start_matches('/')))
 }
 
-/// Writes the plugin with `extras`. Whether there is anything in it.
-fn plugin<'a>(dir: &Path, extras: impl Iterator<Item = &'a Extra>) -> std::io::Result<bool> {
-    // By their name: one in a closer folder replaces one of the same name further out.
-    let mut files = BTreeMap::new();
-    for extra in extras {
-        if let Some(text) = &extra.text {
-            files.insert(place(extra), copy(extra, &String::from_utf8_lossy(text)));
-        }
-    }
+/// Writes `files` as a plugin in `kept`, and answers the arguments that load it. None for no files.
+pub(super) fn plugin(kept: &Path, files: &BTreeMap<PathBuf, String>) -> std::io::Result<Vec<String>> {
     if files.is_empty() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
+    let dir = kept.join("project");
     write(
         &dir.join(".claude-plugin/plugin.json"),
-        r#"{"name":"project","version":"1.0.0"}"#,
+        r#"{"name":"nexus-project","version":"1.0.0"}"#,
     )?;
-    for (path, text) in &files {
+    for (path, text) in files {
         write(&dir.join(path), text)?;
     }
-    Ok(true)
+    Ok(vec!["--plugin-dir".into(), dir.display().to_string()])
 }
 
 /// Where the extra goes in the plugin.
-fn place(extra: &Extra) -> PathBuf {
+pub(super) fn name(extra: &Extra) -> PathBuf {
     let below = extra.path.strip_prefix(&extra.root).unwrap_or(&extra.path);
     let name = match extra.role {
         Role::Skill => below.parent().unwrap_or(below).to_path_buf(),

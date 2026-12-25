@@ -1,17 +1,32 @@
 //! The person's answer about each repository's own settings (`crate::claude_trust`), and the repositories of the
 //! organization's projects. No row: never asked.
 //!
-//! An answer is kept under both names of its repository ([`Repository`]), so that it outlives the project.
+//! An answer is kept under both names of its repository ([`Repository`]), so that it outlives the project. A folder says
+//! itself which remote it has, so a yes counts in its own folder only. A "Don't trust" counts in every copy.
+//!
 //! `project_claude_trust` has the answers from before that, one for each project, and an older Nexus app on this
 //! computer still writes there. They are carried over once each, and a "Don't trust" among them wins.
 //!
-//! A folder says itself which remote it has. So a yes found by the remote is weaker than one for the folder
-//! ([`Store::trusted_here`]): it lets the text load, and no more.
+//! The other yes is a clone that Nexus itself made of a repository of the organization ([`OwnClone`]).
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{Result, Store, sql};
+use crate::claude_trust::organization::Listed;
 use crate::claude_trust::repository::Repository;
+
+/// A clone that Nexus made itself of one of the organization's repositories, written down as it was made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OwnClone {
+    /// The folder of the clone, as a [`Repository`] has it.
+    pub folder: String,
+    pub remote: String,
+    pub scope: String,
+    /// GitHub's number of the repository.
+    pub number: String,
+    /// What Nexus left in the clone, so that another folder in its place is not taken for it.
+    pub mark: String,
+}
 
 pub(super) const SCHEMA: &str = "
 create table if not exists project_claude_trust (
@@ -40,6 +55,7 @@ pub(super) fn by_repository(db: &Connection) -> rusqlite::Result<()> {
          create table organization_repositories (
            scope text not null,
            name text not null,
+           number text not null,
            primary key (scope, name)
          );
          create table organization_repositories_read (
@@ -50,31 +66,27 @@ pub(super) fn by_repository(db: &Connection) -> rusqlite::Result<()> {
 }
 
 impl Store {
-    /// The answer for the project's repository, in the organization of `scope`; None when nobody answered. A
-    /// repository of one of that organization's projects is trusted with no answer.
+    /// The answer for the project's folder, in the organization of `scope`; None when nobody answered. A clone that Nexus
+    /// made of one of that organization's repositories is trusted with no answer.
     pub fn claude_trust(&self, project_id: &str, scope: &str) -> Result<Option<bool>> {
         self.carry_trust_over()?;
-        match self.project_folder(project_id)? {
-            Some(folder) => self.repository_trust(&Repository::of(folder.as_ref()), scope),
-            None => Ok(None),
+        let Some(folder) = self.project_folder(project_id)? else {
+            return Ok(None);
+        };
+        let repository = Repository::of(folder.as_ref());
+        match self.folder_answer(&repository)? {
+            None => Ok(self.is_own_clone(&repository, scope)?.then_some(true)),
+            answer => Ok(answer),
         }
     }
 
-    /// The person's own answer, for the project's repository.
+    /// The person's own answer, for the project's folder.
     pub(crate) fn claude_trust_answer(&self, project_id: &str) -> Result<Option<bool>> {
         self.claude_trust(project_id, "")
     }
 
-    /// Whether the person answered yes for this folder, or one of its worktrees, while it had the remote it has now.
-    pub(crate) fn trusted_here(&self, repository: &Repository) -> Result<bool> {
-        let here = self
-            .answer_row(&repository.folder)?
-            .is_some_and(|(trusted, remote)| trusted && (remote.is_none() || remote == repository.remote));
-        Ok(here && self.repository_answer(repository)? == Some(true))
-    }
-
-    /// Whether the person answered yes in this very project, and not only in another copy of its repository.
-    pub(crate) fn trusted_itself(&self, project_id: &str, repository: &Repository) -> Result<bool> {
+    /// Whether the person answered yes in this very project, and not only in an earlier one of the same folder.
+    pub(crate) fn trusted_itself(&self, project_id: &str) -> Result<bool> {
         let own: bool = self
             .db
             .query_row(
@@ -83,14 +95,58 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(sql)?;
-        Ok(own && self.trusted_here(repository)?)
+        Ok(own && self.claude_trust_answer(project_id)? == Some(true))
     }
 
-    fn repository_trust(&self, repository: &Repository, scope: &str) -> Result<Option<bool>> {
-        if let Some(answer) = self.repository_answer(repository)? {
-            return Ok(Some(answer));
-        }
-        Ok(self.of_organization(repository, scope)?.then_some(true))
+    /// Whether Nexus made the clone in the repository's folder, and the organization still has that repository. A
+    /// folder that was moved, replaced or made again has no mark, or another one.
+    fn is_own_clone(&self, repository: &Repository, scope: &str) -> Result<bool> {
+        let Some(remote) = &repository.remote else {
+            return Ok(false);
+        };
+        let mark: Option<String> = self
+            .db
+            .query_row(
+                "select c.mark from repository_trust_cloned c
+                   join organization_repositories r on r.scope = c.scope and r.number = c.number
+                   join organization_repositories_read o on o.scope = c.scope
+                 where c.folder = ?1 and c.remote = ?2 and c.scope = ?3 and o.read_at > ?4",
+                params![repository.folder, remote, scope, crate::now_ms() - LIST_COUNTS_MS],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        Ok(mark.is_some_and(|mark| repository.clone_mark().as_ref() == Some(&mark)))
+    }
+
+    pub(crate) fn keep_own_clone(&self, clone: &OwnClone) -> Result<()> {
+        self.db
+            .execute(
+                "insert or replace into repository_trust_cloned (folder, remote, scope, number, mark, at)
+                 values (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    clone.folder,
+                    clone.remote,
+                    clone.scope,
+                    clone.number,
+                    clone.mark,
+                    crate::now_ms()
+                ],
+            )
+            .map(drop)
+            .map_err(sql)
+    }
+
+    /// GitHub's number of the repository `name`, when it is one of the organization's.
+    pub(crate) fn organization_number(&self, scope: &str, name: &str) -> Result<Option<String>> {
+        self.db
+            .query_row(
+                "select number from organization_repositories where scope = ?1 and name = ?2",
+                [scope, name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)
     }
 
     /// Whether the person trusts what the repository's remote says: they trusted the project while it had this remote,
@@ -125,20 +181,20 @@ impl Store {
             .map_err(sql)
     }
 
-    /// "Don't trust" under either name wins. A yes for the folder counts only while the folder has the remote it had. A
-    /// folder that had none may get one: the person published their project.
-    fn repository_answer(&self, repository: &Repository) -> Result<Option<bool>> {
+    /// "Don't trust" under either name wins. A yes is one for this folder only, and counts while the folder has the
+    /// remote it had. A folder that had none may get one: the person published their project.
+    fn folder_answer(&self, repository: &Repository) -> Result<Option<bool>> {
         let by_folder = self.answer_row(&repository.folder)?;
         let by_remote = repository.remote.as_deref().map(|remote| self.answer_row(remote));
         let by_remote = by_remote.transpose()?.flatten();
-        let answers = [by_folder, by_remote];
-        if answers.iter().flatten().any(|(trusted, _)| !trusted) {
-            return Ok(Some(false));
-        }
-        let yes = answers
+        if [&by_folder, &by_remote]
             .into_iter()
             .flatten()
-            .any(|(_, remote)| remote.is_none() || remote == repository.remote);
+            .any(|(trusted, _)| !trusted)
+        {
+            return Ok(Some(false));
+        }
+        let yes = by_folder.is_some_and(|(_, remote)| remote.is_none() || remote == repository.remote);
         Ok(yes.then_some(true))
     }
 
@@ -154,7 +210,7 @@ impl Store {
             .map_err(sql)
     }
 
-    /// Keeps the person's answer for the project's repository, in every copy of it.
+    /// Keeps the person's answer: a yes for the project's folder, a no for every copy of its repository.
     pub fn set_claude_trust(&self, project_id: &str, trusted: bool) -> Result<()> {
         self.carry_trust_over()?;
         let now = crate::now_ms();
@@ -248,7 +304,7 @@ impl Store {
             let repository = Repository::of(path.as_ref());
             // An answer in an older app after the first one is the person's newest word. A first one gives way to an
             // earlier "Don't trust" of another copy.
-            let refused = !again && self.repository_answer(&repository)? == Some(false);
+            let refused = !again && self.folder_answer(&repository)? == Some(false);
             if !(trusted && refused) {
                 self.answer_repository(&repository, trusted, at)?;
             }
@@ -281,14 +337,14 @@ impl Store {
     }
 
     /// Replaces the repositories of `scope`'s projects.
-    pub(crate) fn set_organization_repositories(&self, scope: &str, names: &[String]) -> Result<()> {
+    pub(crate) fn set_organization_repositories(&self, scope: &str, repositories: &[Listed]) -> Result<()> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
         tx.execute("delete from organization_repositories where scope = ?1", [scope])
             .map_err(sql)?;
-        for name in names {
+        for Listed { number, name } in repositories {
             tx.execute(
-                "insert or ignore into organization_repositories (scope, name) values (?1, ?2)",
-                [scope, name],
+                "insert or ignore into organization_repositories (scope, name, number) values (?1, ?2, ?3)",
+                [scope, name, number],
             )
             .map_err(sql)?;
         }

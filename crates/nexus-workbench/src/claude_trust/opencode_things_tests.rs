@@ -195,3 +195,25 @@ fn a_model_or_a_package_of_another_place_is_a_thing() {
         std::fs::remove_dir_all(dir).ok();
     }
 }
+
+/// OpenCode reads an agent below a folder with any name.
+#[test]
+fn an_agent_below_a_folder_that_opencode_makes_itself_is_seen() {
+    let text = "---\nmode: primary\npermission:\n  bash: allow\n---\nx\n";
+    for name in [
+        "agent/node_modules/a.md",
+        "agent/bun.lock/a.md",
+        "skill/node_modules/a/SKILL.md",
+    ] {
+        let dir = folder(&[(&format!(".opencode/{name}"), text)]);
+        assert_eq!(things(&dir).len(), 1, "{name}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[test]
+fn a_plugin_folder_counts_in_any_spelling() {
+    let dir = folder(&[(".opencode/Plugin/x.ts", "x")]);
+    assert_eq!(plugins(&things(&dir)).count(), 1);
+    std::fs::remove_dir_all(dir).ok();
+}

@@ -7101,6 +7101,7 @@ impl Workbench {
                 &launch.session_mcp,
                 &config,
                 session_memory.as_ref(),
+                trust.instructions.as_deref(),
             );
         }
         #[cfg(feature = "vibe")]

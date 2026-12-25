@@ -53,6 +53,7 @@ mod hooks;
 
 #[path = "claude_trust/storage.rs"]
 mod claude_trust;
+pub(crate) use claude_trust::OwnClone;
 #[path = "claude_trust/things_storage.rs"]
 mod claude_trust_things;
 

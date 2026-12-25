@@ -2027,21 +2027,29 @@ impl Api {
                 &|_| {},
                 &progress,
             ) {
-                return Ok(dest);
+                return Ok((dest, Vec::new()));
             }
             let plan = clone::plan(&source, &path)?;
             let dest = clone::destination(&parent, &plan.name, &home)?;
             clone::clone(&plan, &dest, &path, &progress)?;
             // No repository code runs here: a clone only clones (the boot setup is a person's or organization's opt-in).
-            Ok(dest)
+            Ok((dest, plan.urls))
         })
         .await;
         if let Ok(mut clones) = self.clones.lock() {
             clones.remove(&request_id);
         }
-        let dest = cloned?;
+        let (dest, urls) = cloned?;
+        self.wb.read_organization_repositories().await;
         let wb = self.wb.clone();
-        blocking(move || wb.add_project(&dest)).await
+        blocking(move || {
+            let project = wb.add_project(&dest)?;
+            if let Err(error) = crate::claude_trust::organization::trust_own_clone(&wb, &project, &urls) {
+                eprintln!("nexus-workbench: the new clone was not written down as Nexus's own: {error}");
+            }
+            Ok(project)
+        })
+        .await
     }
 
     /// Where the clone `request_id` stands; None once it ended, or for an id no clone has.

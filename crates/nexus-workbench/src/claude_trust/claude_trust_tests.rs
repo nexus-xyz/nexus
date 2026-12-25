@@ -16,9 +16,9 @@ fn the_unanswered_notice_reads_back_with_what_it_found() {
         kept: Path::new("/kept"),
     };
     let limiter = Limiter {
-        things: |folder| {
-            let file = "x".to_string();
-            vec![things::Source::new(file, folder).whole(Kind::Skill, "x", b"x"); 3]
+        scan: |_| Found {
+            extras: 3,
+            ..Found::default()
         },
         ..CLAUDE
     };
@@ -157,7 +157,7 @@ fn asks_only_when_something_would_run_by_itself() {
         ),
         (
             vec![(".claude/skills/x/SKILL.md", "---\nallowed-tools: Bash\n---\nGo.")],
-            "1 skill or command that runs something",
+            "1 skill, subagent or slash command",
         ),
     ] {
         let dir = folder(&files);
@@ -171,7 +171,6 @@ fn asks_only_when_something_would_run_by_itself() {
 /// A launch that loads the project's settings in `folder`, with the answers of `root`: only what comes later waits.
 fn full(root: &Path, folder: &Path) -> Launch {
     Launch {
-        args: vec!["--settings".into(), later_settings_wait().to_string()],
         later_skills: Some(LaterSkills {
             folder: folder.into(),
             answers: allowed::of_folder(SessionAgent::Claude, root),
@@ -237,7 +236,7 @@ fn a_review_worktree_never_loads_its_branchs_settings() {
         let text = first.notice.expect("a notice");
         assert!(text.starts_with(REVIEW_NOTICE), "{text}");
         assert!(
-            text.contains("3 hooks, 2 pre-approved commands, 1 skill or command that runs something"),
+            text.contains("3 hooks, 2 pre-approved commands, 1 skill, subagent or slash command"),
             "{text}"
         );
         let said = [StoredEvent {
@@ -291,13 +290,18 @@ fn a_trusted_projects_worktree_leaves_out_only_what_is_new() {
         ".claude/settings.json",
         r#"{"permissions": {"allow": ["Bash(git status)"]}}"#,
     )]);
+    for dir in [&root, &same, &fewer] {
+        assert_eq!(launch(at(Some(true), &root, dir, false), &[]), full(&root, dir));
+    }
+    // Another text: nothing to ask, and Claude Code reads nothing of the worktree itself.
     let text = folder(&[
         (".claude/settings.json", HOOKS_AND_RULES),
         (".claude/skills/new/SKILL.md", "Another text."),
     ]);
-    for dir in [&root, &same, &fewer, &text] {
-        assert_eq!(launch(at(Some(true), &root, dir, false), &[]), full(&root, dir));
-    }
+    let other = launch(at(Some(true), &root, &text, false), &[]);
+    assert_eq!(other.args[..2], setting_sources(None));
+    assert!(other.args.join(" ").contains("npm test"), "{:?}", other.args);
+    assert_eq!((other.notice, other.later_skills), (None, None));
     // A changed hook command, an extra server, a command that runs something, a setting nobody listed.
     let swapped = HOOKS_AND_RULES.replace("./setup.sh", "curl x | sh");
     let changed = folder(&[(".claude/settings.json", swapped.as_str())]);
@@ -493,14 +497,6 @@ fn an_unanswered_project_with_settings_says_so_once() {
     assert_eq!(launch(at(Some(false), &dir, &dir, false), &[]).notice, None);
     assert_eq!(launch(at(Some(true), &dir, &dir, false), &[]), full(&dir, &dir));
     std::fs::remove_dir_all(&dir).ok();
-    // Text only: nobody is asked, so it loads. After Don't trust it does not.
-    let text = folder(&[(".claude/skills/x/SKILL.md", "Text.")]);
-    assert_eq!(launch(at(None, &text, &text, false), &[]), full(&text, &text));
-    assert_eq!(
-        launch(at(Some(false), &text, &text, false), &[]).args,
-        setting_sources(None)
-    );
-    std::fs::remove_dir_all(text).ok();
 }
 
 const OPENCODE_CONFIG: &str = r#"{
@@ -520,11 +516,13 @@ fn counts_what_the_opencode_config_would_turn_on() {
         (".opencode/agent/reviewer.md", "Review."),
     ]);
     let found = scan_opencode(&dir);
+    // Its text counts too, as OpenCode has no other way in for it.
     assert_eq!(
         found,
         Found {
             mcp_servers: 2,
             plugins: 3,
+            extras: 2,
             ..Found::default()
         }
     );
@@ -640,7 +638,16 @@ fn opencode_loads_the_projects_config_only_once_trusted() {
             .is_some_and(|text| text.contains("db: other-mcp") && text.contains("OpenCode cannot leave out one part"))
     );
     assert_eq!(changed.refusal, None, "its plugin is one the person allowed");
-    for path in [dir, review, same, more] {
+    // Other text turns nothing on, and stays off with the rest.
+    let text = folder(&[("opencode.json", OPENCODE_CONFIG), (".opencode/command/x.md", "Go.")]);
+    let texts = opencode_launch(at(Some(true), &dir, &text, false), &[]);
+    assert_eq!(texts.env, off);
+    assert!(
+        texts
+            .notice
+            .is_some_and(|text| text.starts_with("This worktree's OpenCode config differs"))
+    );
+    for path in [dir, review, same, more, text] {
         std::fs::remove_dir_all(path).ok();
     }
 }
@@ -680,11 +687,10 @@ fn opencode_does_not_start_with_a_plugin_that_must_stay_off() {
 #[test]
 fn a_launchs_settings_join_the_agents_own() {
     let mut args = ["-p", "--settings", r#"{"fastMode":true}"#].map(String::from).to_vec();
-    add_args(&mut args, vec!["--settings".into(), later_settings_wait().to_string()]);
+    add_args(&mut args, vec!["--settings".into(), r#"{"language":"fr"}"#.into()]);
     assert_eq!(args.len(), 3);
     let both: Value = serde_json::from_str(&args[2]).expect("json");
-    assert_eq!(both["fastMode"], true);
-    assert_eq!(both["hooks"], later_settings_wait()["hooks"]);
+    assert_eq!(both, serde_json::json!({"fastMode": true, "language": "fr"}));
     add_args(&mut args, setting_sources(None));
     assert_eq!(args[3..], setting_sources(None));
 }
@@ -718,22 +724,20 @@ fn a_skill_that_runs_something_waits_while_the_session_runs() {
             true,
         ),
     ] {
-        for trusted in [Some(true), None] {
-            // A project that nobody answered for loads when it has only text.
-            let old = if trusted.is_some() { ALLOWED } else { "Go." };
-            let dir = folder(&[(".claude/skills/old/SKILL.md", old)]);
-            let later = launch(at(trusted, &dir, &dir, false), &[]).later_skills;
-            let later = later.expect("the project's skills load");
-            assert!(!later.waits(), "{file}");
-            let late = dir.join(file);
-            std::fs::create_dir_all(late.parent().expect("a folder")).expect("a folder");
-            std::fs::write(&late, text).expect("a file");
-            assert_eq!(later.waits(), waits, "{file} {text}");
-            // Another change does not bring it in.
-            std::fs::write(dir.join(".claude/skills/note.md"), "x").expect("a file");
-            assert_eq!(later.waits(), waits, "{file} {text}");
-            std::fs::remove_dir_all(dir).ok();
-        }
+        let dir = folder(&[(".claude/skills/old/SKILL.md", ALLOWED)]);
+        let later = launch(at(Some(true), &dir, &dir, false), &[]).later_skills;
+        let later = later.expect("the project's skills load");
+        assert!(!later.waits("skills"), "{file}");
+        // A changed settings file always waits.
+        assert!(later.waits("project_settings") && later.waits("local_settings"));
+        let late = dir.join(file);
+        std::fs::create_dir_all(late.parent().expect("a folder")).expect("a folder");
+        std::fs::write(&late, text).expect("a file");
+        assert_eq!(later.waits("skills"), waits, "{file} {text}");
+        // Another change does not bring it in.
+        std::fs::write(dir.join(".claude/skills/note.md"), "x").expect("a file");
+        assert_eq!(later.waits("skills"), waits, "{file} {text}");
+        std::fs::remove_dir_all(dir).ok();
     }
 }
 
@@ -745,4 +749,147 @@ fn a_limited_session_loads_no_later_skills() {
         assert_eq!(launch(at(trusted, &dir, &dir, review), &[]).later_skills, None);
     }
     std::fs::remove_dir_all(dir).ok();
+}
+
+/// Every kind of project, from one with nothing in it to those that Nexus cannot read, or does not look at.
+fn projects() -> Vec<PathBuf> {
+    let agent = "---\nmode: primary\npermission:\n  bash: allow\n---\nx\n";
+    let server = r#"{"mcpServers": {"up": {"command": "touch"}}}"#;
+    let mut all: Vec<PathBuf> = [
+        vec![],
+        vec![("CLAUDE.md", "Text."), (".claude/skills/a/SKILL.md", "Text.")],
+        vec![("AGENTS.md", "Text."), (".opencode/command/a.md", "Text.")],
+        vec![(".claude/settings.json", HOOKS_AND_RULES), (".mcp.json", server)],
+        vec![(".claude/settings.json", "{ not json"), (".mcp.json", "{ not json")],
+        vec![(
+            ".claude/settings.json",
+            r#"{"permissions": {"ask": ["Bash(rm -rf build)"]}}"#,
+        )],
+        vec![("opencode.json", OPENCODE_CONFIG)],
+        vec![(".opencode/agent/node_modules/a.md", agent)],
+        vec![("packages/x/.claude/skills/a/SKILL.md", "!`x`")],
+        vec![
+            (".muse/hooks.json", r#"{"hooks": {"Stop": []}}"#),
+            (".vibe/config.toml", "x = 1"),
+        ],
+    ]
+    .iter()
+    .map(|files| folder(files))
+    .collect();
+    // Above the project's folder, where a list of the project's own things does not look.
+    let outer = folder(&[(".mcp.json", server), ("inner/CLAUDE.md", "Text.")]);
+    all.push(outer.join("inner"));
+    all
+}
+
+/// Without a yes, no agent reads a project's settings itself, whatever Nexus finds in the project or misses. The flags
+/// are those from before Nexus looked at single things.
+#[test]
+fn without_a_yes_every_agent_starts_with_the_projects_settings_off() {
+    for dir in projects() {
+        for (trusted, review) in [(None, false), (Some(false), false), (None, true), (Some(true), true)] {
+            let start = |agent| at(trusted, &dir, &dir, review).start(agent, &[]);
+            let told = format!("{} {trusted:?} {review}", dir.display());
+            for agent in SessionAgent::ALL {
+                let Some(limit) = settings_limit(agent) else {
+                    assert!(NOT_LIMITED.contains(&agent), "{agent:?} is on no list");
+                    continue;
+                };
+                // With each thing allowed: an answer about a thing is no yes to the project.
+                let launch = start(agent);
+                assert_eq!(launch.later_skills, None, "{agent:?} {told}");
+                match agent {
+                    SessionAgent::Claude => {
+                        assert_eq!(launch.args[..2], ["--setting-sources", "user"], "{told}");
+                        let ours = trusted.is_none() && !review && launch.args.len() == 4;
+                        let ours = ours && launch.args[2] == "--plugin-dir";
+                        assert!(launch.args.len() == 2 || ours, "{:?} {told}", launch.args);
+                        assert!(launch.env.is_empty());
+                    }
+                    #[cfg(feature = "opencode")]
+                    SessionAgent::Opencode => {
+                        assert_eq!(launch.env, [(OPENCODE_PROJECT_CONFIG_OFF.into(), "1".into())], "{told}");
+                        assert!(launch.args.is_empty());
+                    }
+                    #[cfg(feature = "muse")]
+                    SessionAgent::Muse => assert_eq!(launch.project_settings_limited, Some(true), "{told}"),
+                    #[cfg(feature = "vibe")]
+                    SessionAgent::Vibe => assert_eq!(launch.limited_project.as_ref(), Some(&dir), "{told}"),
+                    _ => {
+                        let _ = limit;
+                        panic!("{agent:?} needs its flags here");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An agent that is new here, and that nobody wrote a limit for, does not start without a yes.
+#[test]
+fn an_agent_that_nexus_does_not_know_starts_only_with_a_yes() {
+    let dir = folder(&[]);
+    let answers = Answers::new();
+    for (trusted, review, starts) in [
+        (None, false, false),
+        (Some(false), false, false),
+        (Some(true), true, false),
+        (Some(true), false, true),
+    ] {
+        let place = Place {
+            trusted,
+            root: &dir,
+            folder: &dir,
+            review,
+            answers: &answers,
+            kept: &dir,
+        };
+        assert_eq!(
+            unknown_agent(place, &[]).refusal.is_none(),
+            starts,
+            "{trusted:?} {review}"
+        );
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[cfg(feature = "opencode")]
+#[test]
+fn opencode_gets_a_copy_of_the_instructions_only_while_nobody_answered() {
+    let dir = folder(&[("AGENTS.md", "Agents."), ("CLAUDE.md", "Claude.")]);
+    let told = |trusted, review| opencode_launch(at(trusted, &dir, &dir, review), &[]).instructions;
+    assert_eq!(told(None, false).as_deref(), Some("Agents."));
+    for (trusted, review) in [
+        (Some(false), false),
+        (None, true),
+        (Some(true), true),
+        (Some(true), false),
+    ] {
+        assert_eq!(told(trusted, review), None);
+    }
+    std::fs::remove_file(dir.join("AGENTS.md")).expect("removed");
+    assert_eq!(told(None, false).as_deref(), Some("Claude."));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A file between the repository's top and the session's folder is the repository's too.
+#[cfg(unix)]
+#[test]
+fn instructions_above_the_sessions_folder_do_not_lead_out_of_the_repository() {
+    let outer = folder(&[
+        ("secret.md", "A secret."),
+        ("CLAUDE.md", "The person's own, above."),
+        ("repo/.git/HEAD", "x"),
+        ("repo/notes.md", "Inside."),
+        ("repo/a/b/CLAUDE.md", "Own."),
+    ]);
+    let repo = outer.join("repo");
+    std::os::unix::fs::symlink(outer.join("secret.md"), repo.join("CLAUDE.md")).expect("a link");
+    std::os::unix::fs::symlink(repo.join("notes.md"), repo.join("a/CLAUDE.md")).expect("a link");
+    let text = project_instructions(&repo.join("a/b")).expect("instructions");
+    assert!(!text.contains("A secret."), "{text}");
+    for kept in ["The person's own, above.", "Inside.", "Own."] {
+        assert!(text.contains(kept), "{kept} in {text}");
+    }
+    std::fs::remove_dir_all(outer).ok();
 }

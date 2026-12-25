@@ -16,7 +16,7 @@ use super::things::{Keep, Kind, Source, Thing, file_name, filled, markdown, plai
 
 /// The settings that no repository can use to delete, send, spend, weaken a question or change something outside the
 /// project. Each key says why it is here. Every other one is a thing.
-const PLAIN_SETTINGS: [&str; 16] = [
+pub(super) const PLAIN_SETTINGS: [&str; 16] = [
     // An editor reads it. Claude Code does not.
     "$schema",
     // The line under a commit or pull request.
@@ -192,7 +192,8 @@ pub(crate) enum Role {
 /// A skill, subagent or slash command of the project.
 pub(crate) struct Extra {
     pub role: Role,
-    level: PathBuf,
+    /// The folder whose `.claude` it is in.
+    pub level: PathBuf,
     /// The `skills`, `agents` or `commands` folder it is in.
     pub root: PathBuf,
     pub path: PathBuf,

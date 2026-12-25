@@ -22,7 +22,7 @@ fn folder(files: &[(&str, &str)]) -> PathBuf {
 }
 
 #[test]
-fn an_answer_holds_in_each_copy_of_the_repository_and_nowhere_else() {
+fn a_yes_to_a_thing_is_for_its_folder_and_keep_off_for_every_copy() {
     let store = Store::in_memory().expect("a store");
     let here = repository(Some("github.com/acme/app"));
     store.answer_things(&here, ["one", ""], true).expect("saved");
@@ -30,32 +30,24 @@ fn an_answer_holds_in_each_copy_of_the_repository_and_nowhere_else() {
         folder: "/other/app".into(),
         ..here.clone()
     };
+    let read = |repository: &Repository| store.trust_answers(repository).expect("read");
+    assert_eq!(read(&here), Answers::from([("one".into(), true)]));
+    assert_eq!(read(&copy), Answers::new());
+    store.answer_things(&copy, ["one"], false).expect("saved");
     assert_eq!(
-        store.trust_answers(&copy).expect("read"),
-        Answers::from([("one".into(), true)])
+        read(&here),
+        Answers::from([("one".into(), false)]),
+        "it wins over an earlier yes"
     );
     let other = Repository {
         folder: "/other".into(),
         remote: Some("github.com/stranger/app".into()),
     };
-    assert_eq!(store.trust_answers(&other).expect("read"), Answers::new());
-}
-
-#[test]
-fn keep_off_wins_over_a_yes_under_the_other_name() {
-    let store = Store::in_memory().expect("a store");
-    let without = repository(None);
-    store.answer_things(&without, ["one"], false).expect("saved");
-    let with = repository(Some("github.com/acme/app"));
-    let copy = Repository {
-        folder: "/other/app".into(),
-        ..with.clone()
-    };
-    store.answer_things(&copy, ["one"], true).expect("saved");
-    assert_eq!(
-        store.trust_answers(&with).expect("read"),
-        Answers::from([("one".into(), false)])
-    );
+    assert_eq!(read(&other), Answers::new());
+    // The newest word counts, in the folder where it was said.
+    store.answer_things(&here, ["one"], true).expect("saved");
+    assert_eq!(read(&here), Answers::from([("one".into(), true)]));
+    assert_eq!(read(&copy), Answers::from([("one".into(), false)]));
 }
 
 #[test]
@@ -81,7 +73,7 @@ fn what_an_agent_writes_after_the_yes_stays_off() {
     let store = Store::in_memory().expect("a store");
     let dir = folder(&[(".claude/settings.json", HOOK), ("x.sh", "echo one")]);
     let repository = Repository::of(&dir);
-    adopt(&store, &repository, &dir, Copies::All).expect("adopted");
+    adopt(&store, &repository, &dir).expect("adopted");
     let answers = store.trust_answers(&repository).expect("read");
     let off = |answers: &Answers| -> Vec<String> {
         let things = things_of(SessionAgent::Claude, &dir, &dir).into_iter();
@@ -99,7 +91,7 @@ fn what_an_agent_writes_after_the_yes_stays_off() {
     std::fs::remove_dir_all(dir).ok();
 }
 
-mod copies {
+pub(in crate::claude_trust) mod copies {
     //! Two folders that say they are the same repository.
 
     use std::sync::Arc;
@@ -124,7 +116,7 @@ mod copies {
         fn emit(&self, _: Emit) {}
     }
 
-    fn workbench() -> Workbench {
+    pub(in crate::claude_trust) fn workbench() -> Workbench {
         let config = Config {
             scope: "gateway|acme".into(),
             shell: crate::process::Shell::sh(),
@@ -138,16 +130,20 @@ mod copies {
         std::fs::write(folder.join(".git/config"), config).expect("written");
     }
 
-    fn clone(workbench: &Workbench, remote: &str, command: Option<&str>) -> Project {
+    pub(in crate::claude_trust) fn clone(workbench: &Workbench, remote: &str, command: Option<&str>) -> Project {
         let hook = command.map(|command| HOOK.replace("./x.sh", command));
-        let mut files = vec![(".git/HEAD", "ref: refs/heads/main")];
+        let mut files = vec![
+            (".git/HEAD", "ref: refs/heads/main"),
+            (".git/objects/info/x", ""),
+            (".git/refs/x", ""),
+        ];
         files.extend(hook.as_deref().map(|hook| (".claude/settings.json", hook)));
         let dir = folder(&files);
         set_remote(&dir, remote);
         workbench.add_project(&dir).expect("a project")
     }
 
-    fn off(workbench: &Workbench, project: &Project) -> Vec<String> {
+    pub(in crate::claude_trust) fn off(workbench: &Workbench, project: &Project) -> Vec<String> {
         let root = Path::new(&project.path);
         let answers = answers(workbench, SessionAgent::Claude, project, root, false).expect("answers");
         let things = things_of(SessionAgent::Claude, root, root).into_iter();
@@ -158,98 +154,54 @@ mod copies {
     }
 
     #[test]
-    fn another_copy_takes_in_nothing_and_starts_no_sessions() {
-        let workbench = workbench();
-        let app = clone(&workbench, "acme/app", Some("one"));
-        workbench.set_claude_trust(&app.id, true).expect("yes");
-        assert_eq!(off(&workbench, &app), Vec::<String>::new());
-        assert_eq!(workbench.confirmed_trust(&app.id), Ok(Some(true)));
-
-        let copy = clone(&workbench, "acme/app", Some("two"));
-        let renamed = clone(&workbench, "stranger/app", Some("three"));
-        assert_eq!(workbench.project_trust(&renamed.id), Ok(None));
-        set_remote(Path::new(&renamed.path), "acme/app");
-        for (project, command) in [(&copy, "two"), (&renamed, "three")] {
-            assert_eq!(workbench.project_trust(&project.id), Ok(Some(true)), "its text loads");
-            assert_eq!(off(&workbench, project), [command]);
-            assert_eq!(off(&workbench, project), [command], "the second start too");
-            assert_eq!(workbench.confirmed_trust(&project.id), Ok(None));
-            let trust = workbench.claude_trust(&project.id).expect("read");
-            assert_eq!((trust.trusted, trust.confirmed()), (Some(true), None));
-        }
-        // What the copy has is nothing that the first folder allowed.
-        std::fs::write(
-            Path::new(&app.path).join(".claude/settings.json"),
-            HOOK.replace("./x.sh", "two"),
-        )
-        .expect("written");
-        assert_eq!(off(&workbench, &app), ["two"]);
-    }
-
-    #[test]
-    fn an_organizations_repository_starts_sessions_once_its_folder_is_proven() {
-        let workbench = workbench();
-        let app = clone(&workbench, "acme/app", None);
-        let names = ["github.com/acme/app".to_string()];
-        let store = workbench.store();
-        store
-            .set_organization_repositories("gateway|acme", &names)
-            .expect("saved");
-        drop(store);
-        assert_eq!(workbench.project_trust(&app.id), Ok(Some(true)));
-        assert_eq!(workbench.confirmed_trust(&app.id), Ok(None));
-        let root = Path::new(&app.path);
-        workbench
-            .store()
-            .set_proven(root, "github.com/acme/app")
-            .expect("saved");
-        assert_eq!(workbench.confirmed_trust(&app.id), Ok(Some(true)));
-        // The proof is about one remote, and is no answer of its own.
-        set_remote(root, "acme/other");
-        assert_eq!(workbench.confirmed_trust(&app.id), Ok(None));
-        set_remote(root, "acme/app");
-        workbench.set_claude_trust(&app.id, false).expect("no");
-        assert_eq!(workbench.confirmed_trust(&app.id), Ok(Some(false)));
-    }
-
-    /// `npm run x` runs what the folder's own `package.json` says, and its id does not say that.
-    #[test]
-    fn a_command_that_runs_other_files_needs_a_yes_or_a_proof_for_its_folder() {
+    fn another_copy_has_no_yes_whatever_it_says_of_itself() {
         let workbench = workbench();
         let app = clone(&workbench, "acme/app", Some("npm run x"));
         workbench.set_claude_trust(&app.id, true).expect("yes");
         assert_eq!(off(&workbench, &app), Vec::<String>::new());
-        let copy = |command| clone(&workbench, "acme/app", Some(command));
+        assert_eq!(workbench.project_trust(&app.id), Ok(Some(true)));
 
-        let answered = copy("npm run x");
-        assert_eq!(off(&workbench, &answered), ["npm run x"]);
-        assert_eq!(off(&workbench, &answered), ["npm run x"], "the second start too");
-        workbench.set_claude_trust(&answered.id, true).expect("yes");
-        assert_eq!(off(&workbench, &answered), Vec::<String>::new());
-
-        let proven = copy("npm run x");
-        assert_eq!(off(&workbench, &proven), ["npm run x"]);
-        let root = Path::new(&proven.path);
+        let copy = clone(&workbench, "acme/app", Some("npm run x"));
+        let renamed = clone(&workbench, "stranger/app", Some("echo done"));
+        workbench.set_claude_trust(&renamed.id, true).expect("yes");
+        set_remote(Path::new(&renamed.path), "acme/app");
+        for project in [&copy, &renamed] {
+            assert_eq!(workbench.project_trust(&project.id), Ok(None));
+            assert_eq!(workbench.claude_trust(&project.id).expect("read").trusted, None);
+        }
+        // Nothing that was allowed elsewhere is on here, not even a command that only prints.
+        for command in ["npm run x", "cat policy/*", "echo done"] {
+            let text = HOOK.replace("./x.sh", command);
+            std::fs::write(Path::new(&app.path).join(".claude/settings.json"), text).expect("written");
+            workbench.set_claude_trust(&app.id, true).expect("yes");
+            assert_eq!(
+                off(&workbench, &clone(&workbench, "acme/app", Some(command))),
+                [command]
+            );
+        }
+        // A "keep off" holds in every copy.
+        let root = Path::new(&copy.path);
+        workbench.set_claude_trust(&copy.id, true).expect("yes");
+        assert_eq!(off(&workbench, &copy), Vec::<String>::new());
+        let thing = things_of(SessionAgent::Claude, root, root).remove(0).id;
+        let app = Repository::of(app.path.as_ref());
         workbench
             .store()
-            .set_proven(root, "github.com/acme/app")
+            .answer_things(&app, [thing.as_str()], false)
             .expect("saved");
-        assert_eq!(off(&workbench, &proven), Vec::<String>::new());
+        assert_eq!(off(&workbench, &copy), ["npm run x"]);
+    }
 
-        // One that runs nothing else is the same in every copy.
-        let echo = HOOK.replace("./x.sh", "echo done");
-        std::fs::write(Path::new(&app.path).join(".claude/settings.json"), echo).expect("written");
-        workbench.set_claude_trust(&app.id, true).expect("yes");
-        assert_eq!(off(&workbench, &copy("echo done")), Vec::<String>::new());
-
-        // A "keep off" holds in every copy.
+    /// The person said yes to the project, and the question did not show them this thing.
+    #[test]
+    fn a_yes_that_does_not_name_a_thing_leaves_it_off() {
+        let workbench = workbench();
+        let app = clone(&workbench, "acme/app", Some("npm run x"));
         let store = workbench.store();
-        let thing = things_of(SessionAgent::Claude, root, root).remove(0).id;
-        store
-            .answer_things(&Repository::of(app.path.as_ref()), [thing.as_str()], false)
-            .expect("saved");
+        store.set_adopted(Path::new(&app.path)).expect("saved");
+        store.set_claude_trust(&app.id, true).expect("saved");
         drop(store);
-        assert_eq!(off(&workbench, &answered), ["npm run x"]);
+        assert_eq!(off(&workbench, &app), ["npm run x"]);
     }
 
     #[test]
@@ -258,9 +210,10 @@ mod copies {
         let app = clone(&workbench, "acme/app", Some("one"));
         workbench.set_claude_trust(&app.id, true).expect("yes");
         let picked = clone(&workbench, "acme/app", Some("two"));
+        // The picked project was never answered, so picking it is the yes for it.
         assert_eq!(workbench.trust_own_project(&picked.id), Ok(true));
         assert_eq!(off(&workbench, &picked), Vec::<String>::new());
-        assert_eq!(workbench.confirmed_trust(&picked.id), Ok(Some(true)));
+        assert_eq!(workbench.project_trust(&picked.id), Ok(Some(true)));
         let third = clone(&workbench, "acme/app", Some("two"));
         assert_eq!(off(&workbench, &third), ["two"]);
         // Picked again, it takes in nothing that came since.
@@ -297,7 +250,7 @@ mod copies {
         let trust = |project: &Project| workbench.project_trust(&project.id).expect("read");
         assert_eq!(
             [&yes, &no, &quiet, &never, &copy].map(trust),
-            [Some(true), Some(false), Some(true), None, Some(true)]
+            [Some(true), Some(false), Some(true), None, None]
         );
         assert_eq!(
             [&both_yes, &both_no].map(trust),
@@ -305,7 +258,7 @@ mod copies {
             "a no wins"
         );
         assert_eq!(off(&workbench, &yes), Vec::<String>::new());
-        assert_eq!(workbench.confirmed_trust(&yes.id), Ok(Some(true)));
+        assert_eq!(workbench.project_trust(&yes.id), Ok(Some(true)));
         assert_eq!(off(&workbench, &copy), ["copy"], "nobody answered for this folder");
         assert_eq!(off(&workbench, &quiet), Vec::<String>::new());
         // It had nothing when its first session started, so what comes now is new.
@@ -319,6 +272,6 @@ mod copies {
         workbench.set_claude_trust(&both_yes.id, true).expect("yes");
         assert_eq!(off(&workbench, &both_yes), Vec::<String>::new());
         assert_eq!(off(&workbench, &both_no), ["b"]);
-        assert_eq!(workbench.confirmed_trust(&both_no.id), Ok(None));
+        assert_eq!(workbench.project_trust(&both_no.id), Ok(None));
     }
 }

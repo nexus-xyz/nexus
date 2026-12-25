@@ -30,7 +30,7 @@ fn with_copy<T>(address: &str, read: impl Fn(&Copy) -> Result<T, String>) -> T {
     let own = tempfile::tempdir().expect("a folder");
     let path = std::env::var("PATH").unwrap_or_default();
     let copies = own.path().join("copies");
-    let copy = Copy::of(address, &copies, &path, COMPARE).unwrap_or_else(|error| panic!("{error}"));
+    let copy = Copy::of(address, &copies, &path, WAIT).unwrap_or_else(|error| panic!("{error}"));
     let said = read(&copy).unwrap_or_else(|error| panic!("{error}"));
     drop(copy);
     assert_eq!(std::fs::read_dir(copies).expect("the folder").count(), 0, "it is gone");
@@ -106,57 +106,6 @@ fn a_script_that_is_found_by_its_ending_is_compared_too() {
 }
 
 #[test]
-fn a_folder_is_a_copy_only_file_by_file() {
-    let files = [
-        ("CLAUDE.md", "Be kind."),
-        ("src/a.rs", "fn a() {}"),
-        (".gitignore", "/target\n.claude/settings.local.json\n"),
-    ];
-    let remote = remote(&files);
-    let address = format!("file://{}", remote.display());
-    let is_copy = |change: &dyn Fn(&Path)| {
-        let folder = self::remote(&files);
-        change(&folder);
-        let same = with_copy(&address, |copy| copy.is_the_same(&folder));
-        std::fs::remove_dir_all(folder).ok();
-        same
-    };
-    let write = |folder: &Path, name: &str| {
-        let path = folder.join(name);
-        std::fs::create_dir_all(path.parent().expect("a parent")).expect("a folder");
-        std::fs::write(path, "another text").expect("written");
-    };
-    // It has another commit, as nobody but the remote is asked for one.
-    assert!(is_copy(&|_| {}));
-    assert!(
-        is_copy(&|folder| write(folder, "target/debug/x")),
-        "the commit leaves it out"
-    );
-    for name in ["CLAUDE.md", "src/new.rs", ".claude/settings.local.json", ".gitignore"] {
-        assert!(!is_copy(&|folder| write(folder, name)), "{name}");
-    }
-    assert!(!is_copy(
-        &|folder| std::fs::remove_file(folder.join("src/a.rs")).expect("removed")
-    ));
-    // The folder's own git data says that all is as it was.
-    let hidden = |folder: &Path| {
-        write(folder, "CLAUDE.md");
-        git::git(folder, &["update-index", "--assume-unchanged", "CLAUDE.md"]).expect("hidden");
-        write(folder, "src/new.rs");
-        std::fs::write(folder.join(".git/info/exclude"), "src/new.rs").expect("written");
-    };
-    assert!(!is_copy(&hidden));
-    // A file that leaves out itself.
-    let itself = |folder: &Path| {
-        std::fs::create_dir_all(folder.join("more")).expect("a folder");
-        std::fs::write(folder.join("more/.gitignore"), "*").expect("written");
-        write(folder, "more/read-me.md");
-    };
-    assert!(!is_copy(&itself));
-    std::fs::remove_dir_all(remote).ok();
-}
-
-#[test]
 fn git_reads_no_settings_of_this_computer() {
     let remote = remote(&[("readme", "x")]);
     let listed = with_copy(&format!("file://{}", remote.display()), |copy| {
@@ -205,13 +154,13 @@ fn the_copies_folder_is_the_persons_only() {
     let remote = remote(&[("readme", "x")]);
     let copies = own.path().join("copies");
     let path = std::env::var("PATH").unwrap_or_default();
-    let copy = Copy::of(&format!("file://{}", remote.display()), &copies, &path, COMPARE);
+    let copy = Copy::of(&format!("file://{}", remote.display()), &copies, &path, WAIT);
     assert!(copy.is_ok());
     let mode = std::fs::metadata(&copies).expect("there").permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
     // Another folder behind a link in its place is not used.
     let link = own.path().join("link");
     std::os::unix::fs::symlink(&copies, &link).expect("a link");
-    assert!(Copy::of("file:///x", &link, &path, COMPARE).is_err());
+    assert!(Copy::of("file:///x", &link, &path, WAIT).is_err());
     std::fs::remove_dir_all(remote).ok();
 }

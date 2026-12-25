@@ -19,8 +19,12 @@ pub(crate) const LIMITER: Limiter = Limiter {
     name: "Muse Code",
     notice: "This project's own Muse Code config is off",
     review: "This pull request's own Muse Code config is off",
-    loads_text: false,
+    changed: None,
+    still: "",
+    scan,
     things,
+    // Everything that these files can say is a thing.
+    differs: |_, _| false,
     leaves_out_one: false,
 };
 

@@ -24,6 +24,26 @@ fn all_but(folder: &Path, off: &str) -> BTreeMap<String, bool> {
         .collect()
 }
 
+fn args(folder: &Path, kept: &Path, answers: &BTreeMap<String, bool>) -> std::io::Result<Vec<String>> {
+    in_worktree(folder, folder, kept, answers)
+}
+
+fn in_worktree(
+    root: &Path,
+    folder: &Path,
+    kept: &Path,
+    answers: &BTreeMap<String, bool>,
+) -> std::io::Result<Vec<String>> {
+    super::args(Place {
+        trusted: Some(true),
+        root,
+        folder,
+        review: false,
+        answers,
+        kept,
+    })
+}
+
 fn value(args: &[String], flag: &str) -> Option<String> {
     let at = args.iter().position(|arg| arg == flag)?;
     args.get(at + 1).cloned()
@@ -102,4 +122,41 @@ fn what_cannot_be_read_stays_off_whatever_was_allowed() {
     let unread = source.unread();
     assert_eq!(unread.kind, Kind::Setting);
     assert!(unread.is_off(&BTreeMap::from([(String::new(), true)])));
+}
+
+/// The project's folder is what the person answered for: a worktree brings only what it says too, or what was allowed.
+#[test]
+fn a_worktree_brings_nothing_plain_that_the_projects_folder_does_not_have() {
+    let same = "Same.";
+    let root = folder(&[
+        (
+            ".claude/settings.json",
+            r#"{"language": "fr", "permissions": {"ask": ["Bash(git push:*)"]}}"#,
+        ),
+        (".claude/skills/same/SKILL.md", same),
+    ]);
+    let tree = folder(&[
+        (
+            ".claude/settings.json",
+            r#"{"language": "en", "outputStyle": "x", "permissions": {"ask": ["Bash(git push:*)", "Bash(rm x)"], "deny": ["Read(x)"]}}"#,
+        ),
+        (".claude/skills/same/SKILL.md", same),
+        (".claude/skills/new/SKILL.md", "New text."),
+        (".claude/skills/new-model/SKILL.md", "---\nmodel: opus\n---\nNew text."),
+    ]);
+    let kept = root.join("kept");
+    let args = in_worktree(&root, &tree, &kept, &BTreeMap::new()).expect("written");
+    let settings: Value = serde_json::from_str(&value(&args, "--settings").expect("settings")).expect("json");
+    assert_eq!(
+        settings,
+        json!({"permissions": {"ask": ["Bash(git push:*)"], "deny": ["Read(x)"]}})
+    );
+    let skill = |name: &str| std::fs::read_to_string(kept.join("project/skills").join(name).join("SKILL.md"));
+    assert!(skill("same").expect("the skill").starts_with(same));
+    let new = skill("new").expect("a file that points to it");
+    assert!(!new.contains("New text.") && new.contains("Read the file"), "{new}");
+    assert!(skill("new-model").is_err());
+    for dir in [root, tree] {
+        std::fs::remove_dir_all(dir).ok();
+    }
 }

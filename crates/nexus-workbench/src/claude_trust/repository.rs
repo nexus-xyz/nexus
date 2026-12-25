@@ -1,13 +1,12 @@
-//! Which repository a folder is a copy of, so that one answer serves every copy, every worktree, and a project that is
-//! removed and added again.
+//! Which repository a folder is a copy of, so that one answer serves every worktree and a project that is removed and
+//! added again, and a "Don't trust" every copy.
 //!
 //! A repository has two names here. One is what its first remote says (`github.com/owner/name`). The other is its folder
-//! on this computer: the main checkout for a worktree, the folder itself outside a repository.
+//! on this computer: the main checkout for a worktree, the folder itself outside a repository. A project in a subfolder
+//! has a folder of its own.
 //!
-//! Both are claims of the folder, and somebody can hand over a folder with a made-up `.git`. So a name decides only
-//! what a repository may *say*: its text loads. Nothing runs because of a name: what runs is allowed by its exact content
-//! ([`super::things`]). And its sessions start no others until the folder itself has a yes, or was the same as its
-//! remote's main branch, file by file (`Workbench::confirmed_trust`).
+//! The first name is a claim of the folder, and somebody can hand over a folder with a made-up `.git`. So it gives no
+//! yes. A yes is one for the folder, or a clone that Nexus made there itself ([`Repository::mark_clone`]).
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +14,7 @@ use crate::git::git_dirs;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Repository {
-    /// Its folder on this computer.
+    /// Its folder on this computer, in the main checkout.
     pub folder: String,
     /// `host/owner/name` in lower case.
     pub remote: Option<String>,
@@ -34,15 +33,33 @@ impl Repository {
             let remotes = crate::git::remotes(top?);
             remotes.first().and_then(|remote| remote_name(remote))
         });
+        // The project's own place in the main checkout.
+        let below = top.and_then(|top| folder.strip_prefix(top).ok()).map(Path::to_path_buf);
+        let whole = match main.zip(below) {
+            Some((main, below)) if below.as_os_str().is_empty() => main,
+            Some((main, below)) => main.join(below),
+            None => folder,
+        };
         Self {
-            folder: main.unwrap_or(folder).display().to_string(),
+            folder: whole.display().to_string(),
             remote,
         }
     }
 
-    /// The name that what is allowed is kept under.
-    pub(crate) fn name(&self) -> &str {
-        self.remote.as_deref().unwrap_or(&self.folder)
+    /// Leaves a mark in the clone that Nexus just made in this folder, and answers it.
+    pub(crate) fn mark_clone(&self) -> std::io::Result<String> {
+        let mark = uuid::Uuid::new_v4().simple().to_string();
+        std::fs::write(self.mark_file(), &mark)?;
+        Ok(mark)
+    }
+
+    /// The mark that Nexus left in the clone in this folder.
+    pub(crate) fn clone_mark(&self) -> Option<String> {
+        std::fs::read_to_string(self.mark_file()).ok()
+    }
+
+    fn mark_file(&self) -> PathBuf {
+        Path::new(&self.folder).join(".git").join("nexus-clone")
     }
 }
 

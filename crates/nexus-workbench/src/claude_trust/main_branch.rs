@@ -1,5 +1,4 @@
-//! What a repository's main branch has, as its remote says it now: what it runs by itself, and whether a folder is a
-//! copy of it.
+//! What a repository's main branch has, as its remote says it now: what it runs by itself.
 //!
 //! The folder's own git data is no proof: an agent, or whoever made the folder, can point `origin/main` at any commit,
 //! or write one. So Nexus asks the remote itself, in a new empty folder that knows only the remote's address. It takes
@@ -25,9 +24,6 @@ use crate::git;
 /// A session's start waits this long at most.
 const WAIT: Duration = Duration::from_secs(15);
 
-/// How long a look at a whole folder may take. Nothing waits for it.
-const COMPARE: Duration = Duration::from_secs(90);
-
 /// How long the same question gets no second look: each start would wait for it again.
 const AGAIN: Duration = Duration::from_secs(5 * 60);
 
@@ -43,25 +39,6 @@ const SETTINGS: [&str; 7] = [
     "opencode.jsonc",
     ".muse",
     ".vibe",
-];
-
-/// The names of what an agent reads by itself, or that says which files git leaves out, in lower case. The starts of names.
-const READ: [&str; 15] = [
-    ".agents",
-    ".claude",
-    ".codex",
-    ".cursor",
-    ".gitattributes",
-    ".gitignore",
-    ".mcp.json",
-    ".muse",
-    ".opencode",
-    ".vibe",
-    "agents.",
-    "claude.",
-    "context.md",
-    "gemini.",
-    "opencode.",
 ];
 
 /// Where the copies go, for the home folder `home`.
@@ -98,22 +75,6 @@ pub(super) fn ids(
         .inspect_err(|error| eprintln!("nexus-workbench: the main branch of {address} was not read: {error}"))
         .ok()?;
     Some(things.into_iter().map(|thing| thing.id).collect())
-}
-
-/// Whether the checkout at `top` is its remote's main branch, file by file. False also when the remote gave no answer,
-/// or was asked a moment ago.
-pub(super) fn is_copy(top: &Path, tools: &str) -> bool {
-    let address = git::remotes(top).first().and_then(|remote| address(remote));
-    let Some((address, copies)) = address.zip(own_copies()) else {
-        return false;
-    };
-    first_in_a_while(format!("{address} is {}", top.display()))
-        && Copy::of(&address, &copies, tools, COMPARE)
-            .and_then(|copy| copy.is_the_same(top))
-            .unwrap_or_else(|error| {
-                eprintln!("nexus-workbench: a folder was not compared with {address}: {error}");
-                false
-            })
 }
 
 fn first_in_a_while(question: String) -> bool {
@@ -215,54 +176,6 @@ impl Copy {
         let folder = self.dir.join(below);
         std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
         Ok(things_of(agent, &self.dir, &folder))
-    }
-
-    /// Whether the checkout at `top` has the files of this commit: none is changed, and there is no other one but for
-    /// those that the commit itself tells git to leave out. The checkout's own git data is not looked at.
-    fn is_the_same(&self, top: &Path) -> Result<bool, String> {
-        self.git(&self.dir, &["read-tree", "HEAD"])?;
-        let listed = self.git(&self.dir, &["ls-files", "--stage", "-z"])?;
-        // A repository inside it is one entry, and git does not say what its folder has.
-        let inner = listed.split('\0').filter(|line| line.starts_with("160000 "));
-        let has_files = |path: &str| std::fs::read_dir(top.join(path)).is_ok_and(|mut files| files.next().is_some());
-        if inner.filter_map(|line| Some(line.split_once('\t')?.1)).any(has_files) {
-            return Ok(false);
-        }
-        let git_dir = format!("--git-dir={}", self.dir.join(".git").display());
-        let work_tree = format!("--work-tree={}", top.display());
-        let status = self.git(
-            top,
-            &[
-                &git_dir,
-                &work_tree,
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--no-renames",
-                "--untracked-files=all",
-                "--ignored=matching",
-                "--ignore-submodules=all",
-            ],
-        )?;
-        Ok(status.split('\0').filter(|line| !line.is_empty()).all(is_no_difference))
-    }
-}
-
-/// Whether a line of `git status` says nothing about what an agent reads.
-fn is_no_difference(line: &str) -> bool {
-    let Some((state, path)) = line.split_at_checked(3) else {
-        return false;
-    };
-    let parts: Vec<String> = path.split('/').map(str::to_ascii_lowercase).collect();
-    // The system makes these.
-    let made = parts
-        .last()
-        .is_some_and(|name| [".ds_store", "thumbs.db"].contains(&name.as_str()));
-    let read = || parts.iter().any(|part| READ.iter().any(|name| part.starts_with(name)));
-    match state {
-        "?? " => made,
-        "!! " => made || !read(),
-        _ => false,
     }
 }
 
