@@ -729,6 +729,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "workspace/22-extras-owner-only",
     "workspace/23-git-init",
     "workspace/24-git-identity",
+    "workspace/25-commit-files",
     "workspace/26-watch-git",
     "workspace/27-delete-file",
     "workspace/28-delete-file-owner-only",
