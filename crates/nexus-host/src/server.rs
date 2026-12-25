@@ -868,10 +868,7 @@ impl Server {
         let workbench = self.api.workbench().clone();
         let began_signed_out = self.signed_out();
         let shown = nexus_task::spawn_blocking(move || {
-            if workbench.holds_session(&id)? || !workbench.has_session(&id)? {
-                return Ok(true);
-            }
-            Ok::<_, String>(false)
+            Ok::<_, String>(workbench.holds_session(&id)? || !workbench.has_session(&id)?)
         })
         .await
         .map_err(|error| error.to_string())??;
