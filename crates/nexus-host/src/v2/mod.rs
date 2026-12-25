@@ -32,6 +32,9 @@ mod commands;
 mod commands_tests;
 #[cfg(test)]
 mod conformance_tests;
+mod custom_agents;
+#[cfg(all(test, target_os = "linux"))]
+mod custom_agents_tests;
 mod engine_settings;
 #[cfg(test)]
 mod engine_settings_tests;
@@ -278,6 +281,9 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     if agents::offered(server, peer) {
         ours.features.push(Feature::AgentAccounts);
     }
+    if custom_agents::offered(server, peer) {
+        ours.features.push(Feature::CustomAgents);
+    }
     if agents::installs_offered(server, peer) {
         ours.features.push(Feature::AgentInstalls);
     }
@@ -368,6 +374,7 @@ pub(crate) async fn serve<Si, St>(
     }
     let (joined, mut requests) = server.hub.v2.joins(offers.clone());
     let _joined = joined;
+    let _shows_reviews = custom_agents::joins(&server, peer, &offers);
     let (outbox, mut waiting) = mpsc::channel::<Out>(OUTBOX);
     let mut watches = watch::Watches::new(limits.subscriptions);
     let mut lanes = commands::Lanes::default();

@@ -42,6 +42,9 @@ const ERROR_TYPES: Record<string, string> = {
   install_not_running: "invalid_request_error",
   password_needed: "permission_error",
   client_scope: "permission_error",
+  custom_agent_not_found: "not_found",
+  custom_agent_exists: "invalid_request_error",
+  review_changed: "invalid_request_error",
 };
 
 export type Answer = { ok: JsonObject } | { error: JsonObject };

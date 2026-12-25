@@ -74,6 +74,7 @@ Calls about different resources do not wait for each other.
 | --- | --- |
 | A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `finishSession`, `addSessionCard`, `compactSession`, `restoreSessionFiles`, `changeSessionWorktree` and `deleteSession` |
 | What a session's agent asks of the app | `answerSessionRequest` and `undoSessionAction` |
+| The approvals of the person's own agents | `approveCustomAgent`, `declineCustomAgent` and `revokeCustomAgent` |
 | A session's workspace changes | `writeSessionFile`, `deleteSessionFile` and `runSessionGit` |
 | One terminal | `writeTerminal`, `resizeTerminal`, `changeTerminal` and `closeTerminal` |
 | One upload | The chunks of one `uploadAttachment` |
@@ -149,6 +150,8 @@ The server answers:
 - An engine lists `agentInstalls` when it offers `installAgent` and `cancelAgentInstall`. It lists it only to an app on
   the same computer, when that computer is the person's own.
 - A server lists `deleteFile` when it offers `deleteSessionFile`.
+- An engine lists `customAgents` when it can run the person's own agents and the app is on the same computer.
+  The app lists it too, when it can show a person the whole review. Without that the engine refuses these calls.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -272,6 +275,12 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `signInAgent` | Starts the sign-in of an agent's account. The agent's `signIn` says how it goes. | both | none | internal |
 | `continueAgentSignIn` | Gives a sign-in the code from its page, starts it again with a device code, or cancels it. | both | none | internal |
 | `changeAgent` | Picks the account of new sessions, sets how sessions move between accounts, signs one out, or uses a reset. | both | none | internal |
+| `listCustomAgents` | The approved agents of the person's own. | engine | none | internal |
+| `reviewCustomAgent` | All of an agent that a session's agent proposes, for the person to decide on. | engine | none | internal |
+| `approveCustomAgent` | Approves an agent of the person's own, exactly as a review showed it. | engine | none | internal |
+| `declineCustomAgent` | Declines a proposed agent. | engine | none | internal |
+| `revokeCustomAgent` | Takes an approval back. The agent's sessions stop, and no new one starts. | engine | none | internal |
+| `startCustomAgent` | Starts a session on an approved agent. | engine | none | internal |
 | `installAgent` | Installs a missing agent, or updates one, on the engine's computer. It answers when the installer starts. | engine | none | internal |
 | `cancelAgentInstall` | Stops an install or an update that runs. | engine | none | internal |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
@@ -809,6 +818,7 @@ A server that keeps them lists them in `sessionLive` and in the answer to `getSe
   `startSession` has `start`: the session that the agent wants, where it runs and who pays.
   `runAction` has `action`: its id, the `question` to show and one line of `detail`.
   The action `schedule.enable` also has the whole `schedule`. Show all of it: the person agrees to exactly that.
+  `customAgent` has no part of its own. [Agents of the person's own](#agents-of-the-persons-own) says how it goes.
 - `actions` holds what the agent changed in the app that can still be undone: `{run, action, text, at, until}`.
 - After each change the server sends both lists again, in a `sessionRequests` push: `{session, requests, actions}`.
   An undo that ran out of time makes no push. The app drops it at `until`.
@@ -985,6 +995,32 @@ The app sends the agent's id and never a command. The engine runs the command th
 - An installer never gets an administrator's rights and never asks for a password.
   When it needs one, the run fails with `password_needed`, and the person can use the command.
 - The run goes on when the app disconnects.
+
+## Agents of the person's own
+
+A person can run a program of their own as an agent, when it speaks ACP. These operations are under the `customAgents`
+feature. Only the engine of the person's own computer has them, and only for an app on that computer. A server, a cloud
+machine and an app that comes through Gateway have none. Today the engine offers them on Linux.
+
+An agent proposes such a program with its app tools, and only in a turn that the person started from an app that lists
+`customAgents`. It cannot approve one:
+
+1. The proposal is a request of its session, with the `kind` `customAgent`.
+2. `reviewCustomAgent` takes the request's `id` and answers all of the proposal. Show every part of `proposed`, and the
+   `warning`: the `program` that runs, each of its `args` apart, the `folder`, the names in `environment`, the `tools`.
+3. `approveCustomAgent` takes the `review` of that answer. It approves what the answer showed, and nothing else.
+   After a change, or after a later review, it gets `review_changed`. Then review and ask again.
+4. `declineCustomAgent` takes the request's `id`.
+
+- Nothing of the program runs before the approval.
+- The request goes when the person decides, and when the run of the agent that proposed it ends.
+- Without a `review`, the person can only decline. `problem` says why, such as a program that is not there.
+- `listCustomAgents` answers the approved agents. The approvals belong to the person and the organization that are signed
+  in. With nobody signed in, or while the engine cannot ask Gateway who it is, every call gets
+  `custom_agents_unavailable`.
+- `startCustomAgent` starts a session on an approved agent, in the folder of a `project`, and answers its id.
+- `revokeCustomAgent` takes the approval back. No new session starts from then on, and the running ones stop.
+- An approval holds for the program's path and its arguments. A new file at the same path keeps it.
 
 ## Workspace
 
@@ -1219,6 +1255,10 @@ An error is the object that Gateway's REST API returns under `error`:
 | `idempotency_key_reused` | The key came before with other arguments. |
 | `confirmation_required` | The action needs the person to confirm. |
 | `action_not_found` | This server offers no such app action. |
+| `custom_agent_not_found` | The person has no such approved agent of their own. |
+| `custom_agent_exists` | An approved agent has this name or this command already. |
+| `custom_agents_unavailable` | The engine cannot run the person's own agents now. The message says why. |
+| `review_changed` | This is not the last review of the proposal, or the proposal changed after it. Review it again. |
 | `policy_locked` | A managed policy holds this setting. The person cannot change it either. |
 | `client_scope` | The token's scopes do not allow this operation. |
 | `rate_limited` | Too many calls. |
@@ -1247,6 +1287,10 @@ An error is the object that Gateway's REST API returns under `error`:
 - The server closes a connection that reads nothing, or answers no ping, for `limits.quietTimeoutMs`.
 - A browser cannot see pings. An app that receives nothing for longer than the ping interval calls `ping`.
   With no answer within `limits.pingIntervalMs`, it reconnects.
+- An app may ask sooner. Both clients call `ping` when a call waits and nothing came for 2 seconds.
+  With nothing at all in the next 3 seconds, they reconnect. After the computer wakes they wait 1.5 seconds.
+  A server answers `ping` also while other calls run. Do not go lower: one lost packet can hold a good connection for a second.
+  On a slow line one large message can take longer. So after such a reconnect, wait the whole `limits.pingIntervalMs` once.
 
 ## Compatibility
 

@@ -32,6 +32,12 @@ const OFFERED: &[&str] = &[
     "signInAgent",
     "continueAgentSignIn",
     "changeAgent",
+    "listCustomAgents",
+    "reviewCustomAgent",
+    "approveCustomAgent",
+    "declineCustomAgent",
+    "revokeCustomAgent",
+    "startCustomAgent",
     "installAgent",
     "cancelAgentInstall",
     "listProjects",
@@ -254,6 +260,8 @@ impl FakeServer {
             }
             "watchAgents" => self.watch_agents(args, after),
             "checkAgents" => self.check_agents(args, after),
+            "listCustomAgents" => self.list_custom_agents(),
+            "reviewCustomAgent" => self.review_custom_agent(args),
             "listSessions" => {
                 let args: ListSessionsArgs = parse(args)?;
                 self.has_within(&args.filter)?;
@@ -546,6 +554,10 @@ impl FakeServer {
             "installAgent" => self.install_agent(args, after),
             "cancelAgentInstall" => self.cancel_install(args, after),
             "changeAgent" => self.change_agent(args, after),
+            "approveCustomAgent" => self.approve_custom_agent(args),
+            "declineCustomAgent" => self.decline_custom_agent(args),
+            "revokeCustomAgent" => self.revoke_custom_agent(args),
+            "startCustomAgent" => self.start_custom_agent(args),
             "updateProject" => self.update_project(args),
             "updateEngineSettings" => self.update_engine_settings(args),
             "changeMcpServer" => self.change_mcp_server(args),
