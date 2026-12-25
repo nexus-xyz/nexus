@@ -26,6 +26,8 @@ nexus-agent-memory = { path = "../nexus-agent-memory" }
 nexus-browser = { path = "../nexus-browser" }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
+# The agent sandbox, which the engine shares (`src/agent_sandbox.rs`).
+nexus-host = { path = "../nexus-host", default-features = false }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 nexus-desktop-mcp = { path = "../nexus-desktop-mcp" }
 nexus-resources = { path = "../nexus-resources" }
@@ -36,8 +38,6 @@ nexus-desktop-record = { path = "../nexus-desktop-record" }
 # (XWayland on a Wayland desktop).
 global-hotkey = "=0.8.0"
 auto-launch = "=0.6.0"
-# The agent sandbox's restricted token (Windows) and PR_SET_DUMPABLE (Linux), in src/agent_sandbox.rs.
-nexus-process-tree = { path = "../nexus-process-tree" }
 keyring = "=4.2.0"
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }

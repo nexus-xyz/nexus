@@ -1,6 +1,6 @@
 //! The Commands pane's calls over the protocol, against this app's own workbench with commands that the test plays.
 
-use nexus_protocol_client::transport::{Incoming, MemoryServer, ServerSide, pair};
+use nexus_protocol_client::transport::{Incoming, MemoryServer, ServerSide, pair_that_answers_pings};
 use nexus_protocol_client::{Config, TokioRuntime};
 use nexus_workbench::Workbench;
 use nexus_workbench::core_test::{Facts, PlayedSession};
@@ -305,7 +305,7 @@ async fn call(side: &mut ServerSide) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_change_whose_answer_was_lost_goes_again_with_its_key() {
-    let (transport, mut connections) = pair();
+    let (transport, mut connections) = pair_that_answers_pings();
     let config = Config::new("desktop", "1", "t".to_owned());
     let (client, driver) = Client::new(config, transport, TokioRuntime::default());
     tokio::runtime::Handle::current().spawn_boxed(driver.run());

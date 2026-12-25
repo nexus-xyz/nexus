@@ -66,7 +66,7 @@ async fn a_gap_or_a_lag_starts_the_session_again_without_the_app() {
     started(&mut session).await;
     side.events(1, [1, 3]);
     assert_eq!(seqs(&mut session).await, [1], "nothing after the gap");
-    assert_eq!(side.call("unwatch").await.1, json!({"sub": 1}));
+    assert_eq!(side.unwatched().await, json!({"sub": 1}));
     assert_eq!(side.watched(2).await, 1);
     started(&mut session).await;
     side.events(2, [2, 3]);
@@ -366,12 +366,12 @@ async fn dropping_a_watch_unwatches_and_dropping_the_client_closes() {
     side.watched(5).await;
     started(&mut session).await;
     drop(session);
-    assert_eq!(side.call("unwatch").await.1, json!({"sub": 5}));
+    assert_eq!(side.unwatched().await, json!({"sub": 5}));
 
     // Dropped before the server's answer: the number to end comes with it.
     drop(client.watch_session("cs_b", Seq(0)));
     side.watched(6).await;
-    assert_eq!(side.call("unwatch").await.1, json!({"sub": 6}));
+    assert_eq!(side.unwatched().await, json!({"sub": 6}));
 
     drop(client);
     assert_eq!(side.0.receive().await, None);

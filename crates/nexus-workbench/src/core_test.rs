@@ -62,6 +62,11 @@ fn record(facts: &Facts, status: &str) -> Result<ThreadRecord> {
 }
 
 impl Workbench {
+    /// What new sessions start with now.
+    pub fn new_session_config(&self) -> crate::Config {
+        self.config()
+    }
+
     /// A running session whose log holds `events`. The turn they leave open is the one under way.
     pub fn play_session(&self, facts: &Facts, events: &[WbEvent]) -> Result<PlayedSession> {
         let running = events.iter().rev().find_map(|event| match event {
@@ -250,6 +255,37 @@ impl PlayedSession {
         crate::orchestra::actions::call(&self.workbench, &self.id, None, "do_app_action", &call)
             .await
             .unwrap_or_default()
+    }
+
+    /// The person typed the input of the turn under way in an app of theirs, which the host names `app`.
+    pub fn was_typed(&self, app: &str) {
+        for turn in &mut self.live.state().turns {
+            turn.setup_authority = Some(app.to_owned().into());
+        }
+    }
+
+    /// The agent proposes a custom agent with its own tool, in a run that has the app's tools. Answers what the tool
+    /// says.
+    pub async fn proposes(&self, profile: &str) -> Value {
+        let grant = {
+            let mut state = self.live.state();
+            let grant = state.grant.get_or_insert_with(crate::orchestra::Grant::new);
+            grant.toolsets.app = crate::orchestra::AppActions::Full;
+            grant.choice_identity = self.workbench.inner.host.session_choice_identity();
+            grant.clone()
+        };
+        let call = Map::from_iter([
+            ("id".to_owned(), crate::app_actions::acp_setup::PROPOSE.into()),
+            ("args".to_owned(), json!({"profile": profile})),
+        ]);
+        crate::orchestra::actions::call(&self.workbench, &self.id, Some(&grant), "do_app_action", &call)
+            .await
+            .unwrap_or_default()
+    }
+
+    /// The agent's run is over: what it holds is worth nothing any more.
+    pub fn run_ends(&self) {
+        self.live.state().grant = None;
     }
 
     /// The agent takes back what it asked in `request_id`.

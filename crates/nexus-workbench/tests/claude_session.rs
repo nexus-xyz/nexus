@@ -22,6 +22,7 @@ use nexus_workbench::{
     Config, Emit, Host, Launch, LaunchRequest, NewThread, NewWorktree, ProcessEnd, WentBack, Workbench,
 };
 
+mod start_account;
 mod waiting;
 
 #[derive(Default)]
@@ -789,7 +790,7 @@ async fn a_deleted_project_folder_is_named_when_the_agent_cannot_start() {
     let (text, detail) = events
         .iter()
         .find_map(|e| match &e.event {
-            WbEvent::Error { text, detail } => Some((text.clone(), detail.clone())),
+            WbEvent::Error { text, detail, .. } => Some((text.clone(), detail.clone())),
             _ => None,
         })
         .unwrap_or_default();
@@ -941,7 +942,7 @@ async fn a_log_that_cannot_be_written_once_the_agent_runs_fails_the_session_and_
     assert_eq!(turn_ends(&events), [TurnStatus::Error]);
     assert!(
         events.iter().any(
-            |e| matches!(&e.event, WbEvent::Error { text, detail } if text.contains("could not be saved")
+            |e| matches!(&e.event, WbEvent::Error { text, detail, .. } if text.contains("could not be saved")
                 && detail.as_deref().is_some_and(|d| d.contains("disk is full")))
         ),
         "{events:#?}"
@@ -2055,9 +2056,13 @@ async fn a_second_crash_soon_after_a_resume_shows_the_error() {
         ]
     );
     // The exit code stays out of the sentence, in the details.
-    assert!(events.iter().any(|e| matches!(&e.event, WbEvent::Error { text, detail }
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(&e.event, WbEvent::Error { text, detail, .. }
         if text == "Claude Code stopped unexpectedly. Your next message resumes the session."
-            && detail.as_deref().is_some_and(|d| d.starts_with("Exit code 3.")))));
+            && detail.as_deref().is_some_and(|d| d.starts_with("Exit code 3."))))
+    );
     for _ in 0..200 {
         if !s.workbench.is_live(&id) {
             break;
