@@ -33,9 +33,9 @@ impl Drop for Shared {
 async fn gateway() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("address"));
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 let mut head = Vec::new();
                 while !head.ends_with(b"\r\n\r\n") {
                     match stream.read_u8().await {
@@ -90,7 +90,7 @@ impl Shared {
         let store = Store::open(&self.s.root.join("workbench.sqlite3")).expect("store");
         let workbench = Workbench::new(store, self.s.host.clone(), config).expect("workbench");
         let names = workbench.clone();
-        tokio::spawn(async move { names.delete_copies_until_shutdown().await });
+        nexus_task::spawn(async move { names.delete_copies_until_shutdown().await });
         until("Gateway names the sign-in", || {
             let named = "select count(*) from sign_in_people where identity = ?1";
             let named: i64 = self
