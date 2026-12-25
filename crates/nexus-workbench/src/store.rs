@@ -347,6 +347,7 @@ const APPEND_EVENT: &str = "insert into events (thread_id, seq, at, body)
                  values (?1, coalesce((select max(seq) from events where thread_id = ?1), 0) + 1, ?2, ?3)
                  returning seq";
 const EVENTS_AFTER: &str = "select seq, at, body from events where thread_id = ?1 and seq > ?2 order by seq";
+const LAST_EVENTS: &str = "select seq, at, body from events where thread_id = ?1 order by seq desc limit ?2";
 /// A session's last two turn ends, newest first: a linked session's result is its log up to the last one.
 const LAST_TURN_ENDS: &str = "select seq, at, body from events
                  where thread_id = ?1 and seq <= ?2 and json_extract(body, '$.kind') = 'turnEnd' order by seq desc limit 2";
@@ -636,6 +637,16 @@ impl Reader {
 
     pub fn events_after(&self, thread_id: &str, after: i64) -> Result<Vec<StoredEvent>> {
         self.with(|db| events_after(db, thread_id, after))
+    }
+
+    /// The session's last `count` events, in order.
+    pub(crate) fn last_events(&self, thread_id: &str, count: i64) -> Result<Vec<StoredEvent>> {
+        self.with(|db| {
+            let mut statement = db.prepare_cached(LAST_EVENTS).map_err(sql)?;
+            let mut events = read_events(&mut statement, params![thread_id, count], thread_id)?;
+            events.reverse();
+            Ok(events)
+        })
     }
 
     #[cfg(test)]
@@ -3463,6 +3474,7 @@ mod tests {
         };
         for query in [
             EVENTS_AFTER,
+            LAST_EVENTS,
             APPEND_EVENT,
             PROJECT_BY_ID,
             PROJECT_BY_PATH,

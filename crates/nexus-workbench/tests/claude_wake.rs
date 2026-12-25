@@ -1,11 +1,16 @@
 //! A wake-up Claude Code sets for itself (`ScheduleWakeup`), followed by the workbench: the session shows it, the idle
-//! reaper spares the agent that holds it, and a run that ends first says the wake-up will not come.
+//! reaper spares the agent that holds it, and a run that ends first says the wake-up will not come. An update keeps it:
+//! the next Nexus starts the agent at its time.
 
 use crate::support;
 
 use std::time::Duration;
 
-use nexus_workbench::event::{StoredEvent, WbEvent};
+use nexus_workbench::event::{PermissionMode, StoredEvent, WbEvent};
+use nexus_workbench::lease::Reserve;
+use nexus_workbench::store::Store;
+use nexus_workbench::wake::Timing;
+use nexus_workbench::{Config, ThreadPatch, Workbench};
 use support::*;
 
 fn notices(events: &[StoredEvent]) -> Vec<String> {
@@ -78,6 +83,7 @@ fn timed(name: &str, delay: &str, grace: Duration) -> Setup {
         wake_timing: nexus_workbench::wake::Timing {
             delays: (Duration::ZERO, Duration::from_secs(3600)),
             grace,
+            ..Timing::default()
         },
         ..config
     });
@@ -175,4 +181,179 @@ async fn the_idle_reaper_spares_an_agent_waiting_on_its_wake_up() {
         until_stopped(&s.workbench, &session.id).await;
         let _ = std::fs::remove_dir_all(&s.root);
     }
+}
+
+/// How a Nexus that is updated, or was, takes its wake-ups: with no shortest delay, and at most `late` past their time.
+fn updated(config: Config, late: Duration) -> Config {
+    Config {
+        resume_cut_turns: true,
+        wake_timing: Timing {
+            delays: (Duration::ZERO, Duration::from_secs(3600)),
+            late,
+            ..Timing::default()
+        },
+        ..config
+    }
+}
+
+/// A session of `updated`'s, whose agent is idle and set a wake-up `delay` seconds on.
+async fn waiting(name: &str, delay: &str) -> (Setup, String) {
+    let s = setup_with(name, bounded(), false, |config| updated(config, HOUR));
+    let set = |name: &str, value: &str| {
+        let mut extra = s.host.extra.lock().unwrap_or_else(|p| p.into_inner());
+        extra.insert(name.into(), value.into());
+    };
+    set("FAKE_CLAUDE_WAKE_SECONDS", delay);
+    let session = root(&s, new_root(&s.project, "wakeup")).await;
+    assert!(session.wake.is_some());
+    (s, session.id)
+}
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// The app replaces the service: it reserves it, then stops it.
+async fn update(workbench: &Workbench) {
+    workbench.reserve(Reserve::Update).unwrap_or_else(|e| panic!("{e}"));
+    workbench.shutdown().await;
+}
+
+/// The next Nexus on the same sessions.
+fn next(s: &Setup, late: Duration) -> Workbench {
+    let store = Store::open(&s.root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let config = Config {
+        scope: "gw|org".into(),
+        worktrees: Some(s.root.join("worktrees")),
+        shell: nexus_workbench::process::Shell::sh(),
+        ..Config::default()
+    };
+    Workbench::new(store, s.host.clone(), updated(config, late)).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn turns(workbench: &Workbench, id: &str) -> usize {
+    let events = workbench.events(id, 0).unwrap_or_default();
+    let started = events.iter().filter(|e| matches!(e.event, WbEvent::TurnStart { .. }));
+    started.count()
+}
+
+/// A loop sets a wake-up in each turn: an update that waited for them would never come. It does not lose them either.
+#[tokio::test]
+async fn an_update_does_not_wait_for_a_wake_up_and_the_next_nexus_starts_it_once() {
+    let (s, id) = waiting("wake-update", "3").await;
+    let set = thread(&s.workbench, &id).wake;
+    assert!(s.workbench.reserve(Reserve::Sleep).is_err(), "it still holds a sleep");
+    assert!(s.workbench.update_restart_sessions().expect("sessions").is_empty());
+    update(&s.workbench).await;
+    let stopped = s.workbench.events(&id, 0).unwrap_or_default();
+    assert!(lost(&stopped).is_empty(), "{stopped:?}");
+    assert!(
+        notices(&stopped)
+            .iter()
+            .any(|text| text.ends_with(" comes after the update."))
+    );
+
+    // The next one shows it, and stays up and awake for it.
+    let again = next(&s, HOUR);
+    assert_eq!(thread(&again, &id).wake, set);
+    assert!(again.lease().held());
+    let events = wait_for(&again, &id, |events| turn_ends(events).len() == 2).await;
+    let due = set.expect("a wake-up").at;
+    let began = events
+        .iter()
+        .rfind(|e| matches!(e.event, WbEvent::TurnStart { .. }))
+        .expect("its turn");
+    assert!(began.at >= due, "it came {} ms early", due - began.at);
+    until("the session shows no wake-up", || thread(&again, &id).wake.is_none()).await;
+    // The agent got the prompt it asked for, with the session's own mode, and no row says that the person wrote it.
+    let native = Store::open(&s.root.join("workbench.sqlite3"))
+        .and_then(|store| store.thread(&id))
+        .expect("store")
+        .expect("the session")
+        .native_id;
+    let heard = std::fs::read_to_string(s.root.join("memory").join(format!("{native}.prompts"))).expect("prompts");
+    let heard: Vec<_> = heard.lines().collect();
+    assert_eq!((heard.len(), heard.last()), (2, Some(&"check CI")), "{heard:?}");
+    let said = events.iter().filter(|e| matches!(e.event, WbEvent::User { .. }));
+    assert_eq!(said.count(), 1);
+    let modes: Vec<_> = {
+        let launches = s.host.launches.lock().unwrap_or_else(|p| p.into_inner());
+        let mode = |args: &[String]| {
+            let at = args.iter().position(|arg| arg == "--permission-mode")?;
+            args.get(at + 1).cloned()
+        };
+        launches.iter().map(|launch| mode(&launch.args)).collect()
+    };
+    assert_eq!(modes.len(), 2);
+    assert_eq!(modes[0], modes[1]);
+    assert_eq!(thread(&again, &id).permission_mode, PermissionMode::AcceptEdits);
+
+    // A second update after it came starts nothing again.
+    update(&again).await;
+    let third = next(&s, HOUR);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(turns(&third, &id), 2);
+    third.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_kept_wake_up_whose_time_is_long_past_starts_nothing() {
+    let (s, id) = waiting("wake-late", "0.1").await;
+    update(&s.workbench).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let again = next(&s, Duration::from_millis(100));
+    let events = wait_for(&again, &id, |events| !lost(events).is_empty()).await;
+    assert!(
+        lost(&events)[0].contains(" did not come: its time was too long ago."),
+        "{events:?}"
+    );
+    assert_eq!(turns(&again, &id), 1);
+    again.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// What the person does after the update goes before the wake-up, and a plain quit loses it as it did before.
+#[tokio::test]
+async fn a_message_a_stop_an_archive_and_a_quit_end_a_kept_wake_up() {
+    #[derive(Debug)]
+    enum Act {
+        Writes,
+        Stops,
+        Archives,
+        Quits,
+    }
+    let cases = [
+        (Act::Writes, ": a message came first."),
+        (Act::Stops, ": the agent was stopped. Send a message to continue."),
+        (Act::Archives, ": the session was archived or settled."),
+        (Act::Quits, ": Nexus quit. Send a message to continue."),
+    ];
+    let runs = cases.map(|(act, why)| async move {
+        let (s, id) = waiting(&format!("wake-kept-{act:?}"), "600").await;
+        update(&s.workbench).await;
+        let again = next(&s, HOUR);
+        assert!(thread(&again, &id).wake.is_some());
+        match act {
+            Act::Writes => again.send(&id, "hello").await.expect("send"),
+            Act::Stops => again.stop(&id).expect("stop"),
+            Act::Archives => {
+                let archived = ThreadPatch {
+                    archived: Some(true),
+                    ..ThreadPatch::default()
+                };
+                again.update(&id, archived).map(drop).expect("archive");
+            }
+            Act::Quits => again.shutdown().await,
+        }
+        let events = wait_for(&again, &id, |events| !lost(events).is_empty()).await;
+        let lost = lost(&events);
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert!(lost[0].ends_with(why), "{act:?}: {}", lost[0]);
+        until("the session shows no wake-up", || {
+            shown(&s, &id).is_some_and(|summary| summary.wake.is_none())
+        })
+        .await;
+        again.shutdown().await;
+        let _ = std::fs::remove_dir_all(&s.root);
+    });
+    futures::future::join_all(runs).await;
 }
