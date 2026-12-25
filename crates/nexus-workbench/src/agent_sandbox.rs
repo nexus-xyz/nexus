@@ -131,7 +131,7 @@ impl crate::Workbench {
     /// Says in the session that the agent runs without its own sandbox ([`crate::own_sandbox`]).
     pub(crate) fn own_sandbox_off(&self, thread: &str, live: &crate::Live) -> crate::Result<()> {
         let protected = live.state().sandbox == Some(Policy::Desktop);
-        let text = crate::own_sandbox::notice(protected, &crate::own_sandbox::missing());
+        let text = crate::own_sandbox::notice(protected, &crate::own_sandbox::missing(&self.inner.host.tool_path()));
         self.append(thread, crate::event::WbEvent::notice(text))?;
         Ok(())
     }

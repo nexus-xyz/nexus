@@ -25,15 +25,14 @@ pub(crate) fn platform() -> &'static str {
     }
 }
 
-/// The programs Claude Code's sandbox needs that are not on this computer's PATH.
-pub(crate) fn missing() -> Vec<&'static str> {
+/// The programs Claude Code's sandbox needs that are not on `path`, the PATH its commands run with.
+pub(crate) fn missing(path: &str) -> Vec<&'static str> {
     if !cfg!(target_os = "linux") {
         return vec![];
     }
-    let path = std::env::var_os("PATH").unwrap_or_default();
     [("bwrap", "bubblewrap"), ("socat", "socat")]
         .into_iter()
-        .filter(|(program, _)| !std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+        .filter(|(program, _)| !std::env::split_paths(path).any(|dir| dir.join(program).is_file()))
         .map(|(_, package)| package)
         .collect()
 }
