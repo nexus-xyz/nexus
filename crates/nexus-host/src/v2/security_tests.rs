@@ -11,6 +11,9 @@ use super::played_folder::write;
 use super::watch_tests::{call, frame, host, made};
 use crate::server::Peer;
 
+/// The arguments of a call, by its name, on a session.
+type ArgsOf = fn(&str, &str) -> Value;
+
 /// Arguments of `name` on `session`. They would do something in a session that this host shows.
 fn args(name: &str, session: &str) -> Value {
     let mut args = match name {
@@ -120,11 +123,11 @@ fn a_signed_out_service_calls_no_session_gone() {
         let of_a_folder = ops::TABLE
             .iter()
             .filter(|entry| matches!(entry.info.feature, Some("workspace" | "deleteFile" | "terminals")));
-        let calls: Vec<(&str, fn(&str, &str) -> Value)> = of_a_folder
-            .map(|entry| (entry.info.name, args as fn(&str, &str) -> Value))
+        let calls: Vec<(&str, ArgsOf)> = of_a_folder
+            .map(|entry| (entry.info.name, args as ArgsOf))
             .chain(["getSession", "watchSession", "deleteSession"].map(|name| {
                 let plain = |name: &str, id: &str| json!({"session": id, "idempotencyKey": format!("{name}-{id}")});
-                (name, plain as fn(&str, &str) -> Value)
+                (name, plain as ArgsOf)
             }))
             .collect();
         for (name, args) in calls {
