@@ -3,6 +3,9 @@
 //! A row is written in the transaction that logs its message ([`crate::queued_turns`]), and deleted when the agent is
 //! given the message, or when it is cancelled or dropped. So a host that dies keeps every message it owed its agent,
 //! and its next start queues them again. `LiveState::turns` stays the running order; this table only survives it.
+//!
+//! `at` is when the message was logged. It is below zero while the person holds the message themselves. So the hold
+//! goes with the row, and an app from before it reads the same columns.
 
 use std::collections::HashSet;
 
@@ -30,6 +33,17 @@ const IS_HELD: &str = "select exists (select 1 from queued_turns where thread_id
 pub(crate) type Owed = (i64, i64);
 
 impl Store {
+    /// The person holds owed message `seq` themselves (`on`), or no longer. Whether that changed.
+    pub(crate) fn hold_owed(&self, thread_id: &str, seq: i64, on: bool) -> Result<bool> {
+        self.db
+            .execute(
+                "update queued_turns set at = -at where thread_id = ?1 and seq = ?2 and (at < 0) <> ?3",
+                params![thread_id, seq, on],
+            )
+            .map(|changed| changed > 0)
+            .map_err(sql)
+    }
+
     /// Notes that the agent of session `thread_id` is owed message `seq`, logged at `at`. Run it in the transaction
     /// that logs the message.
     pub(crate) fn owe_turn(&self, thread_id: &str, seq: i64, at: i64) -> Result<()> {
@@ -100,6 +114,18 @@ impl Reader {
         })
     }
 
+    /// The owed messages of session `thread_id` that the person holds themselves.
+    pub(crate) fn held_by_person(&self, thread_id: &str) -> Result<HashSet<i64>> {
+        self.with(|db| {
+            db.prepare_cached("select seq from queued_turns where thread_id = ?1 and at < 0")
+                .map_err(sql)?
+                .query_map([thread_id], |row| row.get(0))
+                .map_err(sql)?
+                .collect::<std::result::Result<_, _>>()
+                .map_err(sql)
+        })
+    }
+
     /// Which of the owed messages `seqs` are kept ([`Store::is_held`]).
     pub(crate) fn held_among(&self, thread_id: &str, seqs: &HashSet<i64>) -> Result<HashSet<i64>> {
         self.with(|db| {
@@ -130,6 +156,13 @@ mod tests {
         );
         assert!(store.settle_turn("t1", 3)?);
         assert!(!store.settle_turn("t1", 3)?, "settled already");
+        assert!(store.hold_owed("t1", 5, true)?);
+        assert!(!store.hold_owed("t1", 5, true)?, "held already");
+        store.owe_turn("t1", 5, 20)?;
+        assert_eq!(store.reader().held_by_person("t1")?, HashSet::from([5]));
+        assert!(store.hold_owed("t1", 5, false)?);
+        assert!(!store.hold_owed("t1", 3, true)?, "not owed");
+        assert_eq!(store.reader().held_by_person("t1")?, HashSet::new());
         assert_eq!(
             store.owed_turns()?,
             [("t1".into(), vec![(5, 10)]), ("t2".into(), vec![(4, 10)])]

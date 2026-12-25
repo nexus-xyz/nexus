@@ -69,6 +69,8 @@ zbus = "=5.19.0"
 # Group Policy on Windows (src/policy.rs): HKLM\Software\Policies\Nexus.
 [target.'cfg(windows)'.dependencies]
 winreg = "=0.56.0"
+# The list of the entries in Credential Manager (src/engine_vault.rs): the version `keyring` uses.
+keyring-core = "=1.0.1"
 # The sealed vault's DPAPI (src/dpapi.rs), with the agent sandbox on.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 

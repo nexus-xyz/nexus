@@ -3717,6 +3717,11 @@ impl Machine for GpuiMachine {
         agent_info(agent)
     }
 
+    fn has_agent(&self, agent: SessionAgent) -> bool {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| home());
+        nexus_workbench::agent_launch::find(agent, &agent_env(), &cwd).is_some()
+    }
+
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
         let check = self.subscriptions_check();
         Box::pin(async move { check.await.unwrap_or(false) })

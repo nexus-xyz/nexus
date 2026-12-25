@@ -335,13 +335,22 @@ impl Store {
     }
 
     fn check_deadline(&self) -> io::Result<()> {
-        if self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        if self.deadline.is_some_and(|deadline| clock() >= deadline) {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "The shared memory operation reached its time limit.",
             ));
         }
         Ok(())
+    }
+
+    /// This store without the call's deadline, for the change of one note. The change waits for nobody: a busy lock is
+    /// refused at once. A deadline would not end a slow write sooner. It would only throw the finished note away.
+    fn unhurried(&self) -> Self {
+        Self {
+            deadline: None,
+            ..self.clone()
+        }
     }
 
     /// This store's deadline and write admission, for a write to another store in the same call (a project's cache).
@@ -474,18 +483,20 @@ impl Store {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, tools::PERSONAL_REFUSAL));
         }
         self.refuse_copy()?;
-        self.require_enabled()?;
         if self.write_admission.is_some() {
+            let store = self.unhurried();
+            store.require_enabled()?;
             let entry = new_entry(scope, source, text, name, description)?;
-            let path = self.entry_path(&entry.scope, entry.id);
-            let (generation, mut staged) = self.scoped_snapshot(|| self.allocate_entry(&path))?;
-            self.stage_entry(&entry, &mut staged)?;
-            self.admit_write()?;
-            let _lock = self.lock()?;
-            self.check_scoped_snapshot(generation)?;
+            let path = store.entry_path(&entry.scope, entry.id);
+            let (generation, mut staged) = store.scoped_snapshot(|| store.allocate_entry(&path))?;
+            store.stage_entry(&entry, &mut staged)?;
+            store.admit_write()?;
+            let _lock = store.lock()?;
+            store.check_scoped_snapshot(generation)?;
             staged.persist_noclobber(path)?;
             return Ok(entry);
         }
+        self.require_enabled()?;
         let _lock = self.lock()?;
         self.require_enabled()?;
         self.add(scope, source, text, name, description)
@@ -583,16 +594,17 @@ impl Store {
             return Ok(false);
         };
 
+        let store = self.unhurried();
         if let (ScopedEntryChange::Edit(text), Some(file)) = (change, staged.as_mut()) {
             let edited = Entry {
                 text: text.to_owned(),
                 ..entry.clone()
             };
-            self.stage_entry(&edited, file)?;
+            store.stage_entry(&edited, file)?;
         }
-        self.admit_write()?;
-        let _lock = self.lock()?;
-        self.check_scoped_snapshot(generation)?;
+        store.admit_write()?;
+        let _lock = store.lock()?;
+        store.check_scoped_snapshot(generation)?;
         let unchanged = match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() => read_entry(&path, &entry.scope)? == entry,
             Ok(_) => false,
@@ -605,7 +617,6 @@ impl Store {
                 "The memory note changed during this request. Read it again before retrying.",
             ));
         }
-        self.check_deadline()?;
         if let Some(staged) = staged {
             staged.persist(path)?;
             Ok(true)
@@ -1018,7 +1029,17 @@ fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
 
 fn write_staged(file: &mut tempfile::NamedTempFile, data: &[u8]) -> io::Result<()> {
     file.write_all(data)?;
+    #[cfg(test)]
+    tests::SLOW_DISK.with(|disk| disk.pass());
     file.as_file().sync_all()
+}
+
+/// The time that a call's deadline is read against.
+pub(crate) fn clock() -> Instant {
+    #[cfg(test)]
+    return Instant::now() + tests::SLOW_DISK.with(|disk| disk.passed.get());
+    #[cfg(not(test))]
+    Instant::now()
 }
 
 fn remove(path: &Path) -> io::Result<bool> {

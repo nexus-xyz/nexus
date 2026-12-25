@@ -880,6 +880,7 @@ It is internal and owner-only.
   - When the server goes on by itself, such as after a crash or at a limit's reset, the held messages follow that turn.
 - `hold` is a person's own hold on one message, such as during an edit. `held: false` ends it.
   A new message, or `sendNow` on another message, keeps it.
+  So does the end of a turn or of the agent's process, a restart, and a server that goes on by itself.
   On a message that a stop or a failure held, `held: false` lets that one go on some servers, and does nothing on others.
   So an app goes on with `sendNow`, and does not `hold` a message that is `held` already.
 - When the server cannot start a message, such as at a limit, the message is `held` and its `error` says why.
@@ -1014,6 +1015,10 @@ Both operations are internal. The token of an agent or a machine signs nobody in
 
 - A session names its machine in `where.machine`. A machine names the session that it was made for in `session`.
 - `online: false` on a machine that is `ready` means that Nexus on it does not answer now. It connects again by itself.
+- `features` holds the features of the server's hello that work for the sessions on the machine.
+  A machine with an older Nexus can lack some. Then offer no control for those on its sessions.
+  Without the field, the server does not know, so go by the hello. It does not mean that the machine has none.
+  A machine that sleeps keeps its last list.
 - `start` holds the steps of a session's start, with their times. The step that runs has no `finishedAt`.
   A step that did not begin is not in it. A machine from a server that knows no steps has none.
 - `failure` says why, in words for the person. `step` names the step that failed.
