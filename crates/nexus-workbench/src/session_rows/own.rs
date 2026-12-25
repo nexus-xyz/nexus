@@ -86,8 +86,10 @@ fn record(summary: ThreadSummary, scope: &HistoryScope) -> ThreadRecord {
 
 /// The prompts that the session's process still takes an answer to.
 pub(crate) fn prompts(wb: &Workbench, store: &Store, scope: &HistoryScope, id: &str) -> Result<Vec<OpenPrompt>> {
-    let process = wb.inner.custom_processes.of(id);
-    let open = process.map(|process| process.pending_approvals()).unwrap_or_default();
+    let Some(process) = wb.inner.custom_processes.of(id) else {
+        return Ok(Vec::new());
+    };
+    let open = process.pending_approvals();
     if open.is_empty() {
         return Ok(Vec::new());
     }
