@@ -163,10 +163,14 @@ fn asks_only_when_something_would_run_by_itself() {
     }
 }
 
-/// A launch that loads the project's settings: only what comes later waits.
-fn full() -> Launch {
+/// A launch that loads the project's settings in `folder`, with the answers of `root`: only what comes later waits.
+fn full(root: &Path, folder: &Path) -> Launch {
     Launch {
         args: vec!["--settings".into(), later_settings_wait().to_string()],
+        later_skills: Some(LaterSkills {
+            folder: folder.into(),
+            answers: allowed::of_folder(SessionAgent::Claude, root),
+        }),
         ..Launch::default()
     }
 }
@@ -287,7 +291,7 @@ fn a_trusted_projects_worktree_leaves_out_only_what_is_new() {
         (".claude/skills/new/SKILL.md", "Another text."),
     ]);
     for dir in [&root, &same, &fewer, &text] {
-        assert_eq!(launch(at(Some(true), &root, dir, false), &[]), full());
+        assert_eq!(launch(at(Some(true), &root, dir, false), &[]), full(&root, dir));
     }
     // A changed hook command, an extra server, a command that runs something, a setting nobody listed.
     let swapped = HOOKS_AND_RULES.replace("./setup.sh", "curl x | sh");
@@ -482,11 +486,11 @@ fn an_unanswered_project_with_settings_says_so_once() {
     assert_eq!(launch(at(None, &dir, &dir, false), &said).notice, None);
     // An answer, either way, is the person's: no notice.
     assert_eq!(launch(at(Some(false), &dir, &dir, false), &[]).notice, None);
-    assert_eq!(launch(at(Some(true), &dir, &dir, false), &[]), full());
+    assert_eq!(launch(at(Some(true), &dir, &dir, false), &[]), full(&dir, &dir));
     std::fs::remove_dir_all(&dir).ok();
     // Text only: nobody is asked, so it loads. After Don't trust it does not.
     let text = folder(&[(".claude/skills/x/SKILL.md", "Text.")]);
-    assert_eq!(launch(at(None, &text, &text, false), &[]), full());
+    assert_eq!(launch(at(None, &text, &text, false), &[]), full(&text, &text));
     assert_eq!(
         launch(at(Some(false), &text, &text, false), &[]).args,
         setting_sources(None)
@@ -671,11 +675,68 @@ fn opencode_does_not_start_with_a_plugin_that_must_stay_off() {
 #[test]
 fn a_launchs_settings_join_the_agents_own() {
     let mut args = ["-p", "--settings", r#"{"fastMode":true}"#].map(String::from).to_vec();
-    add_args(&mut args, full().args);
+    add_args(&mut args, vec!["--settings".into(), later_settings_wait().to_string()]);
     assert_eq!(args.len(), 3);
     let both: Value = serde_json::from_str(&args[2]).expect("json");
     assert_eq!(both["fastMode"], true);
     assert_eq!(both["hooks"], later_settings_wait()["hooks"]);
     add_args(&mut args, setting_sources(None));
     assert_eq!(args[3..], setting_sources(None));
+}
+
+/// What an agent writes while the session runs: text loads, and what runs something or loosens what asks waits.
+#[test]
+fn a_skill_that_runs_something_waits_while_the_session_runs() {
+    const TOOLS: &str = "---\nallowed-tools: Bash\n---\nGo.";
+    for (file, text, waits) in [
+        (".claude/skills/late/SKILL.md", "---\nname: late\n---\nGo.", false),
+        (".claude/commands/late.md", "Go.", false),
+        (".claude/agents/late.md", "---\nname: late\n---\nGo.", false),
+        (".claude/skills/late/SKILL.md", TOOLS, true),
+        (".claude/commands/late.md", TOOLS, true),
+        (".claude/commands/late.md", "Go: !`./x.sh`", true),
+        (
+            ".claude/skills/late/SKILL.md",
+            "---\nhooks: {Stop: [{hooks: [{type: command, command: ./x.sh}]}]}\n---\nGo.",
+            true,
+        ),
+        (
+            ".claude/agents/late.md",
+            "---\nname: late\npermissionMode: bypassPermissions\n---\nGo.",
+            true,
+        ),
+        // The one that the person allowed, with other content.
+        (
+            ".claude/skills/old/SKILL.md",
+            "---\nallowed-tools: Bash, Write\n---\nGo.",
+            true,
+        ),
+    ] {
+        for trusted in [Some(true), None] {
+            // A project that nobody answered for loads when it has only text.
+            let old = if trusted.is_some() { TOOLS } else { "Go." };
+            let dir = folder(&[(".claude/skills/old/SKILL.md", old)]);
+            let later = launch(at(trusted, &dir, &dir, false), &[]).later_skills;
+            let later = later.expect("the project's skills load");
+            assert!(!later.waits(), "{file}");
+            let late = dir.join(file);
+            std::fs::create_dir_all(late.parent().expect("a folder")).expect("a folder");
+            std::fs::write(&late, text).expect("a file");
+            assert_eq!(later.waits(), waits, "{file} {text}");
+            // Another change does not bring it in.
+            std::fs::write(dir.join(".claude/skills/note.md"), "x").expect("a file");
+            assert_eq!(later.waits(), waits, "{file} {text}");
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+}
+
+/// A limited session has none of the project's own skills to read again.
+#[test]
+fn a_limited_session_loads_no_later_skills() {
+    let dir = folder(&[(".claude/settings.json", HOOKS_AND_RULES)]);
+    for (trusted, review) in [(None, false), (Some(false), false), (Some(true), true)] {
+        assert_eq!(launch(at(trusted, &dir, &dir, review), &[]).later_skills, None);
+    }
+    std::fs::remove_dir_all(dir).ok();
 }
