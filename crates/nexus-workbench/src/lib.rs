@@ -313,6 +313,8 @@ pub(crate) struct SendContext<'a> {
     goes_on: bool,
     /// The kept message this sends again: its `User` row is in the log already (`kept_line`).
     kept: Option<i64>,
+    /// The first message, whose `User` row was logged when its setup script started ([`setup`]).
+    after_setup: Option<setup::First>,
 }
 
 /// The row that stands for a turn Nexus starts by itself ([`SendContext::by_nexus`]).
@@ -3477,12 +3479,7 @@ impl Workbench {
 
     /// The profile New Session would choose from the current rotation readings.
     fn active_choice_profile(&self, agent: SessionAgent) -> Option<PathBuf> {
-        let preferred = self.rotation_of(agent)?.active.clone();
-        let gone = preferred
-            .as_deref()
-            .is_some_and(|id| self.account_dir(agent, id).is_err());
-        let account = self.rotation_of(agent)?.choose(&preferred, gone);
-        self.choice_profile(agent, account).ok().flatten()
+        self.choice_profile(agent, self.starting_account(agent)).ok().flatten()
     }
 
     /// Available profiles for discovery of new sessions. One removed profile must not block the others.
@@ -3702,7 +3699,7 @@ impl Workbench {
         let record = self.record(&summary.id)?;
         let settled = record.native_started || summary.parent_thread_id.is_some() || summary.source_thread_id.is_some();
         if !settled {
-            return Err("This session has not started yet: it starts on the account picked for new sessions.".into());
+            return Err(self.starts_on(&summary.id)?);
         }
         if let Some(id) = account {
             self.account_dir(summary.agent, id)
@@ -3913,13 +3910,13 @@ impl Workbench {
 
     /// Creates a session and starts its agent with the first message.
     pub async fn create_thread(&self, new: NewThread) -> Result<ThreadSummary> {
-        self.create_thread_id(new, None, String::new(), None, None).await
+        self.create_thread_id(new, None, String::new(), None, None, None).await
     }
 
     /// [`Workbench::create_thread`] with `context` said to the agent after the first message, but not logged: what
     /// the sessions and pull requests it mentions are ([`mentions::block`]).
     pub async fn create_thread_mentioning(&self, new: NewThread, context: String) -> Result<ThreadSummary> {
-        self.create_thread_in_scope(new, context, None).await
+        self.create_thread_in_scope(new, context, None, None).await
     }
 
     pub(crate) async fn create_thread_in_scope(
@@ -3927,8 +3924,10 @@ impl Workbench {
         new: NewThread,
         context: String,
         expected_scope: Option<&api::StartAuthority>,
+        account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
-        self.create_thread_id(new, None, context, None, expected_scope).await
+        self.create_thread_id(new, None, context, None, expected_scope, account)
+            .await
     }
 
     /// One session per renderer request, including retries after a lost command response.
@@ -3954,7 +3953,7 @@ impl Workbench {
         context: String,
         guard: Option<CreationGuard>,
     ) -> Result<ThreadSummary> {
-        self.create_thread_once_in_scope(new, request_id, context, guard, None)
+        self.create_thread_once_in_scope(new, request_id, context, guard, None, None)
             .await
     }
 
@@ -3965,6 +3964,7 @@ impl Workbench {
         context: String,
         guard: Option<CreationGuard>,
         expected_scope: Option<&api::StartAuthority>,
+        account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         local_acp::require_builtin(new.agent)?;
         if let Some(scope) = expected_scope {
@@ -3999,13 +3999,13 @@ impl Workbench {
                     .iter()
                     .all(|stored| !matches!(stored.event, WbEvent::User { .. }))
             {
-                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref())
+                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref(), None)
                     .await?;
                 return self.record(&id).map(|record| record.summary);
             }
             return Ok(record.summary);
         }
-        self.create_thread_id(new, Some(id), context, guard, expected_scope)
+        self.create_thread_id(new, Some(id), context, guard, expected_scope, account)
             .await
     }
 
@@ -4172,6 +4172,7 @@ impl Workbench {
         context: String,
         guard: Option<CreationGuard>,
         expected_scope: Option<&api::StartAuthority>,
+        account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         local_acp::require_builtin(new.agent)?;
         if new.provider.is_some() {
@@ -4243,7 +4244,7 @@ impl Workbench {
                 fast: new.fast && driver::fast_allowed(new.agent, new.via),
                 via: new.via,
                 provider: new.provider,
-                account: None,
+                account: account.and_then(|named| named.0.clone()),
                 status: ThreadStatus::Idle,
                 cost_usd: 0.0,
                 nexus_sessions: vec![],
@@ -4308,7 +4309,8 @@ impl Workbench {
         self.check_saved_provider_record(&record)?;
         let saved_provider_start =
             (is_local_provider && expected_scope.is_some()).then(|| SavedProviderStart::hold(self, &id));
-        self.store().insert_thread(&record)?;
+        self.store()
+            .insert_thread_with_account_pin(&record, account.is_some())?;
         if let Some(parent) = record.summary.parent_thread_id.as_deref()
             && let Some(live) = self.live(parent)
         {
@@ -4324,9 +4326,9 @@ impl Workbench {
                 self.check_start_scope(scope)?;
             }
             if self.begin_setup(&record.summary, &project.path)? {
-                self.send_after_setup(id.clone(), new.text, new.images, context, admitted);
+                self.send_after_setup(id.clone(), new.text, new.images, context, admitted)?;
             } else {
-                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref())
+                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref(), None)
                     .await?;
             }
             self.record(&id).map(|record| record.summary)
@@ -5440,31 +5442,6 @@ impl Workbench {
         self.send_message_as(thread_id, text, images, context, false).await
     }
 
-    async fn send_creation_message(
-        &self,
-        thread_id: &str,
-        text: &str,
-        images: Vec<Image>,
-        context: &str,
-        admitted_execution: Option<&AdmittedExecution>,
-    ) -> Result<()> {
-        self.send_with(
-            thread_id,
-            text,
-            images,
-            None,
-            true,
-            SendContext {
-                mentions: context,
-                creating: true,
-                typed_by_person: true,
-                admitted_execution,
-                ..Default::default()
-            },
-        )
-        .await
-    }
-
     /// [`Workbench::send_message_with`], as the person asked: `queued` (Ctrl+Enter) waits for the running turn to end
     /// and stays editable and cancellable ([`Workbench::queue_message`]); otherwise it joins the turn under way at the
     /// agent's next step. While no turn runs, both start one.
@@ -5574,6 +5551,7 @@ impl Workbench {
             by_nexus,
             goes_on,
             kept,
+            after_setup,
         } = context;
         let _update_activity = UpdateActivity::begin(self)?;
         let text = text.trim_end();
@@ -5724,6 +5702,7 @@ impl Workbench {
             (Some(ByNexus::Notice(row)), _) => self.append(thread_id, *row)?.seq,
             (None, Some(seq)) if self.take_kept(thread_id, seq)? => seq,
             (None, Some(_)) => return Ok(None),
+            (None, None) if let Some(first) = &after_setup => first.seq,
             (None, None) => match &mut inbox_delivery {
                 Some(admission) => admission.log(user)?.seq,
                 None if owed => match self.log_person(thread_id, message_id, user)? {
@@ -5762,7 +5741,9 @@ impl Workbench {
         // The worktree's setup script runs first (`setup`); the session may have changed while it ran.
         // Messages that waited leave in the order they came: each keeps its place until `start` has handed it over.
         start_timing::mark("message");
-        let (record, _in_line) = match self.wait_for_setup(thread_id).await {
+        let after_a_setup = after_setup.is_some();
+        let place = after_setup.map_or_else(|| setup::place(thread_id), |first| first.place);
+        let (record, _in_line) = match place.await {
             Some(place) => (self.record(thread_id)?, Some(place)),
             None => (record, None),
         };
@@ -5805,7 +5786,7 @@ impl Workbench {
         let started = Box::pin(self.start(record, say, user_seq, turn, 0, admitted_execution))
             .await
             .inspect_err(|_| {
-                if owed {
+                if owed && !after_a_setup {
                     self.settle_refused(thread_id, user_seq, kept.is_some());
                 }
             })?;
@@ -7238,7 +7219,7 @@ impl Workbench {
             let steps = steps.take();
             return self.cancel_launch(&thread_id, &live, None, &exited_tx, steps).await;
         }
-        let pinned = if record.summary.parent_thread_id.is_some() && Self::plan_accounts(&record.summary).is_some() {
+        let pinned = if Self::plan_accounts(&record.summary).is_some() {
             match self.reader().account_is_pinned(&thread_id) {
                 Ok(pinned) => pinned,
                 Err(error) => return fail(self, steps.take(), UNSAVED.into(), Some(error.into())),
@@ -7263,7 +7244,7 @@ impl Workbench {
         } else {
             record.summary.account.clone()
         };
-        let _account_lock = if let Some(id) = account.as_deref().filter(|_| pinned) {
+        let _account_lock = if let Some(id) = account.as_deref().filter(|id| pinned && !accounts::token_id(id)) {
             match self.hold_start_account(agent, id) {
                 Ok(lock) => Some(lock),
                 Err(_) if stopped(&live) => {

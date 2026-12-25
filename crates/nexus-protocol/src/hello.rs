@@ -114,6 +114,7 @@ open_enum! {
         AgentAccounts = "agentAccounts",
         CustomAgents = "customAgents",
         AgentInstalls = "agentInstalls",
+        PlanAccount = "planAccount",
     }
 }
 
