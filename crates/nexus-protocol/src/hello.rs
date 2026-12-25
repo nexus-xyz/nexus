@@ -128,6 +128,7 @@ open_enum! {
         OwnWorktrees = "ownWorktrees",
         QueueHeldBy = "queueHeldBy",
         SignOutStopsAgents = "signOutStopsAgents",
+        EngineUpdate = "engineUpdate",
     }
 }
 

@@ -224,7 +224,8 @@ async fn an_unused_shell_with_a_job_running_is_kept_until_the_job_ends() {
     }
 }
 
-/// A cloud machine stays up while a job runs in any of the person's shells, and not for a shell at its prompt.
+/// A cloud machine stays up and an update waits while a job runs in any of the person's shells, and not for a shell at
+/// its prompt.
 #[tokio::test]
 async fn the_shells_are_busy_only_while_a_job_runs() {
     let shells = shells(Limits::default());
@@ -235,6 +236,14 @@ async fn the_shells_are_busy_only_while_a_job_runs() {
     shells.input(&id, b"sleep 300\n").unwrap_or_else(|e| panic!("{e}"));
     wait_busy(&shells, &id);
     assert!(shells.any_busy(), "a build in one shell");
+    let claims = shells.claims();
+    assert_eq!(claims.len(), 1, "the idle shell holds nothing: {claims:?}");
+    assert_eq!(claims[0].work, crate::lease::Work::Shell);
+    assert_eq!(
+        claims[0].terminal.as_deref(),
+        Some(id.as_str()),
+        "a close finds it by this id"
+    );
     shells.input(&id, b"\x03").unwrap_or_else(|e| panic!("{e}"));
     let started = Instant::now();
     while shells.any_busy() {

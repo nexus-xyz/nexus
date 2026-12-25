@@ -13,6 +13,7 @@ use crate::cloud_notes::*;
 use crate::custom_agents::*;
 use crate::delete_file::*;
 use crate::engine_settings::*;
+use crate::engine_update::EngineUpdateChanged;
 use crate::extras::*;
 use crate::folders::*;
 use crate::git_setup::{DraftSessionTextAnswer, DraftSessionTextArgs, GitIdentity, SetGitIdentityArgs};
@@ -167,6 +168,7 @@ const FOLDERS: Option<&str> = Some("folders");
 const PROJECTS: Option<&str> = Some("projects");
 const MACHINES: Option<&str> = Some("machines");
 const ENGINE_SETTINGS: Option<&str> = Some("engineSettings");
+const ENGINE_UPDATE: Option<&str> = Some("engineUpdate");
 const MCP_SERVERS: Option<&str> = Some("mcpServers");
 const KEEP_SIGN_IN: Option<&str> = Some("keepSignIn");
 const OWN_WORKTREES: Option<&str> = Some("ownWorktrees");
@@ -244,6 +246,11 @@ operations! {
     /// Changes some of these settings. It keeps every setting that the call leaves out.
     UpdateEngineSettings = "updateEngineSettings" (UpdateEngineSettingsArgs => EngineSettings) {
         scope: None, level: Internal, servers: Engine, feature: ENGINE_SETTINGS, changes_state: true, pushes: []
+    }
+    /// What an update of this engine waits for, then each change.
+    WatchEngineUpdate = "watchEngineUpdate" (Empty => WatchAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: ENGINE_UPDATE, changes_state: false,
+        pushes: ["engineUpdateChanged", "lagged", "subscriptionEnded"]
     }
     /// The person's own MCP servers on this computer.
     ListMcpServers = "listMcpServers" (Empty => McpServers) {
@@ -801,6 +808,7 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
         g.subschema_for::<crate::session::AccountChanged>()
     }),
     ("machinesChanged", |g| g.subschema_for::<MachinesChanged>()),
+    ("engineUpdateChanged", |g| g.subschema_for::<EngineUpdateChanged>()),
     ("agentsChanged", |g| g.subschema_for::<AgentsChanged>()),
     ("sharedMemoryChanged", |g| g.subschema_for::<SharedMemoryChanged>()),
     ("sessionChanges", |g| g.subschema_for::<SessionChanges>()),

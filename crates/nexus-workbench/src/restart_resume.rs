@@ -236,6 +236,8 @@ impl Workbench {
         for turn in cut {
             self.resume_cut_turn(turn);
         }
+        // The wake-ups an update kept come in this run (`wake::kept`).
+        crate::wake::kept::follow_all(self);
     }
 
     /// Finds what [`Workbench::resume_cut_turns`] would resume in the current scope, and leaves it for that call: the

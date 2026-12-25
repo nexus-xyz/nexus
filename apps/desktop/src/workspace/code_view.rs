@@ -2151,11 +2151,8 @@ impl Workspace {
                 match answer {
                     Ok(restored) => {
                         view.restoring = None;
-                        // The confirmation named the files that stay. Another one can have come since.
-                        if restored.stayed != asked.stayed
-                            && let Some(leaves) = restore_leaves(&restored)
-                        {
-                            this.show_notice(leaves, None, nexus_desktop_core::notice::NOTICE, cx);
+                        if let Some(news) = restore_news(&asked, &restored) {
+                            this.show_notice(news, None, nexus_desktop_core::notice::NOTICE, cx);
                         }
                         if let Some(prompt) = &prompt {
                             this.put_back(&prompt.text, window, cx);
@@ -3036,10 +3033,10 @@ mod jump_tests;
 
 #[cfg(test)]
 pub(super) use nexus_desktop_sessions::transcript_reading::{
-    AgentAt, MovedFrom, Receipt, older_blocks, place_in_focus, restore_question,
+    AgentAt, MovedFrom, Receipt, older_blocks, place_in_focus, restore_leaves, restore_question, restore_replaces,
 };
 pub(super) use nexus_desktop_sessions::transcript_reading::{
-    MovedOnCall, missing_session, moved_on, prompt_after, receipt_of, restore_leaves, run_offered,
+    MovedOnCall, missing_session, moved_on, prompt_after, receipt_of, restore_news, run_offered,
 };
 
 /// What a sleeping cloud session shows when Gateway holds none of its messages (cloud history off for the

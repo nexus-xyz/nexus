@@ -51,6 +51,12 @@ suite() {
   done
 }
 
+if [ "$platform" = android ]; then
+  # The device's own log of the whole run. Maestro saves one per flow, so none when its driver dies before a flow starts.
+  adb logcat -b main,system,crash,events -v threadtime > "$out/device.log" 2>&1 &
+  trap "kill $! 2>/dev/null" EXIT
+fi
+
 suite signed-out "$flows"
 suite test-gateway "$flows/test-gateway" -e GATEWAY_URL=http://127.0.0.1:8787 -e API_KEY=nxk_aaaaaaaaaa
 if [ "$platform" = android ]; then
