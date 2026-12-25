@@ -671,6 +671,8 @@ They belong to the session, not to a device or a person. `listing` holds them:
 3. `sessionLive` ends the catch-up. It carries the streaming text as `partials`, the open `prompts`, the current turn
    and the messages that wait, as `queue`.
 4. Then the server sends each new event and each delta, in the order the engine made them.
+5. A server can send `sessionLive` again on the same subscription. It does so when something in it changed and no event
+   says so, such as when the machine of a session is lost with a prompt open. It replaces all that the last one said.
 
 Rules:
 

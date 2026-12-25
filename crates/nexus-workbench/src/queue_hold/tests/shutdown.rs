@@ -98,7 +98,9 @@ fn fail_resumed_inbox_before_init(workbench: &Workbench, live: &Live, seq: i64) 
             StartTurn::INBOX,
         );
     }
-    workbench.send_lined_up("t", live).expect("send opening prompt");
+    workbench
+        .send_lined_up("t", live, live.line_owner())
+        .expect("send opening prompt");
     assert!(live.state().unsent.is_empty());
     live.mark_reaped();
 }
