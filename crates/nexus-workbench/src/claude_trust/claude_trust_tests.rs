@@ -688,6 +688,7 @@ fn a_launchs_settings_join_the_agents_own() {
 #[test]
 fn a_skill_that_runs_something_waits_while_the_session_runs() {
     const TOOLS: &str = "---\nallowed-tools: Bash\n---\nGo.";
+    const ALLOWED: &str = "---\nallowed-tools: Bash\n---\nRelease.";
     for (file, text, waits) in [
         (".claude/skills/late/SKILL.md", "---\nname: late\n---\nGo.", false),
         (".claude/commands/late.md", "Go.", false),
@@ -708,13 +709,13 @@ fn a_skill_that_runs_something_waits_while_the_session_runs() {
         // The one that the person allowed, with other content.
         (
             ".claude/skills/old/SKILL.md",
-            "---\nallowed-tools: Bash, Write\n---\nGo.",
+            "---\nallowed-tools: Bash, Write\n---\nRelease.",
             true,
         ),
     ] {
         for trusted in [Some(true), None] {
             // A project that nobody answered for loads when it has only text.
-            let old = if trusted.is_some() { TOOLS } else { "Go." };
+            let old = if trusted.is_some() { ALLOWED } else { "Go." };
             let dir = folder(&[(".claude/skills/old/SKILL.md", old)]);
             let later = launch(at(trusted, &dir, &dir, false), &[]).later_skills;
             let later = later.expect("the project's skills load");
