@@ -220,3 +220,136 @@ fn a_leaving_rows_spinner_leaves_with_it(cx: &mut TestAppContext) {
     let folded = spinners_after_leave(&workspace, folded, cx);
     assert!(!spins(&folded), "a folded row shows no spinner: {folded:?}");
 }
+
+const CLOUD: &str = "cs_1";
+
+/// The sidebar with session [`ID`] on this computer and [`CLOUD`] on a sleeping cloud machine.
+fn cloud_fixture<'a>(cx: &'a mut TestAppContext, rpc: &Rpc) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let (workspace, cx) = fixture(cx, rpc);
+    workspace.update(cx, |workspace, cx| {
+        let mut machine =
+            crate::code::cloud_children::tests::machine("cm_1", CLOUD, crate::cloud::CloudState::Sleeping);
+        machine.read = false;
+        machine.info.title = Some("Fix login redirect".into());
+        workspace.set_cloud_machines(vec![machine]);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+fn drawn(cx: &mut VisualTestContext, selector: &'static str) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.debug_bounds(selector)
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = drawn(cx, selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"))
+        .center();
+    cx.simulate_click(at, gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Whether the cloud session's end went on. No cloud runs in this fixture, and only [`Workspace::end_cloud`] says so.
+fn ended(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .composer
+            .state(cx)
+            .note
+            .as_ref()
+            .is_some_and(|note| note.as_ref() == crate::machines::NOT_HERE)
+    })
+}
+
+/// The row's menu asks before a cloud session archives, and Cancel keeps it.
+#[gpui_kit::test]
+fn the_menus_archive_asks_before_it_deletes_a_cloud_session(cx: &mut TestAppContext) {
+    let rpc = Rpc::default();
+    let (workspace, cx) = cloud_fixture(cx, &rpc);
+    let open = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_session_menu(CLOUD, false, window, cx)
+        });
+        click(cx, "session-archive-cs_1");
+    };
+    open(&workspace, cx);
+    assert!(drawn(cx, "archive-ask").is_some(), "it asks");
+    assert!(!ended(&workspace, cx), "nothing ends before the answer");
+    click(cx, "archive-ask-cancel");
+    assert!(drawn(cx, "archive-ask").is_none());
+    assert!(!ended(&workspace, cx), "Cancel keeps it");
+
+    open(&workspace, cx);
+    click(cx, "archive-ask-go");
+    assert!(drawn(cx, "archive-ask").is_none());
+    assert!(ended(&workspace, cx), "the yes ends it");
+}
+
+/// Enter alone deletes nothing: the focus starts on Cancel. Tab reaches the other button.
+#[gpui_kit::test]
+fn the_question_keeps_the_session_on_a_bare_enter(cx: &mut TestAppContext) {
+    let rpc = Rpc::default();
+    let (workspace, cx) = cloud_fixture(cx, &rpc);
+    let ask = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.archive_sessions(vec![CLOUD.into()], window, cx)
+        });
+        assert!(drawn(cx, "archive-ask").is_some(), "it asks");
+    };
+    ask(&workspace, cx);
+    cx.simulate_keystrokes("enter");
+    assert!(drawn(cx, "archive-ask").is_none(), "Enter answers");
+    assert!(!ended(&workspace, cx), "with Cancel");
+
+    ask(&workspace, cx);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    assert!(drawn(cx, "archive-ask").is_none());
+    assert!(ended(&workspace, cx));
+}
+
+/// One question covers the whole archive: a session on this computer waits for the answer with the cloud one, and
+/// Cancel keeps both.
+#[gpui_kit::test]
+fn a_mixed_archive_waits_for_the_answer(cx: &mut TestAppContext) {
+    let rpc = Rpc::default();
+    let (workspace, cx) = cloud_fixture(cx, &rpc);
+    let archive = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.archive_sessions(vec![ID.into(), CLOUD.into()], window, cx)
+        });
+    };
+    archive(&workspace, cx);
+    click(cx, "archive-ask-cancel");
+    cx.executor().advance_clock(row_exit::leave_length(false));
+    cx.run_until_parked();
+    assert_eq!((row(&workspace, cx), rpc.asked()), (None, 0), "both stay");
+
+    archive(&workspace, cx);
+    assert_eq!(row(&workspace, cx), None, "it waits for the answer");
+    click(cx, "archive-ask-go");
+    cx.executor().advance_clock(row_exit::leave_length(false));
+    cx.run_until_parked();
+    let args = rpc.answer(Ok(Value::Null));
+    assert_eq!((&args["threadId"], &args["archived"]), (&json!(ID), &json!(true)));
+    assert!(ended(&workspace, cx));
+}
+
+/// An archive on this computer has Undo, so it asks nothing.
+#[gpui_kit::test]
+fn an_archive_with_no_cloud_session_asks_nothing(cx: &mut TestAppContext) {
+    let rpc = Rpc::default();
+    let (workspace, cx) = cloud_fixture(cx, &rpc);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.archive_sessions(vec![ID.into()], window, cx)
+    });
+    assert!(drawn(cx, "archive-ask").is_none());
+    assert!(
+        row(&workspace, cx).is_some_and(|frame| frame.leaving),
+        "it leaves at once"
+    );
+}
