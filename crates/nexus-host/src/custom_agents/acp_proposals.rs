@@ -385,7 +385,8 @@ impl<A: Access> Adapter<A> {
             .ok_or(Refusal::Unavailable)?
     }
 
-    /// Waits for whoever made [`Adapter::enqueue`] busy. Call with no turn locked.
+    /// Waits for whoever made [`Adapter::enqueue`] busy. Call with no turn locked, on a thread that may block: agents'
+    /// app actions run on one.
     fn wait_for_queue(&self, authority: &Authority) {
         drop(self.setup.account_switch.read());
         drop(self.control.lock());
