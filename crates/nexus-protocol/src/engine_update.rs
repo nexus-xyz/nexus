@@ -21,7 +21,7 @@ pub struct UpdateHold {
     /// The session it belongs to. Absent: it belongs to none, or this app cannot see that session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// A command's text, or what a subagent does. Absent: the session's own name says enough.
+    /// A command's text, what a subagent does, or the name of the agent that is installed. Absent: the session's own name says enough.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// The agent's task that this is: `changeTask` with `stop` ends it.
@@ -55,5 +55,7 @@ open_enum! {
         Tool = "tool",
         /// The computer sets a project up.
         Setup = "setup",
+        /// An agent of this computer is installed or updated.
+        AgentInstall = "agentInstall",
     }
 }

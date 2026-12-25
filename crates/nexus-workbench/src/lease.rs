@@ -16,7 +16,7 @@
 //! and the start after it resumes them (`restart_resume`).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -94,6 +94,8 @@ pub enum Work {
     Preview,
     /// The person keeps a cloud machine awake until they archive a session ([`crate::machine_awake::SessionHold`]).
     SessionHold,
+    /// An agent of this computer is installed or updated ([`crate::agent_replacing`]). A stop would cut it halfway.
+    Install,
 }
 
 impl Work {
@@ -121,7 +123,8 @@ impl Work {
             | Work::Browser
             | Work::Mcp
             | Work::Preview
-            | Work::SessionHold => None,
+            | Work::SessionHold
+            | Work::Install => None,
         }
     }
 
@@ -155,6 +158,7 @@ impl Work {
             Work::Mcp => "an agent waits for a tool",
             Work::Preview => "someone previews a server on it",
             Work::SessionHold => "it stays awake until you archive a session",
+            Work::Install => "an agent is being installed or updated",
         }
     }
 }
@@ -427,6 +431,14 @@ pub type Source = Box<dyn Fn() -> Option<Claim> + Send + Sync>;
 /// Work outside the sessions that may be several claims at once: a cloud machine's browsers and previews.
 pub type Claims = Box<dyn Fn() -> Vec<Claim> + Send + Sync>;
 
+/// Set and read under the `live` lock, so a stop of the host and the work it would cut never pass each other.
+#[derive(Default)]
+pub(crate) struct Admission {
+    /// A host's reservation for a stop: set under every session's state too, as `update_restart` is.
+    reserved: Mutex<Option<Reserved>>,
+    pub(crate) installs: crate::agent_replacing::Installs,
+}
+
 /// New turns stay out until `until`, for `why`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Reserved {
@@ -613,7 +625,7 @@ impl Workbench {
     }
 
     fn reserved(&self) -> MutexGuard<'_, Option<Reserved>> {
-        self.inner.reserved.lock().unwrap_or_else(|p| p.into_inner())
+        self.inner.admission.reserved.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Read before the `live` lock is taken: the terminal and the links have locks of their own.
@@ -696,6 +708,7 @@ impl Workbench {
             own: Some(session),
             ..Claim::new("", Work::Turn)
         }));
+        claims.extend(crate::agent_replacing::claims(self));
         claims.extend(outside.shared.into_iter().map(Claim::for_updates));
         claims.extend(outside.claims);
         claims.extend(outside.next_run.and_then(|at| schedule_claim(at, now)));

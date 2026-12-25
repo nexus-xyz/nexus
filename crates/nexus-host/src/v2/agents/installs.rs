@@ -3,6 +3,7 @@
 //! agent's own updater ([`local_agents::update`]).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use nexus_client::local_agents::install::Failure;
 use nexus_protocol::agent_installs::{
@@ -16,7 +17,7 @@ use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
 use nexus_workbench::agent_launch;
 use nexus_workbench::agent_login::strip_ansi;
-use nexus_workbench::agent_replacing::{self, Replaces};
+use nexus_workbench::agent_replacing::{self, Refused, Replaces, name};
 use nexus_workbench::event::SessionAgent;
 use tokio::sync::Notify;
 
@@ -29,6 +30,10 @@ pub(in super::super) const COMMANDS: &[&str] = &[ops::InstallAgent::INFO.name, o
 
 /// The longest line of an installer that an app sees.
 const LINE: usize = 200;
+
+/// An install ends by then, whatever it does: the service's own update waits for it. The installers have a limit of
+/// their own, 10 minutes ([`local_agents::install`]), but not every step around them has one.
+const LIMIT: Duration = Duration::from_secs(11 * 60);
 
 /// Whether an app at `peer` installs agents here: one on the person's own computer, and no other.
 pub(in super::super) fn offered(server: &Server, peer: Peer) -> bool {
@@ -57,12 +62,6 @@ impl Run {
 
 fn refused(code: &str, message: impl Into<String>) -> ErrorObject {
     ErrorObject::new(code, message).with_param("agent")
-}
-
-fn name(agent: SessionAgent) -> &'static str {
-    agent
-        .coding()
-        .map_or("The agent", |coding| coding.entry().identity.name)
 }
 
 impl Held {
@@ -125,11 +124,6 @@ impl Held {
 }
 
 impl Agents {
-    /// Whether an install or an update runs. The service stays up for it.
-    pub(crate) fn installs(&self) -> bool {
-        self.held().values().any(Held::installs)
-    }
-
     /// Asks the agent's maker for a newer version, after a read. It keeps no read waiting.
     pub(super) async fn looks_for_update(self, server: Arc<Server>, agent: SessionAgent, ask: Ask) {
         let latest = self.programs.latest(&server, agent, ask).await;
@@ -146,7 +140,7 @@ impl Agents {
         agent: SessionAgent,
         to: Option<String>,
         cancel: Arc<Notify>,
-        replaces: Option<Replaces>,
+        replaces: Replaces,
     ) {
         let kind = if to.is_some() {
             InstallKind::Update
@@ -156,17 +150,17 @@ impl Agents {
         let known = self.clone();
         let said = Arc::new(move |line: &str| known.says(agent, line));
         let installs = async {
-            if let Some(replaces) = &replaces {
-                replaces.ready().await;
-            }
+            replaces.ready().await;
             self.programs.install(&server, agent, kind, said).await
         };
         let ended = tokio::select! {
-            ended = installs => Some(ended),
+            ended = tokio::time::timeout(LIMIT, installs) => Some(ended.unwrap_or_else(|_| {
+                Err(Failure::Said("The installer did not finish in time, so Nexus stopped it.".into()))
+            })),
             () = cancel.notified() => None,
         };
         agent_launch::forget_version(agent);
-        // The sessions that wait start the new program.
+        // The sessions that wait start the new program, and an update of the service may go on.
         drop(replaces);
         let (programs, on) = (self.programs.clone(), server.clone());
         let reading = nexus_task::spawn_blocking(move || programs.read(&on, agent, Ask::Check));
@@ -281,16 +275,13 @@ impl Client {
             };
             (shown, to, held.run.replace(run))
         };
-        let replaces = match to.is_some().then(|| self.replaces(agent)) {
-            None => None,
-            Some(replaces) => match replaces.await {
-                Ok(replaces) => Some(replaces),
-                Err(error) => {
-                    known.held().entry(agent).or_default().run = before;
-                    known.moved();
-                    return Err(error);
-                }
-            },
+        let replaces = match self.replaces(agent, to.is_some()).await {
+            Ok(replaces) => replaces,
+            Err(error) => {
+                known.held().entry(agent).or_default().run = before;
+                known.moved();
+                return Err(error);
+            }
         };
         known.moved();
         nexus_task::spawn(
@@ -301,14 +292,24 @@ impl Client {
         ok::<ops::InstallAgent>(&InstallAgentAnswer { run: shown })
     }
 
-    /// Holds back the sessions on `agent` while its program changes. Refused while one of them works.
-    async fn replaces(&self, agent: SessionAgent) -> Answer<Replaces> {
+    /// Holds this service while `agent` is installed. An `update` holds back its sessions too, and is refused while one
+    /// of them works.
+    async fn replaces(&self, agent: SessionAgent, update: bool) -> Answer<Replaces> {
         let holds = read(self.workbench(), move |workbench| {
-            Ok(agent_replacing::begin(workbench, agent))
+            Ok(match update {
+                true => agent_replacing::begin(workbench, agent),
+                false => agent_replacing::installs(workbench, agent),
+            })
         });
-        holds.await?.ok_or_else(|| {
-            let message = format!("A session works on {}. Update it when that is over.", name(agent));
-            refused("agent_in_use", message)
+        holds.await?.map_err(|why| match why {
+            Refused::InUse => {
+                let message = format!("A session works on {}. Update it when that is over.", name(agent));
+                refused("agent_in_use", message)
+            }
+            Refused::HostStops => {
+                let message = "Nexus is restarting for an update. Try again when it is back.";
+                refused("invalid_request", message)
+            }
         })
     }
 

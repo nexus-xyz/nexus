@@ -2381,7 +2381,7 @@ async fn a_message_waits_while_its_agent_is_replaced() {
     })
     .await;
     assert_eq!(launches(), 1, "nothing starts while the program changes");
-    assert!(agent_replacing::begin(&s.workbench, SessionAgent::Claude).is_none());
+    assert!(agent_replacing::begin(&s.workbench, SessionAgent::Claude).is_err());
     drop(replaces);
     sending.await.expect("it ran").expect("it is sent");
     wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
@@ -2394,10 +2394,10 @@ async fn an_agent_at_work_is_not_replaced() {
     use nexus_workbench::agent_replacing;
     let (s, id) = idle_setup("replaced-at-work", Duration::from_secs(600), 60_000, "background").await;
     // Its turn is over, but the command that it left running would end with it.
-    assert!(agent_replacing::begin(&s.workbench, SessionAgent::Claude).is_none());
+    assert!(agent_replacing::begin(&s.workbench, SessionAgent::Claude).is_err());
     assert!(s.workbench.is_live(&id));
     assert!(
-        agent_replacing::begin(&s.workbench, SessionAgent::Codex).is_some(),
+        agent_replacing::begin(&s.workbench, SessionAgent::Codex).is_ok(),
         "another agent is free"
     );
     let _ = std::fs::remove_dir_all(&s.root);

@@ -1050,7 +1050,7 @@ export class FakeServer implements Target {
       case "watchEngineUpdate": {
         const sub = this.newSub();
         after.push(() => {
-          const all = updateWaitsFor(this.sessions);
+          const all = updateWaitsFor(this.sessions, this.agents.list().agents as JsonObject[]);
           this.app.watches.set(sub, { session: "", follows: { kind: "engineUpdate", told: JSON.stringify(all) }, read: 0 });
           this.sendTo(sub, "engineUpdateChanged", all);
         });
@@ -1791,7 +1791,7 @@ export class FakeServer implements Target {
   }
 
   private sendEngineUpdate(): void {
-    const now = updateWaitsFor(this.sessions);
+    const now = updateWaitsFor(this.sessions, this.agents.list().agents as JsonObject[]);
     this.each(() => {
       for (const [sub, { follows }] of [...this.app.watches]) {
         if (follows.kind !== "engineUpdate" || follows.told === JSON.stringify(now)) continue;

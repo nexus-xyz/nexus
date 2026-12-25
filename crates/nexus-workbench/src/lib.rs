@@ -1746,9 +1746,8 @@ struct Inner {
     update_restart: std::sync::atomic::AtomicBool,
     /// How many ends of an account are under way ([`signed_out`]).
     accounts_ending: std::sync::atomic::AtomicUsize,
-    /// A host's reservation for a stop ([`lease`]): set under `live` and every state, as `update_restart` is.
-    reserved: Mutex<Option<lease::Reserved>>,
-    replacing: agent_replacing::Replacing,
+    /// What a stop of the host and other work keep out of each other's way ([`lease`]).
+    admission: lease::Admission,
     /// Work outside the sessions that the machine's lease asks about ([`lease::Source`]).
     lease_sources: Mutex<Vec<lease::Claims>>,
     /// "Show replies" ([`reply_stream::ReplyStreaming`], as its `to_u8`): read for each piece of streamed text.
@@ -2620,8 +2619,7 @@ impl Workbench {
                 turns_moved: watch::channel(0).0,
                 update_restart: std::sync::atomic::AtomicBool::new(false),
                 accounts_ending: Default::default(),
-                reserved: Mutex::new(None),
-                replacing: Default::default(),
+                admission: Default::default(),
                 lease_sources: Mutex::new(Vec::new()),
                 reply_streaming: std::sync::atomic::AtomicU8::new(0),
                 update_activities: std::sync::atomic::AtomicUsize::new(0),

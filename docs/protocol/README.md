@@ -769,9 +769,10 @@ nothing holds an update. The engine sends it whether an update waits or not: onl
 | `wakeUp` | An agent set a time to go on. The engine does not wait for it today. | It ends at that time. |
 | `tool` | An agent waits for a tool. | What ends its turn or its subagent, which the list has too. |
 | `setup` | The computer sets a project up. | It ends by itself. |
+| `agentInstall` | An agent is installed or updated. `title` is its name. | `cancelAgentInstall` |
 
 `session`, `task` and `terminal` are the ids that these operations take. Work that this app cannot see has only its `kind`,
-and `since` when the engine knows it. So does work that belongs to no session. Offer a stop only for an entry that has the
+and `since` when the engine knows it. So does work that belongs to no session, but for `agentInstall`. Offer a stop only for an entry that has the
 ids for it. Read an unknown `kind` as work that ends by itself.
 
 On Windows the engine looks for a program that the shell started. It does not see a loop that the person typed into the
@@ -1272,7 +1273,10 @@ The app sends the agent's id and never a command. The engine runs the command th
   A message that comes during the update waits for its end, and then starts the new version.
 - An installer never gets an administrator's rights and never asks for a password.
   When it needs one, the run fails with `password_needed`, and the person can use the command.
-- The run goes on when the app disconnects.
+- The run goes on when the app disconnects. The engine stops an installer that takes more than some 10 minutes, and the
+  run fails with `install_failed`.
+- An update of the engine [waits for the run](#what-an-update-waits-for). Once the engine makes way for a newer one, no
+  run starts: the app asks again when the new engine is there.
 
 ## Agents of the person's own
 

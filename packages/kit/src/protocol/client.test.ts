@@ -6,7 +6,7 @@ import { CallError, Client, type Config, type SessionPush, type Status, type Wat
 import { FakeClock, type Side, WIRES, type Wire } from "./client/wires";
 import type { JsonObject } from "./conformance";
 import { FakeServer } from "./fake-server";
-import type { SendSessionMessageAnswer, UiRequest } from "./types";
+import type { SendSessionMessageAnswer, UiRequest, UpdateHoldKind } from "./types";
 
 const ENGINE = { kind: "engine", version: "1", connection: "co_1" };
 const GATEWAY = { kind: "gateway", version: "1", connection: "co_1" };
@@ -923,6 +923,18 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       await bench.pass(1_000);
     }
     expect(items).toEqual(["started", page, "started", page]);
+  });
+
+  it("gives work that holds an update of the engine, of a kind that it does not know too", async () => {
+    const items: unknown[] = [];
+    start().client.watchEngineUpdate((item) => items.push(item.kind === "push" ? item.push : item.kind));
+    await bench.up();
+    const { id } = await bench.take("watchEngineUpdate");
+    await bench.send({ id, ok: { sub: 1 } });
+    const kind: UpdateHoldKind = "someday";
+    const all = { waitsFor: [{ kind, title: "Codex", later: true }] };
+    await bench.send({ event: "engineUpdateChanged", sub: 1, payload: all });
+    expect(items).toEqual(["started", all]);
   });
 
   describe("screen work", () => {

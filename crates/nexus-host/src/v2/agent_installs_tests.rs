@@ -1,11 +1,14 @@
 //! `agentInstalls` on version 2: installing and updating the agents of the person's own computer. A stand-in plays the
 //! installers, so no test installs anything (agents_tests.rs).
 
+use std::time::Duration;
+
 use nexus_client::local_agents::install::Failure;
 use nexus_protocol::agent_installs::{ByHand, InstallKind};
 use nexus_protocol::conformance::AsyncTarget;
 use nexus_workbench::agent_replacing;
 use nexus_workbench::event::SessionAgent;
+use nexus_workbench::lease::{Reserve, Work};
 use serde_json::{Value, json};
 
 use super::actions_tests::{joins, service};
@@ -30,6 +33,17 @@ async fn watched(codex: &Codex) -> (Host, Value) {
 
 async fn codex_now(host: &mut Host) -> Value {
     named(&agents(host).await, "codex").clone()
+}
+
+/// As an app that begins to watch now sees it, whatever was pushed before.
+async fn codex_now_again(host: &mut Host) -> Value {
+    let sub = answer(host, "watchAgents", json!({})).await["ok"]["sub"].take();
+    loop {
+        let push = frame(host).await;
+        if push["event"] == "agentsChanged" && push["sub"] == sub {
+            return named(push["payload"]["agents"].as_array().expect("a list"), "codex").clone();
+        }
+    }
 }
 
 fn plays(change: impl FnOnce(&mut Played)) -> Codex {
@@ -70,6 +84,24 @@ async fn cancel(host: &mut Host, run: &Value, key: &str) -> Value {
     answer(host, "cancelAgentInstall", json!({"run": run, "idempotencyKey": key})).await
 }
 
+/// Whether the service waits with its stop for an install.
+fn held_for_install(host: &Host) -> bool {
+    let lease = host.server.api.workbench().lease();
+    lease.live().any(|claim| claim.work == Work::Install)
+}
+
+/// What an update of the service waits for, for an app that asks now.
+async fn update_waits_for(host: &mut Host) -> Value {
+    let sub = answer(host, "watchEngineUpdate", json!({})).await["ok"]["sub"].take();
+    assert!(sub.is_u64(), "{sub}");
+    loop {
+        let mut push = frame(host).await;
+        if push["event"] == "engineUpdateChanged" && push["sub"] == sub {
+            return push["payload"]["waitsFor"].take();
+        }
+    }
+}
+
 fn installer(codex: &Codex) -> Installs {
     with(codex, |played| played.installers.pop()).expect("an installer runs")
 }
@@ -94,7 +126,7 @@ fn an_agent_that_is_missing_installs_while_the_app_follows_it() {
             run,
             "one key, one install"
         );
-        assert!(host.server.hub.agents.installs(), "the service stays for it");
+        assert!(held_for_install(&host), "the service stays for it");
         host.settle().await;
         let installs = installer(&codex);
         assert_eq!(
@@ -116,7 +148,7 @@ fn an_agent_that_is_missing_installs_while_the_app_follows_it() {
         let ended = json!({"id": run["id"], "kind": "install", "state": "done"});
         assert_eq!(done["install"]["run"], ended);
         assert!(done["signInCommand"].is_null() && can(&done, "signIn"), "{done}");
-        assert!(!host.server.hub.agents.installs());
+        assert!(!held_for_install(&host));
         let nothing = install(&mut host, "codex", "k-3").await;
         assert_eq!(nothing["error"]["code"], "invalid_request");
     });
@@ -267,13 +299,85 @@ fn an_agent_is_not_replaced_while_a_session_runs_a_turn_on_it() {
         assert!(!host.server.api.workbench().is_live("a"), "an idle one ended first");
         let installs = installer(&codex);
         // The hold ends with the update, whether or not it did its work.
-        assert!(agent_replacing::begin(host.server.api.workbench(), SessionAgent::Claude).is_none());
+        assert!(agent_replacing::begin(host.server.api.workbench(), SessionAgent::Claude).is_err());
         installs
             .ends
             .send(Err(Failure::Said("No.".into())))
             .expect("it is followed");
         host.settle().await;
-        assert!(agent_replacing::begin(host.server.api.workbench(), SessionAgent::Claude).is_some());
+        assert!(agent_replacing::begin(host.server.api.workbench(), SessionAgent::Claude).is_ok());
+    });
+}
+
+/// Replacing the service would cut the installer halfway, and the agent could be gone.
+#[test]
+fn an_update_of_the_service_waits_for_an_install() {
+    on_a_still_clock(async {
+        for codex in [plays(|played| played.missing = true), outdated(None)] {
+            let (mut host, _) = watched(&codex).await;
+            for session in ["a", "b"] {
+                host.sessions[session].rests().expect("the turn ends");
+            }
+            assert_eq!(update_waits_for(&mut host).await, json!([]));
+            assert!(install(&mut host, "codex", "k-1").await["ok"].is_object());
+            host.settle().await;
+            let holds = update_waits_for(&mut host).await;
+            assert_eq!(holds.as_array().map(Vec::len), Some(1), "{holds}");
+            assert_eq!(
+                (&holds[0]["kind"], &holds[0]["title"]),
+                (&json!("agentInstall"), &json!("Codex"))
+            );
+            assert!(
+                holds[0]["since"].is_string() && holds[0]["session"].is_null(),
+                "{holds}"
+            );
+            let workbench = host.server.api.workbench().clone();
+            assert!(workbench.reserve(Reserve::Update).is_err(), "the service stays");
+
+            let failed = Err(Failure::Said("No.".into()));
+            installer(&codex).ends.send(failed).expect("it is followed");
+            host.settle().await;
+            assert_eq!(update_waits_for(&mut host).await, json!([]));
+
+            workbench.reserve(Reserve::Update).expect("nothing holds it any more");
+            let refused = install(&mut host, "codex", "k-2").await;
+            let message = refused["error"]["message"].as_str().unwrap_or_default();
+            assert!(message.starts_with("Nexus is restarting for an update."), "{refused}");
+            host.settle().await;
+            assert!(with(&codex, |played| played.installers.is_empty()));
+            let run = codex_now_again(&mut host).await["install"]["run"].take();
+            assert_eq!(run["state"], "failed", "the last run shows, and none runs: {run}");
+        }
+    });
+}
+
+#[test]
+fn an_installer_that_hangs_does_not_hold_an_update_of_the_service_for_ever() {
+    on_a_still_clock(async {
+        for codex in [plays(|played| played.missing = true), outdated(None)] {
+            let (mut host, _) = watched(&codex).await;
+            for session in ["a", "b"] {
+                host.sessions[session].rests().expect("the turn ends");
+            }
+            assert!(install(&mut host, "codex", "k-1").await["ok"].is_object());
+            host.settle().await;
+            let hangs = installer(&codex);
+            let workbench = host.server.api.workbench().clone();
+            // The installers' own limit comes first: it says more.
+            tokio::time::sleep(Duration::from_secs(10 * 60 + 30)).await;
+            host.settle().await;
+            assert!(!hangs.ends.is_canceled() && workbench.reserve(Reserve::Update).is_err());
+
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            host.settle().await;
+            assert!(hangs.ends.is_canceled(), "nothing of it still runs");
+            workbench.reserve(Reserve::Update).expect("the update goes on");
+            let run = codex_now_again(&mut host).await["install"]["run"].take();
+            assert_eq!(
+                (&run["state"], &run["error"]["code"]),
+                (&json!("failed"), &json!("install_failed"))
+            );
+        }
     });
 }
 

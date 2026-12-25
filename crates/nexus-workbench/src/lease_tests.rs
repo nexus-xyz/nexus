@@ -321,18 +321,18 @@ async fn an_update_of_an_agent_and_a_turn_keep_each_other_out() {
 
     let replaces = agent_replacing::begin(&wb, SessionAgent::Claude).expect("it rests");
     assert_eq!(begins(), Ok(false), "no turn on the program that changes");
-    assert!(wb.lease().claims().is_empty());
+    assert_eq!(works(&wb.lease()), [Work::Install]);
     drop(replaces);
 
     live.state().stop = None;
     assert_eq!(begins(), Ok(true));
     wb.set_status("t", crate::event::ThreadStatus::Idle)
         .expect("a late status");
-    assert!(agent_replacing::begin(&wb, SessionAgent::Claude).is_none());
+    assert!(agent_replacing::begin(&wb, SessionAgent::Claude).is_err());
     // Another thread is changing the session: it counts as a turn.
     live.state().turns.clear();
     let changing = live.state();
-    assert!(agent_replacing::begin(&wb, SessionAgent::Claude).is_none());
+    assert!(agent_replacing::begin(&wb, SessionAgent::Claude).is_err());
     drop(changing);
 }
 
@@ -378,4 +378,39 @@ fn what_an_agent_left_running_carries_the_id_that_stops_it() {
     assert_eq!((claim.title.as_str(), claim.task.as_deref()), ("npm test", Some("b1")));
     let book = &live.state().book;
     assert!(book.running("b1").is_some(), "a stop finds it by this id");
+}
+
+/// A stop would cut the installer halfway. The look and the hold are one step here too: whichever came first keeps the
+/// other out.
+#[tokio::test]
+async fn an_install_of_an_agent_and_an_update_of_the_host_keep_each_other_out() {
+    use crate::agent_replacing::{self, Refused};
+    use crate::event::SessionAgent;
+    for update in [false, true] {
+        let (wb, _live) = fixture();
+        let begins = || match update {
+            true => agent_replacing::begin(&wb, SessionAgent::Claude),
+            false => agent_replacing::installs(&wb, SessionAgent::Claude),
+        };
+        let installs = begins().expect("nothing keeps it out");
+        assert_eq!(begins().err(), Some(Refused::InUse), "one at a time");
+        let lease = wb.lease();
+        let [claim] = lease.claims() else { panic!("{lease:?}") };
+        assert_eq!((claim.thread.as_str(), claim.title.as_str()), ("", "Claude Code"));
+        assert!(claim.since.is_some());
+        assert!(lease.held() && lease.held_past_setup());
+        assert!(lease.awake_holds().is_empty());
+        for why in [Reserve::Update, Reserve::Sleep] {
+            let refused = wb.reserve(why).expect_err("the installer runs");
+            assert_eq!(
+                refused.to_string(),
+                "busy: This machine is still in use: an agent is being installed or updated."
+            );
+        }
+        drop(installs);
+        assert!(wb.lease().claims().is_empty());
+        wb.reserve(Reserve::Update).expect("nothing holds it any more");
+        assert_eq!(begins().err(), Some(Refused::HostStops));
+        assert!(wb.lease().claims().is_empty(), "the refused one holds nothing");
+    }
 }
