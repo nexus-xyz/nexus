@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use crate::agent_work::*;
 use crate::agents::*;
 use crate::args::*;
+use crate::cloud_notes::*;
 use crate::custom_agents::*;
 use crate::delete_file::*;
 use crate::engine_settings::*;
@@ -293,6 +294,10 @@ operations! {
     }
     /// The repositories that have notes or a project.
     ListNoteRepositories = "listNoteRepositories" (Empty => ListNoteRepositoriesAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: false, pushes: []
+    }
+    /// The notes that a new cloud session may read, for `createSession`. The person's own notes never are among them.
+    ReadNotesForCloud = "readNotesForCloud" (ReadNotesForCloudArgs => CloudNotes) {
         scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: false, pushes: []
     }
     /// Adds a note of the person's.

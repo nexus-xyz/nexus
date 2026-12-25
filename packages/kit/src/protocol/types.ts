@@ -580,6 +580,30 @@ export type CloseTerminalArgs = {
   idempotencyKey: string;
 };
 
+/** A note as a cloud session gets it. Nothing in it names a folder of the person's computer. */
+export type CloudNote = {
+  id: string;
+  /** Differs after each change of the note, as in `listNotes`. */
+  version: string;
+  text: string;
+  name?: string | null;
+  /** What the note is about. */
+  description?: string | null;
+  /** Never a folder. */
+  place: NotePlace;
+  savedBy: NoteAuthor;
+  agent?: string | null;
+  savedAt: Time;
+};
+
+/** The notes of the person's computer that a cloud session may read. */
+export type CloudNotes = {
+  /** At most 100, with at most 32 KiB of text together. */
+  notes: CloudNote[];
+  /** How many more notes the session would read on the person's computer. They did not fit. */
+  leftOut?: number;
+};
+
 export type CodeHost = "github" | "gitlab" | (string & {});
 
 export type Commit = {
@@ -683,6 +707,13 @@ export type CreateSessionArgs = {
    * nothing and answers `start_refused`, with `account` as its `param`. Absent: any account.
    */
   account?: string | null;
+  /**
+   * What `readNotesForCloud` of the person's own engine answered, for a cloud session. Only for a server with the
+   * `startNotes` feature: another one ignores it. Notes over the limits get `invalid_request`, with `notes` as its
+   * `param`, and nothing starts. They are no part of what makes a key the same start: other notes with the key of a
+   * session that started get that session, which keeps its first notes.
+   */
+  notes?: CloudNotes | null;
   idempotencyKey: string;
 };
 
@@ -811,7 +842,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -2065,6 +2096,14 @@ export type QueuedMessage = {
   held: boolean;
   /** Why the server could not start it, such as a limit that was reached. It is `held` then. */
   error?: ErrorObject | null;
+};
+
+export type ReadNotesForCloudArgs = {
+  /**
+   * The hosted URL of the repository that the session works on, such as `https://github.com/acme/web`. Absent: the
+   * session has no repository.
+   */
+  repository?: string | null;
 };
 
 export type ReadSessionFileAnswer = {
@@ -3704,6 +3743,8 @@ export interface Operations {
 
   listNoteRepositories: { args: Empty; answer: ListNoteRepositoriesAnswer };
 
+  readNotesForCloud: { args: ReadNotesForCloudArgs; answer: CloudNotes };
+
   addNote: { args: AddNoteArgs; answer: NoteSaved };
 
   changeNote: { args: ChangeNoteArgs; answer: NoteSaved };
@@ -4223,6 +4264,17 @@ export const OPERATIONS = [
   },
   {
     "name": "listNoteRepositories",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "sharedMemory",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "readNotesForCloud",
     "level": "internal",
     "scope": null,
     "servers": [

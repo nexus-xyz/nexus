@@ -276,6 +276,7 @@ impl FakeServer {
                 Feature::RewindFiles,
                 Feature::MessageDelivery,
                 Feature::SharedMemory,
+                Feature::StartNotes,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
