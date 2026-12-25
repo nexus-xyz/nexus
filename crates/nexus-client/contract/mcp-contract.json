@@ -160,7 +160,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[a-z]+$"
+              "pattern": "^[a-z]+(?:-[a-z]+)*$"
             },
             "description": "The key's provider (`anthropic`, `openai`)"
           },
@@ -247,7 +247,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[a-z]+$"
+              "pattern": "^[a-z]+(?:-[a-z]+)*$"
             },
             "description": "The key's provider (`anthropic`, `openai`)"
           },
@@ -334,7 +334,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[a-z]+$"
+              "pattern": "^[a-z]+(?:-[a-z]+)*$"
             },
             "description": "The key's provider (`anthropic`, `openai`)"
           },
@@ -421,7 +421,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[a-z]+$"
+              "pattern": "^[a-z]+(?:-[a-z]+)*$"
             },
             "description": "The key's provider (`anthropic`, `openai`)"
           },
@@ -629,7 +629,7 @@
           "Nexus Gateway"
         ],
         "operationId": "listSpendCalls",
-        "summary": "One page of the organization's model calls, newest first, with the filters below (owners and admins). People and teams by id only. A bad filter or a range over 366 days is a 400. One request reads at most 10,000 calls, so a narrow filter can answer a short page, even an empty one, with a `nextCursor` that resumes the scan.",
+        "summary": "One page of the organization's calls (ledger records: model calls and meter records, refused ones too unless `status` leaves them out), newest first, with the filters below (owners and admins). People and teams by id only. A bad filter or a range over 366 days is a 400. One request reads at most 10,000 calls, so a narrow filter can answer a short page, even an empty one, with a `nextCursor` that resumes the scan.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ObservabilityFrom"
@@ -788,7 +788,7 @@
           "Nexus Gateway"
         ],
         "operationId": "getSpendCall",
-        "summary": "One of the organization's model calls, as its row in the files: what was reserved, what was charged and why it was refused (owners and admins). Another organization's call reads as missing: 404 `unknown_call`.",
+        "summary": "One of the organization's calls (model call, meter record or refusal), as its row in the files: what was reserved, what was charged and why it was refused (owners and admins). Another organization's call reads as missing: 404 `unknown_call`.",
         "parameters": [
           {
             "name": "id",
@@ -894,6 +894,64 @@
         ],
         "operationId": "listAgentSessions",
         "summary": "This tenant's coding-agent sessions, newest first.",
+        "description": "The 50 newest sessions in the caller's scope: the organization's for owners and admins, else the caller's own. `running` counts every running session in that scope, past the 50, by the same rule as each session's `status`. With a span or a filter (any of `from`, `to`, `team`, `agent`, `via`, `limit`, `cursor`, or a `person` other than `me`), the list reads the query of its file (`exportAgentSessionsCsv`): the sessions that started in the span and match the filters, newest first, each with its `spend`, page by page with `nextCursor`, and with `range` and `totals` over every page. All the pages together hold the rows of the file with the same filters, cut at the moment of the first page. Without these parameters the answer is as before.",
+        "parameters": [
+          {
+            "name": "person",
+            "in": "query",
+            "required": false,
+            "description": "`me`: only the caller's own sessions, by the user id stored on each session, not its `person` label. A user id switches the list to the span read: owners and admins get that person's sessions, and an id that is no one's lists nothing. Anyone else reads only their own sessions, and another person's id lists nothing. Neither case says whether the user exists. An empty value is no filter.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "me"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "A comma-separated set of `running`, `succeeded`, `failed`, `interrupted` and `lost`, as the read sees each session. Applied before the 50 are cut, or before the span read pages. An empty value keeps every status. `running` in the response ignores it.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "running"
+          },
+          {
+            "$ref": "#/components/parameters/AgentSessionFrom"
+          },
+          {
+            "$ref": "#/components/parameters/AgentSessionTo"
+          },
+          {
+            "$ref": "#/components/parameters/AgentSessionTeam"
+          },
+          {
+            "$ref": "#/components/parameters/AgentSessionAgent"
+          },
+          {
+            "$ref": "#/components/parameters/AgentSessionVia"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "The sessions on one page of the span read: 1 to 200. Default 50.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "The previous page's `nextCursor`. It is bound to the filters of the first page: send the same ones, or get a 400.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -904,13 +962,55 @@
                   "properties": {
                     "sessions": {
                       "type": "array",
+                      "description": "Newest first. With a span or a filter, each session carries its `spend`.",
                       "items": {
-                        "$ref": "#/components/schemas/AgentSession"
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/AgentSessionWithSpend"
+                          },
+                          {
+                            "$ref": "#/components/schemas/AgentSession"
+                          }
+                        ]
                       }
+                    },
+                    "running": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Running sessions in the caller's scope (with `person`), past the 50 the list shows."
+                    },
+                    "range": {
+                      "type": "object",
+                      "description": "Only with a span or a filter: the UTC days read, defaults applied.",
+                      "properties": {
+                        "from": {
+                          "type": "string",
+                          "format": "date"
+                        },
+                        "to": {
+                          "type": "string",
+                          "format": "date"
+                        }
+                      },
+                      "required": [
+                        "from",
+                        "to"
+                      ]
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Only with a span or a filter: the next page's cursor, or null on the last page."
+                    },
+                    "totals": {
+                      "$ref": "#/components/schemas/AgentSessionTotals"
                     }
                   }
                 },
                 "example": {
+                  "running": 1,
                   "sessions": [
                     {
                       "id": "sess_x7Ka2LmP9qRt",
@@ -938,6 +1038,23 @@
                       "exitCode": 0
                     }
                   ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A filter Nexus cannot read (`invalid_request`): an unknown `status`, `agent`, `via` or `team`, a bad day or span, a `limit` out of range, or a `cursor` this list did not write or wrote for other filters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "message": "person must be me, not \"ana\"",
+                    "type": "invalid_request_error",
+                    "code": "invalid_request"
+                  }
                 }
               }
             }
@@ -2235,6 +2352,11 @@
                   "expect": {
                     "type": "integer",
                     "description": "Required to send more than one invitation: how many you confirmed."
+                  },
+                  "addSeats": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Buy the seats the invitations need (`seats.needed` of a dry run) on the per-seat plan, prorated and at once, before sending. Needs an owner or a billing manager."
                   }
                 }
               }
@@ -2243,7 +2365,7 @@
         },
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "OK. In an organization whose seats have a limit, a dry run also names `seats`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2268,6 +2390,57 @@
                   "counts": {
                     "sent": 1,
                     "already_member": 1
+                  }
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "The seat purchase of `addSeats: true` failed (`payment_failed`); nothing was sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`addSeats: true` from someone who is neither an owner nor a billing manager (`seats_need_billing`); nothing was sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "message": "adding seats needs an owner or a billing manager; ask one to add seats",
+                    "type": "permission_error",
+                    "code": "seats_need_billing"
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The invitations need more seats than are available and the send did not buy them (`no_free_seat`): no `addSeats`, or the seats cannot be bought. `error.nexus` is a `SeatNumbers`. Nothing was sent. Also `count_changed`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "message": "this organization needs 2 more seats; ask its owner to add them",
+                    "type": "invalid_request_error",
+                    "code": "no_free_seat",
+                    "nexus": {
+                      "needed": 2,
+                      "free": 1,
+                      "pending": 1,
+                      "available": 0,
+                      "canBuy": true
+                    }
                   }
                 }
               }
@@ -5097,7 +5270,7 @@
             "name": "team",
             "in": "query",
             "required": false,
-            "description": "Only this team's usage and its child teams' (slug); members: their own teams and the teams under them",
+            "description": "A team slug or id is that team and every team under it, by the path each call copied when it was reserved. `<team>:direct` is that team's own calls alone. Members: their own teams and the teams under them",
             "schema": {
               "type": "string"
             }
@@ -5106,7 +5279,7 @@
             "name": "depth",
             "in": "query",
             "required": false,
-            "description": "groupBy=team: roll up to the teams at this depth (1 = top level; with `under`, counted below it)",
+            "description": "groupBy=team: roll up to the teams at this depth (1 = top level; with `under`, counted below it). Without `depth` and `under`, a report by team shows each team's own calls (its `team` filter is `<team id>:direct`).",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -5131,6 +5304,19 @@
               "type": "string",
               "enum": [
                 "me"
+              ]
+            }
+          },
+          {
+            "name": "product",
+            "in": "query",
+            "required": false,
+            "description": "Only the calls of one product, under every groupBy: a key of the report by product, `<product>/<capability>` (`cloud/compute`) or `<product>` (that product's calls with no capability). The totals then equal that product's group in the report by product. Empty is no filter. A product no call names gives an empty report. A value that is not slugs in that shape is a 400 `invalid_product`. The filter narrows the caller's scope and never widens it.",
+            "schema": {
+              "type": "string",
+              "pattern": "^([a-z][a-z0-9-]{0,63}(/[a-z][a-z0-9-]{0,63})?)?$",
+              "examples": [
+                "cloud/compute"
               ]
             }
           }
@@ -5169,7 +5355,7 @@
           "Nexus Gateway › Analytics"
         ],
         "operationId": "getAgentAdoption",
-        "summary": "Agent adoption: for each UTC day of a range (inclusive; at most 366), the people whose agent calls (`nexus claude`, `nexus codex`) went through the agent gateway, with their email and how many calls. Refused calls are left out. Each day also lists the people with only `subscription` sessions that day. Each day also counts the active engineers by product: the people with at least one non-refused call that day, and for `agents` the people with only subscription sessions too. Owners and admins see the organization; members only themselves.",
+        "summary": "Agent adoption by UTC day for an inclusive range of up to 366 days. Own-plan activity counts on the day of the model call. Refused calls and meter records, such as running cloud machines and voice answers, make no one active. Owners and admins see the organization. Members see only themselves.",
         "parameters": [
           {
             "name": "from",
@@ -5189,6 +5375,16 @@
             "schema": {
               "type": "string",
               "format": "date"
+            }
+          },
+          {
+            "name": "people",
+            "in": "query",
+            "required": false,
+            "description": "Set to false for counts only. The people and subscription lists are empty. The response omits user IDs and emails.",
+            "schema": {
+              "type": "boolean",
+              "default": true
             }
           }
         ],
@@ -6485,7 +6681,7 @@
           "Nexus Gateway › Orgs"
         ],
         "operationId": "setOrgSettings",
-        "summary": "Change the organization's settings (owners and admins). chatRetentionDays: 1 to 3650, or null for the default; a shorter window deletes expired messages at once. cloudIdleMinutes: 5 to 240 in a team organization, or null for the default (5); a number out of range answers 400 cloud_idle_out_of_range, and a number in a personal organization 403 cloud_idle_teams_only. Audited as org.settings_changed.",
+        "summary": "Change the organization's settings (owners and admins). chatRetentionDays: 1 to 3650, or null for the default; a shorter window deletes expired messages at once. cloudIdleMinutes: 5 to 240 in a team organization, or null for the default (5); a number out of range answers 400 cloud_idle_out_of_range, and a number in a personal organization 403 cloud_idle_teams_only. cloudIdleMaxMinutes: 5 to 1440 in a team organization, or null for no cap; it caps what a member picks as their own Sleep after, with the same codes. A member never picks more than 240, so a cap over 240 has no effect. cloudEgress: { mode: open or allow, hosts: [...] } in a team organization, or null to inherit the Gateway's own egress setting; a host or a list the rules refuse answers 400 cloud_egress_invalid, and a value in a personal organization 403 cloud_egress_teams_only. nexusFromSlack: true or false, or null for the default (false). requireDeviceApprovals: true or false, or null for the default (false); anything else answers 400 device_approvals_invalid. Audited as org.settings_changed, with the keys the body changed.",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -6735,6 +6931,54 @@
                     "minimum": 5,
                     "maximum": 240,
                     "description": "Minutes a cloud machine's agent stays idle before the machine sleeps and keeps its disk; null for the default, 5. Only a team organization sets a number: a personal one answers 403 cloud_idle_teams_only. Out of 5 to 240 answers 400 cloud_idle_out_of_range. A running machine takes a change at its host's next report"
+                  },
+                  "cloudIdleMaxMinutes": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 5,
+                    "maximum": 1440,
+                    "description": "The most minutes a member may pick as their own Sleep after (PUT /v1/cloud/keep-awake); null for no cap of the organization's own. A member never picks more than 240, so a cap from 241 to 1440 is stored and has no effect. Only a team organization sets a number: a personal one answers 403 cloud_idle_teams_only. Out of 5 to 1440 answers 400 cloud_idle_out_of_range. A lower cap sleeps a member's machines after the cap; their pick stays"
+                  },
+                  "requireDeviceApprovals": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ],
+                    "description": "Require approvals for new devices; null for the default, false. On, a member's later devices wait for one of their trusted devices to approve them, and the session server (serve, live and consent) admits trusted devices only (409 device_approval_required). Devices already trusted stay trusted. Anything but a boolean or null answers 400 device_approvals_invalid"
+                  },
+                  "cloudEgress": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "required": [
+                      "mode"
+                    ],
+                    "properties": {
+                      "mode": {
+                        "type": "string",
+                        "enum": [
+                          "open",
+                          "allow"
+                        ]
+                      },
+                      "hosts": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "description": "Whether the organization's cloud machines are held to an egress allow list, and the hosts it adds after Gateway's default list. open clears the organization's own half only; allow holds its machines to the list even while the Gateway is open. null inherits the Gateway's own egress setting. Each host is a lowercase bare host or *.domain (two labels or more), an IPv4 or IPv6 address, or a CIDR; a local or private address, a scheme, a port, a path, a single-label name, and the internal and local suffixes are refused. Only a team organization sets it: a personal one answers 403 cloud_egress_teams_only, and a host or a list that does not fit answers 400 cloud_egress_invalid. A change reaches new machines only"
+                  },
+                  "nexusFromSlack": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ],
+                    "description": "Whether someone on Slack may start a Nexus cloud session by writing @Nexus in a synced thread; null for the default, false. It covers only sessions started from Slack: @Nexus written in the Nexus app always works. Anything else answers 400"
                   },
                   "webSessionViewer": {
                     "type": [
@@ -7212,7 +7456,7 @@
           "Nexus Gateway › Pages"
         ],
         "operationId": "listPageComments",
-        "summary": "The comments on a page, oldest first, with whether you own it. Whoever may open the page: its owner, or anyone who may open one of its active shares (a comment is a read: the shares have no comment role). A public link alone is not enough. Anyone else: 404 page_not_found. A reader of a pinned share sees the threads on the versions it shows.",
+        "summary": "The comments on a page, oldest first, with whether you own it. Whoever may open the page: its owner, or anyone who may open one of its active shares, whatever its role (a view reader reads the comments and posts none). A public link alone is not enough. Anyone else: 404 page_not_found. A reader of a pinned share sees the threads on the versions it shows.",
         "parameters": [
           {
             "name": "id",
@@ -8019,6 +8263,58 @@
       }
     },
     "parameters": {
+      "AgentSessionAgent": {
+        "name": "agent",
+        "in": "query",
+        "required": false,
+        "description": "A coding agent ID. Use `cursor` to filter for historical Cursor sessions.",
+        "schema": {
+          "$ref": "#/components/schemas/AgentId"
+        }
+      },
+      "AgentSessionFrom": {
+        "name": "from",
+        "in": "query",
+        "required": false,
+        "description": "The first UTC day a session started, YYYY-MM-DD; default 29 days before `to`",
+        "schema": {
+          "type": "string",
+          "format": "date"
+        }
+      },
+      "AgentSessionTeam": {
+        "name": "team",
+        "in": "query",
+        "required": false,
+        "description": "A team slug or id: that team and every team under it; `unassigned` for sessions with no team",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "AgentSessionTo": {
+        "name": "to",
+        "in": "query",
+        "required": false,
+        "description": "The last UTC day a session started, YYYY-MM-DD, included; default today. A range covers at most 366 days",
+        "schema": {
+          "type": "string",
+          "format": "date"
+        }
+      },
+      "AgentSessionVia": {
+        "name": "via",
+        "in": "query",
+        "required": false,
+        "description": "`nexus`, `subscription` or `ori`",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "nexus",
+            "subscription",
+            "ori"
+          ]
+        }
+      },
       "IdempotencyKey": {
         "name": "Idempotency-Key",
         "in": "header",
@@ -8080,7 +8376,7 @@
         "name": "team",
         "in": "query",
         "required": false,
-        "description": "A team slug or id: that team and every team under it; `unassigned` for calls with no team",
+        "description": "A team slug or id is that team and every team under it, by the path each call copied when it was reserved. `<team>:direct` is that team's own calls alone, without the teams under it. `unassigned` is the calls with no team. An unknown team, with or without `:direct`, is a 400 `unknown_team`.",
         "schema": {
           "type": "string"
         }
@@ -8128,7 +8424,7 @@
         "name": "status",
         "in": "query",
         "required": false,
-        "description": "A comma-separated set of `settled`, `failed`, `refused` and `released`; default all four",
+        "description": "A comma-separated set of `settled`, `failed`, `refused` and `released`. The default includes all four. `settled,failed,released` lists the records that `calls` counts in `GET /v1/analytics/usage`.",
         "schema": {
           "type": "string"
         }
@@ -8296,6 +8592,16 @@
             "type": "string",
             "description": "What the card paid for this month so far, at provider price plus the rate."
           },
+          "periodStart": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The UTC month start based on the same read as `monthSpentUsd`."
+          },
+          "resetsAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The next UTC month starts here, when `monthSpentUsd` from the same read resets to zero."
+          },
           "reservedUsd": {
             "type": "string",
             "description": "Held on the card by calls in progress."
@@ -8363,6 +8669,14 @@
             "type": "string",
             "format": "date"
           },
+          "subscriptionMeasuredFrom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The first day of the range from which own-plan calls (`agent_subscription_usage_days`) are counted in full: `from` when the whole range is counted, null when no day of it is. Before it, `subscriptionEngineers` is null, never 0."
+          },
           "scope": {
             "type": "string",
             "enum": [
@@ -8372,7 +8686,7 @@
           },
           "days": {
             "type": "array",
-            "description": "Every day from `from` to `to`, oldest first; a day without agent calls has no people. Each day also counts its active engineers by product: the people with at least one non-refused call that day, and for `agents` the people with only subscription sessions too. A day with no such person has `engineers` 0 and no products.",
+            "description": "Every day from `from` to `to`, oldest first. A day with no active engineers has `engineers` 0 and no products.",
             "items": {
               "type": "object",
               "properties": {
@@ -8408,7 +8722,7 @@
                 },
                 "subscription": {
                   "type": "array",
-                  "description": "People with `subscription` sessions that day (their own Claude or ChatGPT plan) and no agent call through Gateway. A session counts when it reports its first model call. A person on both routes that day is in `people` only. Gateway keeps these counts for 367 days; days before Gateway counted them have none.",
+                  "description": "People who made a model call on their own plan that day and made no agent call through Gateway. A merged person's calls count under the person they merged into. Gateway keeps these counts for 367 days. The list is empty with `people=false` and on days before `subscriptionMeasuredFrom`; read `subscriptionEngineers`, null on those days, for the count.",
                   "items": {
                     "type": "object",
                     "properties": {
@@ -8423,7 +8737,8 @@
                       },
                       "sessions": {
                         "type": "integer",
-                        "minimum": 1
+                        "minimum": 1,
+                        "description": "Own-plan sessions that started that day and reported a model call. The minimum is one, including when all calls that day came from earlier sessions."
                       }
                     },
                     "required": [
@@ -8436,7 +8751,20 @@
                 "engineers": {
                   "type": "integer",
                   "minimum": 0,
-                  "description": "Distinct active engineers that day over every product: a person with at least one non-refused call, or with a subscription session for agents."
+                  "description": "Distinct people with at least one non-refused model call that day across all products, including own-plan calls. Meter records, such as running cloud machines and voice answers, make no one active."
+                },
+                "gatewayEngineers": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Distinct people who made an agent call through Gateway that day."
+                },
+                "subscriptionEngineers": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "Distinct people who made agent calls only on their own plan that day. Null before `subscriptionMeasuredFrom`."
                 },
                 "products": {
                   "type": "array",
@@ -8511,7 +8839,7 @@
               "subscription",
               "ori"
             ],
-            "description": "nexus: every model call through Gateway's agent gateway; subscription: the person's own plan (Claude Code on their Claude login, Codex on their ChatGPT login), calls straight to the vendor, usage as the agent reported it; ori: sessions from before the agent gateway"
+            "description": "nexus: every model call through Gateway's agent gateway; subscription: the person's own plan in Claude Code, Codex, Antigravity, OpenCode or Grok. The agent calls the vendor directly and reports usage to Gateway; ori: sessions from before the agent gateway"
           },
           "access": {
             "type": "string",
@@ -8593,6 +8921,59 @@
                 }
               }
             }
+          }
+        }
+      },
+      "AgentSessionTotals": {
+        "type": "object",
+        "description": "Only with a span or a filter: totals over every page of the span read, read on the server. Money is a decimal string in US dollars with six decimals.",
+        "required": [
+          "sessions",
+          "calls",
+          "costUsd",
+          "planSessions",
+          "planReported",
+          "planEstimatedUsd",
+          "planUnpricedCalls"
+        ],
+        "properties": {
+          "sessions": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The sessions that match."
+          },
+          "calls": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Their model calls through Nexus Gateway, refused calls left out."
+          },
+          "costUsd": {
+            "type": "string",
+            "pattern": "^-?[0-9]+\\.[0-9]{6}$",
+            "description": "What those calls cost."
+          },
+          "planSessions": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The `subscription` sessions: the person's own plan pays."
+          },
+          "planReported": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The plan sessions whose agent reported its usage."
+          },
+          "planEstimatedUsd": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+\\.[0-9]{6}$",
+            "description": "The agents' list-price estimate of their priced reported calls. Never charged: the person's plan pays. Null when no plan session reported a priced call."
+          },
+          "planUnpricedCalls": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Reported calls with no estimate."
           }
         }
       },
@@ -8880,6 +9261,7 @@
               "project.member_removed",
               "secret.set",
               "secret.deleted",
+              "secret.delivered",
               "project.setup_saved",
               "subscription.changed",
               "subscription.status_changed",
@@ -8898,7 +9280,15 @@
               "cloud.runner_token_created",
               "cloud.runner_token_revoked",
               "cloud.bootstrap_token_reused",
-              "cloud.placement_changed"
+              "cloud.placement_changed",
+              "cloud.boat_connected",
+              "cloud.boat_disconnected",
+              "cloud_session.steered",
+              "room.member_added",
+              "room.member_removed",
+              "room.role_changed",
+              "room.ownership_offered",
+              "room.ownership_accepted"
             ],
             "description": "Stable and dotted"
           },
@@ -9177,6 +9567,26 @@
               }
             }
           },
+          "planAllowanceError": {
+            "type": "object",
+            "description": "Present when the plan's allowance could not be read. `planAllowance` is then absent, and the answer stays 200 (root rule 9).",
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "plan_allowance_unavailable"
+                ]
+              },
+              "message": {
+                "type": "string",
+                "description": "A human-readable explanation of the allowance read failure."
+              }
+            }
+          },
           "pastDue": {
             "type": [
               "object",
@@ -9336,7 +9746,11 @@
           },
           "promotionalCreditUsd": {
             "type": "string",
-            "description": "Available referral and promotional credit, excluding the welcome free start."
+            "description": "Available referral and promotional credit, excluding the welcome free start, bonus credit and the plan's AI allowance. Accounting splits it from the ledger, so a failed allowance read never adds the plan's allowance to it."
+          },
+          "planCancelable": {
+            "type": "boolean",
+            "description": "True when the owner can cancel this Stripe plan at the period's end in Nexus (`POST /v1/billing/plan/change` with `plan: \"free\"`) and undo it (`DELETE`). Absent otherwise."
           },
           "additionalPaymentMethod": {
             "oneOf": [
@@ -9386,7 +9800,7 @@
         "properties": {
           "plan": {
             "type": "string",
-            "description": "A plan in a server setting, such as plus, pro, teams_plus or teams_pro"
+            "description": "A plan in a server setting, such as plus, pro, teams_plus or teams_pro, or a pricing v4.0 plan (v4_lite to v4_max, v4_teams_lite to v4_teams_max) while a server setting is on; otherwise a v4 id gets 400 unknown_plan"
           },
           "interval": {
             "type": "string",
@@ -9498,6 +9912,37 @@
               }
             ],
             "description": "A change for the period's end; null without one."
+          },
+          "discount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanDiscount"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The discount on the plan, from a promotion code at Checkout or a team discount; null without one. Gateway reads it from Stripe."
+          },
+          "discountError": {
+            "type": "object",
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "stripe_error",
+                  "stripe_timeout"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "description": "Why Gateway could not read the discount from Stripe this time; discount is then null. Absent when it read it."
           }
         },
         "required": [
@@ -9778,6 +10223,18 @@
               null
             ],
             "description": "The plan chosen for after `endsAt`; null before a choice. An organization that makes none moves to Free."
+          },
+          "choiceInterval": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "month",
+              "year",
+              null
+            ],
+            "description": "How often a paid choice bills; null for no choice and for Free. A paid choice saved without one bills every month. Absent from an older Gateway."
           }
         }
       },
@@ -9971,7 +10428,7 @@
       },
       "ChatUsage": {
         "type": "object",
-        "description": "Counts only: never content or titles",
+        "description": "Counts only: never content or titles. Cost comes from the ledger by chat session. It keeps the cost of removed messages and sessions.",
         "properties": {
           "scope": {
             "type": "string",
@@ -9996,10 +10453,12 @@
                 "type": "object",
                 "properties": {
                   "sessions": {
-                    "type": "integer"
+                    "type": "integer",
+                    "description": "Sessions still stored. Retention lowers this count. A removed session adds cost but no session."
                   },
                   "messages": {
-                    "type": "integer"
+                    "type": "integer",
+                    "description": "Messages still stored. Retention lowers this count. A removed session adds cost but no message."
                   },
                   "costUsd": {
                     "type": "number",
@@ -10029,10 +10488,12 @@
                 "type": "object",
                 "properties": {
                   "sessions": {
-                    "type": "integer"
+                    "type": "integer",
+                    "description": "Sessions still stored. Retention lowers this count. A removed session adds cost but no session."
                   },
                   "messages": {
-                    "type": "integer"
+                    "type": "integer",
+                    "description": "Messages still stored. Retention lowers this count. A removed session adds cost but no message."
                   },
                   "costUsd": {
                     "type": "number",
@@ -10049,11 +10510,28 @@
                 "type": "object",
                 "properties": {
                   "sessions": {
-                    "type": "integer"
+                    "type": "integer",
+                    "description": "Sessions still stored. Retention lowers this count. A removed session adds cost but no session."
                   },
                   "messages": {
-                    "type": "integer"
+                    "type": "integer",
+                    "description": "Messages still stored. Retention lowers this count. A removed session adds cost but no message."
                   },
+                  "costUsd": {
+                    "type": "number",
+                    "deprecated": true,
+                    "description": "Deprecated: read `costUsdDecimal`, the exact decimal string (root rule 9)."
+                  },
+                  "costUsdDecimal": {
+                    "type": "string",
+                    "description": "`costUsd` as an exact decimal string in US dollars with six decimals (`\"12.245000\"`), from the micro-dollars. Prefer it to `costUsd`."
+                  }
+                }
+              },
+              "removedSessions": {
+                "type": "object",
+                "description": "The ledger cost of chat sessions that retention or their owner removed. The ledger does not keep their mode. They have no `chat` or `ask` bucket. The Gateway omits this key when no such cost falls in the window. The costs of `chat`, `ask` and `removedSessions` add up to the cost in `totals`.",
+                "properties": {
                   "costUsd": {
                     "type": "number",
                     "deprecated": true,
@@ -10075,10 +10553,12 @@
                   "type": "object",
                   "properties": {
                     "sessions": {
-                      "type": "integer"
+                      "type": "integer",
+                      "description": "Sessions still stored. Retention lowers this count. A removed session adds cost but no session."
                     },
                     "messages": {
-                      "type": "integer"
+                      "type": "integer",
+                      "description": "Messages still stored. Retention lowers this count. A removed session adds cost but no message."
                     },
                     "costUsd": {
                       "type": "number",
@@ -10114,10 +10594,12 @@
                   "type": "object",
                   "properties": {
                     "sessions": {
-                      "type": "integer"
+                      "type": "integer",
+                      "description": "Sessions still stored. Retention lowers this count. A removed session adds cost but no session."
                     },
                     "messages": {
-                      "type": "integer"
+                      "type": "integer",
+                      "description": "Messages still stored. Retention lowers this count. A removed session adds cost but no message."
                     },
                     "costUsd": {
                       "type": "number",
@@ -10689,9 +11171,78 @@
           "agentSessionAudit": {
             "type": "boolean",
             "description": "Coding agent sessions write agent_session.started and agent_session.ended audit events. An older Gateway leaves it out: off."
+          },
+          "bots": {
+            "type": "boolean",
+            "description": "Bots: `/v1/bots` and `/v1/policies/bots`, `nexus bots` and the bot tools. Sent only when on; left out, off."
           }
         },
         "description": "The products a Gateway can turn off. Clients hide what is off."
+      },
+      "InvitationSeats": {
+        "type": "object",
+        "description": "On a dry run of an organization whose seats have a limit: the seats the invitations need. A pending invitation or pending team membership holds a seat, so `available` is `free` less `pending`.",
+        "required": [
+          "limit",
+          "free",
+          "pending",
+          "available",
+          "needed",
+          "canBuy",
+          "perSeatUsd",
+          "amountDueUsd",
+          "interval"
+        ],
+        "properties": {
+          "limit": {
+            "type": "integer"
+          },
+          "free": {
+            "type": "integer",
+            "description": "The limit less the members who hold a seat."
+          },
+          "pending": {
+            "type": "integer",
+            "description": "People invited or pending in a team who are not members yet, each email once."
+          },
+          "available": {
+            "type": "integer",
+            "description": "max(0, free - pending): the seats new invitations may take."
+          },
+          "needed": {
+            "type": "integer",
+            "description": "The seats to buy before these invitations can be sent; 0 sends as before."
+          },
+          "canBuy": {
+            "type": "boolean",
+            "description": "The seats come from a Stripe plan that is not ending, outside a contract. A partner-code grant cannot buy."
+          },
+          "perSeatUsd": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The plan's recurring price of one seat for `interval`, a decimal string; null when `canBuy` is false."
+          },
+          "amountDueUsd": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The prorated amount due now for `needed` more seats, a decimal string; null when `canBuy` is false."
+          },
+          "interval": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "month",
+              "year",
+              null
+            ]
+          }
+        }
       },
       "InvitationsResponse": {
         "type": "object",
@@ -10753,6 +11304,13 @@
             "additionalProperties": {
               "type": "integer"
             }
+          },
+          "seats": {
+            "$ref": "#/components/schemas/InvitationSeats"
+          },
+          "seatsAdded": {
+            "type": "integer",
+            "description": "The seats this send bought (`addSeats: true`); 0 when it bought none."
           }
         },
         "required": [
@@ -10761,7 +11319,8 @@
           "checkedClerk",
           "toSend",
           "results",
-          "counts"
+          "counts",
+          "seatsAdded"
         ]
       },
       "Member": {
@@ -10874,15 +11433,18 @@
                 "enum": [
                   "effort",
                   "budget",
-                  "none"
+                  "none",
+                  "always_on"
                 ],
-                "description": "How a call steers it: an effort level (`efforts`), a token budget (Anthropic extended thinking, `budget_tokens`), or not at all (the model does not reason)"
+                "description": "How the model reasons. `effort` takes an effort level and `budget` takes a token budget. `none` means the model does not reason. `always_on` means it always reasons and accepts no reasoning controls."
               },
               "efforts": {
                 "type": "array",
                 "items": {
                   "type": "string",
                   "enum": [
+                    "none",
+                    "minimal",
                     "low",
                     "medium",
                     "high",
@@ -10890,7 +11452,7 @@
                     "max"
                   ]
                 },
-                "description": "The values the provider's effort setting takes (Anthropic `output_config.effort`, OpenAI `reasoning.effort`), lowest first; empty unless `mode` is `effort`"
+                "description": "The values the provider's effort setting takes (Anthropic `output_config.effort`, OpenAI `reasoning.effort`), lowest first; empty unless `mode` is `effort`. `none` asks for the least reasoning, and it turns reasoning off only where `can_disable` is true. A model with `mode` `none` does not reason at all"
               },
               "default_effort": {
                 "type": [
@@ -10909,6 +11471,8 @@
                   "null"
                 ],
                 "enum": [
+                  "none",
+                  "minimal",
                   "low",
                   "medium",
                   "high",
@@ -11290,6 +11854,10 @@
           "markupBps": {
             "type": "integer",
             "description": "Nexus's rate on AI in basis points (500 is 5%)."
+          },
+          "lowUsd": {
+            "type": "string",
+            "description": "The line under which the credits are low, a decimal dollar string (\"10.000000\"). Billing's banner and the owners' `billing.credits_low` notice use it alike. Absent from an older Gateway."
           }
         }
       },
@@ -11902,6 +12470,21 @@
               "cloudIdleMinutes": {
                 "type": "integer"
               },
+              "cloudIdleMaxMinutes": {
+                "type": "null"
+              },
+              "requireDeviceApprovals": {
+                "type": "boolean"
+              },
+              "cloudEgress": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "nexusFromSlack": {
+                "type": "boolean"
+              },
               "webSessionViewer": {
                 "type": "boolean"
               },
@@ -12062,7 +12645,50 @@
             "type": "integer",
             "minimum": 5,
             "maximum": 240,
-            "description": "Minutes a cloud machine's agent stays idle before the machine sleeps, keeping its disk. 5 by default, and always 5 in a personal organization; owners and admins of a team organization set 5 to 240"
+            "description": "Minutes a cloud machine's agent stays idle before the machine sleeps, keeping its disk. 5 by default, and always 5 in a personal organization; owners and admins of a team organization set 5 to 240. A member's own Sleep after (getCloudKeepAwake) replaces it for their machines"
+          },
+          "cloudIdleMaxMinutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 5,
+            "maximum": 1440,
+            "description": "The most minutes a member may pick as their own Sleep after. Null by default: no cap of the organization's own. A member never picks more than 240, so a cap over 240 has no effect"
+          },
+          "requireDeviceApprovals": {
+            "type": "boolean",
+            "description": "Require approvals for new devices. False by default; owners and admins set it. On, a member's later devices wait for a trusted device's approval, and the session server admits trusted devices only"
+          },
+          "cloudEgress": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "mode",
+              "hosts"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "allow"
+                ]
+              },
+              "hosts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The organization's own egress setting for its cloud machines, or null while it follows the Gateway's the Gateway's own egress setting. allow holds the organization's machines to the allow list (the Gateway's own host, the git hosts and the package registries, then its own hosts) even while the Gateway is open; open clears only the organization's half, since the two sides are ORed and an organization cannot loosen what the Gateway holds. Always null in a personal organization"
+          },
+          "nexusFromSlack": {
+            "type": "boolean",
+            "description": "Whether someone on Slack may start a Nexus cloud session by writing @Nexus in a synced thread. False by default. It covers only sessions started from Slack: @Nexus written in the Nexus app always works. The channels service reads it here and enforces it"
           },
           "webSessionViewer": {
             "type": "boolean",
@@ -12071,6 +12697,13 @@
           "personalConnectors": {
             "type": "boolean",
             "description": "Whether members' personal accounts (their own Gmail, Drive, Figma…) serve them and their own agents in this organization. True by default, and always true in a personal organization. Off, a member's own connection to a personal account's connector does not serve here; it still serves in their other organizations"
+          },
+          "personalLocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonalLock"
+            },
+            "description": "The personal settings an owner or admin locks for every member, each with who locked it. Absent when nothing is locked. PUT /v1/orgs/settings does not change it: PUT and DELETE /v1/orgs/settings/personal-locks/{setting} do"
           }
         },
         "description": "The organization's settings (owners and admins change them; PUT takes any subset, null resets a setting to its default; audited as org.settings_changed). Web search is on until an owner or admin sets webSearch.engine to off."
@@ -12820,7 +13453,7 @@
           },
           "spentUsd": {
             "type": "number",
-            "description": "Settled since the 1st, 00:00 UTC, across every team they spend through. Deprecated: read `spentUsdDecimal`, the exact decimal string (root rule 9).",
+            "description": "This month's spend across every team they spend through: their limit's running total once it is made (calls reserved since the 1st, 00:00 UTC), else the records written since the 1st. Read `budgetUsedUsd` for what the limit counts, or `spentByRecordDateUsd` for the month by record date. Deprecated: read `spentUsdDecimal`, the exact decimal string (root rule 9).",
             "deprecated": true
           },
           "spentUsdDecimal": {
@@ -12835,6 +13468,27 @@
           "reservedUsdDecimal": {
             "type": "string",
             "description": "`reservedUsd` as an exact decimal string in US dollars with six decimals (`\"12.245000\"`), from the micro-dollars. Prefer it to `reservedUsd`."
+          },
+          "spentByRecordDateUsd": {
+            "type": "string",
+            "description": "This month's spend by record date: the spend records written since the 1st, 00:00 UTC, as Usage counts them. A call reserved last month and settled this month is here. An exact decimal string in US dollars with six decimals (`\"12.245000\"`)."
+          },
+          "budgetUsedUsd": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What their monthly limit counts as used: the spend of calls reserved since the 1st, 00:00 UTC, the same with or without the month's running total. A call reserved last month and settled this month is not here. `remainingUsd` and `atLimit` read it. Null without a limit. An exact decimal string in US dollars with six decimals (`\"12.245000\"`)."
+          },
+          "periodStart": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Only single-person reads and writes return the UTC month start from the same read as `spentUsd` and `reservedUsd`."
+          },
+          "resetsAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Only single-person reads and writes return the next UTC month start from the same read as `spentUsd` and `reservedUsd`."
           },
           "remainingUsd": {
             "type": [
@@ -12853,7 +13507,7 @@
           },
           "atLimit": {
             "type": "boolean",
-            "description": "Spent and reserved reach the limit: their next call is refused"
+            "description": "What the limit counts as used (`budgetUsedUsd`) and held reaches the limit: their next call is refused"
           },
           "overspendsPrevented": {
             "type": "integer",
@@ -12872,6 +13526,124 @@
           "atLimit",
           "overspendsPrevented"
         ]
+      },
+      "PersonalLock": {
+        "type": "object",
+        "required": [
+          "setting",
+          "lockedBy"
+        ],
+        "properties": {
+          "setting": {
+            "type": "string",
+            "enum": [
+              "singleSignOn",
+              "directoryName",
+              "localSessions",
+              "crashReports",
+              "apiKeyExpiry",
+              "personalMemory"
+            ],
+            "description": "The locked personal setting"
+          },
+          "value": {
+            "type": "boolean",
+            "description": "For an on/off setting, the locked value. Absent when the lock names no value. While personalMemory is locked and value is not true, Gateway refuses writes to a person's agent memory with 403 memory_locked"
+          },
+          "lockedBy": {
+            "type": "object",
+            "required": [
+              "userId",
+              "name"
+            ],
+            "properties": {
+              "userId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string",
+                "description": "The person's name now, or \"An admin\" when they have none or are gone"
+              }
+            },
+            "description": "The owner or admin who set the lock"
+          }
+        },
+        "description": "One locked personal setting",
+        "examples": [
+          {
+            "setting": "personalMemory",
+            "value": false,
+            "lockedBy": {
+              "userId": "u_ana",
+              "name": "Ana Souza"
+            }
+          }
+        ]
+      },
+      "PlanDiscount": {
+        "type": "object",
+        "description": "A discount on a plan: a percent or an amount off each invoice, until endsAt",
+        "required": [
+          "percentOff",
+          "amountOff",
+          "currency",
+          "endsAt",
+          "code",
+          "name"
+        ],
+        "properties": {
+          "percentOff": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Percent off, such as 20; null for an amount off"
+          },
+          "amountOff": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]+\\.[0-9]{2}$",
+            "description": "Amount off each invoice, a decimal string in currency; null for a percent off",
+            "examples": [
+              "5.00"
+            ]
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The lowercase ISO currency of amountOff, such as usd; null for a percent off"
+          },
+          "endsAt": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the discount ends; null for a discount that lasts forever"
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The promotion code that the customer typed at Checkout; null for a coupon that staff or Nexus set"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The coupon's name in Stripe"
+          }
+        }
       },
       "PolicyRuleRef": {
         "type": "object",
@@ -13287,7 +14059,7 @@
             "items": {
               "type": "object"
             },
-            "description": "Recent calls. fundedBy says who paid the provider (own_key, nexus_key for Nexus's own organizations, nexus_subsidy, nexus_credit for the organization's prepaid credits, or nexus_invoiced for a contract's invoice); unset on refusals, typed decisions and calls from before it was recorded. A call a Nexus subsidy paid also has fundingOrg, the organization whose stored key paid it. A call Nexus paid the provider for (nexus_key or nexus_subsidy) also has markupBps, Nexus's rate on it in basis points (500 is 5%), as it was when the call settled; costUsd stays the provider's cost. A call a Nexus subsidy paid also has subsidyMarkupBps, the rate the subsidy was charged at: the subsidy spent costUsd plus that rate. It is unset on older calls, which spent costUsd alone. An Anthropic call also has inferenceGeo (us or global), where the provider said it ran; unset on other providers and on calls from before it was recorded. Each call also names the caller's key, never its secret: keyId (a token id `key_…`; a module's scoped key id `scoped:<product>/<capability>/smk_…`, which POST /v1/auth/scoped-keys/revoke takes; an agent's link id `agl_…`, so a call of the agent differs from the person's own; `ui`; or a system caller's name) and keyKind (the audit log's actor kind: `api_key`, `cli`, `ui`, `module`, `service`, `sandbox`, `operator`, `agent` or `system`). Both are unset on calls from before they were recorded: an unknown key Each call's `costUsd`, and its `overspendPrevented.limitUsd` and `overUsd`, also come as exact decimal strings: `costUsdDecimal`, `limitUsdDecimal` and `overUsdDecimal`. The numbers are deprecated."
+            "description": "Recent calls. fundedBy says who paid the provider (own_key, nexus_key for Nexus's own organizations, nexus_subsidy, nexus_credit for the organization's prepaid credits, or nexus_invoiced for a contract's invoice); unset on refusals, typed decisions and calls from before it was recorded. A call a Nexus subsidy paid also has fundingOrg, the organization whose stored key paid it. A call Nexus paid the provider for (nexus_key or nexus_subsidy) also has markupBps, Nexus's rate on it in basis points (500 is 5%), as it was when the call settled; costUsd stays the provider's cost. A call a Nexus subsidy paid also has subsidyMarkupBps, the rate the subsidy was charged at: the subsidy spent costUsd plus that rate. It is unset on older calls, which spent costUsd alone. An Anthropic call also has inferenceGeo (us or global), where the provider said it ran; unset on other providers and on calls from before it was recorded. Each call also names the caller's key, never its secret: keyId (a token id `key_…`; a module's scoped key id `scoped:<product>/<capability>/smk_…`, which POST /v1/auth/scoped-keys/revoke takes; an agent's link id `agl_…`, so a call of the agent differs from the person's own; `ui`; or a system caller's name) and keyKind (the audit log's actor kind: `api_key`, `cli`, `ui`, `module`, `service`, `sandbox`, `operator`, `agent` or `system`). Both are unset on calls from before they were recorded: an unknown key Each call's `costUsd`, and its `overspendPrevented.limitUsd` and `overUsd`, also come as exact decimal strings: `costUsdDecimal`, `limitUsdDecimal` and `overUsdDecimal`. The numbers are deprecated. `overspendPrevented` identifies the spend limit that refused a model call, cloud compute or voice. Its `amountMicros` gives the requested reserve. Actual cost and money saved are outside this measure. Cloud compute and voice refusals carry this data starting with this release."
           },
           "subsidizedUsd": {
             "type": "number",
@@ -13302,6 +14074,36 @@
             "type": "object",
             "description": "Owners and admins only: the organization's Nexus subsidy (a personal organization's starting credit), funded by Nexus, never the organization's own money. A member's answer has none of it",
             "properties": {
+              "freeStart": {
+                "type": "object",
+                "description": "The free start alone: what it granted and what is left of it. The home's notice reads it, so it says what Billing's `freeStart` says. Absent without a free start.",
+                "required": [
+                  "grantedUsd",
+                  "grantedUsdDecimal",
+                  "remainingUsd",
+                  "remainingUsdDecimal"
+                ],
+                "properties": {
+                  "grantedUsd": {
+                    "type": "number",
+                    "deprecated": true,
+                    "description": "Deprecated: read `grantedUsdDecimal`, the exact decimal string (root rule 9)."
+                  },
+                  "grantedUsdDecimal": {
+                    "type": "string",
+                    "description": "`grantedUsd` as an exact decimal string in US dollars with six decimals (`\"12.245000\"`), from the micro-dollars. Prefer it to `grantedUsd`."
+                  },
+                  "remainingUsd": {
+                    "type": "number",
+                    "deprecated": true,
+                    "description": "Deprecated: read `remainingUsdDecimal`, the exact decimal string (root rule 9)."
+                  },
+                  "remainingUsdDecimal": {
+                    "type": "string",
+                    "description": "`remainingUsd` as an exact decimal string in US dollars with six decimals (`\"12.245000\"`), from the micro-dollars. Prefer it to `remainingUsd`."
+                  }
+                }
+              },
               "grantedUsd": {
                 "type": "number",
                 "deprecated": true,
@@ -13482,6 +14284,14 @@
                 "minimum": 0,
                 "maximum": 100,
                 "description": "While the card pays: how much of this UTC month's usage limit it paid, in whole percent, rounded down. Null while another payer pays, or nobody, and always null for a caller who sees only their own spend: only billing managers see it. Absent from an older Gateway."
+              },
+              "limitResetsAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "Next UTC month start from the same read as `limitUsedPercent` (null for members or when the card does not pay)."
               }
             }
           }
@@ -13489,7 +14299,7 @@
       },
       "SpendCall": {
         "type": "object",
-        "description": "One model call, as the ledger recorded it. Every field is always present, and an unknown value is null. People and teams are named by id only; their names are in the directory file (`exportDirectoryCsv`). Money is a decimal string in US dollars with six decimals. A CSV file has one column per field, in this order.",
+        "description": "One ledger record for a model call, meter record or refusal. Every field is always present, and an unknown value is null. People and teams are named by id only; their names are in the directory file (`exportDirectoryCsv`). Money is a decimal string in US dollars with six decimals. A CSV file has one column per field, in this order. When a settle arrives after its reservation was released, the pair is one row: the later record. Its cost and tokens add the `released` record's when that record is in the range. The `released` record has no row when the later record is in the range. A period reads the pair as of its end, and money counts on each record's own day. A pair whose two records fall in different periods counts once in each period read alone, and once in a period that holds both.",
         "required": [
           "id",
           "at",
@@ -13529,7 +14339,7 @@
           },
           "status": {
             "type": "string",
-            "description": "`settled`, `failed`, `refused` (Nexus Gateway refused it, and no money moved) or `released` (its reservation closed without a settle, by a job's cleanup or the ledger's age sweep).",
+            "description": "`settled`, `failed`, `refused` (Nexus Gateway refused it, and no money moved) or `released` (its reservation closed without a settle: a call cut by a stop, a job's cleanup or the ledger's age sweep).",
             "enum": [
               "settled",
               "failed",
@@ -13542,14 +14352,14 @@
               "string",
               "null"
             ],
-            "description": "The model the call asked for; null for a released call, whose model the ledger did not record."
+            "description": "The model the call asked for. Null for a release with no model call (a job's cleanup or the age sweep), whose model the ledger did not record. A released call that ran, such as one cut by a stop, keeps its model."
           },
           "provider": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The provider that served it; null for a refused or released call, which no provider served."
+            "description": "The provider that served it. Null for a refused call, and for a release with no model call, which no provider served. A released call that ran keeps its provider."
           },
           "product": {
             "type": "string",
@@ -13595,14 +14405,14 @@
               "integer",
               "null"
             ],
-            "description": "Prompt tokens, as the ledger charged them; null for a released call, whose tokens nobody reported."
+            "description": "Prompt tokens, as the ledger recorded them, for every status. Over the same days and filters they add up to the usage report's `inputTokens`. Null only for a release with no model call, which has no token count."
           },
           "outputTokens": {
             "type": [
               "integer",
               "null"
             ],
-            "description": "Completion tokens, as the ledger charged them; null for a released call."
+            "description": "Completion tokens, as the ledger recorded them, for every status. Null only for a release with no model call."
           },
           "costUsd": {
             "type": "string",
@@ -13876,7 +14686,7 @@
               },
               "spentUsd": {
                 "type": "number",
-                "description": "Owners and admins only: settled this period, in the team and the teams under it. Deprecated: read `spentUsdDecimal`, the exact decimal string (root rule 9).",
+                "description": "Owners and admins only: the cap's budget used this period, the spend of calls reserved in it, in the team and the teams under it on the path each call copied. A call reserved in the last period and settled in this one is not here; Usage counts it by record date. Deprecated: read `spentUsdDecimal`, the exact decimal string (root rule 9).",
                 "deprecated": true
               },
               "spentUsdDecimal": {
@@ -14650,6 +15460,10 @@
               },
               "name": {
                 "type": "string"
+              },
+              "direct": {
+                "type": "boolean",
+                "description": "The request named the team with `:direct`: the figures are its own calls, without the teams under it."
               }
             }
           },
@@ -14669,7 +15483,8 @@
                 "description": "`spentUsd` as an exact decimal string in US dollars with six decimals (`\"12.245000\"`), from the micro-dollars. Prefer it to `spentUsd`. `null` for a total, group or day with no call at all (root rule 9's empty day), where `spentUsd` is 0."
               },
               "calls": {
-                "type": "integer"
+                "type": "integer",
+                "description": "Gateway counts admitted ledger records with status `settled`, `failed` or `released`. The count includes model calls and meter records. A meter record is a charge on the product line `cloud/compute`, `cloud/apps` or `chat/voice_speech`. Every other admitted call is a model call. `callsByStatus.refused` counts refusals separately. With matching filters and scope, `GET /v1/spend/calls?status=settled,failed,released` lists these records. A `released` record and a later `settled` or `failed` record of the same reservation count as one call, with the later record's status and day. A period reads the pair as of its end, and money counts on each record's own day. A pair whose two records fall in different periods counts once in each period read alone, and once in a period that holds both."
               },
               "inputTokens": {
                 "type": "integer"
@@ -14679,7 +15494,7 @@
               },
               "callsByStatus": {
                 "type": "object",
-                "description": "Calls by status, refused calls included. `calls` counts settled, failed and released calls only.",
+                "description": "Calls by status, refused calls included. `calls` counts settled, failed and released calls only. A `released` record that a later record of the same reservation replaced counts under the later record's status.",
                 "properties": {
                   "settled": {
                     "type": "integer"
@@ -14710,7 +15525,7 @@
               },
               "overspendPrevented": {
                 "type": "object",
-                "description": "The refused calls a spend limit stopped in the period, and what they asked to hold (`amountMicros` of the record's `overspendPrevented`, not what they would have cost), in all and by the level whose limit refused them. A refusal at a level other than these four counts nowhere. Zeros, not `null`, when no limit stopped a call. It equals the spend file's rows with an `overspendLevel` over the same days.",
+                "description": "Counts calls that a spend limit refused in the period across all product lines, including model calls, cloud compute and voice. Totals and per-level figures sum what those calls asked to reserve (`amountMicros` of each record's `overspendPrevented`). Actual cost and money saved are outside this measure. Cloud compute and voice refusals carry this data starting with this release. With `product`, the figures cover only that product. Only the four listed levels count. The figures are zero when no spend limit refused a call. The figures match the spend file's rows with an `overspendLevel` over the same days.",
                 "properties": {
                   "calls": {
                     "type": "integer"
@@ -14876,7 +15691,8 @@
                   "description": "`spentUsd` as an exact decimal string in US dollars with six decimals (`\"12.245000\"`), from the micro-dollars. Prefer it to `spentUsd`. `null` for a total, group or day with no call at all (root rule 9's empty day), where `spentUsd` is 0."
                 },
                 "calls": {
-                  "type": "integer"
+                  "type": "integer",
+                  "description": "Counts `settled`, `failed` and `released` records, including meter records, as in `totals.calls`. A `released` record and a later record of the same reservation count as one call. A period reads the pair as of its end, and money counts on each record's own day. A pair whose two records fall in different periods counts once in each period read alone, and once in a period that holds both."
                 },
                 "inputTokens": {
                   "type": "integer"
@@ -14886,7 +15702,7 @@
                 },
                 "callsByStatus": {
                   "type": "object",
-                  "description": "Calls by status, refused calls included. `calls` counts settled, failed and released calls only.",
+                  "description": "Calls by status, refused calls included. `calls` counts settled, failed and released calls only. A `released` record that a later record of the same reservation replaced counts under the later record's status.",
                   "properties": {
                     "settled": {
                       "type": "integer"
@@ -14929,6 +15745,10 @@
                 "direct": {
                   "type": "boolean",
                   "description": "Rollups: spend attributed to the team itself, not to the teams under it (key `<teamId>:direct`)."
+                },
+                "moved": {
+                  "type": "boolean",
+                  "description": "Rollups: the row is not all of its filter (`team=<slug>`, or `team=<slug>:direct` for a direct row), because the team moved after some of its calls."
                 },
                 "product": {
                   "type": "string",
@@ -14978,7 +15798,8 @@
                   "description": "`spentUsd` as an exact decimal string in US dollars with six decimals (`\"12.245000\"`), from the micro-dollars. Prefer it to `spentUsd`. `null` for a total, group or day with no call at all (root rule 9's empty day), where `spentUsd` is 0."
                 },
                 "calls": {
-                  "type": "integer"
+                  "type": "integer",
+                  "description": "Counts `settled`, `failed` and `released` records, including meter records, as in `totals.calls`. A `released` record and a later record of the same reservation count as one call. A period reads the pair as of its end, and money counts on each record's own day. A pair whose two records fall in different periods counts once in each period read alone, and once in a period that holds both."
                 },
                 "inputTokens": {
                   "type": "integer"
@@ -14988,7 +15809,7 @@
                 },
                 "callsByStatus": {
                   "type": "object",
-                  "description": "Calls by status, refused calls included. `calls` counts settled, failed and released calls only.",
+                  "description": "Calls by status, refused calls included. `calls` counts settled, failed and released calls only. A `released` record that a later record of the same reservation replaced counts under the later record's status.",
                   "properties": {
                     "settled": {
                       "type": "integer"
@@ -15023,6 +15844,10 @@
           "depth": {
             "type": "integer",
             "description": "Rollups: the depth shown, from the top level."
+          },
+          "product": {
+            "type": "string",
+            "description": "The `product` filter the report covers, as sent. Absent without one."
           },
           "under": {
             "type": "object",
