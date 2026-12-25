@@ -11,9 +11,12 @@ use semver::Version;
 
 use crate::Failure;
 
-/// Whether `bytes` are the file one of `pubkey`'s owners signed for `version`. `pubkey` lists the base64 of one or
-/// more minisign key files; `signature` is the base64 of a minisign signature file.
-pub fn verify(bytes: &[u8], signature: &str, pubkey: &str, version: &str) -> Result<(), Failure> {
+/// Whether `bytes` are the file one of `pubkey`'s owners signed for `version` under the name `file`. `pubkey` lists
+/// the base64 of one or more minisign key files; `signature` is the base64 of a minisign signature file. `file` is the
+/// name this computer expects ([`crate::manifest::package_file`]), never one the feed gives: the trusted comment's
+/// `file:` must be it, so a file signed for the same version under another name (another platform's package, or the
+/// thin one) does not pass as this one.
+pub fn verify(bytes: &[u8], signature: &str, pubkey: &str, version: &str, file: &str) -> Result<(), Failure> {
     let keys = keys(pubkey)
         .ok_or_else(|| Failure::new("missing_key", "This build's update verification key is invalid.", false))?;
     let signature = decode(signature)
@@ -22,8 +25,19 @@ pub fn verify(bytes: &[u8], signature: &str, pubkey: &str, version: &str) -> Res
     if !keys.iter().any(|key| key.verify(bytes, &signature, true).is_ok()) {
         return Err(failed());
     }
-    // The global signature authenticates the trusted comment. Read the version only after verification.
-    version_matches(signature.trusted_comment(), version).ok_or_else(failed)
+    // The global signature authenticates the trusted comment. Read it only after verification.
+    let comment = signature.trusted_comment();
+    version_matches(comment, version).ok_or_else(failed)?;
+    (!file.is_empty() && file_matches(comment, file))
+        .then_some(())
+        .ok_or_else(failed)
+}
+
+/// Whether a verified trusted comment names `file` in its `file:` field.
+fn file_matches(trusted_comment: &str, file: &str) -> bool {
+    trusted_comment
+        .split('\t')
+        .any(|field| field.strip_prefix("file:") == Some(file))
 }
 
 /// Whether `signature` (a `.sig` in the updater's format) signs `bytes` with one of `pubkey`'s keys, and its trusted
@@ -41,10 +55,7 @@ pub fn verify_signed_file(pubkey: &str, signature: &str, version: &str, file: &s
     }
     // The global signature authenticates the trusted comment. Read it only after verification.
     let comment = signature.trusted_comment();
-    version_matches(comment, version).is_some()
-        && comment
-            .split('\t')
-            .any(|field| field.strip_prefix("file:") == Some(file))
+    version_matches(comment, version).is_some() && file_matches(comment, file)
 }
 
 /// The keys `pubkey` lists, one per line or separated by spaces (as `updater-keys.txt` lists them), or None when it
@@ -90,21 +101,41 @@ mod tests {
     const NEXT: &str = include_str!("../fixtures/next.pub");
     const NEXT_SIGNATURE: &str = include_str!("../fixtures/update.txt.next.sig");
 
+    /// The name the fixture's signature names.
+    const FILE: &str = "update.txt";
+
     #[test]
     fn accepts_only_the_signed_bytes_and_version() {
-        assert_eq!(verify(BYTES, SIGNATURE, KEY, "1.0.0"), Ok(()));
-        let tampered = verify(b"tampered update", SIGNATURE, KEY, "1.0.0").expect_err("tampered");
+        assert_eq!(verify(BYTES, SIGNATURE, KEY, "1.0.0", FILE), Ok(()));
+        let tampered = verify(b"tampered update", SIGNATURE, KEY, "1.0.0", FILE).expect_err("tampered");
         assert_eq!(tampered.code, "verification_failed");
-        let relabeled = verify(BYTES, SIGNATURE, KEY, "2.0.0").expect_err("relabeled");
+        let relabeled = verify(BYTES, SIGNATURE, KEY, "2.0.0", FILE).expect_err("relabeled");
         assert_eq!(relabeled.code, "verification_failed");
         assert_eq!(
-            verify(BYTES, "not base64", KEY, "1.0.0").expect_err("garbage").code,
+            verify(BYTES, "not base64", KEY, "1.0.0", FILE)
+                .expect_err("garbage")
+                .code,
             "verification_failed"
         );
         assert_eq!(
-            verify(BYTES, SIGNATURE, "", "1.0.0").expect_err("no key").code,
+            verify(BYTES, SIGNATURE, "", "1.0.0", FILE).expect_err("no key").code,
             "missing_key"
         );
+    }
+
+    /// A file signed for this version under another name does not pass as the file this computer expects.
+    #[test]
+    fn accepts_only_the_expected_file_name() {
+        for file in [
+            "nexus-desktop-1.0.0-windows-x86_64.exe",
+            "update",
+            "update.txt ",
+            "UPDATE.TXT",
+            "",
+        ] {
+            let other = verify(BYTES, SIGNATURE, KEY, "1.0.0", file).expect_err("another file");
+            assert_eq!(other.code, "verification_failed", "{file:?}");
+        }
     }
 
     #[test]
@@ -123,14 +154,14 @@ mod tests {
         let both = format!("{KEY} {NEXT}");
         let next_first = format!("{NEXT}\n{KEY}");
         for keys in [both.as_str(), next_first.as_str()] {
-            assert_eq!(verify(BYTES, SIGNATURE, keys, "1.0.0"), Ok(()));
-            assert_eq!(verify(BYTES, NEXT_SIGNATURE, keys, "1.0.0"), Ok(()));
+            assert_eq!(verify(BYTES, SIGNATURE, keys, "1.0.0", FILE), Ok(()));
+            assert_eq!(verify(BYTES, NEXT_SIGNATURE, keys, "1.0.0", FILE), Ok(()));
             assert!(verify_signed_file(keys, NEXT_SIGNATURE, "1.0.0", "update.txt", BYTES));
-            let tampered = verify(b"tampered", NEXT_SIGNATURE, keys, "1.0.0").expect_err("tampered");
+            let tampered = verify(b"tampered", NEXT_SIGNATURE, keys, "1.0.0", FILE).expect_err("tampered");
             assert_eq!(tampered.code, "verification_failed");
         }
         // A key that is not listed is not trusted.
-        let unlisted = verify(BYTES, NEXT_SIGNATURE, KEY, "1.0.0").expect_err("unlisted");
+        let unlisted = verify(BYTES, NEXT_SIGNATURE, KEY, "1.0.0", FILE).expect_err("unlisted");
         assert_eq!(unlisted.code, "verification_failed");
         assert!(!verify_signed_file(KEY, NEXT_SIGNATURE, "1.0.0", "update.txt", BYTES));
     }
@@ -139,11 +170,13 @@ mod tests {
     fn one_invalid_key_disables_the_list() {
         let broken = format!("{KEY} not-a-key");
         assert_eq!(
-            verify(BYTES, SIGNATURE, &broken, "1.0.0").expect_err("broken").code,
+            verify(BYTES, SIGNATURE, &broken, "1.0.0", FILE)
+                .expect_err("broken")
+                .code,
             "missing_key"
         );
         assert_eq!(
-            verify(BYTES, SIGNATURE, " \n ", "1.0.0").expect_err("blank").code,
+            verify(BYTES, SIGNATURE, " \n ", "1.0.0", FILE).expect_err("blank").code,
             "missing_key"
         );
         assert!(!verify_signed_file(&broken, SIGNATURE, "1.0.0", "update.txt", BYTES));

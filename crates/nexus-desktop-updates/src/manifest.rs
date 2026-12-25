@@ -110,6 +110,28 @@ fn package_key(target: &str) -> Option<String> {
     Some(format!("{target}-{format}"))
 }
 
+/// The name a release signs the update file for package key `key` under (`package_file` and `thin_suffix` in
+/// `apps/desktop/packaging/feed.py`): `nexus-desktop-<version>-<os>-<arch>.<ext>`, with `-thin` before the extension
+/// for the thin package. The signature's `file:` must be this name, whatever the feed's URL says. None: a key no
+/// release publishes.
+pub fn package_file(version: &str, key: &str, thin: bool) -> Option<String> {
+    let (target, format) = key.rsplit_once('-')?;
+    let (os, arch) = match target.split_once('-')? {
+        ("darwin", "aarch64") => ("macos", "arm64"),
+        ("darwin", arch) => ("macos", arch),
+        (os @ ("linux" | "windows"), arch) => (os, arch),
+        _ => return None,
+    };
+    let extension = match format {
+        "dmg" => "dmg",
+        "exe" => "exe",
+        "tarball" => "tar.xz",
+        _ => return None,
+    };
+    let thin = if thin { "-thin" } else { "" };
+    Some(format!("nexus-desktop-{version}-{os}-{arch}{thin}.{extension}"))
+}
+
 /// This computer's platform as the update feed names it: `<os>-<arch>`, such as `linux-x86_64` or `darwin-aarch64`.
 pub fn target() -> Option<&'static str> {
     let os = match std::env::consts::OS {
@@ -222,6 +244,24 @@ mod tests {
         assert_eq!(package_key("linux"), None);
         let this = package_target().expect("a supported platform");
         assert!(this.starts_with(&format!("{}-", target().expect("target"))));
+    }
+
+    /// The thin package's name puts `-thin` before the whole extension (`thin_suffix` in the feed script). The full
+    /// names are checked against the feed script's own manifest (`tests/release_feed.rs`).
+    #[test]
+    fn names_the_thin_package_and_no_unknown_one() {
+        let thin = |key| package_file("1.2.3", key, true);
+        assert_eq!(
+            thin("linux-x86_64-tarball").as_deref(),
+            Some("nexus-desktop-1.2.3-linux-x86_64-thin.tar.xz")
+        );
+        assert_eq!(
+            thin("darwin-aarch64-dmg").as_deref(),
+            Some("nexus-desktop-1.2.3-macos-arm64-thin.dmg")
+        );
+        for key in ["test", "linux-x86_64", "freebsd-x86_64-tarball", "windows-x86_64-msi"] {
+            assert_eq!(package_file("1.2.3", key, false), None, "{key}");
+        }
     }
 
     #[test]
