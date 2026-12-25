@@ -52,7 +52,7 @@ mod tests {
         cards.written().await;
 
         let (first, second) = (cards.begin(), cards.begin());
-        let waits = tokio::spawn({
+        let waits = nexus_task::spawn({
             let cards = cards.clone();
             async move { cards.written().await }
         });
