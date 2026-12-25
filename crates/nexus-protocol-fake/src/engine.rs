@@ -104,6 +104,12 @@ impl Session {
         Value::Object(row)
     }
 
+    /// Whether its agent has no message yet, so its start can still end.
+    pub fn starts(&self) -> bool {
+        let state = self.row.get("state").and_then(Value::as_str);
+        self.events.is_empty() && matches!(state, Some("starting" | "failed"))
+    }
+
     /// Where people put the session, when its row says it.
     pub fn listing(&mut self) -> Option<&mut Map<String, Value>> {
         self.row.get_mut("listing").and_then(Value::as_object_mut)

@@ -76,17 +76,22 @@ fn engine(home: &Path) -> String {
     digest[..8].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The small file of the engine in the folder `home`, on the settings at `settings`.
+/// The small file of the engine in the folder `home`, on the settings at `settings`. It is at the folder's real path:
+/// the agent sandbox on a Mac knows no other, and cannot look up the path of a file that is not there yet.
 pub(crate) fn file(home: &Path, settings: &Path) -> PathBuf {
-    settings.with_file_name(format!("engine-sign-in-{}.json", engine(home)))
+    let folder = settings.parent().unwrap_or(Path::new("."));
+    let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    folder.join(format!("engine-sign-in-{}.json", engine(home)))
 }
 
 impl KeptSignIn {
     /// For the engine in the folder `home` that was started with `gateway` and the settings at `settings`.
     pub(crate) fn new(vault: Vault, home: &Path, settings: &Path, gateway: String) -> Self {
-        // Its name comes from the folder's real path, which a folder that is not there yet does not have.
-        if let Err(error) = nexus_client::config::create_private_dir(home) {
-            eprintln!("nexus-host: {}: {error}", home.display());
+        // The file's name and place come from real paths, which a folder that is not there yet does not have.
+        for folder in [Some(home), settings.parent()].into_iter().flatten() {
+            if let Err(error) = nexus_client::config::create_private_dir(folder) {
+                eprintln!("nexus-host: {}: {error}", folder.display());
+            }
         }
         Self {
             vault,

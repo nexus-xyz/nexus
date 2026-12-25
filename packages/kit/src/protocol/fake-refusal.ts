@@ -18,6 +18,7 @@ const ERROR_TYPES: Record<string, string> = {
   computer_offline: "invalid_request_error",
   idempotency_key_required: "invalid_request_error",
   idempotency_key_reused: "invalid_request_error",
+  session_started: "invalid_request_error",
   path_outside_session: "invalid_request_error",
   path_protected: "invalid_request_error",
   path_private: "permission_error",
