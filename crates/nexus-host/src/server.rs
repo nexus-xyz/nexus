@@ -71,9 +71,9 @@ use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
-/// The answer about a session that this host does not show while it has no sign-in.
-pub(crate) const CANNOT_TELL: &str =
-    "This Nexus host has no sign-in now, so it cannot tell whether it has this session.";
+/// The older calls' answer about a session that this host does not show while it has no sign-in. Apps show it as it is.
+const SIGNED_OUT: &str =
+    "Nexus is signed out on this computer, so it cannot look for this session. Sign in and try again.";
 
 /// How long a new connection has to say hello.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -878,7 +878,7 @@ impl Server {
         if shown {
             Ok(())
         } else if began_signed_out || self.signed_out() {
-            Err(CANNOT_TELL.into())
+            Err(SIGNED_OUT.into())
         } else {
             Err(format!("No session {named}."))
         }
@@ -2018,7 +2018,7 @@ pub(crate) mod tests {
         // With no organization it cannot tell. In another one it has no such session.
         workbench.set_scope("|");
         for (call, more) in calls.clone() {
-            assert_eq!(ask(call, more).await, Answer::Error(CANNOT_TELL.into()), "{call}");
+            assert_eq!(ask(call, more).await, Answer::Error(SIGNED_OUT.into()), "{call}");
         }
         host.sign_in("http://127.0.0.1:9", "nxs_t", "gw|other");
         workbench.set_scope("gw|other");

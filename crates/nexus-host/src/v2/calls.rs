@@ -103,7 +103,8 @@ impl Client {
             if error.code != "session_not_found" || !(began_signed_out || self.signed_out()) {
                 return error;
             }
-            ErrorObject::new("engine_signed_out", crate::server::CANNOT_TELL).with_param("session")
+            let message = "This Nexus host has no sign-in now, so it cannot tell whether it has this session.";
+            ErrorObject::new("engine_signed_out", message).with_param("session")
         })
     }
 
