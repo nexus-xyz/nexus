@@ -113,14 +113,14 @@ pub(crate) enum MessageTiming {
 
 /// A session whose folder is gone never runs again, so its inbox takes no message: it would wait there for nothing.
 /// The sender reads this, so the words name no path of another session's.
-pub(super) fn has_folder(target: &ThreadRecord) -> Result<(), OrchError> {
-    match &target.summary.worktree {
-        Some(worktree) if !worktree.is_there() => refuse(
-            OrchCode::BadInput,
-            "That session's folder is not there any more, so it can't run any more.",
-        ),
-        _ => Ok(()),
+pub(super) fn has_folder(workbench: &Workbench, target: &ThreadRecord) -> Result<(), OrchError> {
+    if crate::gone_folder::refuse_message(workbench, target).is_ok() {
+        return Ok(());
     }
+    refuse(
+        OrchCode::BadInput,
+        "That session's folder is not there any more, so it can't run any more.",
+    )
 }
 
 impl Workbench {
@@ -256,7 +256,7 @@ impl Workbench {
                 "The person stopped that session. Only they can start it again.",
             );
         }
-        has_folder(target)
+        has_folder(self, target)
     }
 
     /// The trees in `roots` that a message just paused show the pause.

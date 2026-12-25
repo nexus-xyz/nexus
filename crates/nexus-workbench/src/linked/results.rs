@@ -2604,7 +2604,7 @@ impl Workbench {
                 OrchCode::Halted,
                 "The person stopped that session. Only they can start it again.",
             ),
-            None => super::messages::has_folder(child),
+            None => super::messages::has_folder(self, child),
         }
     }
 

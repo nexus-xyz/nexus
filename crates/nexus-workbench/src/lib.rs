@@ -99,6 +99,7 @@ pub mod find;
 pub mod first_action;
 pub mod git;
 pub mod gitlab;
+mod gone_folder;
 pub mod harness;
 pub mod hooks;
 pub mod idle_hold;
@@ -5284,10 +5285,7 @@ impl Workbench {
     /// that ended, was not reverted itself, and has its files recorded.
     fn revert_target(&self, thread_id: &str, turn: i64) -> Result<(PathBuf, String)> {
         let record = self.record(thread_id)?;
-        let worktree = record.summary.worktree.as_ref();
-        if let Some(refusal) = worktree.and_then(|worktree| worktree.gone("its files can't be reverted")) {
-            return Err(refusal);
-        }
+        gone_folder::refuse_gone(self, &record, "its files can't be reverted")?;
         let events = self.reader().events_after(thread_id, 0)?;
         let (kept, _) = conversation(&events, record.summary.agent);
         if !kept.iter().any(|(seq, _)| *seq == turn) {
@@ -5538,10 +5536,7 @@ impl Workbench {
         {
             return Err(refusal.into());
         }
-        let worktree = self.worktree_of(&record);
-        if let Some(refusal) = worktree.and_then(|worktree| worktree.gone("it can't run any more")) {
-            return Err(refusal);
-        }
+        gone_folder::refuse_message(self, &record)?;
         if record.summary.parent_thread_id.is_some() && record.summary.worktree.is_none() {
             return Err(linked::NO_WORKTREE.into());
         }
@@ -6283,10 +6278,7 @@ impl Workbench {
                 .as_ref()
                 .map_or(&project.path, |worktree| &worktree.path),
         );
-        if let Some(refusal) = self
-            .worktree_of(&record)
-            .and_then(|tree| tree.gone("it can't run any more"))
-        {
+        if let Err(refusal) = gone_folder::refuse_message(self, &record) {
             return if idle_result { Ok(false) } else { Err(refusal) };
         }
         let folder = cwd.to_string_lossy().into_owned();
