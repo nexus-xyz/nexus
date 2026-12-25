@@ -420,6 +420,16 @@ async fn a_plain_client_works_with_the_sign_in_that_the_engine_kept() {
     a_plain_client_works(root, gateway, local).await;
 }
 
+/// The name of the small file beside the settings that says which sign-in the engine in `data` keeps.
+fn small_file(data: &Path) -> String {
+    use sha2::{Digest as _, Sha256};
+    std::fs::create_dir_all(data).expect("the engine's folder");
+    let data = data.canonicalize().expect("the engine's folder");
+    let digest = Sha256::digest(data.as_os_str().as_encoded_bytes());
+    let name: String = digest[..8].iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("engine-sign-in-{name}.json")
+}
+
 const CALLS_AT: &str = "TEST_AGENT_CALLS_AT";
 const CALLS_TOKEN: &str = "TEST_AGENT_CALLS_TOKEN";
 
@@ -473,13 +483,13 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
             .into();
         std::fs::remove_file(saved.join("vault.json")).expect("this app saved no sign-in");
         let reached = root.join("reached");
-        // The kept entry is in the second file on Linux. A Mac has it in the Keychain, and the test looks at the small
-        // file that names it. That file has no secret, so the test leaves it out on Linux.
-        let kept = match cfg!(target_os = "linux") {
-            true => saved.join("vault.json"),
-            false => local.data.join("kept-sign-in.json"),
-        };
-        let files = [local.data.join("token"), kept];
+        // The kept entry is in the last file on Linux only. A Mac has it in the Keychain.
+        let files = [
+            local.data.join("token"),
+            saved.join(small_file(&local.data)),
+            saved.join("vault.json"),
+        ];
+        let files = &files[..if cfg!(target_os = "linux") { 3 } else { 2 }];
         // The engine also starts the agent's program for its version. Only the start of a session says what it could read.
         let looks: String = files
             .iter()
@@ -550,7 +560,7 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
         // The files are new after the first, and take the place of the earlier ones after the second.
         sign_in(true).await;
         sign_in(true).await;
-        for file in &files {
+        for file in files {
             assert!(file.exists(), "{}", file.display());
         }
 

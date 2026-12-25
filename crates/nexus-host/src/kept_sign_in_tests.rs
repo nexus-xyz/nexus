@@ -15,8 +15,12 @@ impl Engine {
         }
     }
 
+    fn settings(&self) -> PathBuf {
+        self.data.path().join("settings.json")
+    }
+
     fn file(&self) -> PathBuf {
-        self.data.path().join("kept-sign-in.json")
+        file(self.data.path(), &self.settings())
     }
 
     /// The engine as it starts.
@@ -25,7 +29,7 @@ impl Engine {
     }
 
     fn starts_for(&self, gateway: &str) -> KeptSignIn {
-        KeptSignIn::new(self.vault.clone(), self.data.path(), self.file(), gateway.into())
+        KeptSignIn::new(self.vault.clone(), self.data.path(), &self.settings(), gateway.into())
     }
 
     /// The Gateway and the token that its next start signs in with.
@@ -89,6 +93,21 @@ fn two_engines_on_a_computer_keep_their_own() {
     // The file of the first one, in the folder of the second.
     std::fs::copy(one.file(), two.file()).expect("copy");
     assert_eq!(two.next(), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_first_start_finds_the_same_entry_as_the_next_when_the_path_has_a_link() {
+    let root = tempfile::tempdir().expect("a folder");
+    let (real, link) = (root.path().join("real"), root.path().join("link"));
+    std::fs::create_dir(&real).expect("the real folder");
+    std::os::unix::fs::symlink(&real, &link).expect("the link");
+    let vault = Vault::Memory(Default::default());
+    let settings = root.path().join("settings.json");
+    let starts = || KeptSignIn::new(vault.clone(), &link.join("data"), &settings, GATEWAY.into());
+    let first = starts();
+    assert_eq!(first.change(Some((GATEWAY, "nxc_first")), || Ok(())), Ok(None));
+    assert!(starts().saved().is_some());
 }
 
 /// A damaged file stands for a store that does not answer.

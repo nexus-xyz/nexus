@@ -7,8 +7,9 @@
 //!   Only the engine writes it, so the entry is the engine's own on every system. No call of this module shows a dialog.
 //! - **One entry for each engine's folder and Gateway** ([`KeptSignIn::account`]). An engine uses only an entry of the
 //!   Gateway it was started with (`--gateway`). Without one, it keeps nothing.
-//! - **A small file in the engine's folder says which entry counts**, and has no secret. The engine clears it before it
-//!   deletes the entry. So a store that does not answer never brings an old account back. When the file cannot be
+//! - **A small file beside the settings says which entry counts**, and has no secret ([`file`]). Agents reach the
+//!   engine's own folder, so it is not there: the agent sandbox closes this one. The engine clears it before it deletes
+//!   the entry. So a store that does not answer never brings an old account back. When the file cannot be
 //!   written, the deletion alone does the same. When both fail, the app hears it as an error.
 
 use std::path::{Path, PathBuf};
@@ -68,16 +69,29 @@ impl Left {
     }
 }
 
+/// The name of the engine whose folder is `home`, in the store and beside the settings that several engines may share.
+fn engine(home: &Path) -> String {
+    let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let digest = Sha256::digest(home.as_os_str().as_encoded_bytes());
+    digest[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The small file of the engine in the folder `home`, on the settings at `settings`.
+pub(crate) fn file(home: &Path, settings: &Path) -> PathBuf {
+    settings.with_file_name(format!("engine-sign-in-{}.json", engine(home)))
+}
+
 impl KeptSignIn {
-    /// For the engine in the folder `home` that was started with `gateway`. It says in `file` which entry of `vault` it
-    /// uses.
-    pub(crate) fn new(vault: Vault, home: &Path, file: PathBuf, gateway: String) -> Self {
-        let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-        let digest = Sha256::digest(home.as_os_str().as_encoded_bytes());
+    /// For the engine in the folder `home` that was started with `gateway` and the settings at `settings`.
+    pub(crate) fn new(vault: Vault, home: &Path, settings: &Path, gateway: String) -> Self {
+        // Its name comes from the folder's real path, which a folder that is not there yet does not have.
+        if let Err(error) = nexus_client::config::create_private_dir(home) {
+            eprintln!("nexus-host: {}: {error}", home.display());
+        }
         Self {
             vault,
-            file,
-            home: digest[..8].iter().map(|byte| format!("{byte:02x}")).collect(),
+            file: file(home, settings),
+            home: engine(home),
             gateway,
             policy: managed,
             changes: Mutex::new(()),
@@ -103,8 +117,9 @@ impl KeptSignIn {
             gateway: gateway.to_owned(),
             in_use,
         };
-        serde_json::to_vec(&which)
-            .map_err(std::io::Error::other)
+        let folder = self.file.parent().unwrap_or(Path::new("."));
+        nexus_client::config::create_private_dir(folder)
+            .and_then(|()| serde_json::to_vec(&which).map_err(std::io::Error::other))
             .and_then(|bytes| nexus_client::config::write_private(&self.file, &bytes))
             .map_err(|error| format!("{}: {error}", self.file.display()))
     }
@@ -207,12 +222,7 @@ pub(crate) fn serve(options: &crate::local::Options) {
     ) else {
         return;
     };
-    let kept = Arc::new(KeptSignIn::new(
-        vault.clone(),
-        &options.data,
-        options.paths().kept_sign_in(),
-        gateway,
-    ));
+    let kept = Arc::new(KeptSignIn::new(vault.clone(), &options.data, &settings.path, gateway));
     let _ = SERVED.set(kept.clone());
     crate::local::set_own_account(kept.clone());
     let (settings, app) = (settings.clone(), options.app_program.clone());
