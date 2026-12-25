@@ -468,27 +468,36 @@ async fn another_persons_sign_in_stops_the_agents_and_another_organization_does_
     cli.close();
 }
 
-/// What this agent left running comes again each time it is ended, so the agent never ends. The account is gone all the
-/// same, and a message sent meanwhile starts no agent, also not later.
+/// A signed-in engine with an agent that never ends: what it left running comes again each time it is ended.
 #[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_sign_out_counts_when_an_agent_does_not_end() {
+struct Stuck {
+    root: PathBuf,
+    local: LocalService,
+    cli: Connection,
+    session: Value,
+    /// The agent ends once this folder is gone. The test removes it in every case.
+    again: PathBuf,
+    comes_again: tokio::process::Child,
+    _ends: Ends,
+    _gateway: Gateway,
+}
+
+#[cfg(target_os = "linux")]
+async fn stuck(name: &str) -> Stuck {
     use nexus_workbench::run_mark::RUN_VAR;
-    let root = common::root("closed-stuck");
+    let root = common::root(name);
     let gateway = Gateway::start().await;
     let mut local = service(&root, &gateway.url, Duration::from_secs(600));
-    let _ends = Ends(local.clone(), root.clone());
-    let saved = root.join("saved");
-    let settings = saved.join("settings.json").display().to_string();
+    let ends = Ends(local.clone(), root.clone());
+    let settings = root.join("saved/settings.json").display().to_string();
     local.program = env!("CARGO_BIN_EXE_nexus-host").into();
     local.command = ["local", "--settings", &settings, "--gateway", &gateway.url]
         .map(String::from)
         .into();
-    std::fs::remove_file(saved.join("vault.json")).expect("this app saved no sign-in");
+    std::fs::remove_file(root.join("saved/vault.json")).expect("this app saved no sign-in");
     local.env.push(("NEXUS_DESKTOP_KEYCHAIN".into(), "file".into()));
     let sign_in = json!({"gateway": gateway.url, "token": SAVED_TOKEN, "org": "acme", "keep": true});
     assert_eq!(call_v2(&local, "signInEngine", sign_in).await["ok"], json!({}));
-    assert_ne!(files_with(&saved, SAVED_TOKEN), Vec::<PathBuf>::new(), "it is kept");
 
     let cli = plain_client(&local).await;
     let path = json!({ "path": root.join("repo") });
@@ -503,36 +512,79 @@ async fn a_sign_out_counts_when_an_agent_does_not_end() {
         nexus_process_tree::env_value(pids.split_whitespace().next()?.parse().ok()?, RUN_VAR)
     })
     .await;
-    // It ends with this folder, which the test removes in every case.
     let again = root.join("again");
     std::fs::create_dir(&again).expect("folder");
-    let mut comes_again = tokio::process::Command::new("sh")
+    let comes_again = tokio::process::Command::new("sh")
         .args(["-c", r#"while [ -d "$1" ]; do env "$2" sleep 1; done"#, "sh"])
         .arg(&again)
         .arg(format!("{RUN_VAR}={run}"))
+        .kill_on_drop(true)
         .spawn()
         .expect("sh");
+    Stuck {
+        root,
+        local,
+        cli,
+        session,
+        again,
+        comes_again,
+        _ends: ends,
+        _gateway: gateway,
+    }
+}
 
-    let answer = call_v2(&local, "signOutEngine", json!({})).await;
-    assert_eq!(answer["ok"], json!({ "stillRunning": [session] }));
-    assert_eq!(files_with(&saved, SAVED_TOKEN), Vec::<PathBuf>::new());
+/// The account is gone all the same, and a message sent meanwhile starts no agent, also not later.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_out_counts_when_an_agent_does_not_end() {
+    let test = async {
+        let mut stuck = stuck("closed-stuck").await;
+        let (saved, memory) = (stuck.root.join("saved"), stuck.root.join("memory"));
+        let none = Vec::<PathBuf>::new();
+        assert_ne!(files_with(&saved, SAVED_TOKEN), none, "it is kept");
+        let answer = call_v2(&stuck.local, "signOutEngine", json!({})).await;
+        assert_eq!(answer["ok"], json!({ "stillRunning": [stuck.session] }));
+        assert_eq!(files_with(&saved, SAVED_TOKEN), none);
 
-    let message = json!({ "threadId": session, "text": "after the end", "images": [] });
-    let sent = cli.call("wb_thread_send", message);
-    let ends = async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        std::fs::remove_dir(&again).expect("removed");
-        comes_again.wait().await.expect("it ended");
+        let message = json!({ "threadId": stuck.session, "text": "after the end", "images": [] });
+        let sent = stuck.cli.call("wb_thread_send", message);
+        let ends = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            std::fs::remove_dir(&stuck.again).expect("removed");
+            stuck.comes_again.wait().await.expect("it ended");
+        };
+        let (sent, ()) = tokio::join!(sent, ends);
+        assert!(sent.is_err(), "{sent:?}");
+        // What the agent was told is in its own folder.
+        assert_ne!(files_with(&memory, "slow keepchild"), none);
+        assert_eq!(files_with(&memory, "after the end"), none);
+        stuck.cli.close();
     };
-    let (sent, ()) = tokio::join!(sent, ends);
-    assert!(sent.is_err(), "{sent:?}");
-    // What the agent was told is in its own folder.
-    assert_ne!(
-        files_with(&root.join("memory"), "slow keepchild"),
-        Vec::<PathBuf>::new()
-    );
-    assert_eq!(files_with(&root.join("memory"), "after the end"), Vec::<PathBuf>::new());
-    cli.close();
+    let limit = Duration::from_secs(55);
+    tokio::time::timeout(limit, test).await.expect("it takes too long");
+}
+
+/// The engine goes on trying to end the agent, and that keeps no stop of the engine.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_engine_stops_when_an_agent_does_not_end() {
+    let test = async {
+        let stuck = stuck("closed-stuck-stop").await;
+        call_v2(&stuck.local, "signOutEngine", json!({})).await;
+        stuck.cli.close();
+        let pid = stuck.local.running().expect("the engine runs");
+        let stat = format!("/proc/{pid}/stat");
+        let pid = nix::unistd::Pid::from_raw(pid);
+        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).expect("the stop");
+        eventually("the engine's end", Duration::from_secs(20), async || {
+            // The process, which can outlive its lock. One that ended shows until its parent has read that.
+            let stat = std::fs::read_to_string(&stat).unwrap_or_default();
+            (stat.is_empty() || stat.contains(") Z ")).then_some(())
+        })
+        .await;
+    };
+    let limit = Duration::from_secs(55);
+    tokio::time::timeout(limit, test).await.expect("it takes too long");
 }
 
 /// The name of the small file beside the settings that says which sign-in the engine in `data` keeps.

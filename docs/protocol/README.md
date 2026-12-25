@@ -362,7 +362,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |
 | `answerUiRequest` | Answers a request that the server sent to this app. | both | none | internal |
 | `signInEngine` | Signs the local engine in to an account. | engine | none | internal |
-| `signOutEngine` | Signs the local engine out, and forgets the sign-in that it kept. | engine | none | internal |
+| `signOutEngine` | Signs the local engine out, and forgets the sign-in that it kept. The agents that run on the account stop first. | engine | none | internal |
 | `deleteSessionFile` | Deletes a file, if it still has the `sha256` the app read. So a person discards a new one. | both | none | internal |
 | `listAgentInputs` | What the agent typed in a shared shell, as the engine recorded it. | both | none | internal |
 

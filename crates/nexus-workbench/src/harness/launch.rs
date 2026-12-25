@@ -85,11 +85,18 @@ pub(crate) fn end_launch_leftovers(
     crate::process::end_leftovers(pid);
     #[cfg(unix)]
     if sweep != Sweep::Behind {
-        return Some(nexus_task::spawn_blocking(move || {
-            crate::run_mark::end_run_blocking(run.clone());
-            while sweep == Sweep::UntilNoneIsLeft && crate::run_mark::is_left(&run) {
-                std::thread::sleep(crate::run_mark::LEFTOVER_GRACE);
-                crate::run_mark::end_run_blocking(run.clone());
+        // Each look is a blocking task that ends soon. The end of a runtime waits for one, so it must never be the loop.
+        return Some(nexus_task::spawn(async move {
+            loop {
+                let run = run.clone();
+                let look = nexus_task::spawn_blocking(move || {
+                    crate::run_mark::end_run_blocking(run.clone());
+                    sweep == Sweep::UntilNoneIsLeft && crate::run_mark::is_left(&run)
+                });
+                if !look.await.unwrap_or(false) {
+                    break;
+                }
+                tokio::time::sleep(crate::run_mark::LEFTOVER_GRACE).await;
             }
         }));
     }

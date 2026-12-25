@@ -869,7 +869,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "fixedGateway" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "fixedGateway" | "signOutStopsAgents" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -3120,10 +3120,15 @@ export type SignInAgentArgs = {
   idempotencyKey: string;
 };
 
-/** What the computer's credential store did with a sign-in. */
+/** What a sign-in or a sign-out left undone. */
 export type SignInAnswer = {
   /** What the store did not do, for the person. Absent: everything was done. The call itself had its effect. */
   storeError?: string | null;
+  /**
+   * The sessions whose agent, or something it left running, did not end in time. The call still had its
+   * effect, and the engine goes on trying.
+   */
+  stillRunning?: string[];
 };
 
 /** Whose account the engine works for from now on. */
@@ -3139,6 +3144,12 @@ export type SignInEngineArgs = {
    * It then forgets an earlier one, as it does with every sign-in. Only for a server with the `keepSignIn` feature.
    */
   keep?: boolean;
+  /**
+   * Who the person is, in a word that stays the same in each of their organizations, such as Gateway's id of the user.
+   * When the engine worked for someone else, or does not know for whom, every agent of a session that belongs to an
+   * account stops first. Absent: no agent stops. It is only a hint for whom to stop, and gives no right. Only for a server with the `signOutStopsAgents` feature.
+   */
+  person?: string | null;
 };
 
 export type SignInMode = "browser" | "deviceCode" | (string & {});
