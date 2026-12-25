@@ -74,6 +74,7 @@ Calls about different resources do not wait for each other.
 | --- | --- |
 | A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `finishSession`, `addSessionCard`, `compactSession`, `restoreSessionFiles`, `rewindSessionWithFiles`, `changeSessionWorktree` and `deleteSession` |
 | What a session's agent asks of the app | `answerSessionRequest` and `undoSessionAction` |
+| The approvals of the person's own agents | `approveCustomAgent`, `declineCustomAgent` and `revokeCustomAgent` |
 | A session's workspace changes | `writeSessionFile`, `deleteSessionFile` and `runSessionGit` |
 | One terminal | `writeTerminal`, `resizeTerminal`, `changeTerminal` and `closeTerminal` |
 | One upload | The chunks of one `uploadAttachment` |
@@ -153,6 +154,8 @@ The server answers:
 - A server lists `agentAccounts` when it offers `signInAgent`, `continueAgentSignIn` and `changeAgent`.
 - A server lists `deleteFile` when it offers `deleteSessionFile`.
 - A server lists `rewindFiles` when it offers `rewindSessionWithFiles`.
+- An engine lists `customAgents` when it can run the person's own agents and the app is on the same computer.
+  The app lists it too, when it can show a person the whole review. Without that the engine refuses these calls.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - A server lists `messageDelivery` when `sendSessionMessage` takes `delivery`: the message steers, or it waits.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
@@ -292,6 +295,12 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `signInAgent` | Starts the sign-in of an agent's account. The agent's `signIn` says how it goes. | both | none | internal |
 | `continueAgentSignIn` | Gives a sign-in the code from its page, starts it again with a device code, or cancels it. | both | none | internal |
 | `changeAgent` | Picks the account of new sessions, sets how sessions move between accounts, signs one out, or uses a reset. | both | none | internal |
+| `listCustomAgents` | The approved agents of the person's own. | engine | none | internal |
+| `reviewCustomAgent` | All of an agent that a session's agent proposes, for the person to decide on. | engine | none | internal |
+| `approveCustomAgent` | Approves an agent of the person's own, exactly as a review showed it. | engine | none | internal |
+| `declineCustomAgent` | Declines a proposed agent. | engine | none | internal |
+| `revokeCustomAgent` | Takes an approval back. The agent's sessions stop, and no new one starts. | engine | none | internal |
+| `startCustomAgent` | Starts a session on an approved agent. | engine | none | internal |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
 | `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |
 | `getSession` | One row, its open prompts and its current turn. | both | `sessions.read` | stable |
@@ -696,6 +705,9 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - `base` and `branch` need a worktree. `review` is the URL of a pull request.
 - `createSession` takes the same intent and the same rules.
   It answers the row, the `start` it used and the first message's `turn`.
+- The engine answers `createSession` as soon as the session exists, also when the project has a setup script.
+  The first message is `queued` until the script ends, and `turn` stays its id.
+  If the engine restarts before that, the message waits in the session until the person sends it.
 - Upload attachments first with `uploadAttachment`, with no `session`. Name them by id in `attachments`.
 - The engine's `account` names who is signed in, for the start that `resolveSessionStart` shows.
   Send it in `createSession`. After a change of account, the server starts nothing: `start_refused`, with `account` in `param`.
@@ -883,6 +895,7 @@ A server that keeps them lists them in `sessionLive` and in the answer to `getSe
   `startSession` has `start`: the session that the agent wants, where it runs and who pays.
   `runAction` has `action`: its id, the `question` to show and one line of `detail`.
   The action `schedule.enable` also has the whole `schedule`. Show all of it: the person agrees to exactly that.
+  `customAgent` has no part of its own. [Agents of the person's own](#agents-of-the-persons-own) says how it goes.
 - `actions` holds what the agent changed in the app that can still be undone: `{run, action, text, at, until}`.
 - After each change the server sends both lists again, in a `sessionRequests` push: `{session, requests, actions}`.
   An undo that ran out of time makes no push. The app drops it at `until`.
@@ -1032,10 +1045,37 @@ The engine of a person's own computer offers it only to an app on that computer,
 
 - `startOn` picks the account that new sessions start on. Open sessions keep theirs.
 - `switchAccounts` lets sessions move to another account near a limit. `skipAccount` keeps them off one account.
+  When it is off, no open session changes its account by itself.
   A session whose start named its account never moves by itself.
 - `signOut` signs an account out. An account that the person added goes away. A session on it needs another account.
 - `useReset` clears the account's limits now, for one of its `resets`. Ask the person first: nothing brings it back.
   Send the same `idempotencyKey` again after a lost answer, so that it uses one reset and no more.
+
+## Agents of the person's own
+
+A person can run a program of their own as an agent, when it speaks ACP. These operations are under the `customAgents`
+feature. Only the engine of the person's own computer has them, and only for an app on that computer. A server, a cloud
+machine and an app that comes through Gateway have none. Today the engine offers them on Linux.
+
+An agent proposes such a program with its app tools, and only in a turn that the person started from an app that lists
+`customAgents`. It cannot approve one:
+
+1. The proposal is a request of its session, with the `kind` `customAgent`.
+2. `reviewCustomAgent` takes the request's `id` and answers all of the proposal. Show every part of `proposed`, and the
+   `warning`: the `program` that runs, each of its `args` apart, the `folder`, the names in `environment`, the `tools`.
+3. `approveCustomAgent` takes the `review` of that answer. It approves what the answer showed, and nothing else.
+   After a change, or after a later review, it gets `review_changed`. Then review and ask again.
+4. `declineCustomAgent` takes the request's `id`.
+
+- Nothing of the program runs before the approval.
+- The request goes when the person decides, and when the run of the agent that proposed it ends.
+- Without a `review`, the person can only decline. `problem` says why, such as a program that is not there.
+- `listCustomAgents` answers the approved agents. The approvals belong to the person and the organization that are signed
+  in. With nobody signed in, or while the engine cannot ask Gateway who it is, every call gets
+  `custom_agents_unavailable`.
+- `startCustomAgent` starts a session on an approved agent, in the folder of a `project`, and answers its id.
+- `revokeCustomAgent` takes the approval back. No new session starts from then on, and the running ones stop.
+- An approval holds for the program's path and its arguments. A new file at the same path keeps it.
 
 ## Workspace
 
@@ -1185,6 +1225,10 @@ An agent can change a note while the person reads it:
   `confirmation_required`, with the number in `nexus.notes`.
 - No delete has an undo. Ask the person first.
 
+Only the app's own service offers these operations, and only to a client on the same computer.
+They are the person's own notes: a guest, a third-party app through Gateway and an agent's token get `unknown_call` or
+no connection. An agent uses the tools of its session.
+
 ### Notes for a cloud session
 
 A cloud session does not see the person's computer. So an app sends a copy of the notes with the start:
@@ -1203,9 +1247,7 @@ A cloud session does not see the person's computer. So an app sends a copy of th
 - Notes never stop a start. If the engine answers an error, or has no `readNotesForCloud`, start without them.
   A session on an older machine also starts without them.
 
-Only the app's own service offers these operations, and only to a client on the same computer.
-They are the person's own notes: a guest, a third-party app through Gateway and an agent's token get `unknown_call` or
-no connection. An agent uses the tools of its session.
+## App actions
 
 - `listAppActions` answers each action's `id`, `title`, `args` (a JSON Schema) and `tier`.
 - `tier` is `read`, `reversible` or `confirm`.
@@ -1317,6 +1359,10 @@ An error is the object that Gateway's REST API returns under `error`:
 | `idempotency_key_reused` | The key came before with other arguments. |
 | `confirmation_required` | The action needs the person to confirm. |
 | `action_not_found` | This server offers no such app action. |
+| `custom_agent_not_found` | The person has no such approved agent of their own. |
+| `custom_agent_exists` | An approved agent has this name or this command already. |
+| `custom_agents_unavailable` | The engine cannot run the person's own agents now. The message says why. |
+| `review_changed` | This is not the last review of the proposal, or the proposal changed after it. Review it again. |
 | `policy_locked` | A managed policy holds this setting. The person cannot change it either. |
 | `client_scope` | The token's scopes do not allow this operation. |
 | `rate_limited` | Too many calls. |

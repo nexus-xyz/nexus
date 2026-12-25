@@ -94,6 +94,11 @@ impl Vault {
         }
     }
 
+    /// On Linux: whether an agent that reaches the session bus could ask the Secret Service for these secrets.
+    pub fn in_linux_keyring(&self) -> bool {
+        cfg!(target_os = "linux") && matches!(self, Vault::Keyring(_) | Vault::Own(_) | Vault::Os)
+    }
+
     pub fn get(&self, gateway: &str) -> Option<String> {
         self.try_get(gateway).ok().flatten()
     }
@@ -125,6 +130,18 @@ impl Vault {
         match self {
             Vault::Own(own) => own.peek(account),
             other => other.get(account),
+        }
+    }
+
+    /// [`Vault::get_own`] for a process that nobody watches: a store that would have to ask the person answers nothing.
+    pub fn get_unasked(&self, account: &str) -> Option<String> {
+        use crate::own_keychain::Store as _;
+        match self {
+            Vault::Os => crate::own_keychain::OsStore
+                .read_unasked(&service(), account)
+                .ok()
+                .flatten(),
+            other => other.get_own(account),
         }
     }
 

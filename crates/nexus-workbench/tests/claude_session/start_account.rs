@@ -184,6 +184,39 @@ async fn a_session_stays_on_the_account_that_its_start_named() {
     b.ends().await;
 }
 
+/// Two sessions without a parent run on one account, and it gets near its limit. The one whose start named no account
+/// moves to the account with the most left. The one whose start named it stays.
+#[tokio::test]
+async fn near_a_limit_only_a_session_that_named_no_account_moves() {
+    let b = bench("named-or-not");
+    let plans = |own: f64| {
+        vec![
+            usage(None, own),
+            usage(Some(&b.first), 10.0),
+            usage(Some(&b.second), 50.0),
+        ]
+    };
+    b.plans(plans(5.0));
+    let unnamed = json!({ "provider": "subscription:claude:own" });
+    let free = b.start("k-1", "hello", unnamed).await.expect("started").session;
+    let named = json!({ "planAccount": "" });
+    let stays = b.start("k-2", "hello", named).await.expect("started").session;
+    for id in [&free, &stays] {
+        b.turns(id, 1).await;
+        assert_eq!(thread(b.api.workbench(), id).account, None);
+    }
+
+    b.plans(plans(95.0));
+    for id in [&stays, &free] {
+        b.api.workbench().send(id, "hello again").await.expect("sent");
+        assert_eq!(b.turns(id, 2).await, [TurnStatus::Completed; 2]);
+    }
+    assert_eq!(thread(b.api.workbench(), &stays).account, None);
+    assert_eq!(thread(b.api.workbench(), &free).account, Some(b.first.clone()));
+    assert_eq!(b.ran_on().last(), Some(&Some(b.first.clone())), "its agent moved too");
+    b.ends().await;
+}
+
 #[tokio::test]
 async fn a_named_account_that_is_gone_starts_no_agent_on_another() {
     let b = bench("named-account-gone");
@@ -206,6 +239,25 @@ async fn a_named_account_that_is_gone_starts_no_agent_on_another() {
     assert_eq!(bench.turns(&id, 2).await, [TurnStatus::Completed, TurnStatus::Error]);
     assert_eq!(bench.ran_on().len(), ran, "no other account took the turn");
     bench.ends().await;
+}
+
+/// With "Switch accounts near a limit" off, a session whose account is gone says so. It takes no other account.
+#[tokio::test]
+async fn with_switching_off_a_session_whose_account_is_gone_does_not_move() {
+    let b = bench("switching-off-gone");
+    b.plans(vec![usage(None, 5.0), usage(Some(&b.first), 10.0)]);
+    b.api.workbench().set_rotation(false);
+    b.api.workbench().use_account(Some(b.first.clone()));
+    let plan = json!({ "provider": "subscription:claude:own" });
+    let id = b.start("k-1", "hello", plan).await.expect("started").session;
+    b.turns(&id, 1).await;
+    b.api.workbench().stop(&id).expect("stopped");
+    until_stopped(b.api.workbench(), &id).await;
+    std::fs::remove_dir_all(b.s.root.join("accounts/claude").join(&b.first)).expect("removed");
+    let _ = b.api.workbench().send(&id, "hello again").await;
+    assert_eq!(b.turns(&id, 2).await, [TurnStatus::Completed, TurnStatus::Error]);
+    assert_eq!(b.ran_on(), [Some(b.first.clone())], "no other account took the turn");
+    b.ends().await;
 }
 
 #[tokio::test]
@@ -255,5 +307,95 @@ async fn a_start_that_names_no_account_never_answers_a_wrong_one() {
     assert!(said.is_none() || said == Some(b.first.as_str()), "{said:?}");
     let nexus = b.start("k-2", "hello", json!({ "provider": "nexus" })).await;
     assert_eq!(account(&nexus.expect("started").start), None);
+    b.ends().await;
+}
+
+/// Loses Claude Code's own copy of the session's conversation, with its agent stopped.
+async fn lose_the_conversation(b: &Bench, session: &str) {
+    b.api.workbench().stop(session).expect("stopped");
+    until_stopped(b.api.workbench(), session).await;
+    let first = b.s.host.launches.lock().expect("launches")[0].clone();
+    let native = launch_arg(&first, "--session-id").expect("a conversation");
+    std::fs::remove_file(b.s.host.memory.join(native)).expect("the conversation");
+}
+
+/// Waits for the start number `count`, and answers the account that it ran on.
+async fn start_number(b: &Bench, count: usize) -> Option<String> {
+    for _ in 0..400 {
+        if let Some(on) = b.ran_on().get(count - 1) {
+            return on.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("no start number {count}");
+}
+
+/// Claude Code cannot open the conversation, so the session starts a new one. The account that the person picked for
+/// the session pays for that one too, and not the account for new sessions.
+#[tokio::test]
+async fn a_conversation_that_starts_again_stays_on_the_picked_account() {
+    let b = bench("reopened-account");
+    b.plans(vec![
+        usage(None, 5.0),
+        usage(Some(&b.first), 10.0),
+        usage(Some(&b.second), 10.0),
+    ]);
+    b.api.workbench().use_account(Some(b.first.clone()));
+    let plan = json!({ "provider": "subscription:claude:own" });
+    let id = b.start("k-1", "hello", plan).await.expect("started").session;
+    b.turns(&id, 1).await;
+    assert_eq!(
+        b.ran_on(),
+        [Some(b.first.clone())],
+        "a new session takes the account for new ones"
+    );
+    let pick = ThreadPatch {
+        account: Some(Some(b.second.clone())),
+        ..ThreadPatch::default()
+    };
+    b.api.workbench().update(&id, pick).expect("the pick");
+    b.api.workbench().send(&id, "hello again").await.expect("sent");
+    b.turns(&id, 2).await;
+    assert_eq!(start_number(&b, 2).await, Some(b.second.clone()));
+
+    lose_the_conversation(&b, &id).await;
+    b.api.workbench().send(&id, "go on").await.expect("sent");
+    assert_eq!(
+        start_number(&b, 3).await,
+        Some(b.second.clone()),
+        "the start that cannot open it"
+    );
+    assert_eq!(
+        start_number(&b, 4).await,
+        Some(b.second.clone()),
+        "the new conversation"
+    );
+    assert_eq!(thread(b.api.workbench(), &id).account, Some(b.second.clone()));
+    assert_eq!(b.api.workbench().active_account(), Some(b.first.clone()));
+    b.ends().await;
+}
+
+/// A rewind to before the first message starts the conversation again, on the account that the session had.
+#[tokio::test]
+async fn a_session_rewound_to_its_start_keeps_its_account() {
+    let b = bench("rewound-account");
+    b.plans(vec![usage(None, 5.0), usage(Some(&b.first), 10.0)]);
+    let plan = json!({ "provider": "subscription:claude:own" });
+    let id = b.start("k-1", "hello", plan).await.expect("started").session;
+    b.turns(&id, 1).await;
+    b.api.workbench().use_account(Some(b.first.clone()));
+    let events = b.api.workbench().events(&id, 0).expect("events");
+    let message = events
+        .iter()
+        .find(|e| matches!(e.event, WbEvent::User { .. }))
+        .expect("the message");
+    until_idle(b.api.workbench(), &id).await;
+    b.api
+        .workbench()
+        .rewind_message(&id, message.seq)
+        .await
+        .expect("rewound");
+    b.api.workbench().send(&id, "hello instead").await.expect("sent");
+    assert_eq!(start_number(&b, 2).await, None);
     b.ends().await;
 }

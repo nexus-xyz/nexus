@@ -40,6 +40,7 @@ pub mod args;
 pub mod cloud_notes;
 pub mod compat;
 pub mod conformance;
+pub mod custom_agents;
 pub mod delete_file;
 pub mod details;
 pub mod engine_settings;
