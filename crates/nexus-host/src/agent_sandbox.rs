@@ -442,7 +442,7 @@ fn tool(deadline: Option<std::time::Instant>) -> io::Result<SandboxTool> {
     let mut command = nexus_workbench::process::command(sandbox_exec);
     command
         .arg("-p")
-        .arg(policy::seatbelt_profile(&Plan::default()))
+        .arg(policy::seatbelt_profile(&Plan::default(), &Default::default()))
         .arg("/usr/bin/true");
     if probe_sandbox(command, deadline) {
         Ok(sandbox_exec)
@@ -462,7 +462,9 @@ fn probe_sandbox(command: std::process::Command, deadline: Option<std::time::Ins
 
 #[cfg(target_os = "macos")]
 fn sandboxed_with(spawn: Spawn, plan: &Plan, sandbox_exec: &'static Path) -> Spawn {
-    let mut args = vec!["-p".to_string(), policy::seatbelt_profile(&with_resolved_paths(plan))];
+    let plan = with_resolved_paths(plan);
+    let profile = policy::seatbelt_profile(&plan, &policy::held_places(&plan));
+    let mut args = vec!["-p".to_string(), profile];
     args.push(spawn.program.to_string_lossy().into_owned());
     args.extend(spawn.args);
     Spawn {

@@ -41,7 +41,8 @@
 //! The custom ACP profile registry lives in the closed path `~/.nexus/local-acp`.
 //! The registry is closed to processes inside the sandbox.
 //! On Linux, bubblewrap covers the `.nexus` entry with a mount the agent cannot rename.
-//! On macOS, the Seatbelt deny rule covers the entry itself.
+//! On macOS, the Seatbelt deny rule covers the entry itself. Another rule keeps the folders and links above each closed
+//! path in place ([`held_places`]), and no agent can clone a folder that has a closed path in it.
 //! Moving a data folder gives it a new installation ID, so its approvals need review again.
 //!
 //! On Linux and Windows, Claude Code gets file-tool permission rules and shell sandbox settings ([`with_claude_denies`]).
@@ -113,6 +114,7 @@
 
 pub mod folders;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -301,8 +303,8 @@ fn seatbelt_string(path: &Path) -> String {
 }
 
 /// The Seatbelt profile for `plan`: all allowed, the closed folders and files denied, the open folders allowed again
-/// (a later rule wins).
-pub fn seatbelt_profile(plan: &Plan) -> String {
+/// (a later rule wins). Seatbelt matches paths, so the last rules keep each path of `held` ([`held_places`]) where it is.
+pub fn seatbelt_profile(plan: &Plan, held: &BTreeSet<PathBuf>) -> String {
     let mut profile = String::from("(version 1)\n(allow default)\n");
     let filters: Vec<String> = plan
         .closed
@@ -342,7 +344,53 @@ pub fn seatbelt_profile(plan: &Plan) -> String {
             .collect();
         profile.push_str(&format!("(allow {operations}\n  {})\n", paths.join("\n  ")));
     }
+    // A clone of a folder copies all that is in it, and the system asks only about the folder itself.
+    let above: BTreeSet<&Path> = plan
+        .closed
+        .iter()
+        .chain(&plan.files)
+        .flat_map(|path| path.ancestors().skip(1))
+        .filter(|folder| folder.parent().is_some())
+        .collect();
+    let held = held.iter().map(PathBuf::as_path).collect();
+    for (operation, paths) in [("file-write-unlink", held), ("file-clone", above)] {
+        if paths.is_empty() {
+            continue;
+        }
+        let paths: Vec<String> = paths
+            .iter()
+            .map(|path| format!("(literal {})", seatbelt_string(path)))
+            .collect();
+        profile.push_str(&format!("(deny {operation}\n  {})\n", paths.join("\n  ")));
+    }
     profile
+}
+
+/// The places on the way to each path of `plan`: its folders, the path itself, and each link with what it leads to.
+/// Each is at its real place, as Seatbelt sees it.
+pub fn held_places(plan: &Plan) -> BTreeSet<PathBuf> {
+    let mut held = BTreeSet::new();
+    let mut ways: Vec<PathBuf> = [&plan.closed, &plan.files, &plan.open, &plan.read_only]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    while let Some(way) = ways.pop() {
+        for place in way.ancestors() {
+            let (Some(folder), Some(name)) = (place.parent(), place.file_name()) else {
+                continue;
+            };
+            let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+            let place = folder.join(name);
+            let link = std::fs::read_link(&place);
+            if held.insert(place)
+                && let Ok(target) = link
+            {
+                ways.push(folder.join(target));
+            }
+        }
+    }
+    held
 }
 
 /// Bubblewrap's sandbox gets its own IPC and process namespaces. It binds the file system as it is, covers each
@@ -365,7 +413,7 @@ pub fn bwrap_args(plan: &Plan) -> Vec<String> {
     .to_vec();
     let closed = &plan.closed;
     // Mount the parents in this namespace so the sandbox cannot move a closed folder's parent.
-    let parents: std::collections::BTreeSet<_> = closed
+    let parents: BTreeSet<_> = closed
         .iter()
         .flat_map(|dir| dir.ancestors().skip(1))
         .filter(|parent| parent.parent().is_some() && !closed.iter().any(|dir| parent.starts_with(dir)))

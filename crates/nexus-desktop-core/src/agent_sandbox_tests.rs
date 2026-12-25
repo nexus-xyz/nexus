@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use super::*;
@@ -193,7 +193,8 @@ fn the_seatbelt_profile_denies_then_allows_again() {
         files: vec![PathBuf::from("/run/bus")],
         ..Plan::default()
     };
-    let profile = seatbelt_profile(&plan);
+    let held = BTreeSet::from([PathBuf::from("/Users/a")]);
+    let profile = seatbelt_profile(&plan, &held);
     assert!(profile.starts_with("(version 1)\n(allow default)\n"));
     let deny = profile.find("(deny file-read* file-write*").expect("a deny rule");
     let allow = profile.find("(allow file-read* file-write*").expect("an allow rule");
@@ -206,6 +207,9 @@ fn the_seatbelt_profile_denies_then_allows_again() {
     assert!(profile.contains("(subpath \"/Users/a/.nexus/pages\")"));
     let read_only = "(allow file-read*\n  (subpath \"/Users/a/.nexus/bin\"))";
     assert!(profile.find(read_only).is_some_and(|at| deny < at));
+    assert!(profile.contains("(deny file-write-unlink\n  (literal \"/Users/a\"))"));
+    let clones = "(deny file-clone\n  (literal \"/Users\")\n  (literal \"/Users/a\")\n  (literal \"/run\"))\n";
+    assert!(profile.ends_with(clones), "{profile}");
     // Balanced parentheses outside strings: sandbox-exec refuses a profile that is not.
     let mut depth = 0i32;
     let mut in_string = false;
@@ -222,7 +226,36 @@ fn the_seatbelt_profile_denies_then_allows_again() {
         assert!(depth >= 0);
     }
     assert_eq!(depth, 0);
-    assert_eq!(seatbelt_profile(&Plan::default()), "(version 1)\n(allow default)\n");
+    assert_eq!(
+        seatbelt_profile(&Plan::default(), &BTreeSet::new()),
+        "(version 1)\n(allow default)\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_folders_and_the_links_to_a_closed_path_are_held() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().expect("a folder");
+    let root = temp.path().canonicalize().expect("its real path");
+    std::fs::create_dir_all(root.join("real/config")).expect("folders");
+    symlink("real", root.join("second")).expect("a link");
+    symlink(root.join("second/config"), root.join("first")).expect("a link to a link");
+    let plan = Plan {
+        files: vec![root.join("first/token")],
+        ..Plan::default()
+    };
+    let held = held_places(&plan);
+    for place in ["", "first", "second", "real", "real/config", "real/config/token"] {
+        let place = if place.is_empty() {
+            root.clone()
+        } else {
+            root.join(place)
+        };
+        assert!(held.contains(&place), "{} is not in {held:?}", place.display());
+    }
+    assert!(held.iter().all(|place| place.parent().is_some()), "{held:?}");
 }
 
 #[test]
