@@ -880,7 +880,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "fixedGateway" | "queueHeldBy" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "fixedGateway" | "queueHeldBy" | "signOutStopsAgents" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -933,6 +933,25 @@ export type FinishSessionArgs = {
   idempotencyKey: string;
 };
 
+/**
+ * The message that a session starts with, until the session has its first event. Whoever may read the session may read
+ * it. Its files come by name only.
+ */
+export type FirstMessage = {
+  /** The id its turn has, or will have. */
+  turn: string;
+  text: string;
+  /** The files that go with it, in the person's order. */
+  files?: FirstMessageFile[];
+};
+
+export type FirstMessageFile = {
+  name: string;
+  kind: FirstMessageFileKind;
+};
+
+export type FirstMessageFileKind = "image" | "file" | (string & {});
+
 export type Folder = {
   name: string;
   /** As in [`ListFoldersAnswer::branch`]. A short commit when it is on no branch. */
@@ -980,6 +999,8 @@ export type GetSessionAnswer = {
   requests?: SessionRequest[] | null;
   /** What the agent changed in the app that can still be undone, as in `sessionLive`. */
   actions?: SessionAction[] | null;
+  /** The message that the session starts with, while it has no event, as in `sessionLive`. */
+  firstMessage?: FirstMessage | null;
 };
 
 export type GetSessionChangesAnswer = {
@@ -2354,13 +2375,20 @@ export type RestoreSessionFilesAnswer = {
   stayed?: string[];
   /** How many stay. */
   stayedCount?: number;
+  /**
+   * The files that changed after the agent's last turn, and lose that change because an older one comes back. Nothing
+   * shows who changed them. At most 200 paths.
+   */
+  edited?: string[];
+  /** How many files lose such a change. Absent: this server does not say, so there can be some. */
+  editedCount?: number | null;
 };
 
 export type RestoreSessionFilesArgs = {
   session: string;
   /** The `turnEnd` event whose files come back: its `seq`. */
   after: Seq;
-  /** Only counts the files, and names those that would stay. */
+  /** Only counts the files, and names those that would stay and those that would lose a change. */
   dryRun?: boolean;
   idempotencyKey: string;
 };
@@ -2851,6 +2879,12 @@ export type SessionLive = {
   requests?: SessionRequest[] | null;
   /** What the agent changed in the app that can still be undone. It comes with `requests`. */
   actions?: SessionAction[] | null;
+  /**
+   * The message that the session starts with. Only while the session has no event, also after a start that failed.
+   * No push says that it is gone: drop it at the session's first event. Absent: there is none, or the server does
+   * not say.
+   */
+  firstMessage?: FirstMessage | null;
 };
 
 export type SessionMerge = {
@@ -3156,10 +3190,15 @@ export type SignInAgentArgs = {
   idempotencyKey: string;
 };
 
-/** What the computer's credential store did with a sign-in. */
+/** What a sign-in or a sign-out left undone. */
 export type SignInAnswer = {
   /** What the store did not do, for the person. Absent: everything was done. The call itself had its effect. */
   storeError?: string | null;
+  /**
+   * The sessions whose agent, or something it left running, did not end in time. The call still had its
+   * effect, and the engine goes on trying.
+   */
+  stillRunning?: string[];
 };
 
 /** Whose account the engine works for from now on. */
@@ -3175,6 +3214,12 @@ export type SignInEngineArgs = {
    * It then forgets an earlier one, as it does with every sign-in. Only for a server with the `keepSignIn` feature.
    */
   keep?: boolean;
+  /**
+   * Who the person is, in a word that stays the same in each of their organizations, such as Gateway's id of the user.
+   * When the engine worked for someone else, or does not know for whom, every agent of a session that belongs to an
+   * account stops first. Absent: no agent stops. It is only a hint for whom to stop, and gives no right. Only for a server with the `signOutStopsAgents` feature.
+   */
+  person?: string | null;
 };
 
 export type SignInMode = "browser" | "deviceCode" | (string & {});

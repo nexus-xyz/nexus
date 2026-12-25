@@ -312,9 +312,10 @@ async fn what_goes_or_is_written_over_is_in_a_copy() {
     session.ends(10);
     session.write("old.txt", "person\n");
     let copies = || git::refs(session.dir(), &session.plan().copy).expect("checkpoints");
-    let back = WentBack {
+    let back = FilesBack {
         files: 2,
         stayed: vec![],
+        edited: vec!["old.txt".into()],
     };
     assert_eq!(session.plan().take(false).await, Ok(back.clone()));
     assert_eq!(copies(), Vec::<String>::new(), "it only counts");
@@ -356,7 +357,14 @@ async fn a_file_that_the_copy_cannot_hold_stays_as_it_is() {
     let big = std::fs::File::create(session.dir().join("big.bin")).expect("a file");
     big.set_len(crate::checkpoint_scope::MAX_FILE + 1).expect("a big file");
     let stayed = [".env", ".gitignore", "big.bin"].map(String::from).to_vec();
-    assert_eq!(session.plan().take(true).await, Ok(WentBack { files: 0, stayed }));
+    assert_eq!(
+        session.plan().take(true).await,
+        Ok(FilesBack {
+            files: 0,
+            stayed,
+            edited: vec![]
+        })
+    );
     assert_eq!(session.text(".env").as_deref(), Some("person\n"));
     let size = std::fs::metadata(session.dir().join("big.bin")).expect("a file").len();
     assert!(size > crate::checkpoint_scope::MAX_FILE);

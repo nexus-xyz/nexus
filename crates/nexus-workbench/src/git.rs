@@ -947,7 +947,7 @@ pub fn remove_worktree_beyond(repo: &Path, dir: &Path, pushed: Option<&str>) -> 
 /// The person's confirmed delete uses [`force_drop_worktree`] instead.
 pub fn drop_worktree(repo: &Path, dir: &Path) -> Result<(), String> {
     if !dir.exists() {
-        return changing_worktrees(repo, || git(repo, &["worktree", "prune"])).map(drop);
+        return changing_worktrees(repo, || force_remove::forget(repo, dir));
     }
     let path = dir.to_string_lossy();
     let mut args = vec!["worktree", "remove", path.as_ref()];

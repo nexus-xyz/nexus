@@ -153,6 +153,8 @@ The server answers:
   app on the same computer, and only when it knows where the person's settings are.
 - An engine lists `mcpServers` when it offers `listMcpServers` and `changeMcpServer`, to the same app.
 - An engine lists `keepSignIn` when `signInEngine` takes `keep` and it offers `signOutEngine`, to the same app.
+- An engine lists `signOutStopsAgents` when `signOutEngine`, and a `signInEngine` for another person, stop the agents
+  that run on an account, to the same app.
 - An engine lists `fixedGateway` when it was started with the one Gateway that it signs in to (`--gateway`), to the
   same app.
 - An engine lists `schedules` when it offers the operations on scheduled sessions.
@@ -209,6 +211,18 @@ Local engine:
     (a 401 with the code `invalid_credential`).
   - `storeError` in the answer says what the store did not do, for the person. The sign-in or the sign-out still counts.
   - An app never writes into the engine's store. The engine shows no dialog for it.
+- With `signOutStopsAgents`, `signOutEngine` first stops every running or starting agent of a session that belongs to an
+  account, with the processes of its run. So does a `signInEngine` whose `person` is not the one before.
+  - The answer comes when they ended, or after 12 seconds. `stillRunning` then names the sessions whose agent did not end.
+    The engine goes on trying to end them.
+  - A sign-out always ends. After that wait, the engine has neither the account nor the sign-in that it kept, also when
+    `stillRunning` names a session. No new turn or message starts on that account.
+  - `person` is only a hint for whom to stop. It gives no right.
+  - A turn that was cut ends as `interrupted`, with a notice whose `noticeKind` is `signedOut`. No later start or sign-in
+    resumes it. Messages that wait stay for the person.
+  - A session with no account goes on.
+  - The same person in another organization gives the same `person`. The agents then go on with the sign-in they started
+    with. An app that gives no `person` calls `signOutEngine` before it signs another person in.
 - A Nexus app adds a folder as a project with the internal operation `addProject`.
   It sets `picked` only when the person chose the folder themselves. The engine then trusts the folder,
   but only when the app is on the same computer. A folder from another device is added and waits for the person's yes.
@@ -352,7 +366,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |
 | `answerUiRequest` | Answers a request that the server sent to this app. | both | none | internal |
 | `signInEngine` | Signs the local engine in to an account. | engine | none | internal |
-| `signOutEngine` | Signs the local engine out, and forgets the sign-in that it kept. | engine | none | internal |
+| `signOutEngine` | Signs the local engine out, and forgets the sign-in that it kept. The agents that run on the account stop first. | engine | none | internal |
 | `deleteSessionFile` | Deletes a file, if it still has the `sha256` the app read. So a person discards a new one. | both | none | internal |
 | `listAgentInputs` | What the agent typed in a shared shell, as the engine recorded it. | both | none | internal |
 
@@ -567,7 +581,9 @@ No other answer has them. They change often while an agent works, so ask only wh
 - `pullRequests` holds every pull request of the session, and `pullRequest` is the one to show.
   A session that reviews a pull request has it in `review`.
 - `worktree.borrowed` says that another app made the folder and its branch. They stay when the session is deleted,
-  archived or cleaned up.
+  archived or cleaned up. The other app can remove the folder: `worktree.removed` is then `true` too, the session can be
+  read, and a message to it is refused with the reason. The server never makes the folder again. It does not watch the
+  folder: a list that is open says `removed` when the session changes, or when something is refused for this.
 - `loaded` says that the agent's process runs, also between turns.
 - `source`, `startedBy`, `group` and `crossProject` say where the session comes from.
 - `openRequests`, `waitsOn` and `unreadResults` count or name what waits: requests to the person, the sessions that the
@@ -793,6 +809,36 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
   a limit can still move the session as its agent starts. `details.account` says it later.
 - It changes nothing for other sessions. `changeAgent` with `startOn` picks where new ones start.
 
+### The first message, until the session has an event
+
+A cloud session has no event until its agent runs. Until then, `sessionLive` and the answer to `getSession` carry its
+first message, so each device of the person can show it:
+
+```json
+{"firstMessage": {"turn": "tu_…", "text": "Fix the login", "files": [{"name": "shot.png", "kind": "image"}]}}
+```
+
+- `turn` is the id that its turn has. `files` are names only, in the person's order. `kind` is `image` or `file`.
+- Drop it at the session's first event. No push says that it is gone. After that, the server leaves it out.
+- It stays after a start that failed, so the words are not lost.
+- Whoever may read the session may read it.
+- Absent: the session has an event, or the server does not say.
+
+### Try a failed start again
+
+A session with `state: failed` never goes on. To try again, create a new session and send the messages to it:
+
+1. Call `createSession` with the words of `firstMessage`. Make its `idempotencyKey` from the id of the session that failed.
+2. Send each message of the failed session's `queue`, in its order. Make each key from the message's old `turn`.
+
+- So two devices that try at the same time get one session, and each message goes once.
+  The device that tries with other words or settings gets `idempotency_key_reused`: the new session is there already.
+- When the new session fails too, it has another id. Then the next try has new keys.
+- After a failed start, a server that keeps the words still lists the waiting messages in `queue`, each one `held`.
+  They are only to read. `sendNow`, an edit and a new message get `session_ended`, and the row's `queued` is 0.
+  A server that does not keep them sends an empty `queue`.
+- `files` are only names, so a file goes with the new session only from a device that has it.
+
 ### End a start that is still going
 
 A cloud session can take minutes to start: it waits for a machine, clones the repository and runs the setup.
@@ -850,6 +896,9 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
   - A new file goes when the session's events show that the agent made it, and it is still as the agent left it.
   - Every other new file stays, also one that a command made. An older file stays as it is when git ignores it now, or
     when it is over 16 MiB now. `stayed` names 200 of them at most, and `stayedCount` says how many there are.
+  - `edited` and `editedCount` say the same way which files changed after the agent's last turn and lose that change,
+    for an older one comes back. The server does not know who changed them. Ask with `dryRun` first, and warn the person
+    before the press. Without `editedCount`, an older server does not say it.
   - What goes or is written over is first kept in a hidden copy, next to the session's checkpoints. Without that copy,
     the call is refused and nothing changes.
   - When a file that stays is where an older one must come back, the call is refused and nothing changes.
@@ -1248,6 +1297,12 @@ For a session on a person's computer, Gateway forwards in the same way and answe
   - `pullRequestNews` says what is new, once, for a notification. It comes after the push with the new state.
     With `agentTold` the agent already has it as a message. News from before you watched does not come, and news you missed after
     a drop does not come again. `pullRequestsChanged` always has the full state.
+  - When `tellAgent` is turned on, the agent gets what it was not told, if that is still true: a check that is still red
+    on the same run, a review, a conflict. No second `pullRequestNews` comes for it.
+  - So an app does not have to send that news itself. One that does, for an older server, sends the failed checks of one
+    `pullRequestNews` in one message, with an `idempotencyKey` made of these lines, joined by a line feed:
+    `pullRequestNews`, the `url`, then the `url` of each `checkFailed`, or its `name` when it has no `url`, sorted. The
+    server uses the same key, so the agent gets that news once, whoever is first.
   - An older app of the computer can run the watch itself. While it is connected, no push comes and
     `changePullRequestWatch` answers `watch_elsewhere`. The next read comes after it left.
 - `changePullRequestWatch` takes a `change` with a `kind`: `person` and `tellAgent` with `on`, `stopAgent` or `seen`.

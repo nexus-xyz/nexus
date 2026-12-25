@@ -9,7 +9,7 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::WbEvent;
+use super::{Wake, WbEvent};
 
 pub mod app_action;
 pub mod legacy;
@@ -29,6 +29,8 @@ pub enum NoticeKind {
     Resumed { after: Resumed },
     /// The person restarted the agent: its next message starts a new process.
     AgentRestarted,
+    /// The account the agent ran on was signed out. Nothing resumes the turn but the person.
+    SignedOut,
     /// The Nexus agent starts without the model context from its earlier run.
     AgentContextReset,
     /// The agent stopped between turns, and what it left running in the background stopped with it.
@@ -45,6 +47,8 @@ pub enum NoticeKind {
     Omitted,
     /// A watched command ended (`terminal::watch`).
     Watch(WatchNotice),
+    /// What became of a wake-up that an update of Nexus outlived (`wake::kept`).
+    Wakeup(WakeupNotice),
     /// An agent changed the app through an app action, or undid such a change (`app_actions::undo`).
     AppAction(AppActionNotice),
 }
@@ -106,6 +110,30 @@ pub enum WatchEnd {
     NoCode,
 }
 
+/// A wake-up the agent set, kept while a newer Nexus takes over ([`NoticeKind::Wakeup`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WakeupNotice {
+    /// The session whose agent set it. A fork's log has its source's rows, and the wake-up is not the fork's.
+    pub session: String,
+    /// The tool call that set it: its input in the log says what the agent asked to be told.
+    pub call: String,
+    pub wake: Wake,
+    pub step: WakeupStep,
+}
+
+/// How far a kept wake-up got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WakeupStep {
+    /// Nexus stops for an update: the next one starts the agent at its time.
+    Waits,
+    /// Its time came: the next turn is the wake-up.
+    Starts,
+    /// It will not come, and the row says why.
+    Ended,
+}
+
 impl NoticeKind {
     /// The `Notice` row of this kind that says `text`.
     pub fn notice(self, text: impl Into<String>) -> WbEvent {
@@ -120,7 +148,7 @@ impl NoticeKind {
     pub fn process_ended(&self) -> bool {
         matches!(
             self,
-            NoticeKind::Cut { .. } | NoticeKind::AgentRestarted | NoticeKind::BackgroundEnded
+            NoticeKind::Cut { .. } | NoticeKind::AgentRestarted | NoticeKind::SignedOut | NoticeKind::BackgroundEnded
         )
     }
 

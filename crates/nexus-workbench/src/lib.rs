@@ -99,6 +99,7 @@ pub mod find;
 pub mod first_action;
 pub mod git;
 pub mod gitlab;
+mod gone_folder;
 pub mod harness;
 pub mod hooks;
 pub mod idle_hold;
@@ -114,7 +115,6 @@ pub mod link_revokes;
 pub mod linked;
 pub mod machine_awake;
 mod made_files;
-pub use made_files::WentBack;
 pub use nexus_session_types::markdown_indent;
 pub use nexus_session_types::markdown_newline;
 pub mod mcp_bridge;
@@ -222,6 +222,7 @@ pub mod setup_user;
 pub mod shell_pty;
 pub mod shown_turns;
 pub mod side_chat;
+pub mod signed_out;
 pub mod snooze;
 pub mod source_host;
 pub mod start_resolver;
@@ -273,6 +274,7 @@ use crate::event::{
     SessionAgent, SessionAgentExt, SetupStatus, StoredEvent, TaskOutput, TaskStatus, ThreadStatus, ThreadSummary,
     TurnStatus, Usage, Via, WbEvent, Worktree,
 };
+use crate::files_back::FilesBack;
 pub use crate::linked::cloud::{ChildStart, ChildTransport, CloudChild};
 pub use crate::linked::handoff::HandOff;
 pub use crate::linked::messages::{MessageStatus, SentMessage};
@@ -1009,6 +1011,8 @@ enum StopReason {
     Move,
     /// The person restarted the agent ([`Workbench::restart`]): as `Stop`, and the log says so once it has ended.
     Restart,
+    /// The account the agent runs on ends ([`signed_out`]).
+    SignOut,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1740,6 +1744,8 @@ struct Inner {
     turns_moved: watch::Sender<u64>,
     /// Set under `live` before an update installs; agent launch checks it under the same lock.
     update_restart: std::sync::atomic::AtomicBool,
+    /// How many ends of an account are under way ([`signed_out`]).
+    accounts_ending: std::sync::atomic::AtomicUsize,
     /// A host's reservation for a stop ([`lease`]): set under `live` and every state, as `update_restart` is.
     reserved: Mutex<Option<lease::Reserved>>,
     /// Work outside the sessions that the machine's lease asks about ([`lease::Source`]).
@@ -1751,6 +1757,8 @@ struct Inner {
     lost: Mutex<Vec<(String, i64)>>,
     /// The scopes whose cut turns this run already looked at, with those that wait to resume (`restart_resume`).
     resumed_scopes: Mutex<HashMap<String, Vec<restart_resume::CutTurn>>>,
+    /// The agents' wake-ups that an update did not lose.
+    kept_wakes: wake::kept::KeptWakes,
     /// The limits and active account of each agent that supports extra subscription accounts.
     accounts: HashMap<SessionAgent, Mutex<Accounts>>,
     usage: usage::Usage,
@@ -2610,12 +2618,14 @@ impl Workbench {
                 inbox_admissions: watch::channel(HashMap::new()).0,
                 turns_moved: watch::channel(0).0,
                 update_restart: std::sync::atomic::AtomicBool::new(false),
+                accounts_ending: Default::default(),
                 reserved: Mutex::new(None),
                 lease_sources: Mutex::new(Vec::new()),
                 reply_streaming: std::sync::atomic::AtomicU8::new(0),
                 update_activities: std::sync::atomic::AtomicUsize::new(0),
                 lost: Mutex::new(Vec::new()),
                 resumed_scopes: Mutex::new(HashMap::new()),
+                kept_wakes: Default::default(),
                 accounts: SessionAgent::ALL
                     .into_iter()
                     .filter(|agent| harness::harness(*agent).accounts().is_some())
@@ -4943,8 +4953,7 @@ impl Workbench {
     /// Where the session's agent works: its worktree, else its project's folder. None when neither is there.
     fn workdir(&self, record: &ThreadRecord) -> Option<PathBuf> {
         match &self.worktree_of(record) {
-            Some(worktree) if !worktree.removed => Some(PathBuf::from(&worktree.path)),
-            Some(_) => None,
+            Some(worktree) => worktree.is_there().then(|| PathBuf::from(&worktree.path)),
             None => self
                 .store()
                 .project(&record.summary.project_id)
@@ -5217,9 +5226,9 @@ impl Workbench {
             .map_err(|error| error.to_string())?
     }
 
-    /// How many files [`Workbench::revert_to_turn`] would change, for the person to confirm.
+    /// What [`Workbench::revert_to_turn`] would do to the files, for the person to confirm.
     /// Waits for the turn's checkpoint ref to finish writing before validating it.
-    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<WentBack> {
+    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<FilesBack> {
         self.checkpoint_written(thread_id).await;
         self.plan_back(thread_id, turn)?.take(false).await
     }
@@ -5231,7 +5240,7 @@ impl Workbench {
     /// the agent instead. Refused while a turn runs or the agent has background work. A live agent between turns is
     /// stopped first, so the next message starts it again from the reverted point. A new file goes only when the log
     /// shows that the agent made it, and it did not change since: the others stay, and the answer names them.
-    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<WentBack> {
+    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<FilesBack> {
         // A turn's end reaches the log before its checkpoint ref exists. Validate after that write, including busy state.
         self.checkpoint_written(thread_id).await;
         // A subsession whose turn just ended holds the revert until what its branch changed is measured.
@@ -5286,14 +5295,7 @@ impl Workbench {
     /// that ended, was not reverted itself, and has its files recorded.
     fn revert_target(&self, thread_id: &str, turn: i64) -> Result<(PathBuf, String)> {
         let record = self.record(thread_id)?;
-        if record
-            .summary
-            .worktree
-            .as_ref()
-            .is_some_and(|worktree| worktree.removed)
-        {
-            return Err("This session's worktree was removed, so its files can't be reverted.".into());
-        }
+        gone_folder::refuse_gone(self, &record, "its files can't be reverted")?;
         let events = self.reader().events_after(thread_id, 0)?;
         let (kept, _) = conversation(&events, record.summary.agent);
         if !kept.iter().any(|(seq, _)| *seq == turn) {
@@ -5486,8 +5488,10 @@ impl Workbench {
         self.clear_limit_stop(thread_id)?;
         // A discovered command stays bound to its live process: never rotate that process to run a stale name. With no
         // process, the message launches or resumes the agent as any prompt does, and Claude Code runs the command
-        // itself, as `claude "/name"` does. An agent that reports no commands gets the text as typed.
+        // itself, as `claude "/name"` does. An agent that reports no commands gets the text as typed. Nexus's own turn
+        // is not the person's command: its row stands for it.
         if from.is_none()
+            && by_nexus.is_none()
             && let Some(name) = commands::native_name(text)
             && self.live(thread_id).is_some_and(|live| {
                 harness::harness(live.agent)
@@ -5544,13 +5548,7 @@ impl Workbench {
         {
             return Err(refusal.into());
         }
-        if self
-            .worktree_of(&record)
-            .as_ref()
-            .is_some_and(|worktree| worktree.removed)
-        {
-            return Err("This session's worktree was removed, so it can't run any more.".into());
-        }
+        gone_folder::refuse_message(self, &record)?;
         if record.summary.parent_thread_id.is_some() && record.summary.worktree.is_none() {
             return Err(linked::NO_WORKTREE.into());
         }
@@ -6334,8 +6332,8 @@ impl Workbench {
                 .as_ref()
                 .map_or(&project.path, |worktree| &worktree.path),
         );
-        if idle_result && self.worktree_of(&record).is_some_and(|tree| tree.removed) {
-            return Ok(false);
+        if let Err(refusal) = gone_folder::refuse_message(self, &record) {
+            return if idle_result { Ok(false) } else { Err(refusal) };
         }
         let folder = cwd.to_string_lossy().into_owned();
         let events = if record.native_started {
@@ -6633,6 +6631,9 @@ impl Workbench {
                 let mut lives = self.inner.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 if let Some(refusal) = self.admission_closed() {
                     return Err(refusal.into());
+                }
+                if signed_out::ending(self, &live.scope) {
+                    return Err(signed_out::SIGNING_OUT.into());
                 }
                 if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, &turn) {
                     return Err(linked::inbox::QUIT.into());
@@ -7486,10 +7487,15 @@ impl Workbench {
             let mut exit = Box::pin(async move { child.wait().await.ok() });
             let mut status = None;
             let mut leftovers = None;
-            let wait_for_leftovers = steps.is_some();
+            let has_steps = steps.is_some();
             let reap = || {
                 live.mark_reaped();
-                harness::end_launch_leftovers(pid, run.clone(), wait_for_leftovers)
+                let sweep = match has_steps {
+                    _ if live.state().stop == Some(StopReason::SignOut) => harness::Sweep::UntilNoneIsLeft,
+                    true => harness::Sweep::Once,
+                    false => harness::Sweep::Behind,
+                };
+                harness::end_launch_leftovers(pid, run.clone(), sweep)
             };
             let mut drained_by = None;
             let mut reader = lines::Lines::new(BufReader::new(stdout), lines::MAX_LINE, thread_id.clone());
@@ -7610,7 +7616,7 @@ impl Workbench {
         let end = exit_of(child.wait().await.ok());
         live.mark_reaped();
         if steps.is_some()
-            && let Some(leftovers) = harness::end_launch_leftovers(pid, run.clone(), true)
+            && let Some(leftovers) = harness::end_launch_leftovers(pid, run.clone(), harness::Sweep::Once)
         {
             let _ = leftovers.await;
         }
@@ -8838,14 +8844,16 @@ impl Workbench {
                 self.append_from(thread_id, live, restart_resume::stop_notice(machine))?;
             } else if stop == Some(StopReason::Restart) {
                 self.append_from(thread_id, live, NoticeKind::AgentRestarted.notice(RESTARTED))?;
+            } else if stop == Some(StopReason::SignOut) && (had_turn || cut_short || background) {
+                self.append_from(thread_id, live, signed_out::notice())?;
             } else if background {
                 // Nothing else in the log says the agent is gone (it was stopped between turns, say), and the
                 // background work it reported would otherwise show as running for good.
                 self.append_from(thread_id, live, NoticeKind::BackgroundEnded.notice(BACKGROUND_ENDED))?;
             }
-            // The wake-up lived in the process: the person learns it will not come, and why.
+            // The wake-up lived in the process: an update keeps it, else the person learns it will not come, and why.
             if let Some(wake) = wake {
-                self.wake_ended(thread_id, live, wake, stop);
+                self.wake_ended(thread_id, live, wake, stop, mid_turn);
             }
             let status = match (crashed, mid_turn) {
                 _ if resend.is_some() => ThreadStatus::Idle,
@@ -9503,7 +9511,10 @@ impl Workbench {
             if state.spawned
                 && !state.reaped
                 && !state.done
-                && matches!(reason, StopReason::Stop | StopReason::Restart | StopReason::Quit)
+                && matches!(
+                    reason,
+                    StopReason::Stop | StopReason::Restart | StopReason::Quit | StopReason::SignOut
+                )
                 && busy
                 && let Some(turn) = state.turns.front_mut()
             {
@@ -9513,6 +9524,10 @@ impl Workbench {
                 // An explicit stop also revokes an idle shutdown already under way.
                 if reason == StopReason::Stop && state.stop == Some(StopReason::Idle) {
                     state.stop = Some(StopReason::Stop);
+                }
+                // Nothing that a stop under way would start again may start on the account.
+                if reason == StopReason::SignOut && state.stop != Some(StopReason::Quit) {
+                    state.stop = Some(StopReason::SignOut);
                 }
                 None
             } else {
@@ -10037,11 +10052,16 @@ impl Workbench {
             let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
             // A final stop stays: an update that comes after it does not reopen admission.
             let current = self.inner.shutdown.load(SeqCst);
+            let (reason, update) = (reason as u8, Shutdown::Update as u8);
+            self.inner
+                .kept_wakes
+                .stopping(reason == update || current == update || self.reserved_for_update());
             if current != Shutdown::Quit as u8 && current != Shutdown::MachineStop as u8 {
-                self.inner.shutdown.store(reason as u8, SeqCst);
+                self.inner.shutdown.store(reason, SeqCst);
             }
             lives.values().cloned().collect()
         };
+        wake::kept::stop_all(self);
         self.inner.terminals.clear();
         self.inner.session_sync_stop.send_replace(true);
         for live in &lives {

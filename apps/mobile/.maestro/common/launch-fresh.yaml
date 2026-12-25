@@ -15,3 +15,10 @@ appId: ${APP_ID}
       platform: iOS
     commands:
       - launchApp
+      # The Simulator can cancel the first touch of a Maestro run: its virtual finger goes away before it lifts, and
+      # the app then rightly ignores the tap. Only the first touch had this in the logs of failed runs, so it goes to
+      # the title, which does nothing, and not to a control that the flow needs.
+      - extendedWaitUntil:
+          visible: "Sign in to Nexus"
+          timeout: 300000
+      - tapOn: "Sign in to Nexus"

@@ -7,6 +7,7 @@ use nexus_desktop_core::secrets::Vault;
 use nexus_protocol::envelope::Call;
 use nexus_protocol::hello::Limits;
 use nexus_workbench::mcp_servers::Handed;
+use nexus_workbench::session_choice::sign_in_identity;
 use serde_json::{Value, json};
 
 use super::calls::Client;
@@ -202,6 +203,31 @@ async fn a_sign_out_ends_the_account_at_once_also_when_the_kept_one_stays() {
     let error = app.answer(sign_out()).await.expect_err("it is said");
     assert!(error.message.contains("signed you out now"), "{}", error.message);
     assert!(host.client().is_none());
+}
+
+fn from(person: &str, token: &str, org: &str) -> Call {
+    let mut call = sign_in(token, org);
+    call.args.insert("person".into(), person.into());
+    call
+}
+
+/// What the engine compares before it stops the agents of an earlier sign-in.
+#[tokio::test]
+async fn the_engine_knows_a_person_only_for_the_sign_in_that_named_them() {
+    let (server, _kept, _data) = keeps();
+    let own = server.local.as_ref().expect("the service").own_account();
+    let app = client(&server, Peer::Local);
+    let known = |token: &str, person: &str| own.is_persons(&sign_in_identity(token), person);
+    assert_eq!(
+        app.answer(from("usr_1", "nxc_one", "acme")).await,
+        Ok(Default::default())
+    );
+    assert!(known("nxc_one", "usr_1") && !known("nxc_one", "usr_2") && !known("nxc_two", "usr_1"));
+    assert_eq!(
+        app.answer(from("usr_1", "nxc_two", "other")).await,
+        Ok(Default::default())
+    );
+    assert!(known("nxc_two", "usr_1") && !known("nxc_one", "usr_1"));
 }
 
 /// The person's other devices come through Gateway. An agent has no token of the engine.
