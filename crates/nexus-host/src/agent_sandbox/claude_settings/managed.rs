@@ -157,15 +157,15 @@ mod tests {
 
     #[test]
     fn managed_drop_ins_apply_in_order_and_any_invalid_file_stops_loading() {
-        let folder = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().expect("fixture");
         let base = folder.path().join("managed-settings.json");
         let drops = folder.path().join("managed-settings.d");
-        fs::create_dir(&drops).unwrap();
-        fs::write(&base, r#"{"sandbox":{"enabled":true}}"#).unwrap();
-        fs::write(drops.join("20-sandbox.json"), r#"{"sandbox":{"enabled":false}}"#).unwrap();
-        fs::write(drops.join("10-sandbox.json"), r#"{"sandbox":{"enabled":true}}"#).unwrap();
-        assert_eq!(file_policy(folder.path()).unwrap().enabled, Some(false));
-        fs::write(&base, "invalid").unwrap();
+        fs::create_dir(&drops).expect("fixture");
+        fs::write(&base, r#"{"sandbox":{"enabled":true}}"#).expect("fixture");
+        fs::write(drops.join("20-sandbox.json"), r#"{"sandbox":{"enabled":false}}"#).expect("fixture");
+        fs::write(drops.join("10-sandbox.json"), r#"{"sandbox":{"enabled":true}}"#).expect("fixture");
+        assert_eq!(file_policy(folder.path()).expect("fixture").enabled, Some(false));
+        fs::write(&base, "invalid").expect("fixture");
         let error = file_policy(folder.path()).err().expect("reject the broken base file");
         assert!(error.to_string().contains(&base.display().to_string()));
     }
