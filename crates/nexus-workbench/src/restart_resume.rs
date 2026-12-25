@@ -200,6 +200,17 @@ pub(crate) struct CutTurn {
     work: i64,
 }
 
+/// What a scope's cut turns came to.
+#[derive(Default)]
+pub(crate) struct Found {
+    /// Those that wait: for the host's word ([`Workbench::hold_cut_turns`]), or for the person who ran them.
+    turns: Vec<CutTurn>,
+    /// The host's sign-in is not checked yet: nothing goes on.
+    held: bool,
+    /// The last sign-in whose named person this went on for ([`Workbench::person_named`]).
+    named: Option<String>,
+}
+
 /// The last event in `events` that a person or an agent brought. What a start writes, notices and holds, is not one.
 fn newest_work(events: &[StoredEvent]) -> Option<i64> {
     let mut work = events.iter().rev().filter(|stored| {
@@ -229,41 +240,69 @@ impl Workbench {
     /// no sign-in, so its host calls this again when the app hands one over. No session of a scope can start before that,
     /// so every turn it finds cut there was cut by the restart. Those that [`Workbench::hold_cut_turns`] found before go
     /// on now.
+    ///
+    /// A turn goes on only for the person who ran it ([`crate::work_owner`]). Another person's stays here, for the call
+    /// after they sign in again.
     pub fn resume_cut_turns(&self) {
-        let Some(cut) = self.cut_turns(false) else {
-            return;
-        };
-        for turn in cut {
+        for turn in self.cut_turns(false) {
             self.resume_cut_turn(turn);
         }
         // The wake-ups an update kept come in this run (`wake::kept`).
         crate::wake::kept::follow_all(self);
     }
 
+    /// The person of the sign-in `identity` is known: what waited for them goes on, once per sign-in, and not while the
+    /// host holds its cut turns ([`Workbench::hold_cut_turns`]).
+    pub(crate) fn person_named(&self, identity: &str) {
+        let scope = self.config().scope;
+        {
+            let mut scopes = self.found_cut_turns();
+            let found = scopes.get_mut(&scope).filter(|found| !found.held);
+            let Some(found) = found.filter(|found| found.named.as_deref() != Some(identity)) else {
+                return;
+            };
+            found.named = Some(identity.to_owned());
+        }
+        self.resume_cut_turns();
+        self.poke_waiting_inboxes();
+    }
+
     /// Finds what [`Workbench::resume_cut_turns`] would resume in the current scope, and leaves it for that call: the
     /// host knows whose sessions these are, but its sign-in is not checked yet. The person can work in them meanwhile,
     /// and a session they worked in does not resume.
     pub fn hold_cut_turns(&self) {
-        self.cut_turns(true);
+        let _ = self.cut_turns(true);
     }
 
-    /// The cut turns of the current scope, found at the scope's first call and handed out once. `hold` keeps them for a
-    /// later call.
-    fn cut_turns(&self, hold: bool) -> Option<Vec<CutTurn>> {
-        tokio::runtime::Handle::try_current().ok()?;
-        let scope = self.config().scope;
-        let scopes = || {
-            let scopes = self.inner.resumed_scopes.lock();
-            scopes.unwrap_or_else(|poisoned| poisoned.into_inner())
-        };
-        // Marked first: the scope is looked at once.
-        let earlier = scopes().insert(scope.clone(), Vec::new());
-        let found = earlier.unwrap_or_else(|| self.find_cut_turns(&scope));
-        if !hold {
-            return Some(found);
+    fn found_cut_turns(&self) -> std::sync::MutexGuard<'_, HashMap<String, Found>> {
+        let scopes = self.inner.resumed_scopes.lock();
+        scopes.unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The cut turns of the current scope that go on now, found at the scope's first call and handed out once. The
+    /// others stay for a later call: all of them with `hold`.
+    fn cut_turns(&self, hold: bool) -> Vec<CutTurn> {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Vec::new();
         }
-        scopes().insert(scope, found);
-        None
+        let scope = self.config().scope;
+        // Marked first: the scope is looked at once.
+        let earlier = {
+            let mut scopes = self.found_cut_turns();
+            let known = scopes.contains_key(&scope);
+            let turns = std::mem::take(&mut scopes.entry(scope.clone()).or_default().turns);
+            known.then_some(turns)
+        };
+        let found = earlier.unwrap_or_else(|| self.find_cut_turns(&scope));
+        // Sorted under the lock: a name that arrives now finds the turns that wait for it ([`Self::person_named`]).
+        let mut scopes = self.found_cut_turns();
+        let (waiting, go_on) = found
+            .into_iter()
+            .partition(|turn: &CutTurn| hold || crate::work_owner::waits(self, &turn.id));
+        let kept = scopes.entry(scope).or_default();
+        kept.turns.extend::<Vec<_>>(waiting);
+        kept.held = hold;
+        go_on
     }
 
     fn find_cut_turns(&self, scope: &str) -> Vec<CutTurn> {
@@ -366,6 +405,7 @@ impl Workbench {
             return false;
         };
         should_resume_crash(&events, crate::linked::Halt::of(&record).is_some(), now_ms())
+            && !crate::work_owner::waits(self, thread_id)
     }
 
     /// Continue to the agent of session `thread_id`, in Nexus's name: `row` stands for it in the log. The kept messages

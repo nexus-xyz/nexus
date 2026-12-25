@@ -520,6 +520,10 @@ impl Workbench {
         match self.reader().note_recipients(InboxKind::Subscription) {
             Ok(subscribers) => {
                 for subscriber in subscribers {
+                    // Kept for its person: a delivery drops what it may not hand over.
+                    if crate::work_owner::waits(self, &subscriber) {
+                        continue;
+                    }
                     let this = self.clone();
                     nexus_task::spawn(async move {
                         if let Err(error) = this.deliver_peer_result(&subscriber).await {
@@ -546,25 +550,7 @@ impl Workbench {
             return Ok(live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope));
         }
         let scope = self.config().scope;
-        let owner = self.reader().owner_identity(id, &scope)?;
-        if owner.as_ref() == Some(&active_identity) {
-            return Ok(true);
-        }
-        // Each sign-in makes a new account fingerprint, so another one may still be the same person. Only a person
-        // Gateway named on both sides counts.
-        let Some(active) = self.reader().sign_in_person(&active_identity)?.flatten() else {
-            return Ok(false);
-        };
-        let person = match owner {
-            Some(identity) => match self.reader().sign_in_person(&identity)? {
-                Some(person) => person,
-                // An earlier version's sign-in, which Gateway can no longer name.
-                None if self.reader().earlier_sign_in(&identity)? => self.reader().synced_owner(id, &scope)?,
-                None => None,
-            },
-            None => self.reader().synced_owner(id, &scope)?,
-        };
-        Ok(person == Some(active))
+        crate::work_owner::ran_by(self, id, &scope, &active_identity)
     }
 
     pub(super) fn other_session(&self, caller: &ThreadRecord, target_id: &str) -> Result<ThreadRecord, OrchError> {
