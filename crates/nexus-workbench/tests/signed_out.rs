@@ -140,7 +140,7 @@ async fn an_agent_that_does_not_end_in_time_is_named() {
         let id = s.workbench.create_thread(new).await.expect("a session").id;
         let pids = pids(&s).await;
         let stop = AccountStop::begin(&s.workbench, Duration::ZERO).await;
-        assert_eq!(stop.still_running(), [id.clone()]);
+        assert_eq!(stop.still_running(), std::slice::from_ref(&id));
         drop(stop);
         until("its end", || !s.workbench.is_live(&id)).await;
         assert!(!pids.iter().any(|pid| runs(*pid)), "{pids:?}");

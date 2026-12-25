@@ -76,6 +76,10 @@ pub(crate) enum Sweep {
     UntilNoneIsLeft,
 }
 
+/// How long after a sweep [`Sweep::UntilNoneIsLeft`] looks again.
+#[cfg(unix)]
+const COMES_BACK: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Start cleanup at the reap, and let a run with steps wait for the sweep before dropping them.
 pub(crate) fn end_launch_leftovers(
     pid: Option<u32>,
@@ -91,7 +95,11 @@ pub(crate) fn end_launch_leftovers(
                 let run = run.clone();
                 let look = nexus_task::spawn_blocking(move || {
                     crate::run_mark::end_run_blocking(run.clone());
-                    sweep == Sweep::UntilNoneIsLeft && crate::run_mark::is_left(&run)
+                    sweep == Sweep::UntilNoneIsLeft && {
+                        // One that starts again by itself is away for a moment.
+                        std::thread::sleep(COMES_BACK);
+                        crate::run_mark::is_left(&run)
+                    }
                 });
                 if !look.await.unwrap_or(false) {
                     break;

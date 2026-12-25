@@ -518,6 +518,9 @@ async fn stuck(name: &str) -> Stuck {
         .args(["-c", r#"while [ -d "$1" ]; do env "$2" sleep 1; done"#, "sh"])
         .arg(&again)
         .arg(format!("{RUN_VAR}={run}"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
         .spawn()
         .expect("sh");
@@ -570,7 +573,8 @@ async fn a_sign_out_counts_when_an_agent_does_not_end() {
 async fn the_engine_stops_when_an_agent_does_not_end() {
     let test = async {
         let stuck = stuck("closed-stuck-stop").await;
-        call_v2(&stuck.local, "signOutEngine", json!({})).await;
+        let answer = call_v2(&stuck.local, "signOutEngine", json!({})).await;
+        assert_eq!(answer["ok"], json!({ "stillRunning": [stuck.session] }));
         stuck.cli.close();
         let pid = stuck.local.running().expect("the engine runs");
         let stat = format!("/proc/{pid}/stat");
