@@ -344,7 +344,7 @@ pub fn main(args: &[String]) -> i32 {
         let home = nexus_client::config::home_dir(&|name| std::env::var(name).ok());
         let paths = options.paths();
         crate::serve_as(
-            Mode::Local(options),
+            Mode::Local(Box::new(options)),
             paths,
             home,
             Listen::Socket,

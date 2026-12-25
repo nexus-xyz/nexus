@@ -106,4 +106,39 @@ mod tests {
         assert!(!signs_in(pinned, "t_2", "personal"));
         assert!(signs_in(Policy::default, "t_2", "personal"));
     }
+
+    /// The Mac's real keychain, with a throwaway entry, on a CI machine only: never in the keychain of a developer.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_entry_that_another_program_made_is_refused_with_no_dialog() {
+        use nexus_desktop_core::own_keychain::{OsStore, Store as _};
+
+        if std::env::var_os("CI").is_none() {
+            eprintln!("Keychain test skipped. It runs on a CI machine only.");
+            return;
+        }
+        let service = format!("xyz.nexus.test-saved-sign-in-{}", std::process::id());
+        let security = |args: &[&str]| {
+            let mut command = nexus_workbench::process::command("/usr/bin/security");
+            command.args(args).args(["-s", &service]);
+            command.output().expect("run security").status.success()
+        };
+        // macOS lets only `security` read this one without a question.
+        let made = security(&["add-generic-password", "-a", "other", "-w", "nxc_other"]);
+        let read = {
+            let (answer, answered) = std::sync::mpsc::channel();
+            let service = service.clone();
+            std::thread::spawn(move || answer.send(OsStore.read_unasked(&service, "other")));
+            answered.recv_timeout(std::time::Duration::from_secs(10))
+        };
+        let own = OsStore
+            .write(&service, "own", "nxc_own")
+            .and_then(|()| OsStore.read_unasked(&service, "own"));
+        security(&["delete-generic-password", "-a", "other"]);
+        let _ = OsStore.delete(&service, "own");
+
+        assert!(made, "the other program's entry");
+        assert!(read.expect("a dialog waits for the person").is_err());
+        assert_eq!(own, Ok(Some("nxc_own".into())));
+    }
 }
