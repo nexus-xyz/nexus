@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::model::DEFAULT;
-use super::{AgentFacts, PlanAccount, ProjectFacts, SavedProvider, StartFacts, resolve};
+use super::{AgentFacts, PlanAccount, ProjectFacts, SavedProvider, StartFacts, resolve, starting_agent};
 use crate::Result;
 use crate::agent_models::Model;
 use crate::api::{AgentInfo, Api};
@@ -32,8 +32,10 @@ pub(super) struct Ask {
     access: bool,
     /// The organization's models.
     models: bool,
-    /// Only this agent, and it is not asked for its models: that can take many seconds. None: each agent.
+    /// Only this agent. None: each agent, to choose from.
     agent: Option<SessionAgent>,
+    /// Also the models of the agent that starts. That can take many seconds, so no other agent is asked for its own.
+    own_models: bool,
     wait: Duration,
 }
 
@@ -44,6 +46,7 @@ impl Ask {
         access: true,
         models: true,
         agent: None,
+        own_models: true,
         wait: PREVIEW_WAIT,
     };
 
@@ -61,6 +64,7 @@ impl Ask {
             access: intent.provider.is_none() && intent.plan_account.is_none(),
             models: gateways && !names_none,
             agent,
+            own_models: false,
             wait: START_WAIT,
         }
     }
@@ -141,8 +145,8 @@ impl Api {
         };
         let agents = async {
             match ask.agent {
-                Some(agent) => self.agent_known(agent).await.map(|known| vec![known]),
-                None => self.agent_models().await,
+                Some(agent) => self.agent_known(agent).await.map(|known| vec![agent_facts(known)]),
+                None => Ok(self.agents_installed().await.into_iter().map(looked_at).collect()),
             }
         };
         let (project, agents, plans, access, catalog) = tokio::join!(
@@ -154,7 +158,7 @@ impl Api {
         );
         let (project, providers, accounts) = project?;
         let mut facts = StartFacts {
-            agents: agents?.into_iter().map(agent_facts).collect(),
+            agents: agents?,
             gateway_models: catalog.as_ref().map(gateway_models).unwrap_or_default(),
             plans_allowed: plans.unwrap_or(false),
             plans_unheard: plans.is_none(),
@@ -169,8 +173,27 @@ impl Api {
             picks: person.picks,
             kept_place: person.place,
         };
+        if ask.own_models {
+            self.read_own_models(intent, &mut facts).await;
+        }
         facts.signed_in = self.cloud_plans(intent, &facts).await;
         Ok(facts)
+    }
+
+    /// Reads the models of the agent that `intent` starts. An agent can turn out not to run, and then another one
+    /// starts: that one is read too.
+    async fn read_own_models(&self, intent: &StartIntent, facts: &mut StartFacts) {
+        let mut read = Vec::new();
+        while let Some(agent) = starting_agent(intent, facts).filter(|agent| !read.contains(agent)) {
+            read.push(agent);
+            let Some(info) = self.agent_with_models(agent).await else {
+                break;
+            };
+            let known = facts.agents.iter_mut().find(|known| known.agent == agent);
+            let Some(known) = known else { break };
+            *known = agent_facts(info);
+        }
+        self.warm_agent_models();
     }
 
     /// The agents that sign in on a cloud machine themselves and have a plan here. It runs their sign-in checks, so a
@@ -257,6 +280,16 @@ fn project_facts(wb: &crate::Workbench, id: &str, scope: &str) -> Result<Project
         in_gateway,
         defaults: wb.project_defaults(id)?,
     })
+}
+
+/// An agent that was not asked for anything yet.
+fn looked_at((agent, installed): (SessionAgent, bool)) -> AgentFacts {
+    AgentFacts {
+        agent,
+        installed,
+        models: Vec::new(),
+        complete: false,
+    }
 }
 
 fn agent_facts(info: AgentInfo) -> AgentFacts {
