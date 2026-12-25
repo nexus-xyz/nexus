@@ -22,6 +22,7 @@
 
 pub mod agent_context;
 pub mod agent_files;
+pub mod agent_sandbox;
 mod alone;
 pub mod app_relay;
 mod child_gateway;
@@ -219,6 +220,9 @@ async fn beat_once(host: &HeadlessHost, server: &Server, sources: &cloud::Source
     cloud::beat(server, sources).await;
 }
 
+/// Where a local engine keeps requested secrets in its data folder, when the agent sandbox is off.
+pub(crate) const SERVICE_SECRETS: &str = "service-secret-files";
+
 // Select the locked store before workbench recovery can launch an agent, even without an app socket.
 fn secret_file_location(
     mode: &Mode,
@@ -228,7 +232,7 @@ fn secret_file_location(
     match mode {
         Mode::Local(_) => {
             let folder = desktop(data);
-            let base = folder.unwrap_or_else(|| data.join("service-secret-files"));
+            let base = folder.unwrap_or_else(|| data.join(SERVICE_SECRETS));
             nexus_workbench::secret_files::clear_files(&base);
             app_relay::FileLocation::Desktop(base)
         }
@@ -1049,6 +1053,8 @@ mod tests {
             idle_exit: local::IDLE_EXIT,
             app_program: None,
             settings: None,
+            closed: Vec::new(),
+            secret_service: false,
         });
         let app = build_host(
             &local,
@@ -1078,6 +1084,8 @@ mod tests {
             idle_exit: local::IDLE_EXIT,
             app_program: None,
             settings: None,
+            closed: Vec::new(),
+            secret_service: false,
         });
         let (plain, lock) = service_auth(&mode, &mut paths, |_| Ok(None))
             .await
@@ -1170,6 +1178,8 @@ mod tests {
             idle_exit: local::IDLE_EXIT,
             app_program: None,
             settings: None,
+            closed: Vec::new(),
+            secret_service: false,
         });
         assert_eq!(
             subsession_config(&local, None).orchestration,
