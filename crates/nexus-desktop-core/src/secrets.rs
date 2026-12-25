@@ -42,6 +42,8 @@ pub enum Vault {
     /// Windows with the agent sandbox on: a sealed file that restricted processes cannot read
     /// (`crate::sealed_vault`).
     Sealed(std::sync::Arc<crate::sealed_vault::SealedVault>),
+    /// The same for a local engine that another app starts: a file of its own (`crate::engine_vault`).
+    Engine(std::sync::Arc<crate::engine_vault::EngineVault>),
     Memory(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>),
 }
 
@@ -110,6 +112,7 @@ impl Vault {
             Vault::File(path) => Ok(read_file(path)?.remove(gateway)),
             Vault::Keyring(keyring) => keyring.try_get(gateway),
             Vault::Sealed(sealed) => sealed.try_get(gateway),
+            Vault::Engine(engine) => engine.try_get(gateway),
             Vault::Os => match Entry::new(&service(), gateway).and_then(|entry| entry.get_password()) {
                 Ok(token) => Ok(Some(token)),
                 Err(Error::NoEntry) => Ok(None),
@@ -152,6 +155,7 @@ impl Vault {
             }),
             Vault::Keyring(keyring) => keyring.set(gateway, token),
             Vault::Sealed(sealed) => sealed.set(gateway, token),
+            Vault::Engine(engine) => engine.set(gateway, token),
             Vault::Os => Entry::new(&service(), gateway)
                 .and_then(|entry| entry.set_password(token))
                 .map_err(|error| format!("The keychain did not save the sign-in: {error}")),
@@ -175,6 +179,7 @@ impl Vault {
             }),
             Vault::Keyring(keyring) => keyring.delete(gateway),
             Vault::Sealed(sealed) => sealed.delete(gateway),
+            Vault::Engine(engine) => engine.delete(gateway),
             Vault::Os => match Entry::new(&service(), gateway).and_then(|entry| entry.delete_credential()) {
                 Ok(()) | Err(Error::NoEntry) => Ok(()),
                 Err(error) => Err(format!("The keychain did not delete the sign-in: {error}")),

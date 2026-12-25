@@ -13,12 +13,16 @@ const TTL: Duration = Duration::from_secs(5 * 60);
 const UNKNOWN_MODEL_TTL: Duration = Duration::from_secs(30);
 const TOOL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(20);
 const PICKER_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long [`Cache::installed`] waits for one agent.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The installed catalog shared by the API and linked sessions on this workbench.
 pub(crate) struct Cache {
     machine: Arc<dyn Machine>,
     entries: Mutex<HashMap<SessionAgent, Entry>>,
     probes: HashMap<SessionAgent, tokio::sync::Mutex<Option<Instant>>>,
+    /// When [`Cache::warm`] last began.
+    warmed: Mutex<Option<Instant>>,
 }
 
 #[derive(Clone)]
@@ -43,6 +47,7 @@ impl Cache {
                 .into_iter()
                 .map(|agent| (agent, Default::default()))
                 .collect(),
+            warmed: Mutex::default(),
         }
     }
 
@@ -146,6 +151,43 @@ impl Cache {
             .unwrap_or_else(|p| p.into_inner())
             .insert(agent, entry.clone());
         Ok(entry)
+    }
+
+    /// Each agent of this machine and whether it is installed now. It reads no version and no models, and no agent
+    /// holds up another. Only a program that is there can be slow to look at, so one that is slow counts as installed.
+    pub(crate) async fn installed(&self) -> Vec<(SessionAgent, bool)> {
+        let listed = SessionAgent::ALL
+            .into_iter()
+            .filter(|agent| self.machine.offers(*agent));
+        let looks = listed.map(|agent| {
+            let machine = self.machine.clone();
+            let look = nexus_task::spawn_blocking(move || machine.has_agent(agent));
+            async move {
+                match tokio::time::timeout(LOOK_TIMEOUT, look).await {
+                    Ok(found) => (agent, found.unwrap_or(false)),
+                    Err(_) => (agent, true),
+                }
+            }
+        });
+        futures::future::join_all(looks).await
+    }
+
+    /// [`Cache::get`]'s answer. None: there is none, or it did not come in time.
+    pub(crate) async fn info(self: &Arc<Self>, agent: SessionAgent) -> Option<AgentInfo> {
+        Some(self.get(agent).await.ok()?.info)
+    }
+
+    /// Reads every agent's models behind the caller, at most once per [`TTL`], so that a later pick finds them.
+    pub(crate) fn warm(self: &Arc<Self>) {
+        {
+            let mut warmed = self.warmed.lock().unwrap_or_else(|p| p.into_inner());
+            if warmed.is_some_and(|at| at.elapsed() < TTL) {
+                return;
+            }
+            *warmed = Some(Instant::now());
+        }
+        let cache = self.clone();
+        drop(nexus_task::spawn(async move { cache.each(|_| {}).await }));
     }
 
     /// `agent` as it is installed now, with the models already read from it. It never waits for a read of them.
