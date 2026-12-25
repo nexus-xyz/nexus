@@ -440,10 +440,16 @@ impl Workspace {
 
     /// The open session `thread_id` takes the messages kept for it into its draft, after what is there.
     fn take_returned(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if cx.global::<ComposerDrafts>().returned.waiting.is_empty() {
+        let waiting = &cx.global::<ComposerDrafts>().returned.waiting;
+        if waiting.is_empty() {
             return;
         }
-        let Some(home) = self.session_home(thread_id, cx) else {
+        // A change of the store brings the workspace back here: it changes only when there is a message to take, or the
+        // two would never end.
+        let Some(home) = self
+            .session_home(thread_id, cx)
+            .filter(|home| waiting.contains_key(home))
+        else {
             return;
         };
         let kept = cx.global_mut::<ComposerDrafts>().returned.waiting.remove(&home);
