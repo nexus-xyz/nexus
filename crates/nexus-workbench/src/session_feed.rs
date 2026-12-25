@@ -15,6 +15,7 @@ use nexus_protocol::wire::Seq;
 use crate::draft_boundary::DraftKey;
 use crate::event::WbEvent;
 use crate::session_asks::Asks;
+use crate::session_log::Kept;
 use crate::session_rows::{PageError, PageSize, read_page};
 use crate::store::ThreadRecord;
 use crate::stream_snapshot::Message;

@@ -6,12 +6,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use nexus_protocol::args::GetSessionAnswer;
 use nexus_protocol::rows::{Place, PlaceKind};
+use nexus_protocol::session::SessionLive;
 use nexus_protocol::turns::OpenPrompt;
 use rusqlite::Connection;
 
 use super::*;
 use crate::open_prompts;
-use crate::session_feed::{Feed, SessionLive};
+use crate::session_feed::Feed;
 use crate::session_log::Log as _;
 use crate::session_rows::current_turn;
 
@@ -120,7 +121,7 @@ fn fits_the_log(wb: &Workbench, id: &str) -> (Vec<OpenPrompt>, bool) {
     assert_eq!((&live.prompts, &live.turn), (&prompts, &turn));
     let now = now(wb, id);
     assert_eq!((&now.prompts, &now.turn), (&prompts, &turn));
-    assert_eq!(now.row.open_prompts, prompts.len());
+    assert_eq!(now.row.open_prompts as usize, prompts.len());
     (prompts, turn.is_some())
 }
 
