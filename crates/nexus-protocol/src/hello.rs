@@ -113,6 +113,7 @@ open_enum! {
         Agents = "agents",
         AgentAccounts = "agentAccounts",
         CustomAgents = "customAgents",
+        PlanAccount = "planAccount",
     }
 }
 

@@ -584,6 +584,7 @@ fn in_the_cloud(project: String, text: String, settings: Settings) -> StartInten
         effort: settings.effort,
         mode: settings.mode,
         provider: None,
+        plan_account: None,
         worktree: None,
         base: None,
         branch: None,

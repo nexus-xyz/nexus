@@ -41,6 +41,11 @@ export class FakeAgents {
     return { agents: structuredClone(this.all) };
   }
 
+  /** The accounts of an agent. None for one that the server does not know. */
+  accounts(id: unknown): JsonObject[] {
+    return this.all.filter((agent) => agent.agent === id).flatMap(accountsOf);
+  }
+
   private agent(id: unknown): JsonObject {
     const agent = this.all.find((agent) => agent.agent === id);
     if (!agent) throw refused("There is no such agent.", "agent");

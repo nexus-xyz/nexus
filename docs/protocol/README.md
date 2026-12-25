@@ -140,6 +140,8 @@ The server answers:
 - A server lists `projects` when it offers `watchProjects`, sends the optional facts of a project and takes `archived` in
   `listProjects`. An engine that lists it also offers `cloneProject`.
 - A server lists `noProject` when `resolveSessionStart` and `createSession` take an intent with no `project`.
+- A server lists `planAccount` when a start takes `planAccount`. A server without it ignores the field, and the session
+  runs on whatever account new sessions start on. So an app sends it only to a server that lists it.
 - A server lists `machines` when it offers `watchMachines` and `changeMachine`.
 - An engine lists `engineSettings` when it offers `getEngineSettings` and `updateEngineSettings`. It lists it only to an
   app on the same computer, and only when it knows where the person's settings are.
@@ -666,7 +668,8 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 ## Starting a session
 
 - Send an intent. Only `text` is required, and `project` on a server without `noProject`.
-  Optional: `where`, `agent`, `model`, `effort`, `mode`, `provider`, `worktree`, `base`, `branch`, `review` and `attachments`.
+  Optional: `where`, `agent`, `model`, `effort`, `mode`, `provider`, `planAccount`, `worktree`, `base`, `branch`,
+  `review` and `attachments`.
 - With no `project`, the session belongs to none, and its row has `project: null`. The server keeps a folder for such
   sessions, and `listProjects` leaves that folder out. It has no worktree, base, branch or review.
 - `resolveSessionStart` answers `start` and `choices`, and changes nothing.
@@ -689,6 +692,23 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - A caller can only narrow the person's choices. A value it may not use gets `start_refused`, with `param` naming the field.
   The server never puts another value in the place of one that was asked for.
 - When a setting names a value that the caller may not use, the server takes one that it may. `from` is then `policy`.
+
+`planAccount` names the account that pays for this one session, under the `planAccount` feature:
+
+- It is the `id` of one of the agent's `accounts`, as `watchAgents` gives them, or an id that Gateway gives.
+  The id is opaque: an app sends it as it got it. The empty id is the agent's own sign-in.
+- It needs `agent`, since accounts of two agents can have the same id. The plan then pays, so leave `provider` out or
+  name the agent's plan. It is not the `account` of `createSession`, which says who is signed in to Nexus.
+- A server that cannot use the account answers `start_refused`, with `planAccount` in `param` and the reason in the message:
+  it is unknown, signed out or of another agent, or the organization does not let plans pay.
+- The session stays on the account, also near a limit, after a restart and when the start is sent again.
+  When the account cannot run a turn, the turn fails. The server never takes another account or payer in its place.
+  Only the person moves the session, with `configureSession`. From then on it follows `switchAccounts` like the others.
+- The same `idempotencyKey` with another `planAccount` is refused.
+- The answer's `start.planAccount` is the account that the session is on. Without one in the intent, a preview has the one
+  that new sessions start on now. The answer of `createSession` then has `null` until the server is sure of it:
+  a limit can still move the session as its agent starts. `details.account` says it later.
+- It changes nothing for other sessions. `changeAgent` with `startOn` picks where new ones start.
 
 ### A session from another session
 
@@ -936,7 +956,8 @@ them.
 - To read an agent, the server starts it and asks. This can take seconds. `checking` says that it does this now.
   Until then the values are those of the last read. Without `checkedAt` there was none.
 - The server reads the agents again now and then while an app watches. `checkAgents` reads them at once.
-- An account's `id` goes in the `account` of `configureSession`. The empty id is the agent's own sign-in.
+- An account's `id` goes in the `account` of `configureSession`, and in the `planAccount` of a start.
+  The empty id is the agent's own sign-in.
 - Only some agents move a session that has started. They have `moveSession` in `can`.
   Any other agent keeps one account for the whole session, and `configureSession` refuses another.
   An older server never lists it, so offer no such control there.
@@ -963,6 +984,7 @@ The engine of a person's own computer offers it only to an app on that computer,
 
 - `startOn` picks the account that new sessions start on. Open sessions keep theirs.
 - `switchAccounts` lets sessions move to another account near a limit. `skipAccount` keeps them off one account.
+  A session whose start named its account never moves by itself.
 - `signOut` signs an account out. An account that the person added goes away. A session on it needs another account.
 - `useReset` clears the account's limits now, for one of its `resets`. Ask the person first: nothing brings it back.
   Send the same `idempotencyKey` again after a lost answer, so that it uses one reset and no more.

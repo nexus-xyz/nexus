@@ -22,6 +22,7 @@ use nexus_workbench::{
     Config, Emit, Host, Launch, LaunchRequest, NewThread, NewWorktree, ProcessEnd, WentBack, Workbench,
 };
 
+mod start_account;
 mod waiting;
 
 #[derive(Default)]
