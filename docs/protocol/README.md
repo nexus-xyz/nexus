@@ -157,6 +157,8 @@ The server answers:
   that run on an account, to the same app.
 - An engine lists `fixedGateway` when it was started with the one Gateway that it signs in to (`--gateway`), to the
   same app.
+- An engine that an app runs as its service lists `engineUpdate` when it offers `watchEngineUpdate`, to an app on the
+  same computer.
 - An engine lists `schedules` when it offers the operations on scheduled sessions.
 - A server lists `agents` when it offers `watchAgents` and `checkAgents`.
 - A server lists `agentAccounts` when it offers `signInAgent`, `continueAgentSignIn` and `changeAgent`.
@@ -303,6 +305,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
 | `getEngineSettings` | What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools. | engine | none | internal |
 | `updateEngineSettings` | Changes some of these settings. It keeps every setting that the call leaves out. | engine | none | internal |
+| `watchEngineUpdate` | What an update of this engine waits for, then each change. | engine | none | internal |
 | `listMcpServers` | The person's own MCP servers on this computer. | engine | none | internal |
 | `changeMcpServer` | Adds, changes, turns on or off, or removes one MCP server. Answers the whole list. | engine | none | internal |
 | `listSchedules` | The scheduled sessions of the engine's computer. | engine | none | internal |
@@ -720,6 +723,39 @@ too, so an app filters them itself.
 
 `watchAgents` sends `agentsChanged` pushes. Each one has every agent: replace what you have. See
 [Agents](#agents).
+
+### What an update waits for
+
+An app that brings a newer engine replaces the one that runs. It does so only when nothing holds an update: an update cuts
+no turn by itself. `watchEngineUpdate` says what holds it, so the app can tell the person and let them end it.
+
+It sends `engineUpdateChanged` pushes with `waitsFor`. Each one is whole: replace what you have. An empty list means that
+nothing holds an update. The engine sends it whether an update waits or not: only the app knows that it has a newer one.
+
+```json
+{"event": "engineUpdateChanged", "sub": 4, "payload": {"waitsFor": [
+  {"kind": "turn", "session": "cs_…"},
+  {"kind": "terminal", "session": "cs_…", "title": "npm run dev", "terminal": "sh_…"}
+]}}
+```
+
+| `kind` | What it is | What ends it |
+|---|---|---|
+| `turn` | An agent works, or a message waits for it. | `interruptSession` |
+| `question` | The person has something to answer. | The answer. With `terminal`: `changeTerminal` with `run` or `decline`. |
+| `command` | A command that an agent runs apart from its turn. | With `task`: `changeTask` with `stop`. With `terminal`: `closeTerminal`. |
+| `terminal` | A program in one of the person's terminals. An idle shell holds nothing. | `closeTerminal` |
+| `subagent` | A subagent works. | `changeTask` with `stop` |
+| `wakeUp` | An agent set a time to go on. The engine does not wait for it today. | It ends at that time. |
+| `tool` | An agent waits for a tool. | What ends its turn or its subagent, which the list has too. |
+| `setup` | The computer sets a project up. | It ends by itself. |
+
+`session`, `task` and `terminal` are the ids that these operations take. Work that this app cannot see has only its `kind`,
+and `since` when the engine knows it. So does work that belongs to no session. Offer a stop only for an entry that has the
+ids for it. Read an unknown `kind` as work that ends by itself.
+
+On Windows the engine looks for a program that the shell started. It does not see a loop that the person typed into the
+shell itself. A shell that Windows does not let it read counts as idle. An update ends both.
 
 ### When an app falls behind
 

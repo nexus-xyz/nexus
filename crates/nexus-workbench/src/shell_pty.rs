@@ -24,6 +24,7 @@ mod output;
 mod played;
 mod pty;
 pub mod session;
+pub(crate) use pty::session_members;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -36,6 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::Result;
+use crate::lease::{Claim, Work};
 use crate::process::Shell;
 use pty::{Pty, Start};
 
@@ -208,15 +210,25 @@ impl Shells {
         open.iter().any(|pty| pty.busy())
     }
 
-    /// Makes a job in these shells a `shell` claim in `workbench`'s lease, so it holds the machine
+    /// Makes each shell with a job in it a `shell` claim in `workbench`'s lease, so it holds the machine
     /// ([`crate::lease`]). A host that opens shells calls this once.
     pub fn claim_in(&self, workbench: &crate::Workbench) {
         let shells = self.clone();
-        workbench.add_lease_source(Box::new(move || {
-            shells
-                .any_busy()
-                .then(|| crate::lease::Claim::new("", crate::lease::Work::Shell))
-        }));
+        workbench.add_lease_claims(Box::new(move || shells.claims()));
+    }
+
+    fn claims(&self) -> Vec<Claim> {
+        let open: Vec<(String, Arc<Pty>)> = match self.open.lock() {
+            Ok(open) => open.iter().map(|(id, pty)| (id.clone(), pty.clone())).collect(),
+            Err(_) => return Vec::new(),
+        };
+        let mut busy: Vec<_> = open.into_iter().filter(|(_, pty)| pty.busy()).collect();
+        busy.sort_by_key(|(_, pty)| pty.created_at);
+        let claim = |(id, pty): (String, Arc<Pty>)| {
+            let command = pty.command.clone().unwrap_or_default();
+            Claim::titled(pty.session.as_deref().unwrap_or_default(), Work::Shell, &command).in_terminal(&id)
+        };
+        busy.into_iter().map(claim).collect()
     }
 
     /// Opens a shell in `folder`; its id.
