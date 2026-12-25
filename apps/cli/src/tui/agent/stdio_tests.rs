@@ -4,6 +4,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
 use super::*;
 
+/// The command the fake model runs to show `hello.py`: Windows runs commands in `cmd`, which has `type`, not `cat`.
+const SHOW_HELLO: &str = if cfg!(windows) { "type hello.py" } else { "cat hello.py" };
+
 /// Lines the test writes, as the agent's stdin.
 struct Input {
     lines: Receiver<String>,
@@ -265,10 +268,7 @@ fn answer(mut stream: std::net::TcpStream) {
                 None,
             ) + &chunk(json!({}), Some("tool_calls"))
         }
-        1 => {
-            chunk(call("run_command", json!({ "command": "cat hello.py" })), None)
-                + &chunk(json!({}), Some("tool_calls"))
-        }
+        1 => chunk(call("run_command", json!({ "command": SHOW_HELLO })), None) + &chunk(json!({}), Some("tool_calls")),
         _ => chunk(json!({ "content": "Done." }), None) + &chunk(json!({}), Some("stop")),
     };
     if parsed["model"] != "test/missing-finish" {
@@ -377,7 +377,7 @@ fn a_program_drives_a_turn_and_its_approvals() {
         (Some("edit"), Some("hello.py"))
     );
     let ask = run.next("approve", &mut seen);
-    assert_eq!(ask["ask"]["command"], "cat hello.py");
+    assert_eq!(ask["ask"]["command"], SHOW_HELLO);
     run.send(json!({ "type": "decide", "decision": "allow" }));
     let ran = run.next("tool", &mut seen);
     assert_eq!(ran["tool"]["output"], "print(\"hello\")\n");
@@ -471,11 +471,12 @@ fn read_only_refuses_edits_and_commands_without_asking() {
         .filter(|line| line["type"] == "tool")
         .map(|line| (line["tool"]["what"].as_str(), line["tool"]["error"].as_str()))
         .collect();
+    let run_hello = format!("run {SHOW_HELLO}");
     assert_eq!(
         refused,
         [
             (Some("edit hello.py"), Some("declined")),
-            (Some("run cat hello.py"), Some("declined"))
+            (Some(run_hello.as_str()), Some("declined"))
         ]
     );
     assert_eq!(

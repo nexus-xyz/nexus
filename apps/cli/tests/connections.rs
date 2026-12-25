@@ -376,7 +376,7 @@ fn connect_snowflake_reads_a_multi_line_pem_from_a_file_and_its_passphrase_from_
 #[test]
 fn connect_refuses_a_missing_empty_or_open_file_and_a_second_stdin_field_before_any_call() {
     let files = [("empty.key", "\n", 0o600), ("open.key", "open-s3cret\n", 0o644)];
-    let cases: &[(&str, i32, &str)] = &[
+    let mut cases: Vec<(&str, i32, &str)> = vec![
         ("application_key=-", 2, "Only one field can read stdin (-)."),
         ("application_key=@nope.key", 1, "No file nope.key for application_key."),
         (
@@ -385,17 +385,20 @@ fn connect_refuses_a_missing_empty_or_open_file_and_a_second_stdin_field_before_
             "No value for application_key in empty.key.",
         ),
         (
-            "application_key=@open.key",
-            1,
-            "Other users can read open.key, so it is not sent as application_key.",
-        ),
-        (
             "application_key=@",
             2,
             "Give the file after @: application_key=@<file>.",
         ),
     ];
-    for (field, code, says) in cases {
+    // A file other users can read: only Unix has the mode that says so.
+    if cfg!(unix) {
+        cases.push((
+            "application_key=@open.key",
+            1,
+            "Other users can read open.key, so it is not sent as application_key.",
+        ));
+    }
+    for (field, code, says) in &cases {
         let done = run_with(
             &["connect", "datadog", "site=datadoghq.com", "api_key=-", field],
             "api-s3cret\n",

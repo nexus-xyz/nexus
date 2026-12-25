@@ -64,9 +64,14 @@ fn every_command_prints_help_and_sends_no_request() {
         "keys add anthropic sk-test",
         "org switch acme",
     ];
+    // A launcher for an agent with no sessions on this platform (OpenCode on Windows) refuses before its help.
+    let refused = |name: &String| {
+        use nexus_client::agent_entries::{Agent, Platform};
+        Agent::from_command(name).is_some_and(|agent| agent.entry().platform_refusal(Platform::current()).is_some())
+    };
     let argvs = names(commands)
         .into_iter()
-        .filter(|name| !name.contains('<'))
+        .filter(|name| !name.contains('<') && !refused(name))
         .chain(with_arguments.map(String::from));
     for name in argvs {
         let capture = Capture(std::rc::Rc::new(Captured::default()));

@@ -377,6 +377,8 @@ pub fn skills_command(args: &[String], cmd: &Cmd) -> Result<i32> {
             let file = folder.join("SKILL.md");
             let kept = |what: &str| format!("{what} Your text is kept in {}.", file.display());
             let text = skeleton(name);
+            // Only Unix sets the mode.
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut private = std::fs::DirBuilder::new();
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
