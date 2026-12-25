@@ -52,6 +52,9 @@ pub(super) struct Pty {
     pub session: Option<String>,
     pub created_at: i64,
     state: Mutex<State>,
+    /// The log says once for each shell that its programs could not be read ([`Pty::busy`]).
+    #[cfg(windows)]
+    unread: std::sync::Once,
     /// Moves on with each output and at the exit, for a read that waits.
     pub changed: watch::Sender<u64>,
 }
@@ -196,6 +199,8 @@ impl Pty {
                 used: Instant::now(),
                 resized: None,
             }),
+            #[cfg(windows)]
+            unread: std::sync::Once::new(),
             changed: watch::Sender::new(0),
         }
     }
@@ -352,7 +357,11 @@ impl Pty {
 
     /// Whether something still runs in the shell: its command, a job in the foreground (a dev server, a build), or, on
     /// Linux, a job in the background. A shell at its prompt with nothing started is not busy, and an ended one never
-    /// is. Elsewhere than unix it cannot tell, and says no.
+    /// is.
+    ///
+    /// On Windows it is a program that the shell started, in front of its prompt or behind it. What cannot be read there
+    /// counts as nothing: a busy shell keeps the service up, and a read that never works would do that for good. A loop
+    /// typed into the shell itself is not seen.
     pub(super) fn busy(&self) -> bool {
         if self.state().exited {
             return false;
@@ -370,7 +379,19 @@ impl Pty {
                 return true;
             }
         }
-        !session_members(pid).is_empty()
+        #[cfg(windows)]
+        {
+            nexus_process_tree::has_child(pid).unwrap_or_else(|error| {
+                self.unread.call_once(|| {
+                    eprintln!("nexus-workbench: shell {pid}: what runs cannot be read, so it is idle: {error}");
+                });
+                false
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            !session_members(pid).is_empty()
+        }
     }
 
     /// Closes the shell for the person: whoever follows it hears of it at once.
