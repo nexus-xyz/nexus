@@ -57,7 +57,7 @@ impl Client {
                 now != identity && !host.own_account().is_persons(&now, person)
             });
             let mut still_running = Vec::new();
-            let apply = || {
+            let mut apply = || {
                 let sign_in = || server.sign_in_account(&gateway, args.token.expose(), &org);
                 match someone_else {
                     true => without_agents(&server, &runtime, &mut still_running, sign_in),
@@ -90,7 +90,7 @@ impl Client {
             let host = server.local.as_ref();
             let kept = host.and_then(|host| host.own_account().kept().cloned());
             let mut still_running = Vec::new();
-            let apply = || without_agents(&server, &runtime, &mut still_running, || server.sign_out_account());
+            let mut apply = || without_agents(&server, &runtime, &mut still_running, || server.sign_out_account());
             let store_error = match kept {
                 Some(kept) => kept.end(apply),
                 None => apply().map_err(NotDone::Account).map(|()| None),
