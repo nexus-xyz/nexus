@@ -18,10 +18,14 @@ pub fn connect(config: Config, url: &str, tokio: &tokio::runtime::Handle) -> Res
 /// Connects to `url` and stays connected until every handle and subscription is gone.
 #[cfg(target_family = "wasm")]
 pub fn connect(config: Config, url: &str, cx: &gpui_kit::App) -> Client {
-    use nexus_protocol_client::transport::BrowserTransport;
+    connect_over(config, nexus_protocol_client::transport::BrowserTransport::new(url), cx)
+}
 
+/// As [`connect`], over `transport`, such as one that wraps the browser's socket.
+#[cfg(target_family = "wasm")]
+pub fn connect_over(config: Config, transport: impl nexus_protocol_client::Transport, cx: &gpui_kit::App) -> Client {
     let runtime = crate::GpuiRuntime::new(cx.background_executor().clone());
-    let (client, driver) = Client::new(config, BrowserTransport::new(url), runtime);
+    let (client, driver) = Client::new(config, transport, runtime);
     // The browser's socket belongs to the page's thread, so the driver runs there. It ends after the last handle.
     cx.foreground_executor().spawn(driver.run()).detach();
     client
