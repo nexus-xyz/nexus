@@ -202,7 +202,7 @@
     },
     {
       "name": "getProjectSettings",
-      "summary": "A project's name, whether it is pinned or archived, and its setup script.",
+      "summary": "A project's name, whether it is pinned or archived, its setup script, and what its agents share.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -220,7 +220,7 @@
     },
     {
       "name": "updateProject",
-      "summary": "Renames a project, pins it, archives it, or changes its setup script.",
+      "summary": "Renames a project, pins it, archives it, or changes its setup script or what its agents share.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -472,6 +472,226 @@
       },
       "answer": {
         "$ref": "#/$defs/SetScheduleWebhookAnswer"
+      }
+    },
+    {
+      "name": "watchSharedMemory",
+      "summary": "Whether shared memory is on, and the notes that the person's agents share on this computer, then each change.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": false,
+      "pushes": [
+        "sharedMemoryChanged",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
+      }
+    },
+    {
+      "name": "setSharedMemory",
+      "summary": "Turns shared memory on or off. The notes stay.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SetSharedMemoryArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "listNotes",
+      "summary": "The notes of a place, or the ones that match a search, in pages.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ListNotesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListNotesAnswer"
+      }
+    },
+    {
+      "name": "getNote",
+      "summary": "A note and its whole text.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/GetNoteArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/NoteAnswer"
+      }
+    },
+    {
+      "name": "listNoteRepositories",
+      "summary": "The repositories that have notes or a project.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListNoteRepositoriesAnswer"
+      }
+    },
+    {
+      "name": "addNote",
+      "summary": "Adds a note of the person's.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/AddNoteArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/NoteSaved"
+      }
+    },
+    {
+      "name": "changeNote",
+      "summary": "Puts another text in a note, moves it to another place, or copies it there.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ChangeNoteArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/NoteSaved"
+      }
+    },
+    {
+      "name": "deleteNotes",
+      "summary": "Deletes notes, all of them or none. There is no undo.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/DeleteNotesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "clearNotes",
+      "summary": "Deletes every note of a place, or every note. There is no undo.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ClearNotesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "moveNotes",
+      "summary": "Gives the notes of a repository to the repository that a folder is in.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/MoveNotesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/NoteCount"
+      }
+    },
+    {
+      "name": "importNotes",
+      "summary": "Copies the notes of an agent's own memory. A note from an earlier import gets its new text.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ImportNotesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/NoteCount"
+      }
+    },
+    {
+      "name": "exportNotes",
+      "summary": "Copies notes to an agent's own memory, or to a Markdown file.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ExportNotesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/NoteCount"
       }
     },
     {
@@ -2117,6 +2337,12 @@
       }
     },
     {
+      "name": "sharedMemoryChanged",
+      "payload": {
+        "$ref": "#/$defs/SharedMemoryChanged"
+      }
+    },
+    {
       "name": "sessionChanges",
       "payload": {
         "$ref": "#/$defs/SessionChanges"
@@ -2358,6 +2584,21 @@
       "meaning": "The action needs the person to confirm."
     },
     {
+      "code": "shared_memory_off",
+      "type": "invalid_request_error",
+      "meaning": "Shared memory is off on this computer. Turn it on first."
+    },
+    {
+      "code": "note_not_found",
+      "type": "not_found",
+      "meaning": "No such note in shared memory."
+    },
+    {
+      "code": "note_changed",
+      "type": "invalid_request_error",
+      "meaning": "The note changed after the person saw it. What is there now follows under `nexus`."
+    },
+    {
       "code": "action_not_found",
       "type": "not_found",
       "meaning": "This server offers no such app action."
@@ -2459,6 +2700,25 @@
         "confirm"
       ],
       "x-nexus-open": true
+    },
+    "AddNoteArgs": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "place": {
+          "$ref": "#/$defs/NotePlace"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "place",
+        "idempotencyKey"
+      ]
     },
     "AddProjectArgs": {
       "type": "object",
@@ -3761,6 +4021,30 @@
         "idempotencyKey"
       ]
     },
+    "ChangeNoteArgs": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string",
+          "description": "The version that the person saw."
+        },
+        "change": {
+          "$ref": "#/$defs/NoteChange"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "note",
+        "version",
+        "change",
+        "idempotencyKey"
+      ]
+    },
     "ChangePullRequestArgs": {
       "type": "object",
       "properties": {
@@ -4021,6 +4305,35 @@
         }
       },
       "description": "As in [`WorktreeCleanup`]."
+    },
+    "ClearNotesArgs": {
+      "type": "object",
+      "properties": {
+        "place": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotePlace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent: every note, and the files that do not read."
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many notes the person agreed to delete. Another number than there are gets `confirmation_required`, with\n`nexus.notes`: how many there are."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "count",
+        "idempotencyKey"
+      ]
     },
     "ClientFrame": {
       "anyOf": [
@@ -4523,6 +4836,25 @@
         "idempotencyKey"
       ]
     },
+    "DeleteNotesArgs": {
+      "type": "object",
+      "properties": {
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NoteVersion"
+          },
+          "description": "All of them go, or none. When any changed, `note_changed` has those under `nexus.changed`, as [`Note`]s, at most\n200 of them. A note that is gone already counts as deleted."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "notes",
+        "idempotencyKey"
+      ]
+    },
     "DeleteSessionAnswer": {
       "type": "object",
       "properties": {
@@ -4761,6 +5093,21 @@
       },
       "additionalProperties": true
     },
+    "ExportNotesArgs": {
+      "type": "object",
+      "properties": {
+        "to": {
+          "$ref": "#/$defs/NoteExport"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "to",
+        "idempotencyKey"
+      ]
+    },
     "Feature": {
       "type": "string",
       "enum": [
@@ -4801,7 +5148,8 @@
         "customAgents",
         "planAccount",
         "rewindFiles",
-        "messageDelivery"
+        "messageDelivery",
+        "sharedMemory"
       ],
       "x-nexus-open": true
     },
@@ -4985,6 +5333,17 @@
       },
       "required": [
         "name"
+      ]
+    },
+    "GetNoteArgs": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "note"
       ]
     },
     "GetProjectCommandsArgs": {
@@ -5597,6 +5956,29 @@
       ],
       "description": "One run of changed lines, with the lines around it. Line numbers start at 1."
     },
+    "ImportNotesArgs": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "`claude` or `codex`."
+        },
+        "folder": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its memory of the repository that this folder is in. Absent: its memory for all projects."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "idempotencyKey"
+      ]
+    },
     "InstallState": {
       "type": "string",
       "enum": [
@@ -5988,6 +6370,87 @@
       "required": [
         "agents"
       ]
+    },
+    "ListNoteRepositoriesAnswer": {
+      "type": "object",
+      "properties": {
+        "repositories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NoteRepository"
+          }
+        }
+      },
+      "required": [
+        "repositories"
+      ]
+    },
+    "ListNotesAnswer": {
+      "type": "object",
+      "properties": {
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Note"
+          },
+          "description": "The newest come first."
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many notes there are on all pages."
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "notes",
+        "total"
+      ]
+    },
+    "ListNotesArgs": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only the notes that have each of these words in their text, name or description, whatever the case."
+        },
+        "place": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotePlace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent: every place."
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `next` of the page before."
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The most notes in the page. The server can send fewer."
+        }
+      }
     },
     "ListOrgsAnswer": {
       "type": "object",
@@ -7150,6 +7613,26 @@
       ],
       "description": "One model of an agent."
     },
+    "MoveNotesArgs": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "folder",
+        "idempotencyKey"
+      ],
+      "description": "Gives every note of a repository to the one that `folder` is in, such as after the person moved the repository."
+    },
     "NewScheduleWebhook": {
       "type": "object",
       "properties": {
@@ -7165,6 +7648,334 @@
         "token"
       ],
       "description": "A webhook with its token. Only this answer has the token, so show it to the person now."
+    },
+    "Note": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string",
+          "description": "Differs after each change of the note. Send it with yours."
+        },
+        "preview": {
+          "type": "string",
+          "description": "The start of its first line."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Absent: it has no name of its own."
+        },
+        "place": {
+          "$ref": "#/$defs/NotePlace"
+        },
+        "placeName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The name of a repository's place, for people, such as `owner/repo`."
+        },
+        "savedBy": {
+          "$ref": "#/$defs/NoteAuthor"
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent that saved it, or that it was imported from."
+        },
+        "savedAt": {
+          "$ref": "#/$defs/Time",
+          "description": "An edit does not change it."
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "preview",
+        "place",
+        "savedBy",
+        "savedAt"
+      ],
+      "description": "A note, without its whole text: `getNote` has that."
+    },
+    "NoteAnswer": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "$ref": "#/$defs/Note"
+        },
+        "text": {
+          "type": "string"
+        },
+        "cut": {
+          "type": "boolean",
+          "description": "The text is too long for one answer, and this is its start. The server takes no edit of this note."
+        }
+      },
+      "required": [
+        "note",
+        "text"
+      ],
+      "description": "A note and its text. The error `note_changed` has it too, under `nexus.current`."
+    },
+    "NoteAuthor": {
+      "type": "string",
+      "enum": [
+        "person",
+        "agent",
+        "import"
+      ],
+      "x-nexus-open": true
+    },
+    "NoteChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "edit"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "description": "Puts another text in it."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "move"
+            },
+            "place": {
+              "$ref": "#/$defs/NotePlace"
+            }
+          },
+          "required": [
+            "kind",
+            "place"
+          ],
+          "description": "Keeps the note's id."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "copy"
+            },
+            "place": {
+              "$ref": "#/$defs/NotePlace"
+            }
+          },
+          "required": [
+            "kind",
+            "place"
+          ],
+          "description": "The answer has the id of the copy."
+        }
+      ]
+    },
+    "NoteCount": {
+      "type": "object",
+      "properties": {
+        "notes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "notes"
+      ],
+      "description": "How many notes the call moved, imported or exported."
+    },
+    "NoteExport": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "agent"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "folder": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "agent"
+          ],
+          "description": "Into an agent's own memory, as in [`ImportNotesArgs`]."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "file"
+            },
+            "path": {
+              "type": "string"
+            },
+            "place": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NotePlace"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Absent: every place."
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "description": "Into a Markdown file, by its full path. A file that is there is replaced."
+        }
+      ]
+    },
+    "NotePlace": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "everywhere"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "In every project."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "repository"
+            },
+            "repository": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "repository"
+          ],
+          "description": "In one repository: every checkout of it on the computer. The value is the server's own. Do not read or make it."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "folder"
+            },
+            "folder": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "folder"
+          ],
+          "description": "In the repository that this folder is in, by its full path. An app can send it, and no server does."
+        }
+      ],
+      "description": "Where a note counts."
+    },
+    "NoteRepository": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "description": "As in [`NotePlace::Repository`]."
+        },
+        "name": {
+          "type": "string",
+          "description": "For people, such as `owner/repo`."
+        },
+        "notes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "gone": {
+          "type": "boolean",
+          "description": "The repository is not on the computer any more, so no agent reads its notes. `moveNotes` gives them to another."
+        },
+        "folders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The folders of the projects in it."
+        }
+      },
+      "required": [
+        "repository",
+        "name",
+        "notes"
+      ],
+      "description": "A repository that has notes, or that a project of the computer is in."
+    },
+    "NoteSaved": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "note",
+        "version"
+      ],
+      "description": "The note that a change made, and its version now."
+    },
+    "NoteVersion": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "note",
+        "version"
+      ],
+      "description": "A note as the person saw it."
     },
     "OpenPrompt": {
       "type": "object",
@@ -7640,6 +8451,15 @@
       ],
       "description": "The commands as the server keeps them, with the space around each name and command taken off."
     },
+    "ProjectMemory": {
+      "type": "string",
+      "enum": [
+        "shared",
+        "repository",
+        "off"
+      ],
+      "x-nexus-open": true
+    },
     "ProjectSettings": {
       "type": "object",
       "properties": {
@@ -7659,6 +8479,17 @@
             "null"
           ],
           "description": "The shell script that runs in each new worktree of the project before the agent's first turn."
+        },
+        "sharedMemory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectMemory"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only from a server with the `sharedMemory` feature."
         }
       },
       "required": [
@@ -11091,6 +11922,71 @@
         "on"
       ]
     },
+    "SetSharedMemoryArgs": {
+      "type": "object",
+      "properties": {
+        "on": {
+          "type": "boolean"
+        },
+        "confirmed": {
+          "type": "boolean",
+          "description": "The person knows that agents stop using their notes. Without it, turning off with notes in the store gets\n`confirmation_required`, with `nexus.notes`: how many."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "on",
+        "idempotencyKey"
+      ]
+    },
+    "SharedMemoryChanged": {
+      "type": "object",
+      "properties": {
+        "reset": {
+          "type": "boolean",
+          "description": "Forget the notes of the earlier pushes: these are all of them."
+        },
+        "more": {
+          "type": "boolean",
+          "description": "The next push has more of the same change."
+        },
+        "on": {
+          "type": "boolean",
+          "description": "Whether shared memory is on. Off: agents neither read nor save notes, and `notes` is empty. The notes stay on\nthe computer."
+        },
+        "unreadable": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many note files on the computer do not read. No note here stands for them."
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Note"
+          },
+          "description": "Notes to add, or to put in the place of the ones with the same `id`. The newest come first."
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The ids of the notes that are gone."
+        }
+      },
+      "required": [
+        "reset",
+        "more",
+        "on",
+        "unreadable",
+        "notes",
+        "removed"
+      ],
+      "description": "`sharedMemoryChanged`: what changed since the last push, whoever changed it."
+    },
     "SideChat": {
       "type": "object",
       "properties": {
@@ -12642,6 +13538,17 @@
             "null"
           ],
           "description": "As in [`ProjectSettings::setup`]. A blank one takes the script away."
+        },
+        "sharedMemory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectMemory"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only for a server with the `sharedMemory` feature. The notes there are stay where they are."
         },
         "idempotencyKey": {
           "type": "string"

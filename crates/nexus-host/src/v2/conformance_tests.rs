@@ -343,6 +343,8 @@ impl Host {
             // A free port, so a schedule can have a webhook.
             trigger_port: Some(0),
             accounts: Some(root.path().join("accounts")),
+            // Never the notes of the person who runs the tests.
+            memory: Some(nexus_agent_memory::Store::new(root.path().join("memory"))),
             ..Config::default()
         };
         let workbench = Workbench::new(Store::in_memory().expect("store"), host.clone(), config).expect("workbench");
@@ -466,6 +468,11 @@ impl AsyncTarget for Host {
                 buffer: kept.as_u64().expect("a number") as usize,
                 ..shell_pty::Limits::default()
             }));
+        }
+        if let Some(notes) = &setup.notes {
+            // A cloud machine keeps no notes that an app can change.
+            self.signs_out();
+            super::shared_memory_tests::saves(self, notes);
         }
         for session in &setup.sessions {
             let row = &session.row;
@@ -592,6 +599,12 @@ impl AsyncTarget for Host {
             }
             // A watch finds it when it looks.
             tokio::time::advance(super::workspace::LOOK_EVERY).await;
+            return;
+        }
+        if let Some(note) = emit.get("note") {
+            super::shared_memory_tests::agent_writes(self, note);
+            // A watch finds it when it looks.
+            tokio::time::advance(super::shared_memory::LOOK_EVERY).await;
             return;
         }
         if let Some(print) = emit.get("print") {

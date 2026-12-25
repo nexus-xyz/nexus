@@ -22,6 +22,7 @@ use crate::related::*;
 use crate::requests::*;
 use crate::rewind::*;
 use crate::schedules::*;
+use crate::shared_memory::*;
 use crate::start::*;
 use crate::terminals::*;
 use crate::workspace::*;
@@ -161,6 +162,7 @@ const ENGINE_SETTINGS: Option<&str> = Some("engineSettings");
 const MCP_SERVERS: Option<&str> = Some("mcpServers");
 const SCHEDULES: Option<&str> = Some("schedules");
 const AGENTS: Option<&str> = Some("agents");
+const SHARED_MEMORY: Option<&str> = Some("sharedMemory");
 const AGENT_ACCOUNTS: Option<&str> = Some("agentAccounts");
 const CUSTOM_AGENTS: Option<&str> = Some("customAgents");
 const TERMINALS: Option<&str> = Some("terminals");
@@ -209,11 +211,11 @@ operations! {
     ListFolders = "listFolders" (ListFoldersArgs => ListFoldersAnswer) {
         scope: None, level: Internal, servers: Engine, feature: FOLDERS, changes_state: false, pushes: []
     }
-    /// A project's name, whether it is pinned or archived, and its setup script.
+    /// A project's name, whether it is pinned or archived, its setup script, and what its agents share.
     GetProjectSettings = "getProjectSettings" (GetProjectSettingsArgs => ProjectSettings) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: false, pushes: []
     }
-    /// Renames a project, pins it, archives it, or changes its setup script.
+    /// Renames a project, pins it, archives it, or changes its setup script or what its agents share.
     UpdateProject = "updateProject" (UpdateProjectArgs => ProjectSettings) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: true, pushes: []
     }
@@ -271,6 +273,55 @@ operations! {
     /// Turns a schedule's webhook on with a new token, or off.
     SetScheduleWebhook = "setScheduleWebhook" (SetScheduleWebhookArgs => SetScheduleWebhookAnswer) {
         scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: false, pushes: []
+    }
+    /// Whether shared memory is on, and the notes that the person's agents share on this computer, then each change.
+    WatchSharedMemory = "watchSharedMemory" (Empty => WatchAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: false,
+        pushes: ["sharedMemoryChanged", "lagged", "subscriptionEnded"]
+    }
+    /// Turns shared memory on or off. The notes stay.
+    SetSharedMemory = "setSharedMemory" (SetSharedMemoryArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: true, pushes: []
+    }
+    /// The notes of a place, or the ones that match a search, in pages.
+    ListNotes = "listNotes" (ListNotesArgs => ListNotesAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: false, pushes: []
+    }
+    /// A note and its whole text.
+    GetNote = "getNote" (GetNoteArgs => NoteAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: false, pushes: []
+    }
+    /// The repositories that have notes or a project.
+    ListNoteRepositories = "listNoteRepositories" (Empty => ListNoteRepositoriesAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: false, pushes: []
+    }
+    /// Adds a note of the person's.
+    AddNote = "addNote" (AddNoteArgs => NoteSaved) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: true, pushes: []
+    }
+    /// Puts another text in a note, moves it to another place, or copies it there.
+    ChangeNote = "changeNote" (ChangeNoteArgs => NoteSaved) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: true, pushes: []
+    }
+    /// Deletes notes, all of them or none. There is no undo.
+    DeleteNotes = "deleteNotes" (DeleteNotesArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: true, pushes: []
+    }
+    /// Deletes every note of a place, or every note. There is no undo.
+    ClearNotes = "clearNotes" (ClearNotesArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: true, pushes: []
+    }
+    /// Gives the notes of a repository to the repository that a folder is in.
+    MoveNotes = "moveNotes" (MoveNotesArgs => NoteCount) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: true, pushes: []
+    }
+    /// Copies the notes of an agent's own memory. A note from an earlier import gets its new text.
+    ImportNotes = "importNotes" (ImportNotesArgs => NoteCount) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: true, pushes: []
+    }
+    /// Copies notes to an agent's own memory, or to a Markdown file.
+    ExportNotes = "exportNotes" (ExportNotesArgs => NoteCount) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: true, pushes: []
     }
     /// Organizations and projects, then each change.
     WatchAccount = "watchAccount" (Empty => WatchAnswer) {
@@ -686,6 +737,7 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
     }),
     ("machinesChanged", |g| g.subschema_for::<MachinesChanged>()),
     ("agentsChanged", |g| g.subschema_for::<AgentsChanged>()),
+    ("sharedMemoryChanged", |g| g.subschema_for::<SharedMemoryChanged>()),
     ("sessionChanges", |g| g.subschema_for::<SessionChanges>()),
     ("terminalOutput", |g| g.subschema_for::<TerminalOutput>()),
     ("terminalExit", |g| g.subschema_for::<TerminalExit>()),

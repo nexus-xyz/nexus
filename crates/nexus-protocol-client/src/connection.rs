@@ -18,6 +18,7 @@ use nexus_protocol::machines::MachinesChanged;
 use nexus_protocol::projects::ProjectsChanged;
 use nexus_protocol::schedules::SchedulesChanged;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged};
+use nexus_protocol::shared_memory::SharedMemoryChanged;
 use nexus_protocol::terminals::TerminalPush;
 use nexus_protocol::wire::{Bytes, Seq, Time};
 use nexus_protocol::workspace::{SessionChanges, WatchSessionChangesArgs};
@@ -100,6 +101,9 @@ pub(crate) enum Subject {
     Agents {
         args: WatchAgentsArgs,
         items: Items<AgentsChanged>,
+    },
+    SharedMemory {
+        items: Items<SharedMemoryChanged>,
     },
     Changes {
         args: WatchSessionChangesArgs,

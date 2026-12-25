@@ -42,6 +42,10 @@ const ERROR_TYPES: Record<string, string> = {
   custom_agent_not_found: "not_found",
   custom_agent_exists: "invalid_request_error",
   review_changed: "invalid_request_error",
+  confirmation_required: "permission_error",
+  shared_memory_off: "invalid_request_error",
+  note_not_found: "not_found",
+  note_changed: "invalid_request_error",
 };
 
 export type Answer = { ok: JsonObject } | { error: JsonObject };

@@ -275,6 +275,17 @@ pub const CODES: &[CodeInfo] = &[
         "The action needs the person to confirm.",
     ),
     code(
+        "shared_memory_off",
+        "invalid_request_error",
+        "Shared memory is off on this computer. Turn it on first.",
+    ),
+    code("note_not_found", "not_found", "No such note in shared memory."),
+    code(
+        "note_changed",
+        "invalid_request_error",
+        "The note changed after the person saw it. What is there now follows under `nexus`.",
+    ),
+    code(
         "action_not_found",
         "not_found",
         "This server offers no such app action.",

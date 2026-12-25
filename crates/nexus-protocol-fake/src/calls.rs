@@ -38,6 +38,18 @@ const OFFERED: &[&str] = &[
     "declineCustomAgent",
     "revokeCustomAgent",
     "startCustomAgent",
+    "watchSharedMemory",
+    "listNotes",
+    "getNote",
+    "listNoteRepositories",
+    "setSharedMemory",
+    "addNote",
+    "changeNote",
+    "deleteNotes",
+    "clearNotes",
+    "moveNotes",
+    "importNotes",
+    "exportNotes",
     "listProjects",
     "watchProjects",
     "cloneProject",
@@ -121,6 +133,9 @@ const OFFERED: &[&str] = &[
     "listAgentInputs",
 ];
 
+/// The refusals that are no first answer: the same call can go well later.
+const AGAIN: &[&str] = &["invalid_request", "note_changed", "shared_memory_off"];
+
 /// The most events in one `sessionEvents` page, and the default page of `listSessionEvents`.
 const PAGE: usize = 100;
 
@@ -142,6 +157,8 @@ pub(crate) enum Effect {
     Schedules { sub: u32 },
     /// The first push of a new watch on the agents.
     WatchAgents { sub: u32 },
+    /// The first push of a new watch on the notes.
+    Notes { sub: u32 },
     /// The agents changed.
     Agents,
     /// The first pushes of a new watch on the list.
@@ -223,7 +240,7 @@ impl FakeServer {
         self.needs_computer(name, args)?;
         let answer = self.change(name, args, after);
         // An answer that names a missing argument is not a first answer: the app fixes the call and sends it again.
-        if !matches!(&answer, Err(error) if error.code == "invalid_request") {
+        if !matches!(&answer, Err(error) if AGAIN.contains(&error.code.as_str())) {
             let remembered = Remembered {
                 call: name.to_owned(),
                 args: rest,
@@ -261,6 +278,8 @@ impl FakeServer {
             "checkAgents" => self.check_agents(args, after),
             "listCustomAgents" => self.list_custom_agents(),
             "reviewCustomAgent" => self.review_custom_agent(args),
+            "watchSharedMemory" => self.watch_notes(args, after),
+            "listNotes" | "getNote" | "listNoteRepositories" => self.read_notes(name, args),
             "listSessions" => {
                 let args: ListSessionsArgs = parse(args)?;
                 self.has_within(&args.filter)?;
@@ -393,6 +412,8 @@ impl FakeServer {
                 });
                 Ok(json!({"turn": id, "queued": false}))
             }
+            "setSharedMemory" | "addNote" | "changeNote" | "deleteNotes" | "clearNotes" | "moveNotes"
+            | "importNotes" | "exportNotes" => self.change_notes(name, args),
             "changeTask" => self.change_task(args),
             "compactSession" => self.compact(args),
             "stopSessionSetup" => self.stop_setup(args),
@@ -747,6 +768,7 @@ impl FakeServer {
             Effect::MachineChanged(machine) => self.tell_machine(&machine),
             Effect::Schedules { sub } => self.start_schedules(sub),
             Effect::WatchAgents { sub } => self.start_agents(sub),
+            Effect::Notes { sub } => self.start_notes(sub),
             Effect::Agents => self.tell_agents(),
             Effect::List { sub, filter } => self.start_list(sub, filter),
             Effect::Interrupt(session) => self.interrupt(&session),
