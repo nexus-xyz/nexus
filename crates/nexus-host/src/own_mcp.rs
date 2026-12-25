@@ -27,12 +27,55 @@ pub(crate) struct OwnServers {
 }
 
 /// The store that keeps the values, for the service on the settings at `path`. On Linux it is the file beside the
-/// settings, as for every Nexus app there. This process never shows an unlock dialog.
-pub(crate) fn vault(path: &Path) -> Vault {
+/// settings, as for every Nexus app there. On Windows with the agent sandbox on it is a sealed file beside them
+/// ([`nexus_desktop_core::engine_vault`]), and an engine that cannot use it does not start. This process never shows an
+/// unlock dialog.
+pub(crate) fn vault(path: &Path) -> Result<Vault, String> {
     match Vault::native().unasked() {
-        Vault::File(_) => Vault::File(path.with_file_name("vault.json")),
-        other => other,
+        Vault::File(_) => Ok(Vault::File(path.with_file_name("vault.json"))),
+        #[cfg(windows)]
+        Vault::Os => sealed(path),
+        other => Ok(other),
     }
+}
+
+/// Whether the values are in a file beside the settings, whose folder the agent sandbox closes.
+pub(crate) fn beside_settings() -> bool {
+    cfg!(target_os = "linux")
+        || cfg!(windows)
+            && nexus_desktop_core::agent_sandbox::enabled()
+            && matches!(Vault::native(), Vault::Os | Vault::File(_))
+}
+
+/// With the sandbox off again, what is in the file stays in use: the person loses no value.
+#[cfg(windows)]
+fn sealed(path: &Path) -> Result<Vault, String> {
+    let named = std::env::var("NEXUS_DESKTOP_KEYCHAIN_SERVICE").ok();
+    sealed_as(path, named.as_deref(), nexus_desktop_core::agent_sandbox::enabled())
+}
+
+#[cfg(windows)]
+fn sealed_as(path: &Path, named: Option<&str>, sandbox: bool) -> Result<Vault, String> {
+    use nexus_desktop_core::agent_sandbox::Plan;
+    use nexus_desktop_core::engine_vault::{CredentialManager, EngineVault, FILE, own_name};
+
+    let file = path.with_file_name(FILE);
+    if !sandbox && !file.exists() {
+        return Ok(Vault::Os);
+    }
+    let name = own_name(named)?;
+    if let Some(folder) = file.parent().filter(|_| sandbox) {
+        nexus_client::config::create_private_dir(folder)
+            .map_err(|error| format!("Nexus could not make {}: {error}", folder.display()))?;
+        crate::agent_sandbox::close_folders(&Plan {
+            closed: vec![folder.to_path_buf()],
+            ..Plan::default()
+        })
+        .map_err(|error| error.to_string())?;
+    }
+    let seal = Box::new(nexus_desktop_core::sealed_vault::Dpapi);
+    let vault = EngineVault::open(file, seal, Box::new(CredentialManager { name }))?;
+    Ok(Vault::Engine(std::sync::Arc::new(vault)))
 }
 
 fn refused(param: &str, reason: impl Into<String>) -> ErrorObject {
@@ -208,5 +251,75 @@ fn shown(settings: &Settings, values: &Values) -> wire::McpServers {
     });
     wire::McpServers {
         servers: servers.collect(),
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use nexus_desktop_core::agent_sandbox::windows_command_line;
+
+    /// The real Credential Manager, on GitHub's Windows machine only: one entry that this test makes and deletes.
+    #[test]
+    fn a_restricted_agent_reads_no_saved_value() {
+        if std::env::var_os("GITHUB_ACTIONS").is_none() {
+            eprintln!("Skipped: it changes the real Credential Manager.");
+            return;
+        }
+        let name = format!("nexus.test.{}", uuid::Uuid::new_v4().simple());
+        let temp = tempfile::tempdir().expect("a folder");
+        let settings = temp.path().join("config").join("settings.json");
+        let store = CredentialManagerEntry(name.clone());
+        store.save("a value");
+
+        let off = sealed_as(&settings, Some(&name), false).expect("the sandbox is off");
+        assert!(matches!(off, Vault::Os) && store.is_there(), "nothing moves");
+
+        let vault = sealed_as(&settings, Some(&name), true).expect("the sealed store");
+        assert!(!store.is_there(), "the entry left Credential Manager");
+        vault.set("mcp-servers", "values").expect("save");
+        let file = settings.with_file_name(nexus_desktop_core::engine_vault::FILE);
+        assert!(file.is_file());
+        let line = windows_command_line(&[
+            std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into()),
+            "/d".into(),
+            "/c".into(),
+            "type".into(),
+            file.to_string_lossy().into_owned(),
+        ]);
+        let code = nexus_process_tree::restricted::run_restricted(line.as_ref()).expect("started");
+        assert_ne!(code, 0, "a restricted process read the file");
+
+        // The engine still reads it, also after the person turns the sandbox off.
+        for sandbox in [true, false] {
+            let again = sealed_as(&settings, Some(&name), sandbox).expect("open again");
+            assert_eq!(again.try_get(ACCOUNT), Ok(Some("a value".into())));
+            assert_eq!(again.try_get("mcp-servers"), Ok(Some("values".into())));
+        }
+        assert!(sealed_as(&settings, Some("xyz.nexus.desktop"), true).is_err());
+    }
+
+    const ACCOUNT: &str = "saved-before";
+
+    /// An entry under the engine's name. It goes with the test.
+    struct CredentialManagerEntry(String);
+
+    impl CredentialManagerEntry {
+        fn save(&self, secret: &str) {
+            use nexus_desktop_core::own_keychain::{OsStore, Store as _};
+            OsStore.write(&self.0, ACCOUNT, secret).expect("save an entry");
+        }
+
+        fn is_there(&self) -> bool {
+            use nexus_desktop_core::own_keychain::{OsStore, Store as _};
+            OsStore.read(&self.0, ACCOUNT).expect("read").is_some()
+        }
+    }
+
+    impl Drop for CredentialManagerEntry {
+        fn drop(&mut self) {
+            use nexus_desktop_core::own_keychain::{OsStore, Store as _};
+            let _ = OsStore.delete(&self.0, ACCOUNT);
+        }
     }
 }
