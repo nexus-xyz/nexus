@@ -268,6 +268,14 @@ async fn an_unused_shell_with_a_background_job_is_kept() {
     shells.close(&id).unwrap_or_else(|e| panic!("{e}"));
 }
 
+/// Windows can refuse to say what runs in a shell.
+#[test]
+fn a_shell_that_cannot_be_read_is_in_use() {
+    assert!(super::pty::in_use(1, Err(std::io::ErrorKind::PermissionDenied.into())));
+    assert!(super::pty::in_use(1, Ok(true)));
+    assert!(!super::pty::in_use(1, Ok(false)));
+}
+
 #[tokio::test]
 async fn an_unused_shell_running_its_command_is_kept() {
     let shells = shells(Limits::default());

@@ -239,7 +239,7 @@ impl State {
         let Some(pid) = self.pid.filter(|_| shell && !self.sandboxed) else {
             return false;
         };
-        self.foreground || !crate::shell_pty::session_members(pid).is_empty()
+        self.foreground || crate::shell_pty::runs_program(pid)
     }
 }
 
