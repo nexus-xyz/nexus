@@ -74,6 +74,7 @@ mod session_facts_tests;
 mod shared_memory;
 #[cfg(test)]
 mod shared_memory_tests;
+mod sign_in;
 #[cfg(test)]
 mod sign_in_tests;
 mod terminals;
@@ -293,6 +294,12 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     if mcp_servers::offered(server, peer).is_some() {
         ours.features.push(Feature::McpServers);
     }
+    if sign_in::offered(server, peer) {
+        ours.features.push(Feature::KeepSignIn);
+    }
+    if sign_in::has_fixed_gateway(server, peer) {
+        ours.features.push(Feature::FixedGateway);
+    }
     if agents::offered(server, peer) {
         ours.features.push(Feature::AgentAccounts);
     }
@@ -465,7 +472,7 @@ pub(crate) async fn serve<Si, St>(
                                     turn.comes().await;
                                     let runs = client.running.starts(&call);
                                     let (id, relists) = (call.id, terminals::relists(&call));
-                                    let frame = answered(id, client.command(call).await);
+                                    let frame = answered(id, nexus_task::boxed(|| client.command(call)).await);
                                     let _ = outbox.send(Out::answer(frame)).await;
                                     drop(runs);
                                     if let Some(session) = relists {
@@ -481,7 +488,7 @@ pub(crate) async fn serve<Si, St>(
                                         false => client.holds_for_ui(&call),
                                     };
                                     let id = call.id;
-                                    let frame = answered(id, client.answer(call).await);
+                                    let frame = answered(id, nexus_task::boxed(|| client.answer(call)).await);
                                     let _ = outbox.send(Out::answer(frame)).await;
                                     drop(runs);
                                 });

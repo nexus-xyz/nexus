@@ -1722,6 +1722,22 @@ fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
          machine and them."
     );
     assert_eq!(words::ended_text("Fix", End::Delete), "Deleted \u{201c}Fix\u{201d}");
+    let one = words::archive_question("Fix", 1, 0);
+    assert_eq!(one.title, "Archive \u{201c}Fix\u{201d}?");
+    assert_eq!(
+        one.text,
+        "This deletes its cloud machine and its conversation, for everyone. You can\u{2019}t undo it. Branches and pull \
+         requests stay on GitHub."
+    );
+    assert_eq!(one.action, "Archive and delete conversation");
+    let mixed = words::archive_question("Fix", 2, 1);
+    assert_eq!(mixed.title, "Archive 3 sessions?");
+    assert_eq!(
+        mixed.text,
+        "2 are cloud sessions. This deletes their cloud machines and their conversations, for everyone. You can\u{2019}t \
+         undo it. You can bring the other one back. Branches and pull requests stay on GitHub."
+    );
+    assert_eq!(mixed.action, "Archive and delete conversations");
     assert_eq!(words::counts_line((1, 2)), "1 session running, 2 asleep");
     assert_eq!(words::panel_tip("Asleep"), "Cloud · Asleep. Preview, share and watch");
     assert_eq!(words::panel_waiting("Asleep"), "Cloud is asleep");

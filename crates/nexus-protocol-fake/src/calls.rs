@@ -73,6 +73,7 @@ const OFFERED: &[&str] = &[
     "runSchedule",
     "setScheduleWebhook",
     "signInEngine",
+    "signOutEngine",
     "listSessions",
     "watchSessions",
     "getSession",
@@ -348,6 +349,7 @@ impl FakeServer {
             }
             "listProjects" => self.list_projects(args),
             "signInEngine" => sign_in(args),
+            "signOutEngine" => Ok(json!({})),
             "listSessionTools" => self.list_tools(args),
             "resolveSessionStart" => self.resolve_start(args),
             "answerUiRequest" => self.answer_request(args, after),
