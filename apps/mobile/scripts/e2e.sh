@@ -51,36 +51,61 @@ suite() {
   done
 }
 
-# THROWAWAY, not to merge: boots a fresh emulator again and again, until Maestro's driver dies before the first flow.
+# THROWAWAY, not to merge: starts Android again and again, until Maestro's driver dies before the first flow.
 [ "$platform" = ios ] && exit 0
+say() { echo "$(date +%T) $*" | tee -a "$out/hunt.txt"; }
+a() { timeout 25 adb "$@"; }
+# booted <seconds>: waits that long for Android to say it is up.
+booted() {
+  local end=$((SECONDS + $1))
+  while [ $SECONDS -lt $end ]; do
+    [ "$(timeout 8 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n')" = 1 ] && return 0
+    sleep 1
+  done
+  return 1
+}
+# again: the whole device, else only Android's own processes, else nothing (the driver alone starts again).
+way=reboot
+again() {
+  if [ $way = reboot ]; then
+    a reboot; sleep 8
+    booted 120 && return
+    say "no boot in 120 s after a reboot: $(a get-state 2>&1)"; way=framework
+  fi
+  if [ $way = framework ]; then
+    a root; sleep 3; a shell "setprop sys.boot_completed 0; stop; start"
+    booted 90 && return
+    say "Android did not start again in 90 s"; way=driver
+  fi
+}
 hunt() {
-  local end=$((SECONDS + 1700)) n=0 emu=/usr/local/lib/android/sdk/emulator/emulator dir
+  local end=$((SECONDS + 1380)) n=0 dir log began code s
   printf 'appId: com.android.settings\n---\n- pressKey: Home\n' > "$RUNNER_TEMP/first.yaml"
+  a shell cat /proc/sys/net/ipv4/ip_local_port_range /proc/version > "$out/device.txt"
   while [ $SECONDS -lt $end ]; do
     n=$((n + 1)); dir="$out/hunt-$n"; mkdir -p "$dir"
     if [ $n -gt 1 ]; then
-      adb emu kill; sleep 4
-      "$emu" -port 5554 -avd test -wipe-data -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none > /dev/null 2>&1 &
-      adb wait-for-device
-      until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do sleep 1; done
-      adb shell input keyevent 82
-      for s in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global $s 0.0; done
-      adb install -r "$RUNNER_TEMP/apk/app-debug.apk" > /dev/null
-      adb reverse tcp:8081 tcp:8081; adb reverse tcp:8787 tcp:8787
-      adb shell am set-debug-app --persistent com.android.chrome
+      again
+      a shell input keyevent 82
+      a install -r "$RUNNER_TEMP/apk/app-debug.apk" > /dev/null
+      a shell am set-debug-app --persistent com.android.chrome
     fi
-    adb shell cat /proc/sys/net/ipv4/ip_local_port_range /proc/version > "$dir/device.txt"
-    adb logcat -b main,system,crash,events -v threadtime > "$dir/device.log" 2>&1 &
-    local log=$! began=$SECONDS
-    # Work on the runner, as Metro's first bundle is in a real run.
-    local burn=(); for _ in 1 2 3; do (while :; do :; done) & burn+=($!); done
-    if maestro test --format junit --output "$dir/report.xml" "$RUNNER_TEMP/first.yaml" > "$dir/maestro.txt" 2>&1; then
-      echo "hunt $n: up after $((SECONDS - began)) s"; kill "${burn[@]}" $log; rm -r "$dir"
+    timeout 170 adb logcat -b main,system,crash,events -v threadtime > "$dir/device.log" 2>&1 &
+    log=$!; began=$SECONDS
+    # Work on the runner, as Metro's first bundle is in a real run. It ends by itself.
+    for s in 1 2 3; do timeout 40 sh -c 'while :; do :; done' & done
+    timeout 150 maestro test --format junit --output "$dir/report.xml" "$RUNNER_TEMP/first.yaml" > "$dir/maestro.txt" 2>&1; code=$?
+    kill $log 2>/dev/null
+    if [ $code = 0 ]; then
+      say "hunt $n ($way): up after $((SECONDS - began)) s"; rm -r "$dir"
     else
-      kill "${burn[@]}" $log; echo "hunt $n: FAILED after $((SECONDS - began)) s"; grep -hE "DeviceServerDied|did not start|Caused by" "$dir/report.xml" "$dir/maestro.txt" | sort -u | head -5
-      cp -r ~/.maestro/tests "$dir/maestro-tests"; failed=1
+      say "hunt $n ($way): FAILED, code $code, after $((SECONDS - began)) s"; failed=1
+      grep -hE "DeviceServerDied|did not start|Caused by" "$dir/report.xml" "$dir/maestro.txt" | sort -u | head -5
+      cp -r ~/.maestro/tests "$dir/maestro-tests"
     fi
+    sleep 1
   done
+  say "end: $n starts"
 }
 hunt
 exit "$failed"
