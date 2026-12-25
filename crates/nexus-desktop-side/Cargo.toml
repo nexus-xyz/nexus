@@ -37,7 +37,7 @@ tree-sitter-c-sharp = "=0.23.5"
 similar = "=2.7.0"
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+tokio = { version = "=1.55.0", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
 futures = "=0.3.34"
 file_watch = { package = "notify", version = "8", default-features = false, features = ["macos_fsevent"] }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
