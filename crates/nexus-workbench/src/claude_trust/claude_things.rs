@@ -150,6 +150,7 @@ impl Places {
                     extras.push(Extra {
                         role,
                         level: level.clone(),
+                        root: root.clone(),
                         path,
                         text,
                     });
@@ -178,6 +179,8 @@ pub(crate) enum Role {
 pub(crate) struct Extra {
     pub role: Role,
     level: PathBuf,
+    /// The `skills`, `agents` or `commands` folder it is in.
+    pub root: PathBuf,
     pub path: PathBuf,
     /// None: it cannot be read.
     pub text: Option<Vec<u8>>,
