@@ -62,7 +62,7 @@ chrono = { version = "=0.4.45", default-features = false, features = ["clock", "
 # Pinned to the desktop app's versions.
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
-tokio = { version = "=1.53.3", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "=1.55.0", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 futures = "=0.3.34"
 bytes.workspace = true
 aho-corasick = "=1.1.5"
@@ -80,7 +80,7 @@ zeroize = "=1.9.1"
 # The desktop app's version, so the lockfile gains no crate.
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Codex's own config.toml, read to hand a native session's fence to the person's MCP servers (src/agent_files.rs).
-toml = { version = "=1.1.8", default-features = false, features = ["std", "parse", "serde"] }
+toml = { version = "=1.2.0", default-features = false, features = ["std", "parse", "serde"] }
 tempfile = "=3.27.0"
 # Project memory (src/project_memory): the record of each write sent, and its note IDs. The workbench's versions.
 rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }
@@ -110,7 +110,7 @@ objc2-foundation = "0.3.2"
 
 [dev-dependencies]
 # Paused time: src/server.rs's write stall tests run their 30 seconds at once.
-tokio = { version = "=1.53.3", features = ["test-util"] }
+tokio = { version = "=1.55.0", features = ["test-util"] }
 # The protocol's scenarios act on a session with no agent process (src/v2/conformance_tests.rs).
 nexus-workbench = { path = "../nexus-workbench", features = ["core-test-support"] }
 
