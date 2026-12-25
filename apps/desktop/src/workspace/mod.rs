@@ -16,6 +16,7 @@ use nexus_desktop_composer::answer_footer;
 mod a11y_tree_tests;
 mod answer_links;
 mod api_keys_view;
+mod app_action_row;
 mod approval_keys;
 mod archive;
 mod artifact_picker;

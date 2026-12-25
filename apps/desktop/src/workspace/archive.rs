@@ -20,11 +20,11 @@ use nexus_workbench::app_actions::Notice as AppActionNotice;
 use nexus_workbench::crew_chips::{Crews, Session};
 use serde_json::{Value, json};
 
-use super::Workspace;
 use super::notice_host::NoticeDo;
 use super::overlay::OverlaySlot;
 use super::row_exit::{self, Leave};
 use super::runs::Runs;
+use super::{View, Workspace};
 use crate::cloud::words::End;
 
 type Answer = oneshot::Receiver<Result<Value, String>>;
@@ -170,6 +170,7 @@ impl Workspace {
             return;
         };
         let answer = runs.call("wb_app_action_undo", json!({ "threadId": thread_id, "token": token }));
+        let thread_id = thread_id.to_string();
         cx.spawn(async move |this, cx| {
             let failed = match answer.await {
                 Ok(Ok(_)) => None,
@@ -179,6 +180,12 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 if let Some(error) = failed {
                     this.show_notice(undo_failed_text(&error), None, notice::NOTICE, cx);
+                } else if let View::Code(view) = &mut this.view
+                    && view.id == thread_id
+                {
+                    // The transcript keeps no row for the person's undo: the open session's row reads "Undone" from
+                    // this (`app_action_row.rs`).
+                    view.undone_app_actions.insert(token);
                 }
                 this.refresh_code(cx);
                 cx.notify();
