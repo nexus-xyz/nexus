@@ -621,11 +621,23 @@ impl Workspace {
             return Ok(());
         };
         match action {
-            GitAction::Commit { message } => {
+            GitAction::Commit { message, files } => {
                 if changed.is_empty() {
                     return failed("nothing to commit, working tree clean");
                 }
-                let mine = |path: &String| within(path, &folder).is_some();
+                let asked = |path: &str| files.as_ref().is_none_or(|files| files.iter().any(|file| file == path));
+                let same = files
+                    .iter()
+                    .flatten()
+                    .find(|file| !changed.iter().any(|(one, _)| one.path == **file));
+                if let Some(file) = same {
+                    return failed(&format!("No change to commit in {file}."));
+                }
+                if files.as_ref().is_some_and(Vec::is_empty) {
+                    return failed("Pick at least one file to commit.");
+                }
+                let changed = changed.into_iter().filter(|(file, _)| asked(&file.path)).collect();
+                let mine = |path: &String| within(path, &folder).is_some_and(asked);
                 self.files.retain(|path, file| !mine(path) || file.now.is_some());
                 let files = self.files.iter_mut().filter(|(path, file)| mine(path) && !file.ignored);
                 for (_, file) in files {
