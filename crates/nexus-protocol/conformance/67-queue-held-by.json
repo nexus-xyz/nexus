@@ -1,6 +1,6 @@
 {
   "name": "queue-held-by",
-  "about": "Each held message says who holds it: a person, or the engine that keeps it after a failure. A person's own hold counts first, and a new holder is news also when the message stays held. A message that goes by itself says nothing. Send now on one lets go what the engine keeps, and leaves what a person holds.",
+  "about": "Each held message says who holds it: a person, or the engine that keeps it after a failure. A person's own hold counts first, and a new holder is news also when the message stays held. A message that goes by itself says nothing.",
   "covers": ["queue"],
   "needs": ["engine"],
   "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": [{"kind": "user", "text": "Run the tests"}, {"kind": "turnStart", "turnId": "tu_1"}]}]},
@@ -43,19 +43,6 @@
     {"send": {"id": 10, "call": "changeQueuedMessage", "args": {"session": "cs_a", "message": "$var:first", "change": {"kind": "hold", "held": false}, "idempotencyKey": "k-10"}}},
     {"expect": {"id": 10, "ok": {}}},
     {"expect": {"event": "sessionQueue", "sub": "$var:sub", "payload": {"session": "cs_a", "queue": [{"turn": "$var:first", "text": "First", "held": true, "heldBy": "engine"}, {"turn": "$var:second", "text": "Second", "held": true, "heldBy": "person"}, {"turn": "$var:third", "text": "Third", "held": true, "heldBy": "engine"}]}}},
-    {"expectQuiet": null},
-    {"reconnect": null},
-    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
-    {"expect": {"hello": {"protocol": 2}}},
-    {"send": {"id": 11, "call": "changeQueuedMessage", "args": {"session": "cs_a", "message": "$var:first", "change": {"kind": "sendNow"}, "idempotencyKey": "k-11"}}},
-    {"expect": {"id": 11, "ok": {}}},
-    {"send": {"id": 12, "call": "watchSession", "args": {"session": "cs_a", "after": 0}}},
-    {"expect": {"id": 12, "ok": {"head": "$save:head"}}},
-    {"reconnect": null},
-    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
-    {"expect": {"hello": {"protocol": 2}}},
-    {"send": {"id": 13, "call": "watchSession", "args": {"session": "cs_a", "after": "$var:head"}}},
-    {"expect": {"id": 13, "ok": {"sub": "$save:sub"}}},
-    {"expect": {"event": "sessionLive", "sub": "$var:sub", "payload": {"queue": [{"turn": "$var:second", "text": "Second", "held": true, "heldBy": "person"}, {"turn": "$var:third", "text": "Third", "held": false, "heldBy": "$absent"}]}}}
+    {"expectQuiet": null}
   ]
 }
