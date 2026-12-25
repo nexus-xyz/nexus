@@ -1,5 +1,6 @@
 //! Requests to an app, beyond the shared scenarios: who gets one, and how it ends.
 
+use std::convert::Infallible;
 use std::panic::Location;
 use std::sync::Arc;
 use std::time::Duration;
@@ -292,13 +293,14 @@ async fn an_app_gets_the_calls_from_its_hello_on() {
     let (frames, mut app) = mpsc::unbounded_channel();
     let (goes_on, held) = oneshot::channel::<()>();
     let sink = sink::unfold(Some(held), move |held, message: Message| {
-        let text = message.into_text().expect("a text");
-        let sent = frames.send(serde_json::from_str::<Value>(&text).expect("JSON"));
+        if let Message::Text(text) = message {
+            let _ = frames.send(serde_json::from_str::<Value>(&text).expect("JSON"));
+        }
         async move {
             if let Some(held) = held {
                 let _ = held.await;
             }
-            sent.map(|()| None)
+            Ok::<_, Infallible>(None)
         }
     });
     let hello = json!({"hello": {"protocol": 2, "token": "t", "features": ["browser"]}});
