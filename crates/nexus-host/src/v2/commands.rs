@@ -491,6 +491,10 @@ impl Client {
         if name == ops::ChangeMcpServer::INFO.name {
             super::mcp_servers::without_values(&mut args);
         }
+        // The notes can change between two tries of one start.
+        if name == ops::CreateSession::INFO.name {
+            args.remove("notes");
+        }
         let run = async {
             let answer = self.run(call).await;
             let keep = answer.as_ref().err().is_none_or(is_first_answer);
@@ -506,7 +510,13 @@ impl Client {
         }
     }
 
+    /// Whether this host has `session`, and the call can work on it. A session on an agent of the person's own takes the
+    /// calls of [`super::own_sessions`] alone.
     pub(super) async fn held(&self, session: &str) -> Answer<()> {
+        if self.is_own_session(session).await? {
+            let message = "This call does nothing for a session on an agent of the person's own.";
+            return Err(ErrorObject::new("invalid_request", message).with_param("session"));
+        }
         let id = session.to_owned();
         read(self.workbench(), move |workbench| {
             match workbench.holds_session(&id).map_err(failed)? {
@@ -529,6 +539,9 @@ impl Client {
     }
 
     async fn run(&self, call: Call) -> Answer {
+        if let Some(answer) = self.on_own_session(&call).await {
+            return answer;
+        }
         let api = &self.server.api;
         let done = Empty {};
         match call.call.as_str() {

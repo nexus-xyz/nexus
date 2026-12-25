@@ -24,6 +24,17 @@ pub struct CustomAgent {
     pub problem: Option<String>,
 }
 
+/// The agent of the person's own that a session runs on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionCustomAgent {
+    /// As in `listCustomAgents`. An agent that is not there any more was revoked: its sessions stay readable, and take
+    /// no message.
+    pub id: String,
+    /// Absent: the server cannot read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ReviewCustomAgentArgs {
     /// The `id` of a session's request with the kind `customAgent`.

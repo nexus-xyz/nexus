@@ -4,6 +4,7 @@
 //! Only a client on this computer has them, as the app actions: the notes are the person's own. An agent keeps to the
 //! notes of its session, through its own tools. A server has no store, and a cloud machine has a copy that nobody edits.
 
+mod for_cloud;
 mod told;
 
 use std::path::{Path, PathBuf};
@@ -36,6 +37,7 @@ pub(super) const READS: &[&str] = &[
     ops::ListNotes::INFO.name,
     ops::GetNote::INFO.name,
     ops::ListNoteRepositories::INFO.name,
+    ops::ReadNotesForCloud::INFO.name,
 ];
 
 pub(super) const COMMANDS: &[&str] = &[
@@ -373,6 +375,13 @@ impl Client {
             let GetNoteArgs { note } = args::<ops::GetNote>(call.args)?;
             let note = read(self.workbench(), move |_| Ok(whole(&find(&store, &note)?)));
             return ok::<ops::GetNote>(&note.await?);
+        }
+        if call.call == ops::ReadNotesForCloud::INFO.name {
+            let args = args::<ops::ReadNotesForCloud>(call.args)?;
+            let notes = read(self.workbench(), move |workbench| {
+                for_cloud::read(&store, workbench, &args)
+            });
+            return ok::<ops::ReadNotesForCloud>(&notes.await?);
         }
         let Empty {} = args::<ops::ListNoteRepositories>(call.args)?;
         let repositories = read(self.workbench(), move |workbench| repositories(&store, workbench)).await?;

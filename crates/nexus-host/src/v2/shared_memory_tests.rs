@@ -218,3 +218,53 @@ fn a_refused_change_leaves_no_answer_behind() {
         assert_eq!(done["ok"]["note"], seen.id.to_string(), "{done}");
     });
 }
+
+/// A cloud session gets what a session of the project gets here. When two projects have the repository, the one that
+/// shares less counts, so no note goes that the person kept back.
+#[test]
+fn the_notes_for_a_cloud_session_follow_the_projects_on_its_repository() {
+    on_a_still_clock(async {
+        let mut host = on().await;
+        let mut projects = Vec::new();
+        for name in ["one", "two"] {
+            let folder = repository(&root(&host).join(name));
+            let mut git = nexus_workbench::process::command("git");
+            let origin = ["remote", "add", "origin", "git@example.com:o/r.git"];
+            assert!(git.args(origin).current_dir(&folder).status().expect("git").success());
+            let added = json!({"folder": text(&folder), "picked": true, "idempotencyKey": name});
+            let added = call(&mut host, "addProject", added).await;
+            projects.push(added["ok"]["project"]["id"].clone());
+        }
+        save(&host, Scope::Shared, "Everywhere");
+        save(&host, Scope::Repository("remote:example.com/o/r".into()), "Here");
+        let imported = Source::Native {
+            agent: "claude".into(),
+            profile: "/home/ada/.claude".into(),
+            file: "/home/ada/.claude/notes.md".into(),
+        };
+        let imported = store(&host).remember(Scope::Shared, imported, "Imported");
+        imported.expect("saved");
+
+        for (chosen, goes) in [
+            (["shared", "shared"], vec!["Here", "Imported", "Everywhere"]),
+            (["repository", "shared"], vec!["Here"]),
+            (["shared", "repository"], vec!["Here"]),
+            (["repository", "off"], vec![]),
+        ] {
+            for (project, choice) in projects.iter().zip(chosen) {
+                let key = format!("{project}{chosen:?}");
+                let update = json!({"project": project, "sharedMemory": choice, "idempotencyKey": key});
+                assert!(call(&mut host, "updateProject", update).await["ok"].is_object());
+            }
+            let asked = json!({"repository": "https://example.com/o/r"});
+            let answer = call(&mut host, "readNotesForCloud", asked).await;
+            let notes = answer["ok"]["notes"].as_array().expect("notes").clone();
+            let texts: Vec<&str> = notes.iter().filter_map(|note| note["text"].as_str()).collect();
+            assert_eq!(texts, goes, "{chosen:?}: {answer}");
+            assert!(
+                !answer.to_string().contains("/home/ada"),
+                "a path of this computer: {answer}"
+            );
+        }
+    });
+}

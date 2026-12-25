@@ -139,6 +139,7 @@ The server answers:
   only the service on a person's computer does.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
 - An engine lists `folders` when it offers `listFolders`.
+- A server lists `startNotes` when `createSession` takes `notes`. Another server ignores them.
 - An engine lists `sharedMemory` when it offers `watchSharedMemory`, the operations on notes, and `sharedMemory` in the
   settings of a project. See [Shared memory](#shared-memory).
 - A server lists `projects` when it offers `watchProjects`, sends the optional facts of a project and takes `archived` in
@@ -239,6 +240,7 @@ Internal is for Nexus apps only, and a third-party token gets `client_scope`.
 A call that changes state takes `idempotencyKey` in `args`, a string the app makes.
 The same key with the same arguments gets the first answer again.
 The same key with other arguments gets `idempotency_key_reused`.
+The `notes` of `createSession` do not count: with other notes, it is the same start, which keeps its first notes.
 `note_changed` and `shared_memory_off` are no first answer: the same call with the same key runs again.
 
 The Scope column names the OAuth scope that a third-party token needs.
@@ -279,6 +281,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `listNotes` | The notes of a place, or the ones that match a search, in pages. | engine | none | internal |
 | `getNote` | A note and its whole text. | engine | none | internal |
 | `listNoteRepositories` | The repositories that have notes or a project. | engine | none | internal |
+| `readNotesForCloud` | The notes that a new cloud session may read, for `createSession`. The person's own notes never are among them. | engine | none | internal |
 | `addNote` | Adds a note of the person's. | engine | none | internal |
 | `changeNote` | Puts another text in a note, moves it to another place, or copies it there. | engine | none | internal |
 | `deleteNotes` | Deletes notes, all of them or none. There is no undo. | engine | none | internal |
@@ -1107,8 +1110,22 @@ An agent proposes such a program with its app tools, and only in a turn that the
   in. With nobody signed in, or while the engine cannot ask Gateway who it is, every call gets
   `custom_agents_unavailable`.
 - `startCustomAgent` starts a session on an approved agent, in the folder of a `project`, and answers its id.
+  Only an app that lists `customAgents` sees the session. For any other app it is not there.
 - `revokeCustomAgent` takes the approval back. No new session starts from then on, and the running ones stop.
 - An approval holds for the program's path and its arguments. A new file at the same path keeps it.
+
+An app reads and steers such a session as any other. It is in the lists, and `watchSession` sends its log, its text, its
+prompts and its queue. Its row has `agent` `acp`, and `customAgent` with the agent's `id` and `name`.
+
+- It takes `getSession`, `listSessionEvents`, `getTurn`, `sendSessionMessage`, `interruptSession`, `stopSession`,
+  `answerSessionPrompt`, `updateSession` and `deleteSession`. Any other call on it gets `invalid_request`.
+- A message is text alone. A prompt takes `allow` or `deny` alone.
+  `updateSession` takes `title`, `name`, `archived` and `pinned`.
+- `interruptSession` ends the turn that runs, and the next message that waits then starts. No message is `held`.
+- The messages that wait are in the agent's process alone. When the process ends, they are gone, and `getTurn` answers
+  `turn_not_found` for them. `stopSession`, a revoke and a sign-out end it.
+- After a revoke the session stays readable, and takes no message.
+- The lists have these sessions once the engine knows who is signed in. They can come a moment after the first list.
 
 ## Workspace
 
@@ -1294,6 +1311,24 @@ An agent can change a note while the person reads it:
 Only the app's own service offers these operations, and only to a client on the same computer.
 They are the person's own notes: a guest, a third-party app through Gateway and an agent's token get `unknown_call` or
 no connection. An agent uses the tools of its session.
+
+### Notes for a cloud session
+
+A cloud session does not see the person's computer. So an app sends a copy of the notes with the start:
+
+1. Call `readNotesForCloud` on the person's own engine, with the hosted URL of the session's `repository`.
+2. Send the whole answer as `notes` in `createSession`, to a server with the `startNotes` feature.
+
+- The engine picks the notes: the ones of that repository, then the ones that agents share in every project.
+  The person's own notes never go. Neither do the notes of another repository.
+- It follows `sharedMemory` of the project on that repository. With shared memory off, `notes` is empty.
+- At most 100 notes go, with at most 32 KiB of text. `leftOut` counts the others.
+  A server refuses more with `invalid_request` and `param` `notes`, and nothing starts.
+- Read them at each start, so the session gets what is true then. Tell the person that these notes go along.
+- When you send a start again with its key, the notes can be other ones by then. The session keeps the first ones.
+- The session reads the notes. Version 2 has no operation that brings back what its agents write.
+- Notes never stop a start. If the engine answers an error, or has no `readNotesForCloud`, start without them.
+  A session on an older machine also starts without them.
 
 ## App actions
 
@@ -1494,8 +1529,8 @@ An error is the object that Gateway's REST API returns under `error`:
 - Starting a session on a person's computer from another device.
 - Isolated environments for agents, and batch jobs across machines.
   Version 2 leaves room: `where.kind` is open, rows carry `parent`, and a new feature can add operations.
-- Notes that go with a cloud session. Its start needs a word for the notes that the person agrees to send, by id and
-  version. The machine needs to say which notes it got, and what its agents wrote there.
+- What a cloud session does with the notes it got. The machine needs to say which notes it has, and what its agents
+  wrote there.
 - The memory of a project that people share. It needs a store on Gateway, with an author for each note. It also needs
   rules for who can read, change and delete a note.
 - Worktrees, project settings, pull request links, voice and presence.
