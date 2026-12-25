@@ -1,7 +1,5 @@
 //! The `ownSessionWorktrees` operation. No other app runs on the fake's computer, and each session it has owns its folder.
 
-use std::path::Path;
-
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::own_worktrees::{
     LeftToTheOther, OtherAppsPart, OwnSessionWorktreesAnswer, OwnSessionWorktreesArgs,
@@ -10,11 +8,12 @@ use serde_json::{Value, json};
 
 use crate::FakeServer;
 use crate::calls::{Answer, parse};
+use crate::own_computer::FOLDER;
 
 impl FakeServer {
     pub(crate) fn own_session_worktrees(&self, args: &Value) -> Answer {
         let args: OwnSessionWorktreesArgs = parse(args)?;
-        if !Path::new(&args.other_data).has_root() {
+        if args.other_data != FOLDER {
             let error = ErrorObject::new("invalid_request", "There is no such folder on this computer.");
             return Err(error.with_param("otherData"));
         }
