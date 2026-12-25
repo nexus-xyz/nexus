@@ -1,9 +1,17 @@
-//! The repositories of the projects of the organization that the person is signed in to. They are trusted with no
-//! question, for as long as the person is signed in to that organization.
+//! The organization's own repositories: they are trusted with no question, for as long as the person is signed in to
+//! that organization.
 //!
-//! The list is Gateway's own answer, read here. A link between a folder and a project (`project_links`) is no proof:
-//! an agent can make one. A person's own projects are left out, as the organization does not answer for them.
+//! A repository counts when both of these are true. Each is Gateway's own answer, read here:
+//!
+//! - It is in an open project of the organization. A person's own projects are left out, as the organization does not
+//!   answer for them.
+//! - It belongs to a GitHub account that the organization itself connected with its GitHub App. A project can name a
+//!   repository of somebody else, and that one gets the question like any other.
+//!
+//! The two are matched on GitHub's number for the repository, never on its name: a name can move to another owner. A
+//! link between a folder and a project (`project_links`) is no proof, as an agent can make one.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use nexus_client::error::Error;
@@ -39,9 +47,14 @@ async fn refresh(workbench: &Workbench) {
     if matches!(read_at, Ok(Some(at)) if crate::now_ms() - at < FRESH_MS) {
         return;
     }
-    let read = tokio::time::timeout(WAIT, gateway.get(nexus_client::projects::LIST)).await;
-    let names = match read {
-        Ok(Ok(list)) => names(&list),
+    let read = async {
+        tokio::try_join!(
+            gateway.get(nexus_client::projects::LIST),
+            gateway.get(nexus_client::projects::LINKED_REPOS)
+        )
+    };
+    let names = match tokio::time::timeout(WAIT, read).await {
+        Ok(Ok((projects, linked))) => names(&projects, &linked),
         Ok(Err(Error::Core(error))) if matches!(error.status, 401 | 403 | 404) => Some(Vec::new()),
         _ => None,
     };
@@ -54,15 +67,40 @@ async fn refresh(workbench: &Workbench) {
     }
 }
 
-/// The repositories in Gateway's list of projects, as a remote names them. None: it is no such list.
-fn names(list: &Value) -> Option<Vec<String>> {
-    let projects = list.get("data")?.as_array()?;
+/// The organization's repositories, as a remote names them, from Gateway's list of `projects` and its list of the
+/// repositories that the organization `linked`. None: one of the two is no such list.
+fn names(projects: &Value, linked: &Value) -> Option<Vec<String>> {
+    let projects = projects.get("data")?.as_array()?;
+    let owned = owned(linked)?;
     let open = projects.iter().filter(|project| {
         project["ownerKind"].as_str() != Some("person") && project.get("archivedAt").is_none_or(Value::is_null)
     });
     let repositories = open.flat_map(|project| project["repos"].as_array().into_iter().flatten());
-    let names = repositories.filter_map(|repository| repository["fullName"].as_str());
+    let numbers = repositories.filter_map(|repository| repository["repoKey"].as_str()?.strip_prefix("github:"));
+    // The project's own name for it is from the day it was added. The linked one follows a rename.
+    let names = numbers.filter_map(|number| owned.get(number));
     Some(names.map(|name| format!("github.com/{name}").to_lowercase()).collect())
+}
+
+/// The full names of the linked repositories that belong to the account whose installation lists them, by GitHub's
+/// number. An installation can also list a repository that has since moved to another owner.
+fn owned(linked: &Value) -> Option<HashMap<&str, &str>> {
+    let accounts: HashMap<&str, &str> = linked
+        .get("installations")?
+        .as_array()?
+        .iter()
+        .filter_map(|installation| Some((installation["id"].as_str()?, installation["account"].as_str()?)))
+        .collect();
+    let repositories = linked.get("repositories")?.as_array()?.iter();
+    let owned = repositories.filter_map(|repository| {
+        // `<installation>:<GitHub's number>`.
+        let (installation, number) = repository["id"].as_str()?.split_once(':')?;
+        let name = repository["fullName"].as_str()?;
+        let (owner, _) = name.split_once('/')?;
+        let account = accounts.get(installation)?;
+        owner.eq_ignore_ascii_case(account).then_some((number, name))
+    });
+    Some(owned.collect())
 }
 
 #[cfg(test)]
