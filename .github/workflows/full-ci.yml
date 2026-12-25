@@ -18,21 +18,21 @@ permissions: {}
 jobs:
   crates:
     name: full-ci
-    if: ${{ github.event.label.name == 'full-ci' && github.event.pull_request.draft }}
+    if: ${{ github.event.label.name == 'question' && github.event.pull_request.draft }}
     permissions: { contents: read, actions: read, pull-requests: read }
     uses: ./.github/workflows/crates.yml
   cli:
     name: full-ci
-    if: ${{ github.event.label.name == 'full-ci' && github.event.pull_request.draft }}
+    if: ${{ github.event.label.name == 'question' && github.event.pull_request.draft }}
     permissions: { contents: read, actions: read, pull-requests: read }
     uses: ./.github/workflows/cli.yml
   desktop:
     name: full-ci
-    if: ${{ github.event.label.name == 'full-ci' && github.event.pull_request.draft }}
+    if: ${{ github.event.label.name == 'question' && github.event.pull_request.draft }}
     permissions: { contents: read, actions: read, pull-requests: read }
     uses: ./.github/workflows/desktop.yml
   web:
     name: full-ci
-    if: ${{ github.event.label.name == 'full-ci' && github.event.pull_request.draft }}
+    if: ${{ github.event.label.name == 'question' && github.event.pull_request.draft }}
     permissions: { contents: read, actions: read, pull-requests: read }
     uses: ./.github/workflows/web.yml
