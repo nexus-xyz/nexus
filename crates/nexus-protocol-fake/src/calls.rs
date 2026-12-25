@@ -114,6 +114,8 @@ const OFFERED: &[&str] = &[
     "getPullRequest",
     "changePullRequest",
     "mergePullRequest",
+    "watchPullRequests",
+    "changePullRequestWatch",
     "getProjectCommands",
     "setProjectCommands",
     "changeTask",
@@ -164,6 +166,8 @@ pub(crate) enum Effect {
     Agents,
     /// The first pushes of a new watch on the list.
     List { sub: u32, filter: WatchSessionsArgs },
+    /// The first push of a watch on every session's pull requests.
+    PullRequests { sub: u32 },
     /// The session's turn stops.
     Interrupt(String),
     /// The next message that waits starts, when no turn runs.
@@ -336,6 +340,11 @@ impl FakeServer {
             "answerUiRequest" => self.answer_request(args, after),
             "getSessionPullRequests" => self.pull_requests(args),
             "getPullRequest" => self.pull_request(args),
+            "watchPullRequests" => {
+                let sub = self.new_sub()?;
+                after.push(Effect::PullRequests { sub });
+                Ok(json!({"sub": sub}))
+            }
             "getProjectCommands" => self.commands(args),
             "readTaskOutput" => self.task_output(args),
             "getSessionConnection" => self.session_connection(args),
@@ -614,6 +623,7 @@ impl FakeServer {
             "changeSessionPullRequests" => self.change_pull_requests(args),
             "changePullRequest" => self.change_pull_request(args),
             "mergePullRequest" => self.merge_pull_request(args),
+            "changePullRequestWatch" => self.change_pull_request_watch(args),
             "setProjectCommands" => self.set_commands(args),
             _ => self.change_workspace(name, args, after),
         }
@@ -776,6 +786,7 @@ impl FakeServer {
             Effect::Notes { sub } => self.start_notes(sub),
             Effect::Agents => self.tell_agents(),
             Effect::List { sub, filter } => self.start_list(sub, filter),
+            Effect::PullRequests { sub } => self.start_pull_requests(sub),
             Effect::Interrupt(session) => self.interrupt(&session),
             Effect::RunQueue(session) => self.run_queue(&session),
             Effect::Delete { session } => {

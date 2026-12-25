@@ -6,7 +6,7 @@ import { changeAgentWork, readAgentWork } from "./fake-agent-work";
 import { FakeEngineSettings } from "./fake-engine-settings";
 import { FakeAgents, ownComputer } from "./fake-agents";
 import { FakeCustomAgents } from "./fake-custom-agents";
-import { FakeCodeHost } from "./fake-pull-requests";
+import { FakeCodeHost, watchPushes } from "./fake-pull-requests";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { FakeMachines } from "./fake-machines";
 import { FakeProjects, projectsChange, type Told } from "./fake-projects";
@@ -116,6 +116,8 @@ const INTERNAL = new Set([
   "getPullRequest",
   "changePullRequest",
   "mergePullRequest",
+  "watchPullRequests",
+  "changePullRequestWatch",
   "getProjectCommands",
   "setProjectCommands",
   "changeTask",
@@ -201,6 +203,7 @@ const CHANGES_STATE = new Set([
   "changeSessionPullRequests",
   "changePullRequest",
   "mergePullRequest",
+  "changePullRequestWatch",
   "setProjectCommands",
   "changeTask",
   "compactSession",
@@ -315,6 +318,8 @@ const REQUIRED: Record<string, string[]> = {
   getPullRequest: ["session"],
   changePullRequest: ["session", "url", "change"],
   mergePullRequest: ["session", "url", "head", "how", "method"],
+  watchPullRequests: [],
+  changePullRequestWatch: ["session", "change"],
   getProjectCommands: [],
   setProjectCommands: ["commands"],
   changeTask: ["session", "change"],
@@ -485,6 +490,7 @@ interface Watch {
     | { kind: "notes"; told: ToldNotes }
     | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
+    | { kind: "pullRequests"; sent: Map<string, JsonObject> }
     | ({ kind: "sessions" } & ListWatch);
   /** The last seq the app has read on this subscription. */
   read: number;
@@ -796,7 +802,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch"],
       limits: this.limits,
       now: this.now(),
     };
@@ -937,6 +943,16 @@ export class FakeServer implements Target {
           this.app.watches.set(sub, { session: "", follows: { kind: "projects", told }, read: 0 });
           const all = projectsChange({ projects: new Map(), clones: new Map() }, told, true);
           if (all) this.sendTo(sub, "projectsChanged", all);
+        });
+        return { sub };
+      }
+      case "watchPullRequests": {
+        const sub = this.newSub();
+        after.push(() => {
+          const sent = this.codeHost.watched(this.sessions);
+          this.app.watches.set(sub, { session: "", follows: { kind: "pullRequests", sent }, read: 0 });
+          const all = { reset: true, more: false, sessions: [...sent.values()], removed: [] };
+          this.sendTo(sub, "pullRequestsChanged", all);
         });
         return { sub };
       }
@@ -1112,6 +1128,8 @@ export class FakeServer implements Target {
         return this.codeHost.change(session, args);
       case "mergePullRequest":
         return this.codeHost.merge(session, args);
+      case "changePullRequestWatch":
+        return this.codeHost.changeWatch(String(args.session), session, args.change as JsonObject);
       case "writeSessionUpload": {
         const bytes = this.uploads.of(args);
         const sha256 = session.workspace.write(String(args.path), bytes, args.baseSha256, Infinity);
@@ -1733,6 +1751,12 @@ export class FakeServer implements Target {
         if (follows.kind !== "sessions") continue;
         const change = listChange(follows, this.rows(follows.filter));
         if (change) this.sendTo(sub, "sessionsChanged", change);
+      }
+      for (const [sub, { follows }] of [...this.app.watches]) {
+        if (follows.kind !== "pullRequests") continue;
+        const now = this.codeHost.watched(this.sessions);
+        for (const { event, payload } of watchPushes(follows.sent, now)) this.sendTo(sub, event, payload);
+        follows.sent = now;
       }
     });
   }

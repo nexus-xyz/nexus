@@ -204,6 +204,9 @@ export class ClientTarget implements Target {
       case "watchProjects":
         subscription.watch = client.watchProjects(named(LISTS[call]));
         return;
+      case "watchPullRequests":
+        subscription.watch = client.watchPullRequests(take);
+        return;
       case "watchSchedules":
         subscription.watch = client.watchSchedules(named(LISTS[call]));
         return;

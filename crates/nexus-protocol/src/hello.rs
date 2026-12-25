@@ -105,6 +105,7 @@ open_enum! {
         Projects = "projects",
         NoProject = "noProject",
         PullRequests = "pullRequests",
+        PullRequestWatch = "pullRequestWatch",
         DeleteFile = "deleteFile",
         Machines = "machines",
         EngineSettings = "engineSettings",

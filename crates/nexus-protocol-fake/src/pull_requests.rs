@@ -1,14 +1,17 @@
 //! The `pullRequests` operations. The fake's code host has every pull request that is linked to a session: an open one
-//! with a check that passed and one review thread, which a squash merges.
+//! with a check that passed and one review thread, which a squash merges. Its watch looks after every call.
+
+use std::collections::BTreeMap;
 
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::pull_requests::{
-    ChangePullRequestArgs, GetPullRequestArgs, MergeHow, MergeMethod, MergePullRequestArgs, PullRequestChange,
+    ChangePullRequestArgs, ChangePullRequestWatchArgs, GetPullRequestArgs, MergeHow, MergeMethod, MergePullRequestArgs,
+    PullRequestChange, WatchChange,
 };
 use serde_json::{Value, json};
 
-use crate::FakeServer;
 use crate::calls::{Answer, parse};
+use crate::{FakeServer, Follows, Watch};
 
 const HEAD: &str = "c0ffee1";
 const THREAD: &str = "th_1";
@@ -143,4 +146,108 @@ impl FakeServer {
         now.merged = true;
         Ok(json!({}))
     }
+
+    /// A session's pull requests, as the watch tells them.
+    fn watched(&self, session: &str) -> Value {
+        let linked = self
+            .sessions
+            .get(session)
+            .map(|session| session.pull_requests.as_slice());
+        let facts = |url: &String| {
+            let now = self.on_host.get(url).cloned().unwrap_or_default();
+            page(url, &now)["pullRequest"].clone()
+        };
+        let pulls: Vec<Value> = linked.unwrap_or_default().iter().rev().map(facts).collect();
+        let mut watched = json!({
+            "session": session,
+            "watching": pulls.iter().any(|pull| pull["state"] == "open"),
+            "needsYou": false,
+            "asked": self.pull_watch.get(session).copied().unwrap_or_default(),
+        });
+        if let Some(latest) = pulls.first() {
+            watched["shown"] = latest["url"].clone();
+        }
+        watched["pullRequests"] = pulls.into();
+        watched
+    }
+
+    /// Every session with a pull request, by id.
+    fn every_watched(&self) -> BTreeMap<String, Value> {
+        let with = self
+            .sessions
+            .iter()
+            .filter(|(_, session)| !session.pull_requests.is_empty());
+        with.map(|(id, _)| (id.clone(), self.watched(id))).collect()
+    }
+
+    pub(crate) fn start_pull_requests(&mut self, sub: u32) {
+        let sent = self.every_watched();
+        let sessions: Vec<&Value> = sent.values().collect();
+        let payload = json!({"reset": true, "more": false, "sessions": sessions, "removed": []});
+        let watch = Watch {
+            session: String::new(),
+            follows: Follows::PullRequests { sent },
+            read: 0,
+        };
+        self.watches.insert(sub, watch);
+        self.send_to(sub, "pullRequestsChanged", payload, None);
+    }
+
+    /// Sends each watch the sessions that changed, then a merge as news.
+    pub(crate) fn send_pull_requests(&mut self) {
+        let subs: Vec<u32> = self.watches.keys().copied().collect();
+        for sub in subs {
+            let now = self.every_watched();
+            let Some(Follows::PullRequests { sent }) = self.watches.get_mut(&sub).map(|watch| &mut watch.follows)
+            else {
+                continue;
+            };
+            let before = std::mem::replace(sent, now.clone());
+            let changed: Vec<&Value> = now
+                .iter()
+                .filter(|(id, row)| before.get(*id) != Some(row))
+                .map(|(_, row)| row)
+                .collect();
+            let removed: Vec<&String> = before.keys().filter(|id| !now.contains_key(*id)).collect();
+            if changed.is_empty() && removed.is_empty() {
+                continue;
+            }
+            let payload = json!({"reset": false, "more": false, "sessions": changed, "removed": removed});
+            self.send_to(sub, "pullRequestsChanged", payload, None);
+            for (session, url) in merged(&before, &now) {
+                let news = json!({"session": session, "url": url, "news": [{"kind": "merged"}], "agentTold": false});
+                self.send_to(sub, "pullRequestNews", news, None);
+            }
+        }
+    }
+
+    pub(crate) fn change_pull_request_watch(&mut self, args: &Value) -> Answer {
+        let args: ChangePullRequestWatchArgs = parse(args)?;
+        self.session(&args.session)?;
+        let asked = self.pull_watch.entry(args.session.clone()).or_default();
+        match args.change {
+            WatchChange::Person { on } => asked.by_person = on,
+            WatchChange::StopAgent => asked.by_agent = false,
+            WatchChange::TellAgent { on } => asked.tells_agent = on,
+            WatchChange::Seen => {}
+        }
+        Ok(self.watched(&args.session))
+    }
+}
+
+/// The pull requests that were open in `before` and are merged `now`, each with its session.
+fn merged(before: &BTreeMap<String, Value>, now: &BTreeMap<String, Value>) -> Vec<(String, Value)> {
+    let of = |all: &BTreeMap<String, Value>, state: &str| -> Vec<(String, Value)> {
+        let pulls = all.iter().flat_map(|(id, row)| {
+            let pulls = row["pullRequests"].as_array().into_iter().flatten();
+            pulls.map(move |pull| (id.clone(), pull))
+        });
+        let pulls = pulls.filter(|(_, pull)| pull["state"] == state);
+        pulls.map(|(id, pull)| (id, pull["url"].clone())).collect()
+    };
+    let open = of(before, "open");
+    of(now, "merged")
+        .into_iter()
+        .filter(|pull| open.contains(pull))
+        .collect()
 }

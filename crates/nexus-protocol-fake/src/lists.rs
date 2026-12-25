@@ -106,6 +106,7 @@ impl FakeServer {
         self.send_asks();
         self.send_lists();
         self.send_projects();
+        self.send_pull_requests();
         self.send_schedules();
         self.send_notes();
     }
