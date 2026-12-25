@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use nexus_protocol::conformance::AsyncTarget;
 use nexus_protocol::ops::{self, Level, Operation};
 use serde_json::{Value, json};
 
