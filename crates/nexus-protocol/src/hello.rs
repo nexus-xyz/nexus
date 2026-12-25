@@ -105,6 +105,7 @@ open_enum! {
         Projects = "projects",
         NoProject = "noProject",
         PullRequests = "pullRequests",
+        PullRequestWatch = "pullRequestWatch",
         DeleteFile = "deleteFile",
         Machines = "machines",
         EngineSettings = "engineSettings",
@@ -116,6 +117,8 @@ open_enum! {
         PlanAccount = "planAccount",
         RewindFiles = "rewindFiles",
         MessageDelivery = "messageDelivery",
+        SharedMemory = "sharedMemory",
+        StartNotes = "startNotes",
         KeepSignIn = "keepSignIn",
     }
 }

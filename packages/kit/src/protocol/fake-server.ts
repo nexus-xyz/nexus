@@ -6,7 +6,7 @@ import { changeAgentWork, readAgentWork } from "./fake-agent-work";
 import { FakeEngineSettings } from "./fake-engine-settings";
 import { FakeAgents, ownComputer } from "./fake-agents";
 import { FakeCustomAgents } from "./fake-custom-agents";
-import { FakeCodeHost } from "./fake-pull-requests";
+import { FakeCodeHost, watchPushes } from "./fake-pull-requests";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { FakeMachines } from "./fake-machines";
 import { FakeProjects, projectsChange, type Told } from "./fake-projects";
@@ -16,6 +16,7 @@ import { FakeAsks } from "./fake-requests";
 import { FakeSchedules, schedulesChange } from "./fake-schedules";
 import { refused, startOf } from "./fake-start";
 import { changeQueue, goOn, isHeld, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
+import { cloudNotesProblem, FakeSharedMemory, notesChange, type ToldNotes } from "./fake-shared-memory";
 import { FakeTerminal } from "./fake-terminals";
 import { type Ask, askOf, decode, FakeWorkspace, page, repoOf, total } from "./fake-workspace";
 import { QUESTION_TOOL, questionsOf } from "./store/prompts";
@@ -86,6 +87,19 @@ const INTERNAL = new Set([
   "signInAgent",
   "continueAgentSignIn",
   "changeAgent",
+  "watchSharedMemory",
+  "listNotes",
+  "getNote",
+  "listNoteRepositories",
+  "readNotesForCloud",
+  "setSharedMemory",
+  "addNote",
+  "changeNote",
+  "deleteNotes",
+  "clearNotes",
+  "moveNotes",
+  "importNotes",
+  "exportNotes",
   "deleteSession",
   "startFromSession",
   "finishSession",
@@ -103,6 +117,8 @@ const INTERNAL = new Set([
   "getPullRequest",
   "changePullRequest",
   "mergePullRequest",
+  "watchPullRequests",
+  "changePullRequestWatch",
   "getProjectCommands",
   "setProjectCommands",
   "changeTask",
@@ -129,6 +145,18 @@ const INTERNAL = new Set([
   "startCustomAgent",
 ]);
 
+/** The changes of the notes that agents share. */
+const MEMORY_CHANGES = new Set([
+  "setSharedMemory",
+  "addNote",
+  "changeNote",
+  "deleteNotes",
+  "clearNotes",
+  "moveNotes",
+  "importNotes",
+  "exportNotes",
+]);
+
 /** The operations that change state: each needs idempotencyKey. */
 const CHANGES_STATE = new Set([
   "cloneProject",
@@ -149,6 +177,7 @@ const CHANGES_STATE = new Set([
   "declineCustomAgent",
   "revokeCustomAgent",
   "startCustomAgent",
+  ...MEMORY_CHANGES,
   "sendSessionMessage",
   "changeQueuedMessage",
   "answerSessionPrompt",
@@ -175,6 +204,7 @@ const CHANGES_STATE = new Set([
   "changeSessionPullRequests",
   "changePullRequest",
   "mergePullRequest",
+  "changePullRequestWatch",
   "setProjectCommands",
   "changeTask",
   "compactSession",
@@ -188,6 +218,9 @@ const CHANGES_STATE = new Set([
   "closeTerminal",
   "changeTerminal",
 ]);
+
+/** The refusals that are no first answer: the same call can go well later. */
+const AGAIN = new Set(["invalid_request", "note_changed", "shared_memory_off"]);
 
 /** The most ended commands in one page of `listTerminals`. */
 const COMMANDS = 200;
@@ -210,6 +243,19 @@ const REQUIRED: Record<string, string[]> = {
   declineCustomAgent: ["request"],
   revokeCustomAgent: ["agent"],
   startCustomAgent: ["agent", "project", "text"],
+  watchSharedMemory: [],
+  setSharedMemory: ["on"],
+  listNotes: [],
+  getNote: ["note"],
+  listNoteRepositories: [],
+  readNotesForCloud: [],
+  addNote: ["text", "place"],
+  changeNote: ["note", "version", "change"],
+  deleteNotes: ["notes"],
+  clearNotes: ["count"],
+  moveNotes: ["repository", "folder"],
+  importNotes: ["agent"],
+  exportNotes: ["to"],
   listProjects: [],
   watchProjects: [],
   cloneProject: ["source"],
@@ -274,6 +320,8 @@ const REQUIRED: Record<string, string[]> = {
   getPullRequest: ["session"],
   changePullRequest: ["session", "url", "change"],
   mergePullRequest: ["session", "url", "head", "how", "method"],
+  watchPullRequests: [],
+  changePullRequestWatch: ["session", "change"],
   getProjectCommands: [],
   setProjectCommands: ["commands"],
   changeTask: ["session", "change"],
@@ -441,8 +489,10 @@ interface Watch {
     | { kind: "machines" }
     | { kind: "schedules"; told: JsonObject[] }
     | { kind: "agents" }
+    | { kind: "notes"; told: ToldNotes }
     | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
+    | { kind: "pullRequests"; sent: Map<string, JsonObject> }
     | ({ kind: "sessions" } & ListWatch);
   /** The last seq the app has read on this subscription. */
   read: number;
@@ -528,6 +578,7 @@ export class FakeServer implements Target {
   private schedules = this.schedulesOf([]);
   private agents = new FakeAgents([]);
   private custom = new FakeCustomAgents();
+  private memory = new FakeSharedMemory(undefined, "");
   private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
@@ -551,6 +602,7 @@ export class FakeServer implements Target {
     this.mcp = new FakeMcpServers();
     this.schedules = this.schedulesOf(setup.schedules ?? []);
     this.agents = new FakeAgents(setup.agents ?? []);
+    this.memory = new FakeSharedMemory(setup.notes, this.now());
     this.connectsOut = setup.connectsOut ?? false;
     for (const session of setup.sessions ?? []) this.add(session);
   }
@@ -688,6 +740,7 @@ export class FakeServer implements Target {
 
   emit(emit: JsonObject): void {
     if (emit.computer !== undefined) this.computer(emit.computer as JsonObject);
+    else if (emit.note !== undefined) this.memory.agentWrites(emit.note as JsonObject, this.now());
     else if (emit.event === undefined) this.act(emit);
     else this.happen(emit);
     this.sendChanges();
@@ -751,7 +804,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "keepSignIn"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch", "keepSignIn"],
       limits: this.limits,
       now: this.now(),
     };
@@ -848,8 +901,9 @@ export class FakeServer implements Target {
     });
     if (!changes) return "error" in reached ? reached : Refusal.answer(() => this.read(name, args, after));
     const key = `${this.app.guest ? "guest" : "owner"} ${String(args.idempotencyKey)}`;
-    const { idempotencyKey: _, ...rest } = args;
-    const fingerprint = JSON.stringify(rest);
+    const { idempotencyKey: _, notes, ...rest } = args;
+    // The notes can change between two tries of one start.
+    const fingerprint = JSON.stringify(name === "createSession" ? rest : { ...rest, notes });
     const seen = this.remembered.get(key);
     if (seen) {
       if (seen.call === name && seen.args === fingerprint) return seen.answer;
@@ -859,7 +913,7 @@ export class FakeServer implements Target {
     if ("error" in reached) return reached;
     const answer = Refusal.answer(() => this.change(name, args, after));
     // An answer that names a wrong argument is not a first answer: the app fixes the call and sends it again.
-    if (!("error" in answer && answer.error.code === "invalid_request")) {
+    if (!("error" in answer && AGAIN.has(String(answer.error.code)))) {
       this.remembered.set(key, { call: name, args: fingerprint, answer });
     }
     return answer;
@@ -891,6 +945,16 @@ export class FakeServer implements Target {
           this.app.watches.set(sub, { session: "", follows: { kind: "projects", told }, read: 0 });
           const all = projectsChange({ projects: new Map(), clones: new Map() }, told, true);
           if (all) this.sendTo(sub, "projectsChanged", all);
+        });
+        return { sub };
+      }
+      case "watchPullRequests": {
+        const sub = this.newSub();
+        after.push(() => {
+          const sent = this.codeHost.watched(this.sessions);
+          this.app.watches.set(sub, { session: "", follows: { kind: "pullRequests", sent }, read: 0 });
+          const all = { reset: true, more: false, sessions: [...sent.values()], removed: [] };
+          this.sendTo(sub, "pullRequestsChanged", all);
         });
         return { sub };
       }
@@ -926,6 +990,21 @@ export class FakeServer implements Target {
         });
         return { sub };
       }
+      case "watchSharedMemory": {
+        const sub = this.newSub();
+        after.push(() => {
+          const told = this.memory.told();
+          this.app.watches.set(sub, { session: "", follows: { kind: "notes", told }, read: 0 });
+          const all = notesChange(undefined, told);
+          if (all) this.sendTo(sub, "sharedMemoryChanged", all);
+        });
+        return { sub };
+      }
+      case "listNotes":
+      case "getNote":
+      case "listNoteRepositories":
+      case "readNotesForCloud":
+        return this.memory.read(name, args);
       case "checkAgents": {
         ownComputer(args);
         const answer = this.agents.check(args);
@@ -986,7 +1065,7 @@ export class FakeServer implements Target {
         return this.codeHost.page(this.session(args.session), args.url);
       case "listCustomAgents":
       case "reviewCustomAgent":
-        return this.customAgents(name, args);
+        return this.customAgents(name, args, after);
       case "listFolders":
         return this.projects.folders(args);
       case "getProjectSettings":
@@ -1025,7 +1104,8 @@ export class FakeServer implements Target {
       after.push(() => this.tellAgents());
       return answer;
     }
-    if (name.endsWith("CustomAgent")) return this.customAgents(name, args);
+    if (name.endsWith("CustomAgent")) return this.customAgents(name, args, after);
+    if (MEMORY_CHANGES.has(name)) return this.memory.change(name, args, this.now());
     if (name === "updateProject") return this.projects.update(args);
     if (name === "updateEngineSettings") return this.settings.update(args);
     if (name === "changeMcpServer") return this.mcp.change(args);
@@ -1052,6 +1132,8 @@ export class FakeServer implements Target {
         return this.codeHost.change(session, args);
       case "mergePullRequest":
         return this.codeHost.merge(session, args);
+      case "changePullRequestWatch":
+        return this.codeHost.changeWatch(String(args.session), session, args.change as JsonObject);
       case "writeSessionUpload": {
         const bytes = this.uploads.of(args);
         const sha256 = session.workspace.write(String(args.path), bytes, args.baseSha256, Infinity);
@@ -1231,10 +1313,12 @@ export class FakeServer implements Target {
 
   // Sessions on a person's computer.
 
-  /** Gateway sees only what remote control includes. Gateway shows a computer's sessions to nobody but their owner. */
+  /** Gateway sees only what remote control includes. Gateway shows a computer's sessions to nobody but their owner.
+   * One on an agent of the person's own needs an app that shows reviews. */
   private shows(session: Session): boolean {
     const onComputer = (session.row.where as JsonObject | undefined)?.online !== undefined;
-    return !(this.connectsOut && session.notIncluded) && !(this.app.guest && onComputer);
+    const hidden = session.row.customAgent !== undefined && !this.offers("customAgents");
+    return !(this.connectsOut && session.notIncluded) && !(this.app.guest && onComputer) && !hidden;
   }
 
   /** `{machine, online}`: a computer connects or goes away. `{machine, off: true}`: its remote control goes off. */
@@ -1276,6 +1360,8 @@ export class FakeServer implements Target {
     if (text === "" && attachments.length === 0) {
       throw new Refusal("invalid_request", "A session starts with a message or an attachment.", "text");
     }
+    const problem = args.notes && cloudNotesProblem(args.notes as JsonObject);
+    if (problem) throw new Refusal("invalid_request", problem, "notes");
     const { start } = this.startOf(args);
     if (!attachments.every((id) => this.attachments.has(id))) throw refused("attachments");
     const value = (field: string): Json => start[field]?.value ?? null;
@@ -1288,7 +1374,6 @@ export class FakeServer implements Target {
   /** A session that starts with `text`. */
   private newSession(shown: JsonObject, text: string, after: (() => void)[]): { row: JsonObject; turn: string } {
     const id = `cs_${this.sessionCounter++}`;
-    const turn = `tu_${this.turnCounter++}`;
     const session = this.emptySession({
       id,
       kind: "code",
@@ -1300,14 +1385,20 @@ export class FakeServer implements Target {
       updatedAt: this.now(),
       ...shown,
     });
+    const turn = this.begins(id, session, text, after);
+    return { row: this.row(session), turn };
+  }
+
+  /** The new session's first message starts its first turn. */
+  private begins(id: string, session: Session, text: string, after: (() => void)[]): string {
+    const turn = `tu_${this.turnCounter++}`;
     session.turns.set(turn, { id: turn, state: "queued" });
-    const row = this.row(session);
     this.sessions.set(id, session);
     after.push(() => {
       this.happen({ session: id, event: { kind: "user", text } });
       this.happen({ session: id, turn, event: { kind: "turnStart", turnId: turn } });
     });
-    return { row, turn };
+    return turn;
   }
 
   private runSchedule(args: JsonObject, after: (() => void)[]): JsonObject {
@@ -1393,9 +1484,18 @@ export class FakeServer implements Target {
   }
 
   /** Only an app that shows the person the review may ask for any of it. */
-  private customAgents(name: string, args: JsonObject): JsonObject {
+  private customAgents(name: string, args: JsonObject, after: (() => void)[]): JsonObject {
     if (!this.offers("customAgents")) throw new Refusal("unknown_call", `${name} is only for an app that shows reviews.`);
-    return this.custom.answer(name, args, [...this.sessions.values()].map(({ asks }) => asks));
+    const asks = [...this.sessions.values()].map((session) => session.asks);
+    return this.custom.answer(name, args, asks, (id, customAgent) => {
+      const text = String(args.text);
+      const row = {
+        id, kind: "code", title: text, state: "running", where: { kind: "local" }, org: null, project: String(args.project),
+        agent: "acp", customAgent, model: null, parent: null, archived: false, createdAt: this.now(), updatedAt: this.now(),
+      };
+      const session = this.emptySession(row);
+      this.begins(id, session, text, after);
+    });
   }
 
   // The requests that wait for one of the owner's apps.
@@ -1558,6 +1658,7 @@ export class FakeServer implements Target {
     this.sendLists();
     this.sendProjects();
     this.sendSchedules();
+    this.sendNotes();
   }
 
   /** The connection is one of the owner's Nexus apps. */
@@ -1585,6 +1686,18 @@ export class FakeServer implements Target {
         const change = schedulesChange(follows.told, now);
         follows.told = now;
         if (change) this.sendTo(sub, "schedulesChanged", change);
+      }
+    });
+  }
+
+  private sendNotes(): void {
+    this.each(() => {
+      for (const [sub, { follows }] of [...this.app.watches]) {
+        if (follows.kind !== "notes") continue;
+        const now = this.memory.told();
+        const change = notesChange(follows.told, now);
+        follows.told = now;
+        if (change) this.sendTo(sub, "sharedMemoryChanged", change);
       }
     });
   }
@@ -1642,6 +1755,12 @@ export class FakeServer implements Target {
         if (follows.kind !== "sessions") continue;
         const change = listChange(follows, this.rows(follows.filter));
         if (change) this.sendTo(sub, "sessionsChanged", change);
+      }
+      for (const [sub, { follows }] of [...this.app.watches]) {
+        if (follows.kind !== "pullRequests") continue;
+        const now = this.codeHost.watched(this.sessions);
+        for (const { event, payload } of watchPushes(follows.sent, now)) this.sendTo(sub, event, payload);
+        follows.sent = now;
       }
     });
   }

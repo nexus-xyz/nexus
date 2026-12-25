@@ -25,7 +25,9 @@ use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, read};
-use super::{agent_work, agents, custom_agents, extras, project_settings, projects, pull_requests, schedules};
+use super::{
+    agent_work, agents, custom_agents, extras, project_settings, projects, pull_requests, schedules, shared_memory,
+};
 use crate::server::Peer;
 
 /// The operations this host offers that change something.
@@ -122,6 +124,7 @@ pub(super) fn is_command(name: &str) -> bool {
         agents::COMMANDS,
         custom_agents::COMMANDS,
         projects::COMMANDS,
+        shared_memory::COMMANDS,
     ]
     .iter()
     .any(|commands| commands.contains(&name))
@@ -154,6 +157,8 @@ fn lane(call: &Call) -> String {
     } else if call.call == ops::SetProjectCommands::INFO.name {
         // It can name a project alone, and the last list the app sent is the one that stays.
         "project commands".to_owned()
+    } else if shared_memory::COMMANDS.contains(&call.call.as_str()) {
+        "notes".to_owned()
     } else if ACTIONS.contains(&call.call.as_str()) {
         "actions".to_owned()
     } else if [ops::UpdateEngineSettings::INFO.name, ops::ChangeMcpServer::INFO.name].contains(&call.call.as_str()) {
@@ -241,6 +246,8 @@ pub(super) struct Running {
     counts: watch::Sender<HashMap<Held, usize>>,
     /// How many commands on a folder had their answer.
     on_folder: watch::Sender<u64>,
+    /// The same, on the shared notes.
+    on_notes: watch::Sender<u64>,
 }
 
 /// The pushes that wait for a command.
@@ -256,6 +263,8 @@ enum Held {
     Agents,
     /// Of the list of projects.
     Projects,
+    /// Of the notes that agents share.
+    Notes,
 }
 
 pub(super) struct Runs {
@@ -268,6 +277,7 @@ impl Running {
         Running {
             counts: watch::Sender::new(HashMap::new()),
             on_folder: watch::Sender::new(0),
+            on_notes: watch::Sender::new(0),
         }
     }
 
@@ -283,6 +293,8 @@ impl Running {
             Some(Held::Agents)
         } else if on_projects(name) {
             Some(Held::Projects)
+        } else if shared_memory::COMMANDS.contains(&name) {
+            Some(Held::Notes)
         } else if is_command(name)
             && ![SLOW, agent_work::SLOW, pull_requests::COMMANDS]
                 .iter()
@@ -341,6 +353,11 @@ impl Running {
         self.none(Held::Projects).await;
     }
 
+    /// Until every command on the shared notes has its answer.
+    pub(super) async fn answered_on_notes(&self) {
+        self.none(Held::Notes).await;
+    }
+
     async fn none(&self, held: Held) {
         let mut counts = self.counts.subscribe();
         let _ = counts.wait_for(|running| !running.contains_key(&held)).await;
@@ -349,6 +366,11 @@ impl Running {
     /// Moves when a command on a folder had its answer.
     pub(super) fn folder_commands(&self) -> watch::Receiver<u64> {
         self.on_folder.subscribe()
+    }
+
+    /// Moves when a command on the shared notes had its answer.
+    pub(super) fn note_commands(&self) -> watch::Receiver<u64> {
+        self.on_notes.subscribe()
     }
 }
 
@@ -363,9 +385,12 @@ impl Drop for Runs {
                 }
             }
         });
-        if matches!(held, Held::Folder(_)) {
-            self.running.on_folder.send_modify(|answered| *answered += 1);
-        }
+        let answered = match held {
+            Held::Folder(_) => &self.running.on_folder,
+            Held::Notes => &self.running.on_notes,
+            _ => return,
+        };
+        answered.send_modify(|answered| *answered += 1);
     }
 }
 
@@ -404,11 +429,12 @@ fn key(call: &Call) -> Answer<String> {
 }
 
 /// An app corrects a call that got `invalid_request`, and tries again after a fault of the host's, or once the person's
-/// own agents can run: each runs anew with the same key.
+/// own agents can run: each runs anew with the same key. So does a change of a shared note that was another one then:
+/// its refusal has the text of the note, and is in no kept answer.
 fn is_first_answer(error: &ErrorObject) -> bool {
     !matches!(
         error.code.as_str(),
-        "invalid_request" | "server_error" | "custom_agents_unavailable"
+        "invalid_request" | "server_error" | "custom_agents_unavailable" | "note_changed" | "shared_memory_off"
     )
 }
 
@@ -441,6 +467,9 @@ impl Client {
         if call.call == ops::ChangeMcpServer::INFO.name {
             self.servers_here(&call.call)?;
         }
+        if shared_memory::COMMANDS.contains(&call.call.as_str()) {
+            self.notes_here(&call.call)?;
+        }
         if agents::COMMANDS.contains(&call.call.as_str()) && !agents::offered(&self.server, self.peer) {
             return Err(ErrorObject::new(
                 "unknown_call",
@@ -460,6 +489,10 @@ impl Client {
         if name == ops::ChangeMcpServer::INFO.name {
             super::mcp_servers::without_values(&mut args);
         }
+        // The notes can change between two tries of one start.
+        if name == ops::CreateSession::INFO.name {
+            args.remove("notes");
+        }
         let run = async {
             let answer = self.run(call).await;
             let keep = answer.as_ref().err().is_none_or(is_first_answer);
@@ -475,7 +508,13 @@ impl Client {
         }
     }
 
+    /// Whether this host has `session`, and the call can work on it. A session on an agent of the person's own takes the
+    /// calls of [`super::own_sessions`] alone.
     pub(super) async fn held(&self, session: &str) -> Answer<()> {
+        if self.is_own_session(session).await? {
+            let message = "This call does nothing for a session on an agent of the person's own.";
+            return Err(ErrorObject::new("invalid_request", message).with_param("session"));
+        }
         let id = session.to_owned();
         read(self.workbench(), move |workbench| {
             match workbench.holds_session(&id).map_err(failed)? {
@@ -498,6 +537,9 @@ impl Client {
     }
 
     async fn run(&self, call: Call) -> Answer {
+        if let Some(answer) = self.on_own_session(&call).await {
+            return answer;
+        }
         let api = &self.server.api;
         let done = Empty {};
         match call.call.as_str() {
@@ -654,6 +696,7 @@ impl Client {
             name if custom_agents::COMMANDS.contains(&name) => self.change_custom_agents(call).await,
             name if schedules::COMMANDS.contains(&name) => self.change_schedules(call).await,
             name if agents::COMMANDS.contains(&name) => self.change_agents(call).await,
+            name if shared_memory::COMMANDS.contains(&name) => self.change_notes(call).await,
             name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
             name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,
             name if name == ops::UndoAppAction::INFO.name => self.undo_action(call).await,

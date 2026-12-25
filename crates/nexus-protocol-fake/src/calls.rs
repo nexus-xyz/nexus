@@ -38,6 +38,19 @@ const OFFERED: &[&str] = &[
     "declineCustomAgent",
     "revokeCustomAgent",
     "startCustomAgent",
+    "watchSharedMemory",
+    "listNotes",
+    "getNote",
+    "listNoteRepositories",
+    "readNotesForCloud",
+    "setSharedMemory",
+    "addNote",
+    "changeNote",
+    "deleteNotes",
+    "clearNotes",
+    "moveNotes",
+    "importNotes",
+    "exportNotes",
     "listProjects",
     "watchProjects",
     "cloneProject",
@@ -102,6 +115,8 @@ const OFFERED: &[&str] = &[
     "getPullRequest",
     "changePullRequest",
     "mergePullRequest",
+    "watchPullRequests",
+    "changePullRequestWatch",
     "getProjectCommands",
     "setProjectCommands",
     "changeTask",
@@ -121,6 +136,9 @@ const OFFERED: &[&str] = &[
     "changeTerminal",
     "listAgentInputs",
 ];
+
+/// The refusals that are no first answer: the same call can go well later.
+const AGAIN: &[&str] = &["invalid_request", "note_changed", "shared_memory_off"];
 
 /// The most events in one `sessionEvents` page, and the default page of `listSessionEvents`.
 const PAGE: usize = 100;
@@ -143,10 +161,14 @@ pub(crate) enum Effect {
     Schedules { sub: u32 },
     /// The first push of a new watch on the agents.
     WatchAgents { sub: u32 },
+    /// The first push of a new watch on the notes.
+    Notes { sub: u32 },
     /// The agents changed.
     Agents,
     /// The first pushes of a new watch on the list.
     List { sub: u32, filter: WatchSessionsArgs },
+    /// The first push of a watch on every session's pull requests.
+    PullRequests { sub: u32 },
     /// The session's turn stops.
     Interrupt(String),
     /// The next message that waits starts, when no turn runs.
@@ -211,6 +233,10 @@ impl FakeServer {
         let mut rest = args.clone();
         if let Some(fields) = rest.as_object_mut() {
             fields.remove("idempotencyKey");
+            // The notes can change between two tries of one start.
+            if name == "createSession" {
+                fields.remove("notes");
+            }
         }
         let key = (self.guest, key);
         if let Some(seen) = self.remembered.get(&key) {
@@ -224,7 +250,7 @@ impl FakeServer {
         self.needs_computer(name, args)?;
         let answer = self.change(name, args, after);
         // An answer that names a missing argument is not a first answer: the app fixes the call and sends it again.
-        if !matches!(&answer, Err(error) if error.code == "invalid_request") {
+        if !matches!(&answer, Err(error) if AGAIN.contains(&error.code.as_str())) {
             let remembered = Remembered {
                 call: name.to_owned(),
                 args: rest,
@@ -262,6 +288,8 @@ impl FakeServer {
             "checkAgents" => self.check_agents(args, after),
             "listCustomAgents" => self.list_custom_agents(),
             "reviewCustomAgent" => self.review_custom_agent(args),
+            "watchSharedMemory" => self.watch_notes(args, after),
+            "listNotes" | "getNote" | "listNoteRepositories" | "readNotesForCloud" => self.read_notes(name, args),
             "listSessions" => {
                 let args: ListSessionsArgs = parse(args)?;
                 self.has_within(&args.filter)?;
@@ -314,6 +342,11 @@ impl FakeServer {
             "answerUiRequest" => self.answer_request(args, after),
             "getSessionPullRequests" => self.pull_requests(args),
             "getPullRequest" => self.pull_request(args),
+            "watchPullRequests" => {
+                let sub = self.new_sub()?;
+                after.push(Effect::PullRequests { sub });
+                Ok(json!({"sub": sub}))
+            }
             "getProjectCommands" => self.commands(args),
             "readTaskOutput" => self.task_output(args),
             "getSessionConnection" => self.session_connection(args),
@@ -395,6 +428,8 @@ impl FakeServer {
                 });
                 Ok(json!({"turn": id, "queued": false}))
             }
+            "setSharedMemory" | "addNote" | "changeNote" | "deleteNotes" | "clearNotes" | "moveNotes"
+            | "importNotes" | "exportNotes" => self.change_notes(name, args),
             "changeTask" => self.change_task(args),
             "compactSession" => self.compact(args),
             "stopSessionSetup" => self.stop_setup(args),
@@ -575,7 +610,7 @@ impl FakeServer {
             "approveCustomAgent" => self.approve_custom_agent(args),
             "declineCustomAgent" => self.decline_custom_agent(args),
             "revokeCustomAgent" => self.revoke_custom_agent(args),
-            "startCustomAgent" => self.start_custom_agent(args),
+            "startCustomAgent" => self.start_custom_agent(args, after),
             "updateProject" => self.update_project(args),
             "updateEngineSettings" => self.update_engine_settings(args),
             "changeMcpServer" => self.change_mcp_server(args),
@@ -590,6 +625,7 @@ impl FakeServer {
             "changeSessionPullRequests" => self.change_pull_requests(args),
             "changePullRequest" => self.change_pull_request(args),
             "mergePullRequest" => self.merge_pull_request(args),
+            "changePullRequestWatch" => self.change_pull_request_watch(args),
             "setProjectCommands" => self.set_commands(args),
             _ => self.change_workspace(name, args, after),
         }
@@ -749,8 +785,10 @@ impl FakeServer {
             Effect::MachineChanged(machine) => self.tell_machine(&machine),
             Effect::Schedules { sub } => self.start_schedules(sub),
             Effect::WatchAgents { sub } => self.start_agents(sub),
+            Effect::Notes { sub } => self.start_notes(sub),
             Effect::Agents => self.tell_agents(),
             Effect::List { sub, filter } => self.start_list(sub, filter),
+            Effect::PullRequests { sub } => self.start_pull_requests(sub),
             Effect::Interrupt(session) => self.interrupt(&session),
             Effect::RunQueue(session) => self.run_queue(&session),
             Effect::Delete { session } => {

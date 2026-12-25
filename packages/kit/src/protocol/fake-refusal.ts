@@ -29,6 +29,7 @@ const ERROR_TYPES: Record<string, string> = {
   pull_request_changed: "invalid_request_error",
   merge_blocked: "invalid_request_error",
   code_host_failed: "invalid_request_error",
+  watch_elsewhere: "invalid_request_error",
   terminal_not_found: "not_found",
   terminal_limit: "rate_limit_error",
   terminal_wrong_state: "invalid_request_error",
@@ -42,6 +43,10 @@ const ERROR_TYPES: Record<string, string> = {
   custom_agent_not_found: "not_found",
   custom_agent_exists: "invalid_request_error",
   review_changed: "invalid_request_error",
+  confirmation_required: "permission_error",
+  shared_memory_off: "invalid_request_error",
+  note_not_found: "not_found",
+  note_changed: "invalid_request_error",
 };
 
 export type Answer = { ok: JsonObject } | { error: JsonObject };

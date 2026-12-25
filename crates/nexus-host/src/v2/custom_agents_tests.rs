@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use nexus_protocol::conformance::{AsyncTarget, Setup};
-use nexus_workbench::Host as _;
 use nexus_workbench::app_actions::acp_setup::{Outcome, REVOKE_PROFILE};
+use nexus_workbench::lease::Work;
+use nexus_workbench::{Host as _, Workbench};
 use serde_json::{Value, json};
 
 use super::conformance_tests::{Host, SCOPE};
@@ -27,18 +28,18 @@ const CALLS: [&str; 6] = [
 ];
 
 /// A program that speaks ACP and calls no model. Its first message names what it does.
-fn peer(name: &str) -> PathBuf {
+pub(super) fn peer(name: &str) -> PathBuf {
     let peers = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nexus-workbench/tests/fixtures/acp");
     peers.join(name).canonicalize().expect("the offline peer")
 }
 
-fn profile(command: &Path, args: &[&str]) -> String {
+pub(super) fn profile(command: &Path, args: &[&str]) -> String {
     json!({"version": 1, "name": "Hermes", "protocol": "acp", "command": command, "args": args}).to_string()
 }
 
 /// The service on the computer of a person who is signed in, with the sessions `a` and `b`. Gateway says that they are
 /// in `organization`.
-async fn service(organization: &'static str) -> (Host, Arc<ServiceAgents>) {
+pub(super) async fn service(organization: &'static str) -> (Host, Arc<ServiceAgents>) {
     nexus_workbench::local_acp::install_launch_setup(|| Ok(()), || None);
     let session = |id: &str| {
         json!({
@@ -68,7 +69,7 @@ async fn service(organization: &'static str) -> (Host, Arc<ServiceAgents>) {
 }
 
 /// An app at `peer` that lists `features` says hello. Answers the features of the service.
-async fn app(host: &mut Host, peer: Peer, features: &[&str]) -> Value {
+pub(super) async fn app(host: &mut Host, peer: Peer, features: &[&str]) -> Value {
     host.peer = peer;
     host.connect().await;
     host.send(json!({"hello": {"protocol": 2, "token": "t", "features": features}}))
@@ -76,17 +77,17 @@ async fn app(host: &mut Host, peer: Peer, features: &[&str]) -> Value {
     comes(host).await["hello"]["features"].take()
 }
 
-async fn ask(host: &mut Host, name: &str, mut args: Value) -> Value {
+pub(super) async fn ask(host: &mut Host, name: &str, mut args: Value) -> Value {
     // Reads take no key, and a key is new for each change.
-    if !["listCustomAgents", "reviewCustomAgent", "getSession"].contains(&name) {
+    if !["list", "review", "get"].iter().any(|read| name.starts_with(read)) {
         args["idempotencyKey"] = uuid::Uuid::new_v4().to_string().into();
     }
-    host.send(json!({"id": 1, "call": name, "args": args})).await;
+    host.writes(&json!({"id": 1, "call": name, "args": args})).await;
     comes(host).await
 }
 
 /// Waits until `read` answers something.
-async fn until<T, F: Future<Output = Option<T>>>(what: &str, mut read: impl FnMut() -> F) -> T {
+pub(super) async fn until<T, F: Future<Output = Option<T>>>(what: &str, mut read: impl FnMut() -> F) -> T {
     for _ in 0..1500 {
         if let Some(found) = read().await {
             return found;
@@ -97,7 +98,7 @@ async fn until<T, F: Future<Output = Option<T>>>(what: &str, mut read: impl FnMu
 }
 
 /// A service with an app that shows reviews, ready for proposals.
-async fn ready() -> (Host, Arc<ServiceAgents>) {
+pub(super) async fn ready() -> (Host, Arc<ServiceAgents>) {
     let (mut host, agents) = service("org_1").await;
     let features = app(&mut host, Peer::Local, &["customAgents"]).await;
     assert!(features.as_array().expect("features").contains(&json!("customAgents")));
@@ -131,20 +132,25 @@ async fn requests(host: &mut Host, session: &str, count: usize) -> Vec<Value> {
 }
 
 /// The agent of `a` proposes `profile`. Answers the id of the request that the person gets.
-async fn proposed(host: &mut Host, agents: &ServiceAgents, profile: &str) -> String {
-    assert_eq!(proposes(host, agents, profile).await, "pending");
+pub(super) async fn proposed(host: &mut Host, agents: &ServiceAgents, profile: &str) -> String {
+    host.sessions["a"].was_typed(&agents.typed().expect("the service"));
+    let answer = host.sessions["a"].proposes(profile).await;
+    if said(&answer) != "pending" {
+        let why = host.sessions["a"].proposal_help().await;
+        panic!("the proposal does not wait for the person: {answer}. The tool's help says now: {why}");
+    }
     let requests = requests(host, "a", 1).await;
     assert_eq!(requests[0]["kind"], "customAgent", "{requests:?}");
     requests[0]["id"].as_str().expect("an id").to_owned()
 }
 
-async fn review(host: &mut Host, request: &str) -> Value {
+pub(super) async fn review(host: &mut Host, request: &str) -> Value {
     let mut answer = ask(host, "reviewCustomAgent", json!({"request": request})).await;
     assert!(answer["ok"].is_object(), "{answer}");
     answer["ok"].take()
 }
 
-async fn approves(host: &mut Host, review: &Value) -> Value {
+pub(super) async fn approves(host: &mut Host, review: &Value) -> Value {
     ask(host, "approveCustomAgent", json!({"review": review["review"]})).await
 }
 
@@ -153,21 +159,33 @@ async fn approved(host: &mut Host) -> Vec<Value> {
     answer["ok"]["agents"].as_array().expect("agents").clone()
 }
 
-fn project(host: &Host) -> String {
+pub(super) fn project(host: &Host) -> String {
     let added = host.server.api.workbench().add_project(host.folder());
     added.expect("a project").id
 }
 
-fn refused(answer: &Value, code: &str) {
+pub(super) fn refused(answer: &Value, code: &str) {
     assert_eq!(answer["error"]["code"], code, "{answer}");
 }
 
 /// An approved agent of the fixture `fresh`. Answers its id.
 async fn one_approved(host: &mut Host, agents: &ServiceAgents) -> String {
-    let request = proposed(host, agents, &profile(&peer("fresh"), &[])).await;
+    approved_agent(host, agents, &profile(&peer("fresh"), &[])).await
+}
+
+/// Answers the id of the agent of `profile`, once the person approved it.
+pub(super) async fn approved_agent(host: &mut Host, agents: &ServiceAgents, profile: &str) -> String {
+    let request = proposed(host, agents, profile).await;
     let review = review(host, &request).await;
     let answer = approves(host, &review).await;
     answer["ok"]["agent"].as_str().expect("the agent's id").to_owned()
+}
+
+/// Whether a turn of an agent of the person's own holds the machine.
+pub(super) fn works(workbench: &Workbench) -> bool {
+    let lease = workbench.lease();
+    let mut claims = lease.live();
+    claims.any(|claim| claim.thread.is_empty() && claim.work == Work::Turn)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -188,11 +206,11 @@ async fn nothing_runs_before_the_person_approves_and_nothing_starts_after_a_revo
         refused(&answer, "custom_agent_not_found");
     }
     let workbench = host.server.api.workbench().clone();
-    assert!(!agents.works(&workbench));
+    assert!(!works(&workbench));
 
     let answer = approves(&mut host, &reviewed).await;
     let agent = answer["ok"]["agent"].as_str().expect("the agent's id").to_owned();
-    assert!(!agents.works(&workbench), "an approval starts nothing by itself");
+    assert!(!works(&workbench), "an approval starts nothing by itself");
     assert_eq!(requests(&mut host, "a", 0).await, Vec::<Value>::new());
     let list = approved(&mut host).await;
     assert_eq!(list.len(), 1, "{list:?}");
@@ -203,7 +221,7 @@ async fn nothing_runs_before_the_person_approves_and_nothing_starts_after_a_revo
 
     let started = ask(&mut host, "startCustomAgent", start(&agent)).await;
     assert!(started["ok"]["session"].is_string(), "{started}");
-    until("the agent's turn", || async { agents.works(&workbench).then_some(()) }).await;
+    until("the agent's turn", || async { works(&workbench).then_some(()) }).await;
 
     let revoked = ask(&mut host, "revokeCustomAgent", json!({"agent": agent})).await;
     assert_eq!(revoked["ok"], json!({}), "{revoked}");
@@ -212,7 +230,7 @@ async fn nothing_runs_before_the_person_approves_and_nothing_starts_after_a_revo
     refused(&answer, "custom_agent_not_found");
     assert_eq!(approved(&mut host).await, Vec::<Value>::new());
     until("the end of the agent's session", || async {
-        (!agents.works(&workbench)).then_some(())
+        (!works(&workbench)).then_some(())
     })
     .await;
     let again = ask(&mut host, "revokeCustomAgent", json!({"agent": agent})).await;
@@ -392,6 +410,26 @@ async fn an_agent_proposes_only_in_a_turn_that_the_person_typed_here() {
     drop(shows);
 }
 
+/// The engine takes the same sign-in again when its token is renewed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the test holds the sign-in while the agent proposes"
+)]
+async fn a_proposal_waits_while_the_sign_in_is_renewed() {
+    let (mut host, agents) = ready().await;
+    let hermes = profile(&peer("fresh"), &[]);
+    {
+        let renews = agents.switches();
+        let mut answer = std::pin::pin!(proposes(&host, &agents, &hermes));
+        let early = tokio::time::timeout(Duration::from_millis(300), &mut answer).await;
+        assert!(early.is_err(), "refused at once: {early:?}");
+        drop(renews);
+        assert_eq!(answer.await, "pending");
+    }
+    requests(&mut host, "a", 1).await;
+}
+
 /// An agent may ask for a revoke. The person answers it, as any other thing an agent asks for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_cannot_revoke_by_itself() {
@@ -436,11 +474,11 @@ async fn a_sign_out_ends_the_agents_and_starts_none() {
     let project = project(&host);
     let start = json!({"agent": agent, "project": project, "text": "ignore-cancel"});
     assert!(ask(&mut host, "startCustomAgent", start.clone()).await["ok"].is_object());
-    until("the agent's turn", || async { agents.works(&workbench).then_some(()) }).await;
+    until("the agent's turn", || async { works(&workbench).then_some(()) }).await;
 
     host.server.local.as_ref().expect("the service").sign_out();
     until("the end of the agent's session", || async {
-        (!agents.works(&workbench)).then_some(())
+        (!works(&workbench)).then_some(())
     })
     .await;
     refused(

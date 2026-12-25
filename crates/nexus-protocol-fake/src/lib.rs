@@ -43,6 +43,7 @@ mod requests;
 mod schedules;
 #[cfg(not(target_family = "wasm"))]
 pub mod serve;
+mod shared_memory;
 mod start;
 mod terminals;
 mod tools;
@@ -123,9 +124,15 @@ enum Follows {
     Schedules(Vec<Schedule>),
     /// The agents of the server.
     Agents,
+    /// The notes that agents share.
+    Notes(shared_memory::Told),
     /// The rows a filter takes, and each row it sent last, by id.
     Sessions {
         filter: WatchSessionsArgs,
+        sent: BTreeMap<String, Value>,
+    },
+    /// The pull requests of each session, as it sent them last.
+    PullRequests {
         sent: BTreeMap<String, Value>,
     },
 }
@@ -170,6 +177,8 @@ pub struct FakeServer {
     uploads: BTreeMap<String, (String, Vec<u8>)>,
     /// What people did on each pull request, by its URL.
     on_host: BTreeMap<String, pull_requests::OnHost>,
+    /// Who asked for the watch of a session's pull requests.
+    pull_watch: BTreeMap<String, nexus_protocol::pull_requests::WatchAsked>,
     project_commands: BTreeMap<String, Vec<ProjectCommand>>,
     start: SetupStart,
     orgs: Vec<Org>,
@@ -177,6 +186,7 @@ pub struct FakeServer {
     machines: Vec<Machine>,
     agents: Vec<AgentStatus>,
     custom: custom_agents::CustomAgents,
+    memory: shared_memory::Memory,
     /// The sign-ins of agents so far.
     sign_ins: u32,
     /// By the project's id.
@@ -257,6 +267,7 @@ impl FakeServer {
                 Feature::ProjectSettings,
                 Feature::NestedSessions,
                 Feature::PullRequests,
+                Feature::PullRequestWatch,
                 Feature::Folders,
                 Feature::Projects,
                 Feature::NoProject,
@@ -271,6 +282,8 @@ impl FakeServer {
                 Feature::PlanAccount,
                 Feature::RewindFiles,
                 Feature::MessageDelivery,
+                Feature::SharedMemory,
+                Feature::StartNotes,
                 Feature::KeepSignIn,
             ],
             limits: self.limits,
@@ -353,9 +366,11 @@ impl FakeServer {
                 Follows::Account
                 | Follows::Machines
                 | Follows::Agents
+                | Follows::Notes(_)
                 | Follows::Projects(_)
                 | Follows::Schedules(_)
-                | Follows::Sessions { .. } => json!({}),
+                | Follows::Sessions { .. }
+                | Follows::PullRequests { .. } => json!({}),
             };
             self.push(json!({"event": "lagged", "sub": sub, "payload": payload}), None, None);
         }
@@ -441,6 +456,7 @@ impl Target for FakeServer {
         self.machines.clone_from(&setup.machines);
         self.schedules.clone_from(&setup.schedules);
         self.agents.clone_from(&setup.agents);
+        self.memory = shared_memory::Memory::new(setup.notes.as_ref());
         self.connects_out = setup.connects_out;
         for start in &setup.sessions {
             let row = start.row.as_object().cloned().unwrap_or_else(Map::new);

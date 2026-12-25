@@ -200,6 +200,7 @@ pub mod session_choice;
 pub use nexus_session_types::session_name;
 pub mod session_commands;
 pub mod session_feed;
+mod session_log;
 pub mod session_notices;
 pub mod session_pulls;
 pub mod session_results;
@@ -1126,7 +1127,8 @@ struct Turn {
     /// A queued message the agent has not been given yet: it gets it once the turn before has ended and its checkpoint
     /// was taken, so the checkpoint never holds this turn's first edits.
     held: Option<Say>,
-    /// The person is rewriting this queued message: the queue does not move on while one is (`queue_hold.rs`).
+    /// The person holds this queued message, as while they rewrite it: the queue does not move on while one is
+    /// (`queue_hold.rs`).
     editing: bool,
     /// The person's message that asked for this turn: its `User` event's number. None for a turn the agent started.
     seq: Option<i64>,
@@ -6145,6 +6147,7 @@ impl Workbench {
             let turn = &mut state.turns[at];
             turn.setup_authority = if turn.person { desktop_authority } else { None };
         }
+        self.hold_message(thread_id, seq, false)?;
         // The rewritten text no longer holds the results said in front of it.
         self.release_message(thread_id, seq);
         self.append(thread_id, WbEvent::QueueEdit { seq, text: text.into() })?;
@@ -6186,6 +6189,7 @@ impl Workbench {
                 let before = state.turns.iter().skip(1).find_map(|turn| turn.seq);
                 queue_hold::to_next(&mut state, at);
                 drop(state);
+                self.hold_message(thread_id, seq, false)?;
                 if before != Some(seq) {
                     self.append(thread_id, WbEvent::QueueMove { seq, before })?;
                 }
@@ -6196,6 +6200,7 @@ impl Workbench {
             if state.paused {
                 queue_hold::to_front(&mut state, at);
                 drop(state);
+                self.hold_message(thread_id, seq, false)?;
                 return self.resume_queue(thread_id, &live, true);
             }
             let Some(queued) = state.turns.remove(at) else {
@@ -6219,7 +6224,8 @@ impl Workbench {
             )
         };
         // Sent even when the log write fails: left at the front of the line, it would hold every later message back.
-        let logged = self.append(thread_id, WbEvent::QueueSteer { seq });
+        let logged = self.hold_message(thread_id, seq, false);
+        let logged = logged.and_then(|_| self.append(thread_id, WbEvent::QueueSteer { seq }));
         let sent = if first {
             self.send_lined_up(thread_id, &live)
         } else {

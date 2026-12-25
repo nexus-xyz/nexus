@@ -299,6 +299,27 @@ mod windows_tests {
         assert!(sealed_as(&settings, Some("xyz.nexus.desktop"), true).is_err());
     }
 
+    /// Two other programs have names that the engine's own is a part of. On GitHub's Windows machine only too.
+    #[test]
+    fn only_the_entries_under_the_engines_name_move() {
+        if std::env::var_os("GITHUB_ACTIONS").is_none() {
+            eprintln!("Skipped: it changes the real Credential Manager.");
+            return;
+        }
+        let name = format!("nexus.test.{}", uuid::Uuid::new_v4().simple());
+        let ours = CredentialManagerEntry(name.clone());
+        let theirs = [format!("their.{name}"), format!("{name}.other")].map(CredentialManagerEntry);
+        for entry in theirs.iter().chain([&ours]) {
+            entry.save("a value");
+        }
+        let temp = tempfile::tempdir().expect("a folder");
+        let settings = temp.path().join("config").join("settings.json");
+        let vault = sealed_as(&settings, Some(&name), true).expect("the sealed store");
+        assert_eq!(vault.try_get(ACCOUNT), Ok(Some("a value".into())));
+        assert!(!ours.is_there());
+        assert!(theirs.iter().all(CredentialManagerEntry::is_there));
+    }
+
     const ACCOUNT: &str = "saved-before";
 
     /// An entry under the engine's name. It goes with the test.

@@ -48,12 +48,16 @@ mod independence_tests;
 mod mcp_servers;
 #[cfg(test)]
 mod mcp_servers_tests;
+mod own_sessions;
+#[cfg(all(test, target_os = "linux"))]
+mod own_sessions_tests;
 #[cfg(test)]
 mod played_folder;
 mod project_settings;
 mod projects;
 #[cfg(test)]
 mod projects_tests;
+mod pull_request_watch;
 mod pull_requests;
 #[cfg(test)]
 mod requests_tests;
@@ -66,6 +70,9 @@ mod schedules_tests;
 mod security_tests;
 #[cfg(test)]
 mod session_facts_tests;
+mod shared_memory;
+#[cfg(test)]
+mod shared_memory_tests;
 mod sign_in;
 #[cfg(test)]
 mod sign_in_tests;
@@ -207,6 +214,9 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::RewindFiles,
         Feature::MessageDelivery,
     ];
+    if server.local.as_ref().is_some_and(|host| host.pull_watch().is_some()) {
+        features.push(Feature::PullRequestWatch);
+    }
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {
         features.push(Feature::Terminals);
@@ -288,6 +298,9 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     }
     if custom_agents::offered(server, peer) {
         ours.features.push(Feature::CustomAgents);
+    }
+    if shared_memory::offered(server, peer) {
+        ours.features.push(Feature::SharedMemory);
     }
     Ok(Welcome {
         ours,

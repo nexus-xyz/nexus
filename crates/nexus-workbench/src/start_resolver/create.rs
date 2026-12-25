@@ -111,6 +111,8 @@ impl Api {
             intent,
             account: asked_for,
             idempotency_key,
+            // For a cloud session. A session here reads the notes itself.
+            notes: _,
         } = args;
         // Whoever is signed in from here on is who the session is for: the start is checked against it to its end.
         let account = self.workbench().start_authority();
