@@ -3632,6 +3632,7 @@ impl Workbench {
             .is_some_and(|account| self.account_dir(agent, account).is_err());
         let (chosen, moved) = {
             let mut rotation = rotation();
+            let gone = gone && !(settled && rotation.manual);
             let chosen = rotation.choose_for(&preferred, gone, record.summary.model.as_deref());
             // An older session resumed on another account leaves the active one as it is.
             if !linked && rotation.active == preferred {

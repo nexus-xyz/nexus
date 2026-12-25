@@ -418,7 +418,7 @@ pub(super) fn section(
     };
     let mut notes: Vec<String> = Vec::new();
     if choosing {
-        notes.push(if moves_running_session(agent) {
+        notes.push(if moves_running_session(agent) && switches(&settings, agent) {
             ACTIVE_NOTE.into()
         } else {
             format!(

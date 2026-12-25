@@ -262,7 +262,7 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
 }
 
 /// Under the Claude accounts: Make active moves new sessions, and an open session only once its own account is at its
-/// limits (the workbench's `rotate`).
+/// limits (the workbench's `rotate`). Only while "Switch accounts near a limit" is on: when it is off, none moves.
 pub const ACTIVE_NOTE: &str = "New Claude sessions start on the Active account. Open sessions keep their \
                                       account until it reaches its limits, then continue on the Active account.";
 
