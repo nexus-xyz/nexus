@@ -5,6 +5,7 @@ name: desktop
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call: # full-ci.yml
   merge_group:
     types: [checks_requested]
   push:
@@ -58,7 +59,7 @@ jobs:
   # RUNNER_OPEN_XS, and RUNNER_OPEN_L while that variable is unset.
   changes:
     name: changes
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor == 'github-actions[bot]' && github.actor || github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -98,7 +99,7 @@ jobs:
             # whoever started the run are both in NEXUS_DEV_LOGINS. RUNNER_OPEN_M is the machine with 4 vCPU and 8 GB (the
             # app's link leaves over 2.5 GB free there), and RUNNER_OPEN_L the larger one, used while RUNNER_OPEN_M is unset.
             # Everything else, and both unset: ubuntu-latest. This picks a machine; it is not a security boundary.
-            runner: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor == 'github-actions[bot]' && github.actor || github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
+            runner: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
           - os: macos-latest
             runner: macos-latest
           - os: windows-latest
@@ -171,7 +172,7 @@ jobs:
     name: desktop (all systems)
     needs: [changes, desktop]
     if: ${{ always() }}
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor == 'github-actions[bot]' && github.actor || github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: "Tests deferred: draft PR"

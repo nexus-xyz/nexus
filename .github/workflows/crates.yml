@@ -4,6 +4,7 @@ name: crates
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call: # full-ci.yml
   merge_group:
     types: [checks_requested]
   push:
@@ -50,10 +51,9 @@ jobs:
     name: crates
     # Boat (RUNNER_OPEN_M, 4 vCPU and 8 GB; RUNNER_OPEN_L while that variable is unset) for a push to main or a merge
     # group (reviewed code, as on main), or a pull request whose author and whoever started the run are both in
-    # NEXUS_DEV_LOGINS. When full-ci.yml's bot re-runs it, the person who started its first attempt counts instead
-    # (github.actor), the one who pushed. Everything else, and NEXUS_DEV_LOGINS or both sizes unset: ubuntu-latest. This
-    # picks a machine; it is not a security boundary.
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor == 'github-actions[bot]' && github.actor || github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
+    # NEXUS_DEV_LOGINS. Everything else, and NEXUS_DEV_LOGINS or both sizes unset: ubuntu-latest. This picks a machine;
+    # it is not a security boundary.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 60
     permissions:
       contents: read
