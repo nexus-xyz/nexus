@@ -8,16 +8,17 @@ use nexus_protocol::ops::{self, Level, Operation};
 use serde_json::{Value, json};
 
 use super::conformance_tests::{Host, on_a_still_clock};
+use super::engine_settings_tests::service_with;
 use super::watch_tests::{call, frame, made};
 use crate::files::Lock;
 use crate::server::Peer;
 
 /// A client at `peer`. `own`: the host is the service on the person's own computer.
 async fn joins(own: bool, peer: Peer) -> (Host, bool) {
-    let mut host = made(&["a"], json!({})).await;
-    if own {
-        host.signs_out();
-    }
+    let mut host = match own {
+        true => service_with(&["a"]).await,
+        false => made(&["a"], json!({})).await,
+    };
     host.peer = peer;
     host.connect().await;
     host.send(json!({"hello": {"protocol": 2, "token": "t"}})).await;
