@@ -819,12 +819,17 @@ export type DraftSessionTextAnswer = {
 export type DraftSessionTextArgs = {
   session: string;
   /**
-   * `commit` is a commit of every change. `pullRequest` is the pull request of the session's own branch, with what is
-   * not committed yet.
+   * `commit` is a commit of every change, or of `files`. `pullRequest` is the pull request of the session's own
+   * branch, with what is not committed yet, or only `files` of it.
    */
   kind: DraftKind;
   /** For a commit: a repository inside the session's folder, by its path in `repositories` of `getSessionGit`. */
   repo?: string | null;
+  /**
+   * For a commit of only these files, as in the `commit` action, or a pull request that commits only them. Only for
+   * a server with the `commitFiles` feature.
+   */
+  files?: string[] | null;
 };
 
 /** No fields: `{}`. */
@@ -875,7 +880,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "queueHeldBy" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "queueHeldBy" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1045,6 +1050,14 @@ export type GetTurnArgs = {
 export type GitAction = {
   kind: "commit";
   message: string;
+  /**
+   * Paths in the folder that the action runs in, as `getSessionChanges` gives them, at least one. Each goes in
+   * whole, also a new, deleted or renamed one (either path names it), and what is staged of other files stays
+   * staged. A path outside the folder or with no change gets `git_failed`, which names it in `nexus.output`.
+   *
+   * Only for a server with the `commitFiles` feature. Another one ignores it and commits every change.
+   */
+  files?: string[] | null;
 } | {
   kind: "fetch";
 } | {
@@ -1801,7 +1814,7 @@ export type OpenSessionPullRequestAnswer = {
 };
 
 /**
- * Commits every change with `title`, pushes the branch, and opens its pull request. One that is open already gets the
+ * Commits every change, or `files`, with `title`, pushes the branch, and opens its pull request. One that is open already gets the
  * new commits, and keeps its title and text.
  */
 export type OpenSessionPullRequestArgs = {
@@ -1811,6 +1824,11 @@ export type OpenSessionPullRequestArgs = {
   body?: string;
   /** A line the person chose to put below every description. */
   footer?: PullRequestFooter | null;
+  /**
+   * Commit only these, as in the `commit` action, before the push. An empty list commits nothing: only what is
+   * committed already goes out. Only for a server with the `commitFiles` feature.
+   */
+  files?: string[] | null;
   idempotencyKey: string;
 };
 

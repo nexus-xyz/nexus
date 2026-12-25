@@ -1,5 +1,7 @@
 //! The git state of a session's folder, and the actions on it. The workbench's own git panel does the work.
 
+use std::path::PathBuf;
+
 use nexus_protocol::git_setup::{DraftKind, DraftSessionTextAnswer, DraftSessionTextArgs, GitIdentity, GitRemote};
 use nexus_protocol::wire::Seq;
 use nexus_protocol::workspace::{
@@ -14,7 +16,7 @@ use crate::changes_source::changed_turns;
 use crate::diff_source::{base_branch, commits};
 use crate::pushed_branches::repository_of;
 use crate::turn_results::wire_time;
-use crate::{Workbench, draft, draft_write, git};
+use crate::{GitState, REVIEW_NO_PUSH, ThreadStatus, Workbench, draft, draft_write, git, read_git};
 
 /// The newest commits of a branch in its state.
 const COMMITS: usize = 100;
@@ -63,6 +65,104 @@ fn number(url: &str) -> Option<u32> {
 }
 
 impl Workbench {
+    /// Commits everything that changed in the session's folder (or `repo` inside it) as `message` (the person's own git
+    /// identity, so their hooks run), then pushes its branch when `push`. An empty message with `push` only pushes.
+    /// Fails mid-turn.
+    pub async fn commit(
+        &self,
+        thread_id: &str,
+        repo: Option<&str>,
+        message: &str,
+        push: bool,
+    ) -> crate::Result<GitState> {
+        self.commit_files(thread_id, repo, message, push, None).await
+    }
+
+    /// [`commit`](Self::commit), of only `files` when there are some: paths in the folder that it commits
+    /// ([`crate::commit_files`]).
+    pub async fn commit_files(
+        &self,
+        thread_id: &str,
+        repo: Option<&str>,
+        message: &str,
+        push: bool,
+        files: Option<Vec<String>>,
+    ) -> crate::Result<GitState> {
+        let record = self.record(thread_id)?;
+        let dir = self.git_folder(thread_id, repo)?;
+        if self.is_live(thread_id) && record.summary.status != ThreadStatus::Idle {
+            return Err("Wait for the agent to finish its turn.".into());
+        }
+        let message = message.trim().to_string();
+        if message.is_empty() && !push {
+            return Err("Write a commit message.".into());
+        }
+        let own = repo.is_none() && record.summary.worktree.is_some();
+        if push && repo.is_none() && record.summary.worktree.as_ref().is_some_and(|w| w.review.is_some()) {
+            return Err(REVIEW_NO_PUSH.into());
+        }
+        let marked = self.inner.host.marks_commits().await;
+        nexus_task::spawn_blocking(move || {
+            match files {
+                _ if message.is_empty() => {}
+                Some(files) => git::commit_some(&dir, &message, &files, marked)?,
+                None => {
+                    if !git::commit_all(&dir, &message, marked)? && !push {
+                        return Err("Nothing to commit.".to_string());
+                    }
+                }
+            }
+            if push {
+                let branch = git::checked_out(&dir).ok_or_else(|| "Check out a branch to push.".to_string())?;
+                git::push(&dir, &branch)?;
+            }
+            Ok(read_git(&dir, own))
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    /// What a draft of the commit message (`kind` Commit: the session's folder, or `repo` inside it) or of the pull
+    /// request's title and description (the session's own worktree) is written from: the change, the repository's
+    /// recent subjects and its pull request template. An error when there is nothing to describe.
+    pub async fn draft_context(
+        &self,
+        thread_id: &str,
+        repo: Option<&str>,
+        kind: draft::Kind,
+    ) -> crate::Result<draft::Context> {
+        self.draft_context_of(thread_id, repo, kind, None).await
+    }
+
+    /// [`draft_context`](Self::draft_context), for a commit of only `files` when there are some, or a pull request that
+    /// commits only these.
+    pub async fn draft_context_of(
+        &self,
+        thread_id: &str,
+        repo: Option<&str>,
+        kind: draft::Kind,
+        files: Option<Vec<String>>,
+    ) -> crate::Result<draft::Context> {
+        let record = self.record(thread_id)?;
+        let dir = match kind {
+            draft::Kind::Commit => self.git_folder(thread_id, repo)?,
+            draft::Kind::PullRequest => {
+                let worktree = record
+                    .summary
+                    .worktree
+                    .as_ref()
+                    .filter(|worktree| !worktree.removed)
+                    .ok_or_else(|| "Only a session with its own worktree opens a pull request.".to_string())?;
+                PathBuf::from(&worktree.path)
+            }
+        };
+        // What the worktree was made from, for a pull request whose base was never recorded (`open_pull_request`).
+        let made_from = record.summary.worktree.as_ref().map(|worktree| worktree.base.clone());
+        nexus_task::spawn_blocking(move || crate::commits::draft_context_in(&dir, kind, made_from, files))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
     /// The state of the session's folder, or of the repository `repo` right inside it.
     pub async fn session_git(&self, session: &str, repo: Option<&str>) -> Found<SessionGit> {
         let folder = repo_folder(&self.session_folder(session)?, repo)?;
@@ -132,11 +232,12 @@ impl Workbench {
             return Err(git_failed("The session's folder has no git repository."));
         }
         let done = match action {
-            GitAction::Commit { message } => {
+            GitAction::Commit { message, files } => {
                 if message.trim().is_empty() {
                     return Err(git_failed("Write a commit message."));
                 }
-                self.commit(session, repo, &message, false).await.map(drop)
+                let done = self.commit_files(session, repo, &message, false, files);
+                done.await.map(drop)
             }
             // With no message this commits nothing.
             GitAction::Push => self.commit(session, repo, "", true).await.map(drop),
@@ -193,14 +294,19 @@ impl Workbench {
         client: &nexus_client::Client,
         args: DraftSessionTextArgs,
     ) -> Found<DraftSessionTextAnswer> {
-        let DraftSessionTextArgs { session, kind, repo } = args;
+        let DraftSessionTextArgs {
+            session,
+            kind,
+            repo,
+            files,
+        } = args;
         repo_folder(&self.session_folder(&session)?, repo.as_deref())?;
         let kind = match kind {
             DraftKind::Commit => draft::Kind::Commit,
             DraftKind::PullRequest => draft::Kind::PullRequest,
             DraftKind::Other(kind) => return Err(Problem::argument("kind", format!("There is no draft of {kind}."))),
         };
-        let context = self.draft_context(&session, repo.as_deref(), kind).await;
+        let context = self.draft_context_of(&session, repo.as_deref(), kind, files).await;
         let context = context.map_err(git_failed)?;
         let of = self.record(&session).map_err(Problem::failed)?.summary;
         let asked = draft_write::asked(of.via, of.model.as_deref());
@@ -212,7 +318,7 @@ impl Workbench {
         })
     }
 
-    /// Commits every change, pushes the session's own branch and opens its pull request. `path` finds the CLI of the
+    /// Commits every change, or only the named files, pushes the session's own branch and opens its pull request. `path` finds the CLI of the
     /// code's host.
     pub async fn open_session_pull_request(
         &self,
@@ -224,7 +330,8 @@ impl Workbench {
             text: footer.text,
             own_repos_only: footer.own_repos_only,
         });
-        let url = self.pull_request_url(&args.session, &args.title, &args.body, path, footer.as_ref());
+        let (title, body) = (&args.title, &args.body);
+        let url = self.pull_request_url(&args.session, title, body, path, footer.as_ref(), args.files);
         let url = url.await.map_err(git_failed)?;
         Ok(OpenSessionPullRequestAnswer {
             number: number(&url),

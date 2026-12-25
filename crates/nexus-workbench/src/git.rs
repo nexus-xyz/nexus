@@ -69,7 +69,7 @@ pub fn in_repo(dir: &Path) -> bool {
 }
 
 /// The index of the repository `dir` is in, a folder deeper in it too.
-fn index_of(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn index_of(dir: &Path) -> Option<PathBuf> {
     let path = PathBuf::from(git(dir, &["rev-parse", "--git-path", "index"]).ok()?);
     Some(if path.is_absolute() { path } else { dir.join(path) })
 }
@@ -1343,7 +1343,7 @@ pub(crate) fn take_steps(dir: &Path, target: &str, steps: &[RevertStep]) -> Resu
 
 /// Copies the index at `from` to `to`, keeping its modified time: git trusts an entry's stat only when the file is
 /// older than the index, so a fresh time would hide an edit made in the same tick as the last `add`.
-fn seed_index(from: &Path, to: &Path) -> bool {
+pub(crate) fn seed_index(from: &Path, to: &Path) -> bool {
     let copied = (|| -> std::io::Result<()> {
         let modified = std::fs::metadata(from)?.modified()?;
         std::fs::copy(from, to)?;
@@ -1446,7 +1446,7 @@ pub fn cut_at(text: &mut String, max: usize) -> bool {
 /// header is not a line a parser can read, and a `--- ` header without its `+++ ` line is not either, so that goes
 /// too (a removed line that reads `--- ` goes with it: one more line of a hunk already cut). A first line longer than
 /// `max` is cut on a character instead.
-fn cut_patch(text: &mut String, max: usize) -> bool {
+pub(crate) fn cut_patch(text: &mut String, max: usize) -> bool {
     if !cut_at(text, max) {
         return false;
     }
@@ -1545,10 +1545,19 @@ pub const NO_IDENTITY: &str = "Git needs your name and email before it can commi
 /// `marked`: the commit names Nexus as a co-author, as a session's own commits do ([`crate::Host::marks_commits`]).
 /// With no name or email for git, it stages nothing and fails with [`NO_IDENTITY`].
 pub fn commit_all(dir: &Path, message: &str, marked: bool) -> Result<bool, String> {
+    with_trailer(marked, |env| commit_all_with(dir, message, env))
+}
+
+/// [`commit_all`], for only `files` ([`crate::commit_files`]).
+pub fn commit_some(dir: &Path, message: &str, files: &[String], marked: bool) -> Result<(), String> {
+    with_trailer(marked, |env| crate::commit_files::commit(dir, message, files, env)).map_err(plain_identity)
+}
+
+fn with_trailer<T>(marked: bool, commit: impl FnOnce(&[(&str, &str)]) -> T) -> T {
     use nexus_client::commit_trailer::{Surface, VARIABLE, parameters};
     let trailer = marked.then(|| parameters(std::env::var(VARIABLE).ok().as_deref(), Surface::Desktop));
     let env: Vec<(&str, &str)> = trailer.iter().map(|trailer| (VARIABLE, trailer.as_str())).collect();
-    commit_all_with(dir, message, &env)
+    commit(&env)
 }
 
 fn commit_all_with(dir: &Path, message: &str, env: &[(&str, &str)]) -> Result<bool, String> {
@@ -1559,19 +1568,20 @@ fn commit_all_with(dir: &Path, message: &str, env: &[(&str, &str)]) -> Result<bo
         return Err(NO_IDENTITY.to_string());
     }
     git(dir, &["add", "--all"])?;
-    git_with(dir, &["commit", "--quiet", "-m", message], env).map_err(|error| {
-        if is_identity_error(&error) {
-            NO_IDENTITY.to_string()
-        } else {
-            error
-        }
-    })?;
+    git_with(dir, &["commit", "--quiet", "-m", message], env).map_err(plain_identity)?;
     Ok(true)
+}
+
+fn plain_identity(error: String) -> String {
+    match is_identity_error(&error) {
+        true => NO_IDENTITY.to_string(),
+        false => error,
+    }
 }
 
 /// Whether git in `dir` knows who commits. `git var` fails exactly as `git commit` would: no name or email set, and
 /// none git can work out (or `user.useConfigOnly`). Read in `dir`, so a repository's own identity counts.
-fn knows_identity(dir: &Path, env: &[(&str, &str)]) -> bool {
+pub(crate) fn knows_identity(dir: &Path, env: &[(&str, &str)]) -> bool {
     ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]
         .iter()
         .all(|var| git_with(dir, &["var", var], env).is_ok())

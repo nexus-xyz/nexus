@@ -169,9 +169,14 @@ impl<A: super::Access> super::Adapter<A> {
         let run = fixture_run(session, "run", move |_| lives.load(std::sync::atomic::Ordering::SeqCst));
         let proposal = nexus_workbench::acp_profile::setup::validate(profile).expect("a valid proposal");
         let proposal = self.check_proposal(&authority, proposal);
-        match self.enqueue(&authority, &composer, run, &proposal) {
-            Ok((outcome, signal)) => super::notify_pending(outcome, &signal),
-            Err(_) => Outcome::Unavailable,
+        for _ in 0..super::BUSY_TRIES {
+            match self.enqueue(&authority, &composer, run.clone(), &proposal) {
+                Ok((outcome, signal)) => return super::notify_pending(outcome, &signal),
+                Err(Refusal::Unavailable) => return Outcome::Unavailable,
+                // As in `propose`: the engine's own look holds the queue for a moment.
+                Err(Refusal::Busy) => self.wait_for_queue(&authority),
+            }
         }
+        Outcome::Unavailable
     }
 }
