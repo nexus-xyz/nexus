@@ -296,6 +296,8 @@ impl FakeServer {
                 Feature::MessageDelivery,
                 Feature::SharedMemory,
                 Feature::StartNotes,
+                Feature::KeepSignIn,
+                Feature::QueueHeldBy,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
@@ -476,6 +478,7 @@ impl Target for FakeServer {
             let mut session = Session::new(row, workspace);
             session.tools.clone_from(&start.tools);
             session.not_included = start.not_included;
+            session.first_message.clone_from(&start.first_message);
             for open in &start.terminals {
                 let state = open.state.as_deref().unwrap_or("running");
                 let mut terminal = Terminal::new(&open.id, &open.kind, state, (80, 24), &at);

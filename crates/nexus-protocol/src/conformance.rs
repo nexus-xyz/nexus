@@ -182,6 +182,9 @@ pub struct SetupSession {
     /// Remote control does not include it, such as one from before the switch: it stays on its computer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_included: bool,
+    /// The message it starts with. A server tells it until the session has an event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_message: Option<Value>,
 }
 
 /// A tool the session's agent has.
@@ -657,6 +660,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "63-rewind-with-files",
     "64-rewind-with-files-owner-only",
     "66-steer",
+    "67-queue-held-by",
     "68-pull-request-watch-owner-only",
     "69-pull-request-watch-third-party",
     "computer/01-connects-out",
@@ -677,6 +681,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "engine/11-shared-memory",
     "engine/12-custom-agents",
     "engine/13-notes-for-cloud",
+    "engine/14-keep-sign-in",
     "start/01-resolve",
     "start/02-refused",
     "start/03-narrowed",
@@ -686,6 +691,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "start/07-cancel-start",
     "start/08-cancel-start-owner-only",
     "start/09-notes",
+    "start/10-first-message",
     "terminals/01-shell",
     "terminals/02-resume",
     "terminals/03-kept-bytes",

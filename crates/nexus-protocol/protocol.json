@@ -1728,7 +1728,25 @@
         "$ref": "#/$defs/SignInEngineArgs"
       },
       "answer": {
+        "$ref": "#/$defs/SignInAnswer"
+      }
+    },
+    {
+      "name": "signOutEngine",
+      "summary": "Signs the local engine out, and forgets the sign-in that it kept.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "keepSignIn",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
         "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/SignInAnswer"
       }
     },
     {
@@ -2612,6 +2630,11 @@
       "code": "engine_signed_out",
       "type": "authentication_error",
       "meaning": "The local engine has no sign-in."
+    },
+    {
+      "code": "other_gateway",
+      "type": "invalid_request_error",
+      "meaning": "The local engine was started for another Gateway. Nothing changed."
     },
     {
       "code": "access_revoked",
@@ -5525,7 +5548,10 @@
         "rewindFiles",
         "messageDelivery",
         "sharedMemory",
-        "startNotes"
+        "startNotes",
+        "keepSignIn",
+        "fixedGateway",
+        "queueHeldBy"
       ],
       "x-nexus-open": true
     },
@@ -5687,6 +5713,53 @@
         "idempotencyKey"
       ]
     },
+    "FirstMessage": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "type": "string",
+          "description": "The id its turn has, or will have."
+        },
+        "text": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FirstMessageFile"
+          },
+          "description": "The files that go with it, in the person's order."
+        }
+      },
+      "required": [
+        "turn",
+        "text"
+      ],
+      "description": "The message that a session starts with, until the session has its first event. Whoever may read the session may read\nit. Its files come by name only."
+    },
+    "FirstMessageFile": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/FirstMessageFileKind"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
+    "FirstMessageFileKind": {
+      "type": "string",
+      "enum": [
+        "image",
+        "file"
+      ],
+      "x-nexus-open": true
+    },
     "Folder": {
       "type": "object",
       "properties": {
@@ -5836,6 +5909,17 @@
             "$ref": "#/$defs/SessionAction"
           },
           "description": "What the agent changed in the app that can still be undone, as in `sessionLive`."
+        },
+        "firstMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FirstMessage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The message that the session starts with, while it has no event, as in `sessionLive`."
         }
       },
       "required": [
@@ -6207,6 +6291,14 @@
         "agent"
       ],
       "description": "The session that handed its work to another one, as it was then."
+    },
+    "HeldBy": {
+      "type": "string",
+      "enum": [
+        "person",
+        "engine"
+      ],
+      "x-nexus-open": true
     },
     "Hook": {
       "type": "object",
@@ -9919,6 +10011,17 @@
           "type": "boolean",
           "description": "It waits until a person lets it go: a person held it, or the turn before it was stopped or failed."
         },
+        "heldBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeldBy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who holds it, only while it is `held`, from a server with the `queueHeldBy` feature. A person's hold counts first.\nResume lets go what the engine keeps. It leaves what a person holds, or a holder that the app does not know."
+        },
         "error": {
           "anyOf": [
             {
@@ -11876,6 +11979,17 @@
             "$ref": "#/$defs/SessionAction"
           },
           "description": "What the agent changed in the app that can still be undone. It comes with `requests`."
+        },
+        "firstMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FirstMessage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The message that the session starts with. Only while the session has no event, also after a start that failed.\nNo push says that it is gone: drop it at the session's first event. Absent: there is none, or the server does\nnot say."
         }
       },
       "required": [
@@ -12524,6 +12638,10 @@
           "type": "boolean",
           "description": "It is off the disk. The session can be read, and runs no more."
         },
+        "borrowed": {
+          "type": "boolean",
+          "description": "Another app made the folder and its branch, so they stay when the session goes. `changeSessionWorktree` does not\nremove it."
+        },
         "changes": {
           "anyOf": [
             {
@@ -12540,7 +12658,7 @@
         "branch",
         "base"
       ],
-      "description": "A session's own git worktree."
+      "description": "The git worktree that a session works in."
     },
     "SessionsChanged": {
       "type": "object",
@@ -12823,6 +12941,19 @@
         "idempotencyKey"
       ]
     },
+    "SignInAnswer": {
+      "type": "object",
+      "properties": {
+        "storeError": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the store did not do, for the person. Absent: everything was done. The call itself had its effect."
+        }
+      },
+      "description": "What the computer's credential store did with a sign-in."
+    },
     "SignInEngineArgs": {
       "type": "object",
       "properties": {
@@ -12832,11 +12963,15 @@
         },
         "token": {
           "type": "string",
-          "description": "The person's Gateway token. The engine keeps it in memory only."
+          "description": "The person's Gateway token. The engine keeps it in memory only, unless `keep` is true."
         },
         "org": {
           "type": "string",
           "description": "The organization's slug, or its id when it has no slug. New sessions belong to it."
+        },
+        "keep": {
+          "type": "boolean",
+          "description": "The engine also saves the sign-in in the computer's credential store, and signs in with it when it starts.\nIt then forgets an earlier one, as it does with every sign-in. Only for a server with the `keepSignIn` feature."
         }
       },
       "required": [

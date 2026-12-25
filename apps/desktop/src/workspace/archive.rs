@@ -6,8 +6,9 @@
 //! The row leaves its place first (`row_exit.rs`), and the call goes once it has folded. A row whose call fails comes
 //! back.
 //!
-//! A cloud session archives by deleting its machine, so it has no Undo; it goes through `end_cloud`, which
-//! asks first when the machine holds commits on no remote. A cloud child whose machine is gone has nothing left to
+//! A cloud session archives by deleting its machine, and its conversation goes with it, so it has no Undo. The archive
+//! asks first (`archive_ask.rs`), then goes through `end_cloud`, which asks again when the machine holds commits on no
+//! remote. A cloud child whose machine is gone has nothing left to
 //! archive: its row is forgotten, as Delete does, with no Undo.
 
 use futures::channel::oneshot;
@@ -21,6 +22,7 @@ use nexus_workbench::crew_chips::{Crews, Session};
 use serde_json::{Value, json};
 
 use super::Workspace;
+use super::archive_ask::{ArchiveAsk, Archiving};
 use super::notice_host::NoticeDo;
 use super::overlay::OverlaySlot;
 use super::row_exit::{self, Leave};
@@ -44,7 +46,8 @@ struct Leaving {
 
 /// What "Archive with subsessions" does, as its accessible description.
 pub(super) const ARCHIVE_TREE_TIP: &str = "Stop what still runs, then archive this session and every subsession under \
-     it. Undo brings back the ones on this computer and on servers. Cloud sessions are deleted with their machines.";
+     it. Undo brings back the ones on this computer and on servers. Cloud sessions lose their machine and their \
+     conversation, and Nexus asks first.";
 
 impl Workspace {
     /// The sessions below `id` that are not archived, as this window knows them.
@@ -89,19 +92,26 @@ impl Workspace {
     /// together, with one Undo.
     pub(super) fn archive_with_subsessions(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_session_menu();
-        let below = self.open_subsessions(&id);
-        if (self.session_busy(&id) || below.iter().any(|below| self.session_busy(below)))
-            && let Some(runs) = self.runs(&id)
-        {
-            runs.stop(id.clone());
-        }
-        let mut ids = vec![id];
-        ids.extend(below);
-        self.archive_sessions(ids, window, cx);
+        let mut ids = self.open_subsessions(&id);
+        ids.insert(0, id);
+        ArchiveAsk::start(self, Archiving { ids, tree: true }, window, cx);
     }
 
-    /// Archive sessions `ids`: a cloud one with its machine, the others with Undo.
+    /// Archive sessions `ids`: a cloud one with its machine, once the person said yes, the others with Undo.
     pub(super) fn archive_sessions(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        ArchiveAsk::start(self, Archiving { ids, tree: false }, window, cx);
+    }
+
+    /// `archiving` goes: nothing in it needed a question, or the person said yes to it.
+    pub(super) fn archive_now(&mut self, archiving: Archiving, window: &mut Window, cx: &mut Context<Self>) {
+        let Archiving { ids, tree } = archiving;
+        if tree
+            && ids.iter().any(|id| self.session_busy(id))
+            && let Some(first) = ids.first()
+            && let Some(runs) = self.runs(first)
+        {
+            runs.stop(first.clone());
+        }
         let mut here = Vec::new();
         for id in ids {
             match self.cloud_machine_for(&id) {

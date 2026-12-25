@@ -96,10 +96,23 @@ pub struct ProjectAnswer {
 pub struct SignInEngineArgs {
     /// Gateway's address, such as `https://gateway.example.com`.
     pub gateway: String,
-    /// The person's Gateway token. The engine keeps it in memory only.
+    /// The person's Gateway token. The engine keeps it in memory only, unless `keep` is true.
     pub token: Token,
     /// The organization's slug, or its id when it has no slug. New sessions belong to it.
     pub org: String,
+    /// The engine also saves the sign-in in the computer's credential store, and signs in with it when it starts.
+    /// It then forgets an earlier one, as it does with every sign-in. Only for a server with the `keepSignIn` feature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep: bool,
+}
+
+/// What the computer's credential store did with a sign-in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInAnswer {
+    /// What the store did not do, for the person. Absent: everything was done. The call itself had its effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_error: Option<String>,
 }
 
 /// Which rows a list or a watch covers. Every filter is optional.
@@ -148,6 +161,7 @@ pub struct SessionArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct GetSessionAnswer {
     pub row: SessionRow,
     pub prompts: Vec<OpenPrompt>,
@@ -158,6 +172,9 @@ pub struct GetSessionAnswer {
     /// What the agent changed in the app that can still be undone, as in `sessionLive`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<crate::requests::SessionAction>>,
+    /// The message that the session starts with, while it has no event, as in `sessionLive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_message: Option<crate::first_message::FirstMessage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

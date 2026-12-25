@@ -517,6 +517,7 @@ impl Workbench {
             turn,
             requests: Some(asks.requests),
             actions: Some(asks.actions),
+            first_message: None,
         }))
     }
 

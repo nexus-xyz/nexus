@@ -16,6 +16,14 @@ struct Inner {
     /// Each `settle_merged` the watch asked for: the session, the number and whether it archives.
     settled: Mutex<Vec<(String, u64, bool)>>,
     notified: Mutex<usize>,
+    /// The folder of the session and of the stand-in `gh`. None: no `gh`.
+    folder: Option<std::path::PathBuf>,
+    /// Each message to the session's agent, with the key of one sent by key.
+    queued: Mutex<Vec<(String, Option<String>)>>,
+    /// Each `agent_told` an app heard.
+    told: Mutex<Vec<bool>>,
+    /// What the person wrote to the agent, and when.
+    written: Mutex<Vec<(i64, String)>>,
 }
 
 /// A shell with one shared-folder session whose agent opened pull request 7.
@@ -24,6 +32,10 @@ struct Fake(Arc<Inner>);
 
 impl Fake {
     fn new(settings: Settings) -> Fake {
+        Fake::in_folder(settings, None)
+    }
+
+    fn in_folder(settings: Settings, folder: Option<std::path::PathBuf>) -> Fake {
         let thread: ThreadSummary = serde_json::from_value(json!({
             "id": "s1", "projectId": "", "title": "Session", "agent": "claude", "model": null,
             "permissionMode": "default", "via": "nexus", "status": "idle", "costUsd": 0.0, "nexusSessions": [],
@@ -37,6 +49,10 @@ impl Fake {
             threads: vec![thread],
             settled: Mutex::default(),
             notified: Mutex::default(),
+            folder,
+            queued: Mutex::default(),
+            told: Mutex::default(),
+            written: Mutex::default(),
         }))
     }
 
@@ -112,8 +128,41 @@ impl Shell for Fake {
         Box::pin(async { Ok(()) })
     }
 
+    fn folder(&self, _: &str) -> Result<std::path::PathBuf, String> {
+        self.0.folder.clone().ok_or_else(|| "No folder.".into())
+    }
+
+    fn wake(&self, _: &str) -> Changed {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn queue(&self, _: &str, text: &str) -> Changed {
+        self.0.queued.lock().expect("lock").push((text.into(), None));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn queue_once(&self, _: &str, text: &str, key: &str) -> Changed {
+        let mut queued = self.0.queued.lock().expect("lock");
+        queued.push((text.into(), Some(key.into())));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn written_since(&self, _: &str, since: i64) -> Vec<String> {
+        let written = self.0.written.lock().expect("lock");
+        written
+            .iter()
+            .filter(|(at, _)| *at >= since)
+            .map(|(_, text)| text.clone())
+            .collect()
+    }
+
+    fn news(&self, _: &str, _: &PullRequestStatus, _: &News, agent_told: bool) {
+        self.0.told.lock().expect("lock").push(agent_told);
+    }
+
     fn agent_path(&self) -> String {
-        String::new()
+        let folder = self.0.folder.as_ref();
+        folder.map_or_else(String::new, |folder| format!("{}:/usr/bin:/bin", folder.display()))
     }
 
     /// Nothing runs in the background: each test drives what it checks.
@@ -264,3 +313,7 @@ fn watch_this_one_is_saved_and_shown() {
         "an entry with nothing in it is dropped"
     );
 }
+
+#[cfg(unix)]
+#[path = "late_switch_tests.rs"]
+mod late_switch;
