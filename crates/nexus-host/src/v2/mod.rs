@@ -74,6 +74,7 @@ mod session_facts_tests;
 mod shared_memory;
 #[cfg(test)]
 mod shared_memory_tests;
+mod sign_in;
 #[cfg(test)]
 mod sign_in_tests;
 mod terminals;
@@ -292,6 +293,12 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     }
     if mcp_servers::offered(server, peer).is_some() {
         ours.features.push(Feature::McpServers);
+    }
+    if sign_in::offered(server, peer) {
+        ours.features.push(Feature::KeepSignIn);
+    }
+    if sign_in::has_fixed_gateway(server, peer) {
+        ours.features.push(Feature::FixedGateway);
     }
     if agents::offered(server, peer) {
         ours.features.push(Feature::AgentAccounts);
