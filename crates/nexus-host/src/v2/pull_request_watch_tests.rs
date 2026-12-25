@@ -1,9 +1,8 @@
 //! What a client that follows the watch gets, over a connection. The watch itself is off, and each test puts on its
 //! board what a read would.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use nexus_desktop_core::settings::Settings;
 use nexus_protocol::conformance::AsyncTarget;
 use nexus_pull_requests::pull_request::{Check, PullRequestStatus, Review};
 use nexus_pull_requests::watch::{News, PullWatch, Remark};
@@ -11,34 +10,20 @@ use serde_json::{Value, json};
 
 use super::super::conformance_tests::{Host, on_a_still_clock};
 use super::super::watch_tests::{call, frame, made};
-use crate::pull_watch::{Heard, PullRequests, Told, WatchSettings};
+use crate::pull_watch::{Heard, PullRequests, Told};
 
 const PULL: &str = "https://github.com/owner/name/pull/7";
-
-/// The app's settings, kept in memory. The watch is off.
-struct Kept(Mutex<Settings>);
-
-impl WatchSettings for Kept {
-    fn load(&self) -> Settings {
-        self.0.lock().expect("settings").clone()
-    }
-
-    fn update(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<Settings, String> {
-        let mut settings = self.0.lock().expect("settings");
-        change(&mut settings);
-        Ok(settings.clone())
-    }
-}
 
 /// A computer's service with `sessions` and its watch, and an app that said hello.
 async fn service(sessions: &[&str]) -> (Host, Arc<PullRequests>) {
     let mut host = made(sessions, json!({})).await;
     host.signs_out();
-    let settings = Settings {
-        watch_pull_requests: Some(false),
-        ..Settings::default()
-    };
-    let settings = Arc::new(Kept(Mutex::new(settings)));
+    let settings = host.settings_file();
+    let off = settings.change(|settings| {
+        settings.watch_pull_requests = Some(false);
+        Ok(())
+    });
+    off.expect("the watch is off");
     let workbench = host.server.api.workbench().clone();
     // A folder with no `gh`, so a read that a change starts ends at once.
     let nowhere = || "/nowhere".to_owned();
