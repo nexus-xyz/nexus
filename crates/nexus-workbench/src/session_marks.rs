@@ -5,7 +5,7 @@
 
 use nexus_protocol::turns::Turn;
 
-use crate::event::{StoredEvent, WbEvent};
+use crate::event::WbEvent;
 use crate::session_rows::turn_of;
 
 /// What one run of an agent logged. A run starts with no open prompt: the end of the run before it closed them all.
@@ -18,12 +18,12 @@ pub(crate) struct Marks {
 }
 
 impl Marks {
-    /// Every event of the session comes here once, in the order of the log.
-    pub(crate) fn event(&mut self, stored: &StoredEvent) {
-        match &stored.event {
-            WbEvent::Approval { request_id, .. } => self.prompts.push((request_id.clone(), stored.seq)),
+    /// Every event of the session comes here once, in the order of the log. `seq` and `at`: as the log has them.
+    pub(crate) fn event(&mut self, seq: i64, at: i64, event: &WbEvent) {
+        match event {
+            WbEvent::Approval { request_id, .. } => self.prompts.push((request_id.clone(), seq)),
             WbEvent::ApprovalResolved { request_id, .. } => self.prompts.retain(|(id, _)| id != request_id),
-            WbEvent::TurnStart { .. } | WbEvent::TurnEnd { .. } => self.turn = Some(turn_of(stored)),
+            WbEvent::TurnStart { .. } | WbEvent::TurnEnd { .. } => self.turn = Some(turn_of(at, event)),
             _ => {}
         }
     }

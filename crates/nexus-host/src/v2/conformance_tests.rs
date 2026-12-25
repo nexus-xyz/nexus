@@ -309,6 +309,13 @@ pub(super) struct Host {
 const NEW_PROJECT: &str = "website";
 
 impl Host {
+    /// Sends `frame`, and does not touch the clock, so a test on real time can send any call.
+    pub(super) async fn writes(&mut self, frame: &Value) {
+        let app = self.app.as_mut().expect("a connection");
+        // A refused client can still write: what it reads next is the close.
+        let _ = app.sink.send(Message::text(frame.to_string())).await;
+    }
+
     /// Where every session's agent works.
     pub(super) fn folder(&self) -> &std::path::Path {
         &self.folder
@@ -546,9 +553,7 @@ impl AsyncTarget for Host {
     }
 
     async fn send(&mut self, frame: Value) {
-        let app = self.app.as_mut().expect("a connection");
-        // A refused client can still write: what it reads next is the close.
-        let _ = app.sink.send(Message::text(frame.to_string())).await;
+        self.writes(&frame).await;
         if frame["call"] == "writeTerminal" {
             // The output of two writes can come in one push. A scenario expects one for each.
             self.settle().await;

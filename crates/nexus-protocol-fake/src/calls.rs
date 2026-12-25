@@ -594,7 +594,7 @@ impl FakeServer {
             "approveCustomAgent" => self.approve_custom_agent(args),
             "declineCustomAgent" => self.decline_custom_agent(args),
             "revokeCustomAgent" => self.revoke_custom_agent(args),
-            "startCustomAgent" => self.start_custom_agent(args),
+            "startCustomAgent" => self.start_custom_agent(args, after),
             "updateProject" => self.update_project(args),
             "updateEngineSettings" => self.update_engine_settings(args),
             "changeMcpServer" => self.change_mcp_server(args),

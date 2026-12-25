@@ -64,6 +64,7 @@ mod startup_memory;
 mod terminal_history;
 
 pub mod custom;
+mod custom_log;
 #[cfg(test)]
 mod custom_tests;
 mod identity;
@@ -889,6 +890,12 @@ pub struct Store {
 }
 
 impl Store {
+    /// The connection, for a test that counts what a read does.
+    #[cfg(test)]
+    pub(crate) fn db_mut(&mut self) -> &mut Connection {
+        &mut self.db
+    }
+
     /// Continue ACP's usage indices from the previously recorded turns on this thread.
     pub(crate) fn subscription_usage_turns(&self, thread: &str) -> Result<u64> {
         self.db

@@ -111,7 +111,7 @@ impl Workbench {
         }
         for stored in &logged {
             asks(&live, &stored.event);
-            live.marks().event(stored);
+            live.marks().event(stored.seq, stored.at, &stored.event);
         }
         self.inner
             .live

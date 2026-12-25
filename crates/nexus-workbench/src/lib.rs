@@ -200,6 +200,7 @@ pub mod session_choice;
 pub use nexus_session_types::session_name;
 pub mod session_commands;
 pub mod session_feed;
+mod session_log;
 mod session_marks;
 pub mod session_notices;
 pub mod session_pulls;
@@ -2965,7 +2966,7 @@ impl Workbench {
         let mut created = created_pulls::Found::default();
         if let Some(live) = live {
             live.partial.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
-            live.marks().event(&stored);
+            live.marks().event(stored.seq, stored.at, &stored.event);
             created = live.created.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
         }
         drop(lives);
@@ -3009,7 +3010,7 @@ impl Workbench {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .event(&event.event);
-                live.marks().event(event);
+                live.marks().event(event.seq, event.at, &event.event);
             }
         }
         drop(lives);

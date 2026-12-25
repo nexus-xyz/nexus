@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::driver::{Out, Protocol, Say};
 use crate::event::{ThreadStatus, Usage};
+use crate::session_log::Kept;
 use crate::store::{Store, test_record};
 use crate::test_live::live_in;
 use crate::{Config, Emit, Host, Launch, LaunchRequest, Live, ProcessEnd};
@@ -171,10 +172,10 @@ fn the_live_state_is_what_the_log_says() {
         let live = live_state(&workbench);
         assert_eq!(prompts(&live), open);
         assert_eq!(live.turn.as_ref().map(|turn| turn.id.as_str()), turn);
-        let logged = crate::open_prompts::read(workbench.reader(), "t").expect("the log");
+        let logged = crate::open_prompts::of(workbench.reader(), "t").expect("the log");
         let ids: Vec<_> = logged.iter().map(|prompt| prompt.request_id.as_str()).collect();
         assert_eq!(ids, open);
-        let mark = workbench.reader().turn_mark("t", i64::MAX).expect("the log");
-        assert_eq!(live.turn, mark.as_ref().and_then(crate::session_rows::turn_of));
+        let logged = crate::session_rows::current_turn(&Kept(workbench.reader(), "t")).expect("the log");
+        assert_eq!(live.turn, logged);
     }
 }

@@ -1,5 +1,7 @@
 pub mod descriptors;
 pub mod leftovers;
+#[cfg(test)]
+mod long_session;
 pub mod memory;
 pub mod recovery;
 pub mod timing;
