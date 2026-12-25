@@ -303,18 +303,9 @@ fn next(wb: &Workbench, id: &str, seq: i64) -> Next {
     Next::Start(kept, row)
 }
 
-/// Whether the session is of the person and the organization that are signed in now. Two people of one organization can
-/// use the same computer, one after the other. A session that never ran signed in is nobody else's.
+/// Whether the session is of the organization that is open now, and its work goes on by itself for the person signed in.
 fn of_the_signed_in(wb: &Workbench, record: &ThreadRecord) -> bool {
-    let id = &record.summary.id;
-    if !wb.in_scope(&record.scope) {
-        return false;
-    }
-    match wb.reader().owner_identity(id, &record.scope) {
-        Ok(Some(_)) => wb.peer_owned(id).unwrap_or(false),
-        Ok(None) => !matches!(wb.synced_for_me(id), Ok(Some(false)) | Err(_)),
-        Err(_) => false,
-    }
+    wb.in_scope(&record.scope) && !crate::work_owner::waits(wb, &record.summary.id)
 }
 
 /// Starts the agent at its wake-up. `row`: the notice of an earlier try. False when it must try again.

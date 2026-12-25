@@ -53,6 +53,7 @@ fn picked(id: &str, project_id: &str, body: &str) -> Schedule {
         webhook: false,
         moved: field(&raw, "moved"),
         turned_on: field(&raw, "turnedOn"),
+        kept_by: field(&raw, "keptBy"),
         overlap: field(&raw, "overlap").unwrap_or_else(Overlap::saved_before),
         timeout_minutes: field(&raw, "timeoutMinutes"),
         // Never run here: no held run, no active run to settle, nothing to notify of.
