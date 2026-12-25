@@ -23,7 +23,7 @@
 //! whole process groups, so their MCP servers and shells end with them. A hangup is ignored: the service has no
 //! terminal.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -132,6 +132,12 @@ pub struct Options {
     /// The Gateway whose saved sign-in the service may use while no app is connected ([`crate::saved_sign_in`]). None:
     /// it waits for an app's.
     pub saved_sign_in: Option<String>,
+    /// More folders the agent sandbox closes, with everything in them: where the app that starts this engine keeps its
+    /// own sign-in ([`crate::person_sandbox`]).
+    pub closed: Vec<PathBuf>,
+    /// Linux: that app keeps a sign-in in the Secret Service. An agent in the sandbox then does not start when the
+    /// session bus cannot be closed.
+    pub secret_service: bool,
 }
 
 impl Options {
@@ -159,6 +165,12 @@ impl Options {
         if let Some(gateway) = &self.saved_sign_in {
             args.extend(["--saved-sign-in".to_string(), gateway.clone()]);
         }
+        for dir in &self.closed {
+            args.extend(["--close".to_string(), dir.to_string_lossy().into_owned()]);
+        }
+        if self.secret_service {
+            args.push("--secret-service".to_string());
+        }
         args
     }
 
@@ -185,11 +197,48 @@ impl Options {
             app_program: flag("--app-program").map(PathBuf::from),
             settings: flag("--settings").map(PathBuf::from),
             saved_sign_in: flag("--saved-sign-in"),
+            closed: args
+                .windows(2)
+                .filter(|pair| pair[0] == "--close")
+                .map(|pair| PathBuf::from(&pair[1]))
+                .collect(),
+            secret_service: args.iter().any(|arg| arg == "--secret-service"),
         };
         if options.saved_sign_in.is_some() && options.settings.is_none() {
             return Err("Name the settings too: --settings <file>. The saved sign-in is kept with them.".into());
         }
+        options.check_closed(nexus_desktop_core::agent_sandbox::enabled())?;
         Ok(options)
+    }
+
+    /// The folder that a Linux engine closes because of `--settings`: the values of the person's MCP servers are in a
+    /// file beside the settings ([`crate::own_mcp::vault`]). A Mac and Windows keep them in the system's own store.
+    pub(crate) fn settings_folder(&self) -> Option<&Path> {
+        let folder = self.settings.as_deref().and_then(Path::parent);
+        folder.filter(|_| cfg!(target_os = "linux"))
+    }
+
+    /// A closed folder must not hold a folder that the agents work in: its worktrees and attachments would be gone.
+    /// Without the agent sandbox, the settings can be anywhere.
+    fn check_closed(&self, sandbox: bool) -> Result<(), String> {
+        let settings = self.settings_folder().filter(|_| sandbox);
+        for closed in self.closed.iter().map(PathBuf::as_path).chain(settings) {
+            if !closed.is_absolute() {
+                return Err(format!(
+                    "Name this folder in full, from the root: {}.",
+                    closed.display()
+                ));
+            }
+            let used = [Some(&self.data), self.worktrees.as_ref(), self.reviews.as_ref()];
+            if let Some(used) = used.into_iter().flatten().find(|used| used.starts_with(closed)) {
+                return Err(format!(
+                    "Agents use {}, so {} cannot be closed. Keep the sign-in and the settings in a folder of their own.",
+                    used.display(),
+                    closed.display()
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The service's files: everything in the app's data folder but the socket.
@@ -202,9 +251,13 @@ impl Options {
 }
 
 /// Whether work holds the machine ([`nexus_workbench::lease`]): a turn, one that waits for the person too, or work
-/// left past it, or an agent's sign-in, which waits for the person in the browser. The service's stop would end it.
+/// left past it, or an agent's sign-in, which waits for the person in the browser, or a turn of an agent of the
+/// person's own. The service's stop would end it.
 fn busy(server: &Server) -> bool {
-    server.api.workbench().lease().held() || server.hub.agents.signs_in() || crate::lifetime::stays(server)
+    server.api.workbench().lease().held() || server.hub.agents.signs_in() || crate::lifetime::stays(server) || {
+        let own = server.local.as_ref().and_then(|host| host.custom_agents());
+        own.is_some_and(|agents| agents.works(server.api.workbench()))
+    }
 }
 
 /// Sends `quit` once no client has been connected and no session busy for `limit`, or at once when the app asks
@@ -253,6 +306,7 @@ pub fn main(args: &[String]) -> i32 {
         crate::saved_sign_in::serve(gateway, settings.clone(), options.app_program.clone());
     }
     crate::person_sandbox::apply();
+    crate::person_sandbox::apply(&options);
     crate::own_plans::serve(options.paths().accounts());
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
@@ -391,6 +445,11 @@ mod tests {
             app_program: Some("/Applications/Nexus.app/Contents/MacOS/nexus-desktop".into()),
             settings: Some("/c/settings.json".into()),
             saved_sign_in: Some("https://gateway.test".into()),
+            closed: vec![
+                std::env::temp_dir().join("sign-in"),
+                std::env::temp_dir().join("browser"),
+            ],
+            secret_service: true,
         };
         assert_eq!(Options::from_args(&options.to_args()), Ok(options.clone()));
         let paths = options.paths();
@@ -409,5 +468,26 @@ mod tests {
             "https://gateway.test",
         ];
         assert!(Options::from_args(&no_settings.map(String::from)).is_err());
+    }
+
+    #[test]
+    fn a_folder_that_agents_use_cannot_be_closed() {
+        let app = std::env::temp_dir().join("app");
+        let text = |path: PathBuf| path.to_string_lossy().into_owned();
+        let with = |closed: String| {
+            let data = text(app.join("engine"));
+            let args = ["--data", &data, "--socket", "/s", "--close", &closed].map(String::from);
+            Options::from_args(&args)
+        };
+        assert!(with(text(app.join("sign-in"))).is_ok());
+        assert!(with(text(app.clone())).is_err(), "it holds the data folder");
+        assert!(with("sign-in".into()).is_err(), "not a full path");
+        let mut options = with(text(app.join("sign-in"))).expect("options");
+        options.settings = Some(app.join("config/settings.json"));
+        assert_eq!(options.check_closed(true), Ok(()));
+        // Only Linux keeps secrets beside the settings, and only the sandbox closes them.
+        options.settings = Some(app.join("settings.json"));
+        assert_eq!(options.check_closed(true).is_err(), cfg!(target_os = "linux"));
+        assert_eq!(options.check_closed(false), Ok(()));
     }
 }

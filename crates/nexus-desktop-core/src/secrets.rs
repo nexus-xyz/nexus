@@ -94,6 +94,11 @@ impl Vault {
         }
     }
 
+    /// On Linux: whether an agent that reaches the session bus could ask the Secret Service for these secrets.
+    pub fn in_linux_keyring(&self) -> bool {
+        cfg!(target_os = "linux") && matches!(self, Vault::Keyring(_) | Vault::Own(_) | Vault::Os)
+    }
+
     pub fn get(&self, gateway: &str) -> Option<String> {
         self.try_get(gateway).ok().flatten()
     }

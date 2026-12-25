@@ -1123,6 +1123,8 @@ mod tests {
             app_program: Some("desktop".into()),
             settings: None,
             saved_sign_in: None,
+            closed: Vec::new(),
+            secret_service: false,
         });
         let mut features = vec![];
         let custom = data.join("custom-store");

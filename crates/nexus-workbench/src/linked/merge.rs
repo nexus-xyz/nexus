@@ -323,7 +323,8 @@ pub(super) fn merge_into(target: &Target) -> Result<MergeOutcome> {
             lower(folder)
         ));
     }
-    let changed = git::git(dir, &["diff-index", "--name-only", "HEAD", "--"])?;
+    // Not `--name-only`: it lists a file that was saved again as it was.
+    let changed = git::git(dir, &["diff-index", "--numstat", "--no-renames", "HEAD", "--"])?;
     let changed = changed.lines().filter(|line| !line.is_empty()).count();
     if changed > 0 {
         return Err(format!(

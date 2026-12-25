@@ -16,7 +16,7 @@ use crate::marker::{BoxFuture, MaybeSend};
 
 #[cfg(target_family = "wasm")]
 pub use self::browser::BrowserTransport;
-pub use self::memory::{MemoryServer, MemoryTransport, ServerSide, pair};
+pub use self::memory::{MemoryServer, MemoryTransport, ServerSide, pair, pair_that_answers_pings};
 #[cfg(unix)]
 pub use self::tokio::UnixTransport;
 #[cfg(not(target_family = "wasm"))]

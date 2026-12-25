@@ -513,6 +513,11 @@ pub struct AcpProposalReview {
 }
 
 impl AcpProposalReview {
+    /// The id of the proposal, as in [`AcpProposalSurface::waiting`].
+    pub fn proposal(&self) -> Uuid {
+        self.review.ticket().id()
+    }
+
     pub fn preview(&self) -> &Preview {
         self.review.preview()
     }
