@@ -847,6 +847,70 @@ async fn ending_a_queued_session_deletes_its_machine_without_waking_it() {
     assert_eq!(host.opened.load(Ordering::SeqCst), 0, "the machine was never reached");
 }
 
+/// Delete removes the session itself on Gateway, not only its machine; an archive keeps the session. With a Gateway
+/// that cannot delete a session yet, the machine goes and the session stops. A delete that fails says so, and the
+/// session stays in the list for another try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_a_session_deletes_it_on_gateway_too() {
+    let dir = Scratch::new("delete-session");
+    let (_boat, gateway) = rig().await;
+    let (machines, _env, cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    let made = async |app: &str| {
+        let plan = start(app);
+        let started = cloud
+            .start_session(&project_start::ask(&plan, &plan.run))
+            .await
+            .expect("a session");
+        (started.session.id, started.machine.expect("its machine").machine.id)
+    };
+    let end = async |machine: &str, end| end_session(&machines, &cloud, machine, end, true).await;
+    let calls = |id: &str| -> Vec<(String, String)> {
+        gateway
+            .calls()
+            .into_iter()
+            .filter(|call| call.method != "GET" && call.path.contains(id))
+            .map(|call| (format!("{} {}", call.method, call.path), call.query))
+            .collect()
+    };
+
+    let (session, machine) = made(SESSION_1).await;
+    let path = format!("/sessions/{session}");
+    gateway.refuse_path(&path, Some((403, "forbidden")));
+    end(&machine, words::End::Delete).await.expect_err("the delete failed");
+    assert!(machines.cloud().iter().any(|view| view.id == machine), "still listed");
+    gateway.refuse_path(&path, None);
+    assert_eq!(end(&machine, words::End::Delete).await, Ok(Ended::Gone));
+    assert!(machines.cloud().is_empty());
+    let delete = (format!("DELETE {path}"), "discardUncommitted=true".to_string());
+    assert_eq!(calls(&session), [delete.clone(), delete]);
+    assert!(cloud.gateway_session(&session).await.is_err(), "Gateway has it no more");
+
+    let (session, machine) = made(SESSION_3).await;
+    assert_eq!(end(&machine, words::End::Archive).await, Ok(Ended::Gone));
+    assert_eq!(
+        calls(&session),
+        [(format!("POST /sessions/{session}/stop"), String::new())]
+    );
+    cloud
+        .gateway_session(&session)
+        .await
+        .expect("an archive keeps the session");
+
+    let (session, machine) = made(SESSION_4).await;
+    gateway.refuse_path(&format!("/sessions/{session}"), Some((405, "")));
+    assert_eq!(end(&machine, words::End::Delete).await, Ok(Ended::Gone));
+    assert_eq!(
+        calls(&session)[1..],
+        [(format!("POST /sessions/{session}/stop"), String::new())]
+    );
+    assert!(
+        calls(&machine)
+            .iter()
+            .any(|(call, _)| call == &format!("DELETE /{machine}"))
+    );
+    assert!(machines.cloud().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
     let dir = Scratch::new("errors");

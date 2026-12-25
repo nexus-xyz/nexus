@@ -1447,6 +1447,17 @@ impl Cloud {
     /// The check never wakes the machine: one that does not run now, or does not answer in time, is deleted only when
     /// forced ([`Deleted::Unchecked`]). A machine that never ran (queued, or still being made) holds no work.
     pub async fn delete(&self, id: &str, force: bool) -> Result<Deleted, String> {
+        self.delete_with(id, None, force).await
+    }
+
+    /// Deletes Gateway session `session` with its machine `id` and everything stored of it: its record, its side
+    /// chats and its files. It asks what [`Cloud::delete`] asks. A Gateway that cannot delete a session yet deletes
+    /// the machine and stops the session.
+    pub async fn delete_session(&self, id: &str, session: &str, force: bool) -> Result<Deleted, String> {
+        self.delete_with(id, Some(session), force).await
+    }
+
+    async fn delete_with(&self, id: &str, session: Option<&str>, force: bool) -> Result<Deleted, String> {
         let inner = &self.inner;
         let owner = inner.owner()?;
         let machine = inner.cloud_setting(id)?;
@@ -1480,7 +1491,22 @@ impl Cloud {
                 (live, was_asleep)
             })
             .ok_or_else(|| CHANGED.to_string())?;
-        let deleted = async { inner.provider(owner)?.delete(id).await.map_err(String::from) }.await;
+        let deleted = async {
+            let provider = inner.provider(owner)?;
+            if let Some(session) = session
+                && provider.gateway()?.delete_session(session).await?
+            {
+                return Ok(());
+            }
+            provider.delete(id).await?;
+            if let Some(session) = session
+                && let Err(error) = provider.gateway()?.stop_session(session).await
+            {
+                eprintln!("nexus-cloud: stop {session}: {error}");
+            }
+            Ok::<_, String>(())
+        }
+        .await;
         if let Err(error) = deleted {
             inner.while_owner(owner, || {
                 if !was_asleep {

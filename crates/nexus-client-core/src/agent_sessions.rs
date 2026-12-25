@@ -7,6 +7,11 @@ pub fn conversation_children(conversation: &str) -> String {
     format!("/v1/agents/conversations/{}/children", enc(conversation))
 }
 
+/// `GET`: a session as Gateway has it. `DELETE`: deletes it with everything stored of it.
+pub fn session(session: &str) -> String {
+    format!("/v1/sessions/{}", enc(session))
+}
+
 /// `POST`: stops a session.
 pub fn session_stop(session: &str) -> String {
     format!("/v1/sessions/{}/stop", enc(session))

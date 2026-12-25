@@ -432,10 +432,10 @@ async fn running(
     }
 }
 
-/// Ends a cloud session (archive or delete) by deleting its machine: unless `force`, a machine holding commits that
-/// are on no remote stays, and so does one that could not be checked without waking it. A deleted one leaves this
-/// computer's list at once. Its machine is gone before it could say that the session was archived, so an archive runs
-/// the person's hooks here.
+/// Ends a cloud session. An archive deletes its machine. A delete also deletes what Gateway stores of the session: its
+/// record, its side chats and its files. Unless `force`, a machine holding commits that are on no remote stays, and so
+/// does one that could not be checked without waking it. An ended session leaves this computer's list at once. Its
+/// machine is gone before it could say that the session was archived, so an archive runs the person's hooks here.
 pub async fn end_session(
     machines: &Machines,
     cloud: &Cloud,
@@ -454,11 +454,15 @@ pub async fn end_session(
         .find(|view| view.id == machine)
         .and_then(|view| view.info.session_id)
         .filter(|session| session.starts_with("cs_"));
-    let deleted = cloud.delete(machine, force).await?;
+    let deleted = match (end, &project_session) {
+        (words::End::Delete, Some(session)) => cloud.delete_session(machine, session, force).await?,
+        (words::End::Delete, None) | (words::End::Archive, _) => cloud.delete(machine, force).await?,
+    };
     if deleted != Ended::Gone {
         return Ok(deleted);
     }
-    if let Some(session) = project_session
+    if end == words::End::Archive
+        && let Some(session) = project_session
         && let Err(error) = cloud.stop_gateway_session(&session).await
     {
         eprintln!("nexus-desktop-gpui: cloud: stop {session}: {error}");
