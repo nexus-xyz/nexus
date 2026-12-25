@@ -4,7 +4,7 @@ import type { JsonObject } from "./conformance";
 import { Refusal } from "./fake-refusal";
 
 /** The one folder of the fake's computer. A scenario names it, and the fake needs no value for it. */
-const FOLDER = "$var:folder";
+export const FOLDER = "$var:folder";
 
 interface Kept {
   project: JsonObject;

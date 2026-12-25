@@ -88,6 +88,8 @@ fn kind(claim: &Claim, hold: Option<&Hold>) -> Option<Kind> {
             Some(hold) if hold.by == HeldBy::Agent => Kind::AgentRequest,
             _ => return None,
         },
+        // Only an update waits for it.
+        Work::Review => return None,
     })
 }
 
@@ -131,6 +133,7 @@ fn label(claim: &Claim, title: &dyn Fn(&str) -> String) -> String {
         Work::Schedule => "a scheduled run due soon".into(),
         Work::Command => "a command".into(),
         Work::Watch => "a watched command".into(),
+        Work::Review => "a command waiting for your answer".into(),
         Work::Shell => "a command in your terminal".into(),
         Work::Subagent => "a sub-agent".into(),
         Work::Wakeup => "a wake-up".into(),

@@ -855,6 +855,9 @@ impl Host for HeadlessHost {
     fn session_choice_identity(&self) -> Option<String> {
         self.current().identity
     }
+    fn signs_in_a_person(&self) -> bool {
+        !self.on_server && !self.is_cloud_machine()
+    }
     /// The app's own probe ([`crate::local::set_plans`]), off the async threads: it starts each agent to ask. None set
     /// (a server): no readings.
     fn plans(&self) -> BoxFuture<'static, Vec<nexus_workbench::plans::PlanUsage>> {

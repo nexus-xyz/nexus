@@ -3008,6 +3008,10 @@ impl Host for GpuiHost {
             .map(nexus_workbench::session_choice::sign_in_identity)
     }
 
+    fn signs_in_a_person(&self) -> bool {
+        true
+    }
+
     /// Every signed-in person, unless they turned it off (Settings › This computer › App).
     fn marks_commits(&self) -> BoxFuture<'static, bool> {
         let signed_in = self.client().is_some();

@@ -151,12 +151,15 @@ The server answers:
 - A server lists `machines` when it offers `watchMachines` and `changeMachine`.
 - An engine lists `engineSettings` when it offers `getEngineSettings` and `updateEngineSettings`. It lists it only to an
   app on the same computer, and only when it knows where the person's settings are.
+- An engine lists `ownWorktrees` when it offers `ownSessionWorktrees`, to the same app.
 - An engine lists `mcpServers` when it offers `listMcpServers` and `changeMcpServer`, to the same app.
 - An engine lists `keepSignIn` when `signInEngine` takes `keep` and it offers `signOutEngine`, to the same app.
 - An engine lists `signOutStopsAgents` when `signOutEngine`, and a `signInEngine` for another person, stop the agents
   that run on an account, to the same app.
 - An engine lists `fixedGateway` when it was started with the one Gateway that it signs in to (`--gateway`), to the
   same app.
+- An engine that an app runs as its service lists `engineUpdate` when it offers `watchEngineUpdate`, to an app on the
+  same computer.
 - An engine lists `schedules` when it offers the operations on scheduled sessions.
 - A server lists `agents` when it offers `watchAgents` and `checkAgents`.
 - A server lists `agentAccounts` when it offers `signInAgent`, `continueAgentSignIn` and `changeAgent`.
@@ -200,6 +203,12 @@ Local engine:
   It names Gateway, the person's token and the organization, and it changes no setting of the engine.
   Only an app on the same computer can call it. It has no `idempotencyKey`, so no token goes in the engine's store.
   An engine with no sign-in answers `engine_signed_out` to calls that need the account.
+- After a start, an engine can need some time to learn whose sessions it shows. It can also have no sign-in at all.
+  Until it knows, it shows only the sessions that were made without an account.
+  Any other session that a call names gets `engine_signed_out`, also one that does not exist.
+  Keep what you have of that session, and do not say that it was deleted.
+- Send a `watch…` call that got `engine_signed_out` again until it works. Nexus's client libraries do.
+  A subscription that ends because the person signed out has `access_revoked`, and does not come back by itself.
 - An app can start the engine with `--gateway <address>`. The engine then signs in to no Gateway with another scheme, host
   or port, and answers `other_gateway`. Nothing changes then. To use another Gateway, the app starts the engine again.
 - With the agent sandbox off, an agent runs as the person. It can then call `signInEngine` and `signOutEngine` too.
@@ -295,8 +304,10 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `getProjectSettings` | A project's name, whether it is pinned or archived, its setup script, and what its agents share. | engine | none | internal |
 | `updateProject` | Renames a project, pins it, archives it, or changes its setup script or what its agents share. | engine | none | internal |
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
+| `ownSessionWorktrees` | Makes folders that an older app made the sessions' own, after an update replaced that app. It deletes nothing. | engine | none | internal |
 | `getEngineSettings` | What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools. | engine | none | internal |
 | `updateEngineSettings` | Changes some of these settings. It keeps every setting that the call leaves out. | engine | none | internal |
+| `watchEngineUpdate` | What an update of this engine waits for, then each change. | engine | none | internal |
 | `listMcpServers` | The person's own MCP servers on this computer. | engine | none | internal |
 | `changeMcpServer` | Adds, changes, turns on or off, or removes one MCP server. Answers the whole list. | engine | none | internal |
 | `listSchedules` | The scheduled sessions of the engine's computer. | engine | none | internal |
@@ -486,7 +497,8 @@ The list of a session's terminals as it changes, under the `terminalList` featur
 <!-- /protocol.json -->
 
 - A server that does not offer an operation answers `unknown_call`.
-- A server asked about a session it does not hold answers `session_not_found`.
+- A server asked about a session it does not show answers `session_not_found`. That is no proof that it was deleted:
+  it can belong to another organization. An engine with no sign-in answers `engine_signed_out`.
 - Gateway answers `session_local` for a session on a person's computer that remote control does not include.
   When Gateway does not know the session at all, it answers `session_not_found`.
 - The argument and answer schemas of every operation are in `protocol.json`.
@@ -584,6 +596,7 @@ No other answer has them. They change often while an agent works, so ask only wh
   archived or cleaned up. The other app can remove the folder: `worktree.removed` is then `true` too, the session can be
   read, and a message to it is refused with the reason. The server never makes the folder again. It does not watch the
   folder: a list that is open says `removed` when the session changes, or when something is refused for this.
+  See [Folders of an older app](#folders-of-an-older-app) for how the folder becomes the session's own.
 - `loaded` says that the agent's process runs, also between turns.
 - `source`, `startedBy`, `group` and `crossProject` say where the session comes from.
 - `openRequests`, `waitsOn` and `unreadResults` count or name what waits: requests to the person, the sessions that the
@@ -591,6 +604,28 @@ No other answer has them. They change often while an agent works, so ask only wh
 - `halted`, `paused` and `spendLimit` say why a tree of sessions runs no turn by itself.
 - `sideChats` holds the state of the chats beside the session. They have no row. A change of one is a change of the row.
 - A field that is absent, false or 0 does not apply. No path of the computer is in them.
+
+### Folders of an older app
+
+An app can take the place of an older one, and bring the older app's sessions with it. While both are installed, these
+sessions only borrow the folders that the older app made. When an update has replaced the older app, the new app sends
+`ownSessionWorktrees` with these sessions, under the `ownWorktrees` feature. No engine does this by itself.
+
+- The call deletes nothing and moves nothing. It takes the `borrowed` mark off, and no call puts it back. From then on
+  delete, archive and clean-up treat the folder as every worktree of a session, with the same question about work that is
+  on no remote.
+- `otherData` is the data folder of the older app. While that app or its background service runs, the whole call is
+  refused with `other_app_running`, and nothing changes. The engine keeps both from starting while it works.
+- Send it only after an update that replaced the older app. The older app still has its own list of the same folders. If
+  the person can start it again, a delete in one app takes the folder from the other.
+- `was` is the id that the session had in the older app, when it was another one. A later delete of the session then also
+  takes the saved points under that id. The engine first reads the older app's sessions: that one must have worked in the
+  same folder of the same repository. If it did not, or if nobody can read them, these saved points stay.
+- `left` says what stayed the older app's, and why: `folder`, or only the `savedPoints`. `owned` has every session whose
+  folder is its own, also from before. So an app can send the same sessions again, with a new `idempotencyKey`.
+- Only one session can own a folder. A second one still borrows it, and is in `left`. While it does, a delete of the owner
+  leaves the folder and the branch, and says so. Send the second session again after that, and the folder is its own.
+- Only the person's own app on that computer has this call. An agent and a remote app do not.
 
 ### Sessions inside a session
 
@@ -627,6 +662,8 @@ An app sends `within` only to a server that lists `nestedSessions`.
 - `deleteSession` answers `confirmation_required` when work is only in the session's own folder.
   Ask the person. If they agree, send it again with `discardUncommitted` and a new key.
 - Its answer has `left` when something stays on the disk, in words for the person.
+- Two things say that a session is gone: this call's answer without an error, and a subscription that ends with
+  `session_deleted`. From an engine, `session_not_found` proves nothing.
 
 ### Pin, settle and snooze
 
@@ -668,6 +705,8 @@ They belong to the session, not to a device or a person. `listing` holds them:
 3. `sessionLive` ends the catch-up. It carries the streaming text as `partials`, the open `prompts`, the current turn
    and the messages that wait, as `queue`.
 4. Then the server sends each new event and each delta, in the order the engine made them.
+5. A server can send `sessionLive` again on the same subscription. It does so when something in it changed and no event
+   says so, such as when the machine of a session is lost with a prompt open. It replaces all that the last one said.
 
 Rules:
 
@@ -711,6 +750,39 @@ too, so an app filters them itself.
 
 `watchAgents` sends `agentsChanged` pushes. Each one has every agent: replace what you have. See
 [Agents](#agents).
+
+### What an update waits for
+
+An app that brings a newer engine replaces the one that runs. It does so only when nothing holds an update: an update cuts
+no turn by itself. `watchEngineUpdate` says what holds it, so the app can tell the person and let them end it.
+
+It sends `engineUpdateChanged` pushes with `waitsFor`. Each one is whole: replace what you have. An empty list means that
+nothing holds an update. The engine sends it whether an update waits or not: only the app knows that it has a newer one.
+
+```json
+{"event": "engineUpdateChanged", "sub": 4, "payload": {"waitsFor": [
+  {"kind": "turn", "session": "cs_…"},
+  {"kind": "terminal", "session": "cs_…", "title": "npm run dev", "terminal": "sh_…"}
+]}}
+```
+
+| `kind` | What it is | What ends it |
+|---|---|---|
+| `turn` | An agent works, or a message waits for it. | `interruptSession` |
+| `question` | The person has something to answer. | The answer. With `terminal`: `changeTerminal` with `run` or `decline`. |
+| `command` | A command that an agent runs apart from its turn. | With `task`: `changeTask` with `stop`. With `terminal`: `closeTerminal`. |
+| `terminal` | A program in one of the person's terminals. An idle shell holds nothing. | `closeTerminal` |
+| `subagent` | A subagent works. | `changeTask` with `stop` |
+| `wakeUp` | An agent set a time to go on. The engine does not wait for it today. | It ends at that time. |
+| `tool` | An agent waits for a tool. | What ends its turn or its subagent, which the list has too. |
+| `setup` | The computer sets a project up. | It ends by itself. |
+
+`session`, `task` and `terminal` are the ids that these operations take. Work that this app cannot see has only its `kind`,
+and `since` when the engine knows it. So does work that belongs to no session. Offer a stop only for an entry that has the
+ids for it. Read an unknown `kind` as work that ends by itself.
+
+On Windows the engine looks for a program that the shell started. It does not see a loop that the person typed into the
+shell itself. A shell that Windows does not let it read counts as idle. An update ends both.
 
 ### When an app falls behind
 
@@ -848,7 +920,8 @@ A cloud session can take minutes to start: it waits for a machine, clones the re
 - After `{}`, nothing of the session stays. Its machine is deleted, so it costs nothing more.
   The session leaves every list, with its first message and its files. A server that the person brought stays.
 - `session_started` means that the agent has the message. Nothing changed: offer to stop or to delete the session.
-- `session_not_found` means that the session is gone already. For the person that is the same as `{}`.
+- From Gateway, `session_not_found` means that the session is gone already. For the person that is the same as `{}`.
+  From an engine it proves nothing: the session can belong to another organization.
 - After any other error, the machine can still be there. Send the call again with the same key.
 - `createSession` gives the session's id. When its answer is lost, send it again with its own key, then end the start.
 - `stopSession` is for a session that has started, and keeps it. `deleteSession` deletes it in any state.
@@ -1331,6 +1404,8 @@ For a session on a person's computer, Gateway forwards in the same way and answe
   `truncated` is true when the server no longer keeps some bytes after your cursor.
   A cursor past the last byte gets `invalid_request`.
 - `terminalExit` carries the exit code, then the subscription ends.
+- An update of an app closes its engine's shells. The next engine opens each again, with its old `id`, in the same
+  folder: its old text, then a new shell. Watch it again from your cursor. Nothing runs again.
 - A server whose hello has no `limits.terminals` opens no shells. It can have shared commands.
 
 Shared commands:
@@ -1502,6 +1577,7 @@ An error is the object that Gateway's REST API returns under `error`:
 - Both servers and the REST API draw codes from one list.
 - Retry `rate_limit_error` after `nexus.retryAfterMs`.
   Retry `server_error` and `host_offline` only for a read or a call with an `idempotencyKey`.
+  Retry `engine_signed_out` once the engine has its sign-in, with the same `idempotencyKey`.
   Do not retry any other error unchanged.
 
 | Code | Meaning |
@@ -1531,6 +1607,7 @@ An error is the object that Gateway's REST API returns under `error`:
 | `pull_request_changed` | The pull request changed after the app read it. Show it again before a merge. |
 | `merge_blocked` | The pull request cannot merge now. The message says why. |
 | `draft_failed` | The model wrote no text. The message says why, for the person. |
+| `other_app_running` | The other app, or its background service, still runs. Nothing changed. Close it, then call again. |
 | `watch_elsewhere` | An older app on that computer runs the watch of the pull requests. Change it there. |
 | `code_host_failed` | The code host did not do this. `nexus.reason` says why. |
 | `terminal_not_found` | No such terminal in the session. |

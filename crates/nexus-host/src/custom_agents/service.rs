@@ -142,6 +142,7 @@ pub(crate) struct ServiceAgents {
     /// The connected apps that show reviews. It changes under `shown` alone.
     apps: Arc<AtomicUsize>,
     shown: Mutex<Option<Shown>>,
+    /// The request of the proposal that waits. It changes under `shown` alone, so none outlives the last app.
     asked: Mutex<Option<Asked>>,
     reviewed: tokio::sync::Mutex<Option<Reviewed>>,
     signs_in: Notify,
@@ -252,7 +253,7 @@ impl ServiceAgents {
         if let Some(Shown { surface, follows }) = shown.take() {
             follows.abort();
             surface.deactivate();
-            self.asks(None);
+            self.set_asked(None);
         }
     }
 
@@ -269,17 +270,9 @@ impl ServiceAgents {
         let mut tries = tokio::time::interval_at(tokio::time::Instant::now() + TRIES_AGAIN, TRIES_AGAIN);
         tries.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            let waits = {
-                // A decision of the person is never refused because this look holds the queue.
-                let _decides = self.reviewed.lock().await;
-                surface.waiting().await
-            };
-            let waits = waits.map(|(session, proposal)| Asked {
-                session,
-                request: request_id(proposal),
-            });
+            let waits = self.look(&surface).await;
             let session = waits.as_ref().map(|asked| asked.session.clone());
-            self.asks(waits);
+            self.asks(&surface, waits);
             loop {
                 tokio::select! {
                     signal = signal.next() => match signal {
@@ -300,7 +293,27 @@ impl ServiceAgents {
         }
     }
 
-    fn asks(&self, now: Option<Asked>) {
+    async fn look(&self, surface: &Surface) -> Option<Asked> {
+        // A decision of the person is never refused because this look holds the queue.
+        let _decides = self.reviewed.lock().await;
+        let (session, proposal) = surface.waiting().await?;
+        Some(Asked {
+            session,
+            request: request_id(proposal),
+        })
+    }
+
+    /// Takes what a look at `surface` found. The last app can leave between the two, and an abort does not stop a task
+    /// before its next wait: what such a look found is of no use any more.
+    fn asks(&self, surface: &Arc<Surface>, now: Option<Asked>) {
+        let shown = lock(&self.shown);
+        if shown.as_ref().is_some_and(|shown| Arc::ptr_eq(&shown.surface, surface)) {
+            self.set_asked(now);
+        }
+    }
+
+    /// Call with `shown` locked.
+    fn set_asked(&self, now: Option<Asked>) {
         let before = {
             let mut asked = lock(&self.asked);
             if *asked == now {
@@ -691,6 +704,15 @@ impl ServiceAgents {
 
     pub(crate) async fn bound(&self) -> bool {
         self.bound.lock().await.is_some()
+    }
+
+    /// A look at the queue that ends after `meanwhile`: the order that an abort of `follow` cannot rule out.
+    pub(crate) async fn looks_during(&self, meanwhile: impl Future<Output = ()>) {
+        let surface = self.surface().expect("an app that shows reviews");
+        let found = self.look(&surface).await;
+        assert!(found.is_some(), "a proposal waits");
+        meanwhile.await;
+        self.asks(&surface, found);
     }
 }
 

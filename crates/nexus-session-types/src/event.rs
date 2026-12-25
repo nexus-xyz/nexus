@@ -473,6 +473,10 @@ pub struct Worktree {
     /// ([`Worktree::to_store`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub borrowed: bool,
+    /// The session's id in the app that made the folder, when Nexus owns the folder now. Its saved points there go when
+    /// the session is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
     /// The session's latest pull request: opened from the app, or found by the watch on the branch.
     #[serde(default)]
     pub pull_request: Option<String>,

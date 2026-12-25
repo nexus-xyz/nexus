@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::watch;
 
+use super::kept::Kept;
 use super::output::Output;
 use crate::process::Shell;
 
@@ -70,6 +71,8 @@ pub(super) struct Start<'a> {
     pub path: String,
     pub buffer: usize,
     pub session: Option<String>,
+    /// The shell before it, which the last service had.
+    pub kept: Option<&'a Kept>,
 }
 
 pub(super) fn size(cols: u16, rows: u16) -> PtySize {
@@ -83,7 +86,7 @@ pub(super) fn size(cols: u16, rows: u16) -> PtySize {
 
 /// The processes in session `leader` (the shell's), but the shell itself: Linux's `/proc`. None elsewhere, where the
 /// hangup and the process group are what ends a shell's jobs.
-fn session_members(leader: u32) -> Vec<i32> {
+pub(crate) fn session_members(leader: u32) -> Vec<i32> {
     #[cfg(target_os = "linux")]
     {
         let Ok(entries) = std::fs::read_dir("/proc") else {
@@ -178,6 +181,14 @@ pub(super) struct Parts {
 impl Pty {
     pub(super) fn new(parts: Parts, start: &Start<'_>) -> Pty {
         let size = size(start.cols, start.rows);
+        let output = start.kept.map_or_else(
+            || Output::new(start.buffer),
+            |kept| {
+                let mut output = Output::after(start.buffer, kept.head, &kept.old_text());
+                output.push(kept.line().as_bytes());
+                output
+            },
+        );
         Pty {
             master: Mutex::new(parts.master),
             writer: Mutex::new(parts.writer),
@@ -186,16 +197,18 @@ impl Pty {
             command: start.command.map(str::to_owned),
             folder: start.folder.to_path_buf(),
             session: start.session.clone(),
-            created_at: crate::now_ms(),
+            created_at: start.kept.map_or_else(crate::now_ms, |kept| kept.created_at),
             state: Mutex::new(State {
-                output: Output::new(start.buffer),
+                output,
                 exited: false,
                 exit_code: None,
                 signal: false,
                 ended_at: None,
                 closed: false,
                 size: (size.cols, size.rows),
-                title: title(start.shell, start.command),
+                title: start
+                    .kept
+                    .map_or_else(|| title(start.shell, start.command), |kept| kept.title.clone()),
                 used: Instant::now(),
                 resized: None,
             }),

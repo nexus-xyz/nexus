@@ -489,6 +489,8 @@ mod borrowed;
 mod forwarding;
 #[path = "tests/gateway_trust.rs"]
 mod gateway_trust;
+#[path = "tests/own_worktrees.rs"]
+mod own_worktrees;
 #[path = "tests/policy_grace.rs"]
 mod policy_grace;
 #[path = "tests/presence.rs"]

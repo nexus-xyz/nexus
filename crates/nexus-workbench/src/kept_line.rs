@@ -467,7 +467,7 @@ pub(crate) type KeptWords = std::collections::HashMap<(String, i64), Say>;
 /// A queued message whose turn began, and which still waits for the last turn's checkpoint, waits in the line again:
 /// the agent has nothing of it. Answers its turn's id.
 fn close_unread(state: &mut LiveState) -> Option<String> {
-    if !(state.spawned && state.releasing && state.release_queued && state.unsent.len() == 1) {
+    if !(state.spawned && state.releasing && state.line.release_queued && state.unsent.len() == 1) {
         return None;
     }
     let turn = state
@@ -477,7 +477,7 @@ fn close_unread(state: &mut LiveState) -> Option<String> {
     let input = state.unsent.pop_front_if(|input| input.seq == turn.seq)?;
     turn.held = Some(input.say);
     state.releasing = false;
-    state.release_queued = false;
+    state.line.release_queued = false;
     Some(turn.id.clone())
 }
 

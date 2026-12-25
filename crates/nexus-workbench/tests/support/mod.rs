@@ -48,6 +48,10 @@ pub struct TestHost {
     pub refuse_next_launch: AtomicBool,
     pub launch_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     pub choice_identity: Mutex<Option<String>>,
+    /// The host signs in people, as on their own computer (`tests/work_owner.rs`).
+    pub person: AtomicBool,
+    /// Gateway with the person's sign-in.
+    pub gateway: Mutex<Option<nexus_client::Client>>,
     pub memory: PathBuf,
     /// More switches for the stand-ins, set before a launch.
     pub extra: Mutex<HashMap<String, String>>,
@@ -153,6 +157,12 @@ impl Host for TestHost {
     }
     fn local_children(&self) -> Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>> {
         self.local_children.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    fn signs_in_a_person(&self) -> bool {
+        self.person.load(Ordering::SeqCst)
+    }
+    fn bots_gateway(&self) -> Option<nexus_client::Client> {
+        self.gateway.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
     fn session_choice_identity(&self) -> Option<String> {
         self.choice_identity.lock().unwrap_or_else(|p| p.into_inner()).clone()

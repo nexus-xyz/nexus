@@ -116,6 +116,7 @@ fn env_names_the_session_its_worktree_and_the_check() {
         base: "origin/main".into(),
         removed: false,
         borrowed: false,
+        was: None,
         pull_request: Some("https://github.com/a/b/pull/3".into()),
         pull_requests: Vec::new(),
         created_pull_requests: Vec::new(),

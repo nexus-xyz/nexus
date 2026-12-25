@@ -315,6 +315,9 @@ pub(super) struct Host {
     /// Who the next client is.
     pub(super) peer: Peer,
     paused: bool,
+    /// How often a watch looks by itself, for a scenario whose steps say nothing of it. The clock moves this far when
+    /// nothing came. Zero: it stands still.
+    looks: std::time::Duration,
     stop: watch::Sender<bool>,
     root: tempfile::TempDir,
     folder: std::path::PathBuf,
@@ -389,6 +392,8 @@ impl Host {
             host: host.clone(),
         });
         let claude = machine.claude();
+        let shells = Shells::played(shell_pty::Limits::default());
+        shells.claim_in(&workbench);
         let server = Server {
             api: Api::new(workbench, Arc::new(machine)),
             hub,
@@ -402,7 +407,7 @@ impl Host {
             },
             local: None,
             provision: Some(Places::new(home.clone(), home)),
-            shells: Some(Shells::played(shell_pty::Limits::default())),
+            shells: Some(shells),
             runners: None,
             tools_host: Some(host),
         };
@@ -414,6 +419,7 @@ impl Host {
             app: None,
             peer: Peer::Local,
             paused: false,
+            looks: std::time::Duration::ZERO,
             stop: watch::channel(false).0,
             folder,
             root,
@@ -596,7 +602,20 @@ impl AsyncTarget for Host {
         if self.paused {
             return Received::Quiet;
         }
-        self.next().await.unwrap_or(Received::Quiet)
+        if let Some(read) = self.next().await {
+            return read;
+        }
+        // The first look can end the pause after a push, and the second one is the watch's own.
+        for _ in 0..2 {
+            if self.looks.is_zero() {
+                break;
+            }
+            tokio::time::advance(self.looks).await;
+            if let Some(read) = self.next().await {
+                return read;
+            }
+        }
+        Received::Quiet
     }
 
     async fn advance(&mut self, mut ms: u64) {
@@ -752,9 +771,16 @@ fn the_host_plays_every_scenario_it_offers() {
                 host.signs_out();
                 host.keeps_settings(nexus_desktop_core::policy::Policy::default);
             }
+            if scenario.name == "engine-update" {
+                host.signs_out();
+                host.looks = super::engine_update::EVERY;
+            }
             if scenario.name == "mcp-servers" {
                 host.signs_out();
                 host.keeps_servers();
+            }
+            if scenario.name == "own-worktrees" {
+                host.signs_out();
             }
             if scenario.name == "schedules" {
                 host.install_claude();

@@ -10,7 +10,7 @@ fn now(live: &Live) -> (TurnState, Vec<Broken>) {
 }
 
 /// A run at work on one turn, whose input takes messages only behind that turn.
-async fn working() -> (Workbench, Arc<Live>) {
+pub(super) async fn working() -> (Workbench, Arc<Live>) {
     let (workbench, live) = fixture();
     {
         let mut state = live.state();
@@ -24,7 +24,7 @@ async fn working() -> (Workbench, Arc<Live>) {
 }
 
 /// Queues `text`, and answers its number.
-async fn queue(workbench: &Workbench, live: &Live, text: &str) -> i64 {
+pub(super) async fn queue(workbench: &Workbench, live: &Live, text: &str) -> i64 {
     workbench.queue("t", text).await.expect("queue a message");
     let seq = live.state().turns.back().and_then(|turn| turn.seq);
     seq.expect("the message has a number")

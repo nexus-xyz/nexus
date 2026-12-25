@@ -769,6 +769,22 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       expect(brief(items)).toEqual(["ended session_not_found"]);
     });
 
+    it("watches again by itself once the engine has its sign-in", async () => {
+      start();
+      const items: WatchItem<SessionPush>[] = [];
+      bench.client.watchSession("cs_a", 0, (item) => items.push(item));
+      await bench.up();
+      const error = { type: "authentication_error", code: "engine_signed_out", message: "No sign-in." };
+      for (const wait of [1_000, 1_000, 2_000, 4_000, 4_000]) {
+        await bench.send({ id: (await bench.take("watchSession")).id, error });
+        await bench.pass(wait - 1);
+        await bench.none();
+        await bench.pass(1);
+      }
+      await bench.watched(1);
+      expect(brief(items), "the app hears of no refusal").toEqual(["after 0"]);
+    });
+
     it("waits at most ten minutes when the server asks for more", async () => {
       start();
       const error = { type: "server_error", code: "unavailable", message: "Wait.", nexus: { retryAfterMs: 2 ** 32 - 1 } };

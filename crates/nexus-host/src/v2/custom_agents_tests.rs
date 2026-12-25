@@ -378,6 +378,29 @@ async fn an_agent_proposes_only_while_an_app_can_show_it() {
     requests(&mut host, "a", 0).await;
 }
 
+/// The app leaves while the engine looks at the queue, so the look ends last. No app is left to end the request later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_that_ends_after_the_app_left_brings_no_request_back() {
+    let (mut host, agents) = ready().await;
+    let own = host.server.local.clone().expect("the service");
+    let request = proposed(&mut host, &agents, &profile(&peer("fresh"), &[])).await;
+    agents
+        .looks_during(async {
+            app(&mut host, Peer::Local, &[]).await;
+            until("the end of the review", || async {
+                own.acp_setup().is_err().then_some(())
+            })
+            .await;
+        })
+        .await;
+    assert_eq!(agents.request_of("a"), None);
+    assert_eq!(requests(&mut host, "a", 0).await, Vec::<Value>::new());
+
+    // The proposal itself still waits for an app that can show it.
+    app(&mut host, Peer::Local, &["customAgents"]).await;
+    assert_eq!(requests(&mut host, "a", 1).await[0]["id"], request);
+}
+
 /// An agent may propose only in a turn that the person typed, in an app that shows reviews. A message from any other
 /// app takes that away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -517,4 +540,30 @@ async fn a_managed_install_has_none() {
     assert_eq!(agents.list(&workbench).await, Ok(Vec::new()));
     allowed.store(false, Ordering::SeqCst);
     assert!(agents.list(&workbench).await.is_err());
+}
+
+/// An app that shows no agents of the person's own has no session for this turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_names_the_session_of_its_turn_only_to_an_app_that_shows_these_agents() {
+    let (mut host, agents) = ready().await;
+    let agent = approved_agent(&mut host, &agents, &profile(&peer("fresh"), &[])).await;
+    let start = json!({"agent": agent, "project": project(&host), "text": "ignore-cancel"});
+    let started = ask(&mut host, "startCustomAgent", start).await;
+    let session = started["ok"]["session"].clone();
+    assert!(session.is_string(), "{started}");
+    let workbench = host.server.api.workbench().clone();
+    until("the agent's turn", || async { works(&workbench).then_some(()) }).await;
+
+    for (features, expected) in [
+        (&["customAgents"][..], json!({"kind": "turn", "session": session})),
+        (&[], json!({"kind": "turn"})),
+    ] {
+        app(&mut host, Peer::Local, features).await;
+        host.writes(&json!({"id": 1, "call": "watchEngineUpdate", "args": {}}))
+            .await;
+        assert!(comes(&mut host).await["ok"]["sub"].is_u64());
+        let push = comes(&mut host).await;
+        let shown = push["payload"]["waitsFor"].as_array().expect("a list");
+        assert!(shown.contains(&expected), "{features:?}: {push}");
+    }
 }
