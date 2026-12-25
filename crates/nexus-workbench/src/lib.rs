@@ -65,6 +65,8 @@ pub use nexus_local_agents::codex_models;
 pub mod code_skills;
 pub mod command_answers;
 mod commands;
+pub mod commit_files;
+mod commits;
 pub use nexus_session_types::composer_drafts;
 pub mod computer;
 pub mod connection;
@@ -2171,56 +2173,6 @@ pub struct Repo {
     pub name: String,
     pub branch: Option<String>,
     pub uncommitted: Option<git::Stat>,
-}
-
-/// [`Workbench::draft_context`]'s reading, in `dir`.
-fn draft_context_in(dir: &Path, kind: draft::Kind, made_from: Option<String>) -> Result<draft::Context> {
-    let branch = git::checked_out(dir);
-    let mut untracked = git::untracked_files(dir)?;
-    untracked.truncate(draft::UNTRACKED_NAMES);
-    let mut context = draft::Context {
-        kind,
-        branch: branch.clone(),
-        base: None,
-        subjects: vec![],
-        commits: vec![],
-        template: None,
-        diff: String::new(),
-        cut: false,
-        untracked,
-    };
-    match kind {
-        draft::Kind::Commit => {
-            context.subjects = git::subjects(dir, "HEAD", draft::STYLE_SUBJECTS);
-            // A repository with no commit yet has no HEAD to compare with: its files are all untracked.
-            if !context.subjects.is_empty() {
-                (context.diff, context.cut) = git::patch_since(dir, "HEAD", draft::DIFF_CAP)?;
-            }
-            if context.diff.is_empty() && context.untracked.is_empty() {
-                return Err("Nothing to commit.".into());
-            }
-        }
-        draft::Kind::PullRequest => {
-            let base = branch
-                .as_deref()
-                .and_then(|branch| git::base_ref(dir, branch))
-                .or(made_from)
-                .ok_or_else(|| "This branch has no base to compare with.".to_string())?;
-            let start = git::merge_base(dir, &base, "HEAD")?;
-            context.commits = git::subjects(dir, &format!("{start}..HEAD"), draft::BRANCH_COMMITS);
-            context.commits.reverse();
-            context.subjects = git::subjects(dir, &base, draft::STYLE_SUBJECTS);
-            (context.diff, context.cut) = git::patch_since(dir, &start, draft::DIFF_CAP)?;
-            context.template = git::pull_request_template(dir, draft::TEMPLATE_CAP);
-            if context.diff.is_empty() && context.untracked.is_empty() && context.commits.is_empty() {
-                return Err(format!(
-                    "Nothing to describe yet: this branch has no changes against {base}."
-                ));
-            }
-            context.base = Some(base);
-        }
-    }
-    Ok(context)
 }
 
 fn read_git(dir: &Path, own_worktree: bool) -> GitState {
@@ -5088,6 +5040,7 @@ impl Workbench {
 
     /// Commits what the session's worktree changed (as `title`), pushes its branch and opens its pull request with the
     /// GitHub CLI against the worktree's base, or finds the one already open (the push updated it). `path` finds `gh`.
+    /// With `files`, commits only these, and with an empty list nothing.
     pub async fn open_pull_request(
         &self,
         thread_id: &str,
@@ -5095,8 +5048,10 @@ impl Workbench {
         body: &str,
         path: &str,
         footer: Option<&attribution::PrFooter>,
+        files: Option<Vec<String>>,
     ) -> Result<ThreadSummary> {
-        self.pull_request_url(thread_id, title, body, path, footer).await?;
+        self.pull_request_url(thread_id, title, body, path, footer, files)
+            .await?;
         Ok(self.record(thread_id)?.summary)
     }
 
@@ -5108,6 +5063,7 @@ impl Workbench {
         body: &str,
         path: &str,
         footer: Option<&attribution::PrFooter>,
+        files: Option<Vec<String>>,
     ) -> Result<String> {
         let record = self.record(thread_id)?;
         let worktree = record
@@ -5130,7 +5086,7 @@ impl Workbench {
         let marked = self.inner.host.marks_commits().await;
         let url = nexus_task::spawn_blocking(move || {
             let dir = Path::new(&worktree.path);
-            git::commit_all(dir, &title, marked)?;
+            commit_files::commit_before_push(dir, &title, files.as_deref(), marked)?;
             git::push(dir, &worktree.branch)?;
             let base = git::merge_base_branch(dir, &worktree.branch).unwrap_or_else(|| {
                 worktree
@@ -5181,67 +5137,6 @@ impl Workbench {
         nexus_task::spawn_blocking(move || read_git(&dir, own))
             .await
             .map_err(|error| error.to_string())
-    }
-
-    /// Commits everything that changed in the session's folder (or `repo` inside it) as `message` (the person's own git
-    /// identity, so their hooks run), then pushes its branch when `push`. An empty message with `push` only pushes.
-    /// Fails mid-turn.
-    pub async fn commit(&self, thread_id: &str, repo: Option<&str>, message: &str, push: bool) -> Result<GitState> {
-        let record = self.record(thread_id)?;
-        let dir = self.git_folder(thread_id, repo)?;
-        if self.is_live(thread_id) && record.summary.status != ThreadStatus::Idle {
-            return Err("Wait for the agent to finish its turn.".into());
-        }
-        let message = message.trim().to_string();
-        if message.is_empty() && !push {
-            return Err("Write a commit message.".into());
-        }
-        let own = repo.is_none() && record.summary.worktree.is_some();
-        if push && repo.is_none() && record.summary.worktree.as_ref().is_some_and(|w| w.review.is_some()) {
-            return Err(REVIEW_NO_PUSH.into());
-        }
-        let marked = self.inner.host.marks_commits().await;
-        nexus_task::spawn_blocking(move || {
-            if !message.is_empty() && !git::commit_all(&dir, &message, marked)? && !push {
-                return Err("Nothing to commit.".to_string());
-            }
-            if push {
-                let branch = git::checked_out(&dir).ok_or_else(|| "Check out a branch to push.".to_string())?;
-                git::push(&dir, &branch)?;
-            }
-            Ok(read_git(&dir, own))
-        })
-        .await
-        .map_err(|error| error.to_string())?
-    }
-
-    /// What a draft of the commit message (`kind` Commit: the session's folder, or `repo` inside it) or of the pull
-    /// request's title and description (the session's own worktree) is written from: the change, the repository's
-    /// recent subjects and its pull request template. An error when there is nothing to describe.
-    pub async fn draft_context(
-        &self,
-        thread_id: &str,
-        repo: Option<&str>,
-        kind: draft::Kind,
-    ) -> Result<draft::Context> {
-        let record = self.record(thread_id)?;
-        let dir = match kind {
-            draft::Kind::Commit => self.git_folder(thread_id, repo)?,
-            draft::Kind::PullRequest => {
-                let worktree = record
-                    .summary
-                    .worktree
-                    .as_ref()
-                    .filter(|worktree| !worktree.removed)
-                    .ok_or_else(|| "Only a session with its own worktree opens a pull request.".to_string())?;
-                PathBuf::from(&worktree.path)
-            }
-        };
-        // What the worktree was made from, for a pull request whose base was never recorded (`open_pull_request`).
-        let made_from = record.summary.worktree.as_ref().map(|worktree| worktree.base.clone());
-        nexus_task::spawn_blocking(move || draft_context_in(&dir, kind, made_from))
-            .await
-            .map_err(|error| error.to_string())?
     }
 
     /// Checks out another local branch in the session's project folder (or `repo` inside it). A session with its own
@@ -10943,7 +10838,7 @@ mod tests {
         git(&["init", "--quiet", "--initial-branch", "main"]);
         // No commit yet: the new files are the whole change.
         write("a.txt", "one\n");
-        let first = draft_context_in(&root, draft::Kind::Commit, None).unwrap_or_else(|e| panic!("{e}"));
+        let first = commits::draft_context_in(&root, draft::Kind::Commit, None, None).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!((first.subjects.len(), first.diff.as_str()), (0, ""));
         assert_eq!(first.untracked, vec!["a.txt".to_string()]);
 
@@ -10951,7 +10846,7 @@ mod tests {
         git(&["add", "."]);
         git(&["commit", "--quiet", "-m", "feat: one"]);
         assert_eq!(
-            draft_context_in(&root, draft::Kind::Commit, None),
+            commits::draft_context_in(&root, draft::Kind::Commit, None, None),
             Err("Nothing to commit.".to_string())
         );
         git(&["switch", "--quiet", "-c", "ada/eng-1-two"]);
@@ -10960,13 +10855,15 @@ mod tests {
         git(&["commit", "--quiet", "-am", "feat: two"]);
         write("a.txt", "three\n");
 
-        let commit = draft_context_in(&root, draft::Kind::Commit, None).unwrap_or_else(|e| panic!("{e}"));
+        let commit =
+            commits::draft_context_in(&root, draft::Kind::Commit, None, None).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(commit.branch.as_deref(), Some("ada/eng-1-two"));
         assert_eq!(commit.subjects, vec!["feat: two".to_string(), "feat: one".to_string()]);
         assert!(commit.diff.contains("-two\n+three"), "{}", commit.diff);
         assert!(commit.untracked.is_empty() && commit.commits.is_empty() && commit.template.is_none());
 
-        let pr = draft_context_in(&root, draft::Kind::PullRequest, None).unwrap_or_else(|e| panic!("{e}"));
+        let pr =
+            commits::draft_context_in(&root, draft::Kind::PullRequest, None, None).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(pr.base.as_deref(), Some("main"));
         assert_eq!(pr.commits, vec!["feat: two".to_string()]);
         assert_eq!(pr.subjects, vec!["feat: one".to_string()]);

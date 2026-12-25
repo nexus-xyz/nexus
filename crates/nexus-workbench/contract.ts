@@ -1711,16 +1711,20 @@ export interface Commands {
    * Commits what changed (as `title`), pushes the branch, and opens its pull request with the GitHub CLI against the
    * worktree's base, or finds the open one (the push updated it). Fails while the agent is in a turn.
    */
-  wb_pull_request: { args: { threadId: string; title: string; body: string }; result: ThreadSummary };
+  wb_pull_request: { args: { threadId: string; title: string; body: string; files?: string[] | null }; result: ThreadSummary };
   /** `repo` (in every git command here): a repository inside the session's folder, by the name `GitState.repos` gave. */
   wb_git_state: { args: { threadId: string; repo?: string }; result: GitState };
-  /** Commits everything that changed as `message`, then pushes the branch when `push`; an empty message with `push` only pushes. Fails mid-turn. */
-  wb_commit: { args: { threadId: string; repo?: string; message: string; push: boolean }; result: GitState };
+  /**
+   * Commits everything that changed as `message`, then pushes the branch when `push`; an empty message with `push` only
+   * pushes. Fails mid-turn. `files` (here, in `wb_draft_context` and in `wb_pull_request`): only these, when the core's
+   * features have "commit-files"; an older core ignores it. For a pull request an empty list commits nothing.
+   */
+  wb_commit: { args: { threadId: string; repo?: string; message: string; push: boolean; files?: string[] | null }; result: GitState };
   /**
    * What "Write it" drafts from (`kind`): what isn't committed (a commit, in `repo` as `wb_commit` takes it), or the
    * session's worktree branch against its base (a pull request). Fails when there is nothing to describe.
    */
-  wb_draft_context: { args: { threadId: string; repo?: string; kind: DraftKind }; result: DraftContext };
+  wb_draft_context: { args: { threadId: string; repo?: string; kind: DraftKind; files?: string[] | null }; result: DraftContext };
   /**
    * The app's: one model call through Nexus Gateway with the person's token, drafting the text from `context`. `model`:
    * the session's on Gateway's route; null or `auto` lets Gateway pick (`nexus/auto`). Fails with Gateway's error.

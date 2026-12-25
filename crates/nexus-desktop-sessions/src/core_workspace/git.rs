@@ -138,7 +138,7 @@ impl CoreWorkspace {
         let mut committed = false;
         if !message.is_empty() || !push {
             let message = message.to_owned();
-            match self.act(repo, GitAction::Commit { message }).await {
+            match self.act(repo, GitAction::Commit { message, files: None }).await {
                 Ok(git) if !push => return json(state(git)?),
                 Ok(_) => committed = true,
                 // There can be older commits to push.
@@ -194,6 +194,7 @@ impl CoreWorkspace {
                 text: footer.text,
                 own_repos_only: footer.own_repos_only,
             }),
+            files: None,
             idempotency_key: Client::new_key(),
         };
         let opened = self.change::<OpenSessionPullRequest>(&open).await?;

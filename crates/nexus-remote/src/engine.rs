@@ -669,7 +669,7 @@ impl Engine {
                 let args = json!({ "threadId": thread_id, "title": title, "body": body, "footer": footer });
                 Self::relay(remote, "wb_pull_request", args).await
             }
-            None => self.api.pull_request(thread_id, title, body, footer).await,
+            None => self.api.pull_request(thread_id, title, body, footer, None).await,
         }
     }
 
