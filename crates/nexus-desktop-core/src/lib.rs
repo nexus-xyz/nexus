@@ -15,6 +15,7 @@ pub mod agent_sandbox;
 pub mod app;
 pub mod atomic_file;
 pub mod cache;
+pub mod cef_sandbox;
 pub mod chat;
 pub use nexus_desktop_values::chat_rewind;
 pub use nexus_desktop_values::chat_width;
