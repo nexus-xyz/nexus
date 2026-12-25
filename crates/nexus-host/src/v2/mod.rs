@@ -93,6 +93,8 @@ mod ui_tests;
 mod watch;
 #[cfg(test)]
 mod watch_tests;
+#[cfg(all(test, windows))]
+mod windows_shells_tests;
 mod workspace;
 #[cfg(test)]
 mod workspace_tests;
