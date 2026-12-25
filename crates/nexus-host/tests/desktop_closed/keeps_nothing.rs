@@ -66,17 +66,21 @@ async fn no_session_starts_and_the_saved_ones_can_be_read_and_deleted() {
         ),
         ("wb_side_chat", json!({ "threadId": old })),
     ];
+    let mut started = Vec::new();
     for (call, args) in starts {
-        let refused = cli.call(call, args).await.map_err(|error| error.to_string());
-        assert_eq!(refused, Err(REFUSAL.to_string()), "{call}");
+        match cli.call(call, args).await {
+            Err(error) if error.to_string() == REFUSAL => {}
+            other => started.push((call, other)),
+        }
     }
+    assert!(started.is_empty(), "not refused: {started:?}");
     // Another app, on version 2.
     let intent = json!({ "project": project["id"], "text": "write a file", "agent": "claude", "worktree": false });
     let start = json!({ "intent": intent, "idempotencyKey": "start-1" });
     let answer = call_v2(&local, "createSession", start).await;
     assert_eq!(answer["error"]["message"], REFUSAL, "{answer}");
 
-    assert_eq!(saved().await, [old.clone()]);
+    assert_eq!(saved().await, std::slice::from_ref(&old));
     assert!(!events().await.is_empty());
     let delete = json!({ "session": old, "idempotencyKey": "delete-1" });
     let deleted = call_v2(&local, "deleteSession", delete).await;
