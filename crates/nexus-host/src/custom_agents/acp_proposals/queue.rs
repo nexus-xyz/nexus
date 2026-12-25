@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, TryLockError},
 };
 
 use super::{Authority, Outcome, Owner, Proposal, STALE, owner_epoch};
@@ -60,6 +60,23 @@ impl Run {
     }
 }
 
+/// Why a proposal did not reach the queue.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Refusal {
+    /// Another thread holds the queue, or the sign-in, at this moment.
+    Busy,
+    Unavailable,
+}
+
+impl<T> From<TryLockError<T>> for Refusal {
+    fn from(error: TryLockError<T>) -> Self {
+        match error {
+            TryLockError::WouldBlock => Self::Busy,
+            TryLockError::Poisoned(_) => Self::Unavailable,
+        }
+    }
+}
+
 // Workbench bounds this index by its decisions and the one reserved draft.
 // Each admission replaces the origin's cell, so a late completion cannot reach its successor.
 #[derive(Default)]
@@ -72,14 +89,15 @@ impl Receipts {
         authority: &Authority,
         run: Arc<Run>,
         proposal: Proposal,
-    ) -> Outcome {
+    ) -> Result<Outcome, Refusal> {
         match proposals.submit(owner_epoch(authority), proposal, run.clone()) {
             Ok(_) => {
                 self.0.insert(run.origin.clone(), run.receipt.clone());
-                Outcome::Pending
+                Ok(Outcome::Pending)
             }
-            Err(SubmitError::Unavailable | SubmitError::Capacity) => Outcome::Unavailable,
-            Err(SubmitError::Conflict | SubmitError::Duplicate | SubmitError::Declined) => Outcome::Conflict,
+            Err(SubmitError::Busy) => Err(Refusal::Busy),
+            Err(SubmitError::Unavailable | SubmitError::Capacity) => Ok(Outcome::Unavailable),
+            Err(SubmitError::Conflict | SubmitError::Duplicate | SubmitError::Declined) => Ok(Outcome::Conflict),
         }
     }
 
@@ -151,9 +169,14 @@ impl<A: super::Access> super::Adapter<A> {
         let run = fixture_run(session, "run", move |_| lives.load(std::sync::atomic::Ordering::SeqCst));
         let proposal = nexus_workbench::acp_profile::setup::validate(profile).expect("a valid proposal");
         let proposal = self.check_proposal(&authority, proposal);
-        match self.enqueue(&authority, &composer, run, proposal) {
-            Some((outcome, signal)) => super::notify_pending(outcome, &signal),
-            None => Outcome::Unavailable,
+        for _ in 0..super::BUSY_TRIES {
+            match self.enqueue(&authority, &composer, run.clone(), &proposal) {
+                Ok((outcome, signal)) => return super::notify_pending(outcome, &signal),
+                Err(Refusal::Unavailable) => return Outcome::Unavailable,
+                // As in `propose`: the engine's own look holds the queue for a moment.
+                Err(Refusal::Busy) => self.wait_for_queue(&authority),
+            }
         }
+        Outcome::Unavailable
     }
 }

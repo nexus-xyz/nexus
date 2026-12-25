@@ -16,9 +16,11 @@ use nexus_protocol::envelope::{CallId, SubId};
 use nexus_protocol::hello::{Limits, ServerKind};
 use nexus_protocol::machines::MachinesChanged;
 use nexus_protocol::projects::ProjectsChanged;
+use nexus_protocol::pull_requests::PullRequestPush;
 use nexus_protocol::schedules::SchedulesChanged;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged};
-use nexus_protocol::terminals::TerminalPush;
+use nexus_protocol::shared_memory::SharedMemoryChanged;
+use nexus_protocol::terminals::{TerminalPush, TerminalsChanged};
 use nexus_protocol::wire::{Bytes, Seq, Time};
 use nexus_protocol::workspace::{SessionChanges, WatchSessionChangesArgs};
 use nexus_protocol::{ServerFrame, ServerHello};
@@ -94,6 +96,9 @@ pub(crate) enum Subject {
     Machines {
         items: Items<MachinesChanged>,
     },
+    PullRequests {
+        items: Items<PullRequestPush>,
+    },
     Schedules {
         items: Items<SchedulesChanged>,
     },
@@ -101,9 +106,16 @@ pub(crate) enum Subject {
         args: WatchAgentsArgs,
         items: Items<AgentsChanged>,
     },
+    SharedMemory {
+        items: Items<SharedMemoryChanged>,
+    },
     Changes {
         args: WatchSessionChangesArgs,
         items: Items<SessionChanges>,
+    },
+    Terminals {
+        session: String,
+        items: Items<TerminalsChanged>,
     },
     Terminal {
         session: String,

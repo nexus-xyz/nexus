@@ -63,6 +63,7 @@ use crate::pull_request::{self, Check, PullRequestStatus, Review};
 #[cfg(test)]
 #[path = "watch/gates_tests.rs"]
 mod gates_tests;
+mod owed;
 mod pushed;
 mod session_tools;
 mod settling;
@@ -164,6 +165,16 @@ pub mod on_workbench {
             }
         })
     }
+
+    pub fn queue_once(workbench: Option<Workbench>, thread_id: &str, text: &str, key: &str) -> Changed {
+        let (thread_id, text, key) = (thread_id.to_string(), text.to_string(), key.to_string());
+        Box::pin(async move {
+            match workbench {
+                Some(workbench) => workbench.queue_once(&thread_id, &text, &key).await,
+                None => Err(NOT_OPEN.into()),
+            }
+        })
+    }
 }
 
 /// What the watch needs from the app that runs it: where the watches are kept, the event sink for a watch's changes,
@@ -174,6 +185,9 @@ pub trait Shell: Notifier + Clone + Send + Sync + 'static {
     fn watches(&self) -> Option<&Watches>;
     /// The event sink: a session's watch changed.
     fn emit(&self, state: &PullWatch);
+    /// Something new on `status` that the person's watch tells. `agent_told`: the session's agent got it as a message.
+    /// For an app that shows its own notifications.
+    fn news(&self, _thread_id: &str, _status: &PullRequestStatus, _news: &News, _agent_told: bool) {}
     fn settings(&self) -> Settings;
     /// Changes the settings and saves them.
     fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<Settings, String>;
@@ -205,6 +219,18 @@ pub trait Shell: Notifier + Clone + Send + Sync + 'static {
     /// Queues `text` for the session's agent ([`Workbench::queue`]).
     fn queue(&self, thread_id: &str, text: &str) -> Changed {
         on_workbench::queue(self.workbench(), thread_id, text)
+    }
+    /// [`Shell::queue`], once per `key`: an app may send the same news itself, under the same key
+    /// ([`Workbench::queue_once`]).
+    fn queue_once(&self, thread_id: &str, text: &str, key: &str) -> Changed {
+        on_workbench::queue_once(self.workbench(), thread_id, text, key)
+    }
+    /// The messages in the person's name that the session got from `at` on (ms since the epoch). Empty where the app
+    /// cannot read them.
+    fn written_since(&self, thread_id: &str, at: i64) -> Vec<String> {
+        self.workbench()
+            .and_then(|workbench| workbench.person_wrote_since(thread_id, at).ok())
+            .unwrap_or_default()
     }
     /// A check failed (told once per check run): the hooks run where the sessions do ([`Workbench::check_failed`]).
     fn check_failed(&self, thread_id: &str, name: &str, url: Option<&str>) -> Changed {
@@ -269,7 +295,7 @@ pub struct PullWatch {
 }
 
 /// What is new in a read: what to tell the person, and the agent.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct News {
     pub failed: Vec<Check>,
     pub reviews: Vec<Review>,
@@ -615,19 +641,20 @@ pub fn wakes(auto: &AutoWake, news: &News) -> bool {
 /// The message the person sends the agent: the failing checks with their links, every review that asks for changes, and
 /// a conflict. None when nothing needs fixing.
 pub fn message(status: &PullRequestStatus) -> Option<String> {
-    needs_work(status, &changes_requested(status).collect::<Vec<_>>())
+    let (failed, reviews): (Vec<_>, Vec<_>) = (failing(status).collect(), changes_requested(status).collect());
+    needs_work(status, &failed, &reviews, status.mergeable == "CONFLICTING")
 }
 
 /// The message the switch sends on `news`: as [`message`], with the new reviews only. An older one was told when it came.
 fn to_fix(status: &PullRequestStatus, news: &News) -> Option<String> {
-    needs_work(status, &news.reviews.iter().collect::<Vec<_>>())
+    let (failed, reviews): (Vec<_>, Vec<_>) = (failing(status).collect(), news.reviews.iter().collect());
+    needs_work(status, &failed, &reviews, status.mergeable == "CONFLICTING")
 }
 
-/// What needs fixing on `status`, with the words of the `reviews` whose author can write to the repository. The agent
-/// reads this as the person's message, so for anyone else it gets the name and no text.
-fn needs_work(status: &PullRequestStatus, reviews: &[&Review]) -> Option<String> {
-    let failed: Vec<&Check> = failing(status).collect();
-    let conflict = status.mergeable == "CONFLICTING";
+/// What needs fixing on `status`: these of its checks and reviews, and its conflict. With the words of the `reviews`
+/// whose author can write to the repository. The agent reads this as the person's message, so for anyone else it gets
+/// the name and no text.
+fn needs_work(status: &PullRequestStatus, failed: &[&Check], reviews: &[&Review], conflict: bool) -> Option<String> {
     if failed.is_empty() && reviews.is_empty() && !conflict {
         return None;
     }
@@ -798,6 +825,8 @@ struct Registry {
     acks: settling::Acks,
     /// The saved links ([`saw_links`]) the watch was asked to read, as `session\nurl`: each once a run.
     asked: HashSet<String>,
+    /// What each session's agent was not told, because its switch was off ([`owed`]).
+    owed: HashMap<String, Vec<owed::Owed>>,
 }
 
 /// The watches, as the app keeps them ([`Shell::watches`]).
@@ -1099,6 +1128,9 @@ async fn tick(shell: &impl Shell, thread_id: &str, watch: &mut Watch) -> Option<
             told_merge |= settling::told_merge(news, woke);
         }
     }
+    for status in primary.iter().chain(told.iter().map(|(status, _)| status)) {
+        owed::send(shell, &session, status).await;
+    }
     // After the tells: an agent told of the merge reacts before the session settles.
     if told_merge && let Some(mut registry) = registry(shell) {
         registry.acks.told(thread_id);
@@ -1256,7 +1288,12 @@ async fn tell(
     };
     // An archived or settled session hears no news: only the person, or an agent that brings it back first, starts it
     // (`nexus_workbench::snooze`). The person is still told.
-    let woke = match text.filter(|_| wakes(&auto, &heard) && !session.dormant()) {
+    let wakes = wakes(&auto, &heard);
+    if !wakes {
+        // Before an app hears of it: what the app then writes to the agent comes after.
+        owed::keep(shell, &session.id, status, &heard);
+    }
+    let woke = match text.filter(|_| wakes && !session.dormant()) {
         Some(text) => match shell.queue(&session.id, &text).await {
             Ok(()) => true,
             Err(error) => {
@@ -1266,6 +1303,12 @@ async fn tell(
         },
         _ => false,
     };
+    if woke && !auto.agent {
+        owed::listed(shell, &session.id, status);
+    }
+    if tells_person(&shell.settings(), &auto) {
+        shell.news(&session.id, status, news, woke);
+    }
     if !news.for_person() {
         // A green run, a remark or a merge: the agent's to know, nothing to notify.
         return woke;
@@ -1631,13 +1674,19 @@ pub fn message_to_send(shell: &impl Shell, thread_id: &str) -> Result<String, St
 
 /// "Send to agent", second half: the message was queued, so nothing waits for the person.
 pub fn sent(shell: &impl Shell, thread_id: &str) -> PullWatch {
+    owed::sent(shell, thread_id);
     change(shell, thread_id, |state| state.needs_you = false)
 }
 
-/// The session's switch: send the agent the message on its own.
+/// The session's switch: send the agent the message on its own. Turned on, the watch reads now, and what still needs
+/// fixing and the agent was not told goes to it ([`owed`]).
 pub fn set_auto(shell: &impl Shell, thread_id: &str, on: bool) -> Result<PullWatch, String> {
     // A switch turned off that never woke the agent leaves nothing behind; one that did keeps its count.
     edit_wake(shell, thread_id, |entry| entry.on = on)?;
+    if on {
+        // Saved first: a read under way either sees the switch, or is followed by another.
+        nudge(shell, thread_id);
+    }
     Ok(change(shell, thread_id, |_| {}))
 }
 
@@ -1854,6 +1903,7 @@ mod tests {
             branch: "feature".into(),
             base: "origin/main".into(),
             removed: false,
+            borrowed: false,
             pull_request: None,
             pull_requests: Vec::new(),
             created_pull_requests: Vec::new(),
@@ -1961,6 +2011,7 @@ mod tests {
             branch: "second".into(),
             base: "origin/main".into(),
             removed: false,
+            borrowed: false,
             pull_request: Some(pull(43, "OPEN", vec![]).url),
             pull_requests: vec![pull(41, "OPEN", vec![]).url, pull(43, "OPEN", vec![]).url],
             created_pull_requests: Vec::new(),
@@ -2058,6 +2109,7 @@ mod tests {
             branch: "session-branch".into(),
             base: "origin/main".into(),
             removed: false,
+            borrowed: false,
             pull_request: None,
             pull_requests: Vec::new(),
             created_pull_requests: Vec::new(),
@@ -2085,6 +2137,7 @@ mod tests {
             branch: "session-branch".into(),
             base: "origin/main".into(),
             removed: false,
+            borrowed: false,
             pull_request: Some("https://github.com/example/repo/pull/9".into()),
             pull_requests: Vec::new(),
             created_pull_requests: Vec::new(),

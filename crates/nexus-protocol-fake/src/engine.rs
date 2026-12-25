@@ -56,6 +56,8 @@ pub struct Session {
     pub pull_requests: Vec<String>,
     /// Remote control does not include it: it stays on its computer.
     pub not_included: bool,
+    /// The message it starts with.
+    pub first_message: Option<Value>,
     /// The session it comes from. None: a person started it.
     pub(crate) origin: Option<Origin>,
 }
@@ -80,6 +82,7 @@ impl Session {
             tools: Vec::new(),
             pull_requests: Vec::new(),
             not_included: false,
+            first_message: None,
             origin: None,
         }
     }
@@ -104,6 +107,12 @@ impl Session {
         Value::Object(row)
     }
 
+    /// Whether its agent has no message yet, so its start can still end.
+    pub fn starts(&self) -> bool {
+        let state = self.row.get("state").and_then(Value::as_str);
+        self.events.is_empty() && matches!(state, Some("starting" | "failed"))
+    }
+
     /// Where people put the session, when its row says it.
     pub fn listing(&mut self) -> Option<&mut Map<String, Value>> {
         self.row.get_mut("listing").and_then(Value::as_object_mut)
@@ -118,6 +127,11 @@ impl Session {
 
     pub fn prompts(&self) -> Value {
         Value::Array(self.prompts.iter().map(|(_, prompt)| prompt.clone()).collect())
+    }
+
+    /// The message it starts with, until there is an event.
+    pub fn first_message(&self) -> Option<&Value> {
+        self.first_message.as_ref().filter(|_| self.events.is_empty())
     }
 
     pub fn partials(&self) -> Value {
@@ -137,7 +151,13 @@ impl Session {
 
     /// The messages that wait, as `sessionLive` and `sessionQueue` say them.
     pub fn queue(&self) -> Value {
-        let said = |message: &Message| json!({"turn": message.id, "text": message.text, "held": message.held()});
+        let said = |message: &Message| {
+            let mut said = json!({"turn": message.id, "text": message.text, "held": message.held()});
+            if let Some(by) = message.held_by() {
+                said["heldBy"] = by.as_str().into();
+            }
+            said
+        };
         Value::Array(self.queue.iter().map(said).collect())
     }
 

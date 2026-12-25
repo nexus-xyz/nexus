@@ -51,25 +51,27 @@ use nexus_workbench::app_actions::acp_setup::{Review as AcpReview, Unavailable a
 use nexus_workbench::cleanup;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{Decision, Effort, PermissionMode, SessionAgent, Usage, Via, WbEvent};
+use nexus_workbench::files_back::FilesBack;
 use nexus_workbench::owner::StoreOwner;
 use nexus_workbench::process::Shell;
 use nexus_workbench::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
-    Config, Emit, GitState, Host, Launch, LaunchRequest, ProcessEnd, WentBack, Workbench, accounts, nexus_runtime,
-    plan_rule,
+    Config, Emit, GitState, Host, Launch, LaunchRequest, ProcessEnd, Workbench, accounts, nexus_runtime, plan_rule,
 };
 use serde_json::{Map, Value, json};
 
 /// What "Restore to here" did to the files, or would do.
 pub use nexus_protocol::agent_work::RestoreSessionFilesAnswer as Restored;
 
-fn restored(WentBack { files, stayed }: WentBack) -> Restored {
-    let stayed_count = u32::try_from(stayed.len()).unwrap_or(u32::MAX);
+fn restored(FilesBack { files, stayed, edited }: FilesBack) -> Restored {
+    let count = |paths: &[String]| u32::try_from(paths.len()).unwrap_or(u32::MAX);
     Restored {
         files,
+        stayed_count: count(&stayed),
         stayed,
-        stayed_count,
+        edited_count: Some(count(&edited)),
+        edited,
     }
 }
 
@@ -1156,7 +1158,6 @@ impl CodeRunner {
             };
             let remote = nexus_remote::machine::Remote::start(Arc::new(local.clone()), sink.clone(), backoff);
             sink.attach(remote.clone());
-            runtime.spawn_boxed(nexus_remote::local::update_when_idle(remote.clone()));
             remote
         };
         // The pull request watch reads the sessions from the store and changes them through the service.
@@ -1694,22 +1695,28 @@ impl CodeRunner {
         });
     }
 
-    /// Commit everything that changed in the session's folder (or `repo`, a repository directly inside it) as
-    /// `message`, with the person's own git identity.
+    /// Commit `files` as `message`, with the person's own git identity. None: everything that changed in the session's
+    /// folder (or `repo`, a repository directly inside it).
     pub fn commit(
         &self,
         thread_id: String,
         repo: Option<String>,
         message: String,
+        files: Option<Vec<String>>,
     ) -> futures::channel::oneshot::Receiver<Result<GitState, String>> {
         let workspace = self.workspace(&thread_id);
         self.ask(move |api| async move {
-            let args = json!({ "repo": repo, "message": message, "push": false });
+            let args = json!({ "repo": repo, "message": message, "push": false, "files": files });
             if let Some(done) = workspace.change("wb_commit", args).await {
                 return done;
             }
-            api.commit(&thread_id, repo.as_deref(), &message, false).await
+            api.commit(&thread_id, repo.as_deref(), &message, false, files).await
         })
+    }
+
+    /// Whether a commit and its drafted message take only some files, on every way that the call can go.
+    pub(crate) fn picks_files(&self) -> bool {
+        self.api.picks_files()
     }
 
     /// A git question or action for the top bar's git panel and pull request form (`workspace/git_panel.rs`).
@@ -2916,9 +2923,9 @@ impl Host for GpuiHost {
         crate::services::phone_presence::person_active()
     }
     /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
-    /// source is for another Gateway. Archive ends a cloud child's machine as the sidebar's Archive does.
+    /// source is for another Gateway.
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
-        let sessions = crate::cloud::AppCloudSessions::new(self.client()?);
+        let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
         Some(Arc::new(sessions))
     }
     /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
@@ -3709,6 +3716,11 @@ impl Machine for GpuiMachine {
 
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
         agent_info(agent)
+    }
+
+    fn has_agent(&self, agent: SessionAgent) -> bool {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| home());
+        nexus_workbench::agent_launch::find(agent, &agent_env(), &cwd).is_some()
     }
 
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {

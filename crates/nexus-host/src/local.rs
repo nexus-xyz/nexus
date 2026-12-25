@@ -135,6 +135,8 @@ pub struct Options {
     /// Linux: that app keeps a sign-in in the Secret Service. An agent in the sandbox then does not start when the
     /// session bus cannot be closed.
     pub secret_service: bool,
+    /// The only Gateway this engine signs in to. None: an app's sign-in names any.
+    pub gateway: Option<String>,
 }
 
 impl Options {
@@ -164,6 +166,9 @@ impl Options {
         }
         if self.secret_service {
             args.push("--secret-service".to_string());
+        }
+        if let Some(gateway) = &self.gateway {
+            args.extend(["--gateway".to_string(), gateway.clone()]);
         }
         args
     }
@@ -196,16 +201,28 @@ impl Options {
                 .map(|pair| PathBuf::from(&pair[1]))
                 .collect(),
             secret_service: args.iter().any(|arg| arg == "--secret-service"),
+            gateway: match args.iter().any(|arg| arg == "--gateway") {
+                true => Some(nexus_desktop_core::settings::gateway_address(
+                    &flag("--gateway").unwrap_or_default(),
+                )?),
+                false => None,
+            },
         };
         options.check_closed(nexus_desktop_core::agent_sandbox::enabled())?;
         Ok(options)
     }
 
-    /// The folder that a Linux engine closes because of `--settings`: the values of the person's MCP servers are in a
-    /// file beside the settings ([`crate::own_mcp::vault`]). A Mac and Windows keep them in the system's own store.
+    /// The folder that the engine closes because of `--settings`: on Linux and Windows the values of the person's MCP
+    /// servers are in a file beside the settings ([`crate::own_mcp::vault`]). A Mac keeps them in its Keychain.
     pub(crate) fn settings_folder(&self) -> Option<&Path> {
         let folder = self.settings.as_deref().and_then(Path::parent);
-        folder.filter(|_| cfg!(target_os = "linux"))
+        folder.filter(|_| crate::own_mcp::beside_settings())
+    }
+
+    /// Which sign-in the engine keeps, never the sign-in itself ([`crate::kept_sign_in`]).
+    pub(crate) fn kept_sign_in(&self) -> Option<PathBuf> {
+        let settings = self.settings.as_deref()?;
+        Some(crate::kept_sign_in::file(&self.data, settings))
     }
 
     /// A closed folder must not hold a folder that the agents work in: its worktrees and attachments would be gone.
@@ -241,17 +258,13 @@ impl Options {
 }
 
 /// Whether work holds the machine ([`nexus_workbench::lease`]): a turn, one that waits for the person too, or work
-/// left past it, or an agent's sign-in, which waits for the person in the browser, or an agent's install, or a turn of
-/// an agent of the person's own. The service's stop would end it.
+/// left past it, or an agent's sign-in, which waits for the person in the browser, or an agent's install. The service's
+/// stop would end it.
 fn busy(server: &Server) -> bool {
     server.api.workbench().lease().held()
         || server.hub.agents.signs_in()
         || server.hub.agents.installs()
         || crate::lifetime::stays(server)
-        || {
-            let own = server.local.as_ref().and_then(|host| host.custom_agents());
-            own.is_some_and(|agents| agents.works(server.api.workbench()))
-        }
 }
 
 /// Sends `quit` once no client has been connected and no session busy for `limit`, or at once when the app asks
@@ -293,9 +306,13 @@ pub fn main(args: &[String]) -> i32 {
             return 2;
         }
     };
-    if let Some(path) = options.settings.clone() {
-        follow_settings(path);
+    if let Some(path) = options.settings.clone()
+        && let Err(error) = follow_settings(path)
+    {
+        eprintln!("{error}");
+        return 1;
     }
+    crate::kept_sign_in::serve(&options);
     crate::person_sandbox::apply(&options);
     crate::own_plans::serve(options.paths().accounts());
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
@@ -335,7 +352,7 @@ pub fn main(args: &[String]) -> i32 {
         let home = nexus_client::config::home_dir(&|name| std::env::var(name).ok());
         let paths = options.paths();
         crate::serve_as(
-            Mode::Local(options),
+            Mode::Local(Box::new(options)),
             paths,
             home,
             Listen::Socket,
@@ -395,13 +412,15 @@ pub(crate) fn secrets() -> Option<&'static nexus_desktop_core::secrets::Vault> {
 
 /// Runs the service with the settings at `path`, for an app whose binary set nothing: subsessions, hooks and MCP servers
 /// come from there, as with the Nexus app's own, and so does Antigravity's switch ([`crate::person_sandbox`]).
-fn follow_settings(path: PathBuf) {
+fn follow_settings(path: PathBuf) -> Result<(), String> {
+    let vault = crate::own_mcp::vault(&path)?;
     set_hooks(Arc::new(nexus_desktop_core::hooks::FromSettings {
         path: path.clone(),
         notifier: None,
     }));
-    let _ = SECRETS.set(crate::own_mcp::vault(&path));
+    let _ = SECRETS.set(vault);
     set_settings(SettingsFile { path });
+    Ok(())
 }
 
 /// Settings › Agents › Antigravity's Sandbox switch, from the shared settings.json. The app's binary sets
@@ -439,6 +458,7 @@ mod tests {
                 std::env::temp_dir().join("browser"),
             ],
             secret_service: true,
+            gateway: Some("https://gateway.test".into()),
         };
         assert_eq!(Options::from_args(&options.to_args()), Ok(options.clone()));
         let paths = options.paths();
@@ -448,6 +468,11 @@ mod tests {
         let bare = Options::from_args(&["--data".into(), "/d".into(), "--socket".into(), "/s".into()]);
         assert_eq!(bare.map(|o| o.idle_exit), Ok(IDLE_EXIT));
         assert!(Options::from_args(&["--data".into(), "/d".into()]).is_err());
+        // An address that does not read never means "any address".
+        for bad in ["", "http://gateway.test", "gateway.test"] {
+            let args = ["--data", "/d", "--socket", "/s", "--gateway", bad].map(String::from);
+            assert!(Options::from_args(&args).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

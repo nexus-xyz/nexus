@@ -113,6 +113,7 @@ impl Engine {
                 let mut args = CreateSessionArgs {
                     intent: intent(new, attachments),
                     account: None,
+                    notes: None,
                     idempotency_key: key.clone(),
                 };
                 match &whose {

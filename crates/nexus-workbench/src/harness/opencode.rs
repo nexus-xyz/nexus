@@ -224,7 +224,7 @@ pub fn with_instructions(env: &mut HashMap<String, String>, file: &std::path::Pa
 }
 
 #[cfg(feature = "opencode")]
-fn edit_config(env: &mut HashMap<String, String>, edit: impl FnOnce(&mut Map<String, Value>)) {
+pub(super) fn edit_config(env: &mut HashMap<String, String>, edit: impl FnOnce(&mut Map<String, Value>)) {
     let mut config = env
         .get(CONFIG_VAR)
         .and_then(|text| serde_json::from_str::<Value>(text).ok())

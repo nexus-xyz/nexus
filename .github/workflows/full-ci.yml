@@ -1,0 +1,83 @@
+# Runs the full checks on a draft pull request when it gets the `full-ci` label.
+#
+# crates, cli, desktop and web do not start on a label. GitHub reads the required checks from a workflow's newest run
+# on the commit only, so a run that a label starts and that skips its jobs hides the green run before it, and the pull
+# request cannot enter the merge queue. This workflow has no required check, so its own runs hide nothing.
+#
+# It re-runs each workflow's newest run on the pull request's head. That run keeps its commit, its check names and the
+# read-only token it had, on a fork too. ci_changed.py then reads the label from the API and runs the tests.
+name: full-ci
+
+on:
+  # main's copy of this file, with a token that can re-run a fork's run. Only a person with triage access adds a label.
+  # It checks out nothing and runs no code from the pull request.
+  pull_request_target:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  rerun:
+    if: ${{ github.event.label.name == 'full-ci' && github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write # cancel and re-run the runs
+      pull-requests: read # whether the pull request is still a draft with the label, on the same commit
+    # On the job, so that another label cancels nothing.
+    concurrency:
+      group: full-ci-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Re-run the checks on the pull request's head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          newest() {
+            gh api "repos/$GH_REPO/actions/workflows/$1.yml/runs?event=pull_request&head_sha=$SHA&per_page=1" \
+              --jq '.workflow_runs[0] // empty | "\(.id) \(.status)"'
+          }
+          rerun() {
+            local id='' status='' run now
+            # A pull request opened with the label can get here before its first runs exist.
+            for _ in {1..12}; do
+              run="$(newest "$1")"
+              read -r id status <<< "$run"
+              [[ -z "$id" ]] || break
+              sleep 5
+            done
+            if [[ -z "$id" ]]; then
+              echo "::error title=full-ci::$1 has no run on $SHA. Does the pull request conflict with its base? Push a commit to start the checks."
+              return 1
+            fi
+            # Only a finished run can run again.
+            if [[ "$status" != completed ]]; then
+              gh run cancel "$id" || true
+              for _ in {1..60}; do
+                [[ "$(gh api "repos/$GH_REPO/actions/runs/$id" --jq .status)" != completed ]] || break
+                sleep 5
+              done
+            fi
+            # A newer push reads the label itself, and so does marking the pull request ready. A re-run of this commit
+            # would cancel that newer run.
+            now="$(gh api "repos/$GH_REPO/pulls/$PR" \
+              --jq '"\(.head.sha) \(.draft) \(any(.labels[]; .name == "full-ci"))"')"
+            if [[ "$now" != "$SHA true true" ]]; then
+              echo "$1: the pull request changed, so its newer run decides"
+              return 0
+            fi
+            gh run rerun "$id"
+            echo "$1: re-ran $id"
+          }
+          pids=()
+          for workflow in crates cli desktop web; do
+            rerun "$workflow" &
+            pids+=("$!")
+          done
+          failed=0
+          for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+          exit "$failed"

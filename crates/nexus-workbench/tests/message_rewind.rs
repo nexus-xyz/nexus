@@ -434,7 +434,7 @@ async fn going_back_with_the_files_does_both() {
     let counted = s.workbench.rewind_with_files_preview(&id, to, turn).await;
     assert_eq!((counted, copies(&s)), (Ok(back(2, &[])), vec![]), "it only counts");
     let preview = s.workbench.revert_preview(&id, turn).await;
-    assert_eq!(preview.map(|went| (went.files, went.stayed)), Ok((2, vec![])));
+    assert_eq!(preview, Ok(back(2, &[])), "a restore says the same");
     assert_eq!(s.workbench.rewind_with_files(&id, to, turn).await, Ok(back(2, &[])));
     assert_eq!(files(&s), (Some("then".into()), None));
     assert_eq!(names(&s), [".git", "edited.txt"], "nothing of the way back stays");

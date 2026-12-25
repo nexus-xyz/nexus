@@ -64,6 +64,7 @@ mod startup_memory;
 mod terminal_history;
 
 pub mod custom;
+mod custom_log;
 #[cfg(test)]
 mod custom_tests;
 mod identity;
@@ -113,10 +114,7 @@ pub use crate::page::EventsPage;
 pub type Result<T> = std::result::Result<T, String>;
 
 fn worktree_json(summary: &ThreadSummary) -> Option<String> {
-    summary
-        .worktree
-        .as_ref()
-        .and_then(|worktree| serde_json::to_string(worktree).ok())
+    summary.worktree.as_ref().and_then(crate::event::Worktree::to_store)
 }
 
 /// A folder session's pull requests (`ThreadSummary::pull_requests`), as JSON; null when it has none.
@@ -642,6 +640,12 @@ impl Reader {
         self.with(read)
     }
 
+    /// Every connection that reads now have used, for a test that counts what they do.
+    #[cfg(test)]
+    pub(crate) fn idle_dbs(&self) -> std::sync::MutexGuard<'_, Vec<Connection>> {
+        self.idle.lock().expect("the connections")
+    }
+
     /// The side chats of session `session_id`, oldest first (side_chat.rs).
     pub fn side_chats(&self, session_id: &str) -> Result<Vec<ThreadRecord>> {
         self.with(|db| {
@@ -727,6 +731,29 @@ impl Reader {
                 "select exists (
                     select 1 from events where thread_id=?1
                     and json_extract(body,'$.kind') = 'session'
+                )",
+            )
+            .map_err(sql)?
+            .query_row([thread_id], |row| row.get(0))
+            .map_err(sql)
+        })
+    }
+
+    /// Whether the session's agent ever worked in it: it said or did something, ended a turn itself, or was started
+    /// again on its conversation. A process that was only started does not count, nor does a turn that Nexus ended for
+    /// it. A switch to another agent begins anew.
+    pub(crate) fn agent_worked(&self, thread_id: &str) -> Result<bool> {
+        self.with(|db| {
+            db.prepare_cached(
+                "select exists (
+                    select 1 from events where thread_id = ?1
+                    and (json_extract(body, '$.kind') in ('text', 'thinking', 'tool')
+                        or (json_extract(body, '$.kind') = 'turnEnd' and json_extract(body, '$.costUsd') is not null)
+                        or (json_extract(body, '$.kind') = 'session' and json_extract(body, '$.resumed')))
+                    and seq > (
+                        select coalesce(max(seq), 0) from events
+                        where thread_id = ?1 and json_extract(body, '$.kind') = 'agentSwitched'
+                    )
                 )",
             )
             .map_err(sql)?
@@ -860,6 +887,12 @@ pub struct Store {
 }
 
 impl Store {
+    /// The connection, for a test that counts what a read does.
+    #[cfg(test)]
+    pub(crate) fn db_mut(&mut self) -> &mut Connection {
+        &mut self.db
+    }
+
     /// Continue ACP's usage indices from the previously recorded turns on this thread.
     pub(crate) fn subscription_usage_turns(&self, thread: &str) -> Result<u64> {
         self.db
@@ -2042,7 +2075,7 @@ impl Store {
                 pinned: row.get(32)?,
                 worktree: row
                     .get::<_, Option<String>>(19)?
-                    .and_then(|json| serde_json::from_str(&json).ok()),
+                    .and_then(|json| crate::event::Worktree::from_store(&json)),
                 pull_requests: row
                     .get::<_, Option<String>>(41)?
                     .and_then(|json| serde_json::from_str(&json).ok())
@@ -2135,7 +2168,7 @@ impl Store {
         let rows = statement.query_map([], |row| row.get::<_, String>(0)).map_err(sql)?;
         Ok(rows
             .filter_map(std::result::Result::ok)
-            .filter_map(|text| serde_json::from_str::<crate::event::Worktree>(&text).ok())
+            .filter_map(|text| crate::event::Worktree::from_store(&text))
             .filter(|worktree| !worktree.removed)
             .map(|worktree| worktree.path)
             .collect())
@@ -2799,6 +2832,7 @@ mod tests {
             branch: "nexus/x".into(),
             base: "origin/main".into(),
             removed: false,
+            borrowed: false,
             pull_request: Some("https://github.com/o/r/pull/1".into()),
             pull_requests: Vec::new(),
             created_pull_requests: vec!["https://github.com/o/r/pull/1".into()],

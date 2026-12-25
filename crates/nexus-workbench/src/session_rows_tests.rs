@@ -18,7 +18,7 @@ fn text(id: usize, text: &str) -> Value {
 }
 
 fn read(store: &Store, after: u64, size: PageSize) -> Vec<(u64, Option<String>, EventBody)> {
-    let page = read_page(&store.reader(), "t", after, size).expect("a page");
+    let page = read_page(&Kept(&store.reader(), "t"), after, size).expect("a page");
     page.events
         .into_iter()
         .map(|event| (event.seq.0, event.turn, event.event))
@@ -193,7 +193,7 @@ fn only_the_error_that_says_why_a_turn_failed_carries_it() {
 fn the_last_turn_says_how_it_ended_and_one_reason() {
     let last = |events: Vec<Value>| {
         let store = log(events);
-        let last = last_turn(&store.reader(), "t").expect("read");
+        let last = last_turn(&Kept(&store.reader(), "t")).expect("read");
         last.map(|last| (last.state.as_str().to_owned(), last.error))
     };
     let said = |state: &str, error: Option<&str>| Some((state.to_owned(), error.map(str::to_owned)));

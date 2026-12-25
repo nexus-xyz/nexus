@@ -14,14 +14,14 @@ use nexus_workbench::event::{
     Decision, Effort, Image, LimitStop, Pending, PermissionMode, QUESTION_TOOL, SessionAgent, StoredEvent, TaskStatus,
     ThreadStatus, ThreadSummary, TurnStatus, Usage, Via, WbEvent,
 };
+use nexus_workbench::files_back::FilesBack;
 use nexus_workbench::plans::{Limit, PlanUsage};
 use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
 use nexus_workbench::turn_results::message_turn_id;
-use nexus_workbench::{
-    Config, Emit, Host, Launch, LaunchRequest, NewThread, NewWorktree, ProcessEnd, WentBack, Workbench,
-};
+use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, NewWorktree, ProcessEnd, Workbench};
 
+mod held;
 mod start_account;
 mod waiting;
 
@@ -2728,6 +2728,43 @@ async fn a_transcript_under_another_profile_is_put_back() {
     resumes_its_own_conversation(&s, &id, &native).await;
     assert_eq!(transcripts_of(&second, &native).len(), 1);
     assert_eq!(transcripts_of(&first, &native).len(), 1);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A session moves to another account and back. Claude Code has its older state of the conversation there, which the
+/// newer one replaces, so the agent knows what was done on the other account.
+#[tokio::test]
+async fn a_session_back_on_an_account_goes_on_from_its_newest_state() {
+    let s = setup("transcript-back");
+    let first = use_profile(&s, ".claude");
+    let (id, native) = session_with_a_copy(&s).await;
+    let stopped = async || {
+        s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
+        until_stopped(&s.workbench, &id).await;
+    };
+    use_profile(&s, ".claude-work");
+    resumes_its_own_conversation(&s, &id, &native).await;
+    stopped().await;
+
+    use_profile(&s, ".claude");
+    s.workbench.send(&id, "back").await.unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
+    assert_eq!(
+        texts(&events).last().map(String::as_str),
+        Some("Message 3 of this session.")
+    );
+    stopped().await;
+    let lines = |path: &std::path::Path| std::fs::read_to_string(path).map(|text| text.lines().count()).ok();
+    assert_eq!(lines(&transcripts_of(&first, &native)[0]), Some(3));
+    let copy = s.root.join("transcripts").join(&id).join(format!("{native}.jsonl"));
+    for _ in 0..400 {
+        if lines(&copy) == Some(3) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(lines(&copy), Some(3), "Nexus's copy has all of it");
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -6426,10 +6463,10 @@ async fn another_claude_account_with_room_takes_the_refused_turn_on_at_once() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// The person chose another account in Settings after the session hit its limit. Continuing moves the open
-/// session there, not to the account with the most left.
+/// Sessions do not switch accounts near a limit, and the person chose another account for new sessions after this one
+/// hit its limit. The open session stays where it is, until the person picks an account for it.
 #[tokio::test]
-async fn a_used_up_session_continues_on_the_account_the_person_chose() {
+async fn a_used_up_session_moves_only_to_the_account_the_person_picks_for_it() {
     let s = setup("limitchosen");
     let (accounts, home) = (s.root.join("accounts"), s.root.join("home-claude"));
     let _ = std::fs::create_dir_all(&home);
@@ -6497,9 +6534,18 @@ async fn a_used_up_session_continues_on_the_account_the_person_chose() {
     assert_eq!(stopped.account, None);
 
     workbench.use_account(Some(chosen.clone()));
-    workbench.resume(&id).await.unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&workbench, &id, |e| turn_ends(e).len() == 2).await;
-    assert_eq!(turn_ends(&events), [TurnStatus::Error, TurnStatus::Completed]);
+    workbench.send(&id, "hello").await.unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&workbench, &id, |e| turn_ends(e).len() == 2).await;
+    assert_eq!(thread(&workbench, &id).account, None, "it did not move by itself");
+
+    let pick = nexus_workbench::ThreadPatch {
+        account: Some(Some(chosen.clone())),
+        ..Default::default()
+    };
+    workbench.update(&id, pick).unwrap_or_else(|e| panic!("{e}"));
+    workbench.send(&id, "go on").await.unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&workbench, &id, |e| turn_ends(e).len() == 3).await;
+    assert_eq!(turn_ends(&events).last(), Some(&TurnStatus::Completed));
     assert_eq!(thread(&workbench, &id).account.as_deref(), Some(chosen.as_str()));
     let launch = s
         .host
@@ -6989,9 +7035,13 @@ async fn reverts_to_an_earlier_turn_and_the_agent_forgets_the_later_ones() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-fn went_back(files: u32, stayed: &[&str]) -> WentBack {
+fn went_back(files: u32, stayed: &[&str]) -> FilesBack {
     let stayed = stayed.iter().map(|path| path.to_string()).collect();
-    WentBack { files, stayed }
+    FilesBack {
+        files,
+        stayed,
+        edited: vec![],
+    }
 }
 
 /// The agent's own new file goes. The person's, and the one that no call of the agent names, stay.
@@ -7009,7 +7059,9 @@ async fn a_revert_removes_only_the_new_files_that_the_agent_made() {
     std::fs::write(repo.join("mine.txt"), "the person's\n").unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(repo.join("a.txt"), "two\n").unwrap_or_else(|e| panic!("{e}"));
 
-    let expected = went_back(2, &["mine.txt", "msg-3.txt"]);
+    let mut expected = went_back(2, &["mine.txt", "msg-3.txt"]);
+    // The older one comes back over the person's text, so the count says that before the press.
+    expected.edited = vec!["a.txt".into()];
     assert_eq!(s.workbench.revert_preview(&id, turns[0]).await, Ok(expected.clone()));
     assert!(read("msg-2.txt").is_some(), "it only counts");
     assert_eq!(s.workbench.revert_to_turn(&id, turns[0]).await, Ok(expected));

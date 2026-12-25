@@ -1542,6 +1542,11 @@ impl Machine for HeadlessMachine {
         nexus_workbench::agent_launch::agent_info(agent, &agent_env(&self.host.shell), &cwd)
     }
 
+    fn has_agent(&self, agent: SessionAgent) -> bool {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        nexus_workbench::agent_launch::find(agent, &agent_env(&self.host.shell), &cwd).is_some()
+    }
+
     fn offers(&self, agent: SessionAgent) -> bool {
         crate::server_agents::offers(self.host.on_server, agent)
     }

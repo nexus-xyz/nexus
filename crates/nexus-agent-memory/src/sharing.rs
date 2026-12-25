@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::{Entry, Repository, Scope, Source, Store, remove, write_atomic};
+use crate::{Changed, Entry, NoteChange, Repository, Scope, Source, Store, remove, write_atomic};
 
 /// The CLI's per-repository choices, keyed by repository. A repository that is not listed shares.
 const SHARING_FILE: &str = "sharing.json";
@@ -68,7 +68,7 @@ pub enum Destination {
 }
 
 impl Destination {
-    fn scope_for(&self, source: &Source) -> Scope {
+    pub(crate) fn scope_for(&self, source: &Source) -> Scope {
         match self {
             Self::AllProjects if matches!(source, Source::Session { .. }) => Scope::Shared,
             Self::AllProjects => Scope::Personal,
@@ -143,34 +143,19 @@ impl Store {
 
     /// Move a note, keeping its ID, date and source. None: no such note.
     pub fn move_to(&self, id: Uuid, destination: &Destination) -> io::Result<Option<Entry>> {
-        self.require_enabled()?;
-        let _lock = self.lock()?;
-        self.require_enabled()?;
-        let Some(mut entry) = self.find_anywhere(id)? else {
-            return Ok(None);
-        };
-        let from = entry.scope.clone();
-        entry.scope = destination.scope_for(&entry.source);
-        if entry.scope != from {
-            // Write the new copy first, so a failure leaves the note where it was.
-            self.write_entry(&entry)?;
-            remove(&self.entry_dir(&from).join(format!("{id}.md")))?;
-        }
-        Ok(Some(entry))
+        self.changed(id, &NoteChange::Move(destination.clone()))
     }
 
     /// Copy a note under a new ID, keeping its text, name, description, date and source. None: no such note.
     pub fn copy_to(&self, id: Uuid, destination: &Destination) -> io::Result<Option<Entry>> {
-        self.require_enabled()?;
-        let _lock = self.lock()?;
-        self.require_enabled()?;
-        let Some(mut entry) = self.find_anywhere(id)? else {
-            return Ok(None);
-        };
-        entry.scope = destination.scope_for(&entry.source);
-        entry.id = Uuid::new_v4();
-        self.write_entry(&entry)?;
-        Ok(Some(entry))
+        self.changed(id, &NoteChange::Copy(destination.clone()))
+    }
+
+    fn changed(&self, id: Uuid, change: &NoteChange) -> io::Result<Option<Entry>> {
+        Ok(match self.change_note(id, None, change)? {
+            Changed::Done(entry) | Changed::Stale(entry) => Some(entry),
+            Changed::Missing => None,
+        })
     }
 }
 

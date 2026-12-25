@@ -708,6 +708,45 @@ async fn a_message_sent_again_with_its_id_reaches_the_agent_once() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
+/// Nexus and an app that tell the agent the same news use one key, and the agent hears it once.
+#[tokio::test]
+async fn a_queued_message_and_an_apps_message_with_one_key_are_one() {
+    let s = setup("queue-once");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let created = call(
+        &s.api,
+        "wb_thread_create",
+        json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "Hello", "images": [], "worktree": null
+        }),
+    )
+    .await;
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s.api, &id, |events| turn_ends(events).len() == 1).await;
+    let wb = s.api.workbench();
+    let since = nexus_workbench::now_ms();
+    let app = |text: &str, key: &str| {
+        serde_json::from_value(json!({ "session": id, "text": text, "idempotencyKey": key })).expect("args")
+    };
+
+    wb.queue_once(&id, "From Nexus", "one\nkey").await.expect("queued");
+    s.api
+        .send_session_message(&app("From the app", "one\nkey"))
+        .await
+        .expect("answered");
+    s.api
+        .send_session_message(&app("The app first", "another"))
+        .await
+        .expect("sent");
+    wb.queue_once(&id, "Nexus second", "another").await.expect("answered");
+
+    let wrote = wb.person_wrote_since(&id, since).expect("read");
+    assert_eq!(wrote, ["From Nexus", "The app first"]);
+    wb.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
 /// Create, approve, send, interrupt and the session's events, all through `Api::call`.
 #[tokio::test]
 async fn drives_a_session_through_the_shared_commands() {
@@ -903,7 +942,7 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "persistent": true,
             "agentSubscriptions": true,
             "executionIdentities": [],
-            "features": ["orchestration", "session-commands", "session-connection", "code-skills", "code-skills-mcp", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "folder-setup-run", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree", "send-once"],
+            "features": ["orchestration", "session-commands", "session-connection", "code-skills", "code-skills-mcp", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "folder-setup-run", "diff-sources", "commit-files", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree", "send-once"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
         })
@@ -2239,7 +2278,7 @@ async fn a_session_starts_with_no_project() {
     let rows = s
         .api
         .workbench()
-        .every_session_row(&WatchSessionsArgs::default(), &place)
+        .every_session_row(&WatchSessionsArgs::default(), &place, Vec::new())
         .expect("rows");
     assert_eq!(rows.iter().map(|row| &row.project).collect::<Vec<_>>(), [&None]);
     assert!(s.api.workbench().listed_projects().expect("projects").is_empty());
