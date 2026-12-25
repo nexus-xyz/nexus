@@ -18,7 +18,7 @@ use tokio::sync::{Notify, mpsc};
 use crate::default_setup::LocalSetup;
 use crate::event::{Image, SetupStatus, ThreadSummary, WbEvent};
 use crate::process::{self, Shell, Spawn};
-use crate::{AdmittedExecution, Result, Workbench};
+use crate::{AdmittedExecution, Result, SendContext, Workbench};
 
 /// A setup that prints nothing for this long is stopped as hung. One that keeps printing runs as long as it needs: a
 /// first `npm ci` or a cold build in a big repository can take far longer than ten minutes.
@@ -441,8 +441,10 @@ impl Workbench {
         true
     }
 
-    /// A new session's first message while its setup runs: sent from here, so making the session doesn't wait for the
-    /// setup. Sending fails into the session's log, where the person is by then.
+    /// A new session's first message while its setup runs. It is logged now, so it has its turn's id, a retry of the
+    /// start finds it, and a restart keeps it. It is sent from a task of its own, so making the session doesn't wait for
+    /// the setup. Nobody waits for that send: a failure goes into the session's log, and the message is kept
+    /// ([`crate::kept_line`]).
     pub(crate) fn send_after_setup(
         &self,
         thread_id: String,
@@ -450,17 +452,35 @@ impl Workbench {
         images: Vec<Image>,
         context: String,
         admitted: Option<AdmittedExecution>,
-    ) {
+    ) -> Result<()> {
+        let user = WbEvent::User {
+            text: text.trim_end().into(),
+            images: images.clone(),
+            from: None,
+            inbox_ids: vec![],
+        };
+        let logged = self.log_person(&thread_id, None, user)?;
+        let seq = logged.ok_or("The first message was not logged.")?.seq;
         let wb = self.clone();
         // The start's timing goes on in the spawned task: its line is written once the first message reached the agent.
         let timing = crate::start_timing::current();
         let direct = crate::app_actions::setup_rights::direct_input();
         let send = async move {
-            if let Err(text) = wb
-                .send_creation_message(&thread_id, &text, images, &context, admitted.as_ref())
-                .await
-            {
+            let first = SendContext {
+                mentions: &context,
+                creating: true,
+                typed_by_person: true,
+                admitted_execution: admitted.as_ref(),
+                after_setup: Some(seq),
+                ..SendContext::default()
+            };
+            if let Err(text) = wb.send_with(&thread_id, &text, images, None, true, first).await {
                 crate::start_timing::failed();
+                if wb.reader().is_owed(&thread_id, seq).unwrap_or(true)
+                    && let Err(error) = wb.keep(&thread_id, &[seq])
+                {
+                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                }
                 let _ = wb.append(
                     &thread_id,
                     WbEvent::Error {
@@ -480,6 +500,7 @@ impl Workbench {
             };
             crate::app_actions::setup_rights::with_input(direct, send).await;
         });
+        Ok(())
     }
 }
 
