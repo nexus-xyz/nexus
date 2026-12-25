@@ -430,10 +430,10 @@ async fn running(
     }
 }
 
-/// Ends a cloud session (archive or delete) by deleting its machine: unless `force`, a machine holding commits that
-/// are on no remote stays, and so does one that could not be checked without waking it. A deleted one leaves this
-/// computer's list at once. Its machine is gone before it could say that the session was archived, so an archive runs
-/// the person's hooks here.
+/// Ends a cloud session. An archive deletes its machine. A delete also deletes what Gateway stores of the session: its
+/// record, its side chats and its files. Unless `force`, a machine holding commits that are on no remote stays, and so
+/// does one that could not be checked without waking it. An ended session leaves this computer's list at once. Its
+/// machine is gone before it could say that the session was archived, so an archive runs the person's hooks here.
 pub async fn end_session(
     machines: &Machines,
     cloud: &Cloud,
@@ -445,21 +445,12 @@ pub async fn end_session(
         words::End::Archive => machines.archive_told(machine),
         words::End::Delete => None,
     };
-    // A session Gateway started from a project (`cs_…`) ends there too, so it is not left starting.
-    let project_session = machines
-        .cloud()
-        .into_iter()
-        .find(|view| view.id == machine)
-        .and_then(|view| view.info.session_id)
-        .filter(|session| session.starts_with("cs_"));
-    let deleted = cloud.delete(machine, force).await?;
-    if deleted != Ended::Gone {
-        return Ok(deleted);
-    }
-    if let Some(session) = project_session
-        && let Err(error) = cloud.stop_gateway_session(&session).await
-    {
-        eprintln!("nexus-desktop-gpui: cloud: stop {session}: {error}");
+    let ended = match end {
+        words::End::Archive => cloud.delete(machine, force).await?,
+        words::End::Delete => cloud.delete_session(machine, force).await?,
+    };
+    if ended != Ended::Gone {
+        return Ok(ended);
     }
     machines.forget(machine);
     machines.run_hooks(archived);

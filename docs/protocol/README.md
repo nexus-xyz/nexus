@@ -564,6 +564,8 @@ No other answer has them. They change often while an agent works, so ask only wh
 - `provider` is who pays, by the id that a start takes. On a plan, `costUsd` is an estimate at API prices.
 - `pullRequests` holds every pull request of the session, and `pullRequest` is the one to show.
   A session that reviews a pull request has it in `review`.
+- `worktree.borrowed` says that another app made the folder and its branch. They stay when the session is deleted,
+  archived or cleaned up.
 - `loaded` says that the agent's process runs, also between turns.
 - `source`, `startedBy`, `group` and `crossProject` say where the session comes from.
 - `openRequests`, `waitsOn` and `unreadResults` count or name what waits: requests to the person, the sessions that the
@@ -851,7 +853,7 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
   - When a file that stays is where an older one must come back, the call is refused and nothing changes.
 - `changeSessionWorktree` takes `move` or `remove`, and answers the row.
   `move` takes the changes that are not committed along, and leaves the project's folder clean.
-  `remove` is refused when work would be lost.
+  `remove` is refused when work would be lost, and for a worktree that is `borrowed`.
 - An act that the agent or the session cannot do now gets `invalid_request`, with the reason in its message.
   When no agent runs, that is the answer to `background`, `compactSession`, `readTaskOutput` and `getSessionConnection`.
 
