@@ -2077,6 +2077,7 @@ impl Workbench {
     /// The session left the store: nothing travels to it or from it any more.
     pub(crate) fn forget_links(&self, thread_id: &str) {
         self.cut_ways(thread_id);
+        self.forget_subscriptions(thread_id);
         let mut links = self.links();
         links.carried.retain(|(child, _), _| child != thread_id);
         links.blocked.remove(thread_id);
