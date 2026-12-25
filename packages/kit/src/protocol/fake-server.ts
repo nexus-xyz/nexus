@@ -14,7 +14,7 @@ import { FakeMcpServers } from "./fake-mcp-servers";
 import { type Answer, Refusal } from "./fake-refusal";
 import { FakeAsks } from "./fake-requests";
 import { FakeSchedules, schedulesChange } from "./fake-schedules";
-import { refused, resolveStart } from "./fake-start";
+import { refused, startOf } from "./fake-start";
 import { changeQueue, goOn, isHeld, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
 import { FakeTerminal } from "./fake-terminals";
 import { type Ask, askOf, decode, FakeWorkspace, page, repoOf, total } from "./fake-workspace";
@@ -733,7 +733,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "pullRequests", "deleteFile"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile"],
       limits: this.limits,
       now: this.now(),
     };
@@ -957,7 +957,7 @@ export class FakeServer implements Target {
         return { tools: items, ...next };
       }
       case "resolveSessionStart":
-        return resolveStart(this.start, args, this.app.thirdParty);
+        return this.startOf(args);
       case "answerUiRequest":
         return this.answerRequest(args, after);
       case "getSessionPullRequests":
@@ -1236,13 +1236,17 @@ export class FakeServer implements Target {
 
   // Starting a session.
 
+  private startOf(intent: JsonObject): ReturnType<typeof startOf> {
+    return startOf(this.start, intent, this.app.thirdParty, (agent) => this.agents.accounts(agent));
+  }
+
   private createSession(args: JsonObject, after: (() => void)[]): JsonObject {
     const attachments = Array.isArray(args.attachments) ? args.attachments.map(String) : [];
     const text = String(args.text);
     if (text === "" && attachments.length === 0) {
       throw new Refusal("invalid_request", "A session starts with a message or an attachment.", "text");
     }
-    const { start } = resolveStart(this.start, args, this.app.thirdParty);
+    const { start } = this.startOf(args);
     if (!attachments.every((id) => this.attachments.has(id))) throw refused("attachments");
     const value = (field: string): Json => start[field]?.value ?? null;
     const project = args.project === undefined ? null : String(args.project);

@@ -631,6 +631,13 @@ export type CreateSessionArgs = {
   mode?: string | null;
   /** The account or service that runs the model. */
   provider?: string | null;
+  /**
+   * The plan account that pays: an `id` from the agent's `accounts`, or as Gateway names it. It needs `agent`. Empty:
+   * the agent's own sign-in. The session stays on it: the server refuses the start, or lets a turn fail, before it
+   * takes another account or payer. What new sessions start on does not change. Only for a server with the
+   * `planAccount` feature: another one ignores it.
+   */
+  planAccount?: string | null;
   /** Work in a new git worktree, not in the project's folder. */
   worktree?: boolean | null;
   /** The branch the worktree starts from. Only with a worktree. */
@@ -765,7 +772,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -2604,6 +2611,11 @@ export type SessionStart = {
   mode: StartText;
   /** `null`: the agent's own sign-in. */
   provider: StartText;
+  /**
+   * The plan account that pays, as in the intent. In a preview without one: where new sessions start now. `null`: no
+   * plan pays, or the server picks the account only as the agent starts. Absent: no `planAccount` feature.
+   */
+  planAccount?: StartText | null;
   worktree: StartFlag;
   /** `null`: no worktree. */
   base: StartText;
@@ -2798,6 +2810,13 @@ export type StartIntent = {
   mode?: string | null;
   /** The account or service that runs the model. */
   provider?: string | null;
+  /**
+   * The plan account that pays: an `id` from the agent's `accounts`, or as Gateway names it. It needs `agent`. Empty:
+   * the agent's own sign-in. The session stays on it: the server refuses the start, or lets a turn fail, before it
+   * takes another account or payer. What new sessions start on does not change. Only for a server with the
+   * `planAccount` feature: another one ignores it.
+   */
+  planAccount?: string | null;
   /** Work in a new git worktree, not in the project's folder. */
   worktree?: boolean | null;
   /** The branch the worktree starts from. Only with a worktree. */
