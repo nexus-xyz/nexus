@@ -17,18 +17,22 @@ async fn no_session_starts_and_the_saved_ones_can_be_read_and_deleted() {
     let gateway = Gateway::start().await;
     let local = service(&root, &gateway.url, Duration::from_secs(600));
     let _ends = Ends(local.clone(), root.clone());
-    // A subsession needs a repository.
-    let init = nexus_workbench::process::async_command("git")
-        .args(["init", "--quiet"])
-        .arg(root.join("repo"))
+    // A fork and a subsession need a commit to start from.
+    let commit = "git init --quiet && git -c user.name=a -c user.email=a@example.com commit --quiet --allow-empty -m a";
+    let made = nexus_workbench::process::async_command("/bin/sh")
+        .args(["-c", commit])
+        .current_dir(root.join("repo"))
         .status()
         .await;
-    assert!(init.expect("git").success());
+    assert!(made.expect("a repository").success());
     local.start().await.expect("the service starts");
 
     let cli = plain_client(&local).await;
     let path = json!({ "path": root.join("repo") });
     let project = cli.call("wb_project_add", path).await.expect("project");
+    // A subsession starts only in a trusted project.
+    let trust = json!({ "projectId": project["id"], "trusted": true });
+    cli.call("wb_project_claude_trust_set", trust).await.expect("trusted");
     let start = json!({
         "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
         "effort": null, "via": "nexus", "text": "write a file", "images": [], "worktree": null,
@@ -70,15 +74,19 @@ async fn no_session_starts_and_the_saved_ones_can_be_read_and_deleted() {
     for (call, args) in starts {
         match cli.call(call, args).await {
             Err(error) if error.to_string() == REFUSAL => {}
-            other => started.push((call, other)),
+            other => started.push(format!("{call}: {other:?}")),
         }
     }
-    assert!(started.is_empty(), "not refused: {started:?}");
     // Another app, on version 2.
-    let intent = json!({ "project": project["id"], "text": "write a file", "agent": "claude", "worktree": false });
-    let start = json!({ "intent": intent, "idempotencyKey": "start-1" });
+    let start = json!({
+        "project": project["id"], "text": "write a file", "agent": "claude", "worktree": false,
+        "idempotencyKey": "start-1",
+    });
     let answer = call_v2(&local, "createSession", start).await;
-    assert_eq!(answer["error"]["message"], REFUSAL, "{answer}");
+    if answer["error"]["message"] != REFUSAL {
+        started.push(format!("createSession: {answer}"));
+    }
+    assert!(started.is_empty(), "not refused:\n{}", started.join("\n"));
 
     assert_eq!(saved().await, std::slice::from_ref(&old));
     assert!(!events().await.is_empty());
