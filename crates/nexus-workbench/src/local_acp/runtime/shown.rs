@@ -85,6 +85,12 @@ impl Shown {
         self.line().messages.iter().any(|message| message.turn == turn)
     }
 
+    /// Whether a turn runs, or a message waits for one.
+    pub(super) fn works(&self) -> bool {
+        let line = self.line();
+        line.works || !line.messages.is_empty()
+    }
+
     pub(super) fn is_over(&self) -> bool {
         self.line().over
     }
