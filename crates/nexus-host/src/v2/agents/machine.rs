@@ -1,7 +1,7 @@
 //! The agents on this computer, as programs that this host starts.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::channel::mpsc::UnboundedReceiver;
