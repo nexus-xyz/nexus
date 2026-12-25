@@ -3606,7 +3606,7 @@ impl Workbench {
         let rotation = || state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         // A linked session starts on its parent's account (`start_child`), and never moves the active one.
         let linked = record.summary.parent_thread_id.is_some();
-        let settled = record.native_started || linked || record.summary.source_thread_id.is_some();
+        let settled = self.keeps_its_account(record)?;
         if !folders.moves_running_session && settled {
             return Ok(record.summary.account.clone());
         }
@@ -3697,8 +3697,7 @@ impl Workbench {
             return Err("This agent keeps one account for the whole session. Pick another for new sessions.".into());
         }
         let record = self.record(&summary.id)?;
-        let settled = record.native_started || summary.parent_thread_id.is_some() || summary.source_thread_id.is_some();
-        if !settled {
+        if !self.keeps_its_account(&record)? {
             return Err(self.starts_on(&summary.id)?);
         }
         if let Some(id) = account {
