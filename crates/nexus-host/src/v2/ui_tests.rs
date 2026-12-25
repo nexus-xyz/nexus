@@ -265,7 +265,7 @@ fn an_apps_own_work_waits_a_short_time_for_an_app() {
 }
 
 /// The socket of the agent of `a`, and a call of one of its browser tools.
-fn browser_tools(host: &Host) -> (Arc<AppRelay>, impl Fn(&str, Value) -> JoinHandle<Value>) {
+fn browser_tools(host: &Host) -> (Arc<AppRelay>, impl Fn(&str, Value) -> JoinHandle<Value> + use<>) {
     let current = || ("gw|org_1".to_owned(), "me".to_owned());
     let relay = AppRelay::bind(host.server.hub.clone(), Arc::new(current)).expect("bound");
     relay.serves(&host.server);
