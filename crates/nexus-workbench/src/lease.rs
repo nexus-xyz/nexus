@@ -124,11 +124,18 @@ impl Work {
     /// Whether a host's replacement waits for it. The person's own shells and a keep-awake hold do not hold an update
     /// back, as `host_status` never reported them. Nor does a run due soon: nothing runs yet, so a replacement cuts
     /// nothing, and the new host's first tick starts the run. Nor do a browser and a preview: the browser waits for
-    /// the agent's next call, and a preview's server is a command, which holds an update itself.
+    /// the agent's next call, and a preview's server is a command, which holds an update itself. Nor does a wake-up: the
+    /// new host starts the agent at its time ([`crate::wake::kept`]).
     fn holds_an_update(self) -> bool {
         !matches!(
             self,
-            Work::Shell | Work::KeepAwake | Work::Schedule | Work::Browser | Work::Preview | Work::SessionHold
+            Work::Shell
+                | Work::KeepAwake
+                | Work::Schedule
+                | Work::Browser
+                | Work::Preview
+                | Work::SessionHold
+                | Work::Wakeup
         )
     }
 
@@ -464,16 +471,22 @@ fn session_claims(
     for claim in &mut claims[first..] {
         claim.folded = turn;
     }
-    if let Some(pending) = &state.wake
-        && wake::may_come(pending.wake.at, now, grace)
-    {
-        claims.push(Claim {
-            since: Some(pending.wake.set_at),
-            until: Some(pending.wake.at + grace.as_millis() as i64),
-            ..Claim::titled(id, Work::Wakeup, &pending.wake.reason)
-        });
-    }
+    claims.extend(
+        state
+            .wake
+            .as_ref()
+            .and_then(|pending| wake_claim(id, &pending.wake, now, grace)),
+    );
     claims
+}
+
+/// The claim of session `id`'s wake-up, until its grace has passed.
+pub(crate) fn wake_claim(id: &str, wake: &crate::event::Wake, now: i64, grace: Duration) -> Option<Claim> {
+    wake::may_come(wake.at, now, grace).then(|| Claim {
+        since: Some(wake.set_at),
+        until: Some(wake.at + grace.as_millis() as i64),
+        ..Claim::titled(id, Work::Wakeup, &wake.reason)
+    })
 }
 
 /// A live session, with its state if its lock was free.
@@ -559,6 +572,12 @@ impl Workbench {
         }
     }
 
+    /// The host was reserved for its replacement: the stop that comes now is an update's.
+    pub(crate) fn reserved_for_update(&self) -> bool {
+        self.reserved()
+            .is_some_and(|reserved| reserved.why == Reserve::Update && Instant::now() < reserved.until)
+    }
+
     fn reserved(&self) -> MutexGuard<'_, Option<Reserved>> {
         self.inner.reserved.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -573,6 +592,7 @@ impl Workbench {
             .iter()
             .flat_map(|source| source())
             .collect();
+        claims.extend(wake::kept::claims(self));
         let serving = self.serving_commands();
         // Only a cloud machine's servers count while previewed: Gateway sleeps it.
         if let Some(awake) = self.config().machine_awake.clone() {
