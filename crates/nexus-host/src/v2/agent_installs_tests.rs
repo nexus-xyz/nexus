@@ -254,6 +254,7 @@ fn an_agent_is_not_replaced_while_a_session_runs_a_turn_on_it() {
         let (mut host, _) = watched(&codex).await;
         let refused = install(&mut host, "claude", "k-1").await;
         assert_eq!(refused["error"]["code"], "agent_in_use", "{refused}");
+        call(&mut host, "checkAgents", json!({"agent": "claude"})).await;
         let claude = named(&agents(&mut host).await, "claude").clone();
         assert_eq!(claude["install"]["run"], Value::Null, "nothing of it stays");
 
