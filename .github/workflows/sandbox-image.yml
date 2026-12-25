@@ -6,44 +6,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
-      - name: What a sandbox inside a sandbox says here
+      - name: Whether Ubuntu's own profile lets a sandbox start
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends bubblewrap socat >/dev/null
-          set +e
-          cat /etc/os-release | head -2; uname -r; dpkg-query -W bubblewrap apparmor
-          sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone
-          ls /etc/apparmor.d | grep -i 'bwrap\|userns'; sudo aa-status 2>/dev/null | grep -i 'bwrap\|userns\|unpriv'
-          try() { echo "--- $1"; shift; "$@"; echo "exit $?"; }
-          outer=(bwrap --die-with-parent --dev-bind / / --unshare-pid --proc /proc --)
-          plain=(bwrap --dev-bind / / --)
-          pid=(bwrap --dev-bind / / --unshare-pid --proc /proc --)
-          try "one sandbox" "${outer[@]}" cat /proc/self/attr/current
-          try "one inside one" "${outer[@]}" "${plain[@]}" cat /proc/self/attr/current
-          try "one with its own processes inside one" "${outer[@]}" "${pid[@]}" cat /proc/self/attr/current
-          try "one with its own network inside one" "${outer[@]}" bwrap --dev-bind / / --unshare-net -- true
-          try "one with its own user space inside one" "${outer[@]}" bwrap --unshare-user --dev-bind / / -- true
-          echo "--- the kernel's words"; sudo dmesg | grep -i 'apparmor.*DENIED\|audit.*denied' | tail -20
-          sudo journalctl -k --no-pager 2>/dev/null | grep -i 'DENIED' | tail -20
-          echo "--- the system's rule"; cat /etc/apparmor.d/bwrap-userns-restrict 2>/dev/null | grep -v '^ *#'
-          echo "--- the same without the rule"
-          sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict 2>&1
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          try "one inside one" "${outer[@]}" "${plain[@]}" true
-          try "one with its own processes inside one" "${outer[@]}" "${pid[@]}" true
-      - name: What the agent's own sandbox says here
-        run: |
-          set +e
+          sudo apt-get install -y --no-install-recommends bubblewrap >/dev/null
           npm i -g --silent @openai/codex@0.160.0
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
-          test -f /etc/apparmor.d/bwrap-userns-restrict && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
-          echo "--- alone"; codex sandbox -- /bin/echo ran; echo "exit $?"
-          echo "--- inside one"; bwrap --dev-bind / / --unshare-pid --proc /proc -- "$(command -v codex)" sandbox -- /bin/echo ran; echo "exit $?"
-          ask() { printf '%s\n%s\n' '{"id":1,"method":"initialize","params":{"clientInfo":{"name":"t","version":"1"}}}' '{"method":"initialized"}'; sleep 6; }
-          echo "--- start, alone"; ask | timeout 10 codex app-server 2>&1 | grep -o '"method":"configWarning".*'
-          echo "--- start, inside one"; ask | timeout 10 bwrap --dev-bind / / --unshare-pid --proc /proc -- "$(command -v codex)" app-server 2>&1 | grep -o '"method":"configWarning".*'
-          true
+          set +e
+          box=(bwrap --dev-bind / / --unshare-pid --unshare-net --proc /proc --)
+          echo "--- before"; "${box[@]}" true; echo "exit $?"
+          sudo apt-get install -y --no-install-recommends apparmor-profiles >/dev/null; echo "install $?"
+          ls -l /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+          sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict; echo "load $?"
+          echo "--- after"; "${box[@]}" true; echo "exit $?"
+          echo "--- inside one"; "${box[@]}" "${box[@]}" true; echo "exit $?"
+          echo "--- agent"; codex sandbox -- /bin/echo ran; echo "exit $?"
