@@ -129,6 +129,9 @@ impl Api {
         let bound = self.workbench().has_thread(&session);
         if bound {
             self.check_named(&session, named.as_ref())?;
+        } else {
+            // Before the attachments are saved for it.
+            crate::new_session::check(self.workbench())?;
         }
         let ask = Ask::to_start(&intent);
         let ResolveSessionStartAnswer { mut start, .. } = self.resolved(&intent, &account, ask, bound).await?;

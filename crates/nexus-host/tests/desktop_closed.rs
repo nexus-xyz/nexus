@@ -15,6 +15,8 @@
 #![cfg(unix)]
 
 mod common;
+#[path = "desktop_closed/keeps_nothing.rs"]
+mod keeps_nothing;
 #[path = "desktop_closed/shells.rs"]
 mod shells;
 
@@ -86,6 +88,7 @@ fn the_service_process() {
     }));
     nexus_host::local::set_settings(SettingsFile { path: settings });
     nexus_host::lifetime::set_keep_running(Arc::new(|| true));
+    nexus_host::keeps_nothing::set_policy(keeps_nothing::allows_local_cache);
     let flags: Vec<String> = flags.split_whitespace().map(String::from).collect();
     std::process::exit(nexus_host::local::main(&flags));
 }
