@@ -29,9 +29,14 @@ impl GitCall {
                 json!({ "threadId": thread, "repo": repo, "message": message, "push": push }),
                 Answer::Git,
             ),
-            GitCall::PullRequest { title, body, footer } => (
+            GitCall::PullRequest {
+                title,
+                body,
+                footer,
+                files,
+            } => (
                 "wb_pull_request",
-                json!({ "threadId": thread, "title": title, "body": body, "footer": footer }),
+                json!({ "threadId": thread, "title": title, "body": body, "footer": footer, "files": files }),
                 Answer::Opened,
             ),
             GitCall::Switch { branch } => (
@@ -117,6 +122,7 @@ mod tests {
             title: "Add the meter".into(),
             body: "Why".into(),
             footer: Some(footer),
+            files: Some(vec!["src/meter.rs".into()]),
         };
         let (name, args, kind) = call.wire("t1", None);
         assert_eq!(name, "wb_pull_request");
@@ -125,6 +131,7 @@ mod tests {
         assert_eq!(args["title"], "Add the meter");
         assert_eq!(args["body"], "Why");
         assert_eq!(args["footer"]["text"], "Made with Nexus");
+        assert_eq!(args["files"], json!(["src/meter.rs"]));
         let (name, args, kind) = GitCall::State.wire("t1", Some("inner"));
         assert_eq!((name, kind), ("wb_git_state", Answer::Git));
         assert_eq!(args, json!({ "threadId": "t1", "repo": "inner" }));
