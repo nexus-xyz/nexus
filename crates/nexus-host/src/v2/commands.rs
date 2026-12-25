@@ -25,7 +25,9 @@ use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, read};
-use super::{agent_work, agents, extras, project_settings, projects, pull_requests, schedules, shared_memory};
+use super::{
+    agent_work, agents, custom_agents, extras, project_settings, projects, pull_requests, schedules, shared_memory,
+};
 use crate::server::Peer;
 
 /// The operations this host offers that change something.
@@ -64,6 +66,13 @@ const OFFERED: &[&str] = &[
 
 /// The app actions. They name no session.
 const ACTIONS: &[&str] = &[ops::RunAppAction::INFO.name, ops::UndoAppAction::INFO.name];
+
+/// Each makes a session.
+const STARTS: &[&str] = &[
+    ops::CreateSession::INFO.name,
+    ops::StartFromSession::INFO.name,
+    ops::StartCustomAgent::INFO.name,
+];
 
 /// The person's part in what a session's agent asks of the app.
 const REQUESTS: &[&str] = &[ops::AnswerSessionRequest::INFO.name, ops::UndoSessionAction::INFO.name];
@@ -113,6 +122,7 @@ pub(super) fn is_command(name: &str) -> bool {
         project_settings::COMMANDS,
         schedules::COMMANDS,
         agents::COMMANDS,
+        custom_agents::COMMANDS,
         projects::COMMANDS,
         shared_memory::COMMANDS,
     ]
@@ -132,7 +142,7 @@ fn lane(call: &Call) -> String {
     let field = |name: &str| call.args.get(name).and_then(Value::as_str).unwrap_or_default();
     if call.call == ops::UploadAttachment::INFO.name {
         format!("upload\n{}\n{}", field("session"), field("upload"))
-    } else if [ops::CreateSession::INFO.name, ops::StartFromSession::INFO.name].contains(&call.call.as_str()) {
+    } else if STARTS.contains(&call.call.as_str()) {
         // The new session waits for no other, so a stop of the one it comes from never waits behind it.
         format!("new\n{}", field("idempotencyKey"))
     } else if call.call == ops::AddProject::INFO.name || project_settings::COMMANDS.contains(&call.call.as_str()) {
@@ -156,6 +166,8 @@ fn lane(call: &Call) -> String {
     } else if agents::COMMANDS.contains(&call.call.as_str()) {
         // A cancel names its sign-in alone, so it never waits behind a slow change of the agent.
         format!("agent\n{}\n{}", field("agent"), field("signIn"))
+    } else if custom_agents::COMMANDS.contains(&call.call.as_str()) {
+        "custom agents".to_owned()
     } else if REQUESTS.contains(&call.call.as_str()) {
         // So an answer never waits behind a message that starts the agent.
         format!("request\n{}", field("session"))
@@ -416,13 +428,13 @@ fn key(call: &Call) -> Answer<String> {
     }
 }
 
-/// An app corrects a call that got `invalid_request`, and tries again after a fault of the host's: both run anew with
-/// the same key. So does a change of a shared note that was another one then: its refusal has the text of the note, and
-/// is in no kept answer.
+/// An app corrects a call that got `invalid_request`, and tries again after a fault of the host's, or once the person's
+/// own agents can run: each runs anew with the same key. So does a change of a shared note that was another one then:
+/// its refusal has the text of the note, and is in no kept answer.
 fn is_first_answer(error: &ErrorObject) -> bool {
     !matches!(
         error.code.as_str(),
-        "invalid_request" | "server_error" | "note_changed" | "shared_memory_off"
+        "invalid_request" | "server_error" | "custom_agents_unavailable" | "note_changed" | "shared_memory_off"
     )
 }
 
@@ -463,6 +475,9 @@ impl Client {
                 "unknown_call",
                 format!("This Nexus host does not offer {} here.", call.call),
             ));
+        }
+        if custom_agents::COMMANDS.contains(&call.call.as_str()) {
+            self.custom_agents(&call.call)?;
         }
         let key = key(&call)?;
         if !QUIET.contains(&call.call.as_str()) {
@@ -517,7 +532,9 @@ impl Client {
         match call.call.as_str() {
             name if name == ops::CreateSession::INFO.name => {
                 let args = args::<ops::CreateSession>(call.args)?;
-                let Started { session, start, turn } = api.create_session(args).await.map_err(not_started)?;
+                let (typed, key) = (&self.server.hub.typed, args.idempotency_key.clone());
+                let started = typed.run(&key, self.typed_here(), api.create_session(args)).await;
+                let Started { session, start, turn } = started.map_err(not_started)?;
                 let RowAnswer { row } = self.row(session).await?;
                 ok::<ops::CreateSession>(&CreateSessionAnswer { row, start, turn })
             }
@@ -540,7 +557,8 @@ impl Client {
                 let args: SendSessionMessageArgs = args::<ops::SendSessionMessage>(call.args)?;
                 self.held(&args.session).await?;
                 let typed = &self.server.hub.typed;
-                let sent = typed.run(&args.idempotency_key, api.send_session_message(&args)).await;
+                let sends = api.send_session_message(&args);
+                let sent = typed.run(&args.idempotency_key, self.typed_here(), sends).await;
                 ok::<ops::SendSessionMessage>(&sent.map_err(refused)?)
             }
             name if name == ops::ChangeQueuedMessage::INFO.name => {
@@ -548,7 +566,7 @@ impl Client {
                 self.held(&args.session).await?;
                 let (typed, key) = (&self.server.hub.typed, args.idempotency_key.clone());
                 typed
-                    .run(&key, api.change_queued_message(args))
+                    .run(&key, self.typed_here(), api.change_queued_message(args))
                     .await
                     .map_err(refused)?;
                 ok::<ops::ChangeQueuedMessage>(&done)
@@ -662,6 +680,7 @@ impl Client {
             name if pull_requests::COMMANDS.contains(&name) => self.change_pull_request(call).await,
             name if projects::COMMANDS.contains(&name) => self.clone_project(call).await,
             name if project_settings::COMMANDS.contains(&name) => self.change_project(call).await,
+            name if custom_agents::COMMANDS.contains(&name) => self.change_custom_agents(call).await,
             name if schedules::COMMANDS.contains(&name) => self.change_schedules(call).await,
             name if agents::COMMANDS.contains(&name) => self.change_agents(call).await,
             name if shared_memory::COMMANDS.contains(&name) => self.change_notes(call).await,

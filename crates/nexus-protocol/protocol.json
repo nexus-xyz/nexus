@@ -856,6 +856,114 @@
       }
     },
     {
+      "name": "listCustomAgents",
+      "summary": "The approved agents of the person's own.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "customAgents",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListCustomAgentsAnswer"
+      }
+    },
+    {
+      "name": "reviewCustomAgent",
+      "summary": "All of an agent that a session's agent proposes, for the person to decide on.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "customAgents",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ReviewCustomAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ReviewCustomAgentAnswer"
+      }
+    },
+    {
+      "name": "approveCustomAgent",
+      "summary": "Approves an agent of the person's own, exactly as a review showed it.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "customAgents",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ApproveCustomAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ApproveCustomAgentAnswer"
+      }
+    },
+    {
+      "name": "declineCustomAgent",
+      "summary": "Declines a proposed agent.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "customAgents",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/DeclineCustomAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "revokeCustomAgent",
+      "summary": "Takes an approval back. The agent's sessions stop, and no new one starts.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "customAgents",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/RevokeCustomAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "startCustomAgent",
+      "summary": "Starts a session on an approved agent.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "customAgents",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/StartCustomAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/StartCustomAgentAnswer"
+      }
+    },
+    {
       "name": "listSessions",
       "summary": "A page of session rows.",
       "level": "stable",
@@ -2496,6 +2604,26 @@
       "meaning": "This server offers no such app action."
     },
     {
+      "code": "custom_agent_not_found",
+      "type": "not_found",
+      "meaning": "The person has no such approved agent of their own."
+    },
+    {
+      "code": "custom_agent_exists",
+      "type": "invalid_request_error",
+      "meaning": "An approved agent has this name or this command already."
+    },
+    {
+      "code": "custom_agents_unavailable",
+      "type": "invalid_request_error",
+      "meaning": "The engine cannot run the person's own agents now. The message says why."
+    },
+    {
+      "code": "review_changed",
+      "type": "invalid_request_error",
+      "meaning": "This is not the last review of the proposal, or the proposal changed after it. Review it again."
+    },
+    {
       "code": "policy_locked",
       "type": "permission_error",
       "meaning": "A managed policy holds this setting. The person cannot change it either."
@@ -3365,6 +3493,34 @@
         "tier"
       ],
       "description": "One action of the shared catalog."
+    },
+    "ApproveCustomAgentAnswer": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "The approved agent's `id`."
+        }
+      },
+      "required": [
+        "agent"
+      ]
+    },
+    "ApproveCustomAgentArgs": {
+      "type": "object",
+      "properties": {
+        "review": {
+          "type": "string",
+          "description": "The `review` that the person saw."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "review",
+        "idempotencyKey"
+      ]
     },
     "AskedAction": {
       "type": "object",
@@ -4619,6 +4775,41 @@
       ],
       "description": "What the caller asks for. Leave a field out to get the default. A value that `choices` does not allow gets\n`start_refused`, with `param` naming the field."
     },
+    "CustomAgent": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string",
+          "description": "The program's file name and its arguments, on one line."
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why it cannot start now, for people. Absent: it can."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "command"
+      ],
+      "description": "An agent that the person approved."
+    },
+    "CustomAgentFolder": {
+      "type": "string",
+      "enum": [
+        "project"
+      ],
+      "x-nexus-open": true
+    },
     "Decision": {
       "type": "string",
       "enum": [
@@ -4628,6 +4819,22 @@
         "deny"
       ],
       "x-nexus-open": true
+    },
+    "DeclineCustomAgentArgs": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "string",
+          "description": "The request's `id`."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "idempotencyKey"
+      ]
     },
     "DeleteNotesArgs": {
       "type": "object",
@@ -4938,6 +5145,7 @@
         "mergeBack",
         "agents",
         "agentAccounts",
+        "customAgents",
         "planAccount",
         "rewindFiles",
         "messageDelivery",
@@ -6083,6 +6291,21 @@
       "required": [
         "actions"
       ]
+    },
+    "ListCustomAgentsAnswer": {
+      "type": "object",
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CustomAgent"
+          }
+        }
+      },
+      "required": [
+        "agents"
+      ],
+      "description": "The approved agents of the person who is signed in."
     },
     "ListFoldersAnswer": {
       "type": "object",
@@ -8387,6 +8610,66 @@
       ],
       "description": "One question of a prompt whose kind is `question`."
     },
+    "ProposedAgent": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The command as the proposal has it. Absent with a `problem`: `profile` still has it."
+        },
+        "program": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The file that runs, with every link followed."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Each argument, as the program gets it. No shell reads them."
+        },
+        "folder": {
+          "$ref": "#/$defs/CustomAgentFolder",
+          "description": "Where it runs."
+        },
+        "environment": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The names of the environment variables that it asks for. Never a value."
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The groups of Nexus tools that it gets, such as `memory`."
+        },
+        "profile": {
+          "type": "string",
+          "description": "The whole proposal, as the agent wrote it."
+        }
+      },
+      "required": [
+        "name",
+        "args",
+        "folder",
+        "environment",
+        "tools",
+        "profile"
+      ],
+      "description": "The agent that a session's agent proposes."
+    },
     "PullRequest": {
       "type": "object",
       "properties": {
@@ -9417,6 +9700,48 @@
         "idempotencyKey"
       ]
     },
+    "ReviewCustomAgentAnswer": {
+      "type": "object",
+      "properties": {
+        "review": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`approveCustomAgent` takes it, and approves exactly what this answer shows. A later review replaces it. Absent:\nthe person can only decline, and `problem` says why."
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proposed": {
+          "$ref": "#/$defs/ProposedAgent"
+        },
+        "warning": {
+          "type": "string",
+          "description": "What the person must know of an agent of their own. Show it with the review."
+        }
+      },
+      "required": [
+        "proposed",
+        "warning"
+      ],
+      "description": "A proposal as it is now. Show all of it before the person decides."
+    },
+    "ReviewCustomAgentArgs": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "string",
+          "description": "The `id` of a session's request with the kind `customAgent`."
+        }
+      },
+      "required": [
+        "request"
+      ]
+    },
     "ReviewDecision": {
       "type": "string",
       "enum": [
@@ -9508,6 +9833,22 @@
         "url"
       ],
       "description": "A pull request that a session reviews."
+    },
+    "RevokeCustomAgentArgs": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "The agent's `id`."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "idempotencyKey"
+      ]
     },
     "RewindSessionArgs": {
       "type": "object",
@@ -11071,7 +11412,8 @@
       "type": "string",
       "enum": [
         "startSession",
-        "runAction"
+        "runAction",
+        "customAgent"
       ],
       "x-nexus-open": true
     },
@@ -11940,6 +12282,42 @@
         "base"
       ],
       "description": "The values this caller may pick for each field, for the start beside it: `model` lists the models of its agent.\nAn empty list: leave the field out. `branch` and `review` take any text, so they have no list."
+    },
+    "StartCustomAgentAnswer": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session"
+      ]
+    },
+    "StartCustomAgentArgs": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "The agent's `id`."
+        },
+        "project": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "description": "The first message."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "project",
+        "text",
+        "idempotencyKey"
+      ]
     },
     "StartFlag": {
       "type": "object",
