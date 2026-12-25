@@ -62,7 +62,11 @@ mod tests {
     }
 
     fn rewind(before: i64) -> WbEvent {
-        WbEvent::Rewind { before, cursor: None }
+        WbEvent::Rewind {
+            before,
+            cursor: None,
+            files: None,
+        }
     }
 
     fn turn_end() -> WbEvent {

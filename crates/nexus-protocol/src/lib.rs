@@ -58,6 +58,7 @@ pub mod prompt_events;
 pub mod pull_requests;
 pub mod related;
 pub mod requests;
+pub mod rewind;
 pub mod rows;
 pub mod schedules;
 pub mod schema;

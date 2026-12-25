@@ -2927,6 +2927,26 @@ impl Api {
         self.wb.rewind_message(thread_id, seq).await
     }
 
+    /// [`Api::rewind_message`] that also puts the files back as they were after the turn before it: both, or neither.
+    pub async fn rewind_with_files(
+        &self,
+        thread_id: &str,
+        seq: i64,
+        turn: i64,
+    ) -> std::result::Result<crate::files_back::FilesBack, crate::files_back::NotBack> {
+        self.wb.rewind_with_files(thread_id, seq, turn).await
+    }
+
+    /// What [`Api::rewind_with_files`] would do to the files.
+    pub async fn rewind_with_files_preview(
+        &self,
+        thread_id: &str,
+        seq: i64,
+        turn: i64,
+    ) -> Result<crate::files_back::FilesBack> {
+        self.wb.rewind_with_files_preview(thread_id, seq, turn).await
+    }
+
     /// Takes a session's worktree off the disk, unless that would lose work.
     pub async fn worktree_remove(&self, thread_id: &str) -> Result<ThreadSummary> {
         self.wb.remove_worktree(thread_id).await

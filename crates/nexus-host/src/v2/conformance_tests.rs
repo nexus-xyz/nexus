@@ -51,6 +51,7 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-extras-owner-only", GUEST),
     ("delete-file-owner-only", GUEST),
     ("agent-work-owner-only", GUEST),
+    ("rewind-with-files-owner-only", GUEST),
     (
         "agents",
         "the host reads the agents of its own computer (agents_tests.rs plays them)",

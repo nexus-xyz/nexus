@@ -50,6 +50,36 @@ fn a_count_changes_no_file_and_a_restore_waits_for_the_turn() {
     });
 }
 
+/// `restoreSessionFiles` takes the later messages out of the conversation, so going back to one of them after it is
+/// refused. A client must hear that.
+#[test]
+fn going_back_to_a_message_that_is_gone_gets_an_answer() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        for event in [
+            json!({"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": null, "durationMs": 1,
+                "error": null}),
+            json!({"kind": "user", "text": "Write it"}),
+            json!({"kind": "revert", "turn": 3, "files": 1}),
+        ] {
+            let event = serde_json::from_value(event).expect("an event");
+            host.sessions["a"].does(event).expect("stored");
+        }
+        for (call_name, extra) in [
+            ("rewindSession", json!({})),
+            ("rewindSessionWithFiles", json!({"after": 3})),
+        ] {
+            let mut args = json!({"session": "a", "to": 4, "idempotencyKey": call_name});
+            args.as_object_mut()
+                .expect("args")
+                .extend(extra.as_object().expect("more").clone());
+            let refused = call(&mut host, call_name, args).await;
+            let reason = refused["error"]["message"].as_str().expect("a reason");
+            assert!(reason.contains("no longer part"), "{refused}");
+        }
+    });
+}
+
 #[test]
 fn astop_waits_for_no_other_command_of_its_session() {
     let mut lanes = Lanes::default();
