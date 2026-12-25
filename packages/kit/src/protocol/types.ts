@@ -800,6 +800,27 @@ export type DiffTotal = {
   removed: number;
 };
 
+export type DraftKind = "commit" | "pullRequest" | (string & {});
+
+/** Words for the person to read and change. Nothing is committed or opened. */
+export type DraftSessionTextAnswer = {
+  /** The whole message of a commit, or the title of a pull request. */
+  title: string;
+  /** The description of a pull request, in Markdown. */
+  body?: string;
+};
+
+export type DraftSessionTextArgs = {
+  session: string;
+  /**
+   * `commit` is a commit of every change. `pullRequest` is the pull request of the session's own branch, with what is
+   * not committed yet.
+   */
+  kind: DraftKind;
+  /** For a commit: a repository inside the session's folder, by its path in `repositories` of `getSessionGit`. */
+  repo?: string | null;
+};
+
 /** No fields: `{}`. */
 export type Empty = Record<string, unknown>;
 
@@ -848,7 +869,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1030,11 +1051,30 @@ export type GitAction = {
 } | {
   kind: "push";
 } | {
+  kind: "init";
+} | {
   kind: "createBranch";
   name: string;
 } | {
   kind: "switchBranch";
   name: string;
+};
+
+/** Whose name a commit in the session's folder has. Both absent: git knows no name, and refuses to commit. */
+export type GitIdentity = {
+  name?: string | null;
+  email?: string | null;
+};
+
+/**
+ * A remote of a repository, such as `origin` at `owner/name` on `github.com`. It never has the URL, which can hold a
+ * password.
+ */
+export type GitRemote = {
+  name: string;
+  /** Absent, as `repository`, for a remote that is a folder or has another kind of URL. */
+  host?: string | null;
+  repository?: string | null;
 };
 
 /** The session that handed its work to another one, as it was then. */
@@ -2748,6 +2788,11 @@ export type SessionGit = {
   pullRequests?: PullRequest[];
   /** The repositories right inside the folder, when the folder itself has none. The ones with changes come first. */
   repositories?: Repository[];
+  /**
+   * The repository's remotes, `origin` first. Empty: there is nowhere to push. Absent: there is no repository,
+   * the server has no `gitSetup` feature, or the caller is not the owner.
+   */
+  remotes?: GitRemote[] | null;
   /** The folder's full path on the session's computer. Only the owner gets it. */
   folder?: string | null;
 };
@@ -2987,6 +3032,13 @@ export type SessionsChanged = {
   more?: boolean;
   rows?: SessionRow[];
   removed?: string[];
+};
+
+/** The name and email for every repository on the computer that has none of its own. */
+export type SetGitIdentityArgs = {
+  name: string;
+  email: string;
+  idempotencyKey: string;
 };
 
 export type SetProjectCommandsArgs = {
@@ -4000,6 +4052,12 @@ export interface Operations {
   watchPullRequests: { args: Empty; answer: WatchAnswer };
 
   changePullRequestWatch: { args: ChangePullRequestWatchArgs; answer: WatchedPullRequests };
+
+  getGitIdentity: { args: GetSessionGitArgs; answer: GitIdentity };
+
+  setGitIdentity: { args: SetGitIdentityArgs; answer: Empty };
+
+  draftSessionText: { args: DraftSessionTextArgs; answer: DraftSessionTextAnswer };
 
   getProjectCommands: { args: GetProjectCommandsArgs; answer: ProjectCommands };
 
@@ -5358,6 +5416,42 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "getGitIdentity",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "gitSetup",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "setGitIdentity",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "gitSetup",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "draftSessionText",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "gitSetup",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
     "name": "getProjectCommands",
     "level": "internal",
     "scope": null,
@@ -5672,6 +5766,11 @@ export const ERROR_CODES = [
     "code": "code_host_failed",
     "type": "invalid_request_error",
     "meaning": "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`."
+  },
+  {
+    "code": "draft_failed",
+    "type": "server_error",
+    "meaning": "The model wrote no text. The message says why, for the person."
   },
   {
     "code": "watch_elsewhere",

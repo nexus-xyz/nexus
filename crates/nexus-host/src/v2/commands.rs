@@ -26,7 +26,8 @@ use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, read};
 use super::{
-    agent_work, agents, custom_agents, extras, project_settings, projects, pull_requests, schedules, shared_memory,
+    agent_work, agents, custom_agents, extras, git_setup, project_settings, projects, pull_requests, schedules,
+    shared_memory,
 };
 use crate::server::Peer;
 
@@ -119,6 +120,7 @@ pub(super) fn is_command(name: &str) -> bool {
         extras::COMMANDS,
         agent_work::COMMANDS,
         pull_requests::COMMANDS,
+        git_setup::COMMANDS,
         project_settings::COMMANDS,
         schedules::COMMANDS,
         agents::COMMANDS,
@@ -691,6 +693,7 @@ impl Client {
             name if extras::COMMANDS.contains(&name) => self.change_extras(call).await,
             name if agent_work::COMMANDS.contains(&name) => self.change_agent_work(call).await,
             name if pull_requests::COMMANDS.contains(&name) => self.change_pull_request(call).await,
+            name if git_setup::COMMANDS.contains(&name) => self.set_git_identity(call).await,
             name if projects::COMMANDS.contains(&name) => self.clone_project(call).await,
             name if project_settings::COMMANDS.contains(&name) => self.change_project(call).await,
             name if custom_agents::COMMANDS.contains(&name) => self.change_custom_agents(call).await,

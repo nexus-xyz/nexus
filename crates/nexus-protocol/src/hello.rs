@@ -108,6 +108,7 @@ open_enum! {
         PullRequestWatch = "pullRequestWatch",
         DeleteFile = "deleteFile",
         Machines = "machines",
+        GitSetup = "gitSetup",
         EngineSettings = "engineSettings",
         McpServers = "mcpServers",
         MergeBack = "mergeBack",

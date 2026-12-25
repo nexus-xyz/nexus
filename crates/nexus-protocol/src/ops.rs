@@ -14,6 +14,7 @@ use crate::delete_file::*;
 use crate::engine_settings::*;
 use crate::extras::*;
 use crate::folders::*;
+use crate::git_setup::{DraftSessionTextAnswer, DraftSessionTextArgs, GitIdentity, SetGitIdentityArgs};
 use crate::machines::*;
 use crate::mcp_servers::*;
 use crate::project_settings::*;
@@ -155,6 +156,7 @@ const AGENT_WORK: Option<&str> = Some("agentWork");
 const REWIND_FILES: Option<&str> = Some("rewindFiles");
 const PULL_REQUESTS: Option<&str> = Some("pullRequests");
 const PULL_REQUEST_WATCH: Option<&str> = Some("pullRequestWatch");
+const GIT_SETUP: Option<&str> = Some("gitSetup");
 const DELETE_FILE: Option<&str> = Some("deleteFile");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
@@ -655,6 +657,21 @@ operations! {
     /// Turns the watch of one session on or off, for the person or for its agent, or marks it as seen.
     ChangePullRequestWatch = "changePullRequestWatch" (ChangePullRequestWatchArgs => WatchedPullRequests) {
         scope: None, level: Internal, servers: Engine, feature: PULL_REQUEST_WATCH, changes_state: true,
+        pushes: []
+    }
+    /// The name and email that a commit in the session's folder has.
+    GetGitIdentity = "getGitIdentity" (GetSessionGitArgs => GitIdentity) {
+        scope: None, level: Internal, servers: Both, feature: GIT_SETUP, changes_state: false,
+        pushes: []
+    }
+    /// Saves the person's name and email for git on that computer.
+    SetGitIdentity = "setGitIdentity" (SetGitIdentityArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: GIT_SETUP, changes_state: true,
+        pushes: []
+    }
+    /// A model writes the message of a commit, or the title and text of a pull request, from the changes.
+    DraftSessionText = "draftSessionText" (DraftSessionTextArgs => DraftSessionTextAnswer) {
+        scope: None, level: Internal, servers: Both, feature: GIT_SETUP, changes_state: false,
         pushes: []
     }
     /// The shell commands that the person keeps for a project.

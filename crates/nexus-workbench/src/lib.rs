@@ -729,6 +729,8 @@ pub struct Config {
     pub interrupt_grace: Duration,
     /// Where sessions' worktrees go (`<this>/<repository>/<branch>`); None: sessions work in their project's folder only.
     pub worktrees: Option<PathBuf>,
+    /// The git settings that hold the person's name ([`Workbench::set_git_identity`]); None: the computer's own.
+    pub git_settings: Option<PathBuf>,
     /// Where review sessions' worktrees go (`<this>/<repository>/pr-<number>`); None: no review sessions.
     pub reviews: Option<PathBuf>,
     /// What a new worktree's branch starts with when none is named ([`git::BRANCH_PREFIX`] unless the person set one).
@@ -817,6 +819,7 @@ impl Default for Config {
             idle_after: Duration::from_secs(30 * 60),
             interrupt_grace: Duration::from_secs(5),
             worktrees: None,
+            git_settings: None,
             reviews: None,
             branch_prefix: git::BRANCH_PREFIX.to_string(),
             accounts: None,
