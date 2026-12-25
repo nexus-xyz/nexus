@@ -10428,6 +10428,22 @@
           "format": "uint32",
           "minimum": 0,
           "description": "How many stay."
+        },
+        "edited": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The files that changed after the agent's last turn, and lose that change because an older one comes back. Nothing\nshows who changed them. At most 200 paths."
+        },
+        "editedCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many files lose such a change. Absent: this server does not say, so there can be some."
         }
       },
       "required": [
@@ -10446,7 +10462,7 @@
         },
         "dryRun": {
           "type": "boolean",
-          "description": "Only counts the files, and names those that would stay."
+          "description": "Only counts the files, and names those that would stay and those that would lose a change."
         },
         "idempotencyKey": {
           "type": "string"

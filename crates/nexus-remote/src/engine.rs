@@ -16,11 +16,12 @@ use nexus_workbench::api::{AgentInfo, Api, CreateArgs, UpdateArgs};
 use nexus_workbench::attachments::{Chunk, FileInput, Progress};
 use nexus_workbench::cleanup::{Report, Rules};
 use nexus_workbench::event::{Decision, Image, Project, StoredEvent, ThreadSummary};
+use nexus_workbench::files_back::FilesBack;
 use nexus_workbench::harness::RunFacts;
 use nexus_workbench::project_defaults::ProjectDefaults;
 use nexus_workbench::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use nexus_workbench::scripts::ProjectScript;
-use nexus_workbench::{GitState, WentBack, Workbench, draft};
+use nexus_workbench::{GitState, Workbench, draft};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
@@ -1002,8 +1003,8 @@ impl Engine {
     }
 
     /// How many files going back to the turn ending at event `turn` would change (`wb_revert_preview`).
-    /// A service says only the number.
-    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<WentBack, String> {
+    /// A service says only the number, and names no file.
+    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<FilesBack, String> {
         match &self.service {
             Some(remote) => Self::relay(
                 remote,
@@ -1018,7 +1019,7 @@ impl Engine {
 
     /// Puts the session's files back as they were when the turn ending at event `turn` ended (`wb_revert_to_turn`).
     /// A service says only how many files changed.
-    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<WentBack, String> {
+    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<FilesBack, String> {
         match &self.service {
             Some(remote) => Self::relay(
                 remote,
@@ -1418,8 +1419,12 @@ impl Engine {
     }
 }
 
-fn counted(files: u32) -> WentBack {
-    WentBack { files, stayed: vec![] }
+fn counted(files: u32) -> FilesBack {
+    FilesBack {
+        files,
+        stayed: vec![],
+        edited: vec![],
+    }
 }
 
 #[cfg(test)]

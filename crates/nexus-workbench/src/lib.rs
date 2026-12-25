@@ -114,7 +114,6 @@ pub mod link_revokes;
 pub mod linked;
 pub mod machine_awake;
 mod made_files;
-pub use made_files::WentBack;
 pub use nexus_session_types::markdown_indent;
 pub use nexus_session_types::markdown_newline;
 pub mod mcp_bridge;
@@ -272,6 +271,7 @@ use crate::event::{
     SessionAgent, SessionAgentExt, SetupStatus, StoredEvent, TaskOutput, TaskStatus, ThreadStatus, ThreadSummary,
     TurnStatus, Usage, Via, WbEvent, Worktree,
 };
+use crate::files_back::FilesBack;
 pub use crate::linked::cloud::{ChildStart, ChildTransport, CloudChild};
 pub use crate::linked::handoff::HandOff;
 pub use crate::linked::messages::{MessageStatus, SentMessage};
@@ -5216,9 +5216,9 @@ impl Workbench {
             .map_err(|error| error.to_string())?
     }
 
-    /// How many files [`Workbench::revert_to_turn`] would change, for the person to confirm.
+    /// What [`Workbench::revert_to_turn`] would do to the files, for the person to confirm.
     /// Waits for the turn's checkpoint ref to finish writing before validating it.
-    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<WentBack> {
+    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<FilesBack> {
         self.checkpoint_written(thread_id).await;
         self.plan_back(thread_id, turn)?.take(false).await
     }
@@ -5230,7 +5230,7 @@ impl Workbench {
     /// the agent instead. Refused while a turn runs or the agent has background work. A live agent between turns is
     /// stopped first, so the next message starts it again from the reverted point. A new file goes only when the log
     /// shows that the agent made it, and it did not change since: the others stay, and the answer names them.
-    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<WentBack> {
+    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<FilesBack> {
         // A turn's end reaches the log before its checkpoint ref exists. Validate after that write, including busy state.
         self.checkpoint_written(thread_id).await;
         // A subsession whose turn just ended holds the revert until what its branch changed is measured.

@@ -880,6 +880,9 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
   - A new file goes when the session's events show that the agent made it, and it is still as the agent left it.
   - Every other new file stays, also one that a command made. An older file stays as it is when git ignores it now, or
     when it is over 16 MiB now. `stayed` names 200 of them at most, and `stayedCount` says how many there are.
+  - `edited` and `editedCount` say the same way which files changed after the agent's last turn and lose that change,
+    for an older one comes back. The server does not know who changed them. Ask with `dryRun` first, and warn the person
+    before the press. Without `editedCount`, an older server does not say it.
   - What goes or is written over is first kept in a hidden copy, next to the session's checkpoints. Without that copy,
     the call is refused and nothing changes.
   - When a file that stays is where an older one must come back, the call is refused and nothing changes.
