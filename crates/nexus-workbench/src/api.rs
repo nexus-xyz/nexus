@@ -2923,12 +2923,12 @@ impl Api {
     }
 
     /// How many files reverting to the turn ending at event `turn` would change, and which new ones would stay.
-    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<crate::WentBack> {
+    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<crate::files_back::FilesBack> {
         self.wb.revert_preview(thread_id, turn).await
     }
 
     /// Puts the session's files back as they were after that turn; the agent forgets the later turns.
-    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<crate::WentBack> {
+    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<crate::files_back::FilesBack> {
         self.wb.revert_to_turn(thread_id, turn).await
     }
 
