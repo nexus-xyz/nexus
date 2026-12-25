@@ -109,6 +109,7 @@ open_enum! {
         DeleteFile = "deleteFile",
         Machines = "machines",
         GitSetup = "gitSetup",
+        TerminalList = "terminalList",
         EngineSettings = "engineSettings",
         McpServers = "mcpServers",
         MergeBack = "mergeBack",

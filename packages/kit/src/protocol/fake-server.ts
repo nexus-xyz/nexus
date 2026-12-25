@@ -18,7 +18,7 @@ import { FakeSchedules, schedulesChange } from "./fake-schedules";
 import { refused, startOf } from "./fake-start";
 import { changeQueue, goOn, isHeld, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
 import { cloudNotesProblem, FakeSharedMemory, notesChange, type ToldNotes } from "./fake-shared-memory";
-import { FakeTerminal } from "./fake-terminals";
+import { FakeTerminal, withoutHead } from "./fake-terminals";
 import { type Ask, askOf, decode, FakeWorkspace, page, repoOf, total } from "./fake-workspace";
 import { QUESTION_TOOL, questionsOf } from "./store/prompts";
 import type { PromptQuestion } from "./types";
@@ -118,6 +118,7 @@ const INTERNAL = new Set([
   "changePullRequest",
   "mergePullRequest",
   "watchPullRequests",
+  "watchTerminals",
   "changePullRequestWatch",
   "getGitIdentity",
   "setGitIdentity",
@@ -324,6 +325,7 @@ const REQUIRED: Record<string, string[]> = {
   changePullRequest: ["session", "url", "change"],
   mergePullRequest: ["session", "url", "head", "how", "method"],
   watchPullRequests: [],
+  watchTerminals: ["session"],
   changePullRequestWatch: ["session", "change"],
   getGitIdentity: ["session"],
   setGitIdentity: ["name", "email"],
@@ -498,6 +500,7 @@ interface Watch {
     | { kind: "notes"; told: ToldNotes }
     | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
+    | { kind: "terminals"; sent: Map<string, string> }
     | { kind: "pullRequests"; sent: Map<string, JsonObject> }
     | ({ kind: "sessions" } & ListWatch);
   /** The last seq the app has read on this subscription. */
@@ -812,7 +815,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch", "gitSetup"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch", "gitSetup", "terminalList"],
       limits: this.limits,
       now: this.now(),
     };
@@ -953,6 +956,17 @@ export class FakeServer implements Target {
           this.app.watches.set(sub, { session: "", follows: { kind: "projects", told }, read: 0 });
           const all = projectsChange({ projects: new Map(), clones: new Map() }, told, true);
           if (all) this.sendTo(sub, "projectsChanged", all);
+        });
+        return { sub };
+      }
+      case "watchTerminals": {
+        const session = this.session(args.session);
+        const sub = this.newSub();
+        after.push(() => {
+          const terminals = this.terminalPage(session, {}).terminals as JsonObject[];
+          const follows = { kind: "terminals" as const, sent: withoutHead(terminals) };
+          this.app.watches.set(sub, { session: String(args.session), follows, read: 0 });
+          this.sendTo(sub, "terminalsChanged", { session: args.session!, reset: true, more: false, terminals, removed: [] });
         });
         return { sub };
       }
@@ -1771,6 +1785,17 @@ export class FakeServer implements Target {
         if (follows.kind !== "sessions") continue;
         const change = listChange(follows, this.rows(follows.filter));
         if (change) this.sendTo(sub, "sessionsChanged", change);
+      }
+      for (const [sub, { session, follows }] of [...this.app.watches]) {
+        const of = follows.kind === "terminals" && this.sessions.get(session);
+        if (!of || follows.kind !== "terminals") continue;
+        const rows = this.terminalPage(of, {}).terminals as JsonObject[];
+        const now = withoutHead(rows);
+        const terminals = rows.filter(({ id }) => follows.sent.get(String(id)) !== now.get(String(id)));
+        const removed = [...follows.sent.keys()].filter((id) => !now.has(id));
+        follows.sent = now;
+        if (terminals.length === 0 && removed.length === 0) continue;
+        this.sendTo(sub, "terminalsChanged", { session, reset: false, more: false, terminals, removed });
       }
       for (const [sub, { follows }] of [...this.app.watches]) {
         if (follows.kind !== "pullRequests") continue;

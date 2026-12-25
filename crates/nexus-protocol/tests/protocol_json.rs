@@ -81,6 +81,7 @@ fn with_tables(spec: &str, ops: &[Value]) -> String {
     let pulls = of("pullRequests");
     let pull_watch = of("pullRequestWatch");
     let git_setup = of("gitSetup");
+    let terminal_list = of("terminalList");
     let own_part = [
         "workspace",
         "fullWorkspace",
@@ -89,6 +90,7 @@ fn with_tables(spec: &str, ops: &[Value]) -> String {
         "pullRequests",
         "pullRequestWatch",
         "gitSetup",
+        "terminalList",
         "terminals",
     ];
     let rest: Vec<&Value> = ops
@@ -103,6 +105,7 @@ fn with_tables(spec: &str, ops: &[Value]) -> String {
     let spec = marked(&spec, "pullRequests", &table(&pulls, false));
     let spec = marked(&spec, "pullRequestWatch", &table(&pull_watch, true));
     let spec = marked(&spec, "gitSetup", &table(&git_setup, false));
+    let spec = marked(&spec, "terminalList", &table(&terminal_list, false));
     marked(&spec, "terminals", &terminal_names(&terminals))
 }
 

@@ -442,6 +442,16 @@ Terminal operations, under the `terminals` feature, are all internal:
 
 <!-- /protocol.json -->
 
+The list of a session's terminals as it changes, under the `terminalList` feature:
+
+<!-- protocol.json: terminalList -->
+
+| Operation | What it does | Scope | Level |
+| --- | --- | --- | --- |
+| `watchTerminals` | The session's terminals, then each that opens, changes, ends or goes. | none | internal |
+
+<!-- /protocol.json -->
+
 - A server that does not offer an operation answers `unknown_call`.
 - A server asked about a session it does not hold answers `session_not_found`.
 - Gateway answers `session_local` for a session on a person's computer that remote control does not include.
@@ -1238,7 +1248,14 @@ Shared commands:
   cursor of the page with older ones.
 - With `commandHistory`, `agentInputs` counts how many times the agent typed in a shared shell.
   `listAgentInputs` gives the last inputs, for the person to check. What the person types is not recorded.
-- No push says that the list changed. List again when the session's events move, and after your own calls.
+- `watchTerminals` sends `terminalsChanged` pushes: the first page of `listTerminals` with `reset: true`, then the
+  terminals that opened, changed or ended, and the `removed` ids. Output sends none, so take `head` from
+  `watchTerminal`. Older commands come only from `listTerminals`.
+- With `terminalList`, a `shell` that runs has `idle`: it waits at its prompt, and no program runs in it.
+  - A server that cannot tell leaves `idle` out, as on Windows. Such a shell can run something. Do not offer to close it
+    as an idle one, and ask the person before you close it.
+- A server without `terminalList` does not say that the list changed. List again when the session's events move, and
+  after your own calls.
 
 Access:
 

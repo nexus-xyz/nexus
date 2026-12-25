@@ -115,6 +115,7 @@ const OFFERED: &[&str] = &[
     "changePullRequest",
     "mergePullRequest",
     "watchPullRequests",
+    "watchTerminals",
     "changePullRequestWatch",
     "getGitIdentity",
     "setGitIdentity",
@@ -169,6 +170,8 @@ pub(crate) enum Effect {
     Agents,
     /// The first pushes of a new watch on the list.
     List { sub: u32, filter: WatchSessionsArgs },
+    /// The first push of a watch on a session's list of terminals.
+    Terminals { sub: u32, session: String },
     /// The first push of a watch on every session's pull requests.
     PullRequests { sub: u32 },
     /// The session's turn stops.
@@ -345,6 +348,16 @@ impl FakeServer {
             "getPullRequest" => self.pull_request(args),
             "getGitIdentity" => self.git_identity(args),
             "draftSessionText" => self.draft_text(args),
+            "watchTerminals" => {
+                let args: SessionArgs = parse(args)?;
+                self.session(&args.session)?;
+                let sub = self.new_sub()?;
+                after.push(Effect::Terminals {
+                    sub,
+                    session: args.session,
+                });
+                Ok(json!({"sub": sub}))
+            }
             "watchPullRequests" => {
                 let sub = self.new_sub()?;
                 after.push(Effect::PullRequests { sub });
@@ -792,6 +805,7 @@ impl FakeServer {
             Effect::Notes { sub } => self.start_notes(sub),
             Effect::Agents => self.tell_agents(),
             Effect::List { sub, filter } => self.start_list(sub, filter),
+            Effect::Terminals { sub, session } => self.start_terminals(sub, session),
             Effect::PullRequests { sub } => self.start_pull_requests(sub),
             Effect::Interrupt(session) => self.interrupt(&session),
             Effect::RunQueue(session) => self.run_queue(&session),
