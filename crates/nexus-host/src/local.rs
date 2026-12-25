@@ -305,7 +305,6 @@ pub fn main(args: &[String]) -> i32 {
     if let (Some(gateway), Some(settings)) = (&options.saved_sign_in, settings()) {
         crate::saved_sign_in::serve(gateway, settings.clone(), options.app_program.clone());
     }
-    crate::person_sandbox::apply();
     crate::person_sandbox::apply(&options);
     crate::own_plans::serve(options.paths().accounts());
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
