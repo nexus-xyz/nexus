@@ -15,6 +15,8 @@ struct Store {
     /// Whether it allows the service to keep whose the sign-in is.
     remembers: bool,
     reads: AtomicUsize,
+    /// How often Gateway ended the sign-in.
+    ended: AtomicUsize,
 }
 
 impl Store {
@@ -25,6 +27,7 @@ impl Store {
             allows: true,
             remembers: true,
             reads: AtomicUsize::new(0),
+            ended: AtomicUsize::new(0),
         })
     }
 }
@@ -41,6 +44,11 @@ impl Source for Store {
     fn sign_in(&self, saved: &Saved, org: &Org) -> Option<SignInBody> {
         self.allows
             .then(|| body(&saved.gateway, &saved.token, &org.scope(&saved.gateway)))
+    }
+
+    fn ended(&self, saved: &Saved) {
+        assert_eq!(saved.token.as_str(), TOKEN);
+        self.ended.fetch_add(1, Ordering::Relaxed);
     }
 
     fn may_remember(&self) -> bool {
@@ -111,6 +119,7 @@ async fn signed_out_it_asks_gateway_nothing() {
         allows: true,
         remembers: true,
         reads: AtomicUsize::new(0),
+        ended: AtomicUsize::new(0),
     });
     try_sign_in(&server, store, memory(&data)).await.expect("nothing to do");
     assert!(!state(&server).1);
@@ -161,6 +170,7 @@ async fn it_stays_out_of_an_organization_the_policy_does_not_allow() {
         allows: false,
         remembers: true,
         reads: AtomicUsize::new(0),
+        ended: AtomicUsize::new(0),
     });
     try_sign_in(&server, store, memory(&data))
         .await
@@ -301,18 +311,48 @@ async fn it_runs_on_what_it_remembers_until_gateway_answers() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_refusal_ends_what_it_remembers() {
-    for status in [401, 403] {
-        let Held { url, go, .. } = held_gateway(status, json!({})).await;
+    let coded = |code: &str| json!({ "error": { "message": "no", "type": "authentication_error", "code": code } });
+    // Only Gateway's own word about this token ends the sign-in: the rest can pass.
+    for (status, answer, ends) in [
+        (401, coded("invalid_credential"), 1),
+        (401, coded("missing_credential"), 0),
+        (401, json!({}), 0),
+        (403, coded("forbidden"), 0),
+    ] {
+        let Held { url, go, .. } = held_gateway(status, answer).await;
         let (server, data) = (Arc::new(local_service(true)), folder());
         memory(&data).keep(&saved(&url, TOKEN), &acme());
-        let signs_in = signs_in_from_memory(&server, Store::at(&url), &data).await;
+        let store = Store::at(&url);
+        let signs_in = signs_in_from_memory(&server, store.clone(), &data).await;
         assert!(state(&server).1);
 
         go.send(()).expect("Gateway answers");
         signs_in.await.expect("the task").expect_err("refused");
         assert_eq!(state(&server), ("|".to_string(), false), "{status}");
+        assert_eq!(store.ended.load(Ordering::Relaxed), ends, "{status}");
         assert_eq!(memory(&data).org_of(&saved(&url, TOKEN)), None);
     }
+}
+
+/// Gateway is away, too slow or broken, then it answers: the same sign-in goes on.
+#[tokio::test]
+async fn a_fault_of_the_network_or_of_gateway_ends_nothing() {
+    let asked = AtomicUsize::new(0);
+    let (url, requests) = gateway_replies(4, move |_, _| match asked.fetch_add(1, Ordering::Relaxed) {
+        0 => (500, json!({ "error": { "code": "invalid_credential" } })),
+        1 => (503, json!({})),
+        2 => (429, json!({})),
+        _ => (200, tenant()),
+    })
+    .await;
+    let (server, data) = (local_service(true), folder());
+    let store = Store::at(&url);
+    try_sign_in(&server, store.clone(), memory(&data))
+        .await
+        .expect("signed in");
+    assert!(state(&server).1);
+    assert_eq!(store.ended.load(Ordering::Relaxed), 0);
+    requests.await.expect("each request");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -375,6 +415,7 @@ async fn where_the_policy_allows_no_local_copy_it_remembers_nothing() {
         allows: true,
         remembers: false,
         reads: AtomicUsize::new(0),
+        ended: AtomicUsize::new(0),
     });
     try_sign_in(&server, store, memory(&data)).await.expect("signed in");
     assert!(state(&server).1);

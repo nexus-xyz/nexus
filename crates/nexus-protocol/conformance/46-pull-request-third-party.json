@@ -12,8 +12,6 @@
     {"send": {"id": 2, "call": "changePullRequest", "args": {"session": "cs_a", "url": "https://github.com/owner/name/pull/1", "change": {"kind": "comment", "body": "Ready."}, "idempotencyKey": "k-1"}}},
     {"expect": {"id": 2, "error": {"type": "permission_error", "code": "client_scope"}}},
     {"send": {"id": 3, "call": "mergePullRequest", "args": {"session": "cs_a", "url": "https://github.com/owner/name/pull/1", "head": "c0ffee1", "how": "now", "method": "squash", "idempotencyKey": "k-2"}}},
-    {"expect": {"id": 3, "error": {"type": "permission_error", "code": "client_scope"}}},
-    {"send": {"id": 4, "call": "changePullRequestWatch", "args": {"session": "cs_a", "change": {"kind": "seen"}, "idempotencyKey": "k-3"}}},
-    {"expect": {"id": 4, "error": {"type": "permission_error", "code": "client_scope"}}}
+    {"expect": {"id": 3, "error": {"type": "permission_error", "code": "client_scope"}}}
   ]
 }

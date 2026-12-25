@@ -168,6 +168,7 @@ const PROJECTS: Option<&str> = Some("projects");
 const MACHINES: Option<&str> = Some("machines");
 const ENGINE_SETTINGS: Option<&str> = Some("engineSettings");
 const MCP_SERVERS: Option<&str> = Some("mcpServers");
+const KEEP_SIGN_IN: Option<&str> = Some("keepSignIn");
 const OWN_WORKTREES: Option<&str> = Some("ownWorktrees");
 const SCHEDULES: Option<&str> = Some("schedules");
 const AGENTS: Option<&str> = Some("agents");
@@ -564,8 +565,12 @@ operations! {
     }
     /// Signs the local engine in to an account.
     // No idempotency key, as `refreshAuth`: signing in twice changes nothing more, and no token goes in the store.
-    SignInEngine = "signInEngine" (SignInEngineArgs => Empty) {
+    SignInEngine = "signInEngine" (SignInEngineArgs => SignInAnswer) {
         scope: None, level: Internal, servers: Engine, feature: None, changes_state: false, pushes: []
+    }
+    /// Signs the local engine out, and forgets the sign-in that it kept.
+    SignOutEngine = "signOutEngine" (Empty => SignInAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: KEEP_SIGN_IN, changes_state: false, pushes: []
     }
     /// A page of the entries in a folder.
     ListSessionFiles = "listSessionFiles" (ListSessionFilesArgs => ListSessionFilesAnswer) {

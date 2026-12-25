@@ -297,6 +297,7 @@ impl FakeServer {
                 Feature::MessageDelivery,
                 Feature::SharedMemory,
                 Feature::StartNotes,
+                Feature::KeepSignIn,
                 Feature::OwnWorktrees,
             ],
             limits: self.limits,

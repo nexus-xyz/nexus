@@ -146,6 +146,11 @@ pub const CODES: &[CodeInfo] = &[
         "The local engine has no sign-in.",
     ),
     code(
+        "other_gateway",
+        "invalid_request_error",
+        "The local engine was started for another Gateway. Nothing changed.",
+    ),
+    code(
         "access_revoked",
         "permission_error",
         "The person lost access to the session, or remote control went off. It ends a subscription.",
