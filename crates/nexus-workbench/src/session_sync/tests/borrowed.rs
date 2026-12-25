@@ -9,6 +9,7 @@ use crate::changes_source::checkpoint_prefix;
 use crate::cleanup::Rules;
 use crate::event::Worktree;
 
+#[path = "borrowed/gone.rs"]
 mod gone;
 
 const THREAD: &str = "thread-borrowed";
