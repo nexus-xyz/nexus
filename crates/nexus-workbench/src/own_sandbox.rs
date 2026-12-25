@@ -51,7 +51,7 @@ pub(crate) fn notice(protected: bool, missing: &[&str]) -> String {
     let fix = match missing {
         [] if protected => "This system may not let one sandbox start inside another.".to_owned(),
         [] => {
-            "Your system may not allow it: Ubuntu 24.04 and later restrict sandboxes. Run /sandbox in Claude Code in \
+            "Your system may not allow it: Ubuntu 24.04, for example, does not by default. Run /sandbox in Claude Code in \
                a terminal to see what to do, then restart the agent."
                 .to_owned()
         }
