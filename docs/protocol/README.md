@@ -773,7 +773,8 @@ and `since` when the engine knows it. So does work that belongs to no session. O
 ids for it. Read an unknown `kind` as work that ends by itself.
 
 On Windows the engine looks for a program that the shell started. It does not see a loop that the person typed into the
-shell itself. A shell that Windows does not let it read counts as idle. An update ends both.
+shell itself, and an update ends that loop. A shell that Windows does not let the engine read holds the update until the
+person closes it.
 
 ### When an app falls behind
 

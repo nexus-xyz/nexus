@@ -17,18 +17,23 @@ struct Listed {
 }
 
 /// Whether `listed` holds a running child of `pid`. `started` gives a process's start time, and None for one that is
-/// gone. An error: no child was found, and a start time could not be read.
+/// gone. An error: no child was found, and the list or a start time could not be read.
 fn holds_child(
     pid: u32,
-    listed: impl Iterator<Item = Listed>,
+    listed: impl Iterator<Item = io::Result<Listed>>,
     started: impl Fn(u32) -> io::Result<Option<u64>>,
 ) -> io::Result<bool> {
     let Some(since) = started(pid)? else {
         return Ok(false);
     };
     let mut unread = None;
-    for process in listed.filter(|process| process.parent == pid && process.pid != pid && process.threads > 0) {
-        match started(process.pid) {
+    for process in listed {
+        let start = match process {
+            Ok(process) if process.parent == pid && process.pid != pid && process.threads > 0 => started(process.pid),
+            Ok(_) => continue,
+            Err(error) => Err(error),
+        };
+        match start {
             Ok(Some(at)) if at >= since => return Ok(true),
             Ok(_) => {}
             Err(error) => unread = Some(error),
@@ -50,7 +55,9 @@ mod os {
     use std::io;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
-    use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, FILETIME, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, FILETIME, INVALID_HANDLE_VALUE,
+    };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     };
@@ -58,11 +65,16 @@ mod os {
 
     use super::Listed;
 
+    fn is(error: &io::Error, code: u32) -> bool {
+        error.raw_os_error().and_then(|raw| u32::try_from(raw).ok()) == Some(code)
+    }
+
     /// The system's processes at one moment.
     pub(super) struct Processes {
         snapshot: OwnedHandle,
         entry: PROCESSENTRY32W,
         first: bool,
+        done: bool,
     }
 
     impl Processes {
@@ -80,14 +92,18 @@ mod os {
                     ..Default::default()
                 },
                 first: true,
+                done: false,
             })
         }
     }
 
     impl Iterator for Processes {
-        type Item = Listed;
+        type Item = io::Result<Listed>;
 
-        fn next(&mut self) -> Option<Listed> {
+        fn next(&mut self) -> Option<io::Result<Listed>> {
+            if self.done {
+                return None;
+            }
             let snapshot = self.snapshot.as_raw_handle();
             let found = if std::mem::take(&mut self.first) {
                 // SAFETY: the snapshot and entry are valid, and dwSize says how much Windows can write.
@@ -96,11 +112,16 @@ mod os {
                 // SAFETY: the snapshot and sized entry are still valid.
                 unsafe { Process32NextW(snapshot, &mut self.entry) }
             };
-            (found != 0).then_some(Listed {
+            if found == 0 {
+                let error = io::Error::last_os_error();
+                self.done = true;
+                return (!is(&error, ERROR_NO_MORE_FILES)).then_some(Err(error));
+            }
+            Some(Ok(Listed {
                 pid: self.entry.th32ProcessID,
                 parent: self.entry.th32ParentProcessID,
                 threads: self.entry.cntThreads,
-            })
+            }))
         }
     }
 
@@ -111,8 +132,11 @@ mod os {
         if process.is_null() {
             let error = io::Error::last_os_error();
             // What Windows says of an id that no process has.
-            let gone = error.raw_os_error().and_then(|code| u32::try_from(code).ok()) == Some(ERROR_INVALID_PARAMETER);
-            return if gone { Ok(None) } else { Err(error) };
+            return if is(&error, ERROR_INVALID_PARAMETER) {
+                Ok(None)
+            } else {
+                Err(error)
+            };
         }
         // SAFETY: the successful call returned an owned process handle.
         let process = unsafe { OwnedHandle::from_raw_handle(process) };
@@ -144,7 +168,7 @@ mod tests {
 
     /// Whether the shell, which started at 100, has a child in a list with these processes. `started` is theirs.
     fn with(listed: &[Listed], started: fn(u32) -> io::Result<Option<u64>>) -> io::Result<bool> {
-        holds_child(SHELL, listed.iter().copied(), |pid| match pid {
+        holds_child(SHELL, listed.iter().copied().map(Ok), |pid| match pid {
             SHELL => Ok(Some(100)),
             pid => started(pid),
         })
@@ -176,12 +200,27 @@ mod tests {
     fn a_start_time_that_cannot_be_read_is_an_error_unless_a_child_was_found() {
         let refused = |_| Err(io::ErrorKind::PermissionDenied.into());
         assert!(with(&[CHILD], refused).is_err());
-        assert!(holds_child(SHELL, [CHILD].into_iter(), refused).is_err(), "the shell's");
+        assert!(
+            holds_child(SHELL, [Ok(CHILD)].into_iter(), refused).is_err(),
+            "the shell's"
+        );
         let other = Listed { pid: 42, ..CHILD };
         let found = with(&[CHILD, other], |pid| match pid {
             42 => Ok(Some(200)),
             _ => Err(io::ErrorKind::PermissionDenied.into()),
         });
         assert!(found.expect("read"));
+    }
+
+    #[test]
+    fn a_list_that_breaks_off_is_an_error_unless_a_child_was_found() {
+        let broken = |before: &[Listed]| {
+            let list = before.iter().copied().map(Ok);
+            let list = list.chain([Err(io::ErrorKind::Other.into())]);
+            holds_child(SHELL, list, |_| Ok(Some(100)))
+        };
+        let stranger = Listed { parent: 7, ..CHILD };
+        assert!(broken(&[stranger]).is_err());
+        assert!(broken(&[CHILD]).expect("read"));
     }
 }

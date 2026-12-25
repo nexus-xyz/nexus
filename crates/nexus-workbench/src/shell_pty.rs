@@ -29,7 +29,7 @@ mod output;
 mod played;
 mod pty;
 pub mod session;
-pub(crate) use pty::session_members;
+pub(crate) use pty::{runs_program, session_members};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
