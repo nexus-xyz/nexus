@@ -350,14 +350,16 @@ async fn a_granted_phone_starts_a_session_in_the_desktops_project() {
         std::fs::canonicalize(&a.desk).expect("desk"),
         "in the desktop's project folder"
     );
-    assert!(
-        !launch
-            .args
-            .windows(2)
-            .any(|pair| pair[0] == "--setting-sources" && pair[1] == "user"),
-        "the desktop trusts the project's Claude settings: {:?}",
-        launch.args
-    );
+    // The desktop trusts the project. Its consent does not name the hook, so the hook alone is off.
+    let session = a.s.workbench.threads().expect("sessions").remove(0);
+    let events = a.s.workbench.events(&session.id, 0).expect("events");
+    let new = |stored: &nexus_workbench::event::StoredEvent| match &stored.event {
+        nexus_workbench::event::WbEvent::Notice { text, .. } => {
+            text.starts_with("New in this project") && text.contains("./run.sh")
+        }
+        _ => false,
+    };
+    assert!(events.iter().any(new), "{events:?}");
     let project =
         a.s.workbench
             .projects()

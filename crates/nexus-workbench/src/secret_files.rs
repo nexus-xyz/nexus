@@ -50,7 +50,7 @@ pub fn provided(reply: &Value, name: &str, issued: &Issued) -> Value {
 }
 
 /// A folder that only this user can enter: made with mode 0700, or set to it. Refuses a link in its place.
-fn private_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn private_dir(dir: &Path) -> Result<(), String> {
     let failed = |error: std::io::Error| format!("{}: {error}", dir.display());
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);

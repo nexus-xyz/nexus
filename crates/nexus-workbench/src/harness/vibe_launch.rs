@@ -14,12 +14,11 @@ use crate::{
 use super::mcp;
 
 pub(crate) fn project_instructions(place: Place<'_>, _: &[StoredEvent]) -> Launch {
+    let things = super::trust::things(place.root, place.folder);
     let folder = if place.review { place.root } else { place.folder };
     Launch {
         instructions: crate::claude_trust::agents_md(folder),
-        limited_project: place
-            .limits_settings(|folder| super::trust::turned_on(place.root, folder))
-            .then(|| place.root.to_path_buf()),
+        limited_project: place.limits_settings(&things).then(|| place.root.to_path_buf()),
         ..Launch::default()
     }
 }

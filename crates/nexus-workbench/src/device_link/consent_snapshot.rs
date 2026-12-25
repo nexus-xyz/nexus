@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::host::State;
+use crate::claude_trust::repository::Repository;
 use crate::computer::Info;
 use crate::session_sync::{DeviceTrust, Identity};
 use crate::{Result, Workbench};
@@ -58,6 +59,9 @@ pub(crate) struct Project {
     pub defaults: Option<String>,
     /// The person's answer to "Trust this project's Claude settings?". None: never asked.
     pub claude_trust: Option<bool>,
+    /// The person's answers about single things that run by themselves in it. An older desktop writes none.
+    #[serde(default)]
+    pub trust_answers: crate::claude_trust::allowed::Answers,
 }
 
 impl Snapshot {
@@ -158,7 +162,8 @@ impl Workbench {
                 continue;
             }
             projects.push(Project {
-                claude_trust: store.claude_trust(&project.id)?,
+                claude_trust: store.claude_trust(&project.id, &identity.scope)?,
+                trust_answers: store.trust_answers(&Repository::of(Path::new(&project.path)))?,
                 id: project.id,
                 name: project.name,
                 path: project.path,

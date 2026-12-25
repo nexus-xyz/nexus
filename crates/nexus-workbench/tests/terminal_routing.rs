@@ -412,6 +412,8 @@ async fn a_project_server_named_nexus_app_still_asks_the_person() {
         r#"{"mcpServers":{"nexus_app":{"type":"http","url":"http://127.0.0.1:1/mcp"}}}"#,
     )
     .expect("project MCP config");
+    // The person trusts the project as it is now, with the server.
+    s.workbench.set_claude_trust(&s.project, true).expect("trusted");
     let id = s
         .workbench
         .create_thread(default_terminal_thread(&s.project, "terminal approval"))

@@ -259,7 +259,17 @@ fn a_step_that_fails_halfway_leaves_the_sessions_as_they_were() {
 #[test]
 fn an_app_too_old_for_the_file_changes_nothing_and_says_so() {
     let dir = tempfile::tempdir().expect("folder");
-    let newer = open(&dir.path().join("first.sqlite3"), &[BREAKS]);
+    // One step past this app's own, which this app may not write.
+    let own = STEPS.iter().map(|step| Step {
+        min_writer: step.min_writer,
+        run: step.run,
+    });
+    let breaks = Step {
+        min_writer: newest(STEPS) + 1,
+        ..BREAKS
+    };
+    let steps: Vec<Step> = own.chain([breaks]).collect();
+    let newer = open(&dir.path().join("first.sqlite3"), &steps);
     newer.insert_thread(&test_record("a", "org")).expect("session");
     // As a stopped newer app leaves it: its last writes only in the write-ahead log, and nobody has it open.
     let file = dir.path().join("workbench.sqlite3");
@@ -269,7 +279,7 @@ fn an_app_too_old_for_the_file_changes_nothing_and_says_so() {
     let bytes = || (std::fs::read(&file).expect("file"), std::fs::read(&wal).expect("log"));
     let before = bytes();
 
-    let said = refusal(&file, &[]);
+    let said = refusal(&file, STEPS);
     assert!(said.contains("Update Nexus"), "{said}");
     assert!(
         Store::open_reading(&file).is_err_and(|error| error == said),
@@ -283,7 +293,7 @@ fn an_app_too_old_for_the_file_changes_nothing_and_says_so() {
     let renamed = crate::scope_rename::rename(&file, "org", "other");
     assert!(renamed.is_err_and(|error| error.to_string() == said));
     assert!(before == bytes(), "the file or its log changed");
-    drop(open(&file, &[BREAKS]));
+    drop(open(&file, &steps));
 }
 
 #[test]

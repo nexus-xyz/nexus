@@ -39,6 +39,19 @@ fn every_plan_keeps_pages_writable_and_the_cli_read_only() {
     }
 }
 
+/// Nexus compares a project with its remote in a folder that no agent may write in.
+#[test]
+fn every_plan_closes_the_main_branch_copies() {
+    let home = Path::new("/home/a");
+    let copies = nexus_workbench::claude_trust::main_branch_copies(home);
+    for os in [Os::Mac, Os::Linux, Os::Windows] {
+        let plan = plan(os, home, &env(&[]), None, false, None, Some(1000));
+        assert!(plan.closed.iter().any(|dir| copies.starts_with(dir)), "{os:?}");
+        let opened = |dir: &PathBuf| copies.starts_with(dir) || dir.starts_with(&copies);
+        assert!(!plan.open.iter().chain(&plan.read_only).any(opened), "{os:?}");
+    }
+}
+
 #[test]
 fn linux_closes_the_default_and_configured_runtime_sockets() {
     let home = Path::new("/home/a");

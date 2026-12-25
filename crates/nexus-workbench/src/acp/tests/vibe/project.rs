@@ -25,6 +25,8 @@ fn setup(root: &Path, folder: &Path, trusted: Option<bool>, resume: bool) -> Box
             root,
             folder,
             review: false,
+            answers: &crate::claude_trust::allowed::of_folder(SessionAgent::Vibe, root),
+            kept: Path::new("unused"),
         },
         &[],
     );

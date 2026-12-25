@@ -530,6 +530,8 @@ pub trait Protocol: Send {
     ) -> Result<Option<tempfile::TempDir>, String> {
         Ok(None)
     }
+    /// What may still load of the project's skills while the session runs, for an agent that reads them again.
+    fn later_skills(&mut self, _later: crate::claude_trust::LaterSkills) {}
     /// The temporary directory resolved from the child process's launch environment.
     fn agent_temp_dir(&mut self, _path: PathBuf) {}
 

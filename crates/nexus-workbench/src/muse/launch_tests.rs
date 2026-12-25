@@ -118,7 +118,7 @@ async fn the_trust_answer_counts_muse_project_settings_and_still_reads_old_answe
     let trust = fixture.wb.claude_trust(&fixture.project).expect("trust answer");
     assert!(trust.asks_for(SessionAgent::Muse));
     assert_eq!(trust.muse.summary(), "1 MCP server, other settings");
-    assert!(super::trust::turned_on(&folder).is_none());
+    assert!(super::trust::things(&folder).iter().any(|thing| thing.id.is_empty()));
 }
 
 pub(crate) fn sandbox_fixture(

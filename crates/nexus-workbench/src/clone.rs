@@ -131,22 +131,31 @@ struct Origin {
 }
 
 fn origin_of(dest: &Path, path: &str) -> Option<Origin> {
-    let read = |args: &[&str]| -> Option<String> {
-        let out = git_command(path, false, None)
-            .arg("-C")
-            .arg(dest)
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
     Some(Origin {
-        urls: read(&["remote", "get-url", "--all", "origin"])?,
-        refspecs: read(&["config", "--get-all", "remote.origin.fetch"])?,
+        urls: read_git(dest, path, &ORIGIN_URLS)?,
+        refspecs: read_git(dest, path, &["config", "--get-all", "remote.origin.fetch"])?,
     })
+}
+
+const ORIGIN_URLS: [&str; 4] = ["remote", "get-url", "--all", "origin"];
+
+fn read_git(dest: &Path, path: &str, args: &[&str]) -> Option<String> {
+    let out = git_command(path, false, None)
+        .arg("-C")
+        .arg(dest)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// The addresses of `dest`'s `origin` as git takes them. Empty when it does not say.
+pub(crate) fn origin_urls(dest: &Path, path: &str) -> Vec<String> {
+    let urls = read_git(dest, path, &ORIGIN_URLS).unwrap_or_default();
+    urls.lines().map(String::from).collect()
 }
 
 /// The clones a setup run took and has not yet given back clean: taken back from its OS user, and its planted git

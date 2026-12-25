@@ -17,7 +17,9 @@ use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::related::{FinishSessionArgs, StartFromSessionArgs};
 use nexus_protocol::requests::{AnswerSessionRequestArgs, UndoSessionActionArgs};
 use nexus_protocol::start::CreateSessionAnswer;
+use nexus_protocol::turns::Decision;
 use nexus_task::boxed;
+use nexus_workbench::claude_trust::Picked;
 use nexus_workbench::command_answers::Kept;
 use nexus_workbench::project_rows::project_row;
 use nexus_workbench::session_commands::Refusal;
@@ -594,7 +596,12 @@ impl Client {
                 let args: AnswerSessionPromptArgs = args::<ops::AnswerSessionPrompt>(call.args)?;
                 self.held(&args.session).await?;
                 self.may_close(&args.session, &args.request_id)?;
+                let always = args.decision == Decision::AllowAlways;
+                let (session, request) = (args.session.clone(), args.request_id.clone());
+                let find = move |workbench: &_| Picked::always(workbench, &session, &request).filter(|_| always);
+                let rule = boxed(|| self.server.picked_rule(self.peer, find)).await;
                 boxed(|| api.answer_session_prompt(args)).await.map_err(refused)?;
+                boxed(|| self.server.keep_rule(rule)).await;
                 ok::<ops::AnswerSessionPrompt>(&done)
             }
             name if name == ops::InterruptSession::INFO.name => {

@@ -6328,14 +6328,10 @@ impl Workbench {
         let review = self
             .worktree_of(&record)
             .is_some_and(|worktree| worktree.review.is_some());
-        let trust = self.claude_trust_launch(
-            record.summary.agent,
-            &project,
-            &cwd,
-            review,
-            &events,
-            &record.summary.id,
-        );
+        let agent = record.summary.agent;
+        let trust = self
+            .claude_trust_start(agent, &project, &cwd, review, &events, &record.summary.id)
+            .await;
         // Shared memory follows the project's Memory choice, and a review keeps to its repository.
         let memory_sharing = self.memory_sharing_launch(&project, review);
         // The project's synced memory as it stands now (project_memory_launch.rs). A review keeps to its repository.
@@ -6449,7 +6445,7 @@ impl Workbench {
         let sandbox = is_agy && self.inner.host.antigravity_sandbox();
         let agy_auto_offered = is_agy.then(|| self.agy_auto(&record.summary.account)).flatten();
         let mut args = driver::args(agent, &run, sandbox, agy_auto_offered);
-        args.extend(trust.args);
+        claude_trust::add_args(&mut args, trust.args);
         let antigravity_launch =
             is_agy.then(|| harness::antigravity::LaunchSettings::new(run.mode, sandbox, agy_auto_offered));
         let behavior = harness::harness(agent);
@@ -6737,8 +6733,9 @@ impl Workbench {
             written.map(|()| false)
         };
 
-        let launch_refusal = behavior
-            .refuse_request(&request)
+        let refusal = trust.refusal.map_or(Ok(()), Err);
+        let launch_refusal = refusal
+            .and_then(|()| behavior.refuse_request(&request))
             .and_then(|()| steps.as_ref().map_or(Ok(()), |steps| steps.refuse_start(&run)))
             .err();
 
@@ -6973,6 +6970,9 @@ impl Workbench {
             }
         }
         live.state().sandbox = windows_policy;
+        if let Some(later) = trust.later_skills {
+            live.protocol().later_skills(later);
+        }
         let startup_directory = if let Some(project) = trust.limited_project {
             let prepared =
                 live.protocol()
@@ -7025,6 +7025,7 @@ impl Workbench {
                 &launch.session_mcp,
                 &config,
                 session_memory.as_ref(),
+                trust.instructions.as_deref(),
             );
         }
         #[cfg(feature = "vibe")]

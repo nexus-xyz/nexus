@@ -326,6 +326,10 @@ impl Store {
             "projects",
             "project_defaults",
             "project_claude_trust",
+            "repository_trust",
+            "repository_trust_cloned",
+            "repository_trust_things",
+            "organization_repositories",
         ];
         let hook = changed.map(|changed| {
             move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {

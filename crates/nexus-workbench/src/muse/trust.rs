@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -7,6 +7,7 @@ use nexus_agents::Agent;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::claude_trust::things::{Kind, Source, Thing, file_name, read};
 use crate::claude_trust::{Found, Launch, Limiter, Place, limited};
 use crate::event::StoredEvent;
 use crate::process::Spawn;
@@ -18,9 +19,13 @@ pub(crate) const LIMITER: Limiter = Limiter {
     name: "Muse Code",
     notice: "This project's own Muse Code config is off",
     review: "This pull request's own Muse Code config is off",
-    changed: "This worktree's Muse Code config differs from the project's",
+    changed: None,
+    still: "",
     scan,
-    turned_on,
+    things,
+    // Everything that these files can say is a thing.
+    differs: |_, _| false,
+    leaves_out_one: false,
 };
 
 pub(crate) fn limit_project_settings(place: Place<'_>, events: &[StoredEvent]) -> Launch {
@@ -119,74 +124,72 @@ fn folders(cwd: &Path) -> io::Result<Vec<&Path>> {
     Ok(vec![cwd])
 }
 
-fn inspect_file(
-    folder: &Path,
-    level: usize,
-    file: &str,
-    key: &str,
-    items: &mut BTreeSet<String>,
-    found: &mut Found,
-) -> Option<()> {
-    let path = folder.join(file);
-    if !exists(&path).ok()? {
-        return Some(());
-    }
-    let value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    for (section, entries) in value.as_object()? {
-        if section != key {
-            items.insert(format!("{level} {file} {section:?} {entries}"));
-            if file != HOOKS || section != "schema_version" || entries.as_u64() != Some(1) {
-                found.other = true;
+/// Everything that Muse Code would run by itself for a session in `folder`. Where a file is counts too: Muse Code reads a
+/// closer folder's file differently from an outer one's.
+pub(crate) fn things(folder: &Path) -> Vec<Thing> {
+    let place = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+    let mut found = Vec::new();
+    let unread = |file: &str, folder: &Path| Source::new(file, folder).unread();
+    let Ok(folders) = folders(&place) else {
+        return vec![unread(HOOKS, &place)];
+    };
+    for (level, folder) in folders.into_iter().rev().enumerate() {
+        for (file, key) in [(HOOKS, "hooks"), (".mcp.json", "mcpServers")] {
+            let path = folder.join(file);
+            let source = Source::new(file_name(&path, &place), folder);
+            match (exists(&path), read(&path, &source)) {
+                (Ok(false), _) => {}
+                (Ok(true), Some(Ok(fields))) => settings(fields, key, level, &source, &mut found),
+                // A blank file, a broken link, or one that is no JSON object: Muse Code may read it in another way.
+                _ => found.push(source.unread()),
             }
+        }
+    }
+    found
+}
+
+fn settings(fields: serde_json::Map<String, Value>, key: &str, level: usize, source: &Source, found: &mut Vec<Thing>) {
+    let exact = |parts: &[&Value]| {
+        let parts = parts.iter().map(|part| (*part).clone());
+        Value::Array([Value::from(level)].into_iter().chain(parts).collect())
+    };
+    let mut other = |name: &str, value: &Value| {
+        found.push(source.thing(
+            Kind::Setting,
+            format!("{name}: {value}"),
+            &exact(&[&name.into(), value]),
+        ));
+    };
+    let mut entries = serde_json::Map::new();
+    for (section, value) in fields {
+        match value {
+            Value::Object(own) if section == key => entries = own,
+            value if key == "hooks" && section == "schema_version" && value.as_u64() == Some(1) => {}
+            value => other(&section, &value),
+        }
+    }
+    for (name, entry) in &entries {
+        if key == "mcpServers" {
+            let text = crate::claude_trust::claude_things::server_text(name, entry);
+            found.push(source.thing(Kind::Server, text, &exact(&[&name.as_str().into(), entry])));
             continue;
         }
-        for (name, entry) in entries.as_object()? {
-            let values = if file == HOOKS {
-                let groups = entry.as_array()?;
-                for group in groups {
-                    if let Some(hooks) = group["hooks"].as_array() {
-                        found.hooks += hooks.len() as u32;
-                    } else {
-                        found.other = true;
-                    }
-                }
-                groups.as_slice()
-            } else {
-                found.mcp_servers += 1;
-                std::slice::from_ref(entry)
-            };
-            items.extend(
-                values
-                    .iter()
-                    .map(|value| format!("{level} {file} {section:?} {name:?} {value}")),
-            );
+        let groups = entry.as_array().map_or(std::slice::from_ref(entry), Vec::as_slice);
+        for group in groups {
+            let hooks = group["hooks"]
+                .as_array()
+                .map_or(std::slice::from_ref(group), Vec::as_slice);
+            for hook in hooks {
+                let text = crate::claude_trust::claude_things::hook_text(hook);
+                // The whole group: when it runs is a part of what it is.
+                found.push(source.thing(Kind::Hook, text, &exact(&[&name.as_str().into(), group, hook])));
+            }
         }
     }
-    Some(())
-}
-
-fn inspect(folder: &Path, found: &mut Found) -> Option<BTreeSet<String>> {
-    let mut items = BTreeSet::new();
-    let mut complete = true;
-    let folder = folder.canonicalize().ok()?;
-    for (level, folder) in folders(&folder).ok()?.into_iter().rev().enumerate() {
-        for (file, key) in [(HOOKS, "hooks"), (".mcp.json", "mcpServers")] {
-            complete &= inspect_file(folder, level, file, key, &mut items, found).is_some();
-        }
-    }
-    complete.then_some(items)
-}
-
-pub(crate) fn turned_on(folder: &Path) -> Option<BTreeSet<String>> {
-    inspect(folder, &mut Found::default())
 }
 
 pub(crate) fn scan(folder: &Path) -> Found {
-    let mut found = Found::default();
-    if inspect(folder, &mut found).is_none() {
-        found.other = true;
-    }
-    found
+    Found::of(&things(folder))
 }
 
 fn exists(path: &Path) -> io::Result<bool> {
@@ -258,20 +261,31 @@ pub(crate) fn hooks_refusal(file: Option<&Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claude_trust::allowed::{Answers, of_folder};
     use crate::claude_trust::{Place, settings_limit};
     use crate::event::SessionAgent;
 
-    fn place<'a>(root: &'a Path, folder: &'a Path, trusted: Option<bool>, review: bool) -> Place<'a> {
-        Place {
-            trusted,
-            root,
-            folder,
-            review,
-        }
+    /// The place, and the answers of a person who trusted `root` as it is.
+    struct At<'a>(&'a Path, &'a Path, Option<bool>, bool, Answers);
+
+    fn place<'a>(root: &'a Path, folder: &'a Path, trusted: Option<bool>, review: bool) -> At<'a> {
+        At(root, folder, trusted, review, of_folder(SessionAgent::Muse, root))
     }
 
-    fn decision(place: Place<'_>) -> ProjectTrust {
-        let launch = settings_limit(SessionAgent::Muse).expect("Muse trust rule")(place, &[]);
+    fn launch(at: &At<'_>, events: &[StoredEvent]) -> Launch {
+        let place = Place {
+            trusted: at.2,
+            root: at.0,
+            folder: at.1,
+            review: at.3,
+            answers: &at.4,
+            kept: Path::new("unused"),
+        };
+        settings_limit(SessionAgent::Muse).expect("Muse trust rule")(place, events)
+    }
+
+    fn decision(at: At<'_>) -> ProjectTrust {
+        let launch = launch(&at, &[]);
         ProjectTrust::from_limited(launch.project_settings_limited.expect("project trust"))
     }
 
@@ -309,19 +323,18 @@ mod tests {
             ProjectTrust::Trusted
         );
         let at = place(&original, &folder, Some(true), false);
-        assert_eq!(decision(at), ProjectTrust::Trusted);
+        assert_eq!(launch(&at, &[]).project_settings_limited, Some(false));
         fs::rename(worktree.join(".mcp.json"), folder.join(".mcp.json")).expect("different level");
-        let limit = settings_limit(SessionAgent::Muse).expect("Muse trust rule");
-        let launch = limit(at, &[]);
-        assert_eq!(launch.project_settings_limited, Some(true));
-        let text = launch.notice.expect("changed worktree notice");
+        let first = launch(&at, &[]);
+        assert_eq!(first.project_settings_limited, Some(true));
+        let text = first.notice.expect("a notice about the new server");
         let event = crate::event::StoredEvent {
             thread_id: "test".into(),
             seq: 1,
             at: 0,
             event: crate::event::WbEvent::notice(text),
         };
-        assert!(limit(at, &[event]).notice.is_none());
+        assert!(launch(&at, &[event]).notice.is_none());
         fs::write(folder.join(".mcp.json"), "invalid JSON").expect("malformed settings");
         assert_eq!(decision(at), ProjectTrust::Limited);
     }

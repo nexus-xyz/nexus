@@ -48,15 +48,16 @@ use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::{SinkExt, StreamExt};
-use nexus_workbench::Emit;
 use nexus_workbench::api::{Answer, Api, Push, Reply, Request};
 pub use nexus_workbench::api::{HostInfo, PROTOCOL};
+use nexus_workbench::claude_trust::Picked;
 use nexus_workbench::event::{Delta, DeltaUpdate, ThreadStatus, ThreadSummary};
 use nexus_workbench::lease::{Lease, Reserve};
 use nexus_workbench::machine_awake::HeldBy;
 use nexus_workbench::machine_awake::running::{self, Running};
 use nexus_workbench::reply_stream::RAW_FEATURE;
 use nexus_workbench::session_feed::Moved;
+use nexus_workbench::{Emit, Workbench};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -836,7 +837,43 @@ impl Server {
                     Err(error) => Answer::Error(error),
                 },
             },
+            "wb_approve" => {
+                let args = request.args.clone();
+                let rule = self
+                    .picked_rule(peer, move |workbench| Picked::of(workbench, &args))
+                    .await;
+                let reply = self.api.answer(request).await;
+                if matches!(reply.answer, Answer::Ok(_)) {
+                    self.keep_rule(rule).await;
+                }
+                reply
+            }
             _ => self.api.answer(request).await,
+        }
+    }
+
+    /// The rule of an "Always allow in this project" ([`Picked`]), read before the answer closes its prompt. None from
+    /// a client Gateway relays: only the person's own computer changes what a project may run.
+    pub(crate) async fn picked_rule(
+        &self,
+        peer: Peer,
+        find: impl FnOnce(&Workbench) -> Option<Picked> + Send + 'static,
+    ) -> Option<Picked> {
+        if peer != Peer::Local {
+            return None;
+        }
+        let workbench = self.api.workbench().clone();
+        nexus_task::spawn_blocking(move || find(&workbench)).await.ok()?
+    }
+
+    /// The answer went through: the rule is not asked about again as a new one.
+    pub(crate) async fn keep_rule(&self, rule: Option<Picked>) {
+        let Some(rule) = rule else {
+            return;
+        };
+        let workbench = self.api.workbench().clone();
+        if let Ok(Err(error)) = nexus_task::spawn_blocking(move || rule.allow(&workbench)).await {
+            eprintln!("nexus-host: the project's new rule was not kept as allowed: {error}");
         }
     }
 

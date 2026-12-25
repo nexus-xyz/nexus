@@ -133,6 +133,7 @@ pub(crate) fn opencode_files(
     mcp: &SessionMcp,
     config: &crate::Config,
     memory: Option<&SessionPrompt>,
+    project: Option<&str>,
 ) {
     use crate::harness::opencode;
 
@@ -140,7 +141,8 @@ pub(crate) fn opencode_files(
         .instructions
         .clone()
         .unwrap_or_else(|| std::env::temp_dir().join("nexus-workbench"));
-    let text = opencode::instructions_text(mcp);
+    let mut text = opencode::instructions_text(mcp);
+    append(&mut text, project);
     match driver::instructions_file_with_text(&dir, &text) {
         Ok(file) => opencode::with_instructions(env, &file),
         Err(error) => eprintln!(

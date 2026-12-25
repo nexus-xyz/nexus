@@ -79,7 +79,7 @@ impl Workbench {
         let Some(project) = self.store().project(&caller.summary.project_id)? else {
             return refuse(OrchCode::ProjectNotOpen, GONE);
         };
-        match self.store().claude_trust(&project.id) {
+        match self.project_trust(&project.id) {
             Ok(Some(true)) => {}
             Ok(Some(false)) => return refuse(OrchCode::ProjectUntrusted, NOT_TRUSTED),
             Ok(None) => return refuse(OrchCode::ProjectUntrusted, NOT_ANSWERED),

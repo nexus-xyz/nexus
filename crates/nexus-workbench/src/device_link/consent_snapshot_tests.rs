@@ -201,3 +201,41 @@ fn a_browser_grant_admits_until_it_lapses() {
     assert!(!snapshot.allows("dev_web", lapses_at), "lapsed");
     assert!(snapshot.allows("dev_phone", lapses_at), "a phone's does not lapse");
 }
+
+/// A folder that only says it is a copy has no yes, and the snapshot carries none for it either.
+#[test]
+fn the_snapshot_has_only_the_answers_of_the_projects_own_folder() {
+    let wb = workbench();
+    let hook = r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "npm run x"}]}]}}"#;
+    let copy = || {
+        let dir = tempfile::tempdir().expect("a folder").keep();
+        for (name, text) in [
+            (".git/HEAD", "ref: refs/heads/main"),
+            (
+                ".git/config",
+                "[remote \"origin\"]\n\turl = https://github.com/acme/app.git\n",
+            ),
+            (".claude/settings.json", hook),
+        ] {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().expect("a parent")).expect("a folder");
+            std::fs::write(path, text).expect("written");
+        }
+        wb.add_project(&dir).expect("a project")
+    };
+    let (app, other) = (copy(), copy());
+    wb.set_claude_trust(&app.id, true).expect("yes");
+    let snapshot = wb
+        .consent_snapshot(&identity(), DeviceTrust::Approvals, &info())
+        .expect("snapshot");
+    let answers = |id: &str| {
+        let project = snapshot
+            .projects
+            .iter()
+            .find(|project| project.id == id)
+            .expect("there");
+        (project.claude_trust, project.trust_answers.len())
+    };
+    assert_eq!(answers(&app.id), (Some(true), 1));
+    assert_eq!(answers(&other.id), (None, 0));
+}
