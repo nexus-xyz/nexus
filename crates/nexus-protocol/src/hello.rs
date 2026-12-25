@@ -112,6 +112,7 @@ open_enum! {
         MergeBack = "mergeBack",
         Agents = "agents",
         AgentAccounts = "agentAccounts",
+        CustomAgents = "customAgents",
         PlanAccount = "planAccount",
         RewindFiles = "rewindFiles",
     }

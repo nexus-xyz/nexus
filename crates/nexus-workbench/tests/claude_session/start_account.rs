@@ -184,6 +184,39 @@ async fn a_session_stays_on_the_account_that_its_start_named() {
     b.ends().await;
 }
 
+/// Two sessions without a parent run on one account, and it gets near its limit. The one whose start named no account
+/// moves to the account with the most left. The one whose start named it stays.
+#[tokio::test]
+async fn near_a_limit_only_a_session_that_named_no_account_moves() {
+    let b = bench("named-or-not");
+    let plans = |own: f64| {
+        vec![
+            usage(None, own),
+            usage(Some(&b.first), 10.0),
+            usage(Some(&b.second), 50.0),
+        ]
+    };
+    b.plans(plans(5.0));
+    let unnamed = json!({ "provider": "subscription:claude:own" });
+    let free = b.start("k-1", "hello", unnamed).await.expect("started").session;
+    let named = json!({ "planAccount": "" });
+    let stays = b.start("k-2", "hello", named).await.expect("started").session;
+    for id in [&free, &stays] {
+        b.turns(id, 1).await;
+        assert_eq!(thread(b.api.workbench(), id).account, None);
+    }
+
+    b.plans(plans(95.0));
+    for id in [&stays, &free] {
+        b.api.workbench().send(id, "hello again").await.expect("sent");
+        assert_eq!(b.turns(id, 2).await, [TurnStatus::Completed; 2]);
+    }
+    assert_eq!(thread(b.api.workbench(), &stays).account, None);
+    assert_eq!(thread(b.api.workbench(), &free).account, Some(b.first.clone()));
+    assert_eq!(b.ran_on().last(), Some(&Some(b.first.clone())), "its agent moved too");
+    b.ends().await;
+}
+
 #[tokio::test]
 async fn a_named_account_that_is_gone_starts_no_agent_on_another() {
     let b = bench("named-account-gone");

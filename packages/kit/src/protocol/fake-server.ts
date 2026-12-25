@@ -5,6 +5,7 @@ import type { Json, JsonObject, Received, Setup, SetupSchedule, SetupSession, Se
 import { changeAgentWork, readAgentWork } from "./fake-agent-work";
 import { FakeEngineSettings } from "./fake-engine-settings";
 import { FakeAgents, ownComputer } from "./fake-agents";
+import { FakeCustomAgents } from "./fake-custom-agents";
 import { FakeCodeHost } from "./fake-pull-requests";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { FakeMachines } from "./fake-machines";
@@ -119,6 +120,12 @@ const INTERNAL = new Set([
   "closeTerminal",
   "changeTerminal",
   "listAgentInputs",
+  "listCustomAgents",
+  "reviewCustomAgent",
+  "approveCustomAgent",
+  "declineCustomAgent",
+  "revokeCustomAgent",
+  "startCustomAgent",
 ]);
 
 /** The operations that change state: each needs idempotencyKey. */
@@ -137,6 +144,10 @@ const CHANGES_STATE = new Set([
   "signInAgent",
   "continueAgentSignIn",
   "changeAgent",
+  "approveCustomAgent",
+  "declineCustomAgent",
+  "revokeCustomAgent",
+  "startCustomAgent",
   "sendSessionMessage",
   "changeQueuedMessage",
   "answerSessionPrompt",
@@ -192,6 +203,12 @@ const REQUIRED: Record<string, string[]> = {
   signInAgent: ["agent"],
   continueAgentSignIn: ["signIn", "step"],
   changeAgent: ["agent", "change"],
+  listCustomAgents: [],
+  reviewCustomAgent: ["request"],
+  approveCustomAgent: ["review"],
+  declineCustomAgent: ["request"],
+  revokeCustomAgent: ["agent"],
+  startCustomAgent: ["agent", "project", "text"],
   listProjects: [],
   watchProjects: [],
   cloneProject: ["source"],
@@ -497,6 +514,7 @@ export class FakeServer implements Target {
   private mcp = new FakeMcpServers();
   private schedules = this.schedulesOf([]);
   private agents = new FakeAgents([]);
+  private custom = new FakeCustomAgents();
   private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
@@ -718,7 +736,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "planAccount", "pullRequests", "deleteFile", "rewindFiles"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles"],
       limits: this.limits,
       now: this.now(),
     };
@@ -949,6 +967,9 @@ export class FakeServer implements Target {
         return pullsOf(this.session(args.session));
       case "getPullRequest":
         return this.codeHost.page(this.session(args.session), args.url);
+      case "listCustomAgents":
+      case "reviewCustomAgent":
+        return this.customAgents(name, args);
       case "listFolders":
         return this.projects.folders(args);
       case "getProjectSettings":
@@ -987,6 +1008,7 @@ export class FakeServer implements Target {
       after.push(() => this.tellAgents());
       return answer;
     }
+    if (name.endsWith("CustomAgent")) return this.customAgents(name, args);
     if (name === "updateProject") return this.projects.update(args);
     if (name === "updateEngineSettings") return this.settings.update(args);
     if (name === "changeMcpServer") return this.mcp.change(args);
@@ -1342,6 +1364,12 @@ export class FakeServer implements Target {
     this.attachments.add(id);
     this.uploads.end(args, id);
     return { attachment: id };
+  }
+
+  /** Only an app that shows the person the review may ask for any of it. */
+  private customAgents(name: string, args: JsonObject): JsonObject {
+    if (!this.offers("customAgents")) throw new Refusal("unknown_call", `${name} is only for an app that shows reviews.`);
+    return this.custom.answer(name, args, [...this.sessions.values()].map(({ asks }) => asks));
   }
 
   // The requests that wait for one of the owner's apps.

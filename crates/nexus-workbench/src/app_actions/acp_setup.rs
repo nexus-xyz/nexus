@@ -18,7 +18,7 @@ pub const LIST_PROFILES: &str = "acp.profiles.list";
 
 mod revoke;
 pub(super) use revoke::Revocation;
-pub use revoke::{REVOKE_PROFILE, RevokeTarget};
+pub use revoke::{NOT_APPROVED, REVOKE_PROFILE, RevokeTarget};
 
 pub(super) fn list_profiles(
     workbench: &crate::Workbench,
@@ -195,6 +195,9 @@ pub trait Review: Send + Sync {
     fn status(&self, owner: Owner) -> Outcome;
 }
 
+/// The review that proposals go to, or why there is none.
+pub type Found = Result<Arc<dyn Review>, Unavailable>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unavailable {
     Platform,
@@ -238,7 +241,7 @@ pub fn set_desktop_service_blocker(reason: Unavailable) {
     let _ = SERVICE_BLOCKER.set(reason);
 }
 
-pub(crate) fn no_desktop_review() -> Unavailable {
+pub fn no_desktop_review() -> Unavailable {
     SERVICE_BLOCKER.get().copied().unwrap_or(Unavailable::DesktopOnly)
 }
 
