@@ -80,6 +80,8 @@ const SKIPPED: &[(&str, &str)] = &[
     ),
     ("pull-request-owner-only", GUEST),
     ("pull-request-third-party", GUEST),
+    ("pull-request-watch-owner-only", GUEST),
+    ("pull-request-watch-third-party", GUEST),
     (
         "account",
         "this host has no list of the person's organizations and projects",

@@ -32,6 +32,8 @@ pub(crate) mod opencode;
 #[cfg(feature = "opencode")]
 mod opencode_launch;
 mod opencode_mcp;
+#[cfg(feature = "opencode")]
+pub(crate) mod opencode_skills;
 #[cfg(feature = "vibe")]
 pub(crate) mod vibe;
 
