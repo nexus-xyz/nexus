@@ -9,6 +9,12 @@ use uuid::Uuid;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ticket(Uuid);
 
+impl Ticket {
+    pub fn id(self) -> Uuid {
+        self.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SaveError {
     Stale,

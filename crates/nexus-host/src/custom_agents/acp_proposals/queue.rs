@@ -131,3 +131,29 @@ pub(super) fn fixture_run(
         receipt: Arc::default(),
     })
 }
+
+#[cfg(test)]
+impl<A: super::Access> super::Adapter<A> {
+    /// Proposes `profile` as a run of `session` does. The run lives while `lives` is true.
+    pub(crate) fn test_proposes(
+        &self,
+        session: &str,
+        profile: &str,
+        lives: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Outcome {
+        use nexus_workbench::app_actions::acp_setup::Review as _;
+        let Ok(authority) = self.authority() else {
+            return Outcome::Unavailable;
+        };
+        let Some(composer) = authority.composer_authority.clone() else {
+            return Outcome::Unavailable;
+        };
+        let run = fixture_run(session, "run", move |_| lives.load(std::sync::atomic::Ordering::SeqCst));
+        let proposal = nexus_workbench::acp_profile::setup::validate(profile).expect("a valid proposal");
+        let proposal = self.check_proposal(&authority, proposal);
+        match self.enqueue(&authority, &composer, run, proposal) {
+            Some((outcome, signal)) => super::notify_pending(outcome, &signal),
+            None => Outcome::Unavailable,
+        }
+    }
+}

@@ -9,16 +9,11 @@ use nix::errno::Errno;
 use nix::fcntl::{OFlag, open, openat, readlinkat};
 use nix::sys::stat::{FileStat, Mode, SFlag, fstat, mkdirat};
 
-use super::{Plan, log_once, sandbox_start_error};
-
-pub(super) fn settings_dir() -> Option<PathBuf> {
-    use nexus_desktop_core::settings;
-    crate::paths::person_dir(Path::new("config").join(settings::APP_IDENTIFIER), settings::config_dir)
-}
+use super::{Plan, log_once, places, sandbox_start_error};
 
 /// Prepare owned folders before any agent starts, including for a probe.
 pub(super) fn prepare(plan: &Plan) -> io::Result<()> {
-    if let Some(config) = settings_dir() {
+    if let Some(config) = places().config {
         path_for_mount(&config)?;
     }
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
@@ -169,7 +164,7 @@ fn walk(path: &Path, create: bool, links: Links, depth: usize) -> io::Result<Opt
         };
         if entry.kind() == SFlag::S_IFLNK {
             if matches!(links, Links::RootOnly) && !current.root_prefix {
-                let remedy = if settings_dir().as_deref() == Some(path) {
+                let remedy = if places().config.as_deref() == Some(path) {
                     "Set XDG_CONFIG_HOME to the real configuration parent folder."
                 } else {
                     "Use the real folder in place of the link."
