@@ -119,11 +119,8 @@ async fn an_unreadable_trust_answer_has_its_own_refusal() {
     let s = setup("caller-trust-read-error", Limits::default());
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("open fixture database");
-    db.execute(
-        "update project_claude_trust set trusted = 'invalid' where project_id = ?1",
-        [&s.project],
-    )
-    .expect("write unreadable answer");
+    let broken = db.execute("update repository_trust set trusted = 'invalid'", []);
+    assert!(broken.expect("write unreadable answer") > 0);
 
     let (code, message) = refused(&s, &lead.id, child(SessionAgent::Claude, "Build here")).await;
     assert_eq!(code, OrchCode::ProjectUntrusted);
@@ -162,7 +159,8 @@ async fn a_session_in_a_worktree_whose_settings_differ_still_starts_and_schedule
     git(&repo, &["switch", "--quiet", "-c", "with-skill"]);
     let skill = ".claude/skills/build/SKILL.md";
     std::fs::create_dir_all(repo.join(".claude/skills/build")).expect("skill folder");
-    std::fs::write(repo.join(skill), "Build the app.").expect("skill file");
+    // It runs something as it loads: one that is only text loads in every worktree.
+    std::fs::write(repo.join(skill), "Build the app: !`make`").expect("skill file");
     git(&repo, &["add", "--force", skill]);
     git(&repo, &["commit", "--quiet", "-m", "Add build skill"]);
     git(&repo, &["switch", "--quiet", "main"]);
