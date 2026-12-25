@@ -92,12 +92,12 @@ async fn an_agent_that_starts_does_not_start_and_its_message_stays() {
         let new = new_root(&s.project, "keepchild slow");
         let workbench = s.workbench.clone();
         // It answers after the launch, which waits for the gate.
-        let starting = tokio::spawn(async move { workbench.create_thread(new).await });
+        let starting = nexus_task::spawn(async move { workbench.create_thread(new).await });
         let launches = || s.host.launches.lock().expect("launches").clone();
         until("the launch", || launches().len() == 1).await;
         let id = launches()[0].thread_id.clone();
         let workbench = s.workbench.clone();
-        let stop = tokio::spawn(async move { AccountStop::begin(&workbench, LIMIT).await });
+        let stop = nexus_task::spawn(async move { AccountStop::begin(&workbench, LIMIT).await });
         tokio::time::sleep(Duration::from_millis(100)).await;
         gate.add_permits(1);
         let stop = stop.await.expect("stopped");

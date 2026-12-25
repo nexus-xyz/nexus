@@ -514,7 +514,7 @@ async fn stuck(name: &str) -> Stuck {
     .await;
     let again = root.join("again");
     std::fs::create_dir(&again).expect("folder");
-    let comes_again = tokio::process::Command::new("sh")
+    let comes_again = nexus_workbench::process::async_command("sh")
         .args(["-c", r#"while [ -d "$1" ]; do env "$2" sleep 1; done"#, "sh"])
         .arg(&again)
         .arg(format!("{RUN_VAR}={run}"))
