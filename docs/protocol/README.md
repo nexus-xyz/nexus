@@ -841,6 +841,7 @@ It is internal and owner-only.
   - When the server goes on by itself, such as after a crash or at a limit's reset, the held messages follow that turn.
 - `hold` is a person's own hold on one message, such as during an edit. `held: false` ends it.
   A new message, or `sendNow` on another message, keeps it.
+  So does the end of a turn or of the agent's process, a restart, and a server that goes on by itself.
   On a message that a stop or a failure held, `held: false` lets that one go on some servers, and does nothing on others.
   So an app goes on with `sendNow`, and does not `hold` a message that is `held` already.
 - When the server cannot start a message, such as at a limit, the message is `held` and its `error` says why.
