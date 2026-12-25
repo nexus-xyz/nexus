@@ -130,68 +130,6 @@ pub(super) fn names(
     names
 }
 
-/// The commands that a shell has built in, so that no file of the folder can stand in for them.
-const BUILT_IN: [&str; 2] = ["echo", "exit"];
-
-/// The programs that only read or print. A shell on Windows can take one of the same name from the folder it is in.
-const READS: [&str; 9] = ["cat", "date", "head", "ls", "printf", "pwd", "sleep", "tail", "wc"];
-
-/// The rules of Claude Code's own tools that start no command.
-const NO_COMMAND: [&str; 9] = [
-    "Read",
-    "Edit",
-    "Write",
-    "MultiEdit",
-    "NotebookEdit",
-    "Glob",
-    "Grep",
-    "WebFetch",
-    "WebSearch",
-];
-
-/// Whether `exact` alone says all that the thing runs. A program can run other files of the project (`npm run x`), and so
-/// can a script. So this knows the few that do not, and says no to everything else.
-pub(super) fn covers_all(kind: Kind, exact: &Value) -> bool {
-    match (kind, exact.as_array().map(Vec::as_slice)) {
-        (Kind::Allow, Some([Value::String(name), Value::String(rule)])) => match name.as_str() {
-            "permissions.allow" => {
-                let (tool, content) = rule.split_once('(').unwrap_or((rule, ""));
-                let content = content.strip_suffix(')').unwrap_or(content);
-                NO_COMMAND.contains(&tool) || (tool == "Bash" && only_prints(content))
-            }
-            "permissions.additionalDirectories" => true,
-            _ => false,
-        },
-        (Kind::Hook, Some([_, _, Value::Object(hook)])) => {
-            let known = ["command", "timeout", "type"];
-            let command = hook.get("command").and_then(Value::as_str);
-            hook.get("type").is_none_or(|kind| kind == "command")
-                && hook.keys().all(|key| known.contains(&key.as_str()))
-                && command.is_some_and(only_prints)
-        }
-        (Kind::Server, Some([_, Value::Object(server)])) => {
-            let known = ["headers", "type", "url"];
-            server.get("url").is_some_and(Value::is_string) && server.keys().all(|key| known.contains(&key.as_str()))
-        }
-        _ => false,
-    }
-}
-
-/// Whether each command in the line is one of [`BUILT_IN`] or [`READS`], with nothing that a shell works out itself.
-fn only_prints(line: &str) -> bool {
-    let line = line.strip_suffix(":*").unwrap_or(line);
-    let program = |part: &str| {
-        let first = part.split_whitespace().next().unwrap_or_default();
-        BUILT_IN.contains(&first) || (cfg!(not(windows)) && READS.contains(&first))
-    };
-    !line.contains(|c: char| "$`%(){}<>^\\".contains(c))
-        && line
-            .split([';', '|', '&', '\n', '\r'])
-            .filter(|part| !part.is_empty())
-            .all(program)
-        && !line.trim().is_empty()
-}
-
 /// The command lines in `value`: each text, and the texts of a list or of a server's fields as the one line they are.
 pub(super) fn commands(value: &Value) -> Vec<String> {
     let mut found = Vec::new();

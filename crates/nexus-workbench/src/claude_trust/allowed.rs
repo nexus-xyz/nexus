@@ -1,19 +1,18 @@
-//! What the person allowed in each repository, by exact content ([`super::things`]), and what is new.
+//! What the person allowed in each project's folder, by exact content ([`super::things`]), and what is new.
 //!
-//! A trusted repository's settings load, but one thing that runs by itself stays off until it is allowed. It is allowed
-//! when one of these holds:
+//! A trusted project's settings load, but one thing that runs by itself stays off until it is allowed. It is allowed when
+//! one of these holds:
 //!
-//! - The person allowed exactly this content in this repository, on this computer.
-//! - It was in the project's own folder when the person trusted the project. An answer from before Nexus kept this list
-//!   takes in what the folder has when a session first starts there, for that folder only. A yes for another copy takes
-//!   in nothing.
+//! - The person allowed exactly this content in this folder, on this computer.
+//! - It was in the project's own folder when the person trusted the project, or when Nexus cloned it. An answer from
+//!   before Nexus kept this list takes in what the folder has when a session first starts there.
 //! - It is on the repository's main branch, as the remote itself says it ([`super::main_branch`]).
 //!
-//! A folder can claim to be a copy. So while nothing shows that it is one ([`Workbench::confirmed_trust`]), a yes from
-//! elsewhere counts there only for a thing whose id covers all that it runs ([`Thing::covered`]). The rest waits for the
-//! person, or for the proof.
+//! This comes on top of the person's yes and never replaces it: in a folder without one, nothing here counts. It finds
+//! what it can, and no text may promise more.
 //!
-//! A thing the person keeps off stays off, and does not ask again. What cannot be read has no id, so nothing allows it.
+//! A thing the person keeps off stays off, in every copy, and does not ask again. What cannot be read has no id, so
+//! nothing allows it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -64,17 +63,8 @@ pub(crate) fn leaves_out_one(agent: SessionAgent) -> bool {
     agent == SessionAgent::Claude
 }
 
-/// Where a yes to a project as it is counts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Copies {
-    /// In every copy of the repository: the person answered the question about it.
-    All,
-    /// In this folder: the person picked it, or answered before Nexus asked about single things.
-    This,
-}
-
 /// Allows what the project's own folder has now, but for what the person keeps off: this yes does not name it.
-pub(super) fn adopt(store: &Store, repository: &Repository, root: &Path, copies: Copies) -> Result<()> {
+pub(super) fn adopt(store: &Store, repository: &Repository, root: &Path) -> Result<()> {
     let things: BTreeSet<String> = AGENTS
         .iter()
         .flat_map(|agent| things_of(*agent, root, root))
@@ -82,22 +72,8 @@ pub(super) fn adopt(store: &Store, repository: &Repository, root: &Path, copies:
         .collect();
     let known = store.trust_answers(repository)?;
     let new = things.iter().filter(|id| !known.contains_key(*id)).map(String::as_str);
-    match copies {
-        Copies::All => store.answer_things(repository, new, true)?,
-        Copies::This => store.allow_things_here(repository, new)?,
-    }
+    store.answer_things(repository, new, true)?;
     store.set_adopted(root)
-}
-
-/// The answers that count for `things` of the project's folder, which is `confirmed` as a copy of `repository` or not.
-pub(crate) fn that_count(store: &Store, repository: &Repository, confirmed: bool, things: &[Thing]) -> Result<Answers> {
-    let mut answers = store.trust_answers(repository)?;
-    if !confirmed {
-        let here = store.things_allowed_here(repository)?;
-        let covered = |id: &String| things.iter().any(|thing| thing.id == *id && thing.covered);
-        answers.retain(|id, allowed| !*allowed || here.contains(id) || covered(id));
-    }
-    Ok(answers)
 }
 
 /// The answers for a session of `agent` in `folder` of a trusted `project`. With `ask_remote`, a thing nobody answered
@@ -112,22 +88,19 @@ pub(crate) fn answers(
     let root = Path::new(&project.path);
     let repository = Repository::of(root);
     let scope = workbench.config().scope;
-    let things = things_of(agent, root, folder);
-    let confirmed = workbench.confirmed_trust(&project.id)? == Some(true);
     let (known, proves) = {
         let store = workbench.store();
         // A yes from before this list, also when there is nothing to take in: what comes later is new.
-        if !store.adopted(root)? && store.trusted_itself(&project.id, &repository)? {
-            adopt(&store, &repository, root, Copies::This)?;
+        if !store.adopted(root)? && store.trusted_itself(&project.id)? {
+            adopt(&store, &repository, root)?;
         }
         (
-            that_count(&store, &repository, confirmed, &things)?,
+            store.trust_answers(&repository)?,
             store.remote_trusted(&repository, &scope)?,
         )
     };
-    // What the main branch runs says nothing about the other files of a folder that is not confirmed.
-    let new = things.iter().filter(|thing| thing.is_new(&known));
-    let new: Vec<&Thing> = new.filter(|thing| confirmed || thing.covered).collect();
+    let things = things_of(agent, root, folder);
+    let new: Vec<&Thing> = things.iter().filter(|thing| thing.is_new(&known)).collect();
     if new.is_empty() || !ask_remote || !proves {
         return Ok(known);
     }
@@ -138,7 +111,7 @@ pub(crate) fn answers(
     let new = new.iter().map(|thing| thing.id.as_str());
     let store = workbench.store();
     store.answer_things(&repository, new.filter(|id| on_main.contains(*id)), true)?;
-    that_count(&store, &repository, confirmed, &things)
+    store.trust_answers(&repository)
 }
 
 /// The rules of an "Always allow in this project" that a person is about to pick. Claude Code writes them into the
@@ -226,4 +199,4 @@ pub(crate) fn of_folder(agent: SessionAgent, root: &Path) -> Answers {
 
 #[cfg(test)]
 #[path = "allowed_tests.rs"]
-mod tests;
+pub(super) mod tests;

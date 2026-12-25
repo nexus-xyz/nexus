@@ -198,14 +198,15 @@ Local engine:
   file and an `id`. One with no `allowed` is new, and it stays off until the person answers. The rest loads.
   - `answerProjectTrust` keeps the person's answer. `trusted` says whether the project's settings load at all.
     `allow` and `keepOff` name single things. Send only ids that the person saw.
-  - `unconfirmed` says that the yes comes from another copy or from the organization, not from this folder.
-    The project's text loads, but its sessions start no other sessions. An answer with `trusted: true` confirms it.
-    Until then, a command that can run other files of the project has no `allowed` here, even if another copy has a yes
-    for it. `trusted: true` also makes the other copies' answers count here.
+  - A yes is for the project's folder and its worktrees, not for another copy of the repository. A no and `keepOff` are
+    for every copy. `byOrganization` says that nobody was asked: Nexus made the clone itself, of a repository of the
+    person's organization.
+  - `textWaits` counts the skills, subagents and commands that run nothing, but load only after a yes. Show the question
+    also when only this is there.
   - An `id` names exact content. If one is not in the folder any more, the engine keeps nothing and answers
     `invalid_request` with the argument's name. Read again, and ask again.
   - Name a `session` to look in its folder: a worktree or a branch can have something new.
-  - The answer counts for the repository, from the next start of an agent. An app that Gateway relays gets
+  - The answer counts from the next start of an agent. An app that Gateway relays gets
     `unknown_call`, and no agent tool has these operations.
 - With `folders`, that app also shows the folders of the engine's computer with `listFolders`, for the person who looks
   for one to add. It reads names, branches and projects, and no file's content.

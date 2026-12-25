@@ -74,14 +74,16 @@ fn repository() -> PathBuf {
 }
 
 #[test]
-fn a_worktree_and_a_subfolder_are_the_main_checkouts_repository() {
+fn a_worktree_is_the_main_checkouts_repository_and_a_subfolder_has_its_own_place_in_it() {
     let dir = repository();
     std::fs::create_dir_all(dir.join("tree/sub")).expect("a folder");
     let main = Repository::of(&dir.join("app"));
     assert_eq!(main.folder, dir.join("app").display().to_string());
     assert_eq!(main.remote.as_deref(), Some("github.com/acme/app"));
     assert_eq!(Repository::of(&dir.join("tree")), main);
-    assert_eq!(Repository::of(&dir.join("tree/sub")), main);
+    let sub = Repository::of(&dir.join("tree/sub"));
+    assert_eq!(sub.folder, dir.join("app").join("sub").display().to_string());
+    assert_eq!(sub.remote, main.remote);
     std::fs::remove_dir_all(dir).ok();
 }
 

@@ -185,47 +185,9 @@ async fn a_session_shows_what_is_new_in_its_folder_and_a_review_takes_no_answer(
     assert_eq!(refused, Err(("invalid_request".into(), "session".into())));
 }
 
-/// A folder names its remote itself, so the yes of another copy is not yet one for this folder.
+/// A folder names its remote itself, so a yes is for its own folder. A no is for every copy.
 #[tokio::test]
-async fn another_copy_says_that_it_is_unconfirmed_until_the_person_answers_there() {
-    let (one, two) = (
-        tempfile::tempdir().expect("a folder"),
-        tempfile::tempdir().expect("a folder"),
-    );
-    for copy in [&one, &two] {
-        write(copy.path(), ".git/HEAD", "ref: refs/heads/main");
-        // An address that does not prove who answers: nobody asks it.
-        let remote = "[remote \"origin\"]\n\turl = http://github.invalid/acme/app\n";
-        write(copy.path(), ".git/config", remote);
-    }
-    write(two.path(), ".claude/settings.json", hook("other"));
-    let (server, first) = service(one.path(), true).await;
-    let second = server.api.workbench().add_project(two.path()).expect("a project").id;
-    assert_eq!(
-        get(&server, json!({"project": first})).await["unconfirmed"],
-        Value::Null
-    );
-    let asked = get(&server, json!({"project": second})).await;
-    assert_eq!(
-        (&asked["state"], &asked["unconfirmed"]),
-        (&json!("trusted"), &json!(true))
-    );
-    assert_eq!(thing(&asked, "other")["allowed"], Value::Null);
-    let yes = json!({"project": second, "trusted": true});
-    let said = call(&server, Peer::Local, "answerProjectTrust", yes)
-        .await
-        .expect("kept");
-    assert_eq!(said["unconfirmed"], Value::Null);
-    assert_eq!(
-        thing(&said, "other")["allowed"],
-        Value::Null,
-        "this yes does not name it"
-    );
-}
-
-/// `npm run x` can run something else in each folder, so the yes of another copy does not show as one here.
-#[tokio::test]
-async fn a_command_that_runs_other_files_is_new_in_another_copy() {
+async fn a_yes_is_for_its_folder_and_a_no_for_every_copy() {
     let (one, two) = (
         tempfile::tempdir().expect("a folder"),
         tempfile::tempdir().expect("a folder"),
@@ -238,20 +200,43 @@ async fn a_command_that_runs_other_files_is_new_in_another_copy() {
     }
     let (server, first) = service(one.path(), true).await;
     let second = server.api.workbench().add_project(two.path()).expect("a project").id;
-    let id = thing(&get(&server, json!({"project": first})).await, "npm run x")["id"].clone();
-    let allow = async |project: &str| {
-        let args = json!({"project": project, "allow": [id]});
-        let said = call(&server, Peer::Local, "answerProjectTrust", args).await;
-        thing(&said.expect("kept"), "npm run x")["allowed"].clone()
-    };
-    assert_eq!(allow(&first).await, json!(true));
+    let state = async |project: &str| get(&server, json!({"project": project})).await["state"].clone();
+    assert_eq!(state(&first).await, "trusted");
     let asked = get(&server, json!({"project": second})).await;
+    assert_eq!(asked["state"], "unanswered");
     assert_eq!(thing(&asked, "npm run x")["allowed"], Value::Null);
+
+    let no = json!({"project": second, "trusted": false});
+    call(&server, Peer::Local, "answerProjectTrust", no)
+        .await
+        .expect("kept");
     assert_eq!(
-        allow(&second).await,
-        json!(true),
-        "the person allowed it in this folder"
+        (state(&first).await, state(&second).await),
+        ("keptOff".into(), "keptOff".into())
     );
+}
+
+/// Without a yes Nexus passes plain skills itself. The answer counts those that it cannot pass.
+#[tokio::test]
+async fn text_that_waits_for_the_yes_is_counted_until_then() {
+    let root = tempfile::tempdir().expect("a folder");
+    let skill = |name: &str, more: &str| format!("---\nname: {name}\ndescription: d\n{more}---\nText.\n");
+    write(root.path(), ".claude/skills/plain/SKILL.md", skill("plain", ""));
+    let (server, project) = service(root.path(), false).await;
+    let asked = get(&server, json!({"project": project})).await;
+    assert_eq!((&asked["things"], &asked["textWaits"]), (&json!([]), &Value::Null));
+    write(
+        root.path(),
+        ".claude/skills/long/SKILL.md",
+        skill("long", "") + &"x".repeat(70_000),
+    );
+    let asked = get(&server, json!({"project": project})).await;
+    assert_eq!((&asked["things"], &asked["textWaits"]), (&json!([]), &json!(1)));
+    let yes = json!({"project": project, "trusted": true});
+    let said = call(&server, Peer::Local, "answerProjectTrust", yes)
+        .await
+        .expect("kept");
+    assert_eq!(said["textWaits"], Value::Null);
 }
 
 /// Another device of the person's, through Gateway, trusts nothing on this computer: over no protocol, for no project.

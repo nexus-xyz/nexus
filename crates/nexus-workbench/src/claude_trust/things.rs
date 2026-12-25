@@ -11,8 +11,7 @@
 //!
 //! A thing's id says exactly what runs: its kind, its text, and the content of each file of the project that the text
 //! names (`./setup.sh`, [`super::followed`]). It does not follow such a file further: a script that calls another one, or
-//! `npm run x`, keeps its id when that other file changes. So such a thing needs a yes for its own folder
-//! ([`super::allowed`]).
+//! `npm run x`, keeps its id when that other file changes. So a yes counts in its own folder only ([`super::allowed`]).
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -55,9 +54,6 @@ pub struct Thing {
     pub file: String,
     /// The files of the project that `text` names, from the folder it runs in.
     pub names: Vec<String>,
-    /// Whether the id covers all that runs ([`followed::covers_all`]). If not, the same id can run something else in
-    /// another folder.
-    pub covered: bool,
 }
 
 impl Thing {
@@ -128,7 +124,6 @@ impl<'a> Source<'a> {
             text: readable(text),
             file: readable(&self.file),
             names: names.into_iter().collect(),
-            covered: followed::covers_all(kind, exact),
         }
     }
 
@@ -140,7 +135,6 @@ impl<'a> Source<'a> {
             text: "Nexus cannot read this file or folder".into(),
             file: readable(&self.file),
             names: Vec::new(),
-            covered: false,
         }
     }
 
@@ -290,6 +284,27 @@ fn header(text: &str, plain_keys: &[&str]) -> Vec<String> {
     // Nobody can say what the agent makes of it.
     found.push("a header that does not end".into());
     found
+}
+
+/// The value of `key` above `text`, on one line and without its quotes.
+pub(crate) fn header_value(text: &str, key: &str) -> Option<String> {
+    let body = text.trim_start_matches('\u{feff}').trim_start();
+    let mut lines = body.split(['\n', '\r']);
+    lines.next().filter(|line| line.starts_with("---"))?;
+    let named = |line: &&str| line.split_once(':').is_some_and(|(name, _)| name.trim_end() == key);
+    let line = lines.take_while(|line| line.trim_end() != "---").find(named)?;
+    let whole = field(line, body);
+    let (_, value) = whole.split_once(':')?;
+    let words: Vec<&str> = value.split_whitespace().collect();
+    let words = match words.split_first() {
+        // YAML's ways to start a longer text.
+        Some((first, rest)) if [">", ">-", ">+", "|", "|-", "|+"].contains(first) => rest.join(" "),
+        _ => words.join(" "),
+    };
+    let bare = ['"', '\'']
+        .iter()
+        .find_map(|quote| words.strip_prefix(*quote)?.strip_suffix(*quote));
+    Some(bare.unwrap_or(&words).to_string())
 }
 
 /// The commands in `text` that run as it loads, whole. Claude Code and OpenCode both write one with an exclamation mark

@@ -39,19 +39,20 @@ pub struct AnswerProjectTrustArgs {
 }
 
 /// What a folder of the project runs by itself, and what the person said of it. An answer counts from the next start of
-/// an agent, in every copy and worktree of the repository on this computer.
+/// an agent. A yes is for this folder and its worktrees. A no and `keepOff` are for every copy of the repository on this
+/// computer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectTrust {
     pub project: String,
     pub state: TrustState,
-    /// Nobody was asked: the repository is one of a project of the person's organization.
+    /// Nobody was asked: Nexus made this clone itself, of a repository of the person's organization.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_organization: bool,
-    /// The yes is for another copy of the repository, or from the organization, and the engine did not see yet that this
-    /// folder is a copy of it. Its text loads, but its sessions start no others until the person sends `trusted`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub unconfirmed: bool,
+    /// How many skills, subagents and commands run nothing by themselves, but load only after a yes. Nexus passes the
+    /// others before that. Only with `unanswered`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub text_waits: u32,
     /// What it runs by itself. Those that wait for an answer come first.
     pub things: Vec<TrustThing>,
     /// How many more there are than `things` has.
@@ -70,7 +71,7 @@ fn is_zero(count: &u32) -> bool {
 open_enum! {
     /// Whether the repository's own settings load.
     pub enum TrustState {
-        /// The person has to say. Until then only text loads, and nothing when something would run by itself.
+        /// The person has to say. Until then the agent reads none of the project's settings, and Nexus passes text only.
         Unanswered = "unanswered",
         /// They load, but for the things that are not allowed.
         Trusted = "trusted",

@@ -106,9 +106,11 @@ fn walk(dir: &Path, depth: u8, files: &mut Vec<PathBuf>) {
     };
     entries.sort();
     for path in entries {
-        if path
-            .file_name()
-            .is_some_and(|name| WRITTEN.iter().any(|written| name == *written))
+        // Only right in `.opencode/`: OpenCode reads an agent or a skill below a folder with one of these names.
+        if depth == 0
+            && path
+                .file_name()
+                .is_some_and(|name| WRITTEN.iter().any(|written| name == *written))
         {
             continue;
         }
@@ -140,7 +142,8 @@ fn file(dot: &Path, path: &Path, source: &Source, found: &mut Vec<Thing>) {
             ..source.unread()
         });
     };
-    if CODE.contains(&top) {
+    // A disk may take `Plugin` for `plugin`.
+    if CODE.iter().any(|code| top.eq_ignore_ascii_case(code)) {
         found.push(source.whole(Kind::Plugin, "Code that runs inside OpenCode", &bytes));
         return;
     }

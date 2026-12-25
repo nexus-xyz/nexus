@@ -14,6 +14,7 @@ use super::{Found, Problem};
 use crate::Workbench;
 use crate::claude_trust::allowed::{self, AGENTS, Answers, leaves_out_one, things_of};
 use crate::claude_trust::repository::Repository;
+use crate::claude_trust::text_that_waits;
 use crate::claude_trust::things::{Kind, Thing};
 use crate::event::{Project, SessionAgent};
 
@@ -130,11 +131,7 @@ fn trust_of(workbench: &Workbench, asked: &Asked, ask_remote: bool) -> Found<Pro
     }
     let repository = Repository::of(Path::new(&asked.project.path));
     let found = found(asked);
-    let confirmed = workbench.confirmed_trust(id).map_err(Problem::failed)? == Some(true);
-    let known = {
-        let things: Vec<Thing> = found.iter().map(|(_, thing)| thing.clone()).collect();
-        allowed::that_count(&workbench.store(), &repository, confirmed, &things).map_err(Problem::failed)?
-    };
+    let known = workbench.store().trust_answers(&repository).map_err(Problem::failed)?;
     let mut all_or_nothing: Vec<String> = found
         .iter()
         .filter(|(agent, _)| !leaves_out_one(*agent))
@@ -147,7 +144,10 @@ fn trust_of(workbench: &Workbench, asked: &Asked, ask_remote: bool) -> Found<Pro
     Ok(ProjectTrust {
         project: id.clone(),
         by_organization: trusted == Some(true) && said.is_none(),
-        unconfirmed: trusted == Some(true) && !confirmed,
+        text_waits: match state {
+            TrustState::Unanswered => text_that_waits(&asked.folder),
+            _ => 0,
+        },
         state,
         things,
         more: u32::try_from(more).unwrap_or(u32::MAX),

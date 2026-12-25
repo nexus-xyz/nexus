@@ -1685,18 +1685,19 @@ export type ProjectSettings = {
 
 /**
  * What a folder of the project runs by itself, and what the person said of it. An answer counts from the next start of
- * an agent, in every copy and worktree of the repository on this computer.
+ * an agent. A yes is for this folder and its worktrees. A no and `keepOff` are for every copy of the repository on this
+ * computer.
  */
 export type ProjectTrust = {
   project: string;
   state: TrustState;
-  /** Nobody was asked: the repository is one of a project of the person's organization. */
+  /** Nobody was asked: Nexus made this clone itself, of a repository of the person's organization. */
   byOrganization?: boolean;
   /**
-   * The yes is for another copy of the repository, or from the organization, and the engine did not see yet that this
-   * folder is a copy of it. Its text loads, but its sessions start no others until the person sends `trusted`.
+   * How many skills, subagents and commands run nothing by themselves, but load only after a yes. Nexus passes the
+   * others before that. Only with `unanswered`.
    */
-  unconfirmed?: boolean;
+  textWaits?: number;
   /** What it runs by itself. Those that wait for an answer come first. */
   things: TrustThing[];
   /** How many more there are than `things` has. */

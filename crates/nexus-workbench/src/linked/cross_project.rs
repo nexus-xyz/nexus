@@ -176,11 +176,7 @@ impl Workbench {
         if stays_in_root(caller_project, project, root_project) {
             return Ok(());
         }
-        let trusted = self.confirmed_trust(&project.id)? == Some(true);
-        if !trusted {
-            // No session started there yet, so nobody looked. The next call finds the answer.
-            self.look_for_proof_beside(project);
-        }
+        let trusted = self.project_trust(&project.id)? == Some(true);
         project_verdict(caller_project, project, root_project, cross_project, trusted)
     }
 

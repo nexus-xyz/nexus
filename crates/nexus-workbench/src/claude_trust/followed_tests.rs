@@ -78,41 +78,6 @@ fn a_command_that_cannot_be_followed_brings_the_hooks_folder() {
 }
 
 #[test]
-fn only_a_command_that_runs_no_other_file_is_covered() {
-    let hook = |command: &str| {
-        covers_all(
-            Kind::Hook,
-            &json!(["Stop", {}, {"type": "command", "command": command}]),
-        )
-    };
-    let rule = |rule: &str| covers_all(Kind::Allow, &json!(["permissions.allow", rule]));
-    for covered in ["echo done", "echo a; exit 2"] {
-        assert!(hook(covered), "{covered}");
-    }
-    for open in [
-        "npm run x",
-        "make",
-        "./x.sh",
-        "echo a && npm test",
-        "echo a\nnpm test",
-        "echo $(npm test)",
-        "echo a > .git/hooks/x",
-        "PATH=. ls",
-        "",
-    ] {
-        assert!(!hook(open), "{open}");
-    }
-    assert!(rule("WebSearch") && rule("Read(src/**)") && rule("Bash(echo:*)"));
-    assert!(!rule("Bash(npm run x)") && !rule("Bash") && !rule("Bash(*)") && !rule("Future(x)"));
-    let server = |server: Value| covers_all(Kind::Server, &json!(["s", server]));
-    assert!(server(json!({"type": "http", "url": "https://x"})));
-    assert!(!server(json!({"url": "https://x", "headersHelper": "./x"})));
-    assert!(!server(json!({"command": "echo"})));
-    assert!(!covers_all(Kind::Setting, &json!(["env.PATH", "./bin"])));
-    assert!(!covers_all(Kind::Skill, &json!(["echo", "digest"])));
-}
-
-#[test]
 fn a_script_above_the_projects_folder_counts_too() {
     let dir = folder(&[".git/HEAD", "h/x.sh", "sub/readme"]);
     let command = json!("$(git rev-parse --show-toplevel)/h/x.sh");

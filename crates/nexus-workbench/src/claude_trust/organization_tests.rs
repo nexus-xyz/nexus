@@ -2,6 +2,15 @@ use serde_json::json;
 
 use super::*;
 
+fn names(projects: &Value, linked: &Value) -> Option<Vec<(String, String)>> {
+    let listed = listed(projects, linked)?.into_iter();
+    Some(listed.map(|one| (one.number, one.name)).collect())
+}
+
+fn one(number: &str, name: &str) -> (String, String) {
+    (number.into(), name.into())
+}
+
 /// Acme connected its own GitHub account, and nothing else.
 fn linked() -> Value {
     json!({
@@ -35,10 +44,7 @@ fn only_the_organizations_open_projects_count() {
     ]});
     assert_eq!(
         names(&list, &linked()),
-        Some(vec![
-            "github.com/acme/app".to_string(),
-            "github.com/acme/site".to_string()
-        ])
+        Some(vec![one("1", "github.com/acme/app"), one("2", "github.com/acme/site")])
     );
 }
 
@@ -73,7 +79,7 @@ fn a_renamed_repository_counts_under_its_name_of_today_only() {
     let list = project(json!([repository(4, "acme/old-name")]));
     assert_eq!(
         names(&list, &linked()),
-        Some(vec!["github.com/acme/new-name".to_string()])
+        Some(vec![one("4", "github.com/acme/new-name")])
     );
 }
 
@@ -88,4 +94,58 @@ fn an_answer_that_is_no_list_says_nothing() {
         names(&list, &json!({"installations": [], "repositories": []})),
         Some(vec![])
     );
+}
+
+/// Nexus writes a clone down only when every address it could have used is that repository of the organization.
+#[test]
+fn a_new_clone_counts_only_with_the_addresses_of_the_organizations_repository() {
+    use super::super::allowed::tests::copies::{clone, off, workbench};
+
+    let list = [Listed {
+        number: "1".into(),
+        name: "github.com/acme/app".into(),
+    }];
+    let urls = |urls: &[&str]| -> Vec<String> { urls.iter().map(ToString::to_string).collect() };
+    let workbench = workbench();
+    let set = |list: &[Listed]| workbench.store().set_organization_repositories("gateway|acme", list);
+    set(&list).expect("saved");
+    for (remote, urls) in [
+        ("acme/app", urls(&[])),
+        ("acme/app", urls(&["http://github.com/acme/app"])),
+        (
+            "acme/app",
+            urls(&["git@github.com:acme/app.git", "https://github.com/stranger/app"]),
+        ),
+        ("stranger/app", urls(&["https://github.com/acme/app"])),
+        ("stranger/app", urls(&["https://github.com/stranger/app"])),
+    ] {
+        let project = clone(&workbench, remote, Some("npm run x"));
+        assert_eq!(
+            trust_own_clone(&workbench, &project, &urls),
+            Ok(false),
+            "{remote} {urls:?}"
+        );
+        assert_eq!(workbench.project_trust(&project.id), Ok(None));
+    }
+    let app = urls(&["git@github.com:acme/app.git", "https://github.com/acme/app.git"]);
+    let project = clone(&workbench, "acme/app", Some("npm run x"));
+    assert_eq!(trust_own_clone(&workbench, &project, &app), Ok(true));
+    assert_eq!(workbench.project_trust(&project.id), Ok(Some(true)));
+    assert_eq!(
+        off(&workbench, &project),
+        Vec::<String>::new(),
+        "what it came with is on"
+    );
+    // Git goes to another place than the address says, by the settings of this computer.
+    let moved = clone(&workbench, "acme/app", None);
+    let config = std::path::Path::new(&moved.path).join(".git/config");
+    let more = "[url \"https://example.com/\"]\n\tinsteadOf = https://github.com/\n";
+    let text = std::fs::read_to_string(&config).expect("read");
+    std::fs::write(&config, text + more).expect("written");
+    assert_eq!(trust_own_clone(&workbench, &moved, &app), Ok(false));
+    // An earlier "Don't trust" stays, also for a new clone.
+    workbench.set_claude_trust(&project.id, false).expect("no");
+    let again = clone(&workbench, "acme/app", None);
+    assert_eq!(trust_own_clone(&workbench, &again, &app), Ok(false));
+    assert_eq!(workbench.project_trust(&again.id), Ok(Some(false)));
 }

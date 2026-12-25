@@ -178,7 +178,6 @@ fn the_switch_for_all_hooks_waits_for_the_person() {
     )]);
     let found = things(&dir);
     assert_eq!((found.len(), found[0].text.as_str()), (1, "disableAllHooks: true"));
-    assert!(!found[0].covered, "a yes for another copy does not count for it");
     let kept = kept_settings(&Places::of(&dir), &mut |_| false);
     assert_eq!(Value::Object(kept[0].clone()), json!({"language": "fr"}));
     std::fs::remove_dir_all(dir).ok();
