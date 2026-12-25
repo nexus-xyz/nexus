@@ -735,6 +735,29 @@ impl Reader {
         })
     }
 
+    /// Whether the session's agent ever worked in it: it said or did something, ended a turn itself, or was started
+    /// again on its conversation. A process that was only started does not count, nor does a turn that Nexus ended for
+    /// it. A switch to another agent begins anew.
+    pub(crate) fn agent_worked(&self, thread_id: &str) -> Result<bool> {
+        self.with(|db| {
+            db.prepare_cached(
+                "select exists (
+                    select 1 from events where thread_id = ?1
+                    and (json_extract(body, '$.kind') in ('text', 'thinking', 'tool')
+                        or (json_extract(body, '$.kind') = 'turnEnd' and json_extract(body, '$.costUsd') is not null)
+                        or (json_extract(body, '$.kind') = 'session' and json_extract(body, '$.resumed')))
+                    and seq > (
+                        select coalesce(max(seq), 0) from events
+                        where thread_id = ?1 and json_extract(body, '$.kind') = 'agentSwitched'
+                    )
+                )",
+            )
+            .map_err(sql)?
+            .query_row([thread_id], |row| row.get(0))
+            .map_err(sql)
+        })
+    }
+
     /// The session's last two `TurnEnd` events, newest first.
     pub fn last_turn_ends(&self, thread_id: &str) -> Result<Vec<StoredEvent>> {
         self.turn_ends_through(thread_id, i64::MAX)
