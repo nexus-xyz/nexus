@@ -110,21 +110,48 @@ async fn what_waits_on_gateway_shows_and_is_changed_there() {
     assert_eq!(gone.await.expect("an answer"), Err(LEFT.to_owned()));
 }
 
-/// The app closed in the middle of a rewrite: the first list it reads again lets the message go. A later hold is not
-/// this app's to end.
+/// A message that waits, held by `by`. None: the server does not say who holds it.
+fn held_by(turn: &str, by: Option<&str>) -> Value {
+    let mut held = waits(turn, turn, true);
+    if let Some(by) = by {
+        held["heldBy"] = json!(by);
+    }
+    held
+}
+
+/// Whether the window shows message `seq` as paused.
+fn paused(machines: &Machines, machine: &str, seq: i64) -> bool {
+    let read = machines.transcript(machine, "t1", false).expect("a page");
+    read.expect("a transcript").queue.is_held(seq)
+}
+
+/// What the app changes on the server with no act of the person.
+async fn unasked(side: &mut ServerSide) -> Option<String> {
+    let wait = std::time::Duration::from_millis(100);
+    tokio::time::timeout(wait, side.receive()).await.ok().flatten()
+}
+
+/// The app starts, and opens a session where Stop, or the person on another device, holds a message back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_hold_that_nobody_ends_is_let_go() {
-    let machines = opened("queue2");
-    let (_client, mut connections) = connect(&machines);
-    machines.transcript("queue2", "t1", false);
-    let mut side = watched(&mut connections, 2).await;
-    live_with(&side, &json!([waits("tu_1", "One", true)]));
-    let let_go = changed(&mut side).await;
-    assert_eq!(let_go, (json!("tu_1"), json!({"kind": "hold", "held": false})));
-    queue(&side, &json!([waits("tu_1", "One", true), waits("tu_2", "Two", true)]));
-    until("the queue", || shown(&machines, "queue2").len() == 2).await;
-    let more = tokio::time::timeout(std::time::Duration::from_millis(100), side.receive()).await;
-    assert!(more.is_err(), "{more:?}");
+async fn a_message_that_the_app_did_not_hold_stays_held_after_a_start() {
+    let mut sent = Vec::new();
+    let holders = [
+        ("start1", Some("engine")),
+        ("start2", Some("person")),
+        ("start3", Some("someone")),
+        ("start4", None),
+    ];
+    for (machine, by) in holders {
+        let machines = opened(machine);
+        let (_client, mut connections) = connect(&machines);
+        machines.transcript(machine, "t1", false);
+        let mut side = watched(&mut connections, 2).await;
+        live_with(&side, &json!([held_by("tu_1", by)]));
+        until("the queue", || shown(&machines, machine).len() == 1).await;
+        assert!(paused(&machines, machine, -1), "held by {by:?}");
+        sent.extend(unasked(&mut side).await.map(|call| (by, call)));
+    }
+    assert!(sent.is_empty(), "{sent:?}");
 }
 
 /// A message for the turn that runs waits for a moment on the server, then goes into that turn. A server that does not
