@@ -266,6 +266,11 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
 pub const ACTIVE_NOTE: &str = "New Claude sessions start on the Active account. Open sessions keep their \
                                       account until it reaches its limits, then continue on the Active account.";
 
+/// The same line while "Switch accounts near a limit" is off: no open session moves, so it says what the person can do.
+pub const STAYS_NOTE: &str = "New Claude sessions start on the Active account. Open sessions keep their account. When \
+                              its limit is used up, wait for the reset, or pick another account for that session in \
+                              its usage gauge.";
+
 /// One check's readings so far. A check sends one before any login answers, then one each time a login answers.
 pub struct Progress {
     /// Every login the check probes, in the order the page lists them.
@@ -1362,9 +1367,9 @@ mod probe_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        ACTIVE_NOTE, Limit, PlanUsage, Progress, SessionAgent, duplicates, fold_key, folds, groups, limit_label,
-        login_command, plan_name, plan_payer, plans, resets_in, row_folds, starts_open, tightest, used_pct,
-        window_label,
+        ACTIVE_NOTE, Limit, PlanUsage, Progress, STAYS_NOTE, SessionAgent, duplicates, fold_key, folds, groups,
+        limit_label, login_command, plan_name, plan_payer, plans, resets_in, row_folds, starts_open, tightest,
+        used_pct, window_label,
     };
 
     #[gpui_kit::test]
@@ -1624,6 +1629,12 @@ mod tests {
     fn says_when_open_sessions_move_to_the_active_account() {
         assert!(ACTIVE_NOTE.starts_with("New Claude sessions start on the Active account."));
         assert!(ACTIVE_NOTE.contains("Open sessions keep their account until it reaches its limits"));
+    }
+
+    #[test]
+    fn says_what_to_do_at_a_limit_when_no_session_moves() {
+        assert!(STAYS_NOTE.contains("Open sessions keep their account."));
+        assert!(STAYS_NOTE.contains("wait for the reset, or pick another account for that session"));
     }
 
     #[test]
