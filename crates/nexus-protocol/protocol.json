@@ -12533,6 +12533,10 @@
           "type": "boolean",
           "description": "It is off the disk. The session can be read, and runs no more."
         },
+        "borrowed": {
+          "type": "boolean",
+          "description": "Another app made the folder and its branch, so they stay when the session goes. `changeSessionWorktree` does not\nremove it."
+        },
         "changes": {
           "anyOf": [
             {
@@ -12549,7 +12553,7 @@
         "branch",
         "base"
       ],
-      "description": "A session's own git worktree."
+      "description": "The git worktree that a session works in."
     },
     "SessionsChanged": {
       "type": "object",

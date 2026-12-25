@@ -4364,6 +4364,7 @@ impl Workbench {
                 branch,
                 base,
                 removed: false,
+                borrowed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
                 created_pull_requests: Vec::new(),
@@ -4404,6 +4405,7 @@ impl Workbench {
                 branch,
                 base: format!("origin/{}", review.base),
                 removed: false,
+                borrowed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
                 created_pull_requests: Vec::new(),
@@ -4428,6 +4430,9 @@ impl Workbench {
             .clone()
             .filter(|worktree| !worktree.removed)
             .ok_or_else(|| "This session has no worktree to remove.".to_string())?;
+        if worktree.borrowed {
+            return Err("Another app made this session's worktree, so Nexus doesn't remove it.".into());
+        }
         if self.is_live(thread_id) {
             return Err("Stop the session's agent first.".into());
         }
@@ -4458,7 +4463,8 @@ impl Workbench {
     /// Deletes a session for good. Its agent is stopped and waited for; the worktree the app made for it is removed,
     /// with its branch unless that holds commits found nowhere else; its checkpoint refs are dropped; then it and its
     /// log leave the store. A worktree with uncommitted changes or unpushed commits refuses the whole delete, before
-    /// anything is stopped. The project's own folder is never touched, nor the agent's own transcript of the
+    /// anything is stopped. A borrowed worktree stays with its branch, whatever it holds, so it refuses nothing.
+    /// The project's own folder is never touched, nor the agent's own transcript of the
     /// conversation (Claude Code's or Codex's files).
     ///
     /// Once the agent is stopped and nothing would be lost, the session goes even when its files don't: Windows keeps
@@ -4509,7 +4515,7 @@ impl Workbench {
         // or git would refuse to delete its branch).
         let known_worktree = worktree
             .as_ref()
-            .filter(|worktree| !worktree.removed)
+            .filter(|worktree| worktree.is_own())
             .map(|worktree| PathBuf::from(&worktree.path));
         // A folder git no longer reads as a worktree has nothing to check: an earlier delete removed what it could.
         if !discard_uncommitted && let Some(dir) = known_worktree.clone().filter(|dir| git::is_worktree(dir)) {
@@ -4564,7 +4570,7 @@ impl Workbench {
                     return Ok(left);
                 }
                 if !discard_uncommitted
-                    && let Some(worktree) = worktree
+                    && let Some(worktree) = worktree.filter(|worktree| !worktree.borrowed)
                     && let Err(error) = git::delete_branch_if_safe(repo, &worktree.branch)
                 {
                     left.push(format!("Its branch {} is still there ({error}).", worktree.branch));
@@ -4730,6 +4736,7 @@ impl Workbench {
                 branch,
                 base,
                 removed: false,
+                borrowed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
                 created_pull_requests: Vec::new(),

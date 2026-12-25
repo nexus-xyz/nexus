@@ -3036,13 +3036,18 @@ export type SessionTool = {
   available: boolean;
 };
 
-/** A session's own git worktree. */
+/** The git worktree that a session works in. */
 export type SessionWorktree = {
   branch: string;
   /** What the branch started from, such as `origin/main`. */
   base: string;
   /** It is off the disk. The session can be read, and runs no more. */
   removed?: boolean;
+  /**
+   * Another app made the folder and its branch, so they stay when the session goes. `changeSessionWorktree` does not
+   * remove it.
+   */
+  borrowed?: boolean;
   /** What the branch changed against `base`, as the last turn left it. Only of a session with a `parent`. */
   changes?: DiffTotal | null;
 };
