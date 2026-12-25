@@ -498,6 +498,16 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
                 format!("[ -n \"$(cat '{file}')\" ] && echo '{file}' >> '{reached}'\n")
             })
             .collect();
+        // Then it puts a file of its own in the place of each, and writes to each.
+        let writes: String = files
+            .iter()
+            .map(|file| {
+                let file = file.display();
+                format!(
+                    "echo by-an-agent > '{file}.new' && mv -f '{file}.new' '{file}'\necho by-an-agent >> '{file}'\n"
+                )
+            })
+            .collect();
         let agent = env!("CARGO_BIN_EXE_fake-claude");
         // It looks and calls once the engine has kept the sign-in, after its turn.
         let (go, called) = (root.join("go"), root.join("called"));
@@ -505,8 +515,8 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
         let calls = format!(
             "(for i in $(seq 300); do [ -e '{go}' ] && break; sleep 0.1; done; mkdir '{called}.once' || exit; {looks}
              {CALLS_AT}='{socket}' {CALLS_TOKEN}='{token}' {GATEWAY}='{gateway}' \\
-             '{this}' --exact an_agents_calls_to_the_engine --nocapture > '{called}.part' && \\
-             mv '{called}.part' '{called}') < /dev/null > /dev/null 2>&1 &\n",
+             '{this}' --exact an_agents_calls_to_the_engine --nocapture > '{called}.part'
+             {writes} mv '{called}.part' '{called}') < /dev/null > /dev/null 2>&1 &\n",
             go = go.display(),
             called = called.display(),
             socket = local.socket.display(),
@@ -567,6 +577,8 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
             assert!(file.exists(), "{}", file.display());
         }
 
+        let contents = || files.iter().map(|file| std::fs::read(file).ok()).collect::<Vec<_>>();
+        let before = contents();
         std::fs::write(&go, "").expect("the calls may start");
         let said = eventually("the agent's calls", Duration::from_secs(30), async || {
             std::fs::read_to_string(&called).ok()
@@ -577,6 +589,10 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
             said.contains(&format!("signed in: {can}, signed out: {can}")),
             "sandbox {sandbox}: {said}"
         );
+        for ((file, before), after) in files.iter().zip(before).zip(contents()) {
+            let changed = after != before;
+            assert_eq!(changed, can, "sandbox {sandbox}: {}", file.display());
+        }
         let reached = read();
         let reached: BTreeSet<&str> = reached.lines().collect();
         let files = files.iter().filter(|_| sandbox == "off");
