@@ -3,7 +3,7 @@ name: crates
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
   push:
@@ -16,9 +16,7 @@ permissions:
 # A pull request run cancels the one it replaces. A run on main never does: a release needs a finished green run
 # on the exact commit, so each push to main gets its own group.
 concurrency:
-  # A label that changes nothing here gets its own group, so it cancels no run. Its jobs skip under another name, so
-  # they replace no check.
-  group: crates-${{ github.event_name == 'push' && github.sha || (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) && github.run_id || github.ref }}
+  group: crates-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -49,8 +47,7 @@ jobs:
   # skipped, in one runner start. A decision that fails or times out runs the checks: only an explicit run=false skips
   # them. rust-cache's step is skipped with the rest, so its post step never saves a cache over the good one.
   crates:
-    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) && 'crates (label ignored)' || 'crates' }}
-    if: ${{ !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) }}
+    name: crates
     # Boat (RUNNER_OPEN_M, 4 vCPU and 8 GB; RUNNER_OPEN_L while that variable is unset) for a push to main or a merge
     # group (reviewed code, as on main), or a pull request whose author and whoever started the run are both in
     # NEXUS_DEV_LOGINS. Everything else, and NEXUS_DEV_LOGINS or both sizes unset: ubuntu-latest. This picks a machine;
