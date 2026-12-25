@@ -770,6 +770,7 @@ async fn send_now_during_a_notice_goes_behind_a_turn_the_agent_already_has() {
     assert_eq!(waiting, [seqs[1], seqs[0]]);
 }
 
+mod explore;
 mod shutdown;
 mod turn_rules;
 
