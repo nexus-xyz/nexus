@@ -51,6 +51,7 @@ use nexus_workbench::app_actions::acp_setup::{Review as AcpReview, Unavailable a
 use nexus_workbench::cleanup;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{Decision, Effort, PermissionMode, SessionAgent, Usage, Via, WbEvent};
+use nexus_workbench::files_back::FilesBack;
 use nexus_workbench::owner::StoreOwner;
 use nexus_workbench::process::Shell;
 use nexus_workbench::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
@@ -60,18 +61,32 @@ use nexus_workbench::{
 };
 use serde_json::{Map, Value, json};
 
+/// What "Restore to here" did to the files, or would do.
+pub use nexus_protocol::agent_work::RestoreSessionFilesAnswer as Restored;
+
+fn restored(FilesBack { files, stayed, edited }: FilesBack) -> Restored {
+    let count = |paths: &[String]| u32::try_from(paths.len()).unwrap_or(u32::MAX);
+    Restored {
+        files,
+        stayed_count: count(&stayed),
+        stayed,
+        edited_count: Some(count(&edited)),
+        edited,
+    }
+}
+
 mod local_session_projection;
 mod local_sessions;
 pub use local_sessions::{LocalSession, LocalSessions};
 
-mod acp_runs;
-pub use acp_runs::{AcpProfileStatus, AcpRunner};
+mod acp_sessions;
+pub use acp_sessions::{AcpProfileStatus, AcpRunner};
 
-mod acp_proposals;
+mod acp_account;
 #[cfg(all(feature = "test-support", target_os = "linux"))]
-pub use acp_proposals::PickerFixture;
-pub(crate) use acp_proposals::desktop_service_blocker;
-pub use acp_proposals::{
+pub use acp_account::PickerFixture;
+pub(crate) use acp_account::desktop_service_blocker;
+pub use acp_account::{
     AcpProposalDecline, AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError,
     AcpProposalSavePreview, AcpProposalSurface,
 };
@@ -83,7 +98,7 @@ use crate::secret_request::GpuiSecrets;
 use nexus_protocol::args::QueueChange;
 use nexus_remote::engine::Engine;
 use nexus_workbench::agent_launch::{
-    LocalLaunch, SessionKeyPolicy, admit_local_launch, agent_tools_key_within, offline, reach,
+    LocalLaunch, SessionKeyPolicy, ToolsKey, admit_local_launch, agent_tools_key_within, offline, reach,
 };
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
@@ -444,7 +459,7 @@ fn outside_access(
         local_plans: host.local_providers_opt_in.clone(),
         sessions: LocalSessions::new(
             api.clone(),
-            AcpRunner::for_host(host, &api, runtime),
+            acp_sessions::runner_for(host, &api, runtime),
             loops.keep_running.clone(),
         ),
         api,
@@ -771,7 +786,7 @@ impl CodeRunner {
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
         let data = crate::paths::data_dir().ok_or("This computer has no app data folder.")?;
         let loops = Loops::app(client, local_providers_opt_in);
-        let (worktrees, reviews) = worktree_roots(&home(), &(loops.settings)());
+        let (worktrees, reviews) = (loops.settings)().worktree_roots(&home());
         let service = data.clone();
         Self::start_with(data, gateway, scope, loops, move |host| {
             let host = host.clone();
@@ -802,7 +817,7 @@ impl CodeRunner {
         scope: &str,
         loops: Loops,
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
-        Self::start_in_with_acp(data, gateway, scope, loops, acp_proposals::Adapter::enabled)
+        Self::start_in_with_acp(data, gateway, scope, loops, acp_account::enabled)
     }
 
     fn start_in_with_acp(
@@ -810,7 +825,7 @@ impl CodeRunner {
         gateway: &str,
         scope: &str,
         loops: Loops,
-        acp: impl FnOnce(&Path, bool, mcp_setup::Slot) -> Result<Arc<acp_proposals::Adapter>, AcpUnavailable>,
+        acp: impl FnOnce(&Path, bool) -> Result<Arc<acp_account::Adapter>, AcpUnavailable>,
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
         // The Nexus app (or its background service) holds the lock while it runs: it keeps the sessions and runs the
         // schedules, and this build reads them.
@@ -825,7 +840,7 @@ impl CodeRunner {
             plan_rule::keep_in_memory(&data);
         }
         let mcp_setup = mcp_setup::Slot::default();
-        let acp_proposals = acp(&data, store.persistent(), mcp_setup.clone());
+        let acp_proposals = acp(&data, store.persistent());
         let kept = crate::local_store::keep(&data, &store)?;
         let runtime = runtime();
         let (events, receiver) = unbounded();
@@ -856,7 +871,7 @@ impl CodeRunner {
         // The Nexus app's choices for worktrees and plan accounts; Settings changes the folders and prefix later
         // (`apply_settings`).
         let settings = (loops.settings)();
-        let (worktrees, reviews) = worktree_roots(&home, &settings);
+        let (worktrees, reviews) = settings.worktree_roots(&home);
         let config = Config {
             scope: scope.to_string(),
             terminal: true,
@@ -1143,7 +1158,6 @@ impl CodeRunner {
             };
             let remote = nexus_remote::machine::Remote::start(Arc::new(local.clone()), sink.clone(), backoff);
             sink.attach(remote.clone());
-            runtime.spawn_boxed(nexus_remote::local::update_when_idle(remote.clone()));
             remote
         };
         // The pull request watch reads the sessions from the store and changes them through the service.
@@ -1370,7 +1384,7 @@ impl CodeRunner {
         machines: Arc<crate::machines::Machines>,
     ) {
         let workbench = self.api.workbench();
-        let (worktrees, reviews) = worktree_roots(&home(), settings);
+        let (worktrees, reviews) = settings.worktree_roots(&home());
         workbench.set_worktree_roots(Some(worktrees.clone()), Some(reviews.clone()));
         self.hand_worktree_roots(worktrees, reviews, settings.branch_prefix_or_default());
         {
@@ -1423,7 +1437,7 @@ impl CodeRunner {
         let Some(remote) = self.api.remote().cloned() else {
             return;
         };
-        let choices = account_choices(settings);
+        let choices = settings.account_choices();
         self.runtime.spawn_boxed(async move {
             if let Err(error) = remote
                 .call(nexus_workbench::accounts::SERVICE_CALL, json!(choices))
@@ -1681,22 +1695,28 @@ impl CodeRunner {
         });
     }
 
-    /// Commit everything that changed in the session's folder (or `repo`, a repository directly inside it) as
-    /// `message`, with the person's own git identity.
+    /// Commit `files` as `message`, with the person's own git identity. None: everything that changed in the session's
+    /// folder (or `repo`, a repository directly inside it).
     pub fn commit(
         &self,
         thread_id: String,
         repo: Option<String>,
         message: String,
+        files: Option<Vec<String>>,
     ) -> futures::channel::oneshot::Receiver<Result<GitState, String>> {
         let workspace = self.workspace(&thread_id);
         self.ask(move |api| async move {
-            let args = json!({ "repo": repo, "message": message, "push": false });
+            let args = json!({ "repo": repo, "message": message, "push": false, "files": files });
             if let Some(done) = workspace.change("wb_commit", args).await {
                 return done;
             }
-            api.commit(&thread_id, repo.as_deref(), &message, false).await
+            api.commit(&thread_id, repo.as_deref(), &message, false, files).await
         })
+    }
+
+    /// Whether a commit and its drafted message take only some files, on every way that the call can go.
+    pub(crate) fn picks_files(&self) -> bool {
+        self.api.picks_files()
     }
 
     /// A git question or action for the top bar's git panel and pull request form (`workspace/git_panel.rs`).
@@ -1913,17 +1933,17 @@ impl CodeRunner {
         })
     }
 
-    /// How many files [`CodeRunner::revert_to_turn`] would change (`wb_revert_preview`), for the person to confirm.
+    /// What [`CodeRunner::revert_to_turn`] would do to the files (`wb_revert_preview`), for the person to confirm.
     pub fn revert_preview(
         &self,
         thread_id: String,
         turn: i64,
-    ) -> futures::channel::oneshot::Receiver<Result<u32, String>> {
+    ) -> futures::channel::oneshot::Receiver<Result<Restored, String>> {
         let logs = self.session_logs();
         self.ask(move |api| async move {
             match logs.restore_files(&thread_id, turn, true).await {
                 Some(done) => done,
-                None => api.revert_preview(&thread_id, turn).await,
+                None => api.revert_preview(&thread_id, turn).await.map(restored),
             }
         })
     }
@@ -1933,12 +1953,12 @@ impl CodeRunner {
         &self,
         thread_id: String,
         turn: i64,
-    ) -> futures::channel::oneshot::Receiver<Result<u32, String>> {
+    ) -> futures::channel::oneshot::Receiver<Result<Restored, String>> {
         let logs = self.session_logs();
         self.ask(move |api| async move {
             match logs.restore_files(&thread_id, turn, false).await {
                 Some(done) => done,
-                None => api.revert_to_turn(&thread_id, turn).await,
+                None => api.revert_to_turn(&thread_id, turn).await.map(restored),
             }
         })
     }
@@ -2542,49 +2562,14 @@ fn home() -> PathBuf {
     test_agents::home()
 }
 
-/// New work's and reviews' worktree folders: the person's, else `~/nexus-worktrees` and `~/nexus-reviews` (the Nexus
-/// app's `workbench::worktree_roots`).
-/// The plan accounts new sessions start on, and whether they switch near a limit, for Claude and for Codex, as
-/// Settings saved them ([`nexus_workbench::accounts::Choice`]).
-fn account_choices(settings: &nexus_desktop_core::settings::Settings) -> Vec<nexus_workbench::accounts::Choice> {
-    [
-        (SessionAgent::Claude, &settings.claude_account, settings.rotate_accounts),
-        (
-            SessionAgent::Codex,
-            &settings.codex_account,
-            settings.rotate_codex_accounts,
-        ),
-    ]
-    .into_iter()
-    .map(|(agent, account, rotation)| nexus_workbench::accounts::Choice {
-        agent,
-        account: account.clone(),
-        rotate: rotation.unwrap_or_else(|| nexus_workbench::rotate::auto_rotate_by_default(agent)),
-        skip: settings.rotation_skips_of(agent.as_str()),
-    })
-    .collect()
-}
-
-/// [`account_choices`] on this build's workbench. An account removed since falls back to the agent's own login.
+/// The account choices of `settings` on this build's workbench. An account removed since falls back to the agent's own login.
 fn apply_accounts(workbench: &Workbench, settings: &nexus_desktop_core::settings::Settings) {
-    workbench.apply_account_choices(&account_choices(settings));
+    workbench.apply_account_choices(&settings.account_choices());
 }
 
 /// The worktrees and reviews folders that `settings` choose, as the sessions use them.
 pub fn worktree_roots_of(settings: &nexus_desktop_core::settings::Settings) -> (PathBuf, PathBuf) {
-    worktree_roots(&home(), settings)
-}
-
-fn worktree_roots(home: &Path, settings: &nexus_desktop_core::settings::Settings) -> (PathBuf, PathBuf) {
-    let chosen = |dir: &Option<String>, default: &str| {
-        dir.as_deref()
-            .filter(|dir| !dir.trim().is_empty())
-            .map_or_else(|| home.join(default), PathBuf::from)
-    };
-    (
-        chosen(&settings.worktrees_dir, "nexus-worktrees"),
-        chosen(&settings.reviews_dir, "nexus-reviews"),
-    )
+    settings.worktree_roots(&home())
 }
 
 /// The Gateway and its live client source change together when the app switches Gateway.
@@ -2620,7 +2605,7 @@ pub struct GpuiHost {
     /// The built-in server's socket: each run gets a credential for it at launch, which ends with the run.
     app: OnceLock<Arc<AppSocket>>,
     mcp_setup: mcp_setup::Slot,
-    acp_proposals: Result<Arc<acp_proposals::Adapter>, AcpUnavailable>,
+    acp_proposals: Result<Arc<acp_account::Adapter>, AcpUnavailable>,
     /// Session sync's backend for the current sign-in.
     sync: Arc<session_sync::Slot>,
     /// The open sessions, over the core protocol.
@@ -2647,7 +2632,7 @@ pub(crate) fn service_sign_in(gateway: &str, token: &str, scope: &str) -> Value 
         settings.opencode_allows_mcp_reads(),
     );
     // Settings' plan accounts: the service's new sessions start on them, as this build's own.
-    sign_in["accounts"] = json!(account_choices(&settings));
+    sign_in["accounts"] = json!(settings.account_choices());
     sign_in["branchPrefix"] = json!(settings.branch_prefix_or_default());
     sign_in
 }
@@ -2747,7 +2732,7 @@ impl GpuiHost {
             let settings = crate::desktop_settings::load();
             Some(json!({
                 (mcp_field): crate::mcp::for_service(&crate::mcp::session_servers(&settings), settings.opencode_allows_mcp_reads()),
-                "accounts": account_choices(&settings),
+                "accounts": settings.account_choices(),
             }))
         })
     }
@@ -2938,9 +2923,9 @@ impl Host for GpuiHost {
         crate::services::phone_presence::person_active()
     }
     /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
-    /// source is for another Gateway. Archive ends a cloud child's machine as the sidebar's Archive does.
+    /// source is for another Gateway.
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
-        let sessions = crate::cloud::AppCloudSessions::new(self.client()?);
+        let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
         Some(Arc::new(sessions))
     }
     /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
@@ -3204,9 +3189,8 @@ impl Host for GpuiHost {
                     Err(error) => return offline::after(Some(without_nexus), error).await,
                 }
             } else {
-                None
+                ToolsKey::SignIn
             };
-            let tools = tools.as_deref();
             let start = Start {
                 client: &client,
                 gateway: &gateway,
@@ -3219,9 +3203,10 @@ impl Host for GpuiHost {
                 auto,
                 prices: &known_prices,
                 limit,
+                tools: &tools,
             };
             let (request, gateway, token) = (&request, gateway.as_str(), token.as_str());
-            let (app, sign_in) = (app.as_deref(), sign_in.as_str());
+            let (app, sign_in, tools) = (app.as_deref(), sign_in.as_str(), &tools);
             let placement = Placement::Desktop {
                 usage_data: nexus_desktop_core::usage::allowed(),
                 configure: move |session_id: String, mut args: Vec<String>| async move {
@@ -3238,7 +3223,16 @@ impl Host for GpuiHost {
                         sign_in,
                         app,
                     };
-                    let key = run_tools::Key::Gateway { gateway, tools, token };
+                    // Gateway refused a tools key: the tools that need Nexus are off, never on the sign-in.
+                    let key = if tools.is_refused() {
+                        run_tools::Key::NexusOff
+                    } else {
+                        run_tools::Key::Gateway {
+                            gateway,
+                            tools: tools.minted(),
+                            token,
+                        }
+                    };
                     let run_tools::RunTools {
                         args: mcp_args,
                         env: mcp_env,
@@ -3722,6 +3716,11 @@ impl Machine for GpuiMachine {
 
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
         agent_info(agent)
+    }
+
+    fn has_agent(&self, agent: SessionAgent) -> bool {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| home());
+        nexus_workbench::agent_launch::find(agent, &agent_env(), &cwd).is_some()
     }
 
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
@@ -4230,7 +4229,7 @@ pub mod tests {
             ..Default::default()
         };
         assert_eq!(
-            account_choices(&settings),
+            settings.account_choices(),
             vec![
                 Choice {
                     agent: SessionAgent::Claude,

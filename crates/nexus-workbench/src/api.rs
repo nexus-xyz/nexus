@@ -40,6 +40,15 @@ pub trait Machine: Send + Sync + 'static {
     /// Where the agent is installed, and its `--version`; for Nexus's agent, the `nexus` that answers its handshake
     /// (`nexus_runtime`). Called off the async workers: it runs the agent.
     fn agent(&self, agent: SessionAgent) -> AgentInfo;
+    /// Whether the agent is installed. A machine that can say so without its `--version` does. Called off the async
+    /// workers.
+    fn has_agent(&self, agent: SessionAgent) -> bool {
+        self.agent(agent).path.is_some()
+    }
+    /// Whether this machine lists `agent`. By default it lists each agent of the build.
+    fn offers(&self, _agent: SessionAgent) -> bool {
+        true
+    }
     /// Whether the organization allows sessions on a person's own subscription (`agentSubscriptions`). False when
     /// it cannot be read.
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool>;
@@ -729,6 +738,8 @@ struct PullRequestArgs {
     /// The Nexus footer, when the person turned it on; absent from an older app.
     #[serde(default)]
     footer: Option<crate::attribution::PrFooter>,
+    /// Commit only these ([`crate::commit_files::FEATURE`]).
+    files: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -745,6 +756,8 @@ struct CommitArgs {
     repo: Option<String>,
     message: String,
     push: bool,
+    /// Only these ([`crate::commit_files::FEATURE`]).
+    files: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -753,6 +766,8 @@ struct DraftArgs {
     thread_id: String,
     repo: Option<String>,
     kind: draft::Kind,
+    /// Only these ([`crate::commit_files::FEATURE`]).
+    files: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -1362,7 +1377,7 @@ impl Api {
             "wb_pull_request" => {
                 let a: PullRequestArgs = args_of(name, args)?;
                 json(
-                    self.pull_request(&a.thread_id, &a.title, &a.body, a.footer.as_ref())
+                    self.pull_request(&a.thread_id, &a.title, &a.body, a.footer.as_ref(), a.files)
                         .await,
                 )
             }
@@ -1372,11 +1387,17 @@ impl Api {
             }
             "wb_commit" => {
                 let a: CommitArgs = args_of(name, args)?;
-                json(self.commit(&a.thread_id, a.repo.as_deref(), &a.message, a.push).await)
+                let done = self
+                    .wb
+                    .commit_files(&a.thread_id, a.repo.as_deref(), &a.message, a.push, a.files);
+                json(done.await)
             }
             "wb_draft_context" => {
                 let a: DraftArgs = args_of(name, args)?;
-                json(self.draft_context(&a.thread_id, a.repo.as_deref(), a.kind).await)
+                let context = self
+                    .wb
+                    .draft_context_of(&a.thread_id, a.repo.as_deref(), a.kind, a.files);
+                json(context.await)
             }
             "wb_switch_branch" => {
                 let a: SwitchArgs = args_of(name, args)?;
@@ -1416,11 +1437,11 @@ impl Api {
             }
             "wb_revert_preview" => {
                 let a: TurnArgs = args_of(name, args)?;
-                json(self.revert_preview(&a.thread_id, a.turn).await)
+                json(self.revert_preview(&a.thread_id, a.turn).await.map(|back| back.files))
             }
             "wb_revert_to_turn" => {
                 let a: TurnArgs = args_of(name, args)?;
-                json(self.revert_to_turn(&a.thread_id, a.turn).await)
+                json(self.revert_to_turn(&a.thread_id, a.turn).await.map(|back| back.files))
             }
             "wb_rewind_message" => {
                 let a: SeqArgs = args_of(name, args)?;
@@ -1898,6 +1919,22 @@ impl Api {
     /// carries its previous models, or none. A cached list is handed over once.
     pub async fn agent_models_each(&self, landed: impl FnMut(Vec<AgentInfo>) + Send) -> Result<Vec<AgentInfo>> {
         self.models.each(landed).await
+    }
+
+    /// The agents of this machine and which are installed: [`crate::agent_models::Cache::installed`].
+    pub(crate) async fn agents_installed(&self) -> Vec<(SessionAgent, bool)> {
+        self.models.installed().await
+    }
+
+    /// `agent` with its models, read unless they are known: [`crate::agent_models::Cache::get`]. None: it did not
+    /// answer in time.
+    pub(crate) async fn agent_with_models(&self, agent: SessionAgent) -> Option<AgentInfo> {
+        self.models.info(agent).await
+    }
+
+    /// Reads every agent's models behind the caller: [`crate::agent_models::Cache::warm`].
+    pub(crate) fn warm_agent_models(&self) {
+        self.models.warm();
     }
 
     /// `agent` alone, with the models already known: [`crate::agent_models::Cache::known`].
@@ -2475,7 +2512,17 @@ impl Api {
         args: CreateArgs,
         scope: Option<&StartAuthority>,
     ) -> Result<ThreadSummary> {
-        self.thread_create_guarded(args, None, scope).await
+        self.thread_create_guarded(args, None, scope, None).await
+    }
+
+    /// The same, on the plan account that the start names.
+    pub(crate) async fn thread_create_on_account(
+        &self,
+        args: CreateArgs,
+        scope: &StartAuthority,
+        account: Option<&crate::accounts::NamedAccount>,
+    ) -> Result<ThreadSummary> {
+        self.thread_create_guarded(args, None, Some(scope), account).await
     }
 
     pub(crate) async fn thread_create_scoped(
@@ -2486,7 +2533,7 @@ impl Api {
         selection: Option<(SessionAgent, crate::computer::Selection)>,
     ) -> Result<ThreadSummary> {
         let guard = crate::CreationGuard::of_request(identity, request, selection);
-        self.thread_create_guarded(args, Some(guard), None).await
+        self.thread_create_guarded(args, Some(guard), None, None).await
     }
     /// Makes the session, its start timed step by step into the service's log ([`crate::start_timing`]).
     async fn thread_create_guarded(
@@ -2494,12 +2541,14 @@ impl Api {
         args: CreateArgs,
         guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
+        account: Option<&crate::accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         let timing = crate::start_timing::Timing::new();
         let created = timing
             .clone()
-            // Boxed: the steps future is large, and inline it overflowed the stack of the CLI's phone-session tests.
-            .scope(Box::pin(self.thread_create_steps(args, guard, expected_scope)))
+            .scope(nexus_task::boxed(|| {
+                self.thread_create_steps(args, guard, expected_scope, account)
+            }))
             .await;
         if created.is_err() {
             timing.failed();
@@ -2512,6 +2561,7 @@ impl Api {
         mut args: CreateArgs,
         guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
+        account: Option<&crate::accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         let identity = (
             parse(&args.agent, SessionAgent::parse, "agent")?,
@@ -2526,8 +2576,7 @@ impl Api {
                 return Err("This build cannot save shared files for a local provider session.".into());
             }
             let text = args.text.clone();
-            return self
-                .thread_create_with(args, identity, text, guard, expected_scope)
+            return nexus_task::boxed(|| self.thread_create_with(args, identity, text, guard, expected_scope, account))
                 .await;
         }
         self.wb.project(&args.project_id)?;
@@ -2541,9 +2590,8 @@ impl Api {
             .prepare_files(id.as_deref().unwrap_or_default(), &args.text, files)
             .await?;
         crate::start_timing::mark("files");
-        let created = self
-            .thread_create_with(args, identity, text, guard, expected_scope)
-            .await;
+        let created =
+            nexus_task::boxed(|| self.thread_create_with(args, identity, text, guard, expected_scope, account)).await;
         // A session that never started has no use for them; one that did may be retried with the same id, which
         // saves its files again.
         if let (Err(_), Some(folder), Some(id)) = (&created, folder, id.as_deref())
@@ -2566,6 +2614,7 @@ impl Api {
         text: String,
         guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
+        account: Option<&crate::accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         let project = self.wb.project(&args.project_id)?;
         let orchestration = args.orchestration.unwrap_or(self.wb.config().subsessions);
@@ -2635,11 +2684,13 @@ impl Api {
         self.wb.check_creation_guard(guard.as_ref())?;
         match args.request_id {
             Some(id) => {
-                self.wb
-                    .create_thread_once_in_scope(new, &id, context, guard, expected_scope)
-                    .await
+                nexus_task::boxed(|| {
+                    self.wb
+                        .create_thread_once_in_scope(new, &id, context, guard, expected_scope, account)
+                })
+                .await
             }
-            None => self.wb.create_thread_in_scope(new, context, expected_scope).await,
+            None => nexus_task::boxed(|| self.wb.create_thread_in_scope(new, context, expected_scope, account)).await,
         }
     }
 
@@ -2773,16 +2824,25 @@ impl Api {
         mentions::block(&entries)
     }
 
-    /// Commits, pushes and opens (or updates) the session's pull request with the GitHub CLI.
+    /// Commits, pushes and opens (or updates) the session's pull request with the GitHub CLI. `files`: as
+    /// [`Workbench::open_pull_request`].
     pub async fn pull_request(
         &self,
         thread_id: &str,
         title: &str,
         body: &str,
         footer: Option<&crate::attribution::PrFooter>,
+        files: Option<Vec<String>>,
     ) -> Result<ThreadSummary> {
         let path = self.machine.tool_path();
-        self.wb.open_pull_request(thread_id, title, body, &path, footer).await
+        self.wb
+            .open_pull_request(thread_id, title, body, &path, footer, files)
+            .await
+    }
+
+    /// The `PATH` that finds this computer's `git`, `gh` and `glab`.
+    pub fn tool_path(&self) -> String {
+        self.machine.tool_path()
     }
 
     /// As [`Self::pull_request`], for the core protocol: the pull request's address.
@@ -2859,13 +2919,13 @@ impl Api {
         self.wb.diff_targets(thread_id).await
     }
 
-    /// How many files reverting to the turn ending at event `turn` would change.
-    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<u32> {
+    /// How many files reverting to the turn ending at event `turn` would change, and which new ones would stay.
+    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<crate::files_back::FilesBack> {
         self.wb.revert_preview(thread_id, turn).await
     }
 
     /// Puts the session's files back as they were after that turn; the agent forgets the later turns.
-    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<u32> {
+    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<crate::files_back::FilesBack> {
         self.wb.revert_to_turn(thread_id, turn).await
     }
 
@@ -2899,6 +2959,26 @@ impl Api {
 
     pub async fn rewind_message(&self, thread_id: &str, seq: i64) -> Result<()> {
         self.wb.rewind_message(thread_id, seq).await
+    }
+
+    /// [`Api::rewind_message`] that also puts the files back as they were after the turn before it: both, or neither.
+    pub async fn rewind_with_files(
+        &self,
+        thread_id: &str,
+        seq: i64,
+        turn: i64,
+    ) -> std::result::Result<crate::files_back::FilesBack, crate::files_back::NotBack> {
+        self.wb.rewind_with_files(thread_id, seq, turn).await
+    }
+
+    /// What [`Api::rewind_with_files`] would do to the files.
+    pub async fn rewind_with_files_preview(
+        &self,
+        thread_id: &str,
+        seq: i64,
+        turn: i64,
+    ) -> Result<crate::files_back::FilesBack> {
+        self.wb.rewind_with_files_preview(thread_id, seq, turn).await
     }
 
     /// Takes a session's worktree off the disk, unless that would lose work.

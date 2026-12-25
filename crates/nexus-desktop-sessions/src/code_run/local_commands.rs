@@ -259,6 +259,7 @@ impl SessionLogs {
             turn: None,
             team: None,
             web_search: None,
+            delivery: None,
             idempotency_key: Client::new_key(),
         };
         let _typed = self.typed(&args.idempotency_key, authority);

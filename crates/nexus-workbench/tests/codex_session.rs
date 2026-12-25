@@ -15,6 +15,8 @@ use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, ProcessEnd, Workbench};
 
+mod early_stop;
+
 #[derive(Default)]
 struct TestHost {
     recovery_identity: Mutex<String>,
@@ -94,6 +96,10 @@ struct Setup {
 }
 
 fn setup(name: &str, extra: &[(&str, &str)]) -> Setup {
+    setup_with_interrupt_grace(name, extra, Config::default().interrupt_grace)
+}
+
+fn setup_with_interrupt_grace(name: &str, extra: &[(&str, &str)], interrupt_grace: Duration) -> Setup {
     let root = std::env::temp_dir().join(format!("nexus-workbench-codex-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let repo = root.join("repo");
@@ -111,6 +117,7 @@ fn setup(name: &str, extra: &[(&str, &str)]) -> Setup {
         scope: "gw|org".into(),
         worktrees: Some(root.join("worktrees")),
         shell: nexus_workbench::process::Shell::sh(),
+        interrupt_grace,
         ..Config::default()
     };
     let workbench = Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
@@ -1920,7 +1927,7 @@ fn errors(events: &[StoredEvent]) -> Vec<(&str, Option<&str>)> {
     events
         .iter()
         .filter_map(|e| match &e.event {
-            WbEvent::Error { text, detail } => Some((text.as_str(), detail.as_deref())),
+            WbEvent::Error { text, detail, .. } => Some((text.as_str(), detail.as_deref())),
             _ => None,
         })
         .collect()

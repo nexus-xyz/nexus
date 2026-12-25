@@ -58,7 +58,8 @@
 //! - `nearlimit`: reports the plan's five-hour limit 95% used (a `rate_limit_event`), as a call near the limit does.
 //! - `hitlimit`: the plan refuses the call at its five-hour limit, as Claude Code 2.1 reports it: a rejected
 //!   `rate_limit_event` that resets at `FAKE_CLAUDE_RESETS_AT` (epoch seconds), and a failed result.
-//! - `write`: writes the message to `msg-<n>.txt` in its folder as soon as it reads it.
+//! - `write`: writes the message to `msg-<n>.txt` in its folder as soon as it reads it, as a command would: no call names
+//!   the file. With `write-call`, a `Write` call does.
 //! - `autoturn`: starts a streamed continuation when `automatic-<session>` appears in the fake's memory folder.
 //!   It finishes after receiving an interrupt or `finish-automatic-<session>`.
 //! - `pause`: takes 300 ms longer to end the turn.
@@ -89,7 +90,8 @@
 //! - `handoff` or `hand off`: as `orchestrate`, but calls `handoff_session` to the other agent the message names
 //!   (`codex` by default).
 //!
-//! `FAKE_LAUNCH_RECORD`: a file it writes its arguments and its environment to as it starts, as JSON.
+//! `FAKE_LAUNCH_RECORD`: a file it writes its arguments and its environment to as it starts, as JSON. Not when it is only
+//! asked for the plan or the models (`--no-session-persistence`): that is no session.
 //!
 //! `CLAUDE_CONFIG_DIR`: it also keeps each conversation as Claude Code does, a line per message in
 //! `$CLAUDE_CONFIG_DIR/projects/<working folder as a name>/<session id>.jsonl`, and `--resume` needs that file.
@@ -181,6 +183,9 @@ fn recorded_env() -> serde_json::Map<String, Value> {
 
 /// `FAKE_LAUNCH_RECORD`: what this process was started with, for the tests that check what the app gave it.
 fn record_launch(args: &[String]) {
+    if args.iter().any(|arg| arg == "--no-session-persistence") {
+        return;
+    }
     if let Ok(path) = std::env::var("FAKE_LAUNCH_RECORD") {
         let env: serde_json::Map<String, Value> = recorded_env();
         let staged = format!("{path}.tmp");
@@ -780,6 +785,22 @@ fn main() {
                         set("CLAUDE_CODE_OAUTH_TOKEN"),
                         set("GH_TOKEN")
                     ));
+                }
+                if text.contains("write-call") {
+                    let call = format!("toolu_write_{count}");
+                    let path = std::env::current_dir()
+                        .expect("a folder")
+                        .join(format!("msg-{count}.txt"));
+                    out(
+                        json!({"type": "assistant", "parent_tool_use_id": null, "session_id": session,
+                        "message": {"id": format!("write-{count}"), "content": [{"type": "tool_use", "id": call,
+                        "name": "Write", "input": {"file_path": path, "content": format!("{text}\n")}}]}}),
+                    );
+                    out(
+                        json!({"type": "user", "parent_tool_use_id": null, "session_id": session,
+                        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call,
+                        "content": "File created successfully"}]}}),
+                    );
                 }
                 if text.contains("openpr") {
                     // The agent opens a pull request from its shell: `gh pr create` prints its URL (created_pulls.rs).

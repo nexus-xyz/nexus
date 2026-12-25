@@ -68,7 +68,7 @@ pub(crate) async fn launch_saved_provider(
     check_owner: &(dyn Fn() -> Result<(), String> + Sync),
 ) -> Result<nexus_workbench::Launch, String> {
     let settings = nexus_desktop_core::provider_settings::read_for_launch().await?;
-    let Handed { servers, values, .. } = tools.map(|tools| lock(&tools.servers).clone()).unwrap_or_default();
+    let Handed { servers, values, .. } = tools.map(AppTools::servers).unwrap_or_default();
     let mut native = nexus_workbench::local_provider::NativeMcp::default();
     let mut request = request.clone();
     files.apply_local_mcp(request.agent, &mut request.args, &mut native)?;
@@ -695,6 +695,8 @@ pub struct AppTools {
     servers: Mutex<Handed>,
     /// A server's or a cloud machine's saved copy of `servers` (`mcp-servers.json`); None on the app's service.
     saved_servers: Option<PathBuf>,
+    /// The app's service that keeps the list itself; None: an app hands it over.
+    own_servers: Option<Arc<crate::own_mcp::OwnServers>>,
 }
 
 /// What a run starts with: arguments to put before the agent's own, variables for its environment, and the enabled
@@ -722,6 +724,7 @@ impl AppTools {
             relay,
             servers: Mutex::default(),
             saved_servers: None,
+            own_servers: None,
         }
     }
 
@@ -763,11 +766,28 @@ impl AppTools {
     }
 
     pub(crate) fn opencode_allow_mcp_reads(&self) -> bool {
-        lock(&self.servers).opencode_allow_mcp_reads
+        match &self.own_servers {
+            Some(own) => own.opencode_allow_mcp_reads(),
+            None => lock(&self.servers).opencode_allow_mcp_reads,
+        }
+    }
+
+    /// The service keeps the list itself, so what an app hands it does not count.
+    pub(crate) fn with_own_servers(mut self, own: Option<Arc<crate::own_mcp::OwnServers>>) -> Self {
+        self.own_servers = own;
+        self
+    }
+
+    /// What a run that starts now gets.
+    fn servers(&self) -> Handed {
+        match &self.own_servers {
+            Some(own) => own.handed(),
+            None => lock(&self.servers).clone(),
+        }
     }
 
     pub(crate) fn configure_local(&self, launch: &mut nexus_workbench::Launch, agent: SessionAgent) {
-        let Handed { servers, values, .. } = lock(&self.servers).clone();
+        let Handed { servers, values, .. } = self.servers();
         mcp_servers::configure_local(
             launch,
             agent,
@@ -803,6 +823,23 @@ impl AppTools {
         self.launch_on(agent, thread, scope, run, &sign_in, key, memory, fence)
     }
 
+    /// [`AppTools::launch`] for a run whose tools key Gateway refused: the tools that need Nexus are off, and the
+    /// built-in server gets no key. `token` only names whose run it is.
+    #[expect(clippy::too_many_arguments, reason = "each is one fact of the launch")]
+    pub(crate) fn launch_without_key(
+        &self,
+        agent: SessionAgent,
+        thread: &str,
+        scope: &str,
+        run: &str,
+        token: &str,
+        memory: nexus_agent_memory::Sharing,
+        fence: &[(String, String)],
+    ) -> Launched {
+        let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
+        self.launch_on(agent, thread, scope, run, &sign_in, None, memory, fence)
+    }
+
     /// The tools of a run that started while Nexus could not be reached: [`AppTools::launch`]'s, without the tools
     /// that need Nexus, and with no key.
     pub(crate) fn configure_without_nexus(
@@ -829,7 +866,7 @@ impl AppTools {
         launch.session_mcp = launched.session;
     }
 
-    /// `key`: the Gateway and the key of the built-in server. None: a run without Nexus.
+    /// `key`: the Gateway and the key of the built-in server. None: a run without the tools that need Nexus.
     #[expect(
         clippy::too_many_arguments,
         reason = "each is one fact of the launch, as the gateway hands them over"
@@ -848,7 +885,7 @@ impl AppTools {
         let Some(relay) = self.relay.as_ref() else {
             let mut launched = Launched::default();
             if agent == SessionAgent::Codex {
-                launched.session = mcp_servers::SessionMcp::without_codex_relay(&lock(&self.servers).servers);
+                launched.session = mcp_servers::SessionMcp::without_codex_relay(&self.servers().servers);
             }
             return launched;
         };
@@ -860,7 +897,7 @@ impl AppTools {
             mut servers,
             mut values,
             ..
-        } = lock(&self.servers).clone();
+        } = self.servers();
         let program = self.program.to_string_lossy();
         let address = relay.address().to_string();
         let mut app_servers = mcp_servers::AppServers::default();
@@ -1077,14 +1114,18 @@ mod tests {
     async fn local_service_secret_files_require_a_relay_and_expire_without_a_window() {
         let tmp = tempfile::tempdir().expect("temp dir");
         let data = tmp.path();
-        let mode = crate::Mode::Local(crate::local::Options {
+        let mode = crate::Mode::Local(Box::new(crate::local::Options {
             data: data.into(),
             socket: data.join("socket"),
             worktrees: None,
             reviews: None,
             idle_exit: Duration::from_secs(60),
             app_program: Some("desktop".into()),
-        });
+            settings: None,
+            closed: Vec::new(),
+            secret_service: false,
+            gateway: None,
+        }));
         let mut features = vec![];
         let custom = data.join("custom-store");
         let stale = secret_files::write(&custom, "session", "old").expect("stale file");

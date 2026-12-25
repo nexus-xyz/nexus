@@ -120,23 +120,6 @@ pub fn serve() -> Option<i32> {
     Some(serve_desktop(&args.collect::<Vec<_>>()))
 }
 
-/// This build's settings, for the pull request watch the service runs with no app connected.
-struct WatchSettings;
-
-impl nexus_host::pull_watch::WatchSettings for WatchSettings {
-    fn load(&self) -> Settings {
-        crate::desktop_settings::load()
-    }
-
-    fn update(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<Settings, String> {
-        let saved = crate::desktop_settings::update_as_service(|settings| {
-            change(settings);
-            Ok(())
-        });
-        saved.map(|(settings, ())| settings)
-    }
-}
-
 fn serve_desktop(args: &[String]) -> i32 {
     use nexus_workbench::app_actions::acp_setup::set_desktop_service_blocker;
 
@@ -165,7 +148,9 @@ fn serve_desktop(args: &[String]) -> i32 {
         crate::code_run::app_hooks::read_plans().unwrap_or_default()
     }));
     nexus_host::local::set_own_account(std::sync::Arc::new(own_account::SavedByApp));
-    nexus_host::local::set_watch_settings(std::sync::Arc::new(WatchSettings));
+    if let Some(path) = crate::desktop_settings::file() {
+        nexus_host::local::set_settings(nexus_desktop_core::settings_file::SettingsFile { path });
+    }
     nexus_workbench::usage::install_service_usage_reader(crate::code_run::app_hooks::read_usage_report_plans);
     nexus_host::local::main(args)
 }

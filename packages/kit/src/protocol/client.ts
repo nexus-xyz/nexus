@@ -5,7 +5,7 @@
  * - It reconnects after a drop, with a wait that doubles, and does what the close code asks for.
  * - After a reconnect it watches each subscription again, a session from its last `seq`.
  * - It sends a call again only when that is safe: a read, or a change with an `idempotencyKey`.
- * - It calls `ping` when the server goes quiet, and reconnects when nothing answers.
+ * - It calls `ping` when the server goes quiet, sooner while a call waits, and reconnects when nothing answers.
  * - It puts a new token on a Gateway connection before the old one ends.
  * - It offers the screen work that the app does for agents, and gives the app each request.
  */
@@ -16,9 +16,10 @@ import { Link, type Ping } from "./client/link";
 import { type End, Reconnect, Waits } from "./client/reconnect";
 import { type Runtime, systemRuntime } from "./client/runtime";
 import type { Socket, Transport } from "./client/transport";
-import { type SessionPush, type Subject, type TerminalPush, type Watch, Watches, type WatchItem } from "./client/watches";
+import { type PullRequestPush, type SessionPush, type Subject, type TerminalPush, type Watch, Watches, type WatchItem } from "./client/watches";
 import {
   type AccountChanged,
+  type AgentsChanged,
   type ProjectsChanged,
   type Bytes,
   type ClientHello,
@@ -30,19 +31,23 @@ import {
   OPERATIONS,
   type Operations,
   PROTOCOL_VERSION,
+  type SchedulesChanged,
   type Seq,
   type ServerHello,
   type SessionChanges,
   type SessionsChanged,
+  type SharedMemoryChanged,
   type UiRequest,
+  type WatchAgentsArgs,
   type WatchSessionChangesArgs,
   type WatchSessionsArgs,
+  type TerminalsChanged,
 } from "./types";
 
 export { CallError, type CallErrorKind } from "./client/errors";
 export { type Runtime, systemRuntime } from "./client/runtime";
 export { messagePortTransport, type PortClosed, type Socket, type SocketEvents, type Transport, webSocketTransport } from "./client/transport";
-export type { SessionPush, TerminalPush, Watch, WatchItem } from "./client/watches";
+export type { PullRequestPush, SessionPush, TerminalPush, Watch, WatchItem } from "./client/watches";
 
 /**
  * Where the client gets the token for its hello: a token that never changes, such as the local engine's, or a function.
@@ -100,8 +105,9 @@ export type Status =
 
 /** Calls about the connection they go out on. On the next one they mean something else, or nothing. */
 const OF_ONE_CONNECTION = new Set<string>([
-  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchMachines", "watchProjects", "watchSession", "watchSessionChanges",
-  "watchSessions", "watchTerminal",
+  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchAgents", "watchMachines", "watchProjects",
+  "watchPullRequests", "watchSchedules", "watchSession", "watchSessionChanges", "watchSessions", "watchSharedMemory",
+  "watchTerminal", "watchTerminals",
 ] satisfies OperationName[]);
 const READS = new Set<string>(
   OPERATIONS.filter((operation) => !operation.idempotencyKey && !OF_ONE_CONNECTION.has(operation.name)).map(({ name }) => name),
@@ -136,6 +142,8 @@ export class Client {
   /** Undefined while the client waits, is stopped or is closed. */
   #attempt?: Attempt;
   #retryAt = Infinity;
+  /** The last connection counted as dead soon, so give the next one more time. */
+  #patient = false;
 
   /** What the app must hear. It goes out when the client's own state is whole, so a listener can call the client. */
   #notices: (() => void)[] = [];
@@ -211,9 +219,43 @@ export class Client {
     return this.#watch(onItem, (give) => ({ call: "watchMachines", push: "machinesChanged", args: {}, give }));
   }
 
+  /**
+   * Watches the pull requests of every session, and what is new on them. After a reconnect the whole list comes again,
+   * with `reset`, and old news does not. Only on a server with the `pullRequestWatch` feature.
+   */
+  watchPullRequests(onItem: (item: WatchItem<PullRequestPush>) => void): Watch {
+    return this.#watch<PullRequestPush>(onItem, (give) => ({ call: "watchPullRequests", args: {}, give }));
+  }
+
+  /** Watches the scheduled sessions of the engine's computer. */
+  watchSchedules(onItem: (item: WatchItem<SchedulesChanged>) => void): Watch {
+    return this.#watch(onItem, (give) => ({ call: "watchSchedules", push: "schedulesChanged", args: {}, give }));
+  }
+
+  /** Watches the coding agents of a server. Each push brings them all. */
+  watchAgents(args: WatchAgentsArgs, onItem: (item: WatchItem<AgentsChanged>) => void): Watch {
+    return this.#watch(onItem, (give) => ({ call: "watchAgents", push: "agentsChanged", args: { ...args }, give }));
+  }
+
+  /**
+   * Watches the notes that the person's agents share, and whether shared memory is on. After a reconnect they all come
+   * again, with `reset`. Only on an engine with the `sharedMemory` feature.
+   */
+  watchSharedMemory(onItem: (item: WatchItem<SharedMemoryChanged>) => void): Watch {
+    return this.#watch(onItem, (give) => ({ call: "watchSharedMemory", push: "sharedMemoryChanged", args: {}, give }));
+  }
+
   /** Watches the files a session changed. Each change brings the whole list again, in pages, with `reset` on the first. */
   watchSessionChanges(args: WatchSessionChangesArgs, onItem: (item: WatchItem<SessionChanges>) => void): Watch {
     return this.#watch(onItem, (give) => ({ call: "watchSessionChanges", push: "sessionChanges", args: { ...args }, give }));
+  }
+
+  /**
+   * Watches the list of a session's terminals. After a reconnect the whole list comes again, with `reset`. Only on a
+   * server with the `terminalList` feature.
+   */
+  watchTerminals(session: string, onItem: (item: WatchItem<TerminalsChanged>) => void): Watch {
+    return this.#watch(onItem, (give) => ({ call: "watchTerminals", push: "terminalsChanged", args: { session }, give }));
   }
 
   /**
@@ -254,7 +296,7 @@ export class Client {
   /**
    * Connects now instead of after the wait, or again after `stopped`. Call it when the computer wakes, the network
    * returns, the app comes to the front or the person signs in. A connection that looks up may be dead by then: it gets
-   * a `ping` at once, and counts as dropped when nothing comes back in 5 seconds.
+   * a `ping` at once, and counts as dropped when nothing comes back in 1.5 seconds.
    */
   reconnect(): void {
     if (this.#status.kind === "closed") return;
@@ -413,14 +455,19 @@ export class Client {
   }
 
   #up(attempt: Attempt, hello: ServerHello, now: number): void {
-    const link = new Link(hello, now, this.#timings.refreshBeforeMs);
+    const link = new Link(hello, now, this.#timings.refreshBeforeMs, this.#patient);
+    this.#patient = false;
     if (this.#config.tokens === undefined) link.refreshAt = Infinity;
     attempt.link = link;
     attempt.deadline = Infinity;
     this.#reconnect.accepted(link.limits);
     this.#hello = hello;
     this.#set({ kind: "up" });
-    this.#calls.up({ send: (text) => attempt.socket?.send(text), frameBytes: link.limits.frameBytes ?? Infinity });
+    this.#calls.up({
+      send: (text) => attempt.socket?.send(text),
+      asked: (length, first) => link.sent(this.#runtime.now(), length, first),
+      frameBytes: link.limits.frameBytes ?? Infinity,
+    });
     this.#watches.up();
   }
 
@@ -445,6 +492,7 @@ export class Client {
   #ping(link: Link, ping: Ping): void {
     this.#calls.ask("ping", {}, {
       deadline: ping.deadline,
+      ping: true,
       reply: (answer) => {
         // The server is there, whatever it said.
         if ("ok" in answer || answer.error.kind === "refused" || answer.error.kind === "unreadable") link.answered(ping);
@@ -479,11 +527,12 @@ export class Client {
     const attempt = this.#attempt;
     if (!attempt) return;
     const { link } = attempt;
-    const quiet = link?.due(now);
+    const quiet = link?.due(now, this.#calls.waiting);
+    if (quiet === "dead") this.#patient = link?.hurried ?? false;
     if (attempt.deadline <= now || quiet === "dead") return this.#dropped({ error: attempt.refusal });
     if (!link) return;
     this.#watches.retry(now);
-    if (quiet === "ping") this.#ping(link, link.ping(now));
+    if (quiet === "ping") this.#ping(link, link.ping(now, this.#calls.waiting));
     if (link.refreshAt <= now) this.#refresh(attempt, link);
   }
 
@@ -495,7 +544,7 @@ export class Client {
       deadline,
       this.#calls.deadline(),
       this.#watches.deadline(),
-      link ? Math.min(link.dueAt, link.refreshAt) : Infinity,
+      link ? Math.min(link.dueAt(this.#calls.waiting), link.refreshAt) : Infinity,
     );
     // A timer that fires early is harmless, and keeps a busy stream from making one timer per frame.
     if (this.#timer && at !== Infinity && this.#timer.at <= at) return;

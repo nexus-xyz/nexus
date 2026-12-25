@@ -1,5 +1,6 @@
 //! The Desktop session interface. The shared Engine sees built-in sessions only.
 
+use nexus_host::custom_agents::NewSession;
 use nexus_remote::engine::Engine;
 use nexus_workbench::{
     api::{CreateArgs, StartAuthority, UpdateArgs},
@@ -12,9 +13,11 @@ use std::sync::Arc;
 
 use super::session_logs::SessionLogs;
 use super::{AcpRunner, CodeRunner, local_session_projection as project, upload};
-use crate::{attachments::Draft, services::browser_calls::Guard};
+use crate::{
+    attachments::Draft,
+    services::{browser_calls::Guard, model::title_from},
+};
 
-pub(super) const EXPIRED: &str = "This command's original source authority expired.";
 const LOCAL_SETTINGS: &str = "This setting is unavailable for custom ACP sessions.";
 
 #[derive(Clone, Debug)]
@@ -133,7 +136,13 @@ impl LocalSessions {
             return Vec::new();
         };
         match acp.session_rows(sidebar_epoch).await {
-            Ok(rows) if self.custom_enabled().is_some() => return rows,
+            Ok(rows) if self.custom_enabled().is_some() => {
+                let sidebar = sidebar_epoch.is_some();
+                return rows
+                    .into_iter()
+                    .map(|row| super::acp_sessions::session_row(row, sidebar))
+                    .collect();
+            }
             Err(error) if error != LOCAL_ONLY => log::warn!("Could not list local ACP sessions: {error}"),
             _ => {}
         }
@@ -262,9 +271,13 @@ impl LocalSessions {
                 if args.text.trim().is_empty() {
                     return Err("Write a first message for the agent.".into());
                 }
-                let thread = acp
-                    .start_thread(profile, args.project_id, args.text, source.cloned(), Some(valid))
-                    .await?;
+                let new = NewSession {
+                    profile,
+                    project: args.project_id,
+                    title: title_from(&args.text),
+                    prompt: args.text,
+                };
+                let thread = acp.start(new, source.cloned(), Some(valid)).await?;
                 self.custom_enabled().ok_or(LOCAL_ONLY)?;
                 Ok(project::session(thread))
             }

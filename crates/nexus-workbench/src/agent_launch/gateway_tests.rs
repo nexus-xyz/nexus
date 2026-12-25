@@ -85,6 +85,7 @@ fi
             auto: None,
             prices: &prices,
             limit: None,
+            tools: &ToolsKey::SignIn,
         }
         .run(placement, |_, _| {})
         .await
@@ -170,6 +171,7 @@ async fn cloud_launch_omits_plan_telemetry_even_when_the_tier_is_known() {
             auto: None,
             prices: &prices,
             limit: None,
+            tools: &ToolsKey::SignIn,
         }
         .run(placement, |_, _| {})
         .await
@@ -241,6 +243,7 @@ async fn each_launch_names_its_thread_as_the_conversation() {
             auto: None,
             prices: &prices,
             limit: None,
+            tools: &ToolsKey::SignIn,
         }
         .run(placement, |_, _| {})
         .await
@@ -349,6 +352,7 @@ async fn session_key_mint_controls_launch_and_closes_refused_sessions() {
                 auto: None,
                 prices: &RwLock::new(Catalog::default()),
                 limit: None,
+                tools: &ToolsKey::SignIn,
             }
             .run(placement, |key, _| {
                 assert!(starts, "{kind} {case} prepared an agent environment");
@@ -393,5 +397,83 @@ fn forwards_the_chosen_model_to_opencode_config() {
     for agent in [Agent::Claude, Agent::Codex, Agent::Antigravity] {
         assert_eq!(model_for_launch(agent, Some("m1"), Some("m1")), None);
         assert_eq!(model_for_launch(agent, None, Some("m1")), Some("m1"));
+    }
+}
+
+/// Gateway refused the agent's tools key. On the person's plan, and with a session key, the agent starts without the
+/// tools that need Nexus. The launch never holds the sign-in's key. A model through Nexus with no session key stops.
+#[tokio::test]
+async fn after_a_refused_tools_key_no_agent_runs_on_the_sign_in() {
+    nexus_client::install_tls();
+    let root = tempfile::tempdir().expect("test root");
+    let program = root.path().join("claude");
+    let session = json!({ "token": "nxa_session" });
+    for (via, status, starts) in [
+        (Via::Subscription, 200, true),
+        (Via::Subscription, 403, true),
+        (Via::Subscription, 404, true),
+        (Via::Nexus, 200, true),
+        (Via::Nexus, 403, false),
+        (Via::Nexus, 404, false),
+    ] {
+        let minted = session.clone();
+        let (gateway, server) = fake_gateway(move |path, _| match path {
+            "/v1/orgs/settings" => (200, json!({ "agentSubscriptions": true })),
+            "/v1/agents/sessions" => (200, json!({ "id": "sess_refused" })),
+            "/v1/agents/sessions/sess_refused/token" if status == 200 => (200, minted.clone()),
+            "/v1/agents/sessions/sess_refused/token" => (status, json!({})),
+            _ => (200, json!({})),
+        })
+        .await;
+        let mut request = auto_request(via);
+        request.model = Some("claude-example".into());
+        let mut options = nexus_client::ClientOptions::new(&gateway);
+        options.retry = false;
+        let client = Client::new(options);
+        let started = Start {
+            client: &client,
+            gateway: &gateway,
+            token: "nx_the_sign_ins_own_key",
+            data: root.path(),
+            program: &program,
+            request: &request,
+            launch_env: HashMap::new(),
+            launch_home: None,
+            auto: None,
+            prices: &RwLock::new(Catalog::default()),
+            limit: None,
+            tools: &ToolsKey::Refused,
+        }
+        .run(
+            Placement::Headless {
+                configure: |_, args| async {
+                    Ok(HostSetup {
+                        args,
+                        ..HostSetup::default()
+                    })
+                },
+            },
+            |_, _| {},
+        )
+        .await;
+        server.abort();
+        match started {
+            Ok(launch) => {
+                assert!(starts, "{via:?} {status}");
+                assert_eq!(launch.session_mcp.nexus_off, Some(NexusOff::Refused));
+                let whole = format!("{:?} {:?}", launch.spawn.args, launch.spawn.env);
+                assert!(!whole.contains("nx_the_sign_ins_own_key"), "{via:?} {status}: {whole}");
+                assert_eq!(
+                    whole.contains("nxa_session"),
+                    status == 200,
+                    "{via:?} {status}: {whole}"
+                );
+            }
+            Err(error) => {
+                assert!(!starts, "{via:?} {status}: {error}");
+                assert!(error.contains("did not give this session a key"), "{error}");
+                assert!(!error.contains(&gateway), "{error}");
+            }
+        }
     }
 }

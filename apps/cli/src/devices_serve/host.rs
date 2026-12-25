@@ -278,6 +278,7 @@ impl Host for ServeHost {
                 prices: &prices,
                 // It is driven through Nexus, so it always needs Nexus.
                 limit: None,
+                tools: &nexus_workbench::agent_launch::ToolsKey::SignIn,
             };
             let request = &request;
             let placement = Placement::CliServe {

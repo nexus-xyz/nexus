@@ -48,6 +48,15 @@ struct Repo {
     branches: Vec<String>,
     /// Newest first.
     commits: Vec<Commit>,
+    /// In a worktree of the session's own.
+    own: Option<Own>,
+}
+
+/// The branch that a session's own was made from, and how many of the commits it has.
+#[derive(Debug, Clone)]
+struct Own {
+    base: String,
+    has: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -106,6 +115,7 @@ impl Workspace {
                 branch: "main".into(),
                 branches: vec!["main".into()],
                 commits: vec![commit(1, "Start", at, changed.collect())],
+                own: None,
             };
             (folder, repo)
         });
@@ -380,6 +390,35 @@ impl Workspace {
         Ok(new)
     }
 
+    /// Deletes a file when it still has the hash the app read.
+    pub fn delete(&mut self, path: &str, base: &str) -> Answer<()> {
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let folder = self.resolve(folder)?;
+        let itself = if folder.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{folder}/{name}")
+        };
+        if self.links.contains_key(&itself) {
+            return Err(refuse("invalid_request", format!("{path} is not a file."), "path"));
+        }
+        let file = self.resolve(path)?;
+        if in_git(&file) {
+            return Err(refuse("path_protected", format!("{path} is inside .git."), "path"));
+        }
+        let folder = self.is_folder(&file);
+        let there = self.files.get_mut(&file).filter(|file| file.now.is_some());
+        let there = there.ok_or_else(|| match folder {
+            true => refuse("invalid_request", format!("{path} is not a file."), "path"),
+            false => missing(path),
+        })?;
+        if there.now.as_deref().map(hash).as_deref() != Some(base) {
+            return Err(refuse("file_changed", format!("{path} changed since."), "baseSha256"));
+        }
+        there.now = None;
+        Ok(())
+    }
+
     /// What an agent's tool does: it writes or deletes a file with no check.
     pub fn agent_writes(&mut self, path: &str, text: Option<&str>) {
         let file = self.files.entry(path.to_owned()).or_default();
@@ -491,17 +530,86 @@ impl Workspace {
             "commits": commits,
             "pullRequests": [],
         });
+        if reader == Reader::Owner {
+            // The fake's git has no remote.
+            git["remotes"] = json!([]);
+        }
         if state.branch != "main" {
             git["baseBranch"] = "main".into();
         }
+        if let Some(Own { base, has }) = &state.own {
+            git["branches"] = json!([]);
+            git["base"] = json!({"name": base, "ahead": state.commits.len() - has, "behind": 0});
+        }
         Ok(git)
+    }
+
+    pub(crate) fn has_own_branch(&self) -> bool {
+        self.repos.get("").is_some_and(|repo| repo.own.is_some())
+    }
+
+    /// The session's folder is a worktree from now on, on a branch of its own.
+    pub(crate) fn move_to_own_branch(&mut self, branch: &str) -> Answer<()> {
+        let Some(repo) = self.repos.get_mut("") else {
+            let message = "Only a project at the top of a git repository can move a session into a worktree.";
+            return Err(ErrorObject::new("invalid_request", message));
+        };
+        repo.own = Some(Own {
+            base: repo.branch.clone(),
+            has: repo.commits.len(),
+        });
+        repo.switch(branch);
+        Ok(())
+    }
+
+    /// `finishSession` `merge` for a session with a branch of its own. The branch it was made from never changes in the
+    /// fake, so nothing conflicts.
+    pub(crate) fn merge_back(&mut self) -> Answer<Value> {
+        let refused = |message: String| Err(ErrorObject::new("invalid_request", message));
+        if !self.has_own_branch() {
+            return refused("This session has no branch of its own to merge: it works in its project's folder.".into());
+        }
+        let left = self.compared(Ask {
+            against: &Against::Head,
+            repo: None,
+            reader: Reader::Owner,
+        })?;
+        if !left.is_empty() {
+            return refused(format!(
+                "The session left work it did not commit in {} files.",
+                left.len()
+            ));
+        }
+        let Some(repo) = self.repos.get_mut("") else {
+            return Ok(Value::Null);
+        };
+        let (branch, commit) = (
+            repo.branch.as_str(),
+            repo.commits.first().map(|commit| commit.id.as_str()),
+        );
+        let Some(Own { base, has }) = &mut repo.own else {
+            return Ok(Value::Null);
+        };
+        if *has == repo.commits.len() {
+            return Ok(json!({"kind": "upToDate", "branch": branch, "into": base}));
+        }
+        *has = repo.commits.len();
+        Ok(json!({"kind": "merged", "branch": branch, "into": base, "commit": commit}))
     }
 
     pub fn run_git(&mut self, action: &GitAction, repo: Option<&str>, at: &str) -> Answer<()> {
         let failed = |output: &str| {
             Err(ErrorObject::new("git_failed", "Git refused the action.").with_detail("output", output.into()))
         };
-        let Some(folder) = self.repo(repo, Reader::Owner)? else {
+        let here = self.repo(repo, Reader::Owner)?;
+        if *action == GitAction::Init {
+            if here.is_some() {
+                return failed("The folder is in a git repository already.");
+            }
+            self.repos.insert(String::new(), Repo::new());
+            return Ok(());
+        }
+        let Some(folder) = here else {
             return failed("fatal: not a git repository (or any of the parent directories): .git");
         };
         let changed = self.compared(Ask {
@@ -513,11 +621,23 @@ impl Workspace {
             return Ok(());
         };
         match action {
-            GitAction::Commit { message } => {
+            GitAction::Commit { message, files } => {
                 if changed.is_empty() {
                     return failed("nothing to commit, working tree clean");
                 }
-                let mine = |path: &String| within(path, &folder).is_some();
+                let asked = |path: &str| files.as_ref().is_none_or(|files| files.iter().any(|file| file == path));
+                let same = files
+                    .iter()
+                    .flatten()
+                    .find(|file| !changed.iter().any(|(one, _)| one.path == **file));
+                if let Some(file) = same {
+                    return failed(&format!("No change to commit in {file}."));
+                }
+                if files.as_ref().is_some_and(Vec::is_empty) {
+                    return failed("Pick at least one file to commit.");
+                }
+                let changed = changed.into_iter().filter(|(file, _)| asked(&file.path)).collect();
+                let mine = |path: &String| within(path, &folder).is_some_and(asked);
                 self.files.retain(|path, file| !mine(path) || file.now.is_some());
                 let files = self.files.iter_mut().filter(|(path, file)| mine(path) && !file.ignored);
                 for (_, file) in files {
@@ -527,7 +647,7 @@ impl Workspace {
                 let number = state.commits.len() + 1;
                 state.commits.insert(0, commit(number, subject, at, changed));
             }
-            GitAction::Fetch => {}
+            GitAction::Fetch | GitAction::Init => {}
             GitAction::Pull { .. } => return failed("There is no tracking information for the current branch."),
             GitAction::Push => return failed("fatal: 'origin' does not appear to be a git repository"),
             GitAction::CreateBranch { name } => {
@@ -548,6 +668,16 @@ impl Workspace {
 }
 
 impl Repo {
+    /// As `git init` makes one.
+    fn new() -> Repo {
+        Repo {
+            branch: "main".into(),
+            branches: Vec::new(),
+            commits: Vec::new(),
+            own: None,
+        }
+    }
+
     fn switch(&mut self, name: &str) {
         self.branches.retain(|branch| branch != name);
         self.branches.insert(0, name.to_owned());

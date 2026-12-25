@@ -124,11 +124,31 @@ pub const CODES: &[CodeInfo] = &[
         "invalid_request_error",
         "The repository could not be cloned. The message has git's reason.",
     ),
+    code(
+        "sign_in_running",
+        "invalid_request_error",
+        "A sign-in of this agent runs already. Cancel it first.",
+    ),
+    code(
+        "sign_in_not_open",
+        "invalid_request_error",
+        "The agent's sign-in is over.",
+    ),
+    code(
+        "no_reset_left",
+        "invalid_request_error",
+        "The account has no reset to use.",
+    ),
     code("name_taken", "invalid_request_error", "Another session has this name."),
     code(
         "engine_signed_out",
         "authentication_error",
         "The local engine has no sign-in.",
+    ),
+    code(
+        "other_gateway",
+        "invalid_request_error",
+        "The local engine was started for another Gateway. Nothing changed.",
     ),
     code(
         "access_revoked",
@@ -171,6 +191,36 @@ pub const CODES: &[CodeInfo] = &[
         "git_failed",
         "invalid_request_error",
         "Git refused the action. `nexus.output` holds its message.",
+    ),
+    code(
+        "pull_request_not_found",
+        "not_found",
+        "No such pull request is linked to the session.",
+    ),
+    code(
+        "pull_request_changed",
+        "invalid_request_error",
+        "The pull request changed after the app read it. Show it again before a merge.",
+    ),
+    code(
+        "merge_blocked",
+        "invalid_request_error",
+        "The pull request cannot merge now. The message says why.",
+    ),
+    code(
+        "code_host_failed",
+        "invalid_request_error",
+        "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`.",
+    ),
+    code(
+        "draft_failed",
+        "server_error",
+        "The model wrote no text. The message says why, for the person.",
+    ),
+    code(
+        "watch_elsewhere",
+        "invalid_request_error",
+        "Another app on that computer runs the watch of the pull requests. Change it there.",
     ),
     code("terminal_not_found", "not_found", "No such terminal in the session."),
     code(
@@ -215,6 +265,11 @@ pub const CODES: &[CodeInfo] = &[
         "The session stopped or failed. It takes no more commands.",
     ),
     code(
+        "session_started",
+        "invalid_request_error",
+        "The session's agent has its first message, so there is no start left to end. Nothing changed.",
+    ),
+    code(
         "host_offline",
         "server_error",
         "Gateway cannot reach the session's machine now.",
@@ -240,9 +295,40 @@ pub const CODES: &[CodeInfo] = &[
         "The action needs the person to confirm.",
     ),
     code(
+        "shared_memory_off",
+        "invalid_request_error",
+        "Shared memory is off on this computer. Turn it on first.",
+    ),
+    code("note_not_found", "not_found", "No such note in shared memory."),
+    code(
+        "note_changed",
+        "invalid_request_error",
+        "The note changed after the person saw it. What is there now follows under `nexus`.",
+    ),
+    code(
         "action_not_found",
         "not_found",
         "This server offers no such app action.",
+    ),
+    code(
+        "custom_agent_not_found",
+        "not_found",
+        "The person has no such approved agent of their own.",
+    ),
+    code(
+        "custom_agent_exists",
+        "invalid_request_error",
+        "An approved agent has this name or this command already.",
+    ),
+    code(
+        "custom_agents_unavailable",
+        "invalid_request_error",
+        "The engine cannot run the person's own agents now. The message says why.",
+    ),
+    code(
+        "review_changed",
+        "invalid_request_error",
+        "This is not the last review of the proposal, or the proposal changed after it. Review it again.",
     ),
     code(
         "policy_locked",

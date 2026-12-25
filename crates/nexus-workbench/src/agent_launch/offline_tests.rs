@@ -66,7 +66,7 @@ async fn the_agent_starts_with_no_nexus_key_and_keeps_the_local_tools() {
         .await
         .expect("the agent starts");
     server.abort();
-    assert!(launch.session_mcp.nexus_off && launch.session_mcp.app_servers.browser);
+    assert!(launch.session_mcp.nexus_off.is_some() && launch.session_mcp.app_servers.browser);
     assert!(launch.local_run.is_some());
     assert!(launch.nexus_session.is_none() && launch.subscription_usage.is_none());
     // Nexus chooses Auto's model: without it, the agent uses its own.
@@ -91,7 +91,7 @@ async fn the_persons_own_key_starts_too() {
     request.required_payer = Some(BillingPayer::ApiKey);
     let launch = start(&client, data.path(), &request, unreachable()).await;
     server.abort();
-    assert!(launch.is_ok_and(|launch| launch.session_mcp.nexus_off));
+    assert!(launch.is_ok_and(|launch| launch.session_mcp.nexus_off.is_some()));
 }
 
 #[tokio::test]

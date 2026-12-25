@@ -67,7 +67,8 @@ impl Workbench {
     fn check_start_account(&self, agent: SessionAgent, account: &Option<String>) -> Result<(), OrchError> {
         if let Some(id) = account {
             let dir = self.account_dir(agent, id).map_err(|_| unavailable(agent))?;
-            if accounts::missing_login(agent, &dir) {
+            // A token account has no folder of its own. Its sign-in is in the file that makes it one.
+            if !accounts::token_id(id) && accounts::missing_login(agent, &dir) {
                 return Err(unavailable(agent));
             }
         }
@@ -78,6 +79,40 @@ impl Workbench {
             return Err(unavailable(agent));
         }
         Ok(())
+    }
+
+    /// The account that a new session on the plan starts on, by the current rotation readings. None: the agent's own.
+    pub(crate) fn starting_account(&self, agent: SessionAgent) -> Option<String> {
+        let preferred = self.rotation_of(agent)?.active.clone();
+        let gone = preferred
+            .as_deref()
+            .is_some_and(|id| self.account_dir(agent, id).is_err());
+        self.rotation_of(agent)?.choose(&preferred, gone)
+    }
+
+    /// Whether a start uses the session's own account, and not the one for new sessions. A subsession and a fork have
+    /// theirs from the start. Another session has it once its agent worked in it: also when its conversation starts
+    /// again, after a rewind or when the agent cannot open its saved copy.
+    pub(crate) fn keeps_its_account(&self, record: &ThreadRecord) -> crate::Result<bool> {
+        let summary = &record.summary;
+        Ok(record.native_started
+            || summary.parent_thread_id.is_some()
+            || summary.source_thread_id.is_some()
+            || self.reader().agent_worked(&summary.id)?)
+    }
+
+    /// Why a session that has not started takes no other account.
+    pub(crate) fn starts_on(&self, session: &str) -> crate::Result<String> {
+        let on = match self.reader().account_is_pinned(session)? {
+            true => "the account that its start named",
+            false => "the account picked for new sessions",
+        };
+        Ok(format!("This session has not started yet: it starts on {on}."))
+    }
+
+    /// Whether a session can start on `account`: it is here, and nothing says that it is signed out.
+    pub(crate) fn may_start_on(&self, agent: SessionAgent, account: &Option<String>) -> bool {
+        self.check_start_account(agent, account).is_ok()
     }
 
     pub(super) fn reserve_start_account(

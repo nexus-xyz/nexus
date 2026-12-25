@@ -11,7 +11,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::WbEvent;
 
+pub mod app_action;
 pub mod legacy;
+
+pub use app_action::{AppActionNotice, AppActionTarget};
 
 #[cfg(test)]
 mod tests;
@@ -26,6 +29,8 @@ pub enum NoticeKind {
     Resumed { after: Resumed },
     /// The person restarted the agent: its next message starts a new process.
     AgentRestarted,
+    /// The account the agent ran on was signed out. Nothing resumes the turn but the person.
+    SignedOut,
     /// The Nexus agent starts without the model context from its earlier run.
     AgentContextReset,
     /// The agent stopped between turns, and what it left running in the background stopped with it.
@@ -42,6 +47,8 @@ pub enum NoticeKind {
     Omitted,
     /// A watched command ended (`terminal::watch`).
     Watch(WatchNotice),
+    /// An agent changed the app through an app action, or undid such a change (`app_actions::undo`).
+    AppAction(AppActionNotice),
 }
 
 /// Whom a `Notice` row is for, when it is not the person.
@@ -115,7 +122,7 @@ impl NoticeKind {
     pub fn process_ended(&self) -> bool {
         matches!(
             self,
-            NoticeKind::Cut { .. } | NoticeKind::AgentRestarted | NoticeKind::BackgroundEnded
+            NoticeKind::Cut { .. } | NoticeKind::AgentRestarted | NoticeKind::SignedOut | NoticeKind::BackgroundEnded
         )
     }
 

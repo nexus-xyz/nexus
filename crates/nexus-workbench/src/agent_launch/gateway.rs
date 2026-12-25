@@ -12,9 +12,11 @@ use nexus_client::agent_routes::AgentKey;
 use nexus_client::agent_setup::codex_web_search;
 use nexus_client::agents::{LaunchOptions, Route};
 
-use super::{AutoContext, Catalog, OpenedSession, SessionKeyPolicy, StartError, launch, load_catalog, open_session};
+use super::{
+    AutoContext, Catalog, OpenedSession, SessionKeyPolicy, StartError, ToolsKey, launch, load_catalog, open_session,
+};
 use crate::event::{SessionAttribution, Via};
-use crate::mcp_servers::SessionMcp;
+use crate::mcp_servers::{NexusOff, SessionMcp};
 use crate::plan_rule::PlanRule;
 use crate::process::Spawn;
 use crate::provider::SessionFacts;
@@ -50,6 +52,8 @@ pub struct Start<'a> {
     pub prices: &'a RwLock<Catalog>,
     /// How long each Gateway call may take before the agent runs ([`super::reach::wait_for`]).
     pub limit: Option<Duration>,
+    /// What the agent's Nexus tools run on. After a refusal, the agent does not run on the launch's own key either.
+    pub tools: &'a ToolsKey,
 }
 
 impl Start<'_> {
@@ -74,6 +78,7 @@ impl Start<'_> {
             Route::Gateway
         };
         let session_key_policy = match &placement {
+            _ if self.tools.is_refused() => SessionKeyPolicy::WithoutSignIn,
             Placement::Cloud { .. } => SessionKeyPolicy::CloudMachine,
             Placement::Desktop { .. } | Placement::Headless { .. } | Placement::CliServe { .. } => {
                 SessionKeyPolicy::Local
@@ -121,8 +126,11 @@ impl Start<'_> {
             args,
             env,
             configured_mcp,
-            session_mcp,
+            mut session_mcp,
         } = configure(session_id.clone(), args).await?;
+        if self.tools.is_refused() {
+            session_mcp.nexus_off = Some(NexusOff::Refused);
+        }
 
         let web_search = check_web_search && codex_web_search(self.client, agent, route).await;
         let catalog = if opencode_catalog && agent == Agent::Opencode && route == Route::Gateway {

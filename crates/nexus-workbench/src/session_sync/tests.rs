@@ -483,6 +483,8 @@ fn open(thread: &str, event: &Event) -> Result<Plaintext> {
 mod approval;
 #[path = "tests/archive.rs"]
 mod archive;
+#[path = "tests/borrowed.rs"]
+mod borrowed;
 #[path = "tests/forwarding.rs"]
 mod forwarding;
 #[path = "tests/gateway_trust.rs"]
@@ -713,7 +715,7 @@ async fn first_phone_subscription_start_reuses_only_matching_admission() {
             profile,
             selection: selection.clone(),
         });
-        wb.send_creation_message(id, "Start", vec![], "", admitted.as_ref())
+        wb.send_creation_message(id, "Start", vec![], "", admitted.as_ref(), None)
             .await
             .expect("send");
         let events = wb.reader().events_after(id, 0).expect("events");
@@ -758,6 +760,7 @@ fn failed_and_rewound_startup_does_not_count_as_a_spawn() {
             &WbEvent::Rewind {
                 before: 1,
                 cursor: None,
+                files: None,
             },
         )
         .expect("native reset");

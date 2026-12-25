@@ -24,6 +24,7 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
         idle_result_seq: None,
         started_mode: event::PermissionMode::Default,
         partial: Mutex::default(),
+        marks: Mutex::default(),
         created: Mutex::default(),
         identity: Some("person-a".into()),
         recovery_identity: String::new(),
@@ -40,6 +41,7 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
         kills_when_closed_early: false,
         state: Mutex::new(LiveState {
             sandbox: None,
+            starts_with: None,
             pid: None,
             pending: HashMap::new(),
             app_work: HashMap::new(),
