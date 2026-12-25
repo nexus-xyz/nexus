@@ -94,6 +94,7 @@ fn worktree(details: &SessionDetails) -> Option<Worktree> {
         branch: own.branch.clone(),
         base: own.base.clone(),
         removed: own.removed,
+        borrowed: own.borrowed,
         pull_request: details.pull_request.clone(),
         pull_requests: details.pull_requests.clone(),
         created_pull_requests: Vec::new(),

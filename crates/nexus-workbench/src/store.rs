@@ -114,10 +114,7 @@ pub use crate::page::EventsPage;
 pub type Result<T> = std::result::Result<T, String>;
 
 fn worktree_json(summary: &ThreadSummary) -> Option<String> {
-    summary
-        .worktree
-        .as_ref()
-        .and_then(|worktree| serde_json::to_string(worktree).ok())
+    summary.worktree.as_ref().and_then(crate::event::Worktree::to_store)
 }
 
 /// A folder session's pull requests (`ThreadSummary::pull_requests`), as JSON; null when it has none.
@@ -2078,7 +2075,7 @@ impl Store {
                 pinned: row.get(32)?,
                 worktree: row
                     .get::<_, Option<String>>(19)?
-                    .and_then(|json| serde_json::from_str(&json).ok()),
+                    .and_then(|json| crate::event::Worktree::from_store(&json)),
                 pull_requests: row
                     .get::<_, Option<String>>(41)?
                     .and_then(|json| serde_json::from_str(&json).ok())
@@ -2171,7 +2168,7 @@ impl Store {
         let rows = statement.query_map([], |row| row.get::<_, String>(0)).map_err(sql)?;
         Ok(rows
             .filter_map(std::result::Result::ok)
-            .filter_map(|text| serde_json::from_str::<crate::event::Worktree>(&text).ok())
+            .filter_map(|text| crate::event::Worktree::from_store(&text))
             .filter(|worktree| !worktree.removed)
             .map(|worktree| worktree.path)
             .collect())
@@ -2835,6 +2832,7 @@ mod tests {
             branch: "nexus/x".into(),
             base: "origin/main".into(),
             removed: false,
+            borrowed: false,
             pull_request: Some("https://github.com/o/r/pull/1".into()),
             pull_requests: Vec::new(),
             created_pull_requests: vec!["https://github.com/o/r/pull/1".into()],
