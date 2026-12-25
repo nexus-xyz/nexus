@@ -131,7 +131,7 @@ impl Fixture {
             .unwrap()
             .signal
             .clone();
-        notify_pending(outcome, &signal)
+        notify_pending(outcome.expect("a queue that nobody else holds"), &signal)
     }
 
     fn surface(&self) -> Uuid {
