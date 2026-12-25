@@ -12,6 +12,10 @@ use crate::{Result, Workbench, acp_profile::Profiles, event::WbEvent};
 
 mod approvals;
 use approvals::Approvals;
+mod shown;
+pub use shown::Admitted;
+use shown::Shown;
+pub(crate) use shown::Waits;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod group;
 
@@ -75,8 +79,10 @@ pub struct LocalProcess {
 }
 
 #[derive(Clone)]
-struct Control {
-    prompts: mpsc::Sender<String>,
+pub(crate) struct Control {
+    session: String,
+    prompts: mpsc::Sender<Waits>,
+    shown: Arc<Shown>,
     decisions: mpsc::Sender<Decision>,
     approvals: Arc<Approvals>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -116,11 +122,16 @@ impl LocalProcess {
     }
 
     /// Admit a message to the process's bounded pending queue. Ending the process cancels pending messages.
-    pub fn prompt(&self, text: String) -> Result<()> {
+    pub fn prompt(&self, text: String) -> Result<Admitted> {
         if text.len() > 256 * 1024 {
             return Err("Limit the local ACP message to 256 KiB.".into());
         }
-        self.send(&self.control.prompts, text)
+        if *self.control.stop.borrow() {
+            return Err("The local ACP process is stopping.".into());
+        }
+        let control = &self.control;
+        let send = |message| control.prompts.try_send(message).map_err(queue_error);
+        control.shown.admit(text, send)
     }
 
     /// Recorded approval IDs that can still accept a decision.
@@ -155,13 +166,6 @@ impl LocalProcess {
     pub async fn wait(&self) -> Result<()> {
         self.control.wait().await
     }
-
-    fn send<T>(&self, queue: &mpsc::Sender<T>, item: T) -> Result<()> {
-        if *self.control.stop.borrow() {
-            return Err("The local ACP process is stopping.".into());
-        }
-        queue.try_send(item).map_err(queue_error)
-    }
 }
 
 fn queue_error<T>(error: mpsc::error::TrySendError<T>) -> String {
@@ -172,6 +176,23 @@ fn queue_error<T>(error: mpsc::error::TrySendError<T>) -> String {
 }
 
 impl Control {
+    /// Recorded approval IDs that can still accept a decision.
+    pub(crate) fn pending_approvals(&self) -> Vec<String> {
+        self.approvals.available()
+    }
+
+    pub(crate) fn queue(&self) -> Vec<Waits> {
+        self.shown.queue()
+    }
+
+    pub(crate) fn waits(&self, turn: &str) -> bool {
+        self.shown.waits(turn)
+    }
+
+    pub(crate) fn texts(&self) -> Vec<crate::stream_snapshot::Message> {
+        self.shown.texts()
+    }
+
     fn request_stop(&self) {
         self.approvals.close();
         self.stop.send_replace(true);
@@ -219,6 +240,16 @@ impl Processes {
         {
             self.state().force_stopped = false;
         }
+    }
+
+    /// The process that runs session `id` now. Call while the store is held, so it fits what the log says.
+    pub(crate) fn of(&self, id: &str) -> Option<Control> {
+        let state = self.state();
+        let mut running = state.running.values();
+        // One that ended stays here a moment, beside the one that goes on with its session.
+        running
+            .find(|control| control.session == id && !control.shown.is_over())
+            .cloned()
     }
 
     fn stop_all(&self) -> Vec<Control> {
