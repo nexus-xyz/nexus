@@ -30,12 +30,14 @@ mod computer;
 mod custom_agents;
 mod engine;
 mod engine_settings;
+mod engine_update;
 mod extras;
 mod git_setup;
 mod lists;
 mod machines;
 mod mcp_servers;
 mod own_computer;
+mod own_worktrees;
 mod project_settings;
 mod projects;
 mod pull_requests;
@@ -127,6 +129,8 @@ enum Follows {
     Schedules(Vec<Schedule>),
     /// The agents of the server.
     Agents,
+    /// What an update of the engine waits for, as it sent it last.
+    EngineUpdate(Value),
     /// The notes that agents share.
     Notes(shared_memory::Told),
     /// The rows a filter takes, and each row it sent last, by id.
@@ -300,8 +304,10 @@ impl FakeServer {
                 Feature::SharedMemory,
                 Feature::StartNotes,
                 Feature::KeepSignIn,
+                Feature::OwnWorktrees,
                 Feature::QueueHeldBy,
                 Feature::SignOutStopsAgents,
+                Feature::EngineUpdate,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
@@ -383,6 +389,7 @@ impl FakeServer {
                 Follows::Account
                 | Follows::Machines
                 | Follows::Agents
+                | Follows::EngineUpdate(_)
                 | Follows::Notes(_)
                 | Follows::Projects(_)
                 | Follows::Schedules(_)

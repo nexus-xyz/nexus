@@ -66,6 +66,7 @@ fn fixture() -> (Workbench, Arc<Live>) {
         .expect("a session");
     let config = Config {
         scope: "scope".into(),
+        terminal: true,
         ..Config::default()
     };
     let wb = Workbench::new(store, Arc::new(Quiet), config).expect("a workbench");
@@ -333,4 +334,48 @@ async fn an_update_of_an_agent_and_a_turn_keep_each_other_out() {
     let changing = live.state();
     assert!(agent_replacing::begin(&wb, SessionAgent::Claude).is_none());
     drop(changing);
+}
+
+/// A new host reads a command that waits for the person as cancelled. A sleep loses nothing of it.
+#[tokio::test]
+async fn an_update_waits_for_a_command_that_the_person_has_yet_to_answer() {
+    let (wb, _live) = fixture();
+    let args = json!({"command": "make deploy", "request_id": "one"});
+    let asked = wb.terminal("t", "run", args, false).await.expect("staged");
+    assert_eq!(asked["status"], "awaitingUser");
+    let refused = wb.reserve(Reserve::Update).expect_err("the update would cancel it");
+    assert_eq!(
+        refused.to_string(),
+        "busy: This machine is still in use: a command waits for your answer."
+    );
+    let waits = |wb: &Workbench| wb.lease().holding(Reserve::Update).cloned().collect::<Vec<Claim>>();
+    let claims = waits(&wb);
+    assert_eq!(claims.len(), 1, "{claims:?}");
+    let claim = &claims[0];
+    assert_eq!((claim.thread.as_str(), claim.title.as_str()), ("t", "make deploy"));
+    assert_eq!(claim.terminal.as_deref(), asked["id"].as_str());
+    assert!(!wb.lease().held(), "a sleep does not wait for it");
+    assert!(wb.lease().awake_holds().is_empty());
+
+    let decline = json!({"id": asked["id"]});
+    wb.terminal("t", "decline", decline, true).await.expect("declined");
+    assert_eq!(waits(&wb), []);
+    assert!(wb.reserve(Reserve::Update).is_ok());
+}
+
+/// The app stops a background command or a sub-agent by its task, so the claim carries the id.
+#[test]
+fn what_an_agent_left_running_carries_the_id_that_stops_it() {
+    let (wb, live) = fixture();
+    let task = json!({"kind": "task", "taskId": "b1", "toolUseId": "toolu_1", "taskType": "local_bash",
+        "agentType": null, "status": "running", "description": "npm test", "toolCount": null, "totalTokens": null,
+        "durationMs": null});
+    let task = serde_json::from_value(task).expect("an event");
+    wb.handle("t", &live, Out::Event(task)).expect("the task's start");
+    let lease = wb.lease();
+    assert_eq!(works(&lease), [Work::Command]);
+    let claim = &lease.claims()[0];
+    assert_eq!((claim.title.as_str(), claim.task.as_deref()), ("npm test", Some("b1")));
+    let book = &live.state().book;
+    assert!(book.running("b1").is_some(), "a stop finds it by this id");
 }

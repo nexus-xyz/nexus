@@ -62,8 +62,10 @@ const OFFERED: &[&str] = &[
     "getProjectSettings",
     "updateProject",
     "removeProject",
+    "ownSessionWorktrees",
     "getEngineSettings",
     "updateEngineSettings",
+    "watchEngineUpdate",
     "listMcpServers",
     "changeMcpServer",
     "listSchedules",
@@ -169,6 +171,8 @@ pub(crate) enum Effect {
     Schedules { sub: u32 },
     /// The first push of a new watch on the agents.
     WatchAgents { sub: u32 },
+    /// The first push of a new watch on what an update waits for.
+    EngineUpdate { sub: u32 },
     /// The first push of a new watch on the notes.
     Notes { sub: u32 },
     /// The agents changed.
@@ -388,6 +392,11 @@ impl FakeServer {
             "listSchedules" => self.list_schedules(args),
             "getSchedule" => self.get_schedule(args),
             "setScheduleWebhook" => self.set_webhook(args),
+            "watchEngineUpdate" => {
+                let sub = self.new_sub()?;
+                after.push(Effect::EngineUpdate { sub });
+                Ok(json!({"sub": sub}))
+            }
             "watchSchedules" => {
                 let sub = self.new_sub()?;
                 after.push(Effect::Schedules { sub });
@@ -656,6 +665,7 @@ impl FakeServer {
             "updateEngineSettings" => self.update_engine_settings(args),
             "changeMcpServer" => self.change_mcp_server(args),
             "removeProject" => self.remove_project(args),
+            "ownSessionWorktrees" => self.own_session_worktrees(args),
             "addSchedule" => self.add_schedule(args),
             "updateSchedule" => self.update_schedule(args),
             "deleteSchedule" => self.delete_schedule(args),
@@ -830,6 +840,7 @@ impl FakeServer {
             Effect::MachineChanged(machine) => self.tell_machine(&machine),
             Effect::Schedules { sub } => self.start_schedules(sub),
             Effect::WatchAgents { sub } => self.start_agents(sub),
+            Effect::EngineUpdate { sub } => self.start_engine_update(sub),
             Effect::Notes { sub } => self.start_notes(sub),
             Effect::Agents => self.tell_agents(),
             Effect::List { sub, filter } => self.start_list(sub, filter),

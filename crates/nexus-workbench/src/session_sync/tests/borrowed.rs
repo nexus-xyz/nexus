@@ -9,21 +9,24 @@ use crate::changes_source::checkpoint_prefix;
 use crate::cleanup::Rules;
 use crate::event::Worktree;
 
-const THREAD: &str = "thread-borrowed";
-/// The same session in the app that made the folder. Its id starts like ours, so a loose match would take its refs.
-const THEIRS: &str = "thread-borrowed-theirs";
-const BRANCH: &str = "theirs/work";
+#[path = "borrowed/gone.rs"]
+mod gone;
 
-struct Borrowed {
-    f: Fixture,
-    repo: PathBuf,
-    dir: PathBuf,
-    before: String,
+pub(super) const THREAD: &str = "t_0a1b2c3d4e5f";
+/// The same session in the app that made the folder. Its id starts like ours, so a loose match would take its refs.
+pub(super) const THEIRS: &str = "t_0a1b2c3d4e5f6071";
+pub(super) const BRANCH: &str = "theirs/work";
+
+pub(super) struct Borrowed {
+    pub(super) f: Fixture,
+    pub(super) repo: PathBuf,
+    pub(super) dir: PathBuf,
+    pub(super) before: String,
 }
 
 /// A folder with a commit on no remote, a changed file, a staged one and an untracked one, and a session that borrows
 /// it. The folder is where Nexus keeps its own worktrees, so only the mark tells them apart.
-fn borrowed() -> Borrowed {
+pub(super) fn borrowed() -> Borrowed {
     let f = Fixture::new();
     let repo = f.root.join("repo");
     let dir = f.root.join("trees").join("repo").join("theirs-work");
@@ -54,6 +57,7 @@ fn borrowed() -> Borrowed {
         base: "main".into(),
         removed: false,
         borrowed: true,
+        was: None,
         pull_request: None,
         pull_requests: Vec::new(),
         created_pull_requests: Vec::new(),
@@ -68,7 +72,7 @@ fn borrowed() -> Borrowed {
 }
 
 /// The folder's files, what git says of them, the worktrees, and every ref but the session's own saved points.
-fn state(repo: &Path, dir: &Path) -> String {
+pub(super) fn state(repo: &Path, dir: &Path) -> String {
     let refs = git(repo, &["for-each-ref", "--format=%(refname) %(objectname)"]);
     let refs: Vec<&str> = refs
         .lines()
@@ -87,14 +91,19 @@ fn state(repo: &Path, dir: &Path) -> String {
 }
 
 fn own_points(repo: &Path) -> usize {
+    points(repo, THREAD)
+}
+
+/// How many saved points there are under the session id `id`.
+pub(super) fn points(repo: &Path, id: &str) -> usize {
     let refs = git(repo, &["for-each-ref", "--format=%(refname)"]);
     refs.lines()
-        .filter(|name| name.starts_with(&checkpoint_prefix(THREAD)))
+        .filter(|name| name.starts_with(&checkpoint_prefix(id)))
         .count()
 }
 
 impl Borrowed {
-    fn archive(&self) {
+    pub(super) fn archive(&self) {
         let archived = ThreadPatch {
             archived: Some(true),
             ..Default::default()
@@ -191,4 +200,69 @@ async fn a_borrowed_folder_is_where_the_session_works() {
     let worktree = record.summary.worktree.clone().expect("a worktree");
     assert!(worktree.borrowed && !worktree.removed);
     assert_eq!(wb.workdir(&record), Some(b.dir.clone()));
+}
+
+/// The app that made the folder can remove it. The session says so, can still be read, and nothing makes the folder.
+#[tokio::test]
+async fn a_borrowed_folder_that_is_gone_is_said_and_never_made_again() {
+    let b = borrowed();
+    b.f.event(THREAD, "from before");
+    std::fs::remove_dir_all(&b.dir).expect("the other app removes it");
+    let listed = git(&b.repo, &["worktree", "list", "--porcelain"]);
+    let events = b.f.wb.events(THREAD, 0).expect("readable").len();
+
+    let reason = format!(
+        "Another app made this session's folder, and {} is not there any more",
+        b.dir.display()
+    );
+    let refused = b.f.wb.send(THREAD, "go on").await.expect_err("no folder to run in");
+    assert_eq!(refused, format!("{reason}, so it can't run any more."));
+    let refused =
+        b.f.wb
+            .revert_to_turn(THREAD, 1)
+            .await
+            .expect_err("no folder to restore");
+    assert!(refused.starts_with(&reason), "{refused}");
+    assert_eq!(
+        b.f.wb.events(THREAD, 0).expect("readable").len(),
+        events,
+        "no message nobody read"
+    );
+    assert!(!b.dir.exists());
+
+    b.f.wb.delete_thread(THREAD).await.expect("deleted");
+    assert_eq!(own_points(&b.repo), 0);
+    assert!(!b.dir.exists());
+    assert_eq!(
+        git(&b.repo, &["worktree", "list", "--porcelain"]),
+        listed,
+        "git still knows it"
+    );
+}
+
+/// A session of ours whose own folder is gone takes only its own entry out of git.
+#[tokio::test]
+async fn another_sessions_delete_leaves_the_git_entry_of_a_borrowed_folder_that_is_gone() {
+    for discard in [false, true] {
+        let b = borrowed();
+        let ours = b.f.root.join("trees").join("repo").join("ours");
+        let path = ours.to_string_lossy().into_owned();
+        git(&b.repo, &["worktree", "add", "--quiet", "-b", "nexus/ours", &path]);
+        let mut record = b.f.wb.record(THREAD).expect("thread");
+        record.summary.id = "ours".into();
+        let worktree = record.summary.worktree.as_mut().expect("a worktree");
+        (worktree.path, worktree.branch, worktree.borrowed) = (path, "nexus/ours".into(), false);
+        b.f.wb.store().insert_thread(&record).expect("thread");
+        std::fs::remove_dir_all(&b.dir).expect("theirs goes");
+        std::fs::remove_dir_all(&ours).expect("ours goes");
+
+        b.f.wb
+            .delete_thread_with_options("ours", discard)
+            .await
+            .expect("deleted");
+        let listed = git(&b.repo, &["worktree", "list", "--porcelain"]);
+        let branch = |name: &str| listed.contains(&format!("branch refs/heads/{name}"));
+        assert!(branch(BRANCH), "theirs stays, discard {discard}: {listed}");
+        assert!(!branch("nexus/ours"), "ours goes, discard {discard}: {listed}");
+    }
 }

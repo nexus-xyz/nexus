@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::{force_drop_worktree, own_linked_worktree};
+use super::{force_drop_worktree, forget, own_linked_worktree};
 use crate::git::{add_worktree, git};
 
 /// A repository with one commit and a tracked file, in a fresh folder: (root, repo).
@@ -78,6 +78,28 @@ fn a_missing_locked_worktree_is_pruned() {
 }
 
 /// Moved by hand, the folder's `.git` still names its entry, but git no longer finds it by path and refuses.
+/// git lists the folder by its real path, so the path that the session has is not in the list as it is.
+#[cfg(unix)]
+#[test]
+fn a_missing_locked_worktree_behind_a_symlink_is_not_said_to_be_forgotten() {
+    let (root, repo) = repo("symlink");
+    std::fs::create_dir(root.join("real")).unwrap_or_else(|e| panic!("{e}"));
+    std::os::unix::fs::symlink("real", root.join("link")).unwrap_or_else(|e| panic!("{e}"));
+    let dir = root.join("link/nexus-s");
+    add_worktree(&repo, &dir, "nexus/s", "main").unwrap_or_else(|e| panic!("{e}"));
+    let path = dir.to_string_lossy();
+    run(&repo, &["worktree", "lock", &path]);
+    std::fs::remove_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!listed(&repo, &dir), "git has another path");
+
+    let error = forget(&repo, &dir).expect_err("git still has it");
+    assert!(error.contains("locked"), "{error}");
+    run(&repo, &["worktree", "unlock", &path]);
+    forget(&repo, &dir).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!listed(&repo, &root.join("real/nexus-s")));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_worktree_git_refuses_to_remove_goes_with_its_folder() {
     let (root, repo) = repo("moved");

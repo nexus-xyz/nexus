@@ -85,24 +85,49 @@ pub fn restore_question(files: u32) -> String {
 
 /// Which files a restore leaves as they are, and why. None: it leaves none.
 pub fn restore_leaves(restored: &Restored) -> Option<String> {
-    const SHOWN: usize = 5;
-    let shown = &restored.stayed[..restored.stayed.len().min(SHOWN)];
-    let count = restored
-        .stayed_count
-        .max(u32::try_from(restored.stayed.len()).unwrap_or(u32::MAX));
-    let more = match count as usize - shown.len() {
-        0 => String::new(),
-        more => format!(" and {more} more"),
-    };
-    let names = shown.join(", ");
+    let (count, names) = first_names(&restored.stayed, restored.stayed_count);
     match count {
         0 => None,
         1 => Some(format!(
-            "1 file stays as it is, because nothing shows that the agent made it as it is now: {names}{more}"
+            "1 file stays as it is, because nothing shows that the agent made it as it is now: {names}"
         )),
         count => Some(format!(
-            "{count} files stay as they are, because nothing shows that the agent made them as they are now: {names}{more}"
+            "{count} files stay as they are, because nothing shows that the agent made them as they are now: {names}"
         )),
+    }
+}
+
+/// Which files a restore replaces although they changed after the agent's last turn. None: no such file.
+pub fn restore_replaces(restored: &Restored) -> Option<String> {
+    let (count, names) = first_names(&restored.edited, restored.edited_count.unwrap_or(0));
+    match count {
+        0 => None,
+        1 => Some(format!(
+            "1 file changed after the agent's last turn, and restoring replaces that change: {names}"
+        )),
+        count => Some(format!(
+            "{count} files changed after the agent's last turn, and restoring replaces those changes: {names}"
+        )),
+    }
+}
+
+/// What a restore did to files that its confirmation did not name: one can have changed or come since. None: nothing.
+pub fn restore_news(asked: &Restored, restored: &Restored) -> Option<String> {
+    let replaced = (restored.edited != asked.edited).then(|| restore_replaces(restored));
+    let left = (restored.stayed != asked.stayed).then(|| restore_leaves(restored));
+    let news: Vec<String> = [replaced, left].into_iter().flatten().flatten().collect();
+    (!news.is_empty()).then(|| news.join(". "))
+}
+
+/// How many files there are, and the first of them by name. `count`: the server's, which names 200 at most.
+fn first_names(paths: &[String], count: u32) -> (u32, String) {
+    const SHOWN: usize = 5;
+    let shown = &paths[..paths.len().min(SHOWN)];
+    let count = count.max(u32::try_from(paths.len()).unwrap_or(u32::MAX));
+    let names = shown.join(", ");
+    match count as usize - shown.len() {
+        0 => (count, names),
+        more => (count, format!("{names} and {more} more")),
     }
 }
 

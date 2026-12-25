@@ -15,6 +15,7 @@ fn child() -> ThreadSummary {
         base: "main".into(),
         removed: false,
         borrowed: false,
+        was: None,
         pull_request: None,
         pull_requests: vec![],
         created_pull_requests: Vec::new(),
