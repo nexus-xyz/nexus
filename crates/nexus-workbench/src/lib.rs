@@ -2755,6 +2755,11 @@ impl Workbench {
         self.apply_scope_context(Some(scope));
     }
 
+    /// Whose sessions this engine shows now.
+    pub fn scope(&self) -> SessionScope {
+        SessionScope::decode(&self.config().scope)
+    }
+
     /// Refresh credentials and saved-provider admission within the current scope.
     pub fn refresh_scope_context(&self) {
         self.apply_scope_context(None);
