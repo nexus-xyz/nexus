@@ -152,6 +152,9 @@ The server answers:
 - An engine lists `engineSettings` when it offers `getEngineSettings` and `updateEngineSettings`. It lists it only to an
   app on the same computer, and only when it knows where the person's settings are.
 - An engine lists `mcpServers` when it offers `listMcpServers` and `changeMcpServer`, to the same app.
+- An engine lists `keepSignIn` when `signInEngine` takes `keep` and it offers `signOutEngine`, to the same app.
+- An engine lists `fixedGateway` when it was started with the one Gateway that it signs in to (`--gateway`), to the
+  same app.
 - An engine that an app runs as its service lists `engineUpdate` when it offers `watchEngineUpdate`, to an app on the
   same computer.
 - An engine lists `schedules` when it offers the operations on scheduled sessions.
@@ -195,6 +198,17 @@ Local engine:
   It names Gateway, the person's token and the organization, and it changes no setting of the engine.
   Only an app on the same computer can call it. It has no `idempotencyKey`, so no token goes in the engine's store.
   An engine with no sign-in answers `engine_signed_out` to calls that need the account.
+- An app can start the engine with `--gateway <address>`. The engine then signs in to no Gateway with another scheme, host
+  or port, and answers `other_gateway`. Nothing changes then. To use another Gateway, the app starts the engine again.
+- With the agent sandbox off, an agent runs as the person. It can then call `signInEngine` and `signOutEngine` too.
+- With `keepSignIn`, `signInEngine` takes `keep`. Only an engine that was started with `--gateway` and `--settings` has it.
+  The engine then saves the sign-in in the computer's credential store, and signs itself in with it when it starts.
+  On Linux the store is the file beside the engine's settings.
+  - Without `keep`, the token is in memory only. Each sign-in and `signOutEngine` also make the engine forget the one it
+    kept, so an earlier account never comes back. The engine also forgets one that Gateway does not know any more
+    (a 401 with the code `invalid_credential`).
+  - `storeError` in the answer says what the store did not do, for the person. The sign-in or the sign-out still counts.
+  - An app never writes into the engine's store. The engine shows no dialog for it.
 - A Nexus app adds a folder as a project with the internal operation `addProject`.
   It sets `picked` only when the person chose the folder themselves. The engine then trusts the folder,
   but only when the app is on the same computer. A folder from another device is added and waits for the person's yes.
@@ -339,6 +353,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |
 | `answerUiRequest` | Answers a request that the server sent to this app. | both | none | internal |
 | `signInEngine` | Signs the local engine in to an account. | engine | none | internal |
+| `signOutEngine` | Signs the local engine out, and forgets the sign-in that it kept. | engine | none | internal |
 | `deleteSessionFile` | Deletes a file, if it still has the `sha256` the app read. So a person discards a new one. | both | none | internal |
 | `listAgentInputs` | What the agent typed in a shared shell, as the engine recorded it. | both | none | internal |
 
@@ -1471,6 +1486,7 @@ An error is the object that Gateway's REST API returns under `error`:
 | `start_refused` | The caller may not use this value for a new session. `param` names the field. |
 | `name_taken` | Another session has this name. |
 | `engine_signed_out` | The local engine has no sign-in. |
+| `other_gateway` | The local engine was started for another Gateway. Nothing changed. |
 | `access_revoked` | The person lost access to the session, or remote control went off. It ends a subscription. |
 | `session_deleted` | The session was deleted. It ends a subscription. |
 | `path_outside_session` | The path leaves the session's folder. |
