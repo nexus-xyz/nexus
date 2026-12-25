@@ -479,7 +479,7 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
             saved.join("vault.json"),
         ];
         let files = &files[..if cfg!(target_os = "linux") { 3 } else { 2 }];
-        // The engine starts the agent's program more than once. Each start says what it could read.
+        // The engine also starts the agent's program for its version. Only the start of a session says what it could read.
         let looks: String = files
             .iter()
             .map(|file| {
@@ -503,10 +503,8 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
             gateway = gateway.url,
             this = this.display(),
         );
-        let script = format!(
-            "echo started >> '{}'\n{looks}{calls}exec '{agent}' \"$@\"",
-            reached.display()
-        );
+        let looks = format!("echo started >> '{}'\n{looks}{calls}", reached.display());
+        let script = format!("case \"$*\" in *permission-prompt-tool*)\n{looks};;\nesac\nexec '{agent}' \"$@\"");
         program(&root, "agent", &script);
         local.env.retain(|(name, _)| name != "NEXUS_CLAUDE_BIN");
         local.env.extend([
