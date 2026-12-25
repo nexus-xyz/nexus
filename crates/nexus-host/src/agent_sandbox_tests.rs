@@ -1355,3 +1355,18 @@ fn a_sandboxed_process_cannot_connect_to_the_protected_desktop_service() {
         String::from_utf8_lossy(&output.stderr),
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_closed_path_that_is_not_there_yet_has_its_real_place() {
+    let root = tempfile::tempdir().expect("a folder");
+    let root = root.path().canonicalize().expect("its real path");
+    std::fs::create_dir(root.join("real")).expect("the real folder");
+    std::os::unix::fs::symlink(root.join("real"), root.join("link")).expect("the link");
+    let later = Path::new("run/service.sock");
+    assert_eq!(
+        super::real_place(&root.join("link").join(later)),
+        root.join("real").join(later)
+    );
+    assert_eq!(super::real_place(&root.join("link")), root.join("real"));
+}

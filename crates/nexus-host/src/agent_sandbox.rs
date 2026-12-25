@@ -399,11 +399,38 @@ fn bwrap_probe_lifetime(mut wrapped: Spawn, end: Option<nexus_workbench::agent_s
 fn with_resolved_paths(plan: &Plan) -> Plan {
     let (plan, _) = policy::without_escaping_open(plan, &|path| path.canonicalize().ok());
     Plan {
-        closed: with_resolved_spellings(plan.closed.clone()),
+        closed: with_real_places(plan.closed.clone()),
         open: with_resolved_spellings(plan.open.clone()),
         read_only: with_resolved_spellings(plan.read_only.clone()),
-        files: with_resolved_spellings(plan.files.clone()),
+        files: with_real_places(plan.files.clone()),
         runtime_dirs: with_resolved_spellings(plan.runtime_dirs.clone()),
+    }
+}
+
+/// [`with_resolved_spellings`] for what is closed. A path that is not there yet is closed too, at the real path that it
+/// gets later. An open folder is never resolved so: it opens only where it is now.
+#[cfg(target_os = "macos")]
+fn with_real_places(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let real: Vec<PathBuf> = paths
+        .iter()
+        .map(|path| real_place(path))
+        .filter(|real| !paths.contains(real))
+        .collect();
+    paths.extend(real);
+    paths
+}
+
+/// The real path of `path`, also when its last parts are not there yet.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn real_place(path: &Path) -> PathBuf {
+    let real = path.ancestors().find_map(|there| {
+        let rest = path.strip_prefix(there).ok()?;
+        Some((there.canonicalize().ok()?, rest))
+    });
+    match real {
+        Some((there, rest)) if rest.as_os_str().is_empty() => there,
+        Some((there, rest)) => there.join(rest),
+        None => path.to_path_buf(),
     }
 }
 
