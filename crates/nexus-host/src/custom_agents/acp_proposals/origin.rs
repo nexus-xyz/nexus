@@ -16,6 +16,19 @@ impl<A: Access> AcpProposalSurface<A> {
     }
 }
 
+impl<A: Access> AcpProposalSurface<A> {
+    /// The session of the proposal that waits, and the proposal's id. None once the run that made it ended.
+    pub async fn waiting(&self) -> Option<(String, Uuid)> {
+        self.work(|adapter, surface| {
+            let authority = adapter.surface_authority(surface)?;
+            let (ticket, run) = adapter.live_pending(&authority)?;
+            Ok((run.origin.session_id().to_owned(), ticket.id()))
+        })
+        .await
+        .ok()
+    }
+}
+
 impl<A: Access> Adapter<A> {
     pub(super) fn pending_origin(&self, surface: Uuid) -> Result<Option<AcpProposalOrigin>, &'static str> {
         let control = self.control.lock().map_err(|_| UNAVAILABLE)?;
