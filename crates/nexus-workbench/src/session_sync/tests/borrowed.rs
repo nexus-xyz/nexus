@@ -9,6 +9,9 @@ use crate::changes_source::checkpoint_prefix;
 use crate::cleanup::Rules;
 use crate::event::Worktree;
 
+#[path = "borrowed/gone.rs"]
+mod gone;
+
 pub(super) const THREAD: &str = "t_0a1b2c3d4e5f";
 /// The same session in the app that made the folder. Its id starts like ours, so a loose match would take its refs.
 pub(super) const THEIRS: &str = "t_0a1b2c3d4e5f6071";

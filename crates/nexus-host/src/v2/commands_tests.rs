@@ -241,6 +241,28 @@ fn a_message_takes_the_uploads_it_names() {
     });
 }
 
+/// Another app made the session's folder and took it away. An app shows these words as they are.
+#[test]
+fn a_message_to_a_session_whose_folder_is_gone_says_so() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        // The folder of a played session is never on the disk.
+        let worktree = json!({"branch": "theirs", "base": "main", "borrowed": true});
+        let row = json!({"id": "b", "title": "b", "parent": null, "createdAt": "2026-12-21T06:30:00Z",
+            "updatedAt": "2026-12-21T06:59:00Z", "details": {"worktree": worktree, "pullRequests": []}});
+        let setup = serde_json::from_value(json!({"sessions": [{"row": row, "events": []}], "limits": {}}));
+        host.setup(&setup.expect("a setup")).await;
+
+        let args = json!({"session": "b", "text": "Go on"});
+        let refused = command(&mut host, "sendSessionMessage", args).await;
+        assert_eq!(refused["error"]["code"], "invalid_request", "{refused}");
+        assert_eq!(
+            refused["error"]["message"],
+            "Another app made this session's folder, and /a/worktree is not there any more, so it can't run any more."
+        );
+    });
+}
+
 #[test]
 fn a_question_takes_its_answer_as_text() {
     on_a_still_clock(async {
