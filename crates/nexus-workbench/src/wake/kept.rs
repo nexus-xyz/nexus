@@ -8,6 +8,8 @@
 //! It comes once. The turn's `TurnStart` row takes it: that one write starts the turn and ends the wait, so neither a
 //! second update nor a crash can start it again. Until that row is written no agent has read anything.
 //!
+//! While another person or organization is signed in, it waits for its own.
+//!
 //! It does not come when a message came first, when the session was stopped, archived or settled, or when its time is
 //! long past ([`super::Timing::late`]): the log then says so. A wake-up the agent sets anew replaces it. A plain quit
 //! keeps none, as before.
@@ -25,6 +27,7 @@ use crate::event::notice::{WakeupNotice, WakeupStep};
 use crate::event::{NoticeKind, StoredEvent, Wake, WbEvent};
 use crate::lease::{Claim, wake_claim};
 use crate::linked::{Halt, inbox};
+use crate::store::ThreadRecord;
 use crate::{ByNexus, CONTINUE, Live, SendContext, StopReason, Workbench, now_ms};
 
 /// How often a kept wake-up looks at its session. Short, so a computer that slept notices the time soon.
@@ -154,14 +157,22 @@ pub(crate) fn wake_of(wb: &Workbench, thread_id: &str) -> Option<Wake> {
     wakes.get(thread_id).map(|kept| kept.notice.wake.clone())
 }
 
-/// What the kept wake-ups hold: the machine against a sleep, and Nexus against its idle stop.
+/// What the kept wake-ups hold: the machine against a sleep, and Nexus against its idle stop. Everyone who uses the
+/// computer reads this, so one that waits for its own person names no session and none of its words.
 pub(crate) fn claims(wb: &Workbench) -> Vec<Claim> {
     let (now, grace) = (now_ms(), wb.config().wake_timing.grace);
-    let wakes = wb.inner.kept_wakes.wakes();
-    wakes
-        .iter()
-        .filter_map(|(id, kept)| wake_claim(id, &kept.notice.wake, now, grace))
-        .collect()
+    // Copied: the store is asked whose each one is.
+    let wakes = wb.inner.kept_wakes.wakes().clone();
+    let claim = |(id, kept): (String, Kept)| {
+        let mut claim = wake_claim(&id, &kept.notice.wake, now, grace)?;
+        let record = wb.reader().thread(&id).ok().flatten();
+        if !record.is_some_and(|record| of_the_signed_in(wb, &record)) {
+            claim.thread.clear();
+            claim.title.clear();
+        }
+        Some(claim)
+    };
+    wakes.into_iter().filter_map(claim).collect()
 }
 
 /// Finds the wake-ups that an update kept in the current scope, and follows each until it comes. A second call finds
@@ -282,14 +293,28 @@ fn next(wb: &Workbench, id: &str, seq: i64) -> Next {
         let left = Duration::from_millis(u64::try_from(at - now).unwrap_or_default());
         return Next::Wait(left.min(LOOK));
     }
-    // Another organization's session waits until the person is back in it. A turn under way delays the wake-up, as
-    // the agent's own process would.
+    // A session of another person or organization waits until its own person is back. A turn under way delays the
+    // wake-up, as the agent's own process would.
     let working = wb.live(id).is_some_and(|live| !live.state().idle());
-    if working || !wb.in_scope(&record.scope) || wb.admission_closed().is_some() {
+    if working || !of_the_signed_in(wb, &record) || wb.admission_closed().is_some() {
         return Next::Wait(LOOK);
     }
     let row = starts(&after).map(|at| after[at].seq);
     Next::Start(kept, row)
+}
+
+/// Whether the session is of the person and the organization that are signed in now. Two people of one organization can
+/// use the same computer, one after the other. A session that never ran signed in is nobody else's.
+fn of_the_signed_in(wb: &Workbench, record: &ThreadRecord) -> bool {
+    let id = &record.summary.id;
+    if !wb.in_scope(&record.scope) {
+        return false;
+    }
+    match wb.reader().owner_identity(id, &record.scope) {
+        Ok(Some(_)) => wb.peer_owned(id).unwrap_or(false),
+        Ok(None) => !matches!(wb.synced_for_me(id), Ok(Some(false)) | Err(_)),
+        Err(_) => false,
+    }
 }
 
 /// Starts the agent at its wake-up. `row`: the notice of an earlier try. False when it must try again.
