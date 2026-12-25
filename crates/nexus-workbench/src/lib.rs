@@ -248,6 +248,7 @@ pub mod usage;
 mod voice_call;
 mod waiting_words;
 pub mod wake;
+mod work_owner;
 pub use nexus_session_types::work_folds;
 pub mod workspace;
 
@@ -435,6 +436,10 @@ pub trait Host: Send + Sync + 'static {
     /// An opaque sign-in identity for session-choice preferences. None always asks and cannot remember choices.
     fn session_choice_identity(&self) -> Option<String> {
         None
+    }
+    /// Whether the account signed in here is a person's, as on their own computer. A server's or a cloud machine's is not.
+    fn signs_in_a_person(&self) -> bool {
+        false
     }
     /// Run once with the trusted Desktop account, held stable for the operation.
     /// Acquire the owner before the callback takes the workbench store lock.
@@ -1755,7 +1760,7 @@ struct Inner {
     /// Nexus sessions whose agent was running when the app last stopped without ending them, and when each started.
     lost: Mutex<Vec<(String, i64)>>,
     /// The scopes whose cut turns this run already looked at, with those that wait to resume (`restart_resume`).
-    resumed_scopes: Mutex<HashMap<String, Vec<restart_resume::CutTurn>>>,
+    resumed_scopes: Mutex<HashMap<String, restart_resume::Found>>,
     /// The agents' wake-ups that an update did not lose.
     kept_wakes: wake::kept::KeptWakes,
     /// The limits and active account of each agent that supports extra subscription accounts.
@@ -3807,6 +3812,10 @@ impl Workbench {
         for (thread_id, resets_at) in due {
             if now < resets_at.saturating_add(RESET_GRACE_MS) {
                 break;
+            }
+            // Still scheduled when its person comes back.
+            if work_owner::waits(self, &thread_id) {
+                continue;
             }
             // Taken under the store's lock: of two calls, only the first finds it scheduled.
             let mut taken = false;
