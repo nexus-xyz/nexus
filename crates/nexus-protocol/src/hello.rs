@@ -113,6 +113,10 @@ open_enum! {
         Agents = "agents",
         AgentAccounts = "agentAccounts",
         CustomAgents = "customAgents",
+        PlanAccount = "planAccount",
+        RewindFiles = "rewindFiles",
+        MessageDelivery = "messageDelivery",
+        SharedMemory = "sharedMemory",
     }
 }
 

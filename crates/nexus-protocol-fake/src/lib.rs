@@ -43,6 +43,7 @@ mod requests;
 mod schedules;
 #[cfg(not(target_family = "wasm"))]
 pub mod serve;
+mod shared_memory;
 mod start;
 mod terminals;
 mod tools;
@@ -123,6 +124,8 @@ enum Follows {
     Schedules(Vec<Schedule>),
     /// The agents of the server.
     Agents,
+    /// The notes that agents share.
+    Notes(shared_memory::Told),
     /// The rows a filter takes, and each row it sent last, by id.
     Sessions {
         filter: WatchSessionsArgs,
@@ -177,6 +180,7 @@ pub struct FakeServer {
     machines: Vec<Machine>,
     agents: Vec<AgentStatus>,
     custom: custom_agents::CustomAgents,
+    memory: shared_memory::Memory,
     /// The sign-ins of agents so far.
     sign_ins: u32,
     /// By the project's id.
@@ -268,6 +272,10 @@ impl FakeServer {
                 Feature::Agents,
                 Feature::AgentAccounts,
                 Feature::CustomAgents,
+                Feature::PlanAccount,
+                Feature::RewindFiles,
+                Feature::MessageDelivery,
+                Feature::SharedMemory,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
@@ -349,6 +357,7 @@ impl FakeServer {
                 Follows::Account
                 | Follows::Machines
                 | Follows::Agents
+                | Follows::Notes(_)
                 | Follows::Projects(_)
                 | Follows::Schedules(_)
                 | Follows::Sessions { .. } => json!({}),
@@ -374,7 +383,10 @@ impl FakeServer {
         let payload = json!({"session": session_id, "events": [stored]});
         self.fan_out(session_id, "sessionEvents", &payload, seq);
         if let Some((turn, status)) = ended {
-            self.answer_waits(|wait| wait.session == session_id && wait.turn == turn);
+            let joined = self.session(session_id)?.joined.clone();
+            self.answer_waits(|wait| {
+                wait.session == session_id && (wait.turn == turn || joined.get(&wait.turn) == Some(&turn))
+            });
             self.hold_queue(session_id, &status);
             self.run_queue(session_id);
         }
@@ -434,6 +446,7 @@ impl Target for FakeServer {
         self.machines.clone_from(&setup.machines);
         self.schedules.clone_from(&setup.schedules);
         self.agents.clone_from(&setup.agents);
+        self.memory = shared_memory::Memory::new(setup.notes.as_ref());
         self.connects_out = setup.connects_out;
         for start in &setup.sessions {
             let row = start.row.as_object().cloned().unwrap_or_else(Map::new);

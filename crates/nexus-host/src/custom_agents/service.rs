@@ -269,7 +269,12 @@ impl ServiceAgents {
         let mut tries = tokio::time::interval_at(tokio::time::Instant::now() + TRIES_AGAIN, TRIES_AGAIN);
         tries.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            let waits = surface.waiting().await.map(|(session, proposal)| Asked {
+            let waits = {
+                // A decision of the person is never refused because this look holds the queue.
+                let _decides = self.reviewed.lock().await;
+                surface.waiting().await
+            };
+            let waits = waits.map(|(session, proposal)| Asked {
                 session,
                 request: request_id(proposal),
             });

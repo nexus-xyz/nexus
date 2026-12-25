@@ -1248,8 +1248,11 @@ export type WbEvent =
    * changed. The turns between it and this event are reverted: the agent no longer has them, and they can't be reverted to.
    */
   | { kind: "revert"; turn: number; files: number }
-  /** Start again before this user message, preserving the files and the dimmed history. */
-  | { kind: "rewind"; before: number }
+  /**
+   * Start again before this user message, preserving the dimmed history. `files`: how many went back too, as they were
+   * when the last turn before that message ended. Absent: they stayed as they were.
+   */
+  | { kind: "rewind"; before: number; files?: number }
   /**
    * Something the app says about the session ("Stopped when Nexus quit", "Agent stopped after 30 idle minutes").
    * `noticeKind` says what it means: decide by it, never by `text`, which may change. Absent: it only says something,

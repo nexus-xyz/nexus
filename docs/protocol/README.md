@@ -72,7 +72,7 @@ Calls about different resources do not wait for each other.
 
 | Resource | Calls that share one order |
 | --- | --- |
-| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `finishSession`, `addSessionCard`, `compactSession`, `restoreSessionFiles`, `changeSessionWorktree` and `deleteSession` |
+| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `finishSession`, `addSessionCard`, `compactSession`, `restoreSessionFiles`, `rewindSessionWithFiles`, `changeSessionWorktree` and `deleteSession` |
 | What a session's agent asks of the app | `answerSessionRequest` and `undoSessionAction` |
 | The approvals of the person's own agents | `approveCustomAgent`, `declineCustomAgent` and `revokeCustomAgent` |
 | A session's workspace changes | `writeSessionFile`, `deleteSessionFile` and `runSessionGit` |
@@ -84,8 +84,8 @@ Calls about different resources do not wait for each other.
 - `changeTask` and `stopSessionSetup` of a session wait only for each other: they end what its other commands wait for.
 - An app that watches a session gets the answer to its command before the pushes that the command caused.
   `answerUiRequest` keeps this order too. Some commands can wait for an agent or for git, so their pushes can come
-  first: `sendSessionMessage`, `configureSession`, `rewindSession`, `startFromSession`, `finishSession`, and every one
-  under `agentWork` but `stopSessionSetup`.
+  first: `sendSessionMessage`, `configureSession`, `rewindSession`, `rewindSessionWithFiles`, `startFromSession`,
+  `finishSession`, and every one under `agentWork` but `stopSessionSetup`.
 - `changePullRequest` and `mergePullRequest` of a session wait only for each other: they wait for the code host.
 - A program that reads no keys can keep `writeTerminal` waiting. So `closeTerminal`, and `changeTerminal` with `stop`,
   can run before the calls sent before them. On the engine they wait 1 second first.
@@ -137,9 +137,13 @@ The server answers:
 - A server lists `pullRequests` when it offers `getPullRequest`, `changePullRequest` and `mergePullRequest`.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
 - An engine lists `folders` when it offers `listFolders`.
+- An engine lists `sharedMemory` when it offers `watchSharedMemory`, the operations on notes, and `sharedMemory` in the
+  settings of a project. See [Shared memory](#shared-memory).
 - A server lists `projects` when it offers `watchProjects`, sends the optional facts of a project and takes `archived` in
   `listProjects`. An engine that lists it also offers `cloneProject`.
 - A server lists `noProject` when `resolveSessionStart` and `createSession` take an intent with no `project`.
+- A server lists `planAccount` when a start takes `planAccount`. A server without it ignores the field, and the session
+  runs on whatever account new sessions start on. So an app sends it only to a server that lists it.
 - A server lists `machines` when it offers `watchMachines` and `changeMachine`.
 - An engine lists `engineSettings` when it offers `getEngineSettings` and `updateEngineSettings`. It lists it only to an
   app on the same computer, and only when it knows where the person's settings are.
@@ -148,9 +152,11 @@ The server answers:
 - A server lists `agents` when it offers `watchAgents` and `checkAgents`.
 - A server lists `agentAccounts` when it offers `signInAgent`, `continueAgentSignIn` and `changeAgent`.
 - A server lists `deleteFile` when it offers `deleteSessionFile`.
+- A server lists `rewindFiles` when it offers `rewindSessionWithFiles`.
 - An engine lists `customAgents` when it can run the person's own agents and the app is on the same computer.
   The app lists it too, when it can show a person the whole review. Without that the engine refuses these calls.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
+- A server lists `messageDelivery` when `sendSessionMessage` takes `delivery`: the message steers, or it waits.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
 - `limits` holds every limit and timing that the server applies. Each name is in `protocol.json`.
@@ -231,6 +237,7 @@ Internal is for Nexus apps only, and a third-party token gets `client_scope`.
 A call that changes state takes `idempotencyKey` in `args`, a string the app makes.
 The same key with the same arguments gets the first answer again.
 The same key with other arguments gets `idempotency_key_reused`.
+`note_changed` and `shared_memory_off` are no first answer: the same call with the same key runs again.
 
 The Scope column names the OAuth scope that a third-party token needs.
 A Nexus app's token carries the person's own permissions.
@@ -250,8 +257,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `cloneProject` | Clones a repository on the engine's computer, and adds the clone as a project. It answers when the clone starts. | engine | none | internal |
 | `addProject` | Adds a folder on the engine's computer as a project. A folder that is one already gives that project. | engine | none | internal |
 | `listFolders` | The folders in a folder of the engine's computer, for the person who looks for one to add as a project. | engine | none | internal |
-| `getProjectSettings` | A project's name, whether it is pinned or archived, and its setup script. | engine | none | internal |
-| `updateProject` | Renames a project, pins it, archives it, or changes its setup script. | engine | none | internal |
+| `getProjectSettings` | A project's name, whether it is pinned or archived, its setup script, and what its agents share. | engine | none | internal |
+| `updateProject` | Renames a project, pins it, archives it, or changes its setup script or what its agents share. | engine | none | internal |
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
 | `getEngineSettings` | What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools. | engine | none | internal |
 | `updateEngineSettings` | Changes some of these settings. It keeps every setting that the call leaves out. | engine | none | internal |
@@ -265,6 +272,18 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `deleteSchedule` | Deletes a schedule. The sessions it started stay. | engine | none | internal |
 | `runSchedule` | Starts a run now, also of a schedule that is off, and gives the row of its session. | engine | none | internal |
 | `setScheduleWebhook` | Turns a schedule's webhook on with a new token, or off. | engine | none | internal |
+| `watchSharedMemory` | Whether shared memory is on, and the notes that the person's agents share on this computer, then each change. | engine | none | internal |
+| `setSharedMemory` | Turns shared memory on or off. The notes stay. | engine | none | internal |
+| `listNotes` | The notes of a place, or the ones that match a search, in pages. | engine | none | internal |
+| `getNote` | A note and its whole text. | engine | none | internal |
+| `listNoteRepositories` | The repositories that have notes or a project. | engine | none | internal |
+| `addNote` | Adds a note of the person's. | engine | none | internal |
+| `changeNote` | Puts another text in a note, moves it to another place, or copies it there. | engine | none | internal |
+| `deleteNotes` | Deletes notes, all of them or none. There is no undo. | engine | none | internal |
+| `clearNotes` | Deletes every note of a place, or every note. There is no undo. | engine | none | internal |
+| `moveNotes` | Gives the notes of a repository to the repository that a folder is in. | engine | none | internal |
+| `importNotes` | Copies the notes of an agent's own memory. A note from an earlier import gets its new text. | engine | none | internal |
+| `exportNotes` | Copies notes to an agent's own memory, or to a Markdown file. | engine | none | internal |
 | `watchAccount` | Organizations and projects, then each change. | Gateway | `org.read` | beta |
 | `watchMachines` | The person's cloud machines, then each change. | Gateway | none | internal |
 | `changeMachine` | Wakes a cloud machine, puts it to sleep, or keeps it awake. | Gateway | none | internal |
@@ -287,7 +306,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `getTurn` | A turn's state and result. It can wait for the turn's end. | both | `sessions.read` | stable |
 | `listSessionTools` | The agent's tools, and what each needs from an app. | engine | `sessions.read` | beta |
 | `listModels` | The agents and models the person can pick. | both | `models.use` | stable |
-| `sendSessionMessage` | Sends a message. It starts a turn, or waits in the queue. | both | `sessions.steer` | stable |
+| `sendSessionMessage` | Sends a message. It starts a turn, joins the running one, or waits in the queue. | both | `sessions.steer` | stable |
 | `changeQueuedMessage` | Edits, moves, holds, sends now or cancels a queued message. | both | `sessions.steer` | beta |
 | `answerSessionPrompt` | Answers an open prompt. | both | `sessions.decide` | stable |
 | `interruptSession` | Stops the running turn. The session stays open. | both | `sessions.steer` | stable |
@@ -304,6 +323,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `finishSession` | Sends back, merges, keeps, discards or closes a session that comes from another one. | both | none | internal |
 | `answerSessionRequest` | Answers an agent's request to start a session or to run an app action. | both | none | internal |
 | `undoSessionAction` | Undoes an app action that a session's agent ran. | both | none | internal |
+| `rewindSessionWithFiles` | Goes back to an earlier message and puts the files back too: both, or neither. | both | none | internal |
 | `listAppActions` | The action catalog this server offers. | both | `actions.use` | beta |
 | `runAppAction` | Runs one action. | both | `actions.use` | beta |
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |
@@ -609,6 +629,7 @@ Later pushes carry `rows`, to add or replace, and `removed`, a list of ids.
 After a reconnect, watch again and replace your list.
 `watchProjects` sends `projectsChanged` pushes in the same way, with `projects` in place of `rows`. It has archived projects
 too, so an app filters them itself.
+`watchSharedMemory` sends `sharedMemoryChanged` pushes in the same way, with `notes` in place of `rows`.
 
 `watchMachines` sends `machinesChanged` pushes in the same way. See [Cloud machines](#cloud-machines).
 
@@ -666,7 +687,8 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 ## Starting a session
 
 - Send an intent. Only `text` is required, and `project` on a server without `noProject`.
-  Optional: `where`, `agent`, `model`, `effort`, `mode`, `provider`, `worktree`, `base`, `branch`, `review` and `attachments`.
+  Optional: `where`, `agent`, `model`, `effort`, `mode`, `provider`, `planAccount`, `worktree`, `base`, `branch`,
+  `review` and `attachments`.
 - With no `project`, the session belongs to none, and its row has `project: null`. The server keeps a folder for such
   sessions, and `listProjects` leaves that folder out. It has no worktree, base, branch or review.
 - `resolveSessionStart` answers `start` and `choices`, and changes nothing.
@@ -680,6 +702,9 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - `base` and `branch` need a worktree. `review` is the URL of a pull request.
 - `createSession` takes the same intent and the same rules.
   It answers the row, the `start` it used and the first message's `turn`.
+- The engine answers `createSession` as soon as the session exists, also when the project has a setup script.
+  The first message is `queued` until the script ends, and `turn` stays its id.
+  If the engine restarts before that, the message waits in the session until the person sends it.
 - Upload attachments first with `uploadAttachment`, with no `session`. Name them by id in `attachments`.
 - The engine's `account` names who is signed in, for the start that `resolveSessionStart` shows.
   Send it in `createSession`. After a change of account, the server starts nothing: `start_refused`, with `account` in `param`.
@@ -689,6 +714,23 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - A caller can only narrow the person's choices. A value it may not use gets `start_refused`, with `param` naming the field.
   The server never puts another value in the place of one that was asked for.
 - When a setting names a value that the caller may not use, the server takes one that it may. `from` is then `policy`.
+
+`planAccount` names the account that pays for this one session, under the `planAccount` feature:
+
+- It is the `id` of one of the agent's `accounts`, as `watchAgents` gives them, or an id that Gateway gives.
+  The id is opaque: an app sends it as it got it. The empty id is the agent's own sign-in.
+- It needs `agent`, since accounts of two agents can have the same id. The plan then pays, so leave `provider` out or
+  name the agent's plan. It is not the `account` of `createSession`, which says who is signed in to Nexus.
+- A server that cannot use the account answers `start_refused`, with `planAccount` in `param` and the reason in the message:
+  it is unknown, signed out or of another agent, or the organization does not let plans pay.
+- The session stays on the account, also near a limit, after a restart and when the start is sent again.
+  When the account cannot run a turn, the turn fails. The server never takes another account or payer in its place.
+  Only the person moves the session, with `configureSession`. From then on it follows `switchAccounts` like the others.
+- The same `idempotencyKey` with another `planAccount` is refused.
+- The answer's `start.planAccount` is the account that the session is on. Without one in the intent, a preview has the one
+  that new sessions start on now. The answer of `createSession` then has `null` until the server is sure of it:
+  a limit can still move the session as its agent starts. `details.account` says it later.
+- It changes nothing for other sessions. `changeAgent` with `startOn` picks where new ones start.
 
 ### A session from another session
 
@@ -742,9 +784,45 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
 - An act that the agent or the session cannot do now gets `invalid_request`, with the reason in its message.
   When no agent runs, that is the answer to `background`, `compactSession`, `readTaskOutput` and `getSessionConnection`.
 
+### Going back with the files
+
+`rewindSessionWithFiles`, under the `rewindFiles` feature, does what `rewindSession` does and also puts the files back.
+It is internal and owner-only.
+
+- `to` is the message, as in `rewindSession`. `after` is the last turn that ended before it, and any other turn is
+  refused. `dryRun: true` changes nothing and answers what would happen to the files.
+- `files` in the answer is how many files change. A file that was changed or deleted since comes back.
+- A new file goes only when the session's log shows that the agent made it with its own write call, and it is as the
+  agent's last turn with it left it. Every other new file stays: one that the person made or changed, and one that a
+  command made. A link stays, and so does a repository inside the folder with all that is in it.
+  `stayed` names the first 200 of them, and `stayedCount` says how many there are. Show them to the person.
+  An older file that git ignores now, or that is over 16 MiB now, stays and is named too.
+- When such a file is where an older one must come back, the call is refused and names it.
+- What goes or is written over is first kept in a hidden copy, as `restoreSessionFiles` does. Without that copy, the call
+  is refused and nothing changes.
+- `edited` and `editedCount` say the same way which files changed after the agent's last turn and lose that change, for
+  an older one comes back. The server does not know who changed them. Warn the person before the press.
+- Do not call `restoreSessionFiles` and then `rewindSession`. The first one takes the later turns out of the conversation,
+  and the message with them, so the second one is refused.
+- Both happen, or neither. When a step fails, the server puts each file as it was and refuses with the reason.
+  When it cannot do that for some files, `nexus.left` in the error lists them, with the place that holds what they had.
+  The conversation is then as it was.
+- When no answer comes, send the call again with the same `idempotencyKey`. The conversation goes back last, so a session
+  whose message is still there can go back again.
+- The `rewind` event has `files`, how many changed. Without it, the files stayed as they were.
+
 ## Turns and prompts
 
 - `sendSessionMessage` answers `{turn, queued, position}`. `turn` is the id the message's turn has, or will have.
+- `delivery` says when the message reaches the agent while a turn runs. Without it, the message waits.
+  Only a server with the `messageDelivery` feature reads it. With no turn that runs, either word starts one.
+  - `steer`: the message joins the turn that runs, at the agent's next step. The answer is `queued: false`.
+    `getTurn` with the answer's `turn` then answers the state and the result of the turn that it joined.
+  - `wait`: the message waits for the end of the turn.
+  - An agent that takes no message in the middle of a turn leaves a `steer` in the queue. The answer is `queued: true`.
+  - Some agents refuse a `steer` only after the answer. The message is then the next turn, before the queue.
+  - Behind a turn that was stopped and has yet to end, a `steer` waits for that end, and then goes first.
+  - Any other word gets `invalid_request`, with `delivery` in `param`.
 - In a chat, `team` names the team that pays for the answer, by its slug. Without it, the person's default team pays.
   `webSearch` says whether the model may search the web. It stays for later messages.
   Both count from the start of the message's turn, not from its call.
@@ -936,7 +1014,8 @@ them.
 - To read an agent, the server starts it and asks. This can take seconds. `checking` says that it does this now.
   Until then the values are those of the last read. Without `checkedAt` there was none.
 - The server reads the agents again now and then while an app watches. `checkAgents` reads them at once.
-- An account's `id` goes in the `account` of `configureSession`. The empty id is the agent's own sign-in.
+- An account's `id` goes in the `account` of `configureSession`, and in the `planAccount` of a start.
+  The empty id is the agent's own sign-in.
 - Only some agents move a session that has started. They have `moveSession` in `can`.
   Any other agent keeps one account for the whole session, and `configureSession` refuses another.
   An older server never lists it, so offer no such control there.
@@ -963,6 +1042,8 @@ The engine of a person's own computer offers it only to an app on that computer,
 
 - `startOn` picks the account that new sessions start on. Open sessions keep theirs.
 - `switchAccounts` lets sessions move to another account near a limit. `skipAccount` keeps them off one account.
+  When it is off, no open session changes its account by itself.
+  A session whose start named its account never moves by itself.
 - `signOut` signs an account out. An account that the person added goes away. A session on it needs another account.
 - `useReset` clears the account's limits now, for one of its `resets`. Ask the person first: nothing brings it back.
   Send the same `idempotencyKey` again after a lost answer, so that it uses one reset and no more.
@@ -1127,6 +1208,37 @@ Access:
   `path_private`.
 - Untracked files that git does not ignore stay readable for that person.
   They are usually the agent's new files, and they show in the session's changes.
+
+## Shared memory
+
+Agents save notes for later sessions, and other agents read them. The notes are files on the person's computer.
+With `sharedMemory`, an app shows them to the person and changes them:
+
+- `watchSharedMemory` says whether shared memory is on, which notes there are, and each later change.
+  A change by an agent or by another app comes too, usually within a second.
+- `listNotes` finds notes by their words and their place, in pages. `getNote` answers the whole text of one note.
+- `addNote` saves a note as the person. `changeNote` edits a note, moves it or copies it.
+- `deleteNotes` deletes the notes that it names. `clearNotes` deletes every note of a place, or every note.
+- `listNoteRepositories` answers the repositories that a note can be for. With `gone`, the repository is no longer on the
+  computer. `moveNotes` then gives its notes to another repository.
+- `importNotes` and `exportNotes` copy notes from and to the memory of Claude Code and Codex.
+  `exportNotes` also writes a Markdown file.
+- `setSharedMemory` turns shared memory on or off for all projects. When it is off, no agent reads or saves a note.
+  The notes stay on the computer. Every operation on notes gets `shared_memory_off`.
+- `sharedMemory` in `updateProject` sets what the agents of one project share.
+
+An agent can change a note while the person reads it:
+
+- `changeNote` and `deleteNotes` name the `version` that the person saw. If the note is another one now, the server
+  changes nothing and answers `note_changed`. `nexus.current` has the note as it is now.
+  For `deleteNotes`, `nexus.changed` has the notes that changed, at most 200. Show them to the person, who decides again.
+- `clearNotes` names the `count` that the person agreed to. With another number of notes, it deletes nothing and answers
+  `confirmation_required`, with the number in `nexus.notes`.
+- No delete has an undo. Ask the person first.
+
+Only the app's own service offers these operations, and only to a client on the same computer.
+They are the person's own notes: a guest, a third-party app through Gateway and an agent's token get `unknown_call` or
+no connection. An agent uses the tools of its session.
 
 ## App actions
 
@@ -1325,4 +1437,8 @@ An error is the object that Gateway's REST API returns under `error`:
 - Starting a session on a person's computer from another device.
 - Isolated environments for agents, and batch jobs across machines.
   Version 2 leaves room: `where.kind` is open, rows carry `parent`, and a new feature can add operations.
+- Notes that go with a cloud session. Its start needs a word for the notes that the person agrees to send, by id and
+  version. The machine needs to say which notes it got, and what its agents wrote there.
+- The memory of a project that people share. It needs a store on Gateway, with an author for each note. It also needs
+  rules for who can read, change and delete a note.
 - Worktrees, project settings, pull request links, voice and presence.

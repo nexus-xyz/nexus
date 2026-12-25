@@ -54,6 +54,7 @@ impl Api {
             effort: Some(effort.clone().unwrap_or_else(|| DEFAULT.into())),
             mode: asked.mode,
             provider: asked.provider,
+            plan_account: None,
             worktree: None,
             base: None,
             branch: None,
@@ -62,7 +63,10 @@ impl Api {
             attachments: Vec::new(),
         };
         let account = self.workbench().start_authority();
-        let start = self.resolved(&intent, &account, Ask::to_start(&intent)).await?.start;
+        let start = self
+            .resolved(&intent, &account, Ask::to_start(&intent), false)
+            .await?
+            .start;
         let agent = start.agent.value.as_deref().and_then(SessionAgent::parse);
         let agent = agent.ok_or_else(|| "The start names no agent.".to_owned())?;
         let (via, saved) = payer(start.provider.value.as_deref(), agent);
