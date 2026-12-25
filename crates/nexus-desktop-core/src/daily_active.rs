@@ -9,8 +9,9 @@
 //!   day gets one attempt: the file holds one day, so today's record replaces it whether or not the attempt went.
 //! - **Only production.** With the app pointed at another Gateway, nothing is recorded or sent.
 //! - **No token.** The request goes on a client of its own, made with no key, so it never carries the account's.
-//! - **Off by default** ([`FLAG`]): until `NEXUS_DESKTOP_DAILY_ACTIVE=on`, an official build neither asks the
-//!   first-start question nor runs the loop, and makes no install ID.
+//! - **On in betas only** ([`FLAG`]): a beta release build asks the first-start question, runs the loop and makes an
+//!   install ID once its person says yes. A stable release build does none of it until `NEXUS_DESKTOP_DAILY_ACTIVE=on`.
+//!   Any other value turns it off, in a beta too. A build from source never sends ([`crate::usage::decide`]).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -24,19 +25,33 @@ use serde_json::{Value, json};
 use crate::settings::DEFAULT_GATEWAY;
 
 pub const PATH: &str = "/v1/public/daily-active";
-/// Turns on the first-start question and the daily send. Off unless set to `on`, `1` or `true`.
+/// Turns the first-start question and the daily send on (`on`, `1` or `true`) or off (any other value). Unset or
+/// empty, they are on in a beta release build only.
 pub const FLAG: &str = "NEXUS_DESKTOP_DAILY_ACTIVE";
 
-/// Whether [`FLAG`] is on in this process, read once: the question, the loop and the install ID agree for the whole
-/// run, whatever the environment does later.
+/// The release pipeline's version for this build, read at compile time like `nexus-desktop-services`'
+/// `channel::VERSION`. None in a build from source.
+const BUILD_VERSION: Option<&str> = option_env!("NEXUS_DESKTOP_BUILD_VERSION");
+
+/// Whether daily_active is on in this process, read once: the question, the loop and the install ID agree for the
+/// whole run, whatever the environment does later.
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| flag_on(std::env::var(FLAG).ok().as_deref()))
+    *ON.get_or_init(|| flag_or_beta(std::env::var(FLAG).ok().as_deref(), BUILD_VERSION))
 }
 
 fn flag_on(value: Option<&str>) -> bool {
     value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "on" | "1" | "true"))
 }
+
+/// [`FLAG`] when it is set, else on for a beta release build only. An empty value counts as unset.
+fn flag_or_beta(value: Option<&str>, build_version: Option<&str>) -> bool {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(set) => flag_on(Some(set)),
+        None => build_version.is_some_and(|version| channel(version) == "beta"),
+    }
+}
+
 pub const ID_FILE: &str = "install-id";
 pub const STATE_FILE: &str = "usage-day.json";
 /// A day is sent once the app ran this long that day: long enough to see how it reaches models.
