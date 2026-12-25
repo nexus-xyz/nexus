@@ -104,8 +104,35 @@ fn submit_problem(error: String, here: bool) -> Problem {
     }
 }
 
+/// The line about the other changed files, with its button (`id`), which works while the form is `free`.
+pub(super) fn outgoing_row(
+    id: &'static str,
+    outgoing: Option<&Outgoing>,
+    picks: bool,
+    free: bool,
+    palette: Palette,
+    toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Option<Div> {
+    let (line, press) = match outgoing {
+        None => ("Reading which files go in…".to_string(), None),
+        Some(outgoing) => outgoing.line(picks)?,
+    };
+    let row = div().flex().items_center().gap(px(8.)).text_size(px(12.));
+    let row = row
+        .text_color(palette.muted)
+        .child(div().flex_1().min_w(px(0.)).child(line));
+    Some(row.children(press.map(|press| {
+        let button = crate::pages::ui::button(id, press, palette).flex_none();
+        match free {
+            true => button.on_click(toggle),
+            false => button.opacity(0.4),
+        }
+    })))
+}
+
 /// Nothing went out, for the form had said something else.
-const FILES_CHANGED: &str = "More files changed, so nothing went out yet. Look at what goes in, then try again.";
+pub(super) const FILES_CHANGED: &str =
+    "More files changed, so nothing went out yet. Look at what goes in, then try again.";
 
 /// The setup lines' scope: their keys are `pr-form:gh-auth` and `pr-form:gh-install`.
 const SCOPE: &str = "pr-form";
@@ -257,8 +284,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What session `id`'s pull request takes with it, off the UI thread.
-    fn read_outgoing(&self, id: &str, cx: &App) -> Task<Outgoing> {
+    /// What a commit of session `id`'s work takes with it, off the UI thread.
+    pub(super) fn read_outgoing(&self, id: &str, cx: &App) -> Task<Outgoing> {
         let (place, id) = (self.scope_place(&Scope::Session(id.to_string())), id.to_string());
         cx.background_executor()
             .spawn(async move { Outgoing::read(&place, &id).await })
@@ -267,26 +294,14 @@ impl Workspace {
     /// The line about the other changed files, with the press that includes them or leaves them out again.
     fn render_outgoing(&self, form: &PrForm, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
         let picks = self.git_runs(&form.id)?.picks_files();
-        let (line, press) = match &form.outgoing {
-            None => ("Reading which files go in…".to_string(), None),
-            Some(outgoing) => outgoing.line(picks)?,
-        };
-        let row = div().flex().items_center().gap(px(8.)).text_size(px(12.));
-        let row = row
-            .text_color(palette.muted)
-            .child(div().flex_1().min_w(px(0.)).child(line));
-        Some(row.children(press.map(|press| {
-            let button = crate::pages::ui::button("pr-others", press, palette).flex_none();
-            match form.working || form.drafting {
-                true => button.opacity(0.4),
-                false => button.on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(outgoing) = this.pr_form.as_mut().and_then(|form| form.outgoing.as_mut()) {
-                        outgoing.toggle();
-                        cx.notify();
-                    }
-                })),
+        let toggle = cx.listener(|this, _: &ClickEvent, _, cx| {
+            if let Some(outgoing) = this.pr_form.as_mut().and_then(|form| form.outgoing.as_mut()) {
+                outgoing.toggle();
+                cx.notify();
             }
-        })))
+        });
+        let free = !form.working && !form.drafting;
+        outgoing_row("pr-others", form.outgoing.as_ref(), picks, free, palette, toggle)
     }
 
     /// "Write it": the title and description drafted from the branch's commits and diff. They land only in the form

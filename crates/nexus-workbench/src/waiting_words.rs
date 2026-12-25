@@ -3,15 +3,16 @@
 
 use std::collections::HashSet;
 
-use nexus_protocol::session::QueuedMessage;
+use nexus_protocol::session::{HeldBy, QueuedMessage};
 
 use crate::event::WbEvent;
 use crate::kept_line::place;
 use crate::turn_results::message_turn_id;
 use crate::{Result, Workbench};
 
-/// The messages that wait, the next one first: the seq of each one's `User` event, and whether the person holds it.
-pub(crate) type Line = Vec<(i64, bool)>;
+/// The messages that wait, the next one first: the seq of each one's `User` event, and who holds it. A hold
+/// from before the store had the person's own ([`crate::store`]'s `queued_turns`) counts as the engine's.
+pub(crate) type Line = Vec<(i64, Option<HeldBy>)>;
 
 /// What one app knows of the messages that wait.
 #[derive(Default)]
@@ -54,24 +55,25 @@ impl Workbench {
         });
         let turns = state.iter().flat_map(|state| &state.turns);
         let waiting = turns.filter(|turn| turn.held.is_some());
-        let waiting = waiting.filter_map(|turn| Some((turn.seq?, turn.editing)));
+        let waiting = waiting.filter_map(|turn| Some((turn.seq?, turn.editing.then_some(HeldBy::Person))));
         let mine = match kept.is_empty() {
             true => HashSet::new(),
             false => self.reader().held_by_person(thread_id).unwrap_or_default(),
         };
         let (held, kept): (Vec<_>, Vec<_>) = kept.iter().map(|kept| kept.seq).partition(|seq| mine.contains(seq));
-        let mut line: Line = kept.into_iter().map(|seq| (seq, true)).chain(waiting).collect();
+        let kept = kept.into_iter().map(|seq| (seq, Some(HeldBy::Engine)));
+        let mut line: Line = kept.chain(waiting).collect();
         if !held.is_empty() {
             let order = self.line_order(thread_id).unwrap_or_default();
             for seq in held {
                 let at = place(&order, line.iter().map(|(seq, _)| Some(*seq)), seq);
-                line.insert(at.unwrap_or(line.len()), (seq, true));
+                line.insert(at.unwrap_or(line.len()), (seq, Some(HeldBy::Person)));
             }
         }
         line
     }
 
-    fn words_of(&self, thread_id: &str, line: &[(i64, bool)]) -> Result<Vec<QueuedMessage>> {
+    fn words_of(&self, thread_id: &str, line: &[(i64, Option<HeldBy>)]) -> Result<Vec<QueuedMessage>> {
         let first = line.iter().map(|(seq, _)| *seq).min().unwrap_or_default();
         let events = self
             .reader()
@@ -84,11 +86,12 @@ impl Workbench {
             })
         };
         // Another session's message has no words here: it is not the person's to change.
-        let messages = line.iter().filter_map(|(seq, held)| {
+        let messages = line.iter().filter_map(|(seq, held_by)| {
             Some(QueuedMessage {
                 turn: message_turn_id(thread_id, *seq),
                 text: words(*seq)?,
-                held: *held,
+                held: held_by.is_some(),
+                held_by: held_by.clone(),
                 error: None,
             })
         });

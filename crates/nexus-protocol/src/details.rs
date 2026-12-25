@@ -110,7 +110,7 @@ open_enum! {
     }
 }
 
-/// A session's own git worktree.
+/// The git worktree that a session works in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionWorktree {
     pub branch: String,
@@ -119,6 +119,10 @@ pub struct SessionWorktree {
     /// It is off the disk. The session can be read, and runs no more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
+    /// Another app made the folder and its branch, so they stay when the session goes. `changeSessionWorktree` does not
+    /// remove it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub borrowed: bool,
     /// What the branch changed against `base`, as the last turn left it. Only of a session with a `parent`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<DiffTotal>,

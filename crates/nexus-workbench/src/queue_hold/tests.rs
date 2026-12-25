@@ -772,3 +772,29 @@ async fn send_now_during_a_notice_goes_behind_a_turn_the_agent_already_has() {
 
 mod shutdown;
 mod turn_rules;
+
+/// A keyed child that is started again has the id of the deleted one, and counts its messages from the start.
+#[tokio::test]
+async fn a_kept_message_does_not_get_the_words_of_one_in_a_deleted_session() {
+    let (workbench, live) = fixture();
+    workbench.inner.live.lock().expect("live registry").clear();
+    let record = workbench.record("t").expect("session");
+    let keep = |text: &str| {
+        let said = serde_json::from_value(json!({"kind": "user", "text": text})).expect("message");
+        let seq = workbench.append("t", said).expect("saved message").seq;
+        workbench.keep("t", &[seq]).expect("kept message");
+        seq
+    };
+    let old = keep("Old words");
+    workbench
+        .edit_kept("t", old, "Old words, again", vec![])
+        .expect("rewrite");
+    workbench.delete_thread_with_options("t", true).await.expect("delete");
+
+    workbench.store().insert_thread(&record).expect("session again");
+    assert_eq!(keep("New words"), old, "the number is used again");
+    let mut state = live.state();
+    workbench.take_back_line("t", &mut state).expect("the line");
+    let held = state.turns.front().and_then(|turn| turn.held.as_ref());
+    assert!(matches!(held, Some(Say::User { text, .. }) if text == "New words"));
+}

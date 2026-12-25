@@ -165,7 +165,7 @@ impl Workbench {
         self.archive_merged_subsessions().await;
         let mut lookups = 0;
         for thread in self.threads()? {
-            let Some(worktree) = thread.worktree.clone().filter(|worktree| !worktree.removed) else {
+            let Some(worktree) = thread.worktree.clone().filter(|worktree| worktree.is_own()) else {
                 continue;
             };
             let local = local_rule(rules, &thread, now);
@@ -310,11 +310,12 @@ fn repository_of(dir: &Path) -> Result<PathBuf> {
 }
 
 impl Workbench {
-    /// This scope's sessions' worktrees, then the folders in the worktrees and reviews folders no session names.
+    /// This scope's sessions' own worktrees, then the folders in the worktrees and reviews folders no session names. A
+    /// borrowed one is neither: it is another app's.
     pub fn worktrees(&self) -> Result<Vec<Listed>> {
         let mut listed: Vec<Listed> = Vec::new();
         for thread in self.threads()? {
-            let Some(worktree) = thread.worktree.clone().filter(|worktree| !worktree.removed) else {
+            let Some(worktree) = thread.worktree.clone().filter(|worktree| worktree.is_own()) else {
                 continue;
             };
             let dir = Path::new(&worktree.path);

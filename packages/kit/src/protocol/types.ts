@@ -880,7 +880,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "fixedGateway" | "signOutStopsAgents" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "fixedGateway" | "queueHeldBy" | "signOutStopsAgents" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1102,6 +1102,8 @@ export type HandoffFrom = {
   title: string;
   agent: string;
 };
+
+export type HeldBy = "person" | "engine" | (string & {});
 
 export type Hook = {
   /** It changes with the hook's event or command. */
@@ -2214,6 +2216,11 @@ export type QueuedMessage = {
   text: string;
   /** It waits until a person lets it go: a person held it, or the turn before it was stopped or failed. */
   held: boolean;
+  /**
+   * Who holds it, only while it is `held`, from a server with the `queueHeldBy` feature. A person's hold counts first.
+   * Resume lets go what the engine keeps. It leaves what a person holds, or a holder that the app does not know.
+   */
+  heldBy?: HeldBy | null;
   /** Why the server could not start it, such as a limit that was reached. It is `held` then. */
   error?: ErrorObject | null;
 };
@@ -3036,13 +3043,18 @@ export type SessionTool = {
   available: boolean;
 };
 
-/** A session's own git worktree. */
+/** The git worktree that a session works in. */
 export type SessionWorktree = {
   branch: string;
   /** What the branch started from, such as `origin/main`. */
   base: string;
   /** It is off the disk. The session can be read, and runs no more. */
   removed?: boolean;
+  /**
+   * Another app made the folder and its branch, so they stay when the session goes. `changeSessionWorktree` does not
+   * remove it.
+   */
+  borrowed?: boolean;
   /** What the branch changed against `base`, as the last turn left it. Only of a session with a `parent`. */
   changes?: DiffTotal | null;
 };

@@ -217,6 +217,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::DeleteFile,
         Feature::RewindFiles,
         Feature::MessageDelivery,
+        Feature::QueueHeldBy,
     ];
     if server.local.as_ref().is_some_and(|host| host.pull_watch().is_some()) {
         features.push(Feature::PullRequestWatch);
@@ -472,7 +473,7 @@ pub(crate) async fn serve<Si, St>(
                                     turn.comes().await;
                                     let runs = client.running.starts(&call);
                                     let (id, relists) = (call.id, terminals::relists(&call));
-                                    let frame = answered(id, client.command(call).await);
+                                    let frame = answered(id, nexus_task::boxed(|| client.command(call)).await);
                                     let _ = outbox.send(Out::answer(frame)).await;
                                     drop(runs);
                                     if let Some(session) = relists {
@@ -488,7 +489,7 @@ pub(crate) async fn serve<Si, St>(
                                         false => client.holds_for_ui(&call),
                                     };
                                     let id = call.id;
-                                    let frame = answered(id, client.answer(call).await);
+                                    let frame = answered(id, nexus_task::boxed(|| client.answer(call)).await);
                                     let _ = outbox.send(Out::answer(frame)).await;
                                     drop(runs);
                                 });

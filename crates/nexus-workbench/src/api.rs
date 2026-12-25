@@ -2546,8 +2546,9 @@ impl Api {
         let timing = crate::start_timing::Timing::new();
         let created = timing
             .clone()
-            // Boxed: the steps future is large, and inline it overflowed the stack of the CLI's phone-session tests.
-            .scope(Box::pin(self.thread_create_steps(args, guard, expected_scope, account)))
+            .scope(nexus_task::boxed(|| {
+                self.thread_create_steps(args, guard, expected_scope, account)
+            }))
             .await;
         if created.is_err() {
             timing.failed();
@@ -2575,8 +2576,7 @@ impl Api {
                 return Err("This build cannot save shared files for a local provider session.".into());
             }
             let text = args.text.clone();
-            return self
-                .thread_create_with(args, identity, text, guard, expected_scope, account)
+            return nexus_task::boxed(|| self.thread_create_with(args, identity, text, guard, expected_scope, account))
                 .await;
         }
         self.wb.project(&args.project_id)?;
@@ -2590,9 +2590,8 @@ impl Api {
             .prepare_files(id.as_deref().unwrap_or_default(), &args.text, files)
             .await?;
         crate::start_timing::mark("files");
-        let created = self
-            .thread_create_with(args, identity, text, guard, expected_scope, account)
-            .await;
+        let created =
+            nexus_task::boxed(|| self.thread_create_with(args, identity, text, guard, expected_scope, account)).await;
         // A session that never started has no use for them; one that did may be retried with the same id, which
         // saves its files again.
         if let (Err(_), Some(folder), Some(id)) = (&created, folder, id.as_deref())
@@ -2685,15 +2684,13 @@ impl Api {
         self.wb.check_creation_guard(guard.as_ref())?;
         match args.request_id {
             Some(id) => {
-                self.wb
-                    .create_thread_once_in_scope(new, &id, context, guard, expected_scope, account)
-                    .await
+                nexus_task::boxed(|| {
+                    self.wb
+                        .create_thread_once_in_scope(new, &id, context, guard, expected_scope, account)
+                })
+                .await
             }
-            None => {
-                self.wb
-                    .create_thread_in_scope(new, context, expected_scope, account)
-                    .await
-            }
+            None => nexus_task::boxed(|| self.wb.create_thread_in_scope(new, context, expected_scope, account)).await,
         }
     }
 

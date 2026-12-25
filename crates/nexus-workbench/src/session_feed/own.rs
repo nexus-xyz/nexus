@@ -72,6 +72,7 @@ impl History<'_> {
                 turn: waits.turn,
                 text: waits.text,
                 held: false,
+                held_by: None,
                 error: None,
             });
             Ok(Ok(Next::Now(Box::new(Now { head, messages, live }), queue.collect())))

@@ -5551,6 +5551,7 @@
         "startNotes",
         "keepSignIn",
         "fixedGateway",
+        "queueHeldBy",
         "signOutStopsAgents"
       ],
       "x-nexus-open": true
@@ -6233,6 +6234,14 @@
         "agent"
       ],
       "description": "The session that handed its work to another one, as it was then."
+    },
+    "HeldBy": {
+      "type": "string",
+      "enum": [
+        "person",
+        "engine"
+      ],
+      "x-nexus-open": true
     },
     "Hook": {
       "type": "object",
@@ -9945,6 +9954,17 @@
           "type": "boolean",
           "description": "It waits until a person lets it go: a person held it, or the turn before it was stopped or failed."
         },
+        "heldBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeldBy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who holds it, only while it is `held`, from a server with the `queueHeldBy` feature. A person's hold counts first.\nResume lets go what the engine keeps. It leaves what a person holds, or a holder that the app does not know."
+        },
         "error": {
           "anyOf": [
             {
@@ -12534,6 +12554,10 @@
           "type": "boolean",
           "description": "It is off the disk. The session can be read, and runs no more."
         },
+        "borrowed": {
+          "type": "boolean",
+          "description": "Another app made the folder and its branch, so they stay when the session goes. `changeSessionWorktree` does not\nremove it."
+        },
         "changes": {
           "anyOf": [
             {
@@ -12550,7 +12574,7 @@
         "branch",
         "base"
       ],
-      "description": "A session's own git worktree."
+      "description": "The git worktree that a session works in."
     },
     "SessionsChanged": {
       "type": "object",
