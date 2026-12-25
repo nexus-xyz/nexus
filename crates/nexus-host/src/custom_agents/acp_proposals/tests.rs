@@ -336,12 +336,12 @@ fn a_message_box_that_left_refuses_a_new_proposal_but_not_an_existing_review() {
     assert!(
         fixture
             .adapter
-            .enqueue(&admitted, "another box", refused, Ok(proposal("Draft")))
-            .is_none()
+            .enqueue(&admitted, "another box", refused, &Ok(proposal("Draft")))
+            .is_err()
     );
     let (outcome, signal) = fixture
         .adapter
-        .enqueue(&admitted, "box", run.clone(), Ok(proposal("Draft")))
+        .enqueue(&admitted, "box", run.clone(), &Ok(proposal("Draft")))
         .unwrap();
     assert!(matches!(notify_pending(outcome, &signal), Outcome::Pending));
     fixture
@@ -357,8 +357,8 @@ fn a_message_box_that_left_refuses_a_new_proposal_but_not_an_existing_review() {
     assert!(
         fixture
             .adapter
-            .enqueue(&admitted, "box", late, Ok(proposal("Late")))
-            .is_none()
+            .enqueue(&admitted, "box", late, &Ok(proposal("Late")))
+            .is_err()
     );
     fixture.decline(fixture.surface(), &review).unwrap();
     assert!(matches!(fixture.status(&run), Outcome::Declined));
