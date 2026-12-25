@@ -110,6 +110,7 @@ const INTERNAL = new Set([
   "getSessionConnection",
   "stopSessionSetup",
   "restoreSessionFiles",
+  "rewindSessionWithFiles",
   "changeSessionWorktree",
   "listTerminals",
   "openTerminal",
@@ -178,6 +179,7 @@ const CHANGES_STATE = new Set([
   "compactSession",
   "stopSessionSetup",
   "restoreSessionFiles",
+  "rewindSessionWithFiles",
   "changeSessionWorktree",
   "openTerminal",
   "writeTerminal",
@@ -278,6 +280,7 @@ const REQUIRED: Record<string, string[]> = {
   getSessionConnection: ["session"],
   stopSessionSetup: ["session"],
   restoreSessionFiles: ["session", "after"],
+  rewindSessionWithFiles: ["session", "to", "after"],
   changeSessionWorktree: ["session", "change"],
   listTerminals: ["session"],
   openTerminal: ["session", "cols", "rows"],
@@ -733,7 +736,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles"],
       limits: this.limits,
       now: this.now(),
     };
@@ -1177,6 +1180,7 @@ export class FakeServer implements Target {
       case "compactSession":
       case "stopSessionSetup":
       case "restoreSessionFiles":
+      case "rewindSessionWithFiles":
       case "changeSessionWorktree":
         return changeAgentWork(name, session, args, (event) => after.push(() => this.store(session, event)));
       case "startFromSession":

@@ -641,6 +641,8 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "60-merge-back",
     "61-merge-back-owner-only",
     "62-merge-back-third-party",
+    "63-rewind-with-files",
+    "64-rewind-with-files-owner-only",
     "computer/01-connects-out",
     "computer/02-offline",
     "computer/03-waiting-message",
