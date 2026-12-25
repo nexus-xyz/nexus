@@ -4601,6 +4601,7 @@ impl Workbench {
         self.inner.deleted_copies.notify_one();
         self.forget_transcripts(thread_id);
         self.forget_links(thread_id);
+        self.forget_words(thread_id);
         // The sessions it started become the person's own, unhalted, with their worktrees.
         self.free_children(thread_id)?;
         Ok(left)
