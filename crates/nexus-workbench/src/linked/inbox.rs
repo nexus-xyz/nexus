@@ -278,47 +278,42 @@ impl Workbench {
             .flatten()
             .map(|sender| sender.summary.agent)
             .filter(|agent| *agent != SessionAgent::Acp);
-        let taken = self.append_atomic_with(
-            |store| {
-                if relation != InboxRelation::Notice {
-                    let (mine, all) = store.inbox_pending_counts(sender_id, target_id)?;
-                    if mine >= MAX_PER_SENDER || all >= MAX_PER_TARGET {
-                        return Ok((None, Vec::new()));
-                    }
+        let taken = self.append_atomic(|store| {
+            if relation != InboxRelation::Notice {
+                let (mine, all) = store.inbox_pending_counts(sender_id, target_id)?;
+                if mine >= MAX_PER_SENDER || all >= MAX_PER_TARGET {
+                    return Ok((None, Vec::new()));
                 }
-                let id = store.inbox_insert(&NewInbox {
-                    thread_id: target_id,
-                    sender_id,
-                    sender_title,
+            }
+            let id = store.inbox_insert(&NewInbox {
+                thread_id: target_id,
+                sender_id,
+                sender_title,
+                relation,
+                body: text,
+                idem_key: key,
+                created_at: at,
+                expires_at: at + TTL_MS,
+                counted,
+                next_turn_only,
+            })?;
+            // Before the commit: a delivery that sees the message sees its rights, not those of an earlier one.
+            self.setup_provenance()
+                .remember(Evidence::Inbox(id), setup_authority.cloned());
+            let sent = store.append(
+                target_id,
+                at,
+                &WbEvent::InboxSent {
+                    inbox_id: id,
+                    from,
                     relation,
-                    body: text,
-                    idem_key: key,
-                    created_at: at,
-                    expires_at: at + TTL_MS,
-                    counted,
-                    next_turn_only,
-                })?;
-                let sent = store.append(
-                    target_id,
+                    text: text.into(),
                     at,
-                    &WbEvent::InboxSent {
-                        inbox_id: id,
-                        from,
-                        relation,
-                        text: text.into(),
-                        at,
-                        agent,
-                    },
-                )?;
-                Ok((Some(InboxId(id)), vec![sent]))
-            },
-            |id| {
-                if let (Some(id), Some(authority)) = (id, setup_authority) {
-                    self.setup_provenance()
-                        .remember(Evidence::Inbox(id.0), authority.clone());
-                }
-            },
-        )?;
+                    agent,
+                },
+            )?;
+            Ok((Some(InboxId(id)), vec![sent]))
+        })?;
         taken.ok_or_else(|| {
             OrchError::new(
                 OrchCode::InboxFull,

@@ -2905,7 +2905,7 @@ impl Workbench {
         if producer.is_some_and(|producer| live.is_none_or(|current| !std::ptr::eq(current.as_ref(), producer))) {
             return Err("The session's original process has retired.".into());
         }
-        let stored = if let (Some(authority), WbEvent::TurnEnd { turn_id, .. }) = (setup_authority, &event) {
+        let stored = if let WbEvent::TurnEnd { turn_id, .. } = &event {
             // Readers that find the turn end wait for its provenance before they frame a result.
             let mut provenance = self.setup_provenance();
             let stored = store.append(thread_id, now_ms(), &event)?;
@@ -2915,7 +2915,7 @@ impl Workbench {
                     seq: stored.seq,
                     turn: turn_id.clone(),
                 },
-                authority,
+                setup_authority,
             );
             stored
         } else {
