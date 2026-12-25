@@ -16,7 +16,7 @@ import { FakeAsks } from "./fake-requests";
 import { FakeSchedules, schedulesChange } from "./fake-schedules";
 import { refused, startOf } from "./fake-start";
 import { changeQueue, goOn, isHeld, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
-import { FakeSharedMemory, notesChange, type ToldNotes } from "./fake-shared-memory";
+import { cloudNotesProblem, FakeSharedMemory, notesChange, type ToldNotes } from "./fake-shared-memory";
 import { FakeTerminal } from "./fake-terminals";
 import { type Ask, askOf, decode, FakeWorkspace, page, repoOf, total } from "./fake-workspace";
 import { QUESTION_TOOL, questionsOf } from "./store/prompts";
@@ -90,6 +90,7 @@ const INTERNAL = new Set([
   "listNotes",
   "getNote",
   "listNoteRepositories",
+  "readNotesForCloud",
   "setSharedMemory",
   "addNote",
   "changeNote",
@@ -243,6 +244,7 @@ const REQUIRED: Record<string, string[]> = {
   listNotes: [],
   getNote: ["note"],
   listNoteRepositories: [],
+  readNotesForCloud: [],
   addNote: ["text", "place"],
   changeNote: ["note", "version", "change"],
   deleteNotes: ["notes"],
@@ -794,7 +796,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes"],
       limits: this.limits,
       now: this.now(),
     };
@@ -891,8 +893,9 @@ export class FakeServer implements Target {
     });
     if (!changes) return "error" in reached ? reached : Refusal.answer(() => this.read(name, args, after));
     const key = `${this.app.guest ? "guest" : "owner"} ${String(args.idempotencyKey)}`;
-    const { idempotencyKey: _, ...rest } = args;
-    const fingerprint = JSON.stringify(rest);
+    const { idempotencyKey: _, notes, ...rest } = args;
+    // The notes can change between two tries of one start.
+    const fingerprint = JSON.stringify(name === "createSession" ? rest : { ...rest, notes });
     const seen = this.remembered.get(key);
     if (seen) {
       if (seen.call === name && seen.args === fingerprint) return seen.answer;
@@ -982,6 +985,7 @@ export class FakeServer implements Target {
       case "listNotes":
       case "getNote":
       case "listNoteRepositories":
+      case "readNotesForCloud":
         return this.memory.read(name, args);
       case "checkAgents": {
         ownComputer(args);
@@ -1334,6 +1338,8 @@ export class FakeServer implements Target {
     if (text === "" && attachments.length === 0) {
       throw new Refusal("invalid_request", "A session starts with a message or an attachment.", "text");
     }
+    const problem = args.notes && cloudNotesProblem(args.notes as JsonObject);
+    if (problem) throw new Refusal("invalid_request", problem, "notes");
     const { start } = this.startOf(args);
     if (!attachments.every((id) => this.attachments.has(id))) throw refused("attachments");
     const value = (field: string): Json => start[field]?.value ?? null;
