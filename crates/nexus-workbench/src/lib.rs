@@ -143,6 +143,7 @@ pub mod personal_files;
 pub mod phone_push;
 pub use nexus_session_types::picker_values;
 mod no_project;
+mod own_sandbox;
 pub mod plan_book;
 pub mod plan_rule;
 pub mod plan_steps;
@@ -2763,6 +2764,11 @@ impl Workbench {
 
     pub fn set_scope(&self, scope: &str) {
         self.apply_scope_context(Some(scope));
+    }
+
+    /// Whose sessions this engine shows now.
+    pub fn scope(&self) -> SessionScope {
+        SessionScope::from(self.config().scope)
     }
 
     /// Refresh credentials and saved-provider admission within the current scope.
@@ -8572,6 +8578,7 @@ impl Workbench {
                 }
                 live.state().cursor = Some(at);
             }
+            Out::OwnSandboxOff => self.own_sandbox_off(thread_id, live)?,
             Out::AutoOffered(offered) => {
                 let summary = self.record(thread_id)?.summary;
                 self.inner

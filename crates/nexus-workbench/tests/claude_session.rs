@@ -4243,6 +4243,55 @@ async fn the_claude_sandbox_notice_appears_once_across_start_and_resume() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// Claude Code goes on without the sandbox the person turned on, and tells only its stderr. The session says it once per
+/// start of the agent, not once per turn.
+#[tokio::test]
+async fn a_session_says_when_the_agents_own_sandbox_is_off() {
+    let said = |s: &Setup, id: &str| {
+        notices(&s.workbench.events(id, 0).expect("events"))
+            .into_iter()
+            .filter(|text| text.starts_with("Claude Code's own sandbox is on in your settings"))
+            .count()
+    };
+    let s = setup("own-sandbox-off");
+    let settings = |value: &str| {
+        s.host
+            .extra
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert("FAKE_CLAUDE_SETTINGS".into(), value.into());
+    };
+    settings(r#"{"sandbox":{"enabled":true}}"#);
+    let id = s
+        .workbench
+        .create_thread(new_thread(&s.project, "hello"))
+        .await
+        .expect("start Claude")
+        .id;
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    s.workbench.send(&id, "again").await.expect("a second turn");
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
+    assert_eq!(said(&s, &id), 1);
+
+    s.workbench.restart(&id).expect("restart Claude");
+    until_stopped(&s.workbench, &id).await;
+    s.workbench.send(&id, "more").await.expect("resume Claude");
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
+    assert_eq!(said(&s, &id), 2);
+
+    settings("{}");
+    let plain = s
+        .workbench
+        .create_thread(new_thread(&s.project, "hello"))
+        .await
+        .expect("start Claude")
+        .id;
+    wait_for(&s.workbench, &plain, |e| turn_ends(e).len() == 1).await;
+    assert_eq!(said(&s, &plain), 0);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[tokio::test]
 async fn a_restart_ends_the_agent_says_so_and_the_next_message_resumes() {
     let s = setup("restart");

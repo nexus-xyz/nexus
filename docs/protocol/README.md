@@ -205,6 +205,12 @@ Local engine:
   It names Gateway, the person's token and the organization, and it changes no setting of the engine.
   Only an app on the same computer can call it. It has no `idempotencyKey`, so no token goes in the engine's store.
   An engine with no sign-in answers `engine_signed_out` to calls that need the account.
+- After a start, an engine can need some time to learn whose sessions it shows. It can also have no sign-in at all.
+  Until it knows, it shows only the sessions that were made without an account.
+  Any other session that a call names gets `engine_signed_out`, also one that does not exist.
+  Keep what you have of that session, and do not say that it was deleted.
+- Send a `watch…` call that got `engine_signed_out` again until it works. Nexus's client libraries do.
+  A subscription that ends because the person signed out has `access_revoked`, and does not come back by itself.
 - An app can start the engine with `--gateway <address>`. The engine then signs in to no Gateway with another scheme, host
   or port, and answers `other_gateway`. Nothing changes then. To use another Gateway, the app starts the engine again.
 - With the agent sandbox off, an agent runs as the person. It can then call `signInEngine` and `signOutEngine` too.
@@ -495,7 +501,8 @@ The list of a session's terminals as it changes, under the `terminalList` featur
 <!-- /protocol.json -->
 
 - A server that does not offer an operation answers `unknown_call`.
-- A server asked about a session it does not hold answers `session_not_found`.
+- A server asked about a session it does not show answers `session_not_found`. That is no proof that it was deleted:
+  it can belong to another organization. An engine with no sign-in answers `engine_signed_out`.
 - Gateway answers `session_local` for a session on a person's computer that remote control does not include.
   When Gateway does not know the session at all, it answers `session_not_found`.
 - The argument and answer schemas of every operation are in `protocol.json`.
@@ -659,6 +666,8 @@ An app sends `within` only to a server that lists `nestedSessions`.
 - `deleteSession` answers `confirmation_required` when work is only in the session's own folder.
   Ask the person. If they agree, send it again with `discardUncommitted` and a new key.
 - Its answer has `left` when something stays on the disk, in words for the person.
+- Two things say that a session is gone: this call's answer without an error, and a subscription that ends with
+  `session_deleted`. From an engine, `session_not_found` proves nothing.
 
 ### Pin, settle and snooze
 
@@ -916,7 +925,8 @@ A cloud session can take minutes to start: it waits for a machine, clones the re
 - After `{}`, nothing of the session stays. Its machine is deleted, so it costs nothing more.
   The session leaves every list, with its first message and its files. A server that the person brought stays.
 - `session_started` means that the agent has the message. Nothing changed: offer to stop or to delete the session.
-- `session_not_found` means that the session is gone already. For the person that is the same as `{}`.
+- From Gateway, `session_not_found` means that the session is gone already. For the person that is the same as `{}`.
+  From an engine it proves nothing: the session can belong to another organization.
 - After any other error, the machine can still be there. Send the call again with the same key.
 - `createSession` gives the session's id. When its answer is lost, send it again with its own key, then end the start.
 - `stopSession` is for a session that has started, and keeps it. `deleteSession` deletes it in any state.
@@ -1600,6 +1610,7 @@ An error is the object that Gateway's REST API returns under `error`:
 - Both servers and the REST API draw codes from one list.
 - Retry `rate_limit_error` after `nexus.retryAfterMs`.
   Retry `server_error` and `host_offline` only for a read or a call with an `idempotencyKey`.
+  Retry `engine_signed_out` once the engine has its sign-in, with the same `idempotencyKey`.
   Do not retry any other error unchanged.
 
 | Code | Meaning |
