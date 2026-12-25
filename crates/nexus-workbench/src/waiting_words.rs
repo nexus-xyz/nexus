@@ -1,9 +1,12 @@
 //! The messages that wait for a session's running turn, as the core protocol lists them (docs/protocol, "Turns and
 //! prompts"). The running agent has their order and which one the person holds. The log has their words.
 
+use std::collections::HashSet;
+
 use nexus_protocol::session::QueuedMessage;
 
 use crate::event::WbEvent;
+use crate::kept_line::place;
 use crate::turn_results::message_turn_id;
 use crate::{Result, Workbench};
 
@@ -41,6 +44,7 @@ impl WaitingWords {
 
 impl Workbench {
     /// The kept messages first ([`crate::kept_line`]): they were sent before the ones that wait for the running turn.
+    /// One that the person holds has its own place among them, because the others go past it.
     pub(crate) fn waiting_line(&self, thread_id: &str) -> Line {
         let live = self.live(thread_id);
         let state = live.as_ref().map(|live| live.state());
@@ -51,7 +55,20 @@ impl Workbench {
         let turns = state.iter().flat_map(|state| &state.turns);
         let waiting = turns.filter(|turn| turn.held.is_some());
         let waiting = waiting.filter_map(|turn| Some((turn.seq?, turn.editing)));
-        kept.iter().map(|kept| (kept.seq, true)).chain(waiting).collect()
+        let mine = match kept.is_empty() {
+            true => HashSet::new(),
+            false => self.reader().held_by_person(thread_id).unwrap_or_default(),
+        };
+        let (held, kept): (Vec<_>, Vec<_>) = kept.iter().map(|kept| kept.seq).partition(|seq| mine.contains(seq));
+        let mut line: Line = kept.into_iter().map(|seq| (seq, true)).chain(waiting).collect();
+        if !held.is_empty() {
+            let order = self.line_order(thread_id).unwrap_or_default();
+            for seq in held {
+                let at = place(&order, line.iter().map(|(seq, _)| Some(*seq)), seq);
+                line.insert(at.unwrap_or(line.len()), (seq, true));
+            }
+        }
+        line
     }
 
     fn words_of(&self, thread_id: &str, line: &[(i64, bool)]) -> Result<Vec<QueuedMessage>> {

@@ -278,6 +278,8 @@ impl Workbench {
             if goes_on && !after_stop {
                 self.take_back_line(thread_id, &mut state)?;
             }
+            // It goes past a message that the person holds: the log says so as its turn starts.
+            let passes = !first && person && seq.is_some() && self.keeps_a_held_one(thread_id, &state)?;
             match (first, person, seq, say) {
                 (_, _, seq, Some(say @ Say::LinkedSteer { .. })) => {
                     let first_in_line = state.line_up(seq, say);
@@ -361,7 +363,7 @@ impl Workbench {
                         watch_turn,
                         started_by_agent: matches!(cause, TurnCause::Own),
                         spontaneous: matches!(cause, TurnCause::Own),
-                        parked: park_message,
+                        parked: park_message || passes,
                         waited,
                         after_stop,
                     };

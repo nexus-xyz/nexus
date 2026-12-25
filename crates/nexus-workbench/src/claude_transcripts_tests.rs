@@ -120,6 +120,24 @@ fn an_older_state_never_replaces_a_newer_one() {
 }
 
 #[test]
+fn a_long_transcript_is_compared_by_its_end() {
+    let root = temp("long-transcript");
+    let line = |n: usize| format!("{n:0>99}\n");
+    let start: String = (0..3 * END as usize / 100).map(line).collect();
+    let (a, b) = (root.join("a.jsonl"), root.join("b.jsonl"));
+    write(&b, &start);
+    write(&a, &format!("{start}next\n"));
+    assert!(goes_on_from(&a, &b));
+    assert!(!goes_on_from(&b, &a));
+    // They went on apart before the shorter one's end.
+    write(&b, &format!("{start}else\n"));
+    let len = start.len() as u64 + 5;
+    assert_eq!(same_start(&a, &b, len).ok(), Some(false));
+    assert_eq!(same_start(&a, &b, start.len() as u64).ok(), Some(true));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn keeps_a_copy_only_when_the_transcript_changed_and_drops_older_conversations() {
     let root = temp("keep");
     let cwd = root.join("repo");

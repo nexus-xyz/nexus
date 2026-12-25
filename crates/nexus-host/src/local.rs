@@ -211,11 +211,11 @@ impl Options {
         Ok(options)
     }
 
-    /// The folder that a Linux engine closes because of `--settings`: the values of the person's MCP servers are in a
-    /// file beside the settings ([`crate::own_mcp::vault`]). A Mac and Windows keep them in the system's own store.
+    /// The folder that the engine closes because of `--settings`: on Linux and Windows the values of the person's MCP
+    /// servers are in a file beside the settings ([`crate::own_mcp::vault`]). A Mac keeps them in its Keychain.
     pub(crate) fn settings_folder(&self) -> Option<&Path> {
         let folder = self.settings.as_deref().and_then(Path::parent);
-        folder.filter(|_| cfg!(target_os = "linux"))
+        folder.filter(|_| crate::own_mcp::beside_settings())
     }
 
     /// A closed folder must not hold a folder that the agents work in: its worktrees and attachments would be gone.
@@ -295,8 +295,11 @@ pub fn main(args: &[String]) -> i32 {
             return 2;
         }
     };
-    if let Some(path) = options.settings.clone() {
-        follow_settings(path);
+    if let Some(path) = options.settings.clone()
+        && let Err(error) = follow_settings(path)
+    {
+        eprintln!("{error}");
+        return 1;
     }
     if let (Some(gateway), Some(settings)) = (&options.saved_sign_in, settings()) {
         crate::saved_sign_in::serve(gateway, settings.clone(), options.app_program.clone());
@@ -400,13 +403,15 @@ pub(crate) fn secrets() -> Option<&'static nexus_desktop_core::secrets::Vault> {
 
 /// Runs the service with the settings at `path`, for an app whose binary set nothing: subsessions, hooks and MCP servers
 /// come from there, as with the Nexus app's own, and so does Antigravity's switch ([`crate::person_sandbox`]).
-fn follow_settings(path: PathBuf) {
+fn follow_settings(path: PathBuf) -> Result<(), String> {
+    let vault = crate::own_mcp::vault(&path)?;
     set_hooks(Arc::new(nexus_desktop_core::hooks::FromSettings {
         path: path.clone(),
         notifier: None,
     }));
-    let _ = SECRETS.set(crate::own_mcp::vault(&path));
+    let _ = SECRETS.set(vault);
     set_settings(SettingsFile { path });
+    Ok(())
 }
 
 /// Settings › Agents › Antigravity's Sandbox switch, from the shared settings.json. The app's binary sets
