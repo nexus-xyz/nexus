@@ -145,7 +145,7 @@ impl Workbench {
                 state.owed = 0;
             }
             let cleared_halt = person && self.person_turn_begins(thread_id);
-            let first = held.is_some_and(|say| state.line_up(seq, say));
+            let first = held.and_then(|say| state.line_up(seq, say));
             (turn_id, first, cleared_halt, released)
         };
         // Sent even when the log write fails: left at the front of the line, it would hold every later message back.
@@ -160,11 +160,7 @@ impl Workbench {
             self.arm_live_result_resume(thread_id, live);
         }
         let started = started.and_then(|_| self.refresh_status(thread_id, live));
-        let sent = if first {
-            self.send_lined_up(thread_id, live)
-        } else {
-            Ok(())
-        };
+        let sent = first.map_or(Ok(()), |owner| self.send_lined_up(thread_id, live, owner));
         started?;
         sent
     }
