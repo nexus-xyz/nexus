@@ -27,7 +27,7 @@ async fn service() -> Host {
 }
 
 /// Signed in, so no call is refused for the sign-in.
-async fn service_with(sessions: &[&str]) -> Host {
+pub(super) async fn service_with(sessions: &[&str]) -> Host {
     let mut host = made(sessions, json!({})).await;
     let server = Arc::get_mut(&mut host.server).expect("no client yet");
     server.local = server.tools_host.clone();

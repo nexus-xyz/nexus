@@ -358,6 +358,26 @@ async fn a_refused_watch_is_tried_again_only_when_that_can_help() {
     assert_eq!(session.next().await, None, "the stream ends with it");
 }
 
+/// An engine that has no sign-in yet does not say when it has one.
+#[tokio::test(start_paused = true)]
+async fn a_watch_refused_for_a_missing_sign_in_comes_back_by_itself() {
+    let (client, mut server) = start("t".to_owned());
+    let mut session = client.watch_session("cs_a", Seq(0));
+    let mut side = server.up().await;
+    let begin = Instant::now();
+    let mut asked = Vec::new();
+    let out = json!({"type": "authentication_error", "code": "engine_signed_out", "message": "No sign-in."});
+    for _ in 0..7 {
+        let (id, _) = side.call("watchSession").await;
+        asked.push(begin.elapsed().as_secs());
+        side.send(json!({"id": id, "error": out}));
+    }
+    let waits: Vec<u64> = asked.windows(2).map(|two| two[1] - two[0]).collect();
+    assert_eq!(waits, [1, 1, 2, 4, 4, 4]);
+    side.watched(5).await;
+    assert_eq!(started(&mut session).await, 0, "the app hears of no refusal");
+}
+
 #[tokio::test(start_paused = true)]
 async fn dropping_a_watch_unwatches_and_dropping_the_client_closes() {
     let (client, mut server) = start("t".to_owned());

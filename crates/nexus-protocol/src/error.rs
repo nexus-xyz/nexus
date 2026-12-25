@@ -218,6 +218,11 @@ pub const CODES: &[CodeInfo] = &[
         "The model wrote no text. The message says why, for the person.",
     ),
     code(
+        "other_app_running",
+        "invalid_request_error",
+        "The other app, or its background service, still runs. Nothing changed. Close it, then call again.",
+    ),
+    code(
         "watch_elsewhere",
         "invalid_request_error",
         "Another app on that computer runs the watch of the pull requests. Change it there.",

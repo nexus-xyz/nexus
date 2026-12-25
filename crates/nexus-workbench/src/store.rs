@@ -646,7 +646,7 @@ impl Reader {
         })
     }
 
-    #[cfg(test)]
+    /// For a feature that keeps its own query in its module.
     pub(crate) fn with_db<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.with(read)
     }
@@ -2844,6 +2844,7 @@ mod tests {
             base: "origin/main".into(),
             removed: false,
             borrowed: false,
+            was: None,
             pull_request: Some("https://github.com/o/r/pull/1".into()),
             pull_requests: Vec::new(),
             created_pull_requests: vec!["https://github.com/o/r/pull/1".into()],

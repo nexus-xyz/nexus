@@ -849,6 +849,11 @@ export type EngineSettings = {
   localHistory: boolean;
 };
 
+/** `engineUpdateChanged`: all that an update waits for now. Replace what you have. Empty: nothing holds an update. */
+export type EngineUpdateChanged = {
+  waitsFor: UpdateHold[];
+};
+
 export type EntryKind = "file" | "folder" | "link" | (string & {});
 
 /** One error, as both servers and the REST API send it. */
@@ -880,7 +885,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "fixedGateway" | "queueHeldBy" | "signOutStopsAgents" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1205,6 +1210,13 @@ export type LastTurn = {
   state: TurnState;
   /** Why a failed turn failed, in words for a person. Absent: the agent did not say. */
   error?: string | null;
+};
+
+export type LeftToTheOther = {
+  session: string;
+  what: OtherAppsPart;
+  /** Why, in words for a log. */
+  reason: string;
 };
 
 /** A turn that the person's plan stopped at its usage limit. */
@@ -1873,6 +1885,25 @@ export type Org = {
   name: string;
   /** Its handle in addresses, when it has one. */
   handle?: string | null;
+};
+
+export type OtherAppsPart = "folder" | "savedPoints" | (string & {});
+
+export type OwnSessionWorktreesAnswer = {
+  /** The sessions whose worktree is their own now, also the ones where it was before. */
+  owned: string[];
+  /** What stays the other app's. A session can be here for its saved points, and in `owned` for its folder. */
+  left: LeftToTheOther[];
+};
+
+export type OwnSessionWorktreesArgs = {
+  /**
+   * The whole path of the data folder of the app that made the folders. That app must not run, nor its background
+   * service.
+   */
+  otherData: string;
+  sessions: SessionToOwn[];
+  idempotencyKey: string;
 };
 
 /** The person a connection acts for. */
@@ -3064,6 +3095,15 @@ export type SessionState = "starting" | "running" | "stopped" | "failed" | (stri
 
 export type SessionStatus = "idle" | "starting" | "running" | "waiting" | "interrupted" | "failed" | (string & {});
 
+export type SessionToOwn = {
+  session: string;
+  /**
+   * The id that the same session has in the other app, when it is not the same one. A later delete of the session then
+   * also deletes the saved points under that id.
+   */
+  was?: string | null;
+};
+
 /** One tool the session's agent can call. */
 export type SessionTool = {
   name: string;
@@ -3082,7 +3122,10 @@ export type SessionWorktree = {
   branch: string;
   /** What the branch started from, such as `origin/main`. */
   base: string;
-  /** It is off the disk. The session can be read, and runs no more. */
+  /**
+   * It is off the disk. The session can be read, and runs no more. A `borrowed` one can come back, and then the session
+   * runs again.
+   */
   removed?: boolean;
   /**
    * Another app made the folder and its branch, so they stay when the session goes. `changeSessionWorktree` does not
@@ -3665,6 +3708,26 @@ export type UpdateEngineSettingsArgs = {
   idempotencyKey: string;
 };
 
+/** Work that ends with the engine. */
+export type UpdateHold = {
+  kind: UpdateHoldKind;
+  /** The session it belongs to. Absent: it belongs to none, or this app cannot see that session. */
+  session?: string | null;
+  /** A command's text, or what a subagent does. Absent: the session's own name says enough. */
+  title?: string | null;
+  /** The agent's task that this is: `changeTask` with `stop` ends it. */
+  task?: string | null;
+  /**
+   * The terminal it runs in: `closeTerminal` ends it. For a `question`, the command that waits: `changeTerminal` runs
+   * or declines it.
+   */
+  terminal?: string | null;
+  /** Absent: nobody saw it start. */
+  since?: Time | null;
+};
+
+export type UpdateHoldKind = "turn" | "question" | "command" | "terminal" | "subagent" | "wakeUp" | "tool" | "setup" | (string & {});
+
 /** Each absent field keeps what it has. The engine refuses the whole change or makes all of it. */
 export type UpdateProjectArgs = {
   project: string;
@@ -3972,9 +4035,13 @@ export interface Operations {
 
   removeProject: { args: RemoveProjectArgs; answer: Empty };
 
+  ownSessionWorktrees: { args: OwnSessionWorktreesArgs; answer: OwnSessionWorktreesAnswer };
+
   getEngineSettings: { args: Empty; answer: EngineSettings };
 
   updateEngineSettings: { args: UpdateEngineSettingsArgs; answer: EngineSettings };
+
+  watchEngineUpdate: { args: Empty; answer: WatchAnswer };
 
   listMcpServers: { args: Empty; answer: McpServers };
 
@@ -4358,6 +4425,17 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "ownSessionWorktrees",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "ownWorktrees",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
     "name": "getEngineSettings",
     "level": "internal",
     "scope": null,
@@ -4378,6 +4456,21 @@ export const OPERATIONS = [
     "feature": "engineSettings",
     "idempotencyKey": true,
     "pushes": []
+  },
+  {
+    "name": "watchEngineUpdate",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "engineUpdate",
+    "idempotencyKey": false,
+    "pushes": [
+      "engineUpdateChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
   },
   {
     "name": "listMcpServers",
@@ -5770,6 +5863,8 @@ export interface Pushes {
 
   machinesChanged: MachinesChanged;
 
+  engineUpdateChanged: EngineUpdateChanged;
+
   agentsChanged: AgentsChanged;
 
   sharedMemoryChanged: SharedMemoryChanged;
@@ -5937,6 +6032,11 @@ export const ERROR_CODES = [
     "code": "draft_failed",
     "type": "server_error",
     "meaning": "The model wrote no text. The message says why, for the person."
+  },
+  {
+    "code": "other_app_running",
+    "type": "invalid_request_error",
+    "meaning": "The other app, or its background service, still runs. Nothing changed. Close it, then call again."
   },
   {
     "code": "watch_elsewhere",

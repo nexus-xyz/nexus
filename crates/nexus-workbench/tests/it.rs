@@ -11,6 +11,7 @@ mod api;
 #[cfg(unix)]
 mod checkpoint_revert;
 mod claude_session;
+mod claude_timers;
 mod claude_trust;
 mod claude_wake;
 mod code_control;
@@ -80,6 +81,7 @@ mod session_id;
 mod session_name;
 mod setup_script;
 mod shared_memory;
+mod signed_ins;
 #[cfg(unix)]
 mod signed_out;
 mod stand_in_words;
@@ -99,6 +101,7 @@ mod terminal_watch_gating;
 mod terminal_watch_restart;
 #[cfg(unix)]
 mod terminal_watch_silence;
+mod work_owner;
 #[cfg(unix)]
 mod worktree_cleanup;
 

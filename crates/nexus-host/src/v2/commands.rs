@@ -27,8 +27,8 @@ use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, read};
 use super::{
-    agent_work, agents, custom_agents, extras, git_setup, project_settings, projects, pull_requests, schedules,
-    shared_memory,
+    agent_work, agents, custom_agents, extras, git_setup, own_worktrees, project_settings, projects, pull_requests,
+    schedules, shared_memory,
 };
 use crate::server::Peer;
 
@@ -123,6 +123,7 @@ pub(super) fn is_command(name: &str) -> bool {
         pull_requests::COMMANDS,
         git_setup::COMMANDS,
         project_settings::COMMANDS,
+        own_worktrees::COMMANDS,
         schedules::COMMANDS,
         agents::COMMANDS,
         custom_agents::COMMANDS,
@@ -150,6 +151,8 @@ fn lane(call: &Call) -> String {
         format!("new\n{}", field("idempotencyKey"))
     } else if call.call == ops::AddProject::INFO.name || project_settings::COMMANDS.contains(&call.call.as_str()) {
         "projects".to_owned()
+    } else if own_worktrees::COMMANDS.contains(&call.call.as_str()) {
+        "own worktrees".to_owned()
     } else if call.call == ops::RunSchedule::INFO.name {
         // It waits for a session to start, and a change that stops a schedule never waits behind it.
         format!("new\n{}", field("idempotencyKey"))
@@ -432,12 +435,17 @@ fn key(call: &Call) -> Answer<String> {
 }
 
 /// An app corrects a call that got `invalid_request`, and tries again after a fault of the host's, or once the person's
-/// own agents can run: each runs anew with the same key. So does a change of a shared note that was another one then:
+/// own agents can run, or once the service has its sign-in: each runs anew with the same key. So does a change of a shared note that was another one then:
 /// its refusal has the text of the note, and is in no kept answer.
 fn is_first_answer(error: &ErrorObject) -> bool {
     !matches!(
         error.code.as_str(),
-        "invalid_request" | "server_error" | "custom_agents_unavailable" | "note_changed" | "shared_memory_off"
+        "invalid_request"
+            | "server_error"
+            | "custom_agents_unavailable"
+            | "engine_signed_out"
+            | "note_changed"
+            | "shared_memory_off"
     )
 }
 
@@ -497,7 +505,9 @@ impl Client {
             args.remove("notes");
         }
         let run = async {
+            let signed_out = self.signed_out();
             let answer = boxed(|| self.run(call)).await;
+            let answer = self.as_known(signed_out, answer);
             let keep = answer.as_ref().err().is_none_or(is_first_answer);
             (kept(answer), keep)
         };
@@ -700,6 +710,7 @@ impl Client {
             name if git_setup::COMMANDS.contains(&name) => boxed(|| self.set_git_identity(call)).await,
             name if projects::COMMANDS.contains(&name) => boxed(|| self.clone_project(call)).await,
             name if project_settings::COMMANDS.contains(&name) => boxed(|| self.change_project(call)).await,
+            name if own_worktrees::COMMANDS.contains(&name) => boxed(|| self.own_worktrees(call)).await,
             name if custom_agents::COMMANDS.contains(&name) => boxed(|| self.change_custom_agents(call)).await,
             name if schedules::COMMANDS.contains(&name) => boxed(|| self.change_schedules(call)).await,
             name if agents::COMMANDS.contains(&name) => boxed(|| self.change_agents(call)).await,
