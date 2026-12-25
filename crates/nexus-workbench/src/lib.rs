@@ -99,6 +99,7 @@ pub mod find;
 pub mod first_action;
 pub mod git;
 pub mod gitlab;
+mod gone_folder;
 pub mod harness;
 pub mod hooks;
 pub mod idle_hold;
@@ -1755,6 +1756,8 @@ struct Inner {
     lost: Mutex<Vec<(String, i64)>>,
     /// The scopes whose cut turns this run already looked at, with those that wait to resume (`restart_resume`).
     resumed_scopes: Mutex<HashMap<String, Vec<restart_resume::CutTurn>>>,
+    /// The agents' wake-ups that an update did not lose.
+    kept_wakes: wake::kept::KeptWakes,
     /// The limits and active account of each agent that supports extra subscription accounts.
     accounts: HashMap<SessionAgent, Mutex<Accounts>>,
     usage: usage::Usage,
@@ -2621,6 +2624,7 @@ impl Workbench {
                 update_activities: std::sync::atomic::AtomicUsize::new(0),
                 lost: Mutex::new(Vec::new()),
                 resumed_scopes: Mutex::new(HashMap::new()),
+                kept_wakes: Default::default(),
                 accounts: SessionAgent::ALL
                     .into_iter()
                     .filter(|agent| harness::harness(*agent).accounts().is_some())
@@ -4948,8 +4952,7 @@ impl Workbench {
     /// Where the session's agent works: its worktree, else its project's folder. None when neither is there.
     fn workdir(&self, record: &ThreadRecord) -> Option<PathBuf> {
         match &self.worktree_of(record) {
-            Some(worktree) if !worktree.removed => Some(PathBuf::from(&worktree.path)),
-            Some(_) => None,
+            Some(worktree) => worktree.is_there().then(|| PathBuf::from(&worktree.path)),
             None => self
                 .store()
                 .project(&record.summary.project_id)
@@ -5291,14 +5294,7 @@ impl Workbench {
     /// that ended, was not reverted itself, and has its files recorded.
     fn revert_target(&self, thread_id: &str, turn: i64) -> Result<(PathBuf, String)> {
         let record = self.record(thread_id)?;
-        if record
-            .summary
-            .worktree
-            .as_ref()
-            .is_some_and(|worktree| worktree.removed)
-        {
-            return Err("This session's worktree was removed, so its files can't be reverted.".into());
-        }
+        gone_folder::refuse_gone(self, &record, "its files can't be reverted")?;
         let events = self.reader().events_after(thread_id, 0)?;
         let (kept, _) = conversation(&events, record.summary.agent);
         if !kept.iter().any(|(seq, _)| *seq == turn) {
@@ -5491,8 +5487,10 @@ impl Workbench {
         self.clear_limit_stop(thread_id)?;
         // A discovered command stays bound to its live process: never rotate that process to run a stale name. With no
         // process, the message launches or resumes the agent as any prompt does, and Claude Code runs the command
-        // itself, as `claude "/name"` does. An agent that reports no commands gets the text as typed.
+        // itself, as `claude "/name"` does. An agent that reports no commands gets the text as typed. Nexus's own turn
+        // is not the person's command: its row stands for it.
         if from.is_none()
+            && by_nexus.is_none()
             && let Some(name) = commands::native_name(text)
             && self.live(thread_id).is_some_and(|live| {
                 harness::harness(live.agent)
@@ -5549,13 +5547,7 @@ impl Workbench {
         {
             return Err(refusal.into());
         }
-        if self
-            .worktree_of(&record)
-            .as_ref()
-            .is_some_and(|worktree| worktree.removed)
-        {
-            return Err("This session's worktree was removed, so it can't run any more.".into());
-        }
+        gone_folder::refuse_message(self, &record)?;
         if record.summary.parent_thread_id.is_some() && record.summary.worktree.is_none() {
             return Err(linked::NO_WORKTREE.into());
         }
@@ -6297,8 +6289,8 @@ impl Workbench {
                 .as_ref()
                 .map_or(&project.path, |worktree| &worktree.path),
         );
-        if idle_result && self.worktree_of(&record).is_some_and(|tree| tree.removed) {
-            return Ok(false);
+        if let Err(refusal) = gone_folder::refuse_message(self, &record) {
+            return if idle_result { Ok(false) } else { Err(refusal) };
         }
         let folder = cwd.to_string_lossy().into_owned();
         let events = if record.native_started {
@@ -8820,9 +8812,9 @@ impl Workbench {
                 // background work it reported would otherwise show as running for good.
                 self.append_from(thread_id, live, NoticeKind::BackgroundEnded.notice(BACKGROUND_ENDED))?;
             }
-            // The wake-up lived in the process: the person learns it will not come, and why.
+            // The wake-up lived in the process: an update keeps it, else the person learns it will not come, and why.
             if let Some(wake) = wake {
-                self.wake_ended(thread_id, live, wake, stop);
+                self.wake_ended(thread_id, live, wake, stop, mid_turn);
             }
             let status = match (crashed, mid_turn) {
                 _ if resend.is_some() => ThreadStatus::Idle,
@@ -10021,11 +10013,16 @@ impl Workbench {
             let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
             // A final stop stays: an update that comes after it does not reopen admission.
             let current = self.inner.shutdown.load(SeqCst);
+            let (reason, update) = (reason as u8, Shutdown::Update as u8);
+            self.inner
+                .kept_wakes
+                .stopping(reason == update || current == update || self.reserved_for_update());
             if current != Shutdown::Quit as u8 && current != Shutdown::MachineStop as u8 {
-                self.inner.shutdown.store(reason as u8, SeqCst);
+                self.inner.shutdown.store(reason, SeqCst);
             }
             lives.values().cloned().collect()
         };
+        wake::kept::stop_all(self);
         self.inner.terminals.clear();
         self.inner.session_sync_stop.send_replace(true);
         for live in &lives {

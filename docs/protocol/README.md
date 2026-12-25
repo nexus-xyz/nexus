@@ -584,7 +584,9 @@ No other answer has them. They change often while an agent works, so ask only wh
 - `pullRequests` holds every pull request of the session, and `pullRequest` is the one to show.
   A session that reviews a pull request has it in `review`.
 - `worktree.borrowed` says that another app made the folder and its branch. They stay when the session is deleted,
-  archived or cleaned up.
+  archived or cleaned up. The other app can remove the folder: `worktree.removed` is then `true` too, the session can be
+  read, and a message to it is refused with the reason. The server never makes the folder again. It does not watch the
+  folder: a list that is open says `removed` when the session changes, or when something is refused for this.
 - `loaded` says that the agent's process runs, also between turns.
 - `source`, `startedBy`, `group` and `crossProject` say where the session comes from.
 - `openRequests`, `waitsOn` and `unreadResults` count or name what waits: requests to the person, the sessions that the
@@ -735,7 +737,7 @@ nothing holds an update. The engine sends it whether an update waits or not: onl
 | `command` | A command that an agent runs apart from its turn. | With `task`: `changeTask` with `stop`. With `terminal`: `closeTerminal`. |
 | `terminal` | A program in one of the person's terminals. An idle shell holds nothing. | `closeTerminal` |
 | `subagent` | A subagent works. | `changeTask` with `stop` |
-| `wakeUp` | An agent set a time to go on. | It ends at that time. |
+| `wakeUp` | An agent set a time to go on. The engine does not wait for it today. | It ends at that time. |
 | `tool` | An agent waits for a tool. | What ends its turn or its subagent, which the list has too. |
 | `setup` | The computer sets a project up. | It ends by itself. |
 
@@ -743,8 +745,8 @@ nothing holds an update. The engine sends it whether an update waits or not: onl
 and `since` when the engine knows it. So does work that belongs to no session. Offer a stop only for an entry that has the
 ids for it. Read an unknown `kind` as work that ends by itself.
 
-On Windows the engine cannot tell whether a shell runs something. There only a terminal that was opened with a command has a
-`terminal` entry, and an update ends a program that the person typed in a shell.
+On Windows the engine looks for a program that the shell started. It does not see a loop that the person typed into the
+shell itself. A shell that Windows does not let it read counts as idle. An update ends both.
 
 ### When an app falls behind
 

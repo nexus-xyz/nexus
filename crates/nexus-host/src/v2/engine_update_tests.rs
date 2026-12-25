@@ -155,7 +155,7 @@ fn waits_in(frame: &Value, terminals: &[&Value]) -> bool {
     found == expected
 }
 
-/// Real shells: how a computer knows that one runs something differs per system. On Windows it cannot tell.
+/// Real shells: how a computer knows that one runs something differs per system. The shell here is `sh`, so not Windows.
 #[cfg(unix)]
 #[tokio::test]
 async fn an_update_waits_for_a_program_in_a_terminal_and_not_for_its_shell() {

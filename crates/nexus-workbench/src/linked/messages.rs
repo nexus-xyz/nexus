@@ -111,6 +111,18 @@ pub(crate) enum MessageTiming {
     Interrupt,
 }
 
+/// A session whose folder is gone never runs again, so its inbox takes no message: it would wait there for nothing.
+/// The sender reads this, so the words name no path of another session's.
+pub(super) fn has_folder(workbench: &Workbench, target: &ThreadRecord) -> Result<(), OrchError> {
+    if crate::gone_folder::refuse_message(workbench, target).is_ok() {
+        return Ok(());
+    }
+    refuse(
+        OrchCode::BadInput,
+        "That session's folder is not there any more, so it can't run any more.",
+    )
+}
+
 impl Workbench {
     fn subscriptions(&self) -> std::sync::MutexGuard<'_, Subscriptions> {
         let principal = (self.config().scope, self.inner.host.session_choice_identity());
@@ -244,7 +256,7 @@ impl Workbench {
                 "The person stopped that session. Only they can start it again.",
             );
         }
-        Ok(())
+        has_folder(self, target)
     }
 
     /// The trees in `roots` that a message just paused show the pause.

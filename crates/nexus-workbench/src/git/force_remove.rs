@@ -2,7 +2,7 @@
 //!
 //! `git worktree remove --force` alone still refuses a locked worktree, a folder whose `.git` no longer points back
 //! (moved or copied by hand), or a worktree git half removed. Each is handled here: twice `--force` for the lock,
-//! `unlock` then `prune` for a missing folder, and as a last resort the folder itself is removed. That last step runs
+//! `unlock` then [`forget`] for a missing folder, and as a last resort the folder itself is removed. That last step runs
 //! only on a folder [`own_linked_worktree`] proves is one of the repository's linked worktrees, never on the
 //! project's own checkout or a folder around it.
 
@@ -11,25 +11,39 @@ use std::path::{Path, PathBuf};
 use super::{changing_worktrees, git};
 
 /// Removes the worktree at `dir` of repository `repo`, whatever it holds: uncommitted changes, untracked files, a
-/// lock. A missing folder is pruned. Fails only when the folder stays, saying why.
+/// lock. git forgets a missing folder. Fails only when the folder stays, saying why.
 pub(crate) fn force_drop_worktree(repo: &Path, dir: &Path) -> Result<(), String> {
     let path = dir.to_string_lossy();
     changing_worktrees(repo, || {
-        // A lock keeps `prune` from forgetting a missing folder; a second `--force` covers a present one.
+        // A lock keeps git from forgetting a missing folder; a second `--force` covers a present one.
         let _ = git(repo, &["worktree", "unlock", path.as_ref()]);
         if !dir.exists() {
-            return git(repo, &["worktree", "prune"]).map(drop);
+            return forget(repo, dir);
         }
         let Err(error) = git(repo, &["worktree", "remove", "--force", "--force", path.as_ref()]) else {
             return Ok(());
         };
         if !dir.exists() {
-            return git(repo, &["worktree", "prune"]).map(drop);
+            return forget(repo, dir);
         }
         own_linked_worktree(repo, dir).map_err(|guard| format!("{error} ({guard})"))?;
         std::fs::remove_dir_all(dir).map_err(|removing| format!("{error} ({removing})"))?;
-        git(repo, &["worktree", "prune"]).map(drop)
+        forget(repo, dir)
     })
+}
+
+/// Makes git forget the worktree at `dir`, whose folder is gone. `git worktree prune` would also forget every other one
+/// whose folder is not there now, such as one that another app made.
+pub(crate) fn forget(repo: &Path, dir: &Path) -> Result<(), String> {
+    let Err(error) = git(repo, &["worktree", "remove", dir.to_string_lossy().as_ref()]) else {
+        return Ok(());
+    };
+    let listed = git(repo, &["worktree", "list", "--porcelain"])?;
+    let mut paths = listed.lines().filter_map(|line| line.strip_prefix("worktree "));
+    match paths.any(|path| Path::new(path) == dir) {
+        true => Err(error),
+        false => Ok(()),
+    }
 }
 
 /// Succeeds only when `dir` is one of `repo`'s linked worktrees: its `.git` is a file naming a folder under the

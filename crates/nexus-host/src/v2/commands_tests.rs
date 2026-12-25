@@ -7,6 +7,7 @@ use base64::engine::general_purpose::STANDARD;
 use futures::FutureExt;
 use nexus_protocol::conformance::{AsyncTarget, Received};
 use nexus_protocol::ops::{self, Level};
+use nexus_workbench::core_test::Facts;
 use serde_json::{Value, json};
 
 use super::commands::{Lanes, Running};
@@ -241,6 +242,57 @@ fn a_message_takes_the_uploads_it_names() {
         let args = json!({"session": "a", "text": "Read", "attachments": ["none"]});
         let missing = command(&mut host, "sendSessionMessage", args).await;
         assert_eq!(missing["error"]["param"], "attachments");
+    });
+}
+
+/// Another app made the session's folder and removes it while an app watches the list. An app shows these words as they
+/// are, and nothing but the message tells the list.
+#[test]
+fn a_message_to_a_session_whose_folder_is_gone_says_so_and_so_does_the_list() {
+    on_a_still_clock(async {
+        let mut host = host(&[], json!({})).await;
+        let folder = host.folder().join("theirs");
+        std::fs::create_dir(&folder).expect("the other app's folder");
+        let path = folder.to_string_lossy().into_owned();
+        let worktree = json!({"path": &path, "branch": "theirs", "base": "main", "borrowed": true});
+        let Value::Object(summary) = json!({"agent": "claude", "worktree": worktree}) else {
+            unreachable!()
+        };
+        let facts = Facts {
+            id: "b".into(),
+            title: "b".into(),
+            scope: SCOPE.into(),
+            summary,
+            folder: host.folder().to_path_buf(),
+            ..Facts::default()
+        };
+        let workbench = host.server.api.workbench().clone();
+        let _agent = workbench.play_session(&facts, &[]).expect("a session");
+        assert!(
+            call(&mut host, "watchSessions", json!({"details": true})).await["ok"].is_object(),
+            "the list"
+        );
+        let page = frame(&mut host).await["payload"].take();
+        let before = &page["rows"][0]["details"]["worktree"];
+        assert_eq!(before["borrowed"], true, "{page}");
+        assert_ne!(before["removed"], true, "{page}");
+
+        std::fs::remove_dir(&folder).expect("the other app removes it");
+        let args = json!({"session": "b", "text": "Go on"});
+        // The answer and the change of the list come in either order.
+        let mut refused = command(&mut host, "sendSessionMessage", args).await;
+        let mut change = frame(&mut host).await;
+        if refused["error"].is_null() {
+            std::mem::swap(&mut refused, &mut change);
+        }
+        assert_eq!(refused["error"]["code"], "invalid_request", "{refused}");
+        let words = format!(
+            "Another app made this session's folder, and {path} is not there any more, so it can't run any more."
+        );
+        assert_eq!(refused["error"]["message"], words);
+        let row = &change["payload"]["rows"][0];
+        assert_eq!(row["id"], "b", "{change}");
+        assert_eq!(row["details"]["worktree"]["removed"], true, "{change}");
     });
 }
 
