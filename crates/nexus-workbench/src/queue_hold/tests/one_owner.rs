@@ -98,7 +98,7 @@ async fn given_after_a_stop(go_on: GoOn) -> Vec<String> {
     assert!(heard.lock().expect("notes").is_empty(), "the checkpoint holds it back");
 
     // The checkpoint is written. A second sender would wait for the agent to be done with the first message.
-    let drive = std::thread::spawn(move || still.block_on(tokio::time::sleep(SLOW * 3)));
+    let drive = std::thread::spawn(move || still.block_on(async { tokio::time::sleep(SLOW * 3).await }));
     until("the line is not sent", || {
         let state = live.state();
         let begun = state.turns.front().is_some_and(|turn| turn.phase == TurnPhase::Active);
@@ -107,8 +107,7 @@ async fn given_after_a_stop(go_on: GoOn) -> Vec<String> {
     .await;
     until("the runtime does not end", || drive.is_finished()).await;
     drive.join().expect("the runtime ends");
-    let heard = heard.lock().expect("notes").clone();
-    heard
+    heard.lock().expect("notes").clone()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
