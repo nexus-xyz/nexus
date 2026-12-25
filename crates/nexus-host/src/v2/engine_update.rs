@@ -108,6 +108,7 @@ pub(super) async fn watch(
 ) -> Result<(), Over> {
     let Call { id, args: given, .. } = call;
     let opened = || {
+        client.reachable()?;
         if !offered(&client.server, client.peer) {
             let message = "Only an app on this computer hears what an update of its service waits for.";
             return Err(ErrorObject::new("unknown_call", message));

@@ -409,6 +409,12 @@ export type Call = {
   };
 };
 
+export type CancelSessionStartArgs = {
+  /** As in the row that `createSession` answered. */
+  session: string;
+  idempotencyKey: string;
+};
+
 export type ChangeAgentArgs = {
   /** As in [`WatchAgentsArgs`]. */
   machine?: string | null;
@@ -874,7 +880,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "engineUpdate" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "engineUpdate" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -3399,6 +3405,15 @@ export type Terminal = {
    * `commandHistory` feature.
    */
   agentInputs?: number;
+  /**
+   * Whether the person's own shell waits at its prompt, with no program running in it. Only for a shell that runs, from
+   * a server with the `terminalList` feature.
+   *
+   * Missing when the server cannot tell, as on Windows. Then never close the shell as an idle one: it can run
+   * something, so ask the person first. On macOS, `true` can miss a job in the background, and everywhere it can miss
+   * a loop of the shell's own commands.
+   */
+  idle?: boolean | null;
   /** When its process started. */
   startedAt?: Time | null;
   endedAt?: Time | null;
@@ -3467,6 +3482,20 @@ export type TerminalOutput = {
 };
 
 export type TerminalState = "awaitingUser" | "starting" | "running" | "completed" | "failed" | "interrupted" | "declined" | "cancelled" | "denied" | "lost" | (string & {});
+
+/**
+ * `terminalsChanged`: the first push carries `reset` and the first page of `listTerminals`. Later pushes carry the
+ * terminals to add or replace, and `removed` ids. Output alone moves `head` and sends nothing.
+ */
+export type TerminalsChanged = {
+  session: string;
+  reset?: boolean;
+  /** More pushes of the same change follow at once. */
+  more?: boolean;
+  terminals?: Terminal[];
+  /** Closed, or a command that ended and is no longer among the last ones of the first page. */
+  removed?: string[];
+};
 
 export type TextKind = "text" | "thinking" | (string & {});
 
@@ -4004,6 +4033,8 @@ export interface Operations {
 
   deleteSession: { args: DeleteSessionArgs; answer: DeleteSessionAnswer };
 
+  cancelSessionStart: { args: CancelSessionStartArgs; answer: Empty };
+
   startFromSession: { args: StartFromSessionArgs; answer: RowAnswer };
 
   finishSession: { args: FinishSessionArgs; answer: FinishSessionAnswer };
@@ -4093,6 +4124,8 @@ export interface Operations {
   listTerminals: { args: ListTerminalsArgs; answer: ListTerminalsAnswer };
 
   openTerminal: { args: OpenTerminalArgs; answer: TerminalAnswer };
+
+  watchTerminals: { args: SessionArgs; answer: WatchAnswer };
 
   watchTerminal: { args: WatchTerminalArgs; answer: WatchTerminalAnswer };
 
@@ -4996,6 +5029,17 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "cancelSessionStart",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway"
+    ],
+    "feature": "cancelStart",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
     "name": "startFromSession",
     "level": "internal",
     "scope": null,
@@ -5542,6 +5586,22 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "watchTerminals",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "terminalList",
+    "idempotencyKey": false,
+    "pushes": [
+      "terminalsChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
     "name": "watchTerminal",
     "level": "internal",
     "scope": null,
@@ -5640,6 +5700,8 @@ export interface Pushes {
   sessionsChanged: SessionsChanged;
 
   projectsChanged: ProjectsChanged;
+
+  terminalsChanged: TerminalsChanged;
 
   pullRequestsChanged: PullRequestsChanged;
 
@@ -5870,6 +5932,11 @@ export const ERROR_CODES = [
     "code": "session_ended",
     "type": "invalid_request_error",
     "meaning": "The session stopped or failed. It takes no more commands."
+  },
+  {
+    "code": "session_started",
+    "type": "invalid_request_error",
+    "meaning": "The session's agent has its first message, so there is no start left to end. Nothing changed."
   },
   {
     "code": "host_offline",

@@ -35,6 +35,11 @@ use crate::server::{HostInfo, Hub, PROTOCOL, Peer, Server, serve_socket};
 
 /// The scenarios this host does not play, by name, and why.
 const SKIPPED: &[(&str, &str)] = &[
+    #[cfg(not(unix))]
+    (
+        "terminal-idle",
+        "nothing says here whether a shell runs something, so `idle` is missing (`terminals_tests.rs`)",
+    ),
     (
         "lagged",
         "a slow app's events wait in the store, so no subscription ends",

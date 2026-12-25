@@ -145,10 +145,14 @@ impl LocalProcess {
             .reserve(&self.control.decisions, request_id, allow)
     }
 
-    /// Cancel the active turn. An agent that acknowledges cancellation can begin the next turn.
+    /// Cancel the active turn. An agent that acknowledges cancellation can begin the next turn. When the message has yet
+    /// to start its turn, that turn ends before the agent gets the message.
     pub fn interrupt(&self) -> Result<()> {
         if *self.control.stop.borrow() {
             return Err("The local ACP process is stopping.".into());
+        }
+        if self.control.shown.stop_next() {
+            return Ok(());
         }
         self.control.approvals.pause();
         self.control
@@ -187,6 +191,16 @@ impl Control {
 
     pub(crate) fn waits(&self, turn: &str) -> bool {
         self.shown.waits(turn)
+    }
+
+    /// The seqs of the events that opened the prompts that wait, oldest first.
+    pub(crate) fn prompts(&self) -> Vec<i64> {
+        self.shown.marks().prompts()
+    }
+
+    /// The turn under way. The outer None: this process started or ended no turn yet.
+    pub(crate) fn turn(&self) -> Option<Option<nexus_protocol::turns::Turn>> {
+        self.shown.marks().turn()
     }
 
     pub(crate) fn texts(&self) -> Vec<crate::stream_snapshot::Message> {

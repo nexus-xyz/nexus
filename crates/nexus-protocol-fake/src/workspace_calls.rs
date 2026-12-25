@@ -124,27 +124,7 @@ impl FakeServer {
             }
             "listTerminals" => {
                 let args: ListTerminalsArgs = parse(args)?;
-                let terminals = &self.session(&args.session)?.terminals;
-                let older = match args.cursor.as_deref() {
-                    None => terminals.len(),
-                    Some(cursor) => terminals.iter().position(|one| one.id == cursor).ok_or_else(|| {
-                        ErrorObject::new("invalid_request", "cursor is not from an earlier page.").with_param("cursor")
-                    })?,
-                };
-                let listed = || terminals[..older].iter().filter(|terminal| !terminal.off_the_list);
-                let ended: Vec<&str> = listed()
-                    .filter(|terminal| terminal.is_ended_command())
-                    .map(|terminal| terminal.id.as_str())
-                    .collect();
-                let most = args.limit.unwrap_or(COMMANDS).clamp(1, COMMANDS) as usize;
-                let page = &ended[ended.len().saturating_sub(most)..];
-                let shown = listed().filter(|terminal| match terminal.is_ended_command() {
-                    true => page.contains(&terminal.id.as_str()),
-                    false => args.cursor.is_none(),
-                });
-                let terminals: Vec<Value> = shown.map(Terminal::view).collect();
-                let next = (page.len() < ended.len()).then(|| page[0].to_owned());
-                Ok(with_next(json!({"terminals": terminals}), next))
+                self.terminal_page(&args.session, args.cursor.as_deref(), args.limit)
             }
             "listAgentInputs" => {
                 let args: ListAgentInputsArgs = parse(args)?;
@@ -467,5 +447,29 @@ impl FakeServer {
         if self.send_to(sub, "terminalExit", exit.clone(), None) {
             self.watches.remove(&sub);
         }
+    }
+
+    pub(crate) fn terminal_page(&self, session: &str, cursor: Option<&str>, limit: Option<u32>) -> Answer {
+        let terminals = &self.session(session)?.terminals;
+        let older = match cursor {
+            None => terminals.len(),
+            Some(cursor) => terminals.iter().position(|one| one.id == cursor).ok_or_else(|| {
+                ErrorObject::new("invalid_request", "cursor is not from an earlier page.").with_param("cursor")
+            })?,
+        };
+        let listed = || terminals[..older].iter().filter(|terminal| !terminal.off_the_list);
+        let ended: Vec<&str> = listed()
+            .filter(|terminal| terminal.is_ended_command())
+            .map(|terminal| terminal.id.as_str())
+            .collect();
+        let most = limit.unwrap_or(COMMANDS).clamp(1, COMMANDS) as usize;
+        let page = &ended[ended.len().saturating_sub(most)..];
+        let shown = listed().filter(|terminal| match terminal.is_ended_command() {
+            true => page.contains(&terminal.id.as_str()),
+            false => cursor.is_none(),
+        });
+        let terminals: Vec<Value> = shown.map(Terminal::view).collect();
+        let next = (page.len() < ended.len()).then(|| page[0].to_owned());
+        Ok(with_next(json!({"terminals": terminals}), next))
     }
 }

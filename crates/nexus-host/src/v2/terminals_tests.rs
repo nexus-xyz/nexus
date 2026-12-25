@@ -58,6 +58,39 @@ fn a_deleted_session_closes_its_shells_only() {
     });
 }
 
+/// An app offers to close an idle shell, so a server that cannot tell says nothing.
+#[test]
+fn a_shell_is_idle_only_where_the_host_can_tell() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        open(&mut host, "a").await;
+        let listed = call(&mut host, "listTerminals", json!({"session": "a"})).await;
+        let shell = &listed["ok"]["terminals"][0];
+        assert_eq!(shell["state"], "running", "{listed}");
+        let idle = if cfg!(unix) { json!(true) } else { Value::Null };
+        assert_eq!(shell["idle"], idle, "{listed}");
+    });
+}
+
+#[test]
+fn a_deleted_session_ends_the_watch_on_its_list() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        call(&mut host, "watchTerminals", json!({"session": "a"})).await;
+        host.send(json!({"id": 2, "call": "deleteSession", "args": {"session": "a", "idempotencyKey": "k"}}))
+            .await;
+        // The watch looks again after a moment, also when nothing tells it to.
+        host.advance(5_000).await;
+        let ended = loop {
+            let frame = frame(&mut host).await;
+            if frame["event"] == "subscriptionEnded" {
+                break frame;
+            }
+        };
+        assert_eq!(ended["payload"]["error"]["code"], "session_deleted", "{ended}");
+    });
+}
+
 #[test]
 fn a_shell_is_not_reached_through_another_session() {
     on_a_still_clock(async {
@@ -67,6 +100,48 @@ fn a_shell_is_not_reached_through_another_session() {
         let refused = call(&mut host, "writeTerminal", args).await;
         assert_eq!(refused["error"]["code"], "terminal_not_found", "{refused}");
     });
+}
+
+/// A push of `watchTerminals` that shows the shell with this `idle`.
+#[cfg(unix)]
+fn shows(frame: &Value, id: &Value, idle: bool) -> bool {
+    let rows = frame["payload"]["terminals"].as_array();
+    frame["event"] == "terminalsChanged"
+        && rows.is_some_and(|rows| rows.iter().any(|row| row["id"] == *id && row["idle"] == idle))
+}
+
+/// Nothing calls the server when a program starts or ends, so the watch looks by itself.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_watch_on_the_list_tells_when_a_shell_is_busy_and_idle() {
+    let mut host = made(&["a", "b"], json!({})).await;
+    let path = Arc::new(|| std::env::var("PATH").unwrap_or_default());
+    let shells = Shells::new(Shell::sh(), path, Limits::default());
+    Arc::get_mut(&mut host.server).expect("no client yet").shells = Some(shells);
+    host.connect().await;
+    host.send(json!({"hello": {"protocol": 2, "token": "t"}})).await;
+    until(&mut host, |frame| frame["hello"].is_object()).await;
+    host.send(json!({"id": 1, "call": "watchTerminals", "args": {"session": "a"}}))
+        .await;
+    let first = until(&mut host, |frame| frame["event"] == "terminalsChanged").await;
+    let none = json!({"session": "a", "reset": true, "more": false, "terminals": [], "removed": []});
+    assert_eq!(first["payload"], none);
+
+    for (id, session) in [(2, "b"), (3, "a")] {
+        let args = json!({"session": session, "cols": 80, "rows": 24, "idempotencyKey": format!("k-{id}")});
+        host.send(json!({"id": id, "call": "openTerminal", "args": args})).await;
+    }
+    let opened = until(&mut host, |frame| frame["id"] == 3).await;
+    let id = opened["ok"]["terminal"]["id"].clone();
+    let told = until(&mut host, |frame| shows(frame, &id, true)).await;
+    let rows = told["payload"]["terminals"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "only this session's: {told}");
+
+    let keys = STANDARD.encode(b"sleep 2\n");
+    let args = json!({"session": "a", "terminal": id, "data": keys, "idempotencyKey": "k-4"});
+    host.send(json!({"id": 4, "call": "writeTerminal", "args": args})).await;
+    until(&mut host, |frame| shows(frame, &id, false)).await;
+    until(&mut host, |frame| shows(frame, &id, true)).await;
 }
 
 /// On a person's computer too. The agent's tools read what the workbench has, and a private terminal is not there: a

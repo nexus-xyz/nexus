@@ -19,7 +19,7 @@ import { FakeSchedules, schedulesChange } from "./fake-schedules";
 import { refused, startOf } from "./fake-start";
 import { changeQueue, goOn, isHeld, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
 import { cloudNotesProblem, FakeSharedMemory, notesChange, type ToldNotes } from "./fake-shared-memory";
-import { FakeTerminal } from "./fake-terminals";
+import { FakeTerminal, withoutHead } from "./fake-terminals";
 import { type Ask, askOf, decode, FakeWorkspace, page, repoOf, total } from "./fake-workspace";
 import { QUESTION_TOOL, questionsOf } from "./store/prompts";
 import type { PromptQuestion } from "./types";
@@ -103,6 +103,7 @@ const INTERNAL = new Set([
   "importNotes",
   "exportNotes",
   "deleteSession",
+  "cancelSessionStart",
   "startFromSession",
   "finishSession",
   "addSessionCard",
@@ -120,6 +121,7 @@ const INTERNAL = new Set([
   "changePullRequest",
   "mergePullRequest",
   "watchPullRequests",
+  "watchTerminals",
   "changePullRequestWatch",
   "getGitIdentity",
   "setGitIdentity",
@@ -194,6 +196,7 @@ const CHANGES_STATE = new Set([
   "stopSession",
   "updateSession",
   "deleteSession",
+  "cancelSessionStart",
   "startFromSession",
   "finishSession",
   "addSessionCard",
@@ -300,6 +303,7 @@ const REQUIRED: Record<string, string[]> = {
   configureSession: ["session"],
   updateSession: ["session"],
   deleteSession: ["session"],
+  cancelSessionStart: ["session"],
   startFromSession: ["session", "start"],
   finishSession: ["session", "how"],
   listSessionTools: ["session"],
@@ -327,6 +331,7 @@ const REQUIRED: Record<string, string[]> = {
   changePullRequest: ["session", "url", "change"],
   mergePullRequest: ["session", "url", "head", "how", "method"],
   watchPullRequests: [],
+  watchTerminals: ["session"],
   changePullRequestWatch: ["session", "change"],
   getGitIdentity: ["session"],
   setGitIdentity: ["name", "email"],
@@ -502,6 +507,7 @@ interface Watch {
     | { kind: "notes"; told: ToldNotes }
     | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
+    | { kind: "terminals"; sent: Map<string, string> }
     | { kind: "pullRequests"; sent: Map<string, JsonObject> }
     | ({ kind: "sessions" } & ListWatch);
   /** The last seq the app has read on this subscription. */
@@ -554,6 +560,9 @@ const connection = (openedAt: number): Connection => ({
 
 const noSession = (id: Json | undefined) => new Refusal("session_not_found", `No session ${String(id)}.`, "session");
 const offline = () => new Refusal("computer_offline", "The computer is offline.", "session");
+
+/** Its agent has no message yet, so its start can still end. */
+const starts = ({ row, events }: Session) => events.length === 0 && (row.state === "starting" || row.state === "failed");
 const isOffline = ({ row }: Session) => (row.where as JsonObject | undefined)?.online === false;
 
 /**
@@ -816,7 +825,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch", "gitSetup", "engineUpdate"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "cancelStart", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch", "gitSetup", "terminalList", "engineUpdate"],
       limits: this.limits,
       now: this.now(),
     };
@@ -902,21 +911,23 @@ export class FakeServer implements Target {
       return {};
     });
     if ("error" in checked) return checked;
+    const key = `${this.app.guest ? "guest" : "owner"} ${String(args.idempotencyKey)}`;
+    const seen = changes ? this.remembered.get(key) : undefined;
+    // A call that took the session away, sent again, still gets its first answer.
+    const gone = seen !== undefined && !this.sessions.has(String(args.session));
     const shown = Refusal.answer(() => {
-      if (args.session !== undefined && !this.shows(this.session(args.session))) throw noSession(args.session);
+      if (args.session !== undefined && !gone && !this.shows(this.session(args.session))) throw noSession(args.session);
       return {};
     });
     if ("error" in shown) return shown;
     const reached = Refusal.answer(() => {
-      if (args.session !== undefined && isOffline(this.session(args.session)) && !WITHOUT_COMPUTER.has(name)) throw offline();
+      if (args.session !== undefined && !gone && isOffline(this.session(args.session)) && !WITHOUT_COMPUTER.has(name)) throw offline();
       return {};
     });
     if (!changes) return "error" in reached ? reached : Refusal.answer(() => this.read(name, args, after));
-    const key = `${this.app.guest ? "guest" : "owner"} ${String(args.idempotencyKey)}`;
     const { idempotencyKey: _, notes, ...rest } = args;
     // The notes can change between two tries of one start.
     const fingerprint = JSON.stringify(name === "createSession" ? rest : { ...rest, notes });
-    const seen = this.remembered.get(key);
     if (seen) {
       if (seen.call === name && seen.args === fingerprint) return seen.answer;
       return { error: new Refusal("idempotency_key_reused", "This key went with other arguments.", "idempotencyKey").object() };
@@ -957,6 +968,17 @@ export class FakeServer implements Target {
           this.app.watches.set(sub, { session: "", follows: { kind: "projects", told }, read: 0 });
           const all = projectsChange({ projects: new Map(), clones: new Map() }, told, true);
           if (all) this.sendTo(sub, "projectsChanged", all);
+        });
+        return { sub };
+      }
+      case "watchTerminals": {
+        const session = this.session(args.session);
+        const sub = this.newSub();
+        after.push(() => {
+          const terminals = this.terminalPage(session, {}).terminals as JsonObject[];
+          const follows = { kind: "terminals" as const, sent: withoutHead(terminals) };
+          this.app.watches.set(sub, { session: String(args.session), follows, read: 0 });
+          this.sendTo(sub, "terminalsChanged", { session: args.session!, reset: true, more: false, terminals, removed: [] });
         });
         return { sub };
       }
@@ -1311,6 +1333,10 @@ export class FakeServer implements Target {
         return { row: this.row(session) };
       }
       case "deleteSession":
+        after.push(() => this.remove(sessionId));
+        return {};
+      case "cancelSessionStart":
+        if (!starts(session)) throw new Refusal("session_started", "This session has started.");
         after.push(() => this.remove(sessionId));
         return {};
       case "changeTask":
@@ -1796,6 +1822,17 @@ export class FakeServer implements Target {
         if (follows.kind !== "sessions") continue;
         const change = listChange(follows, this.rows(follows.filter));
         if (change) this.sendTo(sub, "sessionsChanged", change);
+      }
+      for (const [sub, { session, follows }] of [...this.app.watches]) {
+        const of = follows.kind === "terminals" && this.sessions.get(session);
+        if (!of || follows.kind !== "terminals") continue;
+        const rows = this.terminalPage(of, {}).terminals as JsonObject[];
+        const now = withoutHead(rows);
+        const terminals = rows.filter(({ id }) => follows.sent.get(String(id)) !== now.get(String(id)));
+        const removed = [...follows.sent.keys()].filter((id) => !now.has(id));
+        follows.sent = now;
+        if (terminals.length === 0 && removed.length === 0) continue;
+        this.sendTo(sub, "terminalsChanged", { session, reset: false, more: false, terminals, removed });
       }
       for (const [sub, { follows }] of [...this.app.watches]) {
         if (follows.kind !== "pullRequests") continue;

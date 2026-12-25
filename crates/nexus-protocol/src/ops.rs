@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use crate::agent_work::*;
 use crate::agents::*;
 use crate::args::*;
+use crate::cancel_start::*;
 use crate::cloud_notes::*;
 use crate::custom_agents::*;
 use crate::delete_file::*;
@@ -158,7 +159,9 @@ const REWIND_FILES: Option<&str> = Some("rewindFiles");
 const PULL_REQUESTS: Option<&str> = Some("pullRequests");
 const PULL_REQUEST_WATCH: Option<&str> = Some("pullRequestWatch");
 const GIT_SETUP: Option<&str> = Some("gitSetup");
+const TERMINAL_LIST: Option<&str> = Some("terminalList");
 const DELETE_FILE: Option<&str> = Some("deleteFile");
+const CANCEL_START: Option<&str> = Some("cancelStart");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
 const PROJECTS: Option<&str> = Some("projects");
@@ -484,6 +487,10 @@ operations! {
     DeleteSession = "deleteSession" (DeleteSessionArgs => DeleteSessionAnswer) {
         scope: None, level: Internal, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
+    /// Ends the start of a cloud session before its agent has the first message. Nothing of the session stays.
+    CancelSessionStart = "cancelSessionStart" (CancelSessionStartArgs => Empty) {
+        scope: None, level: Internal, servers: Gateway, feature: CANCEL_START, changes_state: true, pushes: []
+    }
     /// Starts a fork, a side chat or a subsession of a session.
     StartFromSession = "startFromSession" (StartFromSessionArgs => RowAnswer) {
         scope: None, level: Internal, servers: Both, feature: RELATED_SESSIONS, changes_state: true, pushes: []
@@ -701,6 +708,11 @@ operations! {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
         pushes: []
     }
+    /// The session's terminals, then each that opens, changes, ends or goes.
+    WatchTerminals = "watchTerminals" (SessionArgs => WatchAnswer) {
+        scope: None, level: Internal, servers: Both, feature: TERMINAL_LIST, changes_state: false,
+        pushes: ["terminalsChanged", "lagged", "subscriptionEnded"]
+    }
     /// Output after a byte cursor, then live output.
     WatchTerminal = "watchTerminal" (WatchTerminalArgs => WatchTerminalAnswer) {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: false,
@@ -771,6 +783,9 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
         g.subschema_for::<crate::session::SessionsChanged>()
     }),
     ("projectsChanged", |g| g.subschema_for::<ProjectsChanged>()),
+    ("terminalsChanged", |g| {
+        g.subschema_for::<crate::terminals::TerminalsChanged>()
+    }),
     ("pullRequestsChanged", |g| {
         g.subschema_for::<crate::pull_requests::PullRequestsChanged>()
     }),

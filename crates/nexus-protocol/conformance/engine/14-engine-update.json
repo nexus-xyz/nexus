@@ -10,7 +10,7 @@
     {"send": {"id": 1, "call": "watchEngineUpdate", "args": {}}},
     {"expect": {"id": 1, "ok": {"sub": "$save:sub"}}},
     {"expect": {"event": "engineUpdateChanged", "sub": "$var:sub", "payload": {"waitsFor": [{"kind": "turn", "session": "cs_a", "task": "$absent", "terminal": "$absent"}]}}},
-    {"emit": {"session": "cs_a", "event": {"kind": "turnEnd", "turnId": "tu_1", "status": "completed"}}},
+    {"emit": {"session": "cs_a", "event": {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": null, "durationMs": 1, "error": null}}},
     {"expect": {"event": "engineUpdateChanged", "sub": "$var:sub", "payload": {"waitsFor": []}}},
     {"send": {"id": 2, "call": "openTerminal", "args": {"session": "cs_a", "cols": 80, "rows": 24, "idempotencyKey": "k2"}}},
     {"expect": {"id": 2, "ok": {"terminal": {"kind": "shell"}}}},

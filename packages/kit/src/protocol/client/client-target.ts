@@ -25,6 +25,7 @@ const LISTS = {
   watchSessionChanges: "sessionChanges",
   watchSessions: "sessionsChanged",
   watchSharedMemory: "sharedMemoryChanged",
+  watchTerminals: "terminalsChanged",
 };
 
 interface Subscription {
@@ -204,6 +205,9 @@ export class ClientTarget implements Target {
         return;
       case "watchProjects":
         subscription.watch = client.watchProjects(named(LISTS[call]));
+        return;
+      case "watchTerminals":
+        subscription.watch = client.watchTerminals(String(args.session), named(LISTS[call]));
         return;
       case "watchPullRequests":
         subscription.watch = client.watchPullRequests(take);
