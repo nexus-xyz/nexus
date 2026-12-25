@@ -448,6 +448,7 @@ impl Workspace {
                 "view": view_state(&self.view),
                 "side_pane": self.workbench_visible(),
                 "sidebar": self.sidebar.open,
+                (app_actions::window::READ_SERVERS): self.servers.iter().map(server_state).collect::<Vec<_>>(),
             })),
             WindowCommand::FoldProjects { project_ids, folded } => {
                 // The sidebar folds a repository's group by its lead; the agent names store projects.
@@ -599,6 +600,22 @@ pub(super) fn view_state(view: &View) -> Value {
         View::Resources(_) => kind("resources"),
         View::Bot(_) => kind("bot"),
     }
+}
+
+/// One server, as `window.read` tells an agent: the id the app made, the connection state, the retry wait and the busy
+/// count. Nothing else goes: a blank label makes the name the ssh destination, an error can name the host, and a
+/// connected host has its own name.
+fn server_state(server: &crate::machines::ServerView) -> Value {
+    use nexus_remote::machine::Status;
+    let (state, retry_in_secs) = match &server.status {
+        Status::Connecting { .. } => ("connecting", None),
+        Status::Connected { .. } => ("connected", None),
+        Status::NeedsUpdate { .. } => ("needsUpdate", None),
+        Status::Updating => ("updating", None),
+        Status::Unreachable { retry_in_secs, .. } => ("unreachable", Some(*retry_in_secs)),
+        Status::Closed => ("closed", None),
+    };
+    json!({"id": server.id, "state": state, "retryInSecs": retry_in_secs, "busy": server.busy})
 }
 
 /// A Settings section's address: its page's slug, then its anchor when it has one (`computer#servers`).
