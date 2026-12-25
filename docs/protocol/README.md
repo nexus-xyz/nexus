@@ -1248,6 +1248,12 @@ For a session on a person's computer, Gateway forwards in the same way and answe
   - `pullRequestNews` says what is new, once, for a notification. It comes after the push with the new state.
     With `agentTold` the agent already has it as a message. News from before you watched does not come, and news you missed after
     a drop does not come again. `pullRequestsChanged` always has the full state.
+  - When `tellAgent` is turned on, the agent gets what it was not told, if that is still true: a check that is still red
+    on the same run, a review, a conflict. No second `pullRequestNews` comes for it.
+  - So an app does not have to send that news itself. One that does, for an older server, sends the failed checks of one
+    `pullRequestNews` in one message, with an `idempotencyKey` made of these lines, joined by a line feed:
+    `pullRequestNews`, the `url`, then the `url` of each `checkFailed`, or its `name` when it has no `url`, sorted. The
+    server uses the same key, so the agent gets that news once, whoever is first.
   - An older app of the computer can run the watch itself. While it is connected, no push comes and
     `changePullRequestWatch` answers `watch_elsewhere`. The next read comes after it left.
 - `changePullRequestWatch` takes a `change` with a `kind`: `person` and `tellAgent` with `on`, `stopAgent` or `seen`.
