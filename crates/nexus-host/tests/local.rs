@@ -1396,7 +1396,7 @@ async fn agy_follows_its_switch(name: &str, named: bool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_starts_before_the_plans_are_read_and_later_ones_leave_a_login_near_its_limit() {
     let engine = EngineWithLogins::start("svc-limit", &json!({}), "a_2").await;
-    assert_eq!(engine.session().await, ".claude", "it waited for the plans");
+    assert_eq!(engine.session().await, ".claude");
     std::fs::write(engine.root.join("answer"), "").unwrap_or_else(|e| panic!("{e}"));
     let moved = tokio::time::timeout(Duration::from_secs(20), async {
         while engine.session().await != "a_2" {
@@ -1496,20 +1496,21 @@ exec '{fake}' "$@"
         assert_eq!(self.local.stop().await, Ok(true));
     }
 
-    /// Starts a session, and answers the folder of the login that it runs on.
+    /// Starts a session, and answers the folder of the login that it runs on. The call that creates the session waits for
+    /// its start, so the limit covers it too. An unanswered reading takes 20 seconds.
     async fn session(&self) -> String {
         let folders = || std::fs::read_to_string(self.root.join("accounts")).unwrap_or_default();
         let before = folders().lines().count();
-        call(
-            &self.app,
-            "wb_thread_create",
-            json!({
-                "projectId": self.project["id"], "agent": "claude", "model": null, "permissionMode": "default",
-                "effort": null, "via": "subscription", "text": "hello", "images": [], "worktree": null,
-            }),
-        )
-        .await;
         let started = tokio::time::timeout(Duration::from_secs(10), async {
+            call(
+                &self.app,
+                "wb_thread_create",
+                json!({
+                    "projectId": self.project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+                    "effort": null, "via": "subscription", "text": "hello", "images": [], "worktree": null,
+                }),
+            )
+            .await;
             loop {
                 if let Some(folder) = folders().lines().nth(before) {
                     return folder.rsplit('/').next().unwrap_or_default().to_string();
@@ -1517,7 +1518,9 @@ exec '{fake}' "$@"
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         });
-        started.await.unwrap_or_else(|_| panic!("no session started"))
+        started
+            .await
+            .unwrap_or_else(|_| panic!("the session did not start in time"))
     }
 }
 
