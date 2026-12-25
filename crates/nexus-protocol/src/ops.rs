@@ -158,6 +158,7 @@ const REWIND_FILES: Option<&str> = Some("rewindFiles");
 const PULL_REQUESTS: Option<&str> = Some("pullRequests");
 const PULL_REQUEST_WATCH: Option<&str> = Some("pullRequestWatch");
 const GIT_SETUP: Option<&str> = Some("gitSetup");
+const TERMINAL_LIST: Option<&str> = Some("terminalList");
 const DELETE_FILE: Option<&str> = Some("deleteFile");
 const CANCEL_START: Option<&str> = Some("cancelStart");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
@@ -700,6 +701,11 @@ operations! {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
         pushes: []
     }
+    /// The session's terminals, then each that opens, changes, ends or goes.
+    WatchTerminals = "watchTerminals" (SessionArgs => WatchAnswer) {
+        scope: None, level: Internal, servers: Both, feature: TERMINAL_LIST, changes_state: false,
+        pushes: ["terminalsChanged", "lagged", "subscriptionEnded"]
+    }
     /// Output after a byte cursor, then live output.
     WatchTerminal = "watchTerminal" (WatchTerminalArgs => WatchTerminalAnswer) {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: false,
@@ -770,6 +776,9 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
         g.subschema_for::<crate::session::SessionsChanged>()
     }),
     ("projectsChanged", |g| g.subschema_for::<ProjectsChanged>()),
+    ("terminalsChanged", |g| {
+        g.subschema_for::<crate::terminals::TerminalsChanged>()
+    }),
     ("pullRequestsChanged", |g| {
         g.subschema_for::<crate::pull_requests::PullRequestsChanged>()
     }),

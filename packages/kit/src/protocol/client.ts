@@ -41,6 +41,7 @@ import {
   type WatchAgentsArgs,
   type WatchSessionChangesArgs,
   type WatchSessionsArgs,
+  type TerminalsChanged,
 } from "./types";
 
 export { CallError, type CallErrorKind } from "./client/errors";
@@ -106,7 +107,7 @@ export type Status =
 const OF_ONE_CONNECTION = new Set<string>([
   "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchAgents", "watchMachines", "watchProjects",
   "watchPullRequests", "watchSchedules", "watchSession", "watchSessionChanges", "watchSessions", "watchSharedMemory",
-  "watchTerminal",
+  "watchTerminal", "watchTerminals",
 ] satisfies OperationName[]);
 const READS = new Set<string>(
   OPERATIONS.filter((operation) => !operation.idempotencyKey && !OF_ONE_CONNECTION.has(operation.name)).map(({ name }) => name),
@@ -247,6 +248,14 @@ export class Client {
   /** Watches the files a session changed. Each change brings the whole list again, in pages, with `reset` on the first. */
   watchSessionChanges(args: WatchSessionChangesArgs, onItem: (item: WatchItem<SessionChanges>) => void): Watch {
     return this.#watch(onItem, (give) => ({ call: "watchSessionChanges", push: "sessionChanges", args: { ...args }, give }));
+  }
+
+  /**
+   * Watches the list of a session's terminals. After a reconnect the whole list comes again, with `reset`. Only on a
+   * server with the `terminalList` feature.
+   */
+  watchTerminals(session: string, onItem: (item: WatchItem<TerminalsChanged>) => void): Watch {
+    return this.#watch(onItem, (give) => ({ call: "watchTerminals", push: "terminalsChanged", args: { session }, give }));
   }
 
   /**

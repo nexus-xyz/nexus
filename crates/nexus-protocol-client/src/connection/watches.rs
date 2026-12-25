@@ -256,6 +256,7 @@ impl Subject {
             Subject::Agents { args, .. } => ("watchAgents", object(json!(args))),
             Subject::SharedMemory { .. } => ("watchSharedMemory", Map::new()),
             Subject::Changes { args, .. } => ("watchSessionChanges", object(json!(args))),
+            Subject::Terminals { session, .. } => ("watchTerminals", object(json!({"session": session}))),
             Subject::Terminal {
                 session,
                 terminal,
@@ -280,6 +281,7 @@ impl Subject {
             Subject::Agents { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::SharedMemory { items } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Changes { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::Terminals { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Terminal { after, items, .. } => items.send(WatchItem::Started {
                 after: Seq(after.0),
                 head,
@@ -299,6 +301,7 @@ impl Subject {
             Subject::Agents { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::SharedMemory { items } => items.send(WatchItem::Ended(error)),
             Subject::Changes { items, .. } => items.send(WatchItem::Ended(error)),
+            Subject::Terminals { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::Terminal { items, .. } => items.send(WatchItem::Ended(error)),
         }
     }
@@ -337,6 +340,7 @@ impl Subject {
             Subject::Agents { items, .. } => list_push(items, "agentsChanged", push, bytes),
             Subject::SharedMemory { items } => list_push(items, "sharedMemoryChanged", push, bytes),
             Subject::Changes { items, .. } => list_push(items, "sessionChanges", push, bytes),
+            Subject::Terminals { items, .. } => list_push(items, "terminalsChanged", push, bytes),
             Subject::Terminal { after, items, .. } => terminal_push(after, items, push, bytes),
         }
     }
@@ -354,6 +358,7 @@ impl Subject {
             Subject::Agents { items, .. } => items.behind(),
             Subject::SharedMemory { items } => items.behind(),
             Subject::Changes { items, .. } => items.behind(),
+            Subject::Terminals { items, .. } => items.behind(),
             Subject::Terminal { items, .. } => items.behind(),
         }
     }

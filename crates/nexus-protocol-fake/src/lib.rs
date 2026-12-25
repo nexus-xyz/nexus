@@ -46,6 +46,7 @@ mod schedules;
 pub mod serve;
 mod shared_memory;
 mod start;
+mod terminal_list;
 mod terminals;
 mod tools;
 mod workspace;
@@ -130,6 +131,10 @@ enum Follows {
     /// The rows a filter takes, and each row it sent last, by id.
     Sessions {
         filter: WatchSessionsArgs,
+        sent: BTreeMap<String, Value>,
+    },
+    /// The session's terminals, as it sent them last, with no `head`.
+    Terminals {
         sent: BTreeMap<String, Value>,
     },
     /// The pull requests of each session, as it sent them last.
@@ -273,6 +278,7 @@ impl FakeServer {
                 Feature::PullRequests,
                 Feature::PullRequestWatch,
                 Feature::GitSetup,
+                Feature::TerminalList,
                 Feature::Folders,
                 Feature::Projects,
                 Feature::NoProject,
@@ -365,7 +371,7 @@ impl FakeServer {
         if let Some(watch) = self.watches.remove(&sub) {
             let payload = match watch.follows {
                 Follows::Events { .. } => json!({"session": watch.session, "after": watch.read}),
-                Follows::Changes { .. } => json!({"session": watch.session}),
+                Follows::Changes { .. } | Follows::Terminals { .. } => json!({"session": watch.session}),
                 Follows::Terminal(terminal) => json!({"session": watch.session, "terminal": terminal}),
                 Follows::Account
                 | Follows::Machines

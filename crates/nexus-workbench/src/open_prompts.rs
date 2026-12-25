@@ -29,11 +29,24 @@ pub(crate) fn opened(event: &WbEvent, has_parent: bool) -> Option<OpenPrompt> {
     Some(prompt)
 }
 
-/// The open prompts of session `thread_id` in the store.
+/// The prompts that the events `seqs` opened, in that order. It reads no other event.
+pub(crate) fn opened_at(log: &impl Log, has_parent: bool, seqs: &[i64]) -> Result<Vec<OpenPrompt>> {
+    let mut open = Vec::new();
+    for seq in seqs {
+        let stored = log.from(seq - 1, 1)?;
+        open.extend(stored.iter().filter_map(|stored| opened(&stored.event, has_parent)));
+    }
+    Ok(open)
+}
+
+/// The open prompts of session `thread_id` in the store. It reads the whole log.
 pub(crate) fn of(reader: &Reader, thread_id: &str) -> Result<Vec<OpenPrompt>> {
+    read(&Kept(reader, thread_id), has_parent(reader, thread_id)?)
+}
+
+pub(crate) fn has_parent(reader: &Reader, thread_id: &str) -> Result<bool> {
     let thread = reader.thread(thread_id)?;
-    let has_parent = thread.is_some_and(|record| record.summary.parent_thread_id.is_some());
-    read(&Kept(reader, thread_id), has_parent)
+    Ok(thread.is_some_and(|record| record.summary.parent_thread_id.is_some()))
 }
 
 pub(crate) fn read(log: &impl Log, has_parent: bool) -> Result<Vec<OpenPrompt>> {
