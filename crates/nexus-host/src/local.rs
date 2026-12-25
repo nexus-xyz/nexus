@@ -219,6 +219,12 @@ impl Options {
         folder.filter(|_| crate::own_mcp::beside_settings())
     }
 
+    /// Which sign-in the engine keeps, never the sign-in itself ([`crate::kept_sign_in`]).
+    pub(crate) fn kept_sign_in(&self) -> Option<PathBuf> {
+        let settings = self.settings.as_deref()?;
+        Some(crate::kept_sign_in::file(&self.data, settings))
+    }
+
     /// A closed folder must not hold a folder that the agents work in: its worktrees and attachments would be gone.
     /// Without the agent sandbox, the settings can be anywhere.
     fn check_closed(&self, sandbox: bool) -> Result<(), String> {

@@ -138,11 +138,6 @@ impl Paths {
         self.dir.join("own-org.json")
     }
 
-    /// The same service: which sign-in it keeps, never the sign-in itself ([`crate::kept_sign_in`]).
-    pub fn kept_sign_in(&self) -> PathBuf {
-        self.dir.join("kept-sign-in.json")
-    }
-
     pub fn accounts(&self) -> PathBuf {
         self.dir.join("accounts")
     }

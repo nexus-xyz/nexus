@@ -117,8 +117,8 @@ fn keeps() -> (Arc<Server>, Arc<KeptSignIn>, tempfile::TempDir) {
     let data = tempfile::tempdir().expect("a folder");
     let store = Vault::Memory(Default::default());
     let gateway = "https://gateway.invalid".to_owned();
-    let file = data.path().join("kept.json");
-    let kept = Arc::new(KeptSignIn::new(store, data.path(), file, gateway.clone()));
+    let settings = data.path().join("settings.json");
+    let kept = Arc::new(KeptSignIn::new(store, data.path(), &settings, gateway.clone()));
     let own = server.local.as_ref().expect("the service").own_account();
     own.set_gateway(gateway);
     own.set_kept(kept.clone());
@@ -198,7 +198,8 @@ async fn a_sign_out_ends_the_account_at_once_also_when_the_kept_one_stays() {
     let app = client(&server, Peer::Local);
     assert_eq!(app.answer(sign_in("nxc_first", "acme")).await, Ok(Default::default()));
     // Nothing can read or replace it.
-    std::fs::create_dir(data.path().join("kept.json")).expect("a folder in its place");
+    let file = crate::kept_sign_in::file(data.path(), &data.path().join("settings.json"));
+    std::fs::create_dir(file).expect("a folder in its place");
     let error = app.answer(sign_out()).await.expect_err("it is said");
     assert!(error.message.contains("signed you out now"), "{}", error.message);
     assert!(host.client().is_none());
