@@ -38,6 +38,7 @@ pub mod gateway;
 pub mod git_push;
 pub mod in_app;
 pub mod keep_awake;
+pub mod keeps_nothing;
 mod kept_sign_in;
 pub mod lifetime;
 pub mod local;
