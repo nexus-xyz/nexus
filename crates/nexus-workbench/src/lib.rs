@@ -1086,14 +1086,16 @@ impl DeferredInterrupt {
 }
 
 impl InterruptSource {
-    fn interrupt(&self, live: &Live, turn_id: &str) {
-        let request = live.next_request();
-        live.tell_if(Say::Interrupt { request }, |state, _| {
+    /// The agent can still have to open its session. Its driver then takes the message back and answers with the turn's
+    /// end, which ends the turn here.
+    fn interrupt(&self, workbench: &Workbench, thread_id: &str, live: &Live, turn_id: &str) {
+        let ready = |state: &mut LiveState| {
             state.can_send_input()
                 && state.turns.front().is_some_and(|turn| {
                     turn.id == turn_id && turn.phase != TurnPhase::ResultReady && self.applies_to(Some(turn))
                 })
-        });
+        };
+        linked::child_interrupt::send_interrupt(workbench, thread_id, live, ready, || {});
     }
 
     fn applies_to(&self, turn: Option<&Turn>) -> bool {

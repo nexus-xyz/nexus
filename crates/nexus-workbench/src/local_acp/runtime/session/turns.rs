@@ -113,6 +113,11 @@ impl<'a> Turns<'a> {
         )
     }
 
+    /// Whether a stop came for turn `id` before it started.
+    pub(super) fn is_stopped(&self, id: &str) -> bool {
+        self.shown.is_stopped(id)
+    }
+
     fn status(&self) -> ThreadStatus {
         if !self.bound {
             ThreadStatus::Starting
