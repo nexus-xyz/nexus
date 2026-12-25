@@ -606,6 +606,17 @@ async fn opencode_loads_the_projects_own_config_only_after_the_person_trusts_the
         .unwrap_or_else(|e| panic!("{e}"));
     wait_for(&s.workbench, &session.id, |events| turn_ends(events).len() == 2).await;
     assert_eq!(project_config_off(&s), ["1", ""]);
+    // Only the first start names the person's skill folders: the second finds them itself.
+    let configs = opencode_configs(&s);
+    let own = serde_json::json!("~/.agents/skills");
+    assert!(
+        configs[0]["skills"]["paths"]
+            .as_array()
+            .is_some_and(|paths| paths.contains(&own)),
+        "{}",
+        configs[0]
+    );
+    assert!(configs[1]["skills"].is_null(), "{}", configs[1]);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

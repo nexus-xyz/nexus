@@ -710,6 +710,10 @@ pub fn trust_notice(text: &str) -> Option<TrustNotice> {
 /// The variable that keeps OpenCode from loading the project's `opencode.json(c)` and `.opencode/` folders.
 pub const OPENCODE_PROJECT_CONFIG_OFF: &str = "OPENCODE_DISABLE_PROJECT_CONFIG";
 
+/// The variable that keeps OpenCode from loading skills out of `.claude/skills` and `.agents/skills`, the project's and
+/// the person's. `harness::opencode::keep_own_skills` brings the person's back.
+pub(crate) const OPENCODE_EXTERNAL_SKILLS_OFF: &str = "OPENCODE_DISABLE_EXTERNAL_SKILLS";
+
 /// Whether a launch at `place` keeps the limit, and the notice its session gets once (`events` already holds it: not
 /// again). None: no limit.
 ///
@@ -781,7 +785,8 @@ pub fn launch(place: Place, events: &[StoredEvent]) -> Launch {
 }
 
 /// What an OpenCode launch at `place` passes ([`limited`]): a limited one turns the project's config off with
-/// [`OPENCODE_PROJECT_CONFIG_OFF`]. That also skips the project's `AGENTS.md`, which OpenCode takes no other way to
+/// [`OPENCODE_PROJECT_CONFIG_OFF`], and its skills in `.claude` and `.agents` with [`OPENCODE_EXTERNAL_SKILLS_OFF`].
+/// The first also skips the project's `AGENTS.md`, which OpenCode takes no other way to
 /// pass on (`harness::opencode` takes no instructions).
 pub fn opencode_launch(place: Place, events: &[StoredEvent]) -> Launch {
     let Some(notice) = limited(&OPENCODE, place, events) else {
@@ -789,7 +794,10 @@ pub fn opencode_launch(place: Place, events: &[StoredEvent]) -> Launch {
     };
     Launch {
         notice,
-        env: vec![(OPENCODE_PROJECT_CONFIG_OFF.into(), "1".into())],
+        env: vec![
+            (OPENCODE_PROJECT_CONFIG_OFF.into(), "1".into()),
+            (OPENCODE_EXTERNAL_SKILLS_OFF.into(), "1".into()),
+        ],
         ..Launch::default()
     }
 }
@@ -1398,7 +1406,9 @@ mod tests {
 
     #[test]
     fn opencode_loads_the_projects_config_only_once_trusted() {
-        let off = vec![(OPENCODE_PROJECT_CONFIG_OFF.to_string(), "1".to_string())];
+        let off = [OPENCODE_PROJECT_CONFIG_OFF, OPENCODE_EXTERNAL_SKILLS_OFF]
+            .map(|name| (name.to_string(), "1".to_string()))
+            .to_vec();
         let dir = folder(&[("opencode.json", OPENCODE_CONFIG)]);
         let first = opencode_launch(at(None, &dir, &dir, false), &[]);
         assert_eq!(first.env, off);

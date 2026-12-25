@@ -223,6 +223,51 @@ pub fn with_instructions(env: &mut HashMap<String, String>, file: &std::path::Pa
     });
 }
 
+/// Names the person's own skill folders in the launch's `OPENCODE_CONFIG_CONTENT`, for a start that turns the project's
+/// skills off ([`crate::claude_trust::OPENCODE_EXTERNAL_SKILLS_OFF`]). OpenCode takes the last list it finds and does
+/// not join them, so the folders that the person's config names are in it too. A folder that the person turned off
+/// stays off, and so does a relative one, which would be the project's. Call it before the start's own variables are set.
+#[cfg(feature = "opencode")]
+pub(crate) fn keep_own_skills(spawn: &mut crate::process::Spawn, roots: &crate::opencode_config::Roots) {
+    use crate::claude_trust::{OPENCODE_EXTERNAL_SKILLS_OFF, OPENCODE_PROJECT_CONFIG_OFF};
+    use crate::local_provider::{jsonc, read_native_config};
+
+    let mut env = spawn.env.clone();
+    env.insert(OPENCODE_PROJECT_CONFIG_OFF.into(), "1".into());
+    let is_off = |name: &str| {
+        env.get(name)
+            .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+    };
+    let mut paths: Vec<Value> = crate::opencode_config::files(&env, &spawn.cwd, roots)
+        .paths
+        .iter()
+        .filter_map(|file| jsonc(&read_native_config(file).ok()??))
+        .filter_map(|config| config["skills"]["paths"].as_array().cloned())
+        .flatten()
+        .collect();
+    if !is_off(OPENCODE_EXTERNAL_SKILLS_OFF) {
+        if !is_off("OPENCODE_DISABLE_CLAUDE_CODE") && !is_off("OPENCODE_DISABLE_CLAUDE_CODE_SKILLS") {
+            paths.push(json!("~/.claude/skills"));
+        }
+        paths.push(json!("~/.agents/skills"));
+    }
+    edit_config(&mut spawn.env, |config| {
+        let skills = config.entry("skills").or_insert_with(|| json!({}));
+        if !skills.is_object() {
+            *skills = json!({});
+        }
+        if let Some(launch) = skills["paths"].as_array() {
+            paths.extend(launch.iter().cloned());
+        }
+        // OpenCode looks for a relative folder in the project.
+        paths.retain(|path| {
+            path.as_str()
+                .is_some_and(|path| path.starts_with(['~', '{']) || std::path::Path::new(path).is_absolute())
+        });
+        skills["paths"] = Value::Array(paths);
+    });
+}
+
 #[cfg(feature = "opencode")]
 fn edit_config(env: &mut HashMap<String, String>, edit: impl FnOnce(&mut Map<String, Value>)) {
     let mut config = env
