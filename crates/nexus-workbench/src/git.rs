@@ -108,6 +108,25 @@ pub fn remotes(path: &Path) -> Vec<String> {
     config_text(path).map(|config| remotes_in(&config)).unwrap_or_default()
 }
 
+/// The name and URL of each remote of the repository that `dir` is in, `origin` first. Unlike [`remotes`] this asks git,
+/// so it takes a folder deeper in the repository too, and follows the config's includes.
+pub fn named_remotes(dir: &Path) -> Vec<(String, String)> {
+    let listed = git(dir, &["config", "--get-regexp", r"^remote\..*\.url$"]).unwrap_or_default();
+    let mut found: Vec<(String, String)> = Vec::new();
+    for line in listed.lines() {
+        let Some((key, url)) = line.split_once(' ') else {
+            continue;
+        };
+        let name = key.strip_prefix("remote.").and_then(|key| key.strip_suffix(".url"));
+        if let Some(name) = name.filter(|name| found.iter().all(|(other, _)| other != name)) {
+            found.push((name.to_owned(), without_credentials(url)));
+        }
+    }
+    found.sort_by_key(|(name, _)| name != "origin");
+    found.truncate(MAX_REMOTES);
+    found
+}
+
 /// Git's own folder of the repository or worktree at `path`, then the one that all its worktrees share: the same one in
 /// a repository's main folder.
 pub(crate) fn git_dirs(path: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -1558,6 +1577,23 @@ fn knows_identity(dir: &Path, env: &[(&str, &str)]) -> bool {
         .all(|var| git_with(dir, &["var", var], env).is_ok())
 }
 
+/// The name and email a commit in `dir` has: the repository's own, else the computer's. None: git refuses to commit.
+pub(crate) fn identity_with(dir: &Path, env: &[(&str, &str)]) -> Option<(String, String)> {
+    // `Ada Lovelace <ada@example.com> 1700000000 +0000`
+    let line = git_with(dir, &["var", "GIT_AUTHOR_IDENT"], env).ok()?;
+    let (name, rest) = line.rsplit_once('<')?;
+    let (email, _) = rest.split_once('>')?;
+    Some((name.trim().to_owned(), email.to_owned()))
+}
+
+/// Makes a repository of the folder `dir`, with the first branch that the person's git gives one.
+pub fn init(dir: &Path) -> Result<(), String> {
+    if in_repo(dir) {
+        return Err("The folder is in a git repository already.".into());
+    }
+    git(dir, &["init", "--quiet"]).map(drop)
+}
+
 /// git's own words for a missing identity (English), should a commit refuse after [`knows_identity`] passed.
 fn is_identity_error(stderr: &str) -> bool {
     [
@@ -1576,7 +1612,7 @@ pub fn set_identity(name: &str, email: &str) -> Result<(), String> {
     set_identity_with(name, email, &[])
 }
 
-fn set_identity_with(name: &str, email: &str, env: &[(&str, &str)]) -> Result<(), String> {
+pub(crate) fn set_identity_with(name: &str, email: &str, env: &[(&str, &str)]) -> Result<(), String> {
     let (name, email) = (name.trim(), email.trim());
     if name.is_empty() || name.contains(['\n', '\r']) {
         return Err("Enter your name.".into());
@@ -2750,6 +2786,7 @@ mod tests {
     fn a_saved_identity_lets_the_next_commit_through() {
         let (root, repo) = empty_repo("set-identity");
         let env = no_identity_env(&root);
+        assert_eq!(identity_with(&repo, &pairs(&env)), None);
         std::fs::write(repo.join("a.txt"), "a").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             set_identity_with(" ", "a@b.c", &pairs(&env)).err().as_deref(),
@@ -2761,6 +2798,10 @@ mod tests {
         assert!(
             saved.contains("Ada Lovelace") && saved.contains("ada@example.com"),
             "{saved}"
+        );
+        assert_eq!(
+            identity_with(&repo, &pairs(&env)),
+            Some(("Ada Lovelace".into(), "ada@example.com".into()))
         );
         assert_eq!(commit_all_with(&repo, "add a", &pairs(&env)), Ok(true));
         let author = git(&repo, &["log", "-1", "--format=%an <%ae>"]).unwrap_or_default();

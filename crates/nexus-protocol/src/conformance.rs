@@ -724,6 +724,8 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "workspace/20-write-upload",
     "workspace/21-pull-requests",
     "workspace/22-extras-owner-only",
+    "workspace/23-git-init",
+    "workspace/24-git-identity",
     "workspace/26-watch-git",
     "workspace/27-delete-file",
     "workspace/28-delete-file-owner-only",

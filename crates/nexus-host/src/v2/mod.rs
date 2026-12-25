@@ -43,6 +43,7 @@ mod extras_tests;
 mod full_workspace_tests;
 #[cfg(test)]
 mod fuzz_tests;
+mod git_setup;
 #[cfg(test)]
 mod independence_tests;
 mod mcp_servers;
@@ -202,6 +203,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::AgentWork,
         Feature::SessionDetails,
         Feature::PullRequests,
+        Feature::GitSetup,
         Feature::ProjectSettings,
         Feature::Folders,
         Feature::Schedules,

@@ -530,6 +530,10 @@ impl Workspace {
             "commits": commits,
             "pullRequests": [],
         });
+        if reader == Reader::Owner {
+            // The fake's git has no remote.
+            git["remotes"] = json!([]);
+        }
         if state.branch != "main" {
             git["baseBranch"] = "main".into();
         }
@@ -597,7 +601,15 @@ impl Workspace {
         let failed = |output: &str| {
             Err(ErrorObject::new("git_failed", "Git refused the action.").with_detail("output", output.into()))
         };
-        let Some(folder) = self.repo(repo, Reader::Owner)? else {
+        let here = self.repo(repo, Reader::Owner)?;
+        if *action == GitAction::Init {
+            if here.is_some() {
+                return failed("The folder is in a git repository already.");
+            }
+            self.repos.insert(String::new(), Repo::new());
+            return Ok(());
+        }
+        let Some(folder) = here else {
             return failed("fatal: not a git repository (or any of the parent directories): .git");
         };
         let changed = self.compared(Ask {
@@ -623,7 +635,7 @@ impl Workspace {
                 let number = state.commits.len() + 1;
                 state.commits.insert(0, commit(number, subject, at, changed));
             }
-            GitAction::Fetch => {}
+            GitAction::Fetch | GitAction::Init => {}
             GitAction::Pull { .. } => return failed("There is no tracking information for the current branch."),
             GitAction::Push => return failed("fatal: 'origin' does not appear to be a git repository"),
             GitAction::CreateBranch { name } => {
@@ -644,6 +656,16 @@ impl Workspace {
 }
 
 impl Repo {
+    /// As `git init` makes one.
+    fn new() -> Repo {
+        Repo {
+            branch: "main".into(),
+            branches: Vec::new(),
+            commits: Vec::new(),
+            own: None,
+        }
+    }
+
     fn switch(&mut self, name: &str) {
         self.branches.retain(|branch| branch != name);
         self.branches.insert(0, name.to_owned());

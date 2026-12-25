@@ -69,6 +69,10 @@ const SKIPPED: &[(&str, &str)] = &[
         "pull-request-watch",
         "the watch asks this computer's `gh` (`pull_request_watch_tests.rs` tells it what it read)",
     ),
+    (
+        "git-identity",
+        "it asks a model for the drafts (`git_setup_tests.rs` plays the name)",
+    ),
     ("pull-request-owner-only", GUEST),
     ("pull-request-third-party", GUEST),
     (
@@ -311,6 +315,8 @@ pub(super) struct Host {
 
 /// The folder that a scenario adds as a project. No session works there: the sessions here have no project.
 const NEW_PROJECT: &str = "website";
+/// The person's git settings here, so that no test reads or writes those of who runs it.
+const GIT_SETTINGS: &str = "gitconfig";
 
 impl Host {
     /// Sends `frame`, and does not touch the clock, so a test on real time can send any call.
@@ -323,6 +329,11 @@ impl Host {
     /// Where every session's agent works.
     pub(super) fn folder(&self) -> &std::path::Path {
         &self.folder
+    }
+
+    /// The person's git settings, as far as a test wrote them.
+    pub(super) fn git_settings(&self) -> String {
+        std::fs::read_to_string(self.root.path().join(GIT_SETTINGS)).unwrap_or_default()
     }
 
     /// The computer has Claude Code from here on. A schedule needs an agent that is installed.
@@ -351,6 +362,7 @@ impl Host {
         let config = Config {
             scope: SCOPE.into(),
             terminal: true,
+            git_settings: Some(root.path().join(GIT_SETTINGS)),
             // A free port, so a schedule can have a webhook.
             trigger_port: Some(0),
             accounts: Some(root.path().join("accounts")),

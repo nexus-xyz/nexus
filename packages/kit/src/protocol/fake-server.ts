@@ -3,6 +3,7 @@
 // limit and does not merge waiting deltas: a queue fills by message count only.
 import type { Json, JsonObject, Received, Setup, SetupSchedule, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { changeAgentWork, readAgentWork } from "./fake-agent-work";
+import { draftText, gitIdentity } from "./fake-git-setup";
 import { FakeEngineSettings } from "./fake-engine-settings";
 import { FakeAgents, ownComputer } from "./fake-agents";
 import { FakeCustomAgents } from "./fake-custom-agents";
@@ -119,6 +120,9 @@ const INTERNAL = new Set([
   "mergePullRequest",
   "watchPullRequests",
   "changePullRequestWatch",
+  "getGitIdentity",
+  "setGitIdentity",
+  "draftSessionText",
   "getProjectCommands",
   "setProjectCommands",
   "changeTask",
@@ -206,6 +210,7 @@ const CHANGES_STATE = new Set([
   "changePullRequest",
   "mergePullRequest",
   "changePullRequestWatch",
+  "setGitIdentity",
   "setProjectCommands",
   "changeTask",
   "compactSession",
@@ -323,6 +328,9 @@ const REQUIRED: Record<string, string[]> = {
   mergePullRequest: ["session", "url", "head", "how", "method"],
   watchPullRequests: [],
   changePullRequestWatch: ["session", "change"],
+  getGitIdentity: ["session"],
+  setGitIdentity: ["name", "email"],
+  draftSessionText: ["session", "kind"],
   getProjectCommands: [],
   setProjectCommands: ["commands"],
   changeTask: ["session", "change"],
@@ -573,6 +581,8 @@ export class FakeServer implements Target {
   private uploads = new FakeUploads();
   private commands = new FakeCommands();
   private codeHost = new FakeCodeHost();
+  /** The person's name and email for git. */
+  private gitIdentity: JsonObject = {};
   private start: SetupStart = {};
   private account: Pick<Setup, "orgs" | "projects"> = {};
   private projects = new FakeProjects([]);
@@ -808,7 +818,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "cancelStart", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "cancelStart", "gitSetup", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch"],
       limits: this.limits,
       now: this.now(),
     };
@@ -1065,6 +1075,12 @@ export class FakeServer implements Target {
         return this.answerRequest(args, after);
       case "getSessionPullRequests":
         return pullsOf(this.session(args.session));
+      case "getGitIdentity":
+        this.session(args.session);
+        return this.gitIdentity;
+      case "draftSessionText":
+        this.session(args.session);
+        return draftText(args.kind);
       case "getPullRequest":
         return this.codeHost.page(this.session(args.session), args.url);
       case "listCustomAgents":
@@ -1122,6 +1138,10 @@ export class FakeServer implements Target {
     if (name === "updateSchedule") return this.schedules.update(args);
     if (name === "deleteSchedule") return this.schedules.remove(args);
     if (name === "runSchedule") return this.runSchedule(args, after);
+    if (name === "setGitIdentity") {
+      this.gitIdentity = gitIdentity(args);
+      return {};
+    }
     if (name === "setProjectCommands") return this.commands.set(this.namedProject(args), args.commands);
     const session = this.session(args.session);
     const sessionId = String(args.session);

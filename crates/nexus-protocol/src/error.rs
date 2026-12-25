@@ -208,6 +208,11 @@ pub const CODES: &[CodeInfo] = &[
         "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`.",
     ),
     code(
+        "draft_failed",
+        "server_error",
+        "The model wrote no text. The message says why, for the person.",
+    ),
+    code(
         "watch_elsewhere",
         "invalid_request_error",
         "Another app on that computer runs the watch of the pull requests. Change it there.",
