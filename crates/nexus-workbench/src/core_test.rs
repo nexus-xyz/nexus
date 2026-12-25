@@ -76,12 +76,13 @@ impl Workbench {
         });
         let running = running.flatten();
         let status = if running.is_some() { "running" } else { "idle" };
+        let mut logged = Vec::new();
         {
             let store = self.store();
             store.set_folder_of_no_project(&facts.folder)?;
             store.insert_thread(&record(facts, status)?)?;
             for event in events {
-                store.append(&facts.id, facts.updated_at, event)?;
+                logged.push(store.append(&facts.id, facts.updated_at, event)?);
             }
         }
         let start = Start {
@@ -108,8 +109,9 @@ impl Workbench {
             state.initialized = true;
             state.turns.extend(running.map(Turn::played));
         }
-        for event in events {
-            asks(&live, event);
+        for stored in &logged {
+            asks(&live, &stored.event);
+            live.marks().event(stored.seq, stored.at, &stored.event);
         }
         self.inner
             .live
@@ -211,7 +213,12 @@ impl PlayedSession {
             }
             _ => false,
         };
+        // As when a real turn is stopped or fails: what waits behind it is kept.
+        let keeps = matches!(&event, WbEvent::TurnEnd { status, .. } if *status != crate::event::TurnStatus::Completed);
         self.workbench.append_from(&self.id, &self.live, event)?;
+        if keeps {
+            self.workbench.keep_line(&self.id)?;
+        }
         if moves {
             self.workbench.refresh_status(&self.id, &self.live)?;
         }
@@ -255,6 +262,44 @@ impl PlayedSession {
         crate::orchestra::actions::call(&self.workbench, &self.id, None, "do_app_action", &call)
             .await
             .unwrap_or_default()
+    }
+
+    /// The person typed the input of the turn under way in an app of theirs, which the host names `app`.
+    pub fn was_typed(&self, app: &str) {
+        for turn in &mut self.live.state().turns {
+            turn.setup_authority = Some(app.to_owned().into());
+        }
+    }
+
+    /// The agent proposes a custom agent with its own tool, in a run that has the app's tools. Answers what the tool
+    /// says.
+    pub async fn proposes(&self, profile: &str) -> Value {
+        self.sets_up(crate::app_actions::acp_setup::PROPOSE, json!({"profile": profile}))
+            .await
+    }
+
+    /// What the agent's tool says of proposals now: how to make one, or why it cannot.
+    pub async fn proposal_help(&self) -> Value {
+        self.sets_up(crate::app_actions::acp_setup::HELP, json!({})).await
+    }
+
+    async fn sets_up(&self, action: &str, args: Value) -> Value {
+        let grant = {
+            let mut state = self.live.state();
+            let grant = state.grant.get_or_insert_with(crate::orchestra::Grant::new);
+            grant.toolsets.app = crate::orchestra::AppActions::Full;
+            grant.choice_identity = self.workbench.inner.host.session_choice_identity();
+            grant.clone()
+        };
+        let call = Map::from_iter([("id".to_owned(), action.into()), ("args".to_owned(), args)]);
+        crate::orchestra::actions::call(&self.workbench, &self.id, Some(&grant), "do_app_action", &call)
+            .await
+            .unwrap_or_default()
+    }
+
+    /// The agent's run is over: what it holds is worth nothing any more.
+    pub fn run_ends(&self) {
+        self.live.state().grant = None;
     }
 
     /// The agent takes back what it asked in `request_id`.

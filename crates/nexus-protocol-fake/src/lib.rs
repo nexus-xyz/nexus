@@ -26,13 +26,17 @@ mod agents;
 mod calls;
 mod clock;
 mod computer;
+mod custom_agents;
 mod engine;
 mod engine_settings;
+mod engine_update;
 mod extras;
+mod git_setup;
 mod lists;
 mod machines;
 mod mcp_servers;
 mod own_computer;
+mod own_worktrees;
 mod project_settings;
 mod projects;
 mod pull_requests;
@@ -42,7 +46,9 @@ mod requests;
 mod schedules;
 #[cfg(not(target_family = "wasm"))]
 pub mod serve;
+mod shared_memory;
 mod start;
+mod terminal_list;
 mod terminals;
 mod tools;
 mod workspace;
@@ -122,9 +128,21 @@ enum Follows {
     Schedules(Vec<Schedule>),
     /// The agents of the server.
     Agents,
+    /// What an update of the engine waits for, as it sent it last.
+    EngineUpdate(Value),
+    /// The notes that agents share.
+    Notes(shared_memory::Told),
     /// The rows a filter takes, and each row it sent last, by id.
     Sessions {
         filter: WatchSessionsArgs,
+        sent: BTreeMap<String, Value>,
+    },
+    /// The session's terminals, as it sent them last, with no `head`.
+    Terminals {
+        sent: BTreeMap<String, Value>,
+    },
+    /// The pull requests of each session, as it sent them last.
+    PullRequests {
         sent: BTreeMap<String, Value>,
     },
 }
@@ -169,12 +187,18 @@ pub struct FakeServer {
     uploads: BTreeMap<String, (String, Vec<u8>)>,
     /// What people did on each pull request, by its URL.
     on_host: BTreeMap<String, pull_requests::OnHost>,
+    /// The person's name and email for git.
+    git_identity: nexus_protocol::git_setup::GitIdentity,
+    /// Who asked for the watch of a session's pull requests.
+    pull_watch: BTreeMap<String, nexus_protocol::pull_requests::WatchAsked>,
     project_commands: BTreeMap<String, Vec<ProjectCommand>>,
     start: SetupStart,
     orgs: Vec<Org>,
     projects: Vec<Project>,
     machines: Vec<Machine>,
     agents: Vec<AgentStatus>,
+    custom: custom_agents::CustomAgents,
+    memory: shared_memory::Memory,
     /// The sign-ins of agents so far.
     sign_ins: u32,
     /// By the project's id.
@@ -247,6 +271,7 @@ impl FakeServer {
                 Feature::SessionLifecycle,
                 Feature::RelatedSessions,
                 Feature::MergeBack,
+                Feature::CancelStart,
                 Feature::SessionCards,
                 Feature::SessionRequests,
                 Feature::WorkspaceExtras,
@@ -256,6 +281,10 @@ impl FakeServer {
                 Feature::CloudProjects,
                 Feature::NestedSessions,
                 Feature::PullRequests,
+                Feature::PullRequestWatch,
+                Feature::GitSetup,
+                Feature::TerminalList,
+                Feature::CommitFiles,
                 Feature::Folders,
                 Feature::Projects,
                 Feature::NoProject,
@@ -266,6 +295,17 @@ impl FakeServer {
                 Feature::Schedules,
                 Feature::Agents,
                 Feature::AgentAccounts,
+                Feature::CustomAgents,
+                Feature::PlanAccount,
+                Feature::RewindFiles,
+                Feature::MessageDelivery,
+                Feature::SharedMemory,
+                Feature::StartNotes,
+                Feature::KeepSignIn,
+                Feature::OwnWorktrees,
+                Feature::QueueHeldBy,
+                Feature::SignOutStopsAgents,
+                Feature::EngineUpdate,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
@@ -342,14 +382,17 @@ impl FakeServer {
         if let Some(watch) = self.watches.remove(&sub) {
             let payload = match watch.follows {
                 Follows::Events { .. } => json!({"session": watch.session, "after": watch.read}),
-                Follows::Changes { .. } => json!({"session": watch.session}),
+                Follows::Changes { .. } | Follows::Terminals { .. } => json!({"session": watch.session}),
                 Follows::Terminal(terminal) => json!({"session": watch.session, "terminal": terminal}),
                 Follows::Account
                 | Follows::Machines
                 | Follows::Agents
+                | Follows::EngineUpdate(_)
+                | Follows::Notes(_)
                 | Follows::Projects(_)
                 | Follows::Schedules(_)
-                | Follows::Sessions { .. } => json!({}),
+                | Follows::Sessions { .. }
+                | Follows::PullRequests { .. } => json!({}),
             };
             self.push(json!({"event": "lagged", "sub": sub, "payload": payload}), None, None);
         }
@@ -372,7 +415,10 @@ impl FakeServer {
         let payload = json!({"session": session_id, "events": [stored]});
         self.fan_out(session_id, "sessionEvents", &payload, seq);
         if let Some((turn, status)) = ended {
-            self.answer_waits(|wait| wait.session == session_id && wait.turn == turn);
+            let joined = self.session(session_id)?.joined.clone();
+            self.answer_waits(|wait| {
+                wait.session == session_id && (wait.turn == turn || joined.get(&wait.turn) == Some(&turn))
+            });
             self.hold_queue(session_id, &status);
             self.run_queue(session_id);
         }
@@ -432,6 +478,7 @@ impl Target for FakeServer {
         self.machines.clone_from(&setup.machines);
         self.schedules.clone_from(&setup.schedules);
         self.agents.clone_from(&setup.agents);
+        self.memory = shared_memory::Memory::new(setup.notes.as_ref());
         self.connects_out = setup.connects_out;
         for start in &setup.sessions {
             let row = start.row.as_object().cloned().unwrap_or_else(Map::new);
@@ -440,6 +487,7 @@ impl Target for FakeServer {
             let mut session = Session::new(row, workspace);
             session.tools.clone_from(&start.tools);
             session.not_included = start.not_included;
+            session.first_message.clone_from(&start.first_message);
             for open in &start.terminals {
                 let state = open.state.as_deref().unwrap_or("running");
                 let mut terminal = Terminal::new(&open.id, &open.kind, state, (80, 24), &at);

@@ -1,10 +1,11 @@
 //! A project of the engine's computer, as its person keeps it, under the `projectSettings` feature: its name, its place in
-//! the list and its setup script.
+//! the list, its setup script and what its agents share.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::rows::Project;
+use crate::shared_memory::ProjectMemory;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GetProjectSettingsArgs {
@@ -30,6 +31,9 @@ pub struct UpdateProjectArgs {
     /// A blank one takes the folder out of its project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<String>,
+    /// Only for a server with the `sharedMemory` feature. The notes there are stay where they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_memory: Option<ProjectMemory>,
     pub idempotency_key: String,
 }
 
@@ -55,4 +59,7 @@ pub struct ProjectSettings {
     /// Empty: that project has none of its own. Absent: the folder has no `cloud`, or the engine could not ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_secrets: Option<Vec<String>>,
+    /// Only from a server with the `sharedMemory` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_memory: Option<ProjectMemory>,
 }

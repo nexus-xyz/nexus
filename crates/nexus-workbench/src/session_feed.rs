@@ -15,11 +15,14 @@ use nexus_protocol::wire::Seq;
 use crate::draft_boundary::DraftKey;
 use crate::event::WbEvent;
 use crate::session_asks::Asks;
-use crate::session_rows::{PageError, PageSize, current_turn, read_page};
+use crate::session_log::Kept;
+use crate::session_rows::{PageError, PageSize, read_page};
 use crate::store::ThreadRecord;
 use crate::stream_snapshot::Message;
 use crate::waiting_words::WaitingWords;
 use crate::{Result, Sent, Workbench, delta_suffix};
+
+mod own;
 
 /// Something changed that a watch may have to tell its app ([`crate::Host::moved`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +70,8 @@ pub struct SessionFeed {
     asks: Asks,
     /// The app has the live state.
     live: bool,
+    /// The session runs on an agent of the person's own ([`own`]).
+    own: bool,
 }
 
 /// Coherent state after the last stored event.
@@ -77,6 +82,18 @@ struct Now {
 }
 
 impl SessionFeed {
+    fn new(thread_id: &str, after: u64, own: bool) -> Self {
+        SessionFeed {
+            thread_id: thread_id.to_owned(),
+            after,
+            sent: HashMap::new(),
+            waiting: WaitingWords::default(),
+            asks: Asks::default(),
+            live: false,
+            own,
+        }
+    }
+
     pub fn session(&self) -> &str {
         &self.thread_id
     }
@@ -84,6 +101,9 @@ impl SessionFeed {
     /// Reads what to send now. After anything but [`Feed::Nothing`] there can be more. Without `text`, streamed text
     /// waits for a later call.
     pub fn next(&mut self, workbench: &Workbench, text: bool) -> std::result::Result<Feed, PageError> {
+        if self.own {
+            return self.next_own(workbench, text);
+        }
         loop {
             let Some(record) = workbench.reader().thread(&self.thread_id)? else {
                 return Ok(Feed::Deleted);
@@ -91,11 +111,13 @@ impl SessionFeed {
             if !workbench.emits_scope(&record.scope) {
                 return Ok(Feed::Hidden);
             }
-            let page = read_page(workbench.reader(), &self.thread_id, self.after, PageSize::default())?;
-            if let Some(last) = page.events.last() {
-                self.after = last.seq.0;
-                self.forget_finished(&page.events);
-                return Ok(Feed::Events(page.events));
+            let page = read_page(
+                &Kept(workbench.reader(), &self.thread_id),
+                self.after,
+                PageSize::default(),
+            )?;
+            if !page.events.is_empty() {
+                return Ok(self.goes_on(page.events));
             }
             // Before the log's head: a message that leaves the line after this moves the session, and is read again.
             let line = workbench.waiting_line(&self.thread_id);
@@ -108,6 +130,12 @@ impl SessionFeed {
             let queue_moved = self.waiting.update(workbench, &self.thread_id, now.head, line)?;
             return Ok(self.say(now, queue_moved, asks, text));
         }
+    }
+
+    fn goes_on(&mut self, events: Vec<StoredEvent>) -> Feed {
+        self.after = events.last().map_or(self.after, |last| last.seq.0);
+        self.forget_finished(&events);
+        Feed::Events(events)
     }
 
     fn say(&mut self, now: Now, queue_moved: bool, asks: Asks, text: bool) -> Feed {
@@ -123,6 +151,7 @@ impl SessionFeed {
                 queue: Some(self.waiting.said.clone()),
                 requests: Some(asks.requests),
                 actions: Some(asks.actions),
+                first_message: None,
             }));
         }
         if queue_moved {
@@ -216,14 +245,7 @@ impl Workbench {
         if i64::try_from(after).unwrap_or(i64::MAX) > head {
             return Err(PageError::Ahead(head));
         }
-        let feed = SessionFeed {
-            thread_id: thread_id.to_owned(),
-            after,
-            sent: HashMap::new(),
-            waiting: WaitingWords::default(),
-            asks: Asks::default(),
-            live: false,
-        };
+        let feed = SessionFeed::new(thread_id, after, false);
         Ok(Some((feed, Seq(head.unsigned_abs()))))
     }
 
@@ -234,10 +256,7 @@ impl Workbench {
         let _store = self.store();
         let head = self.reader().latest_event_seq(thread_id)?.unsigned_abs();
         let live = match live {
-            true => Some((
-                self.answerable_prompts(record)?,
-                current_turn(self.reader(), thread_id)?,
-            )),
+            true => Some((self.answerable_prompts(record)?, self.current_turn(record)?)),
             false => None,
         };
         let running = self.inner.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -258,3 +277,7 @@ impl Workbench {
         self.inner.host.moved(Moved::Text(thread_id.to_owned()));
     }
 }
+
+#[cfg(test)]
+#[path = "session_feed_tests.rs"]
+mod tests;

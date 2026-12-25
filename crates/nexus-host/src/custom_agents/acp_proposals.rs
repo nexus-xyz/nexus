@@ -22,9 +22,11 @@ mod runtime_owner;
 mod save;
 pub use decline::AcpProposalDecline;
 pub use origin::AcpProposalOrigin;
-use queue::{Receipts, Run, message};
+use queue::{Receipts, Refusal, Run, message};
 pub use save::{AcpProposalSave, AcpProposalSaveError, AcpProposalSavePreview};
 
+/// How often a proposal waits for whoever holds the queue, before it is refused.
+const BUSY_TRIES: usize = 100;
 const UNAVAILABLE: &str = "Custom ACP proposal review is unavailable.";
 const STALE: &str = "This proposal is no longer available. Ask the current session to propose it again.";
 
@@ -355,30 +357,40 @@ impl<A: Access> Adapter<A> {
         authority: &Authority,
         expected_composer: &str,
         run: Arc<Run>,
-        proposal: Result<Proposal, Outcome>,
-    ) -> Option<(Outcome, Signal)> {
-        // The active Workbench turn is locked here. Refuse a busy local queue.
-        let _auth = self.setup.account_switch.try_read().ok()?;
-        let mut control = self.control.try_lock().ok()?;
-        let (current, surface) = control.current()?;
+        proposal: &Result<Proposal, Outcome>,
+    ) -> Result<(Outcome, Signal), Refusal> {
+        // The active Workbench turn is locked here, so nothing here waits for another lock.
+        let _auth = self.setup.account_switch.try_read()?;
+        let mut control = self.control.try_lock()?;
+        let (current, surface) = control.current().ok_or(Refusal::Unavailable)?;
         if !current.same_epoch(authority) {
-            return None;
+            return Err(Refusal::Unavailable);
         }
         let signal = surface.signal.clone();
         let Control { account, receipts, .. } = &mut *control;
         account
-            .as_ref()?
+            .as_ref()
+            .ok_or(Refusal::Unavailable)?
             .access
             .with_composer_authority(&current.scope, |current_composer| {
                 if current_composer != expected_composer {
-                    return None;
+                    return Err(Refusal::Unavailable);
                 }
                 let outcome = match proposal {
-                    Ok(proposal) => receipts.submit(&self.proposals, &current, run, proposal),
-                    Err(refusal) => refusal,
+                    Ok(proposal) => receipts.submit(&self.proposals, &current, run, proposal.clone())?,
+                    Err(refusal) => refusal.clone(),
                 };
-                Some((outcome, signal))
-            })?
+                Ok((outcome, signal))
+            })
+            .ok_or(Refusal::Unavailable)?
+    }
+
+    /// Waits for whoever made [`Adapter::enqueue`] busy. Call with no turn locked, on a thread that may block: agents'
+    /// app actions run on one.
+    fn wait_for_queue(&self, authority: &Authority) {
+        drop(self.setup.account_switch.read());
+        drop(self.control.lock());
+        self.proposals.pending(owner_epoch(authority));
     }
 }
 
@@ -415,20 +427,20 @@ impl<A: Access> Review for Adapter<A> {
         let proposal = self.check_proposal(&authority, proposal);
         // Discard only the exact ticket of a run that has ended.
         let _ = self.live_pending(&authority);
-        let mut signal = None;
-        let outcome = submission.admit(&authority, |owner| {
-            let Some((outcome, sender)) = self.enqueue(&authority, composer, Run::new(owner), proposal) else {
-                return Outcome::Unavailable;
-            };
-            if matches!(outcome, Outcome::Pending) {
-                signal = Some(sender);
+        for _ in 0..BUSY_TRIES {
+            let mut queued = Err(Refusal::Unavailable);
+            submission.clone().admit(&authority, |owner| {
+                queued = self.enqueue(&authority, composer, Run::new(owner), &proposal);
+                Outcome::Unavailable
+            });
+            match queued {
+                Ok((outcome, signal)) => return notify_pending(outcome, &signal),
+                Err(Refusal::Unavailable) => return Outcome::Unavailable,
+                // Our own look at the queue, or a sign-in that is renewed, holds it for a moment.
+                Err(Refusal::Busy) => self.wait_for_queue(&authority),
             }
-            outcome
-        });
-        match signal {
-            Some(signal) => notify_pending(outcome, &signal),
-            None => outcome,
         }
+        Outcome::Unavailable
     }
 
     fn status(&self, owner: Owner) -> Outcome {
@@ -513,6 +525,11 @@ pub struct AcpProposalReview {
 }
 
 impl AcpProposalReview {
+    /// The id of the proposal, as in [`AcpProposalSurface::waiting`].
+    pub fn proposal(&self) -> Uuid {
+        self.review.ticket().id()
+    }
+
     pub fn preview(&self) -> &Preview {
         self.review.preview()
     }

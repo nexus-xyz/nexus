@@ -211,6 +211,7 @@ async fn prove_engine_start(wb: &Workbench, project: &str, enabled: bool) {
         let args = nexus_protocol::start::CreateSessionArgs {
             intent: serde_json::from_value(intent).expect("an intent"),
             account: Some(wb.start_authority().account()),
+            notes: None,
             idempotency_key: format!("start-{provider}"),
         };
         engine.create_session(args).await
@@ -368,7 +369,8 @@ async fn saved_provider_session_admission_and_launches() {
             identity: host.session_choice_identity(),
         };
         refused(
-            wb.create_thread_in_scope(new(), String::new(), Some(&source)).await,
+            wb.create_thread_in_scope(new(), String::new(), Some(&source), None)
+                .await,
             "The account changed before the session could start.",
         );
         assert!(
@@ -563,7 +565,7 @@ async fn prove_bound_start_rollback(root: &Path, project: &Path, mut new: NewThr
     };
     let request = uuid::Uuid::new_v4().to_string();
     let id = creation_thread_id(&request).expect("creation id");
-    let create = wb.create_thread_once_in_scope(new.clone(), &request, String::new(), None, Some(&source));
+    let create = wb.create_thread_once_in_scope(new.clone(), &request, String::new(), None, Some(&source), None);
     let send = async {
         tokio::time::timeout(Duration::from_secs(5), pause.reached.notified())
             .await
@@ -595,7 +597,10 @@ async fn prove_bound_start_rollback(root: &Path, project: &Path, mut new: NewThr
         wb.set_scope(SIGNED_IN_SCOPE);
         pause.resume.notify_one();
     };
-    let (create, ()) = tokio::join!(wb.create_thread_in_scope(new, String::new(), Some(&source)), cancel);
+    let (create, ()) = tokio::join!(
+        wb.create_thread_in_scope(new, String::new(), Some(&source), None),
+        cancel
+    );
     refused(create, "The account changed before the session could start.");
     assert!(
         wb.store()

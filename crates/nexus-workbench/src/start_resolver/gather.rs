@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::model::DEFAULT;
-use super::{AgentFacts, ProjectFacts, SavedProvider, StartFacts, resolve};
+use super::{AgentFacts, PlanAccount, ProjectFacts, SavedProvider, StartFacts, resolve, starting_agent};
 use crate::Result;
 use crate::agent_models::Model;
 use crate::api::{AgentInfo, Api};
@@ -32,8 +32,10 @@ pub(super) struct Ask {
     access: bool,
     /// The organization's models.
     models: bool,
-    /// Only this agent, and it is not asked for its models: that can take many seconds. None: each agent.
+    /// Only this agent. None: each agent, to choose from.
     agent: Option<SessionAgent>,
+    /// Also the models of the agent that starts. That can take many seconds, so no other agent is asked for its own.
+    own_models: bool,
     wait: Duration,
 }
 
@@ -44,6 +46,7 @@ impl Ask {
         access: true,
         models: true,
         agent: None,
+        own_models: true,
         wait: PREVIEW_WAIT,
     };
 
@@ -58,9 +61,10 @@ impl Ask {
             .all(|asked| asked.as_deref() == Some(DEFAULT));
         Ask {
             plans: intent.provider.as_deref() != Some(InstanceId::nexus().as_str()),
-            access: intent.provider.is_none(),
+            access: intent.provider.is_none() && intent.plan_account.is_none(),
             models: gateways && !names_none,
             agent,
+            own_models: false,
             wait: START_WAIT,
         }
     }
@@ -116,12 +120,13 @@ impl Api {
     pub(super) async fn start_facts(&self, intent: &StartIntent, person: PersonPicks, ask: Ask) -> Result<StartFacts> {
         let wb = self.workbench().clone();
         let scope = wb.config().scope;
-        let id = intent.project.clone();
+        let (id, named) = (intent.project.clone(), intent.plan_account.clone());
         // Its git commands take as long as the look at the agent, so the two run side by side.
         let project = async {
             let read = nexus_task::spawn_blocking(move || {
                 let project = id.map(|id| project_facts(&wb, &id, &scope)).transpose()?;
-                Ok::<_, String>((project.unwrap_or_default(), saved_providers(&wb, &scope)))
+                let accounts = plan_accounts(&wb, named.as_deref());
+                Ok::<_, String>((project.unwrap_or_default(), saved_providers(&wb, &scope), accounts))
             });
             read.await.map_err(|error| error.to_string())?
         };
@@ -140,8 +145,8 @@ impl Api {
         };
         let agents = async {
             match ask.agent {
-                Some(agent) => self.agent_known(agent).await.map(|known| vec![known]),
-                None => self.agent_models().await,
+                Some(agent) => self.agent_known(agent).await.map(|known| vec![agent_facts(known)]),
+                None => Ok(self.agents_installed().await.into_iter().map(looked_at).collect()),
             }
         };
         let (project, agents, plans, access, catalog) = tokio::join!(
@@ -151,13 +156,14 @@ impl Api {
             fetch(ask.access, "/v1/agents/access"),
             fetch(ask.models, "/v1/models?status=all"),
         );
-        let (project, providers) = project?;
+        let (project, providers, accounts) = project?;
         let mut facts = StartFacts {
-            agents: agents?.into_iter().map(agent_facts).collect(),
+            agents: agents?,
             gateway_models: catalog.as_ref().map(gateway_models).unwrap_or_default(),
             plans_allowed: plans.unwrap_or(false),
             plans_unheard: plans.is_none(),
             access: access.filter(|answer| answer.get("agents").is_some()),
+            accounts,
             signed_in: Vec::new(),
             signed_out: SessionScope::decode(&self.workbench().config().scope).is_local(),
             providers,
@@ -167,8 +173,27 @@ impl Api {
             picks: person.picks,
             kept_place: person.place,
         };
+        if ask.own_models {
+            self.read_own_models(intent, &mut facts).await;
+        }
         facts.signed_in = self.cloud_plans(intent, &facts).await;
         Ok(facts)
+    }
+
+    /// Reads the models of the agent that `intent` starts. An agent can turn out not to run, and then another one
+    /// starts: that one is read too.
+    async fn read_own_models(&self, intent: &StartIntent, facts: &mut StartFacts) {
+        let mut read = Vec::new();
+        while let Some(agent) = starting_agent(intent, facts).filter(|agent| !read.contains(agent)) {
+            read.push(agent);
+            let Some(info) = self.agent_with_models(agent).await else {
+                break;
+            };
+            let known = facts.agents.iter_mut().find(|known| known.agent == agent);
+            let Some(known) = known else { break };
+            *known = agent_facts(info);
+        }
+        self.warm_agent_models();
     }
 
     /// The agents that sign in on a cloud machine themselves and have a plan here. It runs their sign-in checks, so a
@@ -198,6 +223,29 @@ impl Api {
             .filter_map(|(agent, login)| on_plan(login).then_some(agent))
             .collect()
     }
+}
+
+/// The accounts of each agent. `named` is one that a list can leave out: an account that a cloud machine got for one
+/// session.
+fn plan_accounts(wb: &crate::Workbench, named: Option<&str>) -> Vec<PlanAccount> {
+    let agents = SessionAgent::ALL.into_iter().filter(|agent| agent.coding().is_some());
+    let of = |agent| {
+        let (mut accounts, starts) = (wb.accounts(agent), wb.starting_account(agent));
+        if let Some(named) = named.filter(|id| !accounts.iter().any(|known| known == id))
+            && wb.account_dir(agent, named).is_ok()
+        {
+            accounts.push(named.to_owned());
+        }
+        let extra = accounts.into_iter().map(Some);
+        let each = std::iter::once(None).chain(extra).map(move |account| PlanAccount {
+            agent,
+            signed_out: !wb.may_start_on(agent, &account),
+            starts: account == starts,
+            id: account.unwrap_or_default(),
+        });
+        each.collect::<Vec<_>>()
+    };
+    agents.flat_map(of).collect()
 }
 
 /// None can run while someone is signed in, or when this computer has them off.
@@ -232,6 +280,16 @@ fn project_facts(wb: &crate::Workbench, id: &str, scope: &str) -> Result<Project
         in_gateway,
         defaults: wb.project_defaults(id)?,
     })
+}
+
+/// An agent that was not asked for anything yet.
+fn looked_at((agent, installed): (SessionAgent, bool)) -> AgentFacts {
+    AgentFacts {
+        agent,
+        installed,
+        models: Vec::new(),
+        complete: false,
+    }
 }
 
 fn agent_facts(info: AgentInfo) -> AgentFacts {

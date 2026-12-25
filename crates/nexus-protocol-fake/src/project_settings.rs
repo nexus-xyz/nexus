@@ -2,6 +2,7 @@
 
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::project_settings::{GetProjectSettingsArgs, RemoveProjectArgs, UpdateProjectArgs};
+use nexus_protocol::shared_memory::ProjectMemory;
 use serde_json::{Value, json};
 
 use crate::FakeServer;
@@ -16,6 +17,8 @@ pub(crate) struct Kept {
     pub(crate) pinned: bool,
     pub(crate) archived: bool,
     setup: Option<String>,
+    /// `None`: shared.
+    memory: Option<ProjectMemory>,
 }
 
 fn refused(param: &str, message: &str) -> ErrorObject {
@@ -32,6 +35,7 @@ impl FakeServer {
         let none = Kept::default();
         let kept = self.kept_projects.get(id).unwrap_or(&none);
         let mut settings = json!({"project": project, "pinned": project.pinned, "archived": project.archived});
+        settings["sharedMemory"] = json!(kept.memory.as_ref().unwrap_or(&ProjectMemory::Shared));
         if let Some(setup) = &kept.setup {
             settings["setup"] = setup.as_str().into();
         }
@@ -55,6 +59,9 @@ impl FakeServer {
         if name.as_ref().is_some_and(String::is_empty) {
             return Err(refused("name", "A project needs a name."));
         }
+        if let Some(ProjectMemory::Other(_)) = args.shared_memory {
+            return Err(refused("sharedMemory", "There is no such choice."));
+        }
         let cloud = args.cloud.map(|cloud| cloud.trim().to_owned());
         if cloud
             .as_ref()
@@ -72,6 +79,7 @@ impl FakeServer {
         if let Some(setup) = args.setup {
             kept.setup = Some(setup.trim().to_owned()).filter(|setup| !setup.is_empty());
         }
+        kept.memory = args.shared_memory.or(kept.memory.take());
         self.settings_of(&args.project)
     }
 
