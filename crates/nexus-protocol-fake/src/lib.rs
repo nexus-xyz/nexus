@@ -21,6 +21,7 @@
     reason = "a test fake that answers errors as often as values"
 )]
 
+mod agent_installs;
 mod agent_work;
 mod agents;
 mod calls;
@@ -201,6 +202,7 @@ pub struct FakeServer {
     memory: shared_memory::Memory,
     /// The sign-ins of agents so far.
     sign_ins: u32,
+    installs: u32,
     /// By the project's id.
     kept_projects: BTreeMap<String, project_settings::Kept>,
     /// By id.
@@ -296,6 +298,7 @@ impl FakeServer {
                 Feature::Agents,
                 Feature::AgentAccounts,
                 Feature::CustomAgents,
+                Feature::AgentInstalls,
                 Feature::PlanAccount,
                 Feature::RewindFiles,
                 Feature::MessageDelivery,

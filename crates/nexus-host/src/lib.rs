@@ -22,6 +22,7 @@
 
 pub mod agent_context;
 pub mod agent_files;
+mod agent_releases;
 pub mod agent_sandbox;
 mod alone;
 pub mod app_relay;

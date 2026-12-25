@@ -208,7 +208,8 @@ impl Workbench {
             let mut state = live.state();
             // It was let in when it was sent into the turn before: its own turn is only another way to the agent.
             let let_in = matches!(cause, TurnCause::DeferredInput(_) | TurnCause::QueuedNotice(_));
-            if !let_in && self.admission_closed().is_some() {
+            // While its agent is replaced it stays in line too: the process that runs is the old one.
+            if (!let_in && self.admission_closed().is_some()) || agent_replacing::ends(self, live, &state) {
                 return Ok(false);
             }
             if !let_in && self.shutting_down() && user {

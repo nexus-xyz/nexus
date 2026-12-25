@@ -1,5 +1,5 @@
 // What an update of the fake engine waits for, as crates/nexus-protocol-fake/src/engine_update.rs has it: its turns and
-// questions, and the commands in its terminals.
+// questions, the commands in its terminals, and the install of an agent.
 import type { JsonObject } from "./conformance";
 
 interface Working {
@@ -15,7 +15,7 @@ function kindOf({ kind, state, command }: JsonObject): string | undefined {
   return kind === "shell" && state === "running" && typeof command === "string" ? "terminal" : undefined;
 }
 
-export function updateWaitsFor(sessions: ReadonlyMap<string, Working>): JsonObject {
+export function updateWaitsFor(sessions: ReadonlyMap<string, Working>, agents: JsonObject[]): JsonObject {
   const waitsFor: JsonObject[] = [];
   for (const [session, { running, prompts, terminals }] of [...sessions].sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (prompts.size > 0) waitsFor.push({ kind: "question", session });
@@ -24,6 +24,10 @@ export function updateWaitsFor(sessions: ReadonlyMap<string, Working>): JsonObje
       const kind = kindOf(terminal);
       if (kind) waitsFor.push({ kind, session, title: String(terminal.title), terminal: String(terminal.id) });
     }
+  }
+  for (const { name, install } of agents) {
+    const run = (install as JsonObject).run as JsonObject | undefined;
+    if (run?.state === "running") waitsFor.push({ kind: "agentInstall", title: String(name) });
   }
   return { waitsFor };
 }

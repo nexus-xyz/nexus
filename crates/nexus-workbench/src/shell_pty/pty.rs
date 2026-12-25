@@ -53,9 +53,6 @@ pub(super) struct Pty {
     pub session: Option<String>,
     pub created_at: i64,
     state: Mutex<State>,
-    /// The log says once for each shell that its programs could not be read ([`Pty::busy`]).
-    #[cfg(windows)]
-    unread: std::sync::Once,
     /// Moves on with each output and at the exit, for a read that waits.
     pub changed: watch::Sender<u64>,
 }
@@ -86,7 +83,7 @@ pub(super) fn size(cols: u16, rows: u16) -> PtySize {
 
 /// The processes in session `leader` (the shell's), but the shell itself: Linux's `/proc`. None elsewhere, where the
 /// hangup and the process group are what ends a shell's jobs.
-pub(crate) fn session_members(leader: u32) -> Vec<i32> {
+fn session_members(leader: u32) -> Vec<i32> {
     #[cfg(target_os = "linux")]
     {
         let Ok(entries) = std::fs::read_dir("/proc") else {
@@ -124,6 +121,35 @@ fn kill_all(pids: &[i32]) {
     }
     #[cfg(not(unix))]
     let _ = pids;
+}
+
+/// Whether the shell `pid` runs a program, as far as its processes tell: on Linux, any other process of its session, in
+/// front of its prompt or behind it. On a Mac only the terminal knows, by its foreground group.
+///
+/// On Windows it is a program that the shell started. A loop typed into the shell itself is not seen, nor is a program
+/// whose own parent ended.
+pub(crate) fn runs_program(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        in_use(pid, nexus_process_tree::has_child(pid))
+    }
+    #[cfg(not(windows))]
+    {
+        !session_members(pid).is_empty()
+    }
+}
+
+/// A shell that cannot be read is in use: to take it for an idle one can end the person's program. It then holds an
+/// update until the person closes it, so the log says why, once.
+#[cfg(any(windows, test))]
+pub(super) fn in_use(pid: u32, program: std::io::Result<bool>) -> bool {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    program.unwrap_or_else(|error| {
+        SAID.call_once(|| {
+            eprintln!("nexus-workbench: shell {pid}: what runs cannot be read, so it is in use: {error}");
+        });
+        true
+    })
 }
 
 #[cfg(unix)]
@@ -212,8 +238,6 @@ impl Pty {
                 used: Instant::now(),
                 resized: None,
             }),
-            #[cfg(windows)]
-            unread: std::sync::Once::new(),
             changed: watch::Sender::new(0),
         }
     }
@@ -372,9 +396,7 @@ impl Pty {
     /// Linux, a job in the background. A shell at its prompt with nothing started is not busy, and an ended one never
     /// is.
     ///
-    /// On Windows it is a program that the shell started, in front of its prompt or behind it. What cannot be read there
-    /// counts as nothing: a busy shell keeps the service up, and a read that never works would do that for good. A loop
-    /// typed into the shell itself is not seen.
+    /// On Windows, see [`runs_program`].
     pub(super) fn busy(&self) -> bool {
         if self.state().exited {
             return false;
@@ -392,19 +414,7 @@ impl Pty {
                 return true;
             }
         }
-        #[cfg(windows)]
-        {
-            nexus_process_tree::has_child(pid).unwrap_or_else(|error| {
-                self.unread.call_once(|| {
-                    eprintln!("nexus-workbench: shell {pid}: what runs cannot be read, so it is idle: {error}");
-                });
-                false
-            })
-        }
-        #[cfg(not(windows))]
-        {
-            !session_members(pid).is_empty()
-        }
+        runs_program(pid)
     }
 
     /// Closes the shell for the person: whoever follows it hears of it at once.

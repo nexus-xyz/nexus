@@ -135,6 +135,31 @@ pub const CODES: &[CodeInfo] = &[
         "The agent's sign-in is over.",
     ),
     code(
+        "install_running",
+        "invalid_request_error",
+        "An agent is being installed or updated already. One goes at a time.",
+    ),
+    code(
+        "install_not_running",
+        "invalid_request_error",
+        "The install or update is over.",
+    ),
+    code(
+        "install_failed",
+        "server_error",
+        "The agent's installer failed. The message has its reason.",
+    ),
+    code(
+        "agent_in_use",
+        "invalid_request_error",
+        "A session runs a turn on the agent, so it is not replaced now.",
+    ),
+    code(
+        "password_needed",
+        "permission_error",
+        "The installer needs an administrator's password. The person runs its command themself.",
+    ),
+    code(
         "no_reset_left",
         "invalid_request_error",
         "The account has no reset to use.",

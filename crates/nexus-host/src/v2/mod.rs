@@ -16,6 +16,8 @@ mod actions;
 mod actions_tests;
 #[cfg(test)]
 mod agent_accounts_tests;
+#[cfg(test)]
+mod agent_installs_tests;
 mod agent_work;
 #[cfg(test)]
 mod agent_work_tests;
@@ -95,6 +97,8 @@ mod ui_tests;
 mod watch;
 #[cfg(test)]
 mod watch_tests;
+#[cfg(all(test, windows))]
+mod windows_shells_tests;
 mod workspace;
 #[cfg(test)]
 mod workspace_tests;
@@ -323,6 +327,9 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     }
     if custom_agents::offered(server, peer) {
         ours.features.push(Feature::CustomAgents);
+    }
+    if agents::installs_offered(server, peer) {
+        ours.features.push(Feature::AgentInstalls);
     }
     if shared_memory::offered(server, peer) {
         ours.features.push(Feature::SharedMemory);

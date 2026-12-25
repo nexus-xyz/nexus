@@ -16,6 +16,7 @@
 //! - [`workspace`] and [`terminals`]: a session's files, changes and git state, and its terminals.
 //! - [`agent_work`]: the agent's tasks, its context, its connection, and the files and the folder it works on.
 //! - [`agents`]: the coding agents of a server, their accounts and what is left of their plans.
+//! - [`agent_installs`]: installing and updating those agents on the person's computer.
 //! - [`extras`]: large saves, a session's pull requests and its project's commands.
 //! - [`facts`]: small facts of rows, prompts and streamed text.
 //! - [`first_message`]: what a session starts with, until it has its first event.
@@ -38,6 +39,7 @@
 //! - [`conformance`]: the scenario format and runner every server and client library must pass.
 //! - [`fuzz`]: broken frames, to test a server's reader with.
 
+pub mod agent_installs;
 pub mod agent_work;
 pub mod agents;
 pub mod args;

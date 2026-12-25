@@ -89,7 +89,7 @@ fn kind(claim: &Claim, hold: Option<&Hold>) -> Option<Kind> {
             _ => return None,
         },
         // Only an update waits for it.
-        Work::Review => return None,
+        Work::Review | Work::Install => return None,
     })
 }
 
@@ -145,6 +145,7 @@ fn label(claim: &Claim, title: &dyn Fn(&str) -> String) -> String {
             Some(session) => format!("{session}: kept awake until you archive it"),
             None => "a session kept awake until you archive it".into(),
         },
+        Work::Install => "an agent's install".into(),
     };
     text.chars().take(MAX_LABEL_CHARS).collect()
 }

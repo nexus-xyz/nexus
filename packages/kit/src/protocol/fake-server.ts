@@ -90,6 +90,8 @@ const INTERNAL = new Set([
   "checkAgents",
   "signInAgent",
   "continueAgentSignIn",
+  "installAgent",
+  "cancelAgentInstall",
   "changeAgent",
   "watchEngineUpdate",
   "watchSharedMemory",
@@ -183,6 +185,8 @@ const CHANGES_STATE = new Set([
   "runSchedule",
   "signInAgent",
   "continueAgentSignIn",
+  "installAgent",
+  "cancelAgentInstall",
   "changeAgent",
   "approveCustomAgent",
   "declineCustomAgent",
@@ -249,6 +253,8 @@ const REQUIRED: Record<string, string[]> = {
   checkAgents: [],
   signInAgent: ["agent"],
   continueAgentSignIn: ["signIn", "step"],
+  installAgent: ["agent"],
+  cancelAgentInstall: ["run"],
   changeAgent: ["agent", "change"],
   listCustomAgents: [],
   reviewCustomAgent: ["request"],
@@ -842,7 +848,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "cloudProjects", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "ownWorktrees", "pullRequestWatch", "gitSetup", "terminalList", "commitFiles", "cancelStart", "keepSignIn", "queueHeldBy", "signOutStopsAgents", "engineUpdate"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "cloudProjects", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "agentInstalls", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "ownWorktrees", "pullRequestWatch", "gitSetup", "terminalList", "commitFiles", "cancelStart", "keepSignIn", "queueHeldBy", "signOutStopsAgents", "engineUpdate"],
       limits: this.limits,
       now: this.now(),
     };
@@ -1044,7 +1050,7 @@ export class FakeServer implements Target {
       case "watchEngineUpdate": {
         const sub = this.newSub();
         after.push(() => {
-          const all = updateWaitsFor(this.sessions);
+          const all = updateWaitsFor(this.sessions, this.agents.list().agents as JsonObject[]);
           this.app.watches.set(sub, { session: "", follows: { kind: "engineUpdate", told: JSON.stringify(all) }, read: 0 });
           this.sendTo(sub, "engineUpdateChanged", all);
         });
@@ -1172,6 +1178,12 @@ export class FakeServer implements Target {
     }
     if (name.endsWith("CustomAgent")) return this.customAgents(name, args, after);
     if (MEMORY_CHANGES.has(name)) return this.memory.change(name, args, this.now());
+    if (name === "installAgent" || name === "cancelAgentInstall") {
+      const { installs } = this.agents;
+      const answer = name === "installAgent" ? installs.install(args) : installs.cancel(args);
+      after.push(() => this.tellAgents());
+      return answer;
+    }
     if (name === "updateProject") return this.projects.update(args);
     if (name === "updateEngineSettings") return this.settings.update(args);
     if (name === "changeMcpServer") return this.mcp.change(args);
@@ -1779,7 +1791,7 @@ export class FakeServer implements Target {
   }
 
   private sendEngineUpdate(): void {
-    const now = updateWaitsFor(this.sessions);
+    const now = updateWaitsFor(this.sessions, this.agents.list().agents as JsonObject[]);
     this.each(() => {
       for (const [sub, { follows }] of [...this.app.watches]) {
         if (follows.kind !== "engineUpdate" || follows.told === JSON.stringify(now)) continue;
