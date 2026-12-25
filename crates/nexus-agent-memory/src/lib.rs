@@ -1,6 +1,7 @@
 //! Local coding-agent memory shared by Nexus Desktop and the CLI.
 
 mod catalog;
+mod checked;
 mod cloud;
 #[cfg(unix)]
 mod cloud_publish;
@@ -14,6 +15,7 @@ mod startup;
 pub mod tools;
 
 pub use catalog::{Counts, ScopeLabel, checkout_gone, saved_by, scope_label};
+pub use checked::{Changed, NoteChange};
 pub use cloud::{COPY_BYTES, COPY_NOTES, CloudNotes, CopyMark};
 pub use exchange::{NativeEntry, markdown};
 pub use queue::{Applied, Change, ChangeQueue, PushError, QUEUE_BYTES, QUEUE_CHANGES, QueuedChange};
@@ -637,6 +639,10 @@ impl Store {
         self.require_enabled()?;
         let _lock = self.lock()?;
         self.require_enabled()?;
+        self.forget_all_locked()
+    }
+
+    fn forget_all_locked(&self) -> io::Result<()> {
         write_atomic(&self.root.join("cleared"), Uuid::new_v4().to_string().as_bytes())?;
         for folder in ["prompts", "personal", "shared", "repositories"] {
             remove_dir(&self.root.join(folder))?;

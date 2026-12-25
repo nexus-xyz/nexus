@@ -266,14 +266,28 @@ pub struct SendSessionMessageArgs {
     /// Only for a server with the `chatSettings` feature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_search: Option<bool>,
+    /// When the message reaches the agent while a turn runs. Absent: `wait`.
+    /// Only for a server with the `messageDelivery` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<MessageDelivery>,
     pub idempotency_key: String,
+}
+
+open_enum! {
+    /// When a message reaches the agent. With no turn that runs, both start one.
+    pub enum MessageDelivery {
+        /// It joins the turn that runs, at the agent's next step. It waits instead when the agent cannot take it then.
+        Steer = "steer",
+        /// It waits in the queue for the end of the turn that runs.
+        Wait = "wait",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SendSessionMessageAnswer {
     /// The id the message's turn has, or will have.
     pub turn: String,
-    /// The message waits in the queue.
+    /// The message waits in the queue. `false`: it started a turn, or joined the one that runs.
     pub queued: bool,
     /// Its place in the queue, from 1, when it waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]

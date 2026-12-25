@@ -3,6 +3,7 @@
 //! subscriptions go on with the next one.
 
 mod calls;
+mod pulse;
 mod watches;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -16,7 +17,9 @@ use nexus_protocol::hello::{Limits, ServerKind};
 use nexus_protocol::machines::MachinesChanged;
 use nexus_protocol::projects::ProjectsChanged;
 use nexus_protocol::pull_requests::PullRequestPush;
+use nexus_protocol::schedules::SchedulesChanged;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged};
+use nexus_protocol::shared_memory::SharedMemoryChanged;
 use nexus_protocol::terminals::TerminalPush;
 use nexus_protocol::wire::{Bytes, Seq, Time};
 use nexus_protocol::workspace::{SessionChanges, WatchSessionChangesArgs};
@@ -32,6 +35,7 @@ use crate::reconnect::{End, Waits};
 use crate::watch::Items;
 
 use calls::Pending;
+use pulse::{Due, Pulse};
 use watches::Watched;
 
 /// Names a subscription for the client's lifetime. The server's `sub` changes with each connection.
@@ -95,9 +99,15 @@ pub(crate) enum Subject {
     PullRequests {
         items: Items<PullRequestPush>,
     },
+    Schedules {
+        items: Items<SchedulesChanged>,
+    },
     Agents {
         args: WatchAgentsArgs,
         items: Items<AgentsChanged>,
+    },
+    SharedMemory {
+        items: Items<SharedMemoryChanged>,
     },
     Changes {
         args: WatchSessionChangesArgs,
@@ -116,20 +126,11 @@ pub(crate) enum Subject {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Broken;
 
-/// A `ping` that waits for its answer.
-#[derive(Debug, Clone, Copy)]
-struct Ping {
-    id: CallId,
-    sent: Duration,
-}
-
 /// The open connection.
 #[derive(Debug)]
 struct Link {
     limits: Limits,
-    /// When the last frame or WebSocket ping came.
-    heard: Duration,
-    ping: Option<Ping>,
+    pulse: Pulse,
     subs: HashMap<SubId, WatchKey>,
     /// The `watch…` calls that timed out. Their answers can still come, each with a subscription nobody wants.
     late_watches: HashSet<CallId>,
@@ -147,6 +148,8 @@ pub(crate) struct Connection {
     calls: BTreeMap<CallId, Pending>,
     watches: BTreeMap<WatchKey, Watched>,
     link: Option<Link>,
+    /// The last connection counted as dead soon, so give the next one more time.
+    patient: bool,
     /// Frames for the socket.
     pub(crate) outbox: VecDeque<String>,
 }
@@ -159,6 +162,7 @@ impl Connection {
             calls: BTreeMap::new(),
             watches: BTreeMap::new(),
             link: None,
+            patient: false,
             outbox: VecDeque::new(),
         }
     }
@@ -168,8 +172,11 @@ impl Connection {
         let clock = parse(&hello.now).and_then(|time| time.checked_sub(time::Duration::try_from(now).ok()?));
         let mut link = Link {
             limits: hello.limits,
-            heard: now,
-            ping: None,
+            pulse: Pulse::new(
+                timing(hello.limits.ping_interval_ms, Duration::from_secs(1)),
+                now,
+                std::mem::take(&mut self.patient),
+            ),
             subs: HashMap::new(),
             late_watches: HashSet::new(),
             clock,
@@ -181,7 +188,7 @@ impl Connection {
             link.refresh_at = expires.and_then(|at| link.refresh_time(at, now, &self.timings));
         }
         self.link = Some(link);
-        self.send_calls();
+        self.send_calls(now);
         let keys: Vec<WatchKey> = self.watches.keys().copied().collect();
         for key in keys {
             self.start_watch(key, now);
@@ -214,7 +221,7 @@ impl Connection {
     /// Something came from the server.
     pub(crate) fn heard(&mut self, now: Duration) {
         if let Some(link) = &mut self.link {
-            link.heard = now;
+            link.pulse.heard(now);
         }
     }
 
@@ -245,24 +252,23 @@ impl Connection {
 
     /// Does what is due. An error means the server went silent.
     pub(crate) fn tick(&mut self, now: Duration) -> Result<(), Broken> {
-        let silent = self.time_out_calls(now);
-        if silent {
+        self.time_out_calls(now);
+        let waiting = self.waiting();
+        let due = self.link.as_ref().and_then(|link| link.pulse.due(now, waiting));
+        if due == Some(Due::Dead) {
+            self.patient = self.link.as_ref().is_some_and(|link| link.pulse.hurried());
             return Err(Broken);
         }
         self.retry_watches(now);
-        if self
-            .link
-            .as_ref()
-            .is_some_and(|link| link.ping_at().is_some_and(|at| at <= now))
-        {
-            self.ping(now);
+        if due == Some(Due::Ping) {
+            self.ping(now, waiting);
         }
         Ok(())
     }
 
     /// When [`tick`](Self::tick) next has something to do.
     pub(crate) fn deadline(&self) -> Option<Duration> {
-        let quiet = self.link.as_ref().and_then(Link::ping_at);
+        let quiet = self.link.as_ref().map(|link| link.pulse.due_at(self.waiting()));
         let calls = self.calls.values().map(|call| call.deadline);
         let retries = self.watches.values().filter_map(|watched| watched.retry_at);
         let refresh = self.link.as_ref().and_then(|link| link.refresh_at);
@@ -286,24 +292,6 @@ impl Connection {
 }
 
 impl Link {
-    /// How often the server pings, which is also how long an answer to our `ping` may take.
-    fn ping_interval(&self) -> Duration {
-        timing(self.limits.ping_interval_ms, Duration::from_secs(1))
-    }
-
-    /// When to call `ping`, if nothing comes before: a quarter past the server's own ping. While a ping waits for its
-    /// answer, that call's deadline counts.
-    fn ping_at(&self) -> Option<Duration> {
-        self.ping
-            .is_none()
-            .then(|| self.heard + self.ping_interval().mul_f64(1.25))
-    }
-
-    /// The time for the `ping`'s answer is up. Returns whether something else came since: then the server is there.
-    fn heard_since_ping(&mut self) -> bool {
-        self.ping.take().is_some_and(|ping| self.heard > ping.sent)
-    }
-
     /// When to refresh a token that ends at `expires`: `refresh_before` earlier, or halfway for a short-lived one.
     fn refresh_time(&self, expires: &Time, now: Duration, timings: &Timings) -> Option<Duration> {
         let end = Duration::try_from(parse(expires)? - self.clock?).ok()?;

@@ -25,6 +25,8 @@ use serde_json::{Map, Value};
 use crate::agents::AgentStatus;
 use crate::machines::Machine;
 use crate::rows::{Org, Project};
+use crate::schedules::Schedule;
+use crate::shared_memory::NotePlace;
 
 /// One scenario file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,15 +108,35 @@ pub struct Setup {
     /// The person's cloud machines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub machines: Vec<Machine>,
+    /// The schedules of the engine's computer, for a fake: a real engine makes its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<SetupSchedule>,
     /// The agents of the server.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<AgentStatus>,
+    /// The notes that agents saved on the person's computer, oldest first. Absent: shared memory was never on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<Vec<SetupNote>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<SetupStart>,
     /// The server is a computer's engine, with remote control on, and it opened the connection itself. The scenario is
     /// Gateway. `token` stays the one that apps on the computer use.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub connects_out: bool,
+}
+
+/// A schedule and its prompt.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupSchedule {
+    pub schedule: Schedule,
+    pub prompt: String,
+}
+
+/// A note that Claude Code saved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupNote {
+    pub text: String,
+    pub place: NotePlace,
 }
 
 /// What new sessions follow. A start's field comes from the intent, then the project, then the person. Fields have
@@ -277,6 +299,7 @@ pub enum Step {
     /// `base64`), and `{session, exit: {terminal, exitCode}}` ends a terminal. `{session, ui: {id, feature, command,
     /// args, summary, waitMs}}` is a tool that asks an app, and waits that long. `{computer: {machine, online}}`
     /// connects or drops a person's computer, and `{computer: {machine, off: true}}` turns its remote control off.
+    /// `{note: {text, was?}}` is an agent that saves a note for every project, or puts `text` in the one that has `was`.
     Emit(Value),
     /// The engine streams text: `{session, delta}`.
     EmitDelta(Value),
@@ -534,7 +557,12 @@ pub async fn play(scenario: &Scenario, target: &mut impl AsyncTarget) -> Result<
         match step {
             Step::Send(frame) => target.send(substitute(frame, &vars)).await,
             Step::Expect(expected) => match target.receive().await {
-                Received::Frame(frame) => matches(&substitute(expected, &vars), &frame, &mut vars).map_err(fail)?,
+                Received::Frame(frame) => {
+                    // A refusal says why, which the place of the mismatch does not.
+                    let refused = frame.get("error").map(|error| format!(". The server said {error}"));
+                    matches(&substitute(expected, &vars), &frame, &mut vars)
+                        .map_err(|at| fail(at + &refused.unwrap_or_default()))?;
+                }
                 other => return Err(fail(format!("expected {expected}, got {other:?}"))),
             },
             Step::ExpectClose(code) => loop {
@@ -623,6 +651,12 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "52-agent-accounts",
     "58-last-turn",
     "59-fork",
+    "60-merge-back",
+    "61-merge-back-owner-only",
+    "62-merge-back-third-party",
+    "63-rewind-with-files",
+    "64-rewind-with-files-owner-only",
+    "66-steer",
     "computer/01-connects-out",
     "computer/02-offline",
     "computer/03-waiting-message",
@@ -635,11 +669,17 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "engine/05-list-folders",
     "engine/06-watch-projects",
     "engine/07-clone-project",
+    "engine/08-engine-settings",
+    "engine/09-schedules",
+    "engine/10-mcp-servers",
+    "engine/11-shared-memory",
+    "engine/12-custom-agents",
     "start/01-resolve",
     "start/02-refused",
     "start/03-narrowed",
     "start/04-create",
     "start/05-no-project",
+    "start/06-plan-account",
     "terminals/01-shell",
     "terminals/02-resume",
     "terminals/03-kept-bytes",

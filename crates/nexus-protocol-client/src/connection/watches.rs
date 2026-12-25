@@ -252,7 +252,9 @@ impl Subject {
             Subject::Projects { .. } => ("watchProjects", Map::new()),
             Subject::Machines { .. } => ("watchMachines", Map::new()),
             Subject::PullRequests { .. } => ("watchPullRequests", Map::new()),
+            Subject::Schedules { .. } => ("watchSchedules", Map::new()),
             Subject::Agents { args, .. } => ("watchAgents", object(json!(args))),
+            Subject::SharedMemory { .. } => ("watchSharedMemory", Map::new()),
             Subject::Changes { args, .. } => ("watchSessionChanges", object(json!(args))),
             Subject::Terminal {
                 session,
@@ -274,7 +276,9 @@ impl Subject {
             Subject::Projects { items } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Machines { items } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::PullRequests { items } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::Schedules { items } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Agents { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::SharedMemory { items } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Changes { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Terminal { after, items, .. } => items.send(WatchItem::Started {
                 after: Seq(after.0),
@@ -291,7 +295,9 @@ impl Subject {
             Subject::Projects { items } => items.send(WatchItem::Ended(error)),
             Subject::Machines { items } => items.send(WatchItem::Ended(error)),
             Subject::PullRequests { items } => items.send(WatchItem::Ended(error)),
+            Subject::Schedules { items } => items.send(WatchItem::Ended(error)),
             Subject::Agents { items, .. } => items.send(WatchItem::Ended(error)),
+            Subject::SharedMemory { items } => items.send(WatchItem::Ended(error)),
             Subject::Changes { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::Terminal { items, .. } => items.send(WatchItem::Ended(error)),
         }
@@ -327,7 +333,9 @@ impl Subject {
                 "pullRequestNews" => pass(items, push.payload, bytes, PullRequestPush::News),
                 _ => list_push_as(items, "pullRequestsChanged", push, bytes, PullRequestPush::Changed),
             },
+            Subject::Schedules { items } => list_push(items, "schedulesChanged", push, bytes),
             Subject::Agents { items, .. } => list_push(items, "agentsChanged", push, bytes),
+            Subject::SharedMemory { items } => list_push(items, "sharedMemoryChanged", push, bytes),
             Subject::Changes { items, .. } => list_push(items, "sessionChanges", push, bytes),
             Subject::Terminal { after, items, .. } => terminal_push(after, items, push, bytes),
         }
@@ -342,7 +350,9 @@ impl Subject {
             Subject::Projects { items } => items.behind(),
             Subject::Machines { items } => items.behind(),
             Subject::PullRequests { items } => items.behind(),
+            Subject::Schedules { items } => items.behind(),
             Subject::Agents { items, .. } => items.behind(),
+            Subject::SharedMemory { items } => items.behind(),
             Subject::Changes { items, .. } => items.behind(),
             Subject::Terminal { items, .. } => items.behind(),
         }

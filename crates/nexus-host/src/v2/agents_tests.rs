@@ -8,6 +8,7 @@ use std::time::Duration;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use nexus_client::local_agents::{self, LocalAgent};
 use nexus_desktop_core::settings::Settings;
+use nexus_desktop_core::settings_file::SettingsFile;
 use nexus_protocol::conformance::{AsyncTarget, Received};
 use nexus_workbench::agent_login::{Command, Event, Runner};
 use nexus_workbench::event::SessionAgent;
@@ -17,7 +18,6 @@ use serde_json::{Value, json};
 use super::agents::{Agents, Ask, Login, Programs, Reading};
 use super::conformance_tests::{Host, on_a_still_clock};
 use super::watch_tests::{call, frame, made};
-use crate::pull_watch::WatchSettings;
 use crate::server::{Peer, Server};
 
 fn local(agent: SessionAgent, login: Option<local_agents::Login>) -> LocalAgent {
@@ -69,6 +69,8 @@ pub(super) struct Started {
 #[derive(Default)]
 pub(super) struct Played {
     missing: bool,
+    /// Claude Code is here too, on its plan.
+    pub(super) claude: bool,
     plans: Vec<PlanUsage>,
     asked: Vec<Ask>,
     pub(super) folder: Option<PathBuf>,
@@ -82,29 +84,43 @@ pub(super) struct Played {
     pub(super) reset: Option<Result<ResetOutcome, String>>,
 }
 
-/// The person's settings, in memory.
-#[derive(Default)]
-pub(super) struct Kept(pub(super) Mutex<Settings>);
+/// The person's settings, in a file of this test.
+pub(super) struct Kept {
+    file: SettingsFile,
+    _folder: tempfile::TempDir,
+}
 
-impl WatchSettings for Kept {
-    fn load(&self) -> Settings {
-        self.0.lock().expect("settings").clone()
-    }
-
-    fn update(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<Settings, String> {
-        let mut settings = self.0.lock().expect("settings");
-        change(&mut settings);
-        Ok(settings.clone())
+impl Default for Kept {
+    fn default() -> Kept {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("settings.json");
+        Kept {
+            file: SettingsFile { path },
+            _folder: folder,
+        }
     }
 }
 
-/// What Codex answers next, and what it was asked. No other agent is here.
+impl Kept {
+    /// The settings as another app reads them now.
+    pub(super) fn load(&self) -> Settings {
+        self.file.load()
+    }
+}
+
+/// What Codex answers next, and what it was asked. No other agent is here, unless `claude` says so.
 #[derive(Clone, Default)]
 pub(super) struct Codex(pub(super) Arc<Mutex<Played>>);
 
 impl Programs for Codex {
     fn read(&self, _: &Server, agent: SessionAgent, ask: Ask) -> Reading {
         let mut played = self.0.lock().expect("the stand-in");
+        if agent == SessionAgent::Claude && played.claude {
+            return Reading {
+                local: local(agent, Some(local_agents::Login::Plan)),
+                plans: Vec::new(),
+            };
+        }
         if agent != SessionAgent::Codex || played.missing {
             return missing(agent);
         }
@@ -144,9 +160,9 @@ impl Programs for Codex {
         played.reset.take().unwrap_or(Ok(ResetOutcome::Reset))
     }
 
-    fn settings(&self) -> Option<Arc<dyn WatchSettings>> {
+    fn settings(&self) -> Option<SettingsFile> {
         let kept = self.0.lock().expect("the stand-in").settings.clone();
-        kept.map(|kept| kept as Arc<dyn WatchSettings>)
+        kept.map(|kept| kept.file.clone())
     }
 
     fn has_browser(&self, _: &Server) -> bool {

@@ -1248,8 +1248,11 @@ export type WbEvent =
    * changed. The turns between it and this event are reverted: the agent no longer has them, and they can't be reverted to.
    */
   | { kind: "revert"; turn: number; files: number }
-  /** Start again before this user message, preserving the files and the dimmed history. */
-  | { kind: "rewind"; before: number }
+  /**
+   * Start again before this user message, preserving the dimmed history. `files`: how many went back too, as they were
+   * when the last turn before that message ended. Absent: they stayed as they were.
+   */
+  | { kind: "rewind"; before: number; files?: number }
   /**
    * Something the app says about the session ("Stopped when Nexus quit", "Agent stopped after 30 idle minutes").
    * `noticeKind` says what it means: decide by it, never by `text`, which may change. Absent: it only says something,
@@ -1263,7 +1266,8 @@ export type WbEvent =
   | ({ kind: "receipt" } & Receipt)
   /** The session's mode changed; it applies to this session alone. Label `mode` in your own words, or show `text`. */
   | { kind: "modeChanged"; agent: Agent; mode: PermissionMode; text: string }
-  | { kind: "error"; text: string; detail: string | null };
+  /** `code` says why, as a stable word: `agent_sandbox_unavailable`. Absent: `text` says it all. */
+  | { kind: "error"; text: string; detail: string | null; code?: string };
 
 /**
  * What a `notice` means. A reader skips a `type` it does not know, and shows the notice's `text`.
