@@ -31,6 +31,9 @@ pub(super) struct Watched {
     pub(super) retry_at: Option<Duration>,
 }
 
+/// The waits for the engine's sign-in grow no more after this many tries: up to 4 s with the usual limits.
+const SIGN_IN_TRIES: u32 = 3;
+
 /// What a push means for its subscription.
 enum Then {
     GoOn,
@@ -193,6 +196,11 @@ impl Connection {
         if matches!(error.kind, ErrorType::RateLimit | ErrorType::ServerError) || error.code == "host_offline" {
             let wait = retry_after(&error).unwrap_or(self.waits().base).min(LONGEST);
             return self.watch_later(key, Some(wait), now);
+        }
+        if error.code == "engine_signed_out" {
+            // The engine does not know yet whose sessions it shows. It says nothing when it does, so ask often.
+            watched.tries = watched.tries.min(SIGN_IN_TRIES);
+            return self.watch_later(key, Some(self.waits().base), now);
         }
         self.remove_watch(key, error);
     }

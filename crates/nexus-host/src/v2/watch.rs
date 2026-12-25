@@ -124,6 +124,9 @@ pub(super) fn is_watch(name: &str) -> bool {
 pub(super) struct Pushes {
     pub(super) sub: SubId,
     outbox: mpsc::Sender<Out>,
+    client: Arc<Client>,
+    /// Whether the service was signed out when the call came.
+    signed_out: bool,
 }
 
 /// The client left, or the subscription ended.
@@ -131,6 +134,7 @@ pub(super) struct Over;
 
 impl Pushes {
     pub(super) async fn answer(&self, id: u64, answer: Answer) -> Result<(), Over> {
+        let answer = self.client.as_known(self.signed_out, answer);
         let ends = answer.is_err().then_some(self.sub);
         let frame = super::answered(id, answer);
         self.outbox.send(Out { frame, ends }).await.map_err(|_| Over)?;
@@ -165,8 +169,13 @@ impl Pushes {
 
 /// Answers a watch call, then runs its subscription until it ends or the client leaves.
 pub(super) async fn run(client: Arc<Client>, call: Call, sub: SubId, outbox: mpsc::Sender<Out>) {
-    let pushes = Pushes { sub, outbox };
     client.knows_whose(&call.call).await;
+    let pushes = Pushes {
+        sub,
+        outbox,
+        client: client.clone(),
+        signed_out: client.signed_out(),
+    };
     // Before the first read, so nothing that moves after it is missed.
     let moves = client.server.hub.moves();
     let _over = if call.call == ops::WatchSession::INFO.name {

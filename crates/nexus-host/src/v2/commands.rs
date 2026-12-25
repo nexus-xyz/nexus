@@ -435,12 +435,17 @@ fn key(call: &Call) -> Answer<String> {
 }
 
 /// An app corrects a call that got `invalid_request`, and tries again after a fault of the host's, or once the person's
-/// own agents can run: each runs anew with the same key. So does a change of a shared note that was another one then:
+/// own agents can run, or once the service has its sign-in: each runs anew with the same key. So does a change of a shared note that was another one then:
 /// its refusal has the text of the note, and is in no kept answer.
 fn is_first_answer(error: &ErrorObject) -> bool {
     !matches!(
         error.code.as_str(),
-        "invalid_request" | "server_error" | "custom_agents_unavailable" | "note_changed" | "shared_memory_off"
+        "invalid_request"
+            | "server_error"
+            | "custom_agents_unavailable"
+            | "engine_signed_out"
+            | "note_changed"
+            | "shared_memory_off"
     )
 }
 
@@ -500,7 +505,9 @@ impl Client {
             args.remove("notes");
         }
         let run = async {
+            let signed_out = self.signed_out();
             let answer = boxed(|| self.run(call)).await;
+            let answer = self.as_known(signed_out, answer);
             let keep = answer.as_ref().err().is_none_or(is_first_answer);
             (kept(answer), keep)
         };

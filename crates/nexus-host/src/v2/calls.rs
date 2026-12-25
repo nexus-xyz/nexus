@@ -91,10 +91,28 @@ impl Client {
         }
     }
 
+    /// Whether this is the service on a person's computer, with no organization now. A new sign-in reaches the host
+    /// first and the sessions a moment later.
+    pub(super) fn signed_out(&self) -> bool {
+        let local = self.server.local.as_ref();
+        local.is_some_and(|host| host.session_scope().is_local() || self.workbench().scope().is_local())
+    }
+
+    /// `answer` to a call that began while the service was signed out, or not (`began_signed_out`). A signed-out service
+    /// cannot tell a session of an organization from one that does not exist, so it says that of both.
+    pub(super) fn as_known<T>(&self, began_signed_out: bool, answer: Answer<T>) -> Answer<T> {
+        answer.map_err(|error| {
+            if error.code != "session_not_found" || !(began_signed_out || self.signed_out()) {
+                return error;
+            }
+            let message = "This Nexus host has no sign-in now, so it cannot tell whether it has this session.";
+            ErrorObject::new("engine_signed_out", message).with_param("session")
+        })
+    }
+
     /// A service nobody signed in belongs to the computer's own user, who does not come through Gateway.
     pub(super) fn reachable(&self) -> Answer<()> {
-        let local = self.server.local.as_ref();
-        if self.peer == Peer::Relayed && local.is_some_and(|host| host.session_scope().is_local()) {
+        if self.peer == Peer::Relayed && self.signed_out() {
             return Err(ErrorObject::new(
                 "engine_signed_out",
                 "Only an app on this computer can use the signed-out service.",
@@ -106,6 +124,12 @@ impl Client {
     pub(super) async fn answer(&self, call: Call) -> Answer {
         self.knows_whose(&call.call).await;
         self.reachable()?;
+        let signed_out = self.signed_out();
+        let answer = nexus_task::boxed(|| self.read_call(call)).await;
+        self.as_known(signed_out, answer)
+    }
+
+    async fn read_call(&self, call: Call) -> Answer {
         if let Some(answer) = self.on_own_session(&call).await {
             return answer;
         }
