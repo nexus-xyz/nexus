@@ -17,7 +17,7 @@ This folder makes Nexus Desktop's Linux packages. It is for whoever releases the
 - The .deb, .rpm and AUR packages depend on `bubblewrap`.
   With `NEXUS_DESKTOP_AGENT_SANDBOX` on, Desktop stops the launch if bubblewrap cannot start a sandbox.
   The sandbox needs its own process namespace and `/proc`.
-- The AppImage and the tarball cannot install packages. Their users install bubblewrap themselves: `sudo apt install bubblewrap`, `sudo dnf install bubblewrap`, `sudo zypper install bubblewrap` or `sudo pacman -S bubblewrap`. The AppImage does not bundle `bwrap`: on Ubuntu 26.04 only the distribution's `bwrap` may make user namespaces, through its AppArmor profile. Ubuntu 24.04 has that profile in its `apparmor-profiles` package, turned off. Desktop's message says how to turn it on.
+- The AppImage and the tarball cannot install packages. Their users install bubblewrap themselves: `sudo apt install bubblewrap`, `sudo dnf install bubblewrap`, `sudo zypper install bubblewrap` or `sudo pacman -S bubblewrap`. The AppImage does not bundle `bwrap`: on Ubuntu 24.04 and later only the distribution's `bwrap` may make user namespaces, through its AppArmor rule.
 
 Desktop tries these bubblewrap locations in order and uses the first that starts the sandbox.
 
