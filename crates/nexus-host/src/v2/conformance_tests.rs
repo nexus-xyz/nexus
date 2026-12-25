@@ -406,11 +406,16 @@ impl Host {
         }
     }
 
+    /// The settings that the person's apps share.
+    pub(super) fn settings_file(&self) -> SettingsFile {
+        SettingsFile {
+            path: self.root.path().join("settings.json"),
+        }
+    }
+
     /// Gives the service the settings that the person's apps share. Answers their file.
     pub(super) fn keeps_settings(&self, policy: fn() -> nexus_desktop_core::policy::Policy) -> SettingsFile {
-        let file = SettingsFile {
-            path: self.root.path().join("settings.json"),
-        };
+        let file = self.settings_file();
         let settings = EngineSettings::new(file.clone(), self.root.path().to_path_buf()).with_policy(policy);
         self.server.local.as_ref().expect("the service").set_settings(settings);
         file
@@ -419,9 +424,7 @@ impl Host {
     /// Gives the service the list of MCP servers in the shared settings. Answers their file, and the store of the
     /// values.
     pub(super) fn keeps_servers(&self) -> (SettingsFile, nexus_desktop_core::secrets::Vault) {
-        let file = SettingsFile {
-            path: self.root.path().join("settings.json"),
-        };
+        let file = self.settings_file();
         let vault = nexus_desktop_core::secrets::Vault::Memory(Default::default());
         let own = crate::own_mcp::OwnServers::new(file.clone(), vault.clone());
         self.server.local.as_ref().expect("the service").set_own_servers(own);
