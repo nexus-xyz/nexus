@@ -200,6 +200,7 @@ pub mod session_choice;
 pub use nexus_session_types::session_name;
 pub mod session_commands;
 pub mod session_feed;
+mod session_marks;
 pub mod session_notices;
 pub mod session_pulls;
 pub mod session_results;
@@ -1531,6 +1532,8 @@ impl LiveState {
 
 struct Live {
     partial: Mutex<stream_snapshot::Partial>,
+    /// The prompts that wait and the turn under way. Locked as `partial` is: last, and it takes no other lock.
+    marks: Mutex<session_marks::Marks>,
     /// The shell commands of this run that may open a pull request, until their results come (created_pulls.rs).
     created: Mutex<created_pulls::Commands>,
     identity: Option<String>,
@@ -1573,6 +1576,10 @@ impl Live {
 
     fn state(&self) -> MutexGuard<'_, LiveState> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn marks(&self) -> MutexGuard<'_, session_marks::Marks> {
+        self.marks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn turn_order(&self) -> MutexGuard<'_, ()> {
@@ -2958,6 +2965,7 @@ impl Workbench {
         let mut created = created_pulls::Found::default();
         if let Some(live) = live {
             live.partial.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
+            live.marks().event(&stored);
             created = live.created.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
         }
         drop(lives);
@@ -3001,6 +3009,7 @@ impl Workbench {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .event(&event.event);
+                live.marks().event(event);
             }
         }
         drop(lives);
@@ -6554,6 +6563,7 @@ impl Workbench {
         let (exited_tx, exited) = watch::channel(false);
         let live = Arc::new(Live {
             partial: Mutex::default(),
+            marks: Mutex::default(),
             created: Mutex::default(),
             identity: self.inner.host.session_choice_identity(),
             agent,

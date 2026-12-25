@@ -28,9 +28,28 @@ pub(crate) fn opened(event: &WbEvent, has_parent: bool) -> Option<OpenPrompt> {
     Some(prompt)
 }
 
-pub(crate) fn read(reader: &Reader, thread_id: &str) -> Result<Vec<OpenPrompt>> {
+/// The prompts that the events `seqs` opened, in that order. It reads no other event.
+pub(crate) fn opened_at(reader: &Reader, thread_id: &str, seqs: &[i64]) -> Result<Vec<OpenPrompt>> {
+    if seqs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let has_parent = has_parent(reader, thread_id)?;
+    let mut open = Vec::new();
+    for seq in seqs {
+        let stored = reader.events_from(thread_id, seq - 1, 1)?;
+        open.extend(stored.iter().filter_map(|stored| opened(&stored.event, has_parent)));
+    }
+    Ok(open)
+}
+
+fn has_parent(reader: &Reader, thread_id: &str) -> Result<bool> {
     let thread = reader.thread(thread_id)?;
-    let has_parent = thread.is_some_and(|record| record.summary.parent_thread_id.is_some());
+    Ok(thread.is_some_and(|record| record.summary.parent_thread_id.is_some()))
+}
+
+/// Reads the whole log.
+pub(crate) fn read(reader: &Reader, thread_id: &str) -> Result<Vec<OpenPrompt>> {
+    let has_parent = has_parent(reader, thread_id)?;
     let mut open: Vec<OpenPrompt> = Vec::new();
     for stored in reader.events_of_kinds(thread_id, &["approval", "approvalResolved"], 0, i64::MAX)? {
         match &stored.event {

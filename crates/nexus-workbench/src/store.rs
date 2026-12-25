@@ -642,6 +642,12 @@ impl Reader {
         self.with(read)
     }
 
+    /// Every connection that reads now have used, for a test that counts what they do.
+    #[cfg(test)]
+    pub(crate) fn idle_dbs(&self) -> std::sync::MutexGuard<'_, Vec<Connection>> {
+        self.idle.lock().expect("the connections")
+    }
+
     /// The side chats of session `session_id`, oldest first (side_chat.rs).
     pub fn side_chats(&self, session_id: &str) -> Result<Vec<ThreadRecord>> {
         self.with(|db| {

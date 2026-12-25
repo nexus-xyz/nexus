@@ -267,6 +267,13 @@ pub(crate) fn read_page(
     if after > head {
         return Err(PageError::Ahead(head));
     }
+    // A watch asks this before each piece of streamed text. The turn before an empty page is a search for nothing.
+    if after == head {
+        return Ok(ListSessionEventsAnswer {
+            events: Vec::new(),
+            head: Seq(head.unsigned_abs()),
+        });
+    }
     let events = reader.events_from(thread_id, after, size.events)?;
     let mark = reader.turn_mark(thread_id, after)?;
     let failure = failure_after(reader, thread_id, mark.as_ref(), after)?;
@@ -318,18 +325,15 @@ fn turn_started(event: &WbEvent) -> Option<String> {
     }
 }
 
-/// The turn under way in session `thread_id`, if any.
-pub(crate) fn current_turn(reader: &Reader, thread_id: &str) -> Result<Option<Turn>> {
-    let Some(mark) = reader.turn_mark(thread_id, i64::MAX)? else {
-        return Ok(None);
-    };
-    Ok(turn_started(&mark.event).map(|id| Turn {
+/// The turn under way after `mark`, an event that started or ended one.
+pub(crate) fn turn_of(mark: &event::StoredEvent) -> Option<Turn> {
+    turn_started(&mark.event).map(|id| Turn {
         id,
         state: TurnState::Running,
         started_at: Some(wire_time(mark.at)),
         ended_at: None,
         result: None,
-    }))
+    })
 }
 
 impl Workbench {
@@ -351,10 +355,25 @@ impl Workbench {
     /// The prompts of a session an answer can still reach. With no agent and no turn, none can.
     pub(crate) fn answerable_prompts(&self, record: &ThreadRecord) -> Result<Vec<OpenPrompt>> {
         let id = &record.summary.id;
-        if !record.summary.status.busy() && self.live(id).is_none() {
-            return Ok(Vec::new());
+        if let Some(live) = self.live(id) {
+            let seqs = live.marks().prompts();
+            return open_prompts::opened_at(self.reader(), id, &seqs);
         }
-        open_prompts::read(self.reader(), id)
+        match record.summary.status.busy() {
+            // Another process runs its agent. Only the log says what that one asked.
+            true => open_prompts::read(self.reader(), id),
+            false => Ok(Vec::new()),
+        }
+    }
+
+    /// The turn under way in a session, if any.
+    pub(crate) fn current_turn(&self, record: &ThreadRecord) -> Result<Option<Turn>> {
+        let id = &record.summary.id;
+        if let Some(turn) = self.live(id).and_then(|live| live.marks().turn()) {
+            return Ok(turn);
+        }
+        let mark = self.reader().turn_mark(id, i64::MAX)?;
+        Ok(mark.as_ref().and_then(turn_of))
     }
 
     fn around(&self, record: &ThreadRecord, open_prompts: usize, queued: usize) -> Result<Around> {
@@ -470,10 +489,11 @@ impl Workbench {
         let queued = self.reader().owed_counts()?.get(thread_id).copied().unwrap_or_default();
         let around = self.around(&record, prompts.len(), queued)?;
         let no_projects = self.no_project_ids()?;
+        let turn = self.current_turn(&record)?;
         Ok(Some(GetSessionAnswer {
             row: row(record, around, place, &no_projects),
             prompts,
-            turn: current_turn(self.reader(), thread_id)?,
+            turn,
             requests: Some(asks.requests),
             actions: Some(asks.actions),
         }))
