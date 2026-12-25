@@ -711,7 +711,7 @@ pub fn trust_notice(text: &str) -> Option<TrustNotice> {
 pub const OPENCODE_PROJECT_CONFIG_OFF: &str = "OPENCODE_DISABLE_PROJECT_CONFIG";
 
 /// The variable that keeps OpenCode from loading skills out of `.claude/skills` and `.agents/skills`, the project's and
-/// the person's. `harness::opencode::keep_own_skills` brings the person's back.
+/// the person's. `harness::opencode_skills` brings the person's back.
 pub(crate) const OPENCODE_EXTERNAL_SKILLS_OFF: &str = "OPENCODE_DISABLE_EXTERNAL_SKILLS";
 
 /// Whether a launch at `place` keeps the limit, and the notice its session gets once (`events` already holds it: not

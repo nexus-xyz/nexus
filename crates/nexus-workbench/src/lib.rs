@@ -6989,7 +6989,7 @@ impl Workbench {
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode && !trust.env.is_empty() {
             let roots = self.inner.host.opencode_config_roots(&launch.spawn.env);
-            harness::opencode::keep_own_skills(&mut launch.spawn, &roots);
+            harness::opencode_skills::keep_own(&mut launch.spawn, std::path::Path::new(&project.path), &roots);
         }
         launch.spawn.env.extend(trust.env);
         let mut local_run = launch.local_run.take().map(|id| LocalRun {
