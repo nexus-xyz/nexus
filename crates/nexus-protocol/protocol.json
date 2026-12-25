@@ -1728,7 +1728,25 @@
         "$ref": "#/$defs/SignInEngineArgs"
       },
       "answer": {
+        "$ref": "#/$defs/SignInAnswer"
+      }
+    },
+    {
+      "name": "signOutEngine",
+      "summary": "Signs the local engine out, and forgets the sign-in that it kept.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "keepSignIn",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
         "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/SignInAnswer"
       }
     },
     {
@@ -2612,6 +2630,11 @@
       "code": "engine_signed_out",
       "type": "authentication_error",
       "meaning": "The local engine has no sign-in."
+    },
+    {
+      "code": "other_gateway",
+      "type": "invalid_request_error",
+      "meaning": "The local engine was started for another Gateway. Nothing changed."
     },
     {
       "code": "access_revoked",
@@ -5526,6 +5549,8 @@
         "messageDelivery",
         "sharedMemory",
         "startNotes",
+        "keepSignIn",
+        "fixedGateway",
         "queueHeldBy"
       ],
       "x-nexus-open": true
@@ -12827,6 +12852,19 @@
         "idempotencyKey"
       ]
     },
+    "SignInAnswer": {
+      "type": "object",
+      "properties": {
+        "storeError": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the store did not do, for the person. Absent: everything was done. The call itself had its effect."
+        }
+      },
+      "description": "What the computer's credential store did with a sign-in."
+    },
     "SignInEngineArgs": {
       "type": "object",
       "properties": {
@@ -12836,11 +12874,15 @@
         },
         "token": {
           "type": "string",
-          "description": "The person's Gateway token. The engine keeps it in memory only."
+          "description": "The person's Gateway token. The engine keeps it in memory only, unless `keep` is true."
         },
         "org": {
           "type": "string",
           "description": "The organization's slug, or its id when it has no slug. New sessions belong to it."
+        },
+        "keep": {
+          "type": "boolean",
+          "description": "The engine also saves the sign-in in the computer's credential store, and signs in with it when it starts.\nIt then forgets an earlier one, as it does with every sign-in. Only for a server with the `keepSignIn` feature."
         }
       },
       "required": [

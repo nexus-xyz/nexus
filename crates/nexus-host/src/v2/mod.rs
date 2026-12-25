@@ -74,6 +74,7 @@ mod session_facts_tests;
 mod shared_memory;
 #[cfg(test)]
 mod shared_memory_tests;
+mod sign_in;
 #[cfg(test)]
 mod sign_in_tests;
 mod terminals;
@@ -294,6 +295,12 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     if mcp_servers::offered(server, peer).is_some() {
         ours.features.push(Feature::McpServers);
     }
+    if sign_in::offered(server, peer) {
+        ours.features.push(Feature::KeepSignIn);
+    }
+    if sign_in::has_fixed_gateway(server, peer) {
+        ours.features.push(Feature::FixedGateway);
+    }
     if agents::offered(server, peer) {
         ours.features.push(Feature::AgentAccounts);
     }
@@ -385,12 +392,16 @@ pub(crate) async fn serve<Si, St>(
             return;
         }
     };
-    if sink.send(text(&ServerFrame::Hello { hello: ours })).await.is_err() {
-        return;
-    }
+    // Before the answer: an app that has it is connected, so from then on an agent's calls are for it. A request that
+    // comes now waits in `requests`, and goes out after the hello.
     let (joined, mut requests) = server.hub.v2.joins(offers.clone());
     let _joined = joined;
     let _shows_reviews = custom_agents::joins(&server, peer, &offers);
+    let quiet = Duration::from_millis(limits.quiet_timeout_ms.into());
+    let welcomed = sink.send(text(&ServerFrame::Hello { hello: ours }));
+    if !matches!(tokio::time::timeout(quiet, welcomed).await, Ok(Ok(()))) {
+        return;
+    }
     let (outbox, mut waiting) = mpsc::channel::<Out>(OUTBOX);
     let mut watches = watch::Watches::new(limits.subscriptions);
     let mut lanes = commands::Lanes::default();
@@ -410,7 +421,6 @@ pub(crate) async fn serve<Si, St>(
     };
     let every = Duration::from_millis(limits.ping_interval_ms.into());
     let mut pings = tokio::time::interval_at(Instant::now() + every, every);
-    let quiet = Duration::from_millis(limits.quiet_timeout_ms.into());
     let silence = tokio::time::sleep(quiet);
     tokio::pin!(silence);
     loop {

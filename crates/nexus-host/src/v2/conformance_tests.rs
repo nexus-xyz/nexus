@@ -80,6 +80,8 @@ const SKIPPED: &[(&str, &str)] = &[
     ),
     ("pull-request-owner-only", GUEST),
     ("pull-request-third-party", GUEST),
+    ("pull-request-watch-owner-only", GUEST),
+    ("pull-request-watch-third-party", GUEST),
     (
         "account",
         "this host has no list of the person's organizations and projects",
@@ -89,6 +91,7 @@ const SKIPPED: &[(&str, &str)] = &[
         "sign-in-engine",
         "a cloud machine signs itself in, and `sign_in_tests.rs` plays the service of a computer",
     ),
+    ("keep-sign-in", "as `sign-in-engine`"),
     (
         "terminal-lagged",
         "a slow app's output waits with the terminal, so no subscription ends",

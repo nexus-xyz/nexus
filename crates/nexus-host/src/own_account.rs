@@ -53,6 +53,8 @@ pub trait Source: Send + Sync {
     /// `saved` as the app's hello hands it over, for the organization Gateway named (`GET /v1/tenants/me`). None when
     /// this computer's policy does not allow that organization.
     fn sign_in(&self, saved: &Saved, org: &Org) -> Option<SignInBody>;
+    /// Gateway said that it does not know the token of `saved` ([`token_ended`]). Every other refusal can pass.
+    fn ended(&self, _saved: &Saved) {}
     /// Whether this computer's policy lets the service keep whose the sign-in is ([`Memory`]).
     fn may_remember(&self) -> bool {
         true
@@ -164,6 +166,19 @@ pub struct OwnAccount {
     trying: AtomicBool,
     /// Whether the first try to sign in has yet to end.
     first_try: watch::Sender<bool>,
+    /// The sign-in that the service keeps itself, where an app can ask it to.
+    kept: std::sync::OnceLock<Arc<crate::kept_sign_in::KeptSignIn>>,
+    /// The only Gateway it signs in to, when the app that started the service named one (`--gateway`).
+    gateway: std::sync::OnceLock<String>,
+}
+
+/// Whether both addresses have the same scheme, host and port. An address that does not read is like no other.
+pub(crate) fn same_origin(one: &str, other: &str) -> bool {
+    let origin = |address: &str| {
+        let url = url::Url::parse(address.trim()).ok()?;
+        Some(url.origin()).filter(url::Origin::is_tuple)
+    };
+    origin(one).is_some_and(|one| origin(other) == Some(one))
 }
 
 impl OwnAccount {
@@ -174,6 +189,43 @@ impl OwnAccount {
         *holder = Holder::App;
         self.first_try_ended();
         Ok(())
+    }
+
+    pub(crate) fn set_kept(&self, kept: Arc<crate::kept_sign_in::KeptSignIn>) {
+        let _ = self.kept.set(kept);
+    }
+
+    pub(crate) fn set_gateway(&self, gateway: String) {
+        let _ = self.gateway.set(gateway);
+    }
+
+    /// The Gateway the service was started with, when it signs in to no other.
+    pub(crate) fn gateway(&self) -> Option<&str> {
+        // Called as OnceLock::get: the desktop API inventory reads a method named get as a Gateway call.
+        std::sync::OnceLock::get(&self.gateway).map(String::as_str)
+    }
+
+    /// `Err` says why the service does not sign in at `address`.
+    pub(crate) fn check_gateway(&self, address: &str) -> Result<(), String> {
+        match self.gateway() {
+            Some(own) if !same_origin(own, address) => Err(format!(
+                "This engine works with {own} only. Start it again to use another Gateway."
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn kept(&self) -> Option<&Arc<crate::kept_sign_in::KeptSignIn>> {
+        // Called as OnceLock::get: the desktop API inventory reads a method named get as a Gateway call.
+        std::sync::OnceLock::get(&self.kept)
+    }
+
+    /// An app signs the service out: `clear` ends the sign-in, whoever it came from.
+    pub(crate) fn sign_out(&self, clear: impl FnOnce()) {
+        let mut holder = self.holder.lock().unwrap_or_else(PoisonError::into_inner);
+        clear();
+        *holder = Holder::App;
+        self.first_try_ended();
     }
 
     /// An app connected signed out: `clear` ends the service's own sign-in, if it has one.
@@ -301,12 +353,15 @@ async fn try_sign_in(server: &Server, source: Arc<dyn Source>, memory: Memory) -
     let org = match organization(server, &saved, known.is_none()).await {
         Ok(Some(org)) => org,
         Ok(None) => return Ok(()),
-        Err(error) => {
+        Err(Refused { ended, why }) => {
             if let Some(memory) = &memory {
                 memory.forget();
             }
             server.remembered_is_refused();
-            return Err(error);
+            if ended {
+                blocking(move || source.ended(&saved)).await?;
+            }
+            return Err(why);
         }
     };
     if let Some(memory) = &memory {
@@ -329,6 +384,18 @@ fn refused(error: &Error) -> bool {
     matches!(error, Error::Core(error) if matches!(error.status, 401 | 403))
 }
 
+/// Whether Gateway itself answered that the token signs no one in. A 401 without its code can come from something in
+/// between, such as a proxy that asks for a sign-in of its own.
+fn token_ended(error: &Error) -> bool {
+    matches!(error, Error::Core(error) if error.status == 401 && error.code.as_deref() == Some("invalid_credential"))
+}
+
+/// Why the service cannot sign in with what is saved. `ended`: the sign-in itself is over.
+struct Refused {
+    ended: bool,
+    why: String,
+}
+
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
     nexus_task::spawn_blocking(work)
         .await
@@ -337,7 +404,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 
 /// The organization `saved` is for. None once an app handed the service a sign-in. `once`: it asks one time also then,
 /// for the service to remember.
-async fn organization(server: &Server, saved: &Saved, once: bool) -> Result<Option<Org>, String> {
+async fn organization(server: &Server, saved: &Saved, once: bool) -> Result<Option<Org>, Refused> {
     let client = nexus_client::Client::new(crate::gateway::client_options(
         &saved.gateway,
         Some(saved.token.to_string()),
@@ -347,10 +414,18 @@ async fn organization(server: &Server, saved: &Saved, once: bool) -> Result<Opti
     while std::mem::take(&mut once) || server.local.as_ref().is_some_and(|host| host.own_account().waits()) {
         match client.get(nexus_client::account::TENANT).await {
             Ok(answer) => {
-                let org = Org::from_tenant(&answer).ok_or("Gateway named no organization for it.")?;
+                let org = Org::from_tenant(&answer).ok_or_else(|| Refused {
+                    ended: false,
+                    why: "Gateway named no organization for it.".into(),
+                })?;
                 return Ok(Some(org));
             }
-            Err(error) if refused(&error) => return Err("Gateway refused it. Sign in again in Nexus.".into()),
+            Err(error) if refused(&error) => {
+                return Err(Refused {
+                    ended: token_ended(&error),
+                    why: "Gateway refused it. Sign in again in Nexus.".into(),
+                });
+            }
             Err(_) => {
                 if let Some(host) = &server.local {
                     host.own_account().first_try_ended();
