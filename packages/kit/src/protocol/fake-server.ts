@@ -14,6 +14,7 @@ import { FakeProjects, projectsChange, type Told } from "./fake-projects";
 import { FakeMcpServers } from "./fake-mcp-servers";
 import { type Answer, Refusal } from "./fake-refusal";
 import { FakeAsks } from "./fake-requests";
+import { updateWaitsFor } from "./fake-engine-update";
 import { FakeSchedules, schedulesChange } from "./fake-schedules";
 import { refused, startOf } from "./fake-start";
 import { changeQueue, goOn, isHeld, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
@@ -87,6 +88,7 @@ const INTERNAL = new Set([
   "signInAgent",
   "continueAgentSignIn",
   "changeAgent",
+  "watchEngineUpdate",
   "watchSharedMemory",
   "listNotes",
   "getNote",
@@ -247,6 +249,7 @@ const REQUIRED: Record<string, string[]> = {
   declineCustomAgent: ["request"],
   revokeCustomAgent: ["agent"],
   startCustomAgent: ["agent", "project", "text"],
+  watchEngineUpdate: [],
   watchSharedMemory: [],
   setSharedMemory: ["on"],
   listNotes: [],
@@ -495,6 +498,7 @@ interface Watch {
     | { kind: "machines" }
     | { kind: "schedules"; told: JsonObject[] }
     | { kind: "agents" }
+    | { kind: "engineUpdate"; told: string }
     | { kind: "notes"; told: ToldNotes }
     | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
@@ -812,7 +816,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch", "gitSetup"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch", "gitSetup", "engineUpdate"],
       limits: this.limits,
       now: this.now(),
     };
@@ -995,6 +999,15 @@ export class FakeServer implements Target {
         after.push(() => {
           this.app.watches.set(sub, { session: "", follows: { kind: "agents" }, read: 0 });
           this.sendTo(sub, "agentsChanged", this.agents.list());
+        });
+        return { sub };
+      }
+      case "watchEngineUpdate": {
+        const sub = this.newSub();
+        after.push(() => {
+          const all = updateWaitsFor(this.sessions);
+          this.app.watches.set(sub, { session: "", follows: { kind: "engineUpdate", told: JSON.stringify(all) }, read: 0 });
+          this.sendTo(sub, "engineUpdateChanged", all);
         });
         return { sub };
       }
@@ -1675,6 +1688,7 @@ export class FakeServer implements Target {
     this.sendProjects();
     this.sendSchedules();
     this.sendNotes();
+    this.sendEngineUpdate();
   }
 
   /** The connection is one of the owner's Nexus apps. */
@@ -1714,6 +1728,17 @@ export class FakeServer implements Target {
         const change = notesChange(follows.told, now);
         follows.told = now;
         if (change) this.sendTo(sub, "sharedMemoryChanged", change);
+      }
+    });
+  }
+
+  private sendEngineUpdate(): void {
+    const now = updateWaitsFor(this.sessions);
+    this.each(() => {
+      for (const [sub, { follows }] of [...this.app.watches]) {
+        if (follows.kind !== "engineUpdate" || follows.told === JSON.stringify(now)) continue;
+        follows.told = JSON.stringify(now);
+        this.sendTo(sub, "engineUpdateChanged", now);
       }
     });
   }

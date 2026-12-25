@@ -255,6 +255,7 @@ impl Subject {
             Subject::Schedules { .. } => ("watchSchedules", Map::new()),
             Subject::Agents { args, .. } => ("watchAgents", object(json!(args))),
             Subject::SharedMemory { .. } => ("watchSharedMemory", Map::new()),
+            Subject::EngineUpdate { .. } => ("watchEngineUpdate", Map::new()),
             Subject::Changes { args, .. } => ("watchSessionChanges", object(json!(args))),
             Subject::Terminal {
                 session,
@@ -279,6 +280,7 @@ impl Subject {
             Subject::Schedules { items } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Agents { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::SharedMemory { items } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::EngineUpdate { items } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Changes { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Terminal { after, items, .. } => items.send(WatchItem::Started {
                 after: Seq(after.0),
@@ -298,6 +300,7 @@ impl Subject {
             Subject::Schedules { items } => items.send(WatchItem::Ended(error)),
             Subject::Agents { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::SharedMemory { items } => items.send(WatchItem::Ended(error)),
+            Subject::EngineUpdate { items } => items.send(WatchItem::Ended(error)),
             Subject::Changes { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::Terminal { items, .. } => items.send(WatchItem::Ended(error)),
         }
@@ -336,6 +339,7 @@ impl Subject {
             Subject::Schedules { items } => list_push(items, "schedulesChanged", push, bytes),
             Subject::Agents { items, .. } => list_push(items, "agentsChanged", push, bytes),
             Subject::SharedMemory { items } => list_push(items, "sharedMemoryChanged", push, bytes),
+            Subject::EngineUpdate { items } => list_push(items, "engineUpdateChanged", push, bytes),
             Subject::Changes { items, .. } => list_push(items, "sessionChanges", push, bytes),
             Subject::Terminal { after, items, .. } => terminal_push(after, items, push, bytes),
         }
@@ -353,6 +357,7 @@ impl Subject {
             Subject::Schedules { items } => items.behind(),
             Subject::Agents { items, .. } => items.behind(),
             Subject::SharedMemory { items } => items.behind(),
+            Subject::EngineUpdate { items } => items.behind(),
             Subject::Changes { items, .. } => items.behind(),
             Subject::Terminal { items, .. } => items.behind(),
         }

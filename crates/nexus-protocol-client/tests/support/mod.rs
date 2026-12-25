@@ -12,6 +12,7 @@ use std::time::Duration;
 use futures::{Stream, StreamExt};
 use nexus_protocol::agents::AgentsChanged;
 use nexus_protocol::conformance::{AsyncTarget, Need, Received, Scenario, Setup, bundled};
+use nexus_protocol::engine_update::EngineUpdateChanged;
 use nexus_protocol::machines::MachinesChanged;
 use nexus_protocol::projects::ProjectsChanged;
 use nexus_protocol::pull_requests::PullRequestPush;
@@ -90,6 +91,7 @@ enum Watching {
     PullRequests(Watch<PullRequestPush>),
     Schedules(Watch<SchedulesChanged>),
     SharedMemory(Watch<SharedMemoryChanged>),
+    EngineUpdate(Watch<EngineUpdateChanged>),
     Terminal(Watch<TerminalPush>),
 }
 
@@ -136,6 +138,7 @@ impl Watching {
             }),
             Watching::Schedules(watch) => list(watch, "schedulesChanged", cx),
             Watching::SharedMemory(watch) => list(watch, "sharedMemoryChanged", cx),
+            Watching::EngineUpdate(watch) => list(watch, "engineUpdateChanged", cx),
             Watching::Terminal(watch) => watch.poll_next_unpin(cx).map(|item| {
                 Some(named(item?, |push| match push {
                     TerminalPush::Output(output) => ("terminalOutput", json!(output)),
@@ -352,6 +355,7 @@ impl<T: Transport> ClientTarget<T> {
                         "watchProjects" => Watching::Projects(running.client.watch_projects()),
                         "watchPullRequests" => Watching::PullRequests(running.client.watch_pull_requests()),
                         "watchSchedules" => Watching::Schedules(running.client.watch_schedules()),
+                        "watchEngineUpdate" => Watching::EngineUpdate(running.client.watch_engine_update()),
                         "watchSharedMemory" => Watching::SharedMemory(running.client.watch_shared_memory()),
                         other => panic!("the client has no {other}"),
                     };

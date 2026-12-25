@@ -381,6 +381,8 @@ impl Host {
             host: host.clone(),
         });
         let claude = machine.claude();
+        let shells = Shells::played(shell_pty::Limits::default());
+        shells.claim_in(&workbench);
         let server = Server {
             api: Api::new(workbench, Arc::new(machine)),
             hub,
@@ -394,7 +396,7 @@ impl Host {
             },
             local: None,
             provision: Some(Places::new(home.clone(), home)),
-            shells: Some(Shells::played(shell_pty::Limits::default())),
+            shells: Some(shells),
             runners: None,
             tools_host: Some(host),
         };
@@ -743,6 +745,9 @@ fn the_host_plays_every_scenario_it_offers() {
                 // A cloud machine has none of these settings.
                 host.signs_out();
                 host.keeps_settings(nexus_desktop_core::policy::Policy::default);
+            }
+            if scenario.name == "engine-update" {
+                host.signs_out();
             }
             if scenario.name == "mcp-servers" {
                 host.signs_out();

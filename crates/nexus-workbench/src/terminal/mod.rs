@@ -17,6 +17,8 @@ pub mod session;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tools;
+#[cfg(test)]
+mod update_hold_tests;
 mod waits;
 pub(crate) mod watch;
 mod watch_limit;
@@ -34,6 +36,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::event::PermissionMode;
+use crate::lease::{Claim, Work};
+use crate::running_work::TerminalCommand;
 
 pub use crate::event::{WatchEnd, WatchNotice};
 pub use leftover::{LeftoverCommand, LeftoverNotice, leftover_notice};
@@ -207,6 +211,8 @@ struct State {
     keep_running: bool,
     /// The running process's id: it leads its terminal's session, so its children are known by it. In memory only.
     pid: Option<u32>,
+    /// A program has the terminal of a shell, not the shell itself: its last reading. In memory only.
+    foreground: bool,
     /// The process actually started under the desktop sandbox.
     sandboxed: bool,
     /// A turn-end reminder already named it, so no later one does: an agent that keeps it running on purpose is asked
@@ -224,6 +230,16 @@ impl State {
             return None;
         }
         self.last_output.map(|at| at.elapsed().as_millis() as u64)
+    }
+
+    /// Whether a shell has a program in it. In the sandbox it cannot tell, and says no: the sandbox's own processes
+    /// look like one.
+    fn works(&self) -> bool {
+        let shell = self.info.interactive && matches!(self.info.status.as_str(), "starting" | "running");
+        let Some(pid) = self.pid.filter(|_| shell && !self.sandboxed) else {
+            return false;
+        };
+        self.foreground || !crate::shell_pty::session_members(pid).is_empty()
     }
 }
 
@@ -407,6 +423,11 @@ impl Terminals {
     /// once its turn ends. An interactive shell waits on the person, so it is not listed. A private command shows by its
     /// agent-facing name only.
     pub(crate) fn running(&self, scope: &str, thread: &str) -> Vec<crate::event::BackgroundWork> {
+        let running = self.running_in(scope, thread).into_iter();
+        running.map(|command| command.work).collect()
+    }
+
+    fn running_in(&self, scope: &str, thread: &str) -> Vec<TerminalCommand> {
         let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let mut running: Vec<Info> = registry
             .entries
@@ -418,11 +439,15 @@ impl Terminals {
         running.sort_by_key(|info| info.started_at.unwrap_or(info.created_at));
         running
             .into_iter()
-            .map(|info| crate::event::BackgroundWork {
-                kind: crate::event::BackgroundKind::Shell,
-                title: title_of(&info),
-                started_at: info.started_at,
-                waits: info.waits,
+            .map(|info| TerminalCommand {
+                thread: thread.to_string(),
+                work: crate::event::BackgroundWork {
+                    kind: crate::event::BackgroundKind::Shell,
+                    title: title_of(&info),
+                    started_at: info.started_at,
+                    waits: info.waits,
+                },
+                id: info.id,
             })
             .collect()
     }
@@ -448,8 +473,8 @@ impl Terminals {
             .collect()
     }
 
-    /// Every command that runs now, in every scope, with its session: [`Terminals::running`] across scopes.
-    pub(crate) fn running_everywhere(&self) -> Vec<(String, crate::event::BackgroundWork)> {
+    /// Every command that runs now, in every scope: [`Terminals::running`] across scopes.
+    pub(crate) fn running_everywhere(&self) -> Vec<TerminalCommand> {
         let mut pairs: Vec<(String, String)> = {
             let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
             registry
@@ -463,12 +488,29 @@ impl Terminals {
         pairs.dedup();
         pairs
             .into_iter()
-            .flat_map(|(scope, thread)| {
-                self.running(&scope, &thread)
-                    .into_iter()
-                    .map(move |work| (thread.clone(), work))
-            })
+            .flat_map(|(scope, thread)| self.running_in(&scope, &thread))
             .collect()
+    }
+
+    /// What a new host does not take over, in every scope, beside [`Terminals::running_everywhere`]: a command that waits
+    /// for the person's answer, and a shell with a program in it.
+    pub(crate) fn end_with_the_host(&self) -> Vec<Claim> {
+        let entries = self.0.lock().unwrap_or_else(|p| p.into_inner()).entries.clone();
+        let claim = |entry: &Arc<Execution>| {
+            let state = entry.state();
+            let info = state.info.for_agent();
+            let work = match info.status.as_str() {
+                "awaitingUser" => Work::Review,
+                _ if state.works() => Work::Shell,
+                _ => return None,
+            };
+            let title = match info.interactive {
+                true => String::new(),
+                false => title_of(&info),
+            };
+            Some(Claim::titled(&entry.thread, work, &title).in_terminal(&info.id))
+        };
+        entries.iter().filter_map(claim).collect()
     }
 
     /// `changed`: the registry's [`Terminals::on_change`], passed in since a caller may hold the registry.
@@ -506,6 +548,7 @@ impl Terminals {
                 watch: watch::Watch::default(),
                 keep_running: false,
                 pid: None,
+                foreground: false,
                 sandboxed: false,
                 reminded: false,
                 moved: false,
@@ -726,6 +769,7 @@ impl Terminals {
                 watch: watch::Watch::default(),
                 keep_running: false,
                 pid: None,
+                foreground: false,
                 sandboxed: false,
                 reminded: false,
                 moved: false,

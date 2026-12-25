@@ -120,6 +120,7 @@ open_enum! {
         MessageDelivery = "messageDelivery",
         SharedMemory = "sharedMemory",
         StartNotes = "startNotes",
+        EngineUpdate = "engineUpdate",
     }
 }
 

@@ -306,3 +306,20 @@ fn an_incomplete_approval_stays_pending_until_denied() {
         .expect("Deny closes the incomplete request");
     assert!(!live.state().pending.contains_key("incomplete"));
 }
+
+/// The app stops a background command or a sub-agent by its task, so the claim carries the id.
+#[test]
+fn what_an_agent_left_running_carries_the_id_that_stops_it() {
+    let (wb, live) = fixture();
+    let task = json!({"kind": "task", "taskId": "b1", "toolUseId": "toolu_1", "taskType": "local_bash",
+        "agentType": null, "status": "running", "description": "npm test", "toolCount": null, "totalTokens": null,
+        "durationMs": null});
+    let task = serde_json::from_value(task).expect("an event");
+    wb.handle("t", &live, Out::Event(task)).expect("the task's start");
+    let lease = wb.lease();
+    assert_eq!(works(&lease), [Work::Command]);
+    let claim = &lease.claims()[0];
+    assert_eq!((claim.title.as_str(), claim.task.as_deref()), ("npm test", Some("b1")));
+    let book = &live.state().book;
+    assert!(book.running("b1").is_some(), "a stop finds it by this id");
+}

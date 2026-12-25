@@ -838,6 +838,11 @@ export type EngineSettings = {
   localHistory: boolean;
 };
 
+/** `engineUpdateChanged`: all that an update waits for now. Replace what you have. Empty: nothing holds an update. */
+export type EngineUpdateChanged = {
+  waitsFor: UpdateHold[];
+};
+
 export type EntryKind = "file" | "folder" | "link" | (string & {});
 
 /** One error, as both servers and the REST API send it. */
@@ -869,7 +874,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "engineUpdate" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -3550,6 +3555,26 @@ export type UpdateEngineSettingsArgs = {
   idempotencyKey: string;
 };
 
+/** Work that ends with the engine. */
+export type UpdateHold = {
+  kind: UpdateHoldKind;
+  /** The session it belongs to. Absent: it belongs to none, or this app cannot see that session. */
+  session?: string | null;
+  /** A command's text, or what a subagent does. Absent: the session's own name says enough. */
+  title?: string | null;
+  /** The agent's task that this is: `changeTask` with `stop` ends it. */
+  task?: string | null;
+  /**
+   * The terminal it runs in: `closeTerminal` ends it. For a `question`, the command that waits: `changeTerminal` runs
+   * or declines it.
+   */
+  terminal?: string | null;
+  /** Absent: nobody saw it start. */
+  since?: Time | null;
+};
+
+export type UpdateHoldKind = "turn" | "question" | "command" | "terminal" | "subagent" | "wakeUp" | "tool" | "setup" | (string & {});
+
 /** Each absent field keeps what it has. The engine refuses the whole change or makes all of it. */
 export type UpdateProjectArgs = {
   project: string;
@@ -3860,6 +3885,8 @@ export interface Operations {
   getEngineSettings: { args: Empty; answer: EngineSettings };
 
   updateEngineSettings: { args: UpdateEngineSettingsArgs; answer: EngineSettings };
+
+  watchEngineUpdate: { args: Empty; answer: WatchAnswer };
 
   listMcpServers: { args: Empty; answer: McpServers };
 
@@ -4257,6 +4284,21 @@ export const OPERATIONS = [
     "feature": "engineSettings",
     "idempotencyKey": true,
     "pushes": []
+  },
+  {
+    "name": "watchEngineUpdate",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "engineUpdate",
+    "idempotencyKey": false,
+    "pushes": [
+      "engineUpdateChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
   },
   {
     "name": "listMcpServers",
@@ -5608,6 +5650,8 @@ export interface Pushes {
   accountChanged: AccountChanged;
 
   machinesChanged: MachinesChanged;
+
+  engineUpdateChanged: EngineUpdateChanged;
 
   agentsChanged: AgentsChanged;
 
