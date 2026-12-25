@@ -33,6 +33,7 @@ pub mod last_path;
 pub mod links;
 pub mod local_acp;
 pub mod machine_label;
+pub mod mcp_list;
 pub mod metrics;
 pub mod notice;
 pub mod notify;

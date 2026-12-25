@@ -101,15 +101,20 @@ open_enum! {
         ProjectSettings = "projectSettings",
         ProjectTrust = "projectTrust",
         Folders = "folders",
+        Schedules = "schedules",
         NestedSessions = "nestedSessions",
         Projects = "projects",
         NoProject = "noProject",
         PullRequests = "pullRequests",
         DeleteFile = "deleteFile",
         Machines = "machines",
+        EngineSettings = "engineSettings",
+        McpServers = "mcpServers",
         MergeBack = "mergeBack",
         Agents = "agents",
         AgentAccounts = "agentAccounts",
+        CustomAgents = "customAgents",
+        PlanAccount = "planAccount",
     }
 }
 

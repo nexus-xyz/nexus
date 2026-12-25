@@ -177,16 +177,16 @@ mod tests {
 
     #[test]
     fn the_override_keeps_other_launch_settings_and_precedes_subcommands() {
-        let cwd = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().expect("fixture");
         let settings = r#"{"fastMode":true,"sandbox":{"enabled":true,"failIfUnavailable":true}}"#;
         let mut command = spawn(cwd.path(), &["--settings", settings, "auth", "login"]);
         assert_eq!(
-            configure_for_policy(&mut command, cwd.path(), true, None).unwrap(),
+            configure_for_policy(&mut command, cwd.path(), true, None).expect("fixture"),
             Some(NOTICE)
         );
         assert_eq!(command.args[0], "--settings");
         assert_eq!(&command.args[2..], ["auth", "login"]);
-        let settings: Value = serde_json::from_str(&command.args[1]).unwrap();
+        let settings: Value = serde_json::from_str(&command.args[1]).expect("fixture");
         assert_eq!(
             settings,
             json!({"fastMode":true,"sandbox":{"enabled":false,"failIfUnavailable":true}})
@@ -195,39 +195,39 @@ mod tests {
 
     #[test]
     fn the_project_setting_changes_only_the_notice() {
-        let cwd = tempfile::tempdir().unwrap();
-        fs::create_dir(cwd.path().join(".claude")).unwrap();
+        let cwd = tempfile::tempdir().expect("fixture");
+        fs::create_dir(cwd.path().join(".claude")).expect("fixture");
         let path = cwd.path().join(".claude/settings.json");
         let mut results = Vec::new();
         for on in [true, false] {
-            fs::write(&path, json!({"sandbox":{"enabled":on}}).to_string()).unwrap();
+            fs::write(&path, json!({"sandbox":{"enabled":on}}).to_string()).expect("fixture");
             let mut command = spawn(cwd.path(), &["--resume", "session"]);
-            let notice = configure_for_policy(&mut command, cwd.path(), true, None).unwrap();
+            let notice = configure_for_policy(&mut command, cwd.path(), true, None).expect("fixture");
             assert_eq!(notice.is_some(), on);
             results.push(command.args);
         }
         assert_eq!(results[0], results[1]);
-        let settings: Value = serde_json::from_str(&results[0][1]).unwrap();
+        let settings: Value = serde_json::from_str(&results[0][1]).expect("fixture");
         assert_eq!(enabled(&settings), Some(false));
     }
 
     #[test]
     fn invalid_launch_settings_are_rejected() {
-        let cwd = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().expect("fixture");
         for setting in ["settings.json", "[]"] {
             let mut command = spawn(cwd.path(), &["--settings", setting]);
-            let error = configure_for_policy(&mut command, cwd.path(), false, None).unwrap_err();
+            let error = configure_for_policy(&mut command, cwd.path(), false, None).expect_err("refused");
             assert_eq!(error.to_string(), INVALID_SETTINGS);
         }
     }
 
     #[test]
     fn a_managed_sandbox_requirement_refuses_sessions_and_permits_probes() {
-        let cwd = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().expect("fixture");
         let mut command = spawn(cwd.path(), &["--version"]);
-        let error = configure_for_policy(&mut command, cwd.path(), true, Some(true)).unwrap_err();
+        let error = configure_for_policy(&mut command, cwd.path(), true, Some(true)).expect_err("refused");
         assert_eq!(error.to_string(), MANAGED_CONFLICT);
-        let notice = configure_for_policy(&mut command, cwd.path(), false, Some(true)).unwrap();
+        let notice = configure_for_policy(&mut command, cwd.path(), false, Some(true)).expect("fixture");
         assert!(notice.is_none());
         assert_eq!(
             command.args,

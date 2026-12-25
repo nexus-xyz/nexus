@@ -101,7 +101,7 @@ url = "=2.5.9"
 tempfile = "=3.27.0"
 # "Keep agents running when Nexus quits": this binary is the background service too (`nexus-desktop-gpui service`,
 # `src/service.rs`).
-nexus-host = { path = "../nexus-host" }
+nexus-host = { path = "../nexus-host", default-features = false }
 
 # The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` in memory.
 [dev-dependencies]
@@ -109,7 +109,7 @@ rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }
 # The ui crate without reads of this machine's settings, as in its own tests (`frost.rs`).
 nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
 # What the custom agents' tests wait for and read (`code_run/acp_account/owner_tests.rs`).
-nexus-host = { path = "../nexus-host", features = ["test-support"] }
+nexus-host = { path = "../nexus-host", default-features = false, features = ["test-support"] }
 # Stand-in folders, settings and OS calls in the app's tests, as in the crate's own (`paths.rs`).
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
 # The models' test-only reads, for the app's tests.
