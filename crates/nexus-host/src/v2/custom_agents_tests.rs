@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use nexus_protocol::conformance::{AsyncTarget, Setup};
-use nexus_workbench::Host as _;
 use nexus_workbench::app_actions::acp_setup::{Outcome, REVOKE_PROFILE};
+use nexus_workbench::lease::Work;
+use nexus_workbench::{Host as _, Workbench};
 use serde_json::{Value, json};
 
 use super::conformance_tests::{Host, SCOPE};
@@ -180,6 +181,13 @@ pub(super) async fn approved_agent(host: &mut Host, agents: &ServiceAgents, prof
     answer["ok"]["agent"].as_str().expect("the agent's id").to_owned()
 }
 
+/// Whether a turn of an agent of the person's own holds the machine.
+pub(super) fn works(workbench: &Workbench) -> bool {
+    let lease = workbench.lease();
+    let mut claims = lease.live();
+    claims.any(|claim| claim.thread.is_empty() && claim.work == Work::Turn)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_runs_before_the_person_approves_and_nothing_starts_after_a_revoke() {
     let (mut host, agents) = ready().await;
@@ -198,11 +206,11 @@ async fn nothing_runs_before_the_person_approves_and_nothing_starts_after_a_revo
         refused(&answer, "custom_agent_not_found");
     }
     let workbench = host.server.api.workbench().clone();
-    assert!(!agents.works(&workbench));
+    assert!(!works(&workbench));
 
     let answer = approves(&mut host, &reviewed).await;
     let agent = answer["ok"]["agent"].as_str().expect("the agent's id").to_owned();
-    assert!(!agents.works(&workbench), "an approval starts nothing by itself");
+    assert!(!works(&workbench), "an approval starts nothing by itself");
     assert_eq!(requests(&mut host, "a", 0).await, Vec::<Value>::new());
     let list = approved(&mut host).await;
     assert_eq!(list.len(), 1, "{list:?}");
@@ -213,7 +221,7 @@ async fn nothing_runs_before_the_person_approves_and_nothing_starts_after_a_revo
 
     let started = ask(&mut host, "startCustomAgent", start(&agent)).await;
     assert!(started["ok"]["session"].is_string(), "{started}");
-    until("the agent's turn", || async { agents.works(&workbench).then_some(()) }).await;
+    until("the agent's turn", || async { works(&workbench).then_some(()) }).await;
 
     let revoked = ask(&mut host, "revokeCustomAgent", json!({"agent": agent})).await;
     assert_eq!(revoked["ok"], json!({}), "{revoked}");
@@ -222,7 +230,7 @@ async fn nothing_runs_before_the_person_approves_and_nothing_starts_after_a_revo
     refused(&answer, "custom_agent_not_found");
     assert_eq!(approved(&mut host).await, Vec::<Value>::new());
     until("the end of the agent's session", || async {
-        (!agents.works(&workbench)).then_some(())
+        (!works(&workbench)).then_some(())
     })
     .await;
     let again = ask(&mut host, "revokeCustomAgent", json!({"agent": agent})).await;
@@ -466,11 +474,11 @@ async fn a_sign_out_ends_the_agents_and_starts_none() {
     let project = project(&host);
     let start = json!({"agent": agent, "project": project, "text": "ignore-cancel"});
     assert!(ask(&mut host, "startCustomAgent", start.clone()).await["ok"].is_object());
-    until("the agent's turn", || async { agents.works(&workbench).then_some(()) }).await;
+    until("the agent's turn", || async { works(&workbench).then_some(()) }).await;
 
     host.server.local.as_ref().expect("the service").sign_out();
     until("the end of the agent's session", || async {
-        (!agents.works(&workbench)).then_some(())
+        (!works(&workbench)).then_some(())
     })
     .await;
     refused(

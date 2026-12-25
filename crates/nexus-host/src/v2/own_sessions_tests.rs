@@ -1,15 +1,13 @@
 //! Sessions on agents of the person's own, through the calls that every session has: what works, what is refused, and
 //! who sees none of them.
 
-use std::sync::Arc;
-
 use nexus_protocol::conformance::AsyncTarget;
+use nexus_workbench::lease::Reserve;
 use serde_json::{Value, json};
 
 use super::conformance_tests::Host;
-use super::custom_agents_tests::{app, approved_agent, ask, peer, profile, project, ready, refused, until};
+use super::custom_agents_tests::{app, approved_agent, ask, peer, profile, project, ready, refused, until, works};
 use super::ui_tests::comes;
-use crate::custom_agents::service::ServiceAgents;
 use crate::server::Peer;
 
 /// The scripts of the peer. This one writes "First second", asks for permission, and ends when it gets an answer.
@@ -18,10 +16,10 @@ const ASKS: &str = "partial";
 const WORKS_ON: &str = "ignore-cancel";
 
 /// A service with one approved agent, which can go on with a session that ended.
-async fn with_an_agent() -> (Host, Arc<ServiceAgents>, String) {
+async fn with_an_agent() -> (Host, String) {
     let (mut host, agents) = ready().await;
     let agent = approved_agent(&mut host, &agents, &profile(&peer("load"), &["--stdio"])).await;
-    (host, agents, agent)
+    (host, agent)
 }
 
 async fn starts(host: &mut Host, agent: &str, text: &str) -> String {
@@ -85,7 +83,7 @@ fn at_rest(now: &Value) -> bool {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn such_a_session_is_read_and_steered_as_any_other() {
-    let (mut host, _agents, agent) = with_an_agent().await;
+    let (mut host, agent) = with_an_agent().await;
     let session = starts(&mut host, &agent, ASKS).await;
     let first = prompt(&mut host, &session).await;
 
@@ -138,7 +136,7 @@ async fn such_a_session_is_read_and_steered_as_any_other() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_starts_a_stopped_agent_again() {
-    let (mut host, agents, agent) = with_an_agent().await;
+    let (mut host, agent) = with_an_agent().await;
     let workbench = host.server.api.workbench().clone();
     let session = starts(&mut host, &agent, WORKS_ON).await;
     session_when(&mut host, &session, "the turn", |now| now["turn"]["state"] == "running").await;
@@ -146,7 +144,7 @@ async fn a_message_starts_a_stopped_agent_again() {
     let stopped = ask(&mut host, "stopSession", json!({"session": session})).await;
     assert_eq!(stopped["ok"], json!({}), "{stopped}");
     until("the end of the process", || async {
-        (!agents.works(&workbench)).then_some(())
+        (!works(&workbench)).then_some(())
     })
     .await;
     session_when(&mut host, &session, "rest", at_rest).await;
@@ -173,7 +171,7 @@ async fn pushes(host: &mut Host, what: &str, ends: impl Fn(&Value) -> bool) -> V
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_watch_gets_the_log_and_then_what_happens() {
-    let (mut host, _agents, agent) = with_an_agent().await;
+    let (mut host, agent) = with_an_agent().await;
     let session = starts(&mut host, &agent, ASKS).await;
     let request = prompt(&mut host, &session).await;
 
@@ -202,7 +200,7 @@ async fn a_watch_gets_the_log_and_then_what_happens() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_app_that_shows_no_reviews_sees_none_of_them() {
-    let (mut host, _agents, agent) = with_an_agent().await;
+    let (mut host, agent) = with_an_agent().await;
     let session = starts(&mut host, &agent, ASKS).await;
     let request = prompt(&mut host, &session).await;
     let given = json!({"session": session});
@@ -237,7 +235,7 @@ async fn an_app_that_shows_no_reviews_sees_none_of_them() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_such_a_session_cannot_do_is_refused_and_does_nothing() {
-    let (mut host, _agents, agent) = with_an_agent().await;
+    let (mut host, agent) = with_an_agent().await;
     let session = starts(&mut host, &agent, ASKS).await;
     prompt(&mut host, &session).await;
     let refusals = [
@@ -260,7 +258,7 @@ async fn what_such_a_session_cannot_do_is_refused_and_does_nothing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_person_names_files_away_and_deletes_one() {
-    let (mut host, agents, agent) = with_an_agent().await;
+    let (mut host, agent) = with_an_agent().await;
     let workbench = host.server.api.workbench().clone();
     let session = starts(&mut host, &agent, WORKS_ON).await;
     let change = json!({"session": session, "title": "Try Hermes", "archived": true});
@@ -277,7 +275,7 @@ async fn the_person_names_files_away_and_deletes_one() {
 
     let deleted = ask(&mut host, "deleteSession", json!({"session": session})).await;
     assert!(deleted["ok"].is_object(), "{deleted}");
-    assert!(!agents.works(&workbench), "its agent ended with it");
+    assert!(!works(&workbench), "its agent ended with it");
     refused(
         &ask(&mut host, "getSession", json!({"session": session})).await,
         "session_not_found",
@@ -287,10 +285,36 @@ async fn the_person_names_files_away_and_deletes_one() {
 /// They are the person's, so they are in no list while nobody is signed in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sign_out_takes_them_from_the_list() {
-    let (mut host, _agents, agent) = with_an_agent().await;
+    let (mut host, agent) = with_an_agent().await;
     let session = starts(&mut host, &agent, ASKS).await;
     prompt(&mut host, &session).await;
     host.server.local.as_ref().expect("the service").sign_out();
     let rows = listed(&mut host).await;
     assert!(rows.iter().all(|row| row["customAgent"].is_null()), "{rows:?}");
+}
+
+/// An update ends the service, and the agents in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_waits_for_the_agents_turn_and_then_lets_no_message_in() {
+    let (mut host, agent) = with_an_agent().await;
+    let workbench = host.server.api.workbench().clone();
+    for other in ["a", "b"] {
+        host.sessions[other].rests().expect("at rest");
+    }
+    assert!(!workbench.lease().held_for(Reserve::Update), "no other work");
+    let session = starts(&mut host, &agent, WORKS_ON).await;
+    let busy = workbench.reserve(Reserve::Update).expect_err("the agent works");
+    assert!(busy.to_string().contains("an agent is working"), "{busy}");
+
+    ask(&mut host, "stopSession", json!({"session": session})).await;
+    until("the update's turn", || async {
+        workbench.reserve(Reserve::Update).ok()
+    })
+    .await;
+    let message = json!({"session": session, "text": ASKS});
+    refused(&ask(&mut host, "sendSessionMessage", message).await, "invalid_request");
+    let start = json!({"agent": agent, "project": project(&host), "text": ASKS});
+    let answer = ask(&mut host, "startCustomAgent", start).await;
+    refused(&answer, "custom_agents_unavailable");
+    assert!(!works(&workbench), "neither started an agent");
 }
