@@ -6283,8 +6283,11 @@ impl Workbench {
                 .as_ref()
                 .map_or(&project.path, |worktree| &worktree.path),
         );
-        if idle_result && self.worktree_of(&record).is_some_and(|tree| !tree.is_there()) {
-            return Ok(false);
+        if let Some(refusal) = self
+            .worktree_of(&record)
+            .and_then(|tree| tree.gone("it can't run any more"))
+        {
+            return if idle_result { Ok(false) } else { Err(refusal) };
         }
         let folder = cwd.to_string_lossy().into_owned();
         let events = if record.native_started {

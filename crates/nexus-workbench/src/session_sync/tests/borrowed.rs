@@ -9,6 +9,8 @@ use crate::changes_source::checkpoint_prefix;
 use crate::cleanup::Rules;
 use crate::event::Worktree;
 
+mod gone;
+
 const THREAD: &str = "thread-borrowed";
 /// The same session in the app that made the folder. Its id starts like ours, so a loose match would take its refs.
 const THEIRS: &str = "thread-borrowed-theirs";
