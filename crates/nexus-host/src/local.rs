@@ -49,9 +49,8 @@ pub(crate) fn hooks() -> Option<Arc<dyn nexus_workbench::hooks::Source>> {
 /// The probe of the plans' logins and limits that the workbench's rotation reads ([`nexus_workbench::Host::plans`]).
 pub type PlanProbe = Arc<dyn Fn() -> Vec<nexus_workbench::plans::PlanUsage> + Send + Sync>;
 
-/// Where the service reads its plans: the app's binary sets it before [`main`], with the probe its Settings page runs.
-/// Without it, the service's rotation has no readings: it cannot skip a signed-out account or move near a limit. A
-/// server's host sets none.
+/// Where the service reads its plans. The app's binary sets it before [`main`], with the probe its Settings page runs.
+/// Any other local engine reads the logins on this computer itself ([`crate::own_plans`]).
 static PLANS: std::sync::OnceLock<PlanProbe> = std::sync::OnceLock::new();
 
 /// Sets the service's plan probe, once, before [`main`].
@@ -294,6 +293,7 @@ pub fn main(args: &[String]) -> i32 {
         follow_settings(path);
     }
     crate::person_sandbox::apply(&options);
+    crate::own_plans::serve(options.paths().accounts());
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
