@@ -55,12 +55,12 @@ pub(crate) fn serve(root: PathBuf) {
     if crate::local::plans().is_some() {
         return;
     }
-    let own = OwnPlans {
+    let reader = OwnPlans {
         root,
         known: watch::Sender::default(),
         reading: Mutex::default(),
     };
-    if OWN.set(own).is_err() {
+    if OWN.set(reader).is_err() {
         return;
     }
     crate::local::set_plans(std::sync::Arc::new(|| {
@@ -104,7 +104,7 @@ pub(crate) fn read_behind() -> bool {
     let mut reading = own.reading.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if reading.as_ref().is_none_or(JoinHandle::is_finished) {
         // Not on the runtime, whose end waits for its blocking work.
-        *reading = Some(std::thread::spawn(|| {
+        *reading = Some(std::thread::spawn(move || {
             let read_at = now_ms();
             let reads = usage::prepare(agents(), find, adopt_here, plan_env, Some(&own.root), false);
             if let Ok(plans) = collect(reads)
