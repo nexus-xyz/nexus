@@ -552,8 +552,9 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
         // A Linux computer may have no working bubblewrap. Then the agent does not start.
         if sandbox == "on" && cfg!(target_os = "linux") && end["event"]["status"] != "completed" {
             assert_eq!(read(), "", "{end}");
-            // GitHub's computers have one, so a skip there would hide a fault.
-            assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "{end}");
+            // On GitHub an installed one works, so a skip there would hide a fault.
+            let on_github = std::env::var_os("GITHUB_ACTIONS").is_some();
+            assert!(!(on_github && Path::new("/usr/bin/bwrap").exists()), "{end}");
             eprintln!("Sandbox part skipped: this computer cannot start the sandbox.");
             continue;
         }
