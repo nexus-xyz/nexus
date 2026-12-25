@@ -92,6 +92,7 @@ pub mod faults;
 pub mod file_origin;
 pub mod file_refs;
 pub mod files;
+pub mod files_back;
 pub mod find;
 pub mod first_action;
 pub mod git;
@@ -2091,7 +2092,7 @@ fn conversation(events: &[StoredEvent], agent: SessionAgent) -> (Vec<(i64, Optio
                 rewind = None;
                 message_rewind = false;
             }
-            WbEvent::Rewind { before, cursor } => {
+            WbEvent::Rewind { before, cursor, .. } => {
                 message_rewind = cursor.is_some();
                 kept.retain(|(seq, _)| seq < before);
                 if cursor.is_none() {

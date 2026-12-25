@@ -2677,6 +2677,7 @@ mod tests {
         let rewind = WbEvent::Rewind {
             before: 1,
             cursor: None,
+            files: None,
         };
         store.append("parent", 3, &rewind)?;
         assert_eq!(proof.events_after("parent", 0)?[0].event, first);
