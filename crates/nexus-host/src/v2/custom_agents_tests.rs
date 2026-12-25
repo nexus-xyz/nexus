@@ -82,7 +82,7 @@ pub(super) async fn ask(host: &mut Host, name: &str, mut args: Value) -> Value {
     if !["list", "review", "get"].iter().any(|read| name.starts_with(read)) {
         args["idempotencyKey"] = uuid::Uuid::new_v4().to_string().into();
     }
-    host.send(json!({"id": 1, "call": name, "args": args})).await;
+    host.writes(&json!({"id": 1, "call": name, "args": args})).await;
     comes(host).await
 }
 
