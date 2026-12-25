@@ -447,25 +447,12 @@ pub async fn end_session(
         words::End::Archive => machines.archive_told(machine),
         words::End::Delete => None,
     };
-    // A session Gateway started from a project (`cs_…`) ends there too, so it is not left starting.
-    let project_session = machines
-        .cloud()
-        .into_iter()
-        .find(|view| view.id == machine)
-        .and_then(|view| view.info.session_id)
-        .filter(|session| session.starts_with("cs_"));
-    let deleted = match (end, &project_session) {
-        (words::End::Delete, Some(session)) => cloud.delete_session(machine, session, force).await?,
-        (words::End::Delete, None) | (words::End::Archive, _) => cloud.delete(machine, force).await?,
+    let ended = match end {
+        words::End::Archive => cloud.delete(machine, force).await?,
+        words::End::Delete => cloud.delete_session(machine, force).await?,
     };
-    if deleted != Ended::Gone {
-        return Ok(deleted);
-    }
-    if end == words::End::Archive
-        && let Some(session) = project_session
-        && let Err(error) = cloud.stop_gateway_session(&session).await
-    {
-        eprintln!("nexus-desktop-gpui: cloud: stop {session}: {error}");
+    if ended != Ended::Gone {
+        return Ok(ended);
     }
     machines.forget(machine);
     machines.run_hooks(archived);

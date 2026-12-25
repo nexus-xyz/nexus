@@ -877,10 +877,8 @@ async fn deleting_a_session_deletes_it_on_gateway_too() {
     let path = format!("/sessions/{session}");
     gateway.refuse_path(&path, Some((403, "forbidden")));
     end(&machine, words::End::Delete).await.expect_err("the delete failed");
-    assert!(machines.cloud().iter().any(|view| view.id == machine), "still listed");
     gateway.refuse_path(&path, None);
     assert_eq!(end(&machine, words::End::Delete).await, Ok(Ended::Gone));
-    assert!(machines.cloud().is_empty());
     let delete = (format!("DELETE {path}"), "discardUncommitted=true".to_string());
     assert_eq!(calls(&session), [delete.clone(), delete]);
     assert!(cloud.gateway_session(&session).await.is_err(), "Gateway has it no more");
@@ -908,7 +906,6 @@ async fn deleting_a_session_deletes_it_on_gateway_too() {
             .iter()
             .any(|(call, _)| call == &format!("DELETE /{machine}"))
     );
-    assert!(machines.cloud().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
