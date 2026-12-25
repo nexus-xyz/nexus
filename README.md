@@ -150,7 +150,7 @@ Then install the system packages for your platform.
 | macOS | Xcode command line tools (`xcode-select --install`), then `brew install cmake ninja` |
 | Linux (Debian, Ubuntu) | `sudo apt install build-essential clang cmake libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan1 ninja-build libasound2-dev libgtk-3-dev libayatana-appindicator3-dev` |
 | Linux (Arch) | `sudo pacman -S base-devel clang cmake fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11 libxcb vulkan-icd-loader ninja alsa-lib gtk3 libayatana-appindicator`, plus your GPU's Vulkan driver |
-| Windows | Microsoft C++ Build Tools ("Desktop development with C++") and Ninja |
+| Windows | Microsoft C++ Build Tools ("Desktop development with C++"), then `winget install Kitware.CMake` and `winget install Ninja-build.Ninja`. Open a new terminal so they are on your `PATH` |
 
 Build and run from the repository root:
 
