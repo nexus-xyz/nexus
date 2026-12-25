@@ -40,6 +40,11 @@ pub trait Machine: Send + Sync + 'static {
     /// Where the agent is installed, and its `--version`; for Nexus's agent, the `nexus` that answers its handshake
     /// (`nexus_runtime`). Called off the async workers: it runs the agent.
     fn agent(&self, agent: SessionAgent) -> AgentInfo;
+    /// Whether the agent is installed. A machine that can say so without its `--version` does. Called off the async
+    /// workers.
+    fn has_agent(&self, agent: SessionAgent) -> bool {
+        self.agent(agent).path.is_some()
+    }
     /// Whether this machine lists `agent`. By default it lists each agent of the build.
     fn offers(&self, _agent: SessionAgent) -> bool {
         true
@@ -1904,6 +1909,22 @@ impl Api {
         self.models.each(landed).await
     }
 
+    /// The agents of this machine and which are installed: [`crate::agent_models::Cache::installed`].
+    pub(crate) async fn agents_installed(&self) -> Vec<(SessionAgent, bool)> {
+        self.models.installed().await
+    }
+
+    /// `agent` with its models, read unless they are known: [`crate::agent_models::Cache::get`]. None: it did not
+    /// answer in time.
+    pub(crate) async fn agent_with_models(&self, agent: SessionAgent) -> Option<AgentInfo> {
+        self.models.info(agent).await
+    }
+
+    /// Reads every agent's models behind the caller: [`crate::agent_models::Cache::warm`].
+    pub(crate) fn warm_agent_models(&self) {
+        self.models.warm();
+    }
+
     /// `agent` alone, with the models already known: [`crate::agent_models::Cache::known`].
     pub(crate) async fn agent_known(&self, agent: SessionAgent) -> Result<AgentInfo> {
         self.models.known(agent).await
@@ -2479,7 +2500,17 @@ impl Api {
         args: CreateArgs,
         scope: Option<&StartAuthority>,
     ) -> Result<ThreadSummary> {
-        self.thread_create_guarded(args, None, scope).await
+        self.thread_create_guarded(args, None, scope, None).await
+    }
+
+    /// The same, on the plan account that the start names.
+    pub(crate) async fn thread_create_on_account(
+        &self,
+        args: CreateArgs,
+        scope: &StartAuthority,
+        account: Option<&crate::accounts::NamedAccount>,
+    ) -> Result<ThreadSummary> {
+        self.thread_create_guarded(args, None, Some(scope), account).await
     }
 
     pub(crate) async fn thread_create_scoped(
@@ -2490,7 +2521,7 @@ impl Api {
         selection: Option<(SessionAgent, crate::computer::Selection)>,
     ) -> Result<ThreadSummary> {
         let guard = crate::CreationGuard::of_request(identity, request, selection);
-        self.thread_create_guarded(args, Some(guard), None).await
+        self.thread_create_guarded(args, Some(guard), None, None).await
     }
     /// Makes the session, its start timed step by step into the service's log ([`crate::start_timing`]).
     async fn thread_create_guarded(
@@ -2498,12 +2529,13 @@ impl Api {
         args: CreateArgs,
         guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
+        account: Option<&crate::accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         let timing = crate::start_timing::Timing::new();
         let created = timing
             .clone()
             // Boxed: the steps future is large, and inline it overflowed the stack of the CLI's phone-session tests.
-            .scope(Box::pin(self.thread_create_steps(args, guard, expected_scope)))
+            .scope(Box::pin(self.thread_create_steps(args, guard, expected_scope, account)))
             .await;
         if created.is_err() {
             timing.failed();
@@ -2516,6 +2548,7 @@ impl Api {
         mut args: CreateArgs,
         guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
+        account: Option<&crate::accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         let identity = (
             parse(&args.agent, SessionAgent::parse, "agent")?,
@@ -2531,7 +2564,7 @@ impl Api {
             }
             let text = args.text.clone();
             return self
-                .thread_create_with(args, identity, text, guard, expected_scope)
+                .thread_create_with(args, identity, text, guard, expected_scope, account)
                 .await;
         }
         self.wb.project(&args.project_id)?;
@@ -2546,7 +2579,7 @@ impl Api {
             .await?;
         crate::start_timing::mark("files");
         let created = self
-            .thread_create_with(args, identity, text, guard, expected_scope)
+            .thread_create_with(args, identity, text, guard, expected_scope, account)
             .await;
         // A session that never started has no use for them; one that did may be retried with the same id, which
         // saves its files again.
@@ -2570,6 +2603,7 @@ impl Api {
         text: String,
         guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
+        account: Option<&crate::accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         let project = self.wb.project(&args.project_id)?;
         let orchestration = args.orchestration.unwrap_or(self.wb.config().subsessions);
@@ -2640,10 +2674,14 @@ impl Api {
         match args.request_id {
             Some(id) => {
                 self.wb
-                    .create_thread_once_in_scope(new, &id, context, guard, expected_scope)
+                    .create_thread_once_in_scope(new, &id, context, guard, expected_scope, account)
                     .await
             }
-            None => self.wb.create_thread_in_scope(new, context, expected_scope).await,
+            None => {
+                self.wb
+                    .create_thread_in_scope(new, context, expected_scope, account)
+                    .await
+            }
         }
     }
 
@@ -2908,6 +2946,26 @@ impl Api {
 
     pub async fn rewind_message(&self, thread_id: &str, seq: i64) -> Result<()> {
         self.wb.rewind_message(thread_id, seq).await
+    }
+
+    /// [`Api::rewind_message`] that also puts the files back as they were after the turn before it: both, or neither.
+    pub async fn rewind_with_files(
+        &self,
+        thread_id: &str,
+        seq: i64,
+        turn: i64,
+    ) -> std::result::Result<crate::files_back::FilesBack, crate::files_back::NotBack> {
+        self.wb.rewind_with_files(thread_id, seq, turn).await
+    }
+
+    /// What [`Api::rewind_with_files`] would do to the files.
+    pub async fn rewind_with_files_preview(
+        &self,
+        thread_id: &str,
+        seq: i64,
+        turn: i64,
+    ) -> Result<crate::files_back::FilesBack> {
+        self.wb.rewind_with_files_preview(thread_id, seq, turn).await
     }
 
     /// Takes a session's worktree off the disk, unless that would lose work.

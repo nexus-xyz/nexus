@@ -42,6 +42,8 @@ pub enum Vault {
     /// Windows with the agent sandbox on: a sealed file that restricted processes cannot read
     /// (`crate::sealed_vault`).
     Sealed(std::sync::Arc<crate::sealed_vault::SealedVault>),
+    /// The same for a local engine that another app starts: a file of its own (`crate::engine_vault`).
+    Engine(std::sync::Arc<crate::engine_vault::EngineVault>),
     Memory(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>),
 }
 
@@ -94,6 +96,11 @@ impl Vault {
         }
     }
 
+    /// On Linux: whether an agent that reaches the session bus could ask the Secret Service for these secrets.
+    pub fn in_linux_keyring(&self) -> bool {
+        cfg!(target_os = "linux") && matches!(self, Vault::Keyring(_) | Vault::Own(_) | Vault::Os)
+    }
+
     pub fn get(&self, gateway: &str) -> Option<String> {
         self.try_get(gateway).ok().flatten()
     }
@@ -105,6 +112,7 @@ impl Vault {
             Vault::File(path) => Ok(read_file(path)?.remove(gateway)),
             Vault::Keyring(keyring) => keyring.try_get(gateway),
             Vault::Sealed(sealed) => sealed.try_get(gateway),
+            Vault::Engine(engine) => engine.try_get(gateway),
             Vault::Os => match Entry::new(&service(), gateway).and_then(|entry| entry.get_password()) {
                 Ok(token) => Ok(Some(token)),
                 Err(Error::NoEntry) => Ok(None),
@@ -128,6 +136,18 @@ impl Vault {
         }
     }
 
+    /// [`Vault::get_own`] for a process that nobody watches: a store that would have to ask the person answers nothing.
+    pub fn get_unasked(&self, account: &str) -> Option<String> {
+        use crate::own_keychain::Store as _;
+        match self {
+            Vault::Os => crate::own_keychain::OsStore
+                .read_unasked(&service(), account)
+                .ok()
+                .flatten(),
+            other => other.get_own(account),
+        }
+    }
+
     pub fn set(&self, gateway: &str, token: &str) -> Result<(), String> {
         match self {
             Vault::File(path) => edit_file(path, |map| {
@@ -135,6 +155,7 @@ impl Vault {
             }),
             Vault::Keyring(keyring) => keyring.set(gateway, token),
             Vault::Sealed(sealed) => sealed.set(gateway, token),
+            Vault::Engine(engine) => engine.set(gateway, token),
             Vault::Os => Entry::new(&service(), gateway)
                 .and_then(|entry| entry.set_password(token))
                 .map_err(|error| format!("The keychain did not save the sign-in: {error}")),
@@ -158,6 +179,7 @@ impl Vault {
             }),
             Vault::Keyring(keyring) => keyring.delete(gateway),
             Vault::Sealed(sealed) => sealed.delete(gateway),
+            Vault::Engine(engine) => engine.delete(gateway),
             Vault::Os => match Entry::new(&service(), gateway).and_then(|entry| entry.delete_credential()) {
                 Ok(()) | Err(Error::NoEntry) => Ok(()),
                 Err(error) => Err(format!("The keychain did not delete the sign-in: {error}")),

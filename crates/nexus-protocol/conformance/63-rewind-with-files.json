@@ -1,0 +1,34 @@
+{
+  "name": "rewind-with-files",
+  "about": "Going back with the files needs a message of the person, and the last turn that ended before it. A refusal changes nothing.",
+  "covers": ["rows"],
+  "needs": ["engine"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "stopped", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": "opus", "parent": null, "archived": false, "createdAt": "2026-12-22T06:30:00Z", "updatedAt": "2026-12-22T06:59:00Z"}, "events": [
+    {"kind": "user", "text": "Run the tests"},
+    {"kind": "turnStart", "turnId": "tu_1"},
+    {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": null, "durationMs": 1, "error": null},
+    {"kind": "user", "text": "Now fix the lint"},
+    {"kind": "turnStart", "turnId": "tu_2"},
+    {"kind": "turnEnd", "turnId": "tu_2", "status": "completed", "costUsd": null, "durationMs": 1, "error": null},
+    {"kind": "user", "text": "And the docs"},
+    {"kind": "turnStart", "turnId": "tu_3"},
+    {"kind": "turnEnd", "turnId": "tu_3", "status": "completed", "costUsd": null, "durationMs": 1, "error": null}
+  ]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "rewindSessionWithFiles", "args": {"session": "cs_a", "to": 6, "after": 3, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "error": {"type": "invalid_request_error", "code": "invalid_request"}}},
+    {"send": {"id": 2, "call": "rewindSessionWithFiles", "args": {"session": "cs_a", "to": 7, "after": 3, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 2, "error": {"type": "invalid_request_error", "code": "invalid_request"}}},
+    {"send": {"id": 3, "call": "rewindSessionWithFiles", "args": {"session": "cs_a", "to": 1, "after": 3, "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 3, "error": {"type": "invalid_request_error", "code": "invalid_request"}}},
+    {"send": {"id": 4, "call": "rewindSessionWithFiles", "args": {"session": "cs_none", "to": 7, "after": 6, "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 4, "error": {"code": "session_not_found"}}},
+    {"send": {"id": 6, "call": "rewindSessionWithFiles", "args": {"session": "cs_a", "to": 7, "after": 3, "dryRun": true, "idempotencyKey": "k-6"}}},
+    {"expect": {"id": 6, "error": {"type": "invalid_request_error", "code": "invalid_request"}}},
+    {"send": {"id": 5, "call": "listSessionEvents", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 5, "ok": {"head": 9}}},
+    {"expectQuiet": null}
+  ]
+}

@@ -92,6 +92,7 @@ pub mod faults;
 pub mod file_origin;
 pub mod file_refs;
 pub mod files;
+pub mod files_back;
 pub mod find;
 pub mod first_action;
 pub mod git;
@@ -199,6 +200,7 @@ pub mod session_choice;
 pub use nexus_session_types::session_name;
 pub mod session_commands;
 pub mod session_feed;
+mod session_log;
 pub mod session_notices;
 pub mod session_pulls;
 pub mod session_results;
@@ -312,6 +314,8 @@ pub(crate) struct SendContext<'a> {
     goes_on: bool,
     /// The kept message this sends again: its `User` row is in the log already (`kept_line`).
     kept: Option<i64>,
+    /// The first message, whose `User` row was logged when its setup script started ([`setup`]).
+    after_setup: Option<setup::First>,
 }
 
 /// The row that stands for a turn Nexus starts by itself ([`SendContext::by_nexus`]).
@@ -573,15 +577,17 @@ pub trait Host: Send + Sync + 'static {
         Err(app_actions::window::unavailable())
     }
     /// The local Desktop review adapter for custom ACP setup.
-    fn acp_setup(
-        &self,
-    ) -> std::result::Result<Arc<dyn app_actions::acp_setup::Review>, app_actions::acp_setup::Unavailable> {
+    fn acp_setup(&self) -> app_actions::acp_setup::Found {
         Err(app_actions::acp_setup::no_desktop_review())
     }
     fn local_acp_profiles(&self) -> Result<serde_json::Value> {
         Err(local_acp::LOCAL_ONLY.into())
     }
 
+    /// The proposal of `_session`'s agent that waits for the person ([`session_asks`]).
+    fn custom_agent_request(&self, _session: &str) -> Option<String> {
+        None
+    }
     fn mcp_setup(&self) -> Option<Arc<dyn app_actions::mcp::Store>> {
         None
     }
@@ -1121,7 +1127,8 @@ struct Turn {
     /// A queued message the agent has not been given yet: it gets it once the turn before has ended and its checkpoint
     /// was taken, so the checkpoint never holds this turn's first edits.
     held: Option<Say>,
-    /// The person is rewriting this queued message: the queue does not move on while one is (`queue_hold.rs`).
+    /// The person holds this queued message, as while they rewrite it: the queue does not move on while one is
+    /// (`queue_hold.rs`).
     editing: bool,
     /// The person's message that asked for this turn: its `User` event's number. None for a turn the agent started.
     seq: Option<i64>,
@@ -1302,6 +1309,9 @@ struct LiveState {
     app_work: HashMap<String, tokio::sync::oneshot::Sender<ui_prompts::UiAnswer>>,
     /// Claude terminal calls with a one-time answer that leaves review to the terminal, by tool use ID.
     terminal_review_due: HashMap<String, terminal::DeferredReview>,
+    /// The number of the message that started this run, until it has its turn. The run is registered before that, and
+    /// its first turn belongs to this message: `begin_turn_if` refuses another, which waits (`Workbench::settle`).
+    starts_with: Option<i64>,
     /// The turn under way first, then the messages queued behind it.
     turns: VecDeque<Turn>,
     /// No turn is under way: the queued messages in `turns` wait while the person rewrites one (`queue_hold.rs`).
@@ -2084,7 +2094,7 @@ fn conversation(events: &[StoredEvent], agent: SessionAgent) -> (Vec<(i64, Optio
                 rewind = None;
                 message_rewind = false;
             }
-            WbEvent::Rewind { before, cursor } => {
+            WbEvent::Rewind { before, cursor, .. } => {
                 message_rewind = cursor.is_some();
                 kept.retain(|(seq, _)| seq < before);
                 if cursor.is_none() {
@@ -3472,12 +3482,7 @@ impl Workbench {
 
     /// The profile New Session would choose from the current rotation readings.
     fn active_choice_profile(&self, agent: SessionAgent) -> Option<PathBuf> {
-        let preferred = self.rotation_of(agent)?.active.clone();
-        let gone = preferred
-            .as_deref()
-            .is_some_and(|id| self.account_dir(agent, id).is_err());
-        let account = self.rotation_of(agent)?.choose(&preferred, gone);
-        self.choice_profile(agent, account).ok().flatten()
+        self.choice_profile(agent, self.starting_account(agent)).ok().flatten()
     }
 
     /// Available profiles for discovery of new sessions. One removed profile must not block the others.
@@ -3604,7 +3609,7 @@ impl Workbench {
         let rotation = || state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         // A linked session starts on its parent's account (`start_child`), and never moves the active one.
         let linked = record.summary.parent_thread_id.is_some();
-        let settled = record.native_started || linked || record.summary.source_thread_id.is_some();
+        let settled = self.keeps_its_account(record)?;
         if !folders.moves_running_session && settled {
             return Ok(record.summary.account.clone());
         }
@@ -3630,6 +3635,7 @@ impl Workbench {
             .is_some_and(|account| self.account_dir(agent, account).is_err());
         let (chosen, moved) = {
             let mut rotation = rotation();
+            let gone = gone && !(settled && rotation.manual);
             let chosen = rotation.choose_for(&preferred, gone, record.summary.model.as_deref());
             // An older session resumed on another account leaves the active one as it is.
             if !linked && rotation.active == preferred {
@@ -3695,9 +3701,8 @@ impl Workbench {
             return Err("This agent keeps one account for the whole session. Pick another for new sessions.".into());
         }
         let record = self.record(&summary.id)?;
-        let settled = record.native_started || summary.parent_thread_id.is_some() || summary.source_thread_id.is_some();
-        if !settled {
-            return Err("This session has not started yet: it starts on the account picked for new sessions.".into());
+        if !self.keeps_its_account(&record)? {
+            return Err(self.starts_on(&summary.id)?);
         }
         if let Some(id) = account {
             self.account_dir(summary.agent, id)
@@ -3908,13 +3913,13 @@ impl Workbench {
 
     /// Creates a session and starts its agent with the first message.
     pub async fn create_thread(&self, new: NewThread) -> Result<ThreadSummary> {
-        self.create_thread_id(new, None, String::new(), None, None).await
+        self.create_thread_id(new, None, String::new(), None, None, None).await
     }
 
     /// [`Workbench::create_thread`] with `context` said to the agent after the first message, but not logged: what
     /// the sessions and pull requests it mentions are ([`mentions::block`]).
     pub async fn create_thread_mentioning(&self, new: NewThread, context: String) -> Result<ThreadSummary> {
-        self.create_thread_in_scope(new, context, None).await
+        self.create_thread_in_scope(new, context, None, None).await
     }
 
     pub(crate) async fn create_thread_in_scope(
@@ -3922,8 +3927,10 @@ impl Workbench {
         new: NewThread,
         context: String,
         expected_scope: Option<&api::StartAuthority>,
+        account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
-        self.create_thread_id(new, None, context, None, expected_scope).await
+        self.create_thread_id(new, None, context, None, expected_scope, account)
+            .await
     }
 
     /// One session per renderer request, including retries after a lost command response.
@@ -3949,7 +3956,7 @@ impl Workbench {
         context: String,
         guard: Option<CreationGuard>,
     ) -> Result<ThreadSummary> {
-        self.create_thread_once_in_scope(new, request_id, context, guard, None)
+        self.create_thread_once_in_scope(new, request_id, context, guard, None, None)
             .await
     }
 
@@ -3960,6 +3967,7 @@ impl Workbench {
         context: String,
         guard: Option<CreationGuard>,
         expected_scope: Option<&api::StartAuthority>,
+        account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         local_acp::require_builtin(new.agent)?;
         if let Some(scope) = expected_scope {
@@ -3994,13 +4002,13 @@ impl Workbench {
                     .iter()
                     .all(|stored| !matches!(stored.event, WbEvent::User { .. }))
             {
-                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref())
+                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref(), None)
                     .await?;
                 return self.record(&id).map(|record| record.summary);
             }
             return Ok(record.summary);
         }
-        self.create_thread_id(new, Some(id), context, guard, expected_scope)
+        self.create_thread_id(new, Some(id), context, guard, expected_scope, account)
             .await
     }
 
@@ -4167,6 +4175,7 @@ impl Workbench {
         context: String,
         guard: Option<CreationGuard>,
         expected_scope: Option<&api::StartAuthority>,
+        account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         local_acp::require_builtin(new.agent)?;
         if new.provider.is_some() {
@@ -4238,7 +4247,7 @@ impl Workbench {
                 fast: new.fast && driver::fast_allowed(new.agent, new.via),
                 via: new.via,
                 provider: new.provider,
-                account: None,
+                account: account.and_then(|named| named.0.clone()),
                 status: ThreadStatus::Idle,
                 cost_usd: 0.0,
                 nexus_sessions: vec![],
@@ -4303,7 +4312,8 @@ impl Workbench {
         self.check_saved_provider_record(&record)?;
         let saved_provider_start =
             (is_local_provider && expected_scope.is_some()).then(|| SavedProviderStart::hold(self, &id));
-        self.store().insert_thread(&record)?;
+        self.store()
+            .insert_thread_with_account_pin(&record, account.is_some())?;
         if let Some(parent) = record.summary.parent_thread_id.as_deref()
             && let Some(live) = self.live(parent)
         {
@@ -4319,9 +4329,9 @@ impl Workbench {
                 self.check_start_scope(scope)?;
             }
             if self.begin_setup(&record.summary, &project.path)? {
-                self.send_after_setup(id.clone(), new.text, new.images, context, admitted);
+                self.send_after_setup(id.clone(), new.text, new.images, context, admitted)?;
             } else {
-                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref())
+                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref(), None)
                     .await?;
             }
             self.record(&id).map(|record| record.summary)
@@ -5435,31 +5445,6 @@ impl Workbench {
         self.send_message_as(thread_id, text, images, context, false).await
     }
 
-    async fn send_creation_message(
-        &self,
-        thread_id: &str,
-        text: &str,
-        images: Vec<Image>,
-        context: &str,
-        admitted_execution: Option<&AdmittedExecution>,
-    ) -> Result<()> {
-        self.send_with(
-            thread_id,
-            text,
-            images,
-            None,
-            true,
-            SendContext {
-                mentions: context,
-                creating: true,
-                typed_by_person: true,
-                admitted_execution,
-                ..Default::default()
-            },
-        )
-        .await
-    }
-
     /// [`Workbench::send_message_with`], as the person asked: `queued` (Ctrl+Enter) waits for the running turn to end
     /// and stays editable and cancellable ([`Workbench::queue_message`]); otherwise it joins the turn under way at the
     /// agent's next step. While no turn runs, both start one.
@@ -5569,6 +5554,7 @@ impl Workbench {
             by_nexus,
             goes_on,
             kept,
+            after_setup,
         } = context;
         let _update_activity = UpdateActivity::begin(self)?;
         let text = text.trim_end();
@@ -5719,6 +5705,7 @@ impl Workbench {
             (Some(ByNexus::Notice(row)), _) => self.append(thread_id, *row)?.seq,
             (None, Some(seq)) if self.take_kept(thread_id, seq)? => seq,
             (None, Some(_)) => return Ok(None),
+            (None, None) if let Some(first) = &after_setup => first.seq,
             (None, None) => match &mut inbox_delivery {
                 Some(admission) => admission.log(user)?.seq,
                 None if owed => match self.log_person(thread_id, message_id, user)? {
@@ -5757,7 +5744,9 @@ impl Workbench {
         // The worktree's setup script runs first (`setup`); the session may have changed while it ran.
         // Messages that waited leave in the order they came: each keeps its place until `start` has handed it over.
         start_timing::mark("message");
-        let (record, _in_line) = match self.wait_for_setup(thread_id).await {
+        let after_a_setup = after_setup.is_some();
+        let place = after_setup.map_or_else(|| setup::place(thread_id), |first| first.place);
+        let (record, _in_line) = match place.await {
             Some(place) => (self.record(thread_id)?, Some(place)),
             None => (record, None),
         };
@@ -5800,7 +5789,7 @@ impl Workbench {
         let started = Box::pin(self.start(record, say, user_seq, turn, 0, admitted_execution))
             .await
             .inspect_err(|_| {
-                if owed {
+                if owed && !after_a_setup {
                     self.settle_refused(thread_id, user_seq, kept.is_some());
                 }
             })?;
@@ -5991,365 +5980,6 @@ impl Workbench {
         Ok(())
     }
 
-    /// Records a new turn, for `message`: what to say and its `User` event's number (none: a turn the agent started
-    /// itself). The first starts now. A person's follow-up joins the active turn at the next agent step.
-    /// Explicitly queued messages wait for the previous turn and support editing, cancellation and "Send now".
-    /// False, recording nothing, when the run is
-    /// ending, or (for the person's message, `user`) stopping: the message waits for the next run instead.
-    /// `person`: the message is the person's (`Turn::person`). A linked session's message or a result to a halted
-    /// session is refused, recording nothing; the turn of the person's own message clears the halt when it begins
-    /// ([`linked::halts`]).
-    fn begin_turn(
-        &self,
-        thread_id: &str,
-        live: &Live,
-        user: bool,
-        message: Option<(Say, i64)>,
-        person: bool,
-        cause: steered_notices::TurnCause<'_>,
-    ) -> Result<bool> {
-        let (say, seq) = message.unzip();
-        self.begin_turn_if(thread_id, live, user, say, seq, person, |_| true, cause)
-    }
-
-    /// [`Workbench::begin_turn`] for a message that never waits behind another (a linked session's results): false,
-    /// recording nothing, unless the run is idle (`LiveState::idle`), checked in the same hold that records the turn.
-    fn begin_idle_turn(&self, thread_id: &str, live: &Live, say: Say, seq: i64, turn: &StartTurn) -> Result<bool> {
-        self.begin_turn_if(
-            thread_id,
-            live,
-            true,
-            Some(say),
-            Some(seq),
-            false,
-            |state| state.idle() && self.inbox_turn_admitted(thread_id, seq, turn),
-            turn.cause(),
-        )
-    }
-
-    /// [`Workbench::begin_turn`], where `say` may have no `User` event (`seq`: none), as a compaction has none.
-    ///
-    /// The first turn's `say` goes in line for the agent (`LiveState::line_up`) in the same hold of the lock that
-    /// records the turn. A follow-up sent from then on sees the turn, joins it and lines up behind `say`, so it never
-    /// reaches the agent before the message that started the turn.
-    #[allow(clippy::too_many_arguments)]
-    fn begin_turn_if(
-        &self,
-        thread_id: &str,
-        live: &Live,
-        user: bool,
-        say: Option<Say>,
-        seq: Option<i64>,
-        person: bool,
-        admit: impl FnOnce(&LiveState) -> bool,
-        cause: steered_notices::TurnCause<'_>,
-    ) -> Result<bool> {
-        use steered_notices::TurnCause;
-        // The person's message has its turn's id from when it was logged (turn_results.rs).
-        let turn_id = seq
-            .filter(|_| person)
-            .and_then(|seq| self.unused_turn_id(thread_id, seq))
-            .unwrap_or_else(|| format!("turn_{}", short_id()));
-        let setup_authority = match cause {
-            TurnCause::DriverInput(authority) | TurnCause::DeferredInput(authority) => authority.cloned(),
-            TurnCause::Message(turn) => turn.setup_authority.clone(),
-            _ => (person && seq.is_some())
-                .then(app_actions::setup_rights::direct_input)
-                .flatten(),
-        };
-        // Nexus's notice (`steer_notice`): logged as a `Notice` once a turn took it, before the agent gets it. A refused
-        // one leaves no row, and the agent's first events come after it.
-        let notice_text = match (&say, person, seq) {
-            (
-                Some(Say::Steer {
-                    text, person: false, ..
-                }),
-                false,
-                None,
-            ) => Some(text.clone()),
-            _ => None,
-        };
-        let notice_kind = match cause {
-            TurnCause::Notice(_, kind) => kind,
-            _ => None,
-        };
-        // A failed write costs only the row: the agent still gets the notice, so the caller must not send it again.
-        let log_notice = || {
-            if let Some(text) = &notice_text
-                && let Err(error) = self.append_from(
-                    thread_id,
-                    live,
-                    WbEvent::Notice {
-                        text: text.clone(),
-                        kind: notice_kind.cloned(),
-                        audience: None,
-                    },
-                )
-            {
-                eprintln!("nexus-workbench: {thread_id}: {error}");
-            }
-        };
-        let mut cleared_halt = false;
-        // The person's message that goes ahead of the kept ones: the log says it waits no more.
-        let mut ahead = None;
-        // The person's message and the kept one it goes before, when the turn they stopped has yet to end.
-        let mut before_kept = None;
-        let turn_order = live.turn_order();
-        let (first, first_in_line, steering, parked) = {
-            let mut state = live.state();
-            if self.admission_closed().is_some() {
-                return Ok(false);
-            }
-            if self.shutting_down() && user {
-                return Err(linked::inbox::QUIT.into());
-            }
-            // The first turn of a launch still needs a log row if Stop wins before the process starts.
-            if state.done || (user && !state.can_send_input()) || (state.reaped && say.is_some()) || !admit(&state) {
-                return Ok(false);
-            }
-            if !person && seq.is_some() && state.steered_notices.holds() {
-                return Ok(false);
-            }
-            // A linked session's message or a result to a halted session: refused under the lock Interrupt writes its
-            // halt under ([`linked::halts`]).
-            if user
-                && !person
-                && say.is_some()
-                && let Some(refusal) = self.message_refusal(thread_id)
-            {
-                return Err(refusal.into());
-            }
-            if !person && matches!(say, Some(Say::Steer { .. })) && state.blocks_linked_steer() {
-                return Ok(false);
-            }
-            let steered_notices::Admission {
-                park_message,
-                has_open_turn,
-                continues_notice,
-                first,
-                steerable,
-            } = steered_notices::admission(&state, person && seq.is_some(), cause);
-            // The person's queue holds only the person's messages. Another session's waits in the inbox
-            // (`linked::inbox`), so no queue control of the person's can send, edit or reorder it.
-            if let Some(Say::LinkedSteer { seq, .. }) = &say
-                && !state.linked_steer_current(*seq)
-            {
-                return Ok(false);
-            }
-            let joins_turn = steerable && matches!(say, Some(Say::Steer { .. } | Say::LinkedSteer { .. }));
-            if !first && !person && seq.is_some() && say.is_some() && !joins_turn {
-                debug_assert!(
-                    !matches!(say, Some(Say::User { .. })),
-                    "a message that is not the person's must not wait in their queue"
-                );
-                return Err(linked::inbox::NOT_QUEUED.into());
-            }
-            state.last_activity = Instant::now();
-            // The turn Claude Code owes after a background sub-agent ended is one it starts itself; a message's turn
-            // takes in whatever it was to answer. A compaction has no `User` event: it is not a message. Nexus's notice
-            // (`steer_notice`) has none either, but it is one.
-            let message = seq.is_some() || matches!(say, Some(Say::Steer { .. }));
-            if !park_message {
-                state.owed = if message { 0 } else { state.owed.saturating_sub(1) };
-            }
-            if first && person && seq.is_some() {
-                cleared_halt = self.person_turn_begins(thread_id);
-                ahead = seq.filter(|_| self.kept(thread_id, Some(&state)).is_ok_and(|kept| !kept.is_empty()));
-            }
-            // The person goes on, or Nexus does for them: the kept messages wait behind this turn again.
-            let goes_on = matches!(cause, TurnCause::Message(turn) if turn.goes_on);
-            // The person stopped the turn under way, and it has yet to end. Their message goes next, not into it.
-            let after_stop =
-                person && goes_on && has_open_turn && state.turns.front().is_some_and(|turn| turn.stopped_by_person);
-            let steerable = steerable && !after_stop;
-            if goes_on && !after_stop {
-                self.take_back_line(thread_id, &mut state)?;
-            }
-            match (first, person, seq, say) {
-                (_, _, seq, Some(say @ Say::LinkedSteer { .. })) => {
-                    let first_in_line = state.line_up(seq, say);
-                    (false, first_in_line, None, None)
-                }
-                (false, person, Some(seq), Some(Say::Steer { text, images, .. }))
-                    if steerable
-                        && !state
-                            .turns
-                            .front()
-                            .is_some_and(|turn| turn.phase == TurnPhase::ResultReady) =>
-                {
-                    if person {
-                        cleared_halt = self.person_turn_begins(thread_id);
-                    }
-                    if let Some(turn) = state.turns.front_mut() {
-                        turn.person |= person;
-                        turn.restrict_setup(setup_authority.as_ref());
-                        turn.watch_turn = false;
-                        turn.spontaneous = false;
-                    }
-                    let source = if person {
-                        SteerSource::Person
-                    } else {
-                        SteerSource::Linked
-                    };
-                    state.steering.insert(seq, source);
-                    let first_in_line = state.line_up(
-                        Some(seq),
-                        Say::Steer {
-                            text,
-                            images,
-                            person,
-                            setup_authority,
-                        },
-                    );
-                    (false, false, Some((seq, first_in_line)), None)
-                }
-                // A notice joins the running turn without opening a new turn or changing the person's halt.
-                (false, false, None, Some(say @ Say::Steer { .. })) if steerable || continues_notice => {
-                    if let (TurnCause::Notice(kind, row), Some(text)) = (cause, &notice_text) {
-                        let source = state
-                            .turns
-                            .front()
-                            .filter(|_| has_open_turn)
-                            .map(|turn| turn.id.clone());
-                        state
-                            .steered_notices
-                            .push(text.clone(), kind, row.cloned(), source, Instant::now());
-                    }
-                    let first_in_line = state.line_up(None, say);
-                    (false, first_in_line, None, None)
-                }
-                (_, _, seq, say) => {
-                    let say = say.map(|say| match say {
-                        Say::Steer { text, images, .. } => Say::User { text, images },
-                        say => say,
-                    });
-                    let phase = if say.is_some() {
-                        TurnPhase::Waiting
-                    } else {
-                        TurnPhase::Active
-                    };
-                    let (now, held) = if first { (say, None) } else { (None, say) };
-                    let waited = held.is_some();
-                    let notice = matches!(cause, TurnCause::QueuedNotice(_));
-                    let watch_turn = (first || notice) && state.steered_notices.opened(cause, &turn_id);
-                    let turn = Turn {
-                        id: turn_id.clone(),
-                        phase,
-                        started: Instant::now(),
-                        stopping: false,
-                        stopped_by_person: false,
-                        held,
-                        editing: false,
-                        seq,
-                        person_input: person,
-                        person,
-                        setup_authority,
-                        notice,
-                        watch_turn,
-                        started_by_agent: matches!(cause, TurnCause::Own),
-                        spontaneous: matches!(cause, TurnCause::Own),
-                        parked: park_message,
-                        waited,
-                        after_stop,
-                    };
-                    if first {
-                        match cause {
-                            TurnCause::Message(turn) if turn.kind == StartKind::Inbox => state.results_next = true,
-                            TurnCause::Message(turn) if turn.kind == StartKind::ChildResult => {
-                                state.results_next = false;
-                            }
-                            _ => {}
-                        }
-                        state.paused = false;
-                        state.turns.push_front(turn);
-                    } else if (notice || matches!(cause, TurnCause::DriverInput(_)))
-                        && let Some(at) = state.turns.iter().position(|turn| turn.held.is_some())
-                    {
-                        state.turns.insert(at, turn);
-                    } else {
-                        state.paused |= park_message && !has_open_turn;
-                        state.turns.push_back(turn);
-                        if after_stop {
-                            let behind = state.turns.len();
-                            self.take_back_line(thread_id, &mut state)?;
-                            before_kept = seq.zip(state.turns.get(behind).and_then(|turn| turn.seq));
-                        }
-                    }
-                    if first && notice {
-                        state.notice_due = Some(turn_id.clone());
-                    }
-                    // In line before the lock is released: a follow-up that sees this turn goes after it.
-                    let first_in_line = now.is_some_and(|say| state.line_up(seq, say));
-                    (first, first_in_line, None, seq.filter(|_| park_message))
-                }
-            }
-        };
-        if !first {
-            // It waits in line only now, after its event: an app that read the log in between saw no message wait.
-            self.inner
-                .host
-                .moved(session_feed::Moved::Session(thread_id.to_owned()));
-        }
-        if let Some((seq, kept)) = before_kept {
-            let before = Some(kept);
-            self.append_from(thread_id, live, WbEvent::QueueMove { seq, before })?;
-        }
-        if let Some(seq) = parked
-            && let Err(error) = self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: true })
-        {
-            eprintln!("nexus-workbench: {thread_id}: {error}");
-        }
-        let started = first.then(|| {
-            if let Some(seq) = ahead {
-                self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: false })?;
-            }
-            self.append_from(thread_id, live, WbEvent::TurnStart { turn_id })
-        });
-        drop(turn_order);
-        if notice_text.is_some() {
-            self.arm_notice_expiry(thread_id, live);
-        }
-        if cleared_halt {
-            self.arm_live_result_resume(thread_id, live);
-        }
-        if let Some((seq, first_in_line)) = steering {
-            let logged = self.append(thread_id, WbEvent::QueueSteer { seq });
-            let sent = if first_in_line {
-                self.send_lined_up(thread_id, live)
-            } else {
-                Ok(())
-            };
-            logged?;
-            sent?;
-        }
-        if let Some(started) = started {
-            // Sent even when the log write fails: left at the front of the line, it would hold every later message
-            // back.
-            let started = started.and_then(|_| self.refresh_status(thread_id, live));
-            log_notice();
-            let sent = if first_in_line {
-                self.send_lined_up(thread_id, live)
-            } else {
-                Ok(())
-            };
-            let outcome = started.and(sent);
-            if !person && seq.is_some() {
-                // The run owns the carrier now. A recording error must not send the same input again.
-                if let Err(error) = outcome {
-                    eprintln!("nexus-workbench: {thread_id}: {error}");
-                }
-            } else {
-                outcome?;
-            }
-        } else {
-            log_notice();
-            if first_in_line {
-                self.send_lined_up(thread_id, live)?;
-            }
-        }
-        Ok(true)
-    }
-
     /// Gives the agent `say` (the message numbered `seq`), lined up behind the messages already on their way
     /// (`LiveState::line_up`), so it never reaches the agent before one that left the queue first. A turn's opening
     /// message does not come here: [`Workbench::begin_turn_if`] lines it up under the lock that records the turn.
@@ -6517,6 +6147,7 @@ impl Workbench {
             let turn = &mut state.turns[at];
             turn.setup_authority = if turn.person { desktop_authority } else { None };
         }
+        self.hold_message(thread_id, seq, false)?;
         // The rewritten text no longer holds the results said in front of it.
         self.release_message(thread_id, seq);
         self.append(thread_id, WbEvent::QueueEdit { seq, text: text.into() })?;
@@ -6558,6 +6189,7 @@ impl Workbench {
                 let before = state.turns.iter().skip(1).find_map(|turn| turn.seq);
                 queue_hold::to_next(&mut state, at);
                 drop(state);
+                self.hold_message(thread_id, seq, false)?;
                 if before != Some(seq) {
                     self.append(thread_id, WbEvent::QueueMove { seq, before })?;
                 }
@@ -6568,6 +6200,7 @@ impl Workbench {
             if state.paused {
                 queue_hold::to_front(&mut state, at);
                 drop(state);
+                self.hold_message(thread_id, seq, false)?;
                 return self.resume_queue(thread_id, &live, true);
             }
             let Some(queued) = state.turns.remove(at) else {
@@ -6591,7 +6224,8 @@ impl Workbench {
             )
         };
         // Sent even when the log write fails: left at the front of the line, it would hold every later message back.
-        let logged = self.append(thread_id, WbEvent::QueueSteer { seq });
+        let logged = self.hold_message(thread_id, seq, false);
+        let logged = logged.and_then(|_| self.append(thread_id, WbEvent::QueueSteer { seq }));
         let sent = if first {
             self.send_lined_up(thread_id, &live)
         } else {
@@ -6682,7 +6316,7 @@ impl Workbench {
         }
         // A running agent takes the message as it is, even when its project was removed meanwhile (that stops no agent).
         // A linked session's message or a result to a halted one is refused there, and its row taken back.
-        if let Some(existing) = self.live(&thread_id) {
+        while let Some(existing) = self.live(&thread_id) {
             if idle_result {
                 return Ok(false);
             }
@@ -6707,8 +6341,12 @@ impl Workbench {
             if linked && existing.state().can_send_input() {
                 return Err(linked::inbox::BUSY.into());
             }
-            self.settle(&thread_id).await?;
+            let settled = self.settle(&thread_id).await?;
             record = self.record(&thread_id)?;
+            // Any other refusal, such as an update restart, goes on to the launch below, which says why.
+            if settled != settle::Settled::Opened {
+                break;
+            }
         }
         // A linked session runs only in its own worktree, never in the project's folder.
         if record.summary.parent_thread_id.is_some() && record.summary.worktree.is_none() {
@@ -6941,6 +6579,7 @@ impl Workbench {
             launch_stop: tokio::sync::Notify::new(),
             kills_when_closed_early,
             state: Mutex::new(LiveState {
+                starts_with: Some(seq),
                 sandbox: None,
                 pid: None,
                 pending: HashMap::new(),
@@ -7229,7 +6868,7 @@ impl Workbench {
         // A stop that came in while the launch was being prepared wins over the launch failing: the session reads as
         // stopped either way, not as an error the person did not cause.
         let stopped = |live: &Live| live.state().stop.is_some();
-        let pinned = if record.summary.parent_thread_id.is_some() && Self::plan_accounts(&record.summary).is_some() {
+        let pinned = if Self::plan_accounts(&record.summary).is_some() {
             match self.reader().account_is_pinned(&thread_id) {
                 Ok(pinned) => pinned,
                 Err(error) => return fail(self, steps.take(), UNSAVED.into(), Some(error.into())),
@@ -7254,7 +6893,7 @@ impl Workbench {
         } else {
             record.summary.account.clone()
         };
-        let _account_lock = if let Some(id) = account.as_deref().filter(|_| pinned) {
+        let _account_lock = if let Some(id) = account.as_deref().filter(|id| pinned && !accounts::token_id(id)) {
             match self.hold_start_account(agent, id) {
                 Ok(lock) => Some(lock),
                 Err(_) if stopped(&live) => {
@@ -10648,6 +10287,8 @@ fn exit_of(status: Option<std::process::ExitStatus>) -> (i32, Option<String>) {
     (status.and_then(|s| s.code()).unwrap_or(1), None)
 }
 
+#[cfg(test)]
+mod first_turn_tests;
 #[cfg(all(test, unix))]
 mod launch_steps_tests;
 

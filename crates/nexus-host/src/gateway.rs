@@ -14,14 +14,17 @@ use nexus_client::agents;
 use nexus_client::commit_trailer::{self, Surface};
 use nexus_client::local_agents::remove_env_var;
 use nexus_client::{Client, ClientOptions};
+use nexus_workbench::acp_profile::LocalScope;
 use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
 use nexus_workbench::agent_launch::{
     AutoContext, Catalog, LocalLaunch, SessionKeyPolicy, ToolsKey, admit_local_launch, agent_tools_key_for,
     agent_tools_key_within, offline, reach, refresh_catalog, session_end,
 };
 use nexus_workbench::api::{AgentInfo, Machine};
+use nexus_workbench::app_actions::acp_setup;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{SessionAgent, Usage, Via};
+use nexus_workbench::local_acp::LOCAL_ONLY;
 use nexus_workbench::nexus_runtime;
 use nexus_workbench::process::{self, Shell};
 use nexus_workbench::provider::LocalProvidersOptIn;
@@ -31,6 +34,7 @@ use serde_json::Value;
 
 use crate::agent_files::AgentFiles;
 use crate::child_gateway::{CloudChildren, LocalChildren};
+use crate::custom_agents::service::ServiceAgents;
 use crate::secrets::{HistorySecrets, UNAVAILABLE, UploadSecrets};
 use crate::server::Hub;
 
@@ -263,6 +267,8 @@ pub struct HeadlessHost {
     /// The desktop app's service only: session sync with the app's device key ([`crate::local_sync`]).
     local_sync: crate::local_sync::LocalSync,
     own_account: crate::own_account::OwnAccount,
+    /// The desktop app's service only: the agents of the person's own ([`crate::custom_agents::service`]).
+    custom_agents: OnceLock<Arc<ServiceAgents>>,
     pull_watch: OnceLock<Arc<crate::pull_watch::PullRequests>>,
     settings: OnceLock<crate::engine_settings::EngineSettings>,
     own_servers: OnceLock<Arc<crate::own_mcp::OwnServers>>,
@@ -415,6 +421,7 @@ impl HeadlessHost {
             credentials: RwLock::new(None),
             local_sync: Default::default(),
             own_account: Default::default(),
+            custom_agents: OnceLock::new(),
             pull_watch: OnceLock::new(),
             settings: OnceLock::new(),
             own_servers: OnceLock::new(),
@@ -569,6 +576,25 @@ impl HeadlessHost {
         self.pull_watch.get()
     }
 
+    pub(crate) fn set_custom_agents(&self, agents: Arc<ServiceAgents>) {
+        let _ = self.custom_agents.set(agents);
+    }
+
+    pub(crate) fn custom_agents(&self) -> Option<&Arc<ServiceAgents>> {
+        self.custom_agents.get()
+    }
+
+    /// Takes `next` as the sign-in. The person's own agents of the one before it end.
+    fn switch_sign_in(&self, next: SignIn) {
+        let agents = self.custom_agents();
+        let switches = agents.map(|agents| agents.switches());
+        *self.sign_in.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
+        drop(switches);
+        if let Some(agents) = agents {
+            agents.signed_in();
+        }
+    }
+
     /// The settings that this service shares with the person's apps.
     pub(crate) fn set_own_servers(&self, servers: crate::own_mcp::OwnServers) {
         let _ = self.own_servers.set(Arc::new(servers));
@@ -589,8 +615,7 @@ impl HeadlessHost {
 
     /// Ends the sign-in, back to the local workspace: agents started from now on have none.
     pub(crate) fn sign_out(&self) {
-        *self.sign_in.write().unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            SignIn::new("", None, SessionScope::Local);
+        self.switch_sign_in(SignIn::new("", None, SessionScope::Local));
     }
 
     /// Session sync's slot, which `serve` fills once this server's device is trusted.
@@ -637,10 +662,7 @@ impl HeadlessHost {
     /// app's service only: a server signs in with its own device token (a private plan doc, section 4).
     pub fn sign_in(&self, gateway: &str, token: &str, scope: &str) {
         let gateway = gateway.trim_end_matches('/');
-        let next = SignIn::new(gateway, Some(token.to_string()), SessionScope::from(scope));
-        if let Ok(mut current) = self.sign_in.write() {
-            *current = next;
-        }
+        self.switch_sign_in(SignIn::new(gateway, Some(token.to_string()), SessionScope::from(scope)));
     }
 
     /// Follows `path` for this host's own sign-in from now on ([`HeadlessHost::reload_credentials`]).
@@ -700,6 +722,27 @@ impl HeadlessHost {
 }
 
 impl Host for HeadlessHost {
+    fn with_local_acp_owner(&self, action: &mut dyn FnMut(&str, LocalScope)) -> Result<(), String> {
+        self.custom_agents().ok_or(LOCAL_ONLY)?.with_owner(action)
+    }
+
+    fn with_local_acp_publication(&self, publish: &mut dyn FnMut(&str, LocalScope)) -> Result<(), String> {
+        self.custom_agents().ok_or(LOCAL_ONLY)?.with_publication(publish)
+    }
+
+    fn acp_setup(&self) -> acp_setup::Found {
+        let shown = self.custom_agents().and_then(|agents| agents.proposals());
+        shown.unwrap_or_else(|| Err(acp_setup::no_desktop_review()))
+    }
+
+    fn local_acp_profiles(&self) -> Result<Value, String> {
+        self.custom_agents().ok_or(LOCAL_ONLY)?.profiles()
+    }
+
+    fn custom_agent_request(&self, session: &str) -> Option<String> {
+        self.custom_agents()?.request_of(session)
+    }
+
     fn skill_environment(&self) -> HashMap<String, String> {
         agent_env(&self.shell)
     }
@@ -811,6 +854,10 @@ impl Host for HeadlessHost {
     /// The app's own probe ([`crate::local::set_plans`]), off the async threads: it starts each agent to ask. None set
     /// (a server): no readings.
     fn plans(&self) -> BoxFuture<'static, Vec<nexus_workbench::plans::PlanUsage>> {
+        // The engine's own reading goes to the workbench when it is there: a start does not wait for it.
+        if crate::own_plans::read_behind() {
+            return Box::pin(async { Vec::new() });
+        }
         let probe = crate::local::plans();
         let cache = self.plans_cache.clone();
         Box::pin(async move {
@@ -1488,6 +1535,11 @@ impl Machine for HeadlessMachine {
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         nexus_workbench::agent_launch::agent_info(agent, &agent_env(&self.host.shell), &cwd)
+    }
+
+    fn has_agent(&self, agent: SessionAgent) -> bool {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        nexus_workbench::agent_launch::find(agent, &agent_env(&self.host.shell), &cwd).is_some()
     }
 
     fn offers(&self, agent: SessionAgent) -> bool {

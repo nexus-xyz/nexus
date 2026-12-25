@@ -30,6 +30,9 @@ mod commands;
 mod commands_tests;
 #[cfg(test)]
 mod conformance_tests;
+mod custom_agents;
+#[cfg(all(test, target_os = "linux"))]
+mod custom_agents_tests;
 mod engine_settings;
 #[cfg(test)]
 mod engine_settings_tests;
@@ -45,12 +48,16 @@ mod independence_tests;
 mod mcp_servers;
 #[cfg(test)]
 mod mcp_servers_tests;
+mod own_sessions;
+#[cfg(all(test, target_os = "linux"))]
+mod own_sessions_tests;
 #[cfg(test)]
 mod played_folder;
 mod project_settings;
 mod projects;
 #[cfg(test)]
 mod projects_tests;
+mod pull_request_watch;
 mod pull_requests;
 #[cfg(test)]
 mod requests_tests;
@@ -63,6 +70,9 @@ mod schedules_tests;
 mod security_tests;
 #[cfg(test)]
 mod session_facts_tests;
+mod shared_memory;
+#[cfg(test)]
+mod shared_memory_tests;
 #[cfg(test)]
 mod sign_in_tests;
 mod terminals;
@@ -197,9 +207,15 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::Schedules,
         Feature::Projects,
         Feature::NoProject,
+        Feature::PlanAccount,
         Feature::Agents,
         Feature::DeleteFile,
+        Feature::RewindFiles,
+        Feature::MessageDelivery,
     ];
+    if server.local.as_ref().is_some_and(|host| host.pull_watch().is_some()) {
+        features.push(Feature::PullRequestWatch);
+    }
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {
         features.push(Feature::Terminals);
@@ -275,6 +291,12 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     }
     if agents::offered(server, peer) {
         ours.features.push(Feature::AgentAccounts);
+    }
+    if custom_agents::offered(server, peer) {
+        ours.features.push(Feature::CustomAgents);
+    }
+    if shared_memory::offered(server, peer) {
+        ours.features.push(Feature::SharedMemory);
     }
     Ok(Welcome {
         ours,
@@ -363,6 +385,7 @@ pub(crate) async fn serve<Si, St>(
     }
     let (joined, mut requests) = server.hub.v2.joins(offers.clone());
     let _joined = joined;
+    let _shows_reviews = custom_agents::joins(&server, peer, &offers);
     let (outbox, mut waiting) = mpsc::channel::<Out>(OUTBOX);
     let mut watches = watch::Watches::new(limits.subscriptions);
     let mut lanes = commands::Lanes::default();

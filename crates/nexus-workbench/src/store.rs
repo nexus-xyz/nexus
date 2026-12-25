@@ -64,6 +64,7 @@ mod startup_memory;
 mod terminal_history;
 
 pub mod custom;
+mod custom_log;
 #[cfg(test)]
 mod custom_tests;
 mod identity;
@@ -727,6 +728,29 @@ impl Reader {
                 "select exists (
                     select 1 from events where thread_id=?1
                     and json_extract(body,'$.kind') = 'session'
+                )",
+            )
+            .map_err(sql)?
+            .query_row([thread_id], |row| row.get(0))
+            .map_err(sql)
+        })
+    }
+
+    /// Whether the session's agent ever worked in it: it said or did something, ended a turn itself, or was started
+    /// again on its conversation. A process that was only started does not count, nor does a turn that Nexus ended for
+    /// it. A switch to another agent begins anew.
+    pub(crate) fn agent_worked(&self, thread_id: &str) -> Result<bool> {
+        self.with(|db| {
+            db.prepare_cached(
+                "select exists (
+                    select 1 from events where thread_id = ?1
+                    and (json_extract(body, '$.kind') in ('text', 'thinking', 'tool')
+                        or (json_extract(body, '$.kind') = 'turnEnd' and json_extract(body, '$.costUsd') is not null)
+                        or (json_extract(body, '$.kind') = 'session' and json_extract(body, '$.resumed')))
+                    and seq > (
+                        select coalesce(max(seq), 0) from events
+                        where thread_id = ?1 and json_extract(body, '$.kind') = 'agentSwitched'
+                    )
                 )",
             )
             .map_err(sql)?
@@ -2677,6 +2701,7 @@ mod tests {
         let rewind = WbEvent::Rewind {
             before: 1,
             cursor: None,
+            files: None,
         };
         store.append("parent", 3, &rewind)?;
         assert_eq!(proof.events_after("parent", 0)?[0].event, first);

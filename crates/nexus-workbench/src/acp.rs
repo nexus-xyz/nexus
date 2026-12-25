@@ -2662,6 +2662,11 @@ impl Protocol for Driver {
         Some(self.steering.supports_steering())
     }
 
+    /// The person's message waits here for the turn's end, also with an agent that takes a notice in the middle of one.
+    fn person_steering(&self) -> Option<bool> {
+        Some(false)
+    }
+
     fn quiet_after(&self) -> Option<Duration> {
         self.own_turn_settled().then_some(self.profile.own_turn_quiet)
     }

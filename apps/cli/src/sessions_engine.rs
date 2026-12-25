@@ -60,8 +60,12 @@ const START: Duration = Duration::from_secs(120);
 const ANSWER: Duration = Duration::from_secs(30);
 const LIST_LIMIT: u64 = 50;
 
-/// Runs the engine when `argv` asks for it, until it stops. None: an ordinary command.
+/// Runs the engine when `argv` asks for it, until it stops, or an agent of that engine in the Windows sandbox. None: an
+/// ordinary command.
 pub fn serve(argv: &[String]) -> Option<i32> {
+    if let Some(code) = nexus_host::agent_sandbox::launcher() {
+        return Some(code);
+    }
     let (first, flags) = argv.split_first()?;
     (first == SERVE).then(|| nexus_host::local::main(flags))
 }
@@ -474,6 +478,7 @@ fn start(words: &[String], ctx: &Context, config: &Config, args: &Args, json: bo
         effort: None,
         mode: picked("mode"),
         provider: None,
+        plan_account: None,
         worktree: (args.has("worktree") || args.has("folder")).then(|| args.has("worktree")),
         base: None,
         branch: None,
@@ -484,6 +489,7 @@ fn start(words: &[String], ctx: &Context, config: &Config, args: &Args, json: bo
     let start = CreateSessionArgs {
         intent,
         account: None,
+        notes: None,
         idempotency_key: Core::new_key(),
     };
     let Some(started) = changed(link.call::<CreateSession>(&start, START))? else {

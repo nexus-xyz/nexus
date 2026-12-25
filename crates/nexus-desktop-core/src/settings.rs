@@ -401,6 +401,18 @@ impl Settings {
         .collect()
     }
 
+    /// [`Settings::account_choices`] for the sessions of `org`. An account that `org` chose comes before the last one
+    /// chosen anywhere, so a personal organization does not start on a work login.
+    pub fn account_choices_in(&self, org: &str) -> Vec<nexus_workbench::accounts::Choice> {
+        let mut choices = self.account_choices();
+        for choice in &mut choices {
+            if let Some(account) = self.org_account(org, choice.agent.as_str()) {
+                choice.account = account;
+            }
+        }
+        choices
+    }
+
     /// The account `org` chose for `agent`: `Some(None)` for its own login, `None` when it chose none yet.
     pub fn org_account(&self, org: &str, agent: &str) -> Option<Option<String>> {
         let pick = self.org_accounts.get(org)?.get(agent)?;

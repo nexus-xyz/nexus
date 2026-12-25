@@ -51,14 +51,23 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-extras-owner-only", GUEST),
     ("delete-file-owner-only", GUEST),
     ("agent-work-owner-only", GUEST),
+    ("rewind-with-files-owner-only", GUEST),
     (
         "agents",
         "the host reads the agents of its own computer (agents_tests.rs plays them)",
     ),
     ("agent-accounts", "agent_accounts_tests.rs plays the sign-ins"),
     (
+        "custom-agents",
+        "a real agent proposes them (custom_agents_tests.rs plays them)",
+    ),
+    (
         "pull-request",
         "the code host is behind this computer's `gh` (`pull_requests_tests.rs` has a stand-in)",
+    ),
+    (
+        "pull-request-watch",
+        "the watch asks this computer's `gh` (`pull_request_watch_tests.rs` tells it what it read)",
     ),
     ("pull-request-owner-only", GUEST),
     ("pull-request-third-party", GUEST),
@@ -304,6 +313,13 @@ pub(super) struct Host {
 const NEW_PROJECT: &str = "website";
 
 impl Host {
+    /// Sends `frame`, and does not touch the clock, so a test on real time can send any call.
+    pub(super) async fn writes(&mut self, frame: &Value) {
+        let app = self.app.as_mut().expect("a connection");
+        // A refused client can still write: what it reads next is the close.
+        let _ = app.sink.send(Message::text(frame.to_string())).await;
+    }
+
     /// Where every session's agent works.
     pub(super) fn folder(&self) -> &std::path::Path {
         &self.folder
@@ -338,6 +354,8 @@ impl Host {
             // A free port, so a schedule can have a webhook.
             trigger_port: Some(0),
             accounts: Some(root.path().join("accounts")),
+            // Never the notes of the person who runs the tests.
+            memory: Some(nexus_agent_memory::Store::new(root.path().join("memory"))),
             ..Config::default()
         };
         let workbench = Workbench::new(Store::in_memory().expect("store"), host.clone(), config).expect("workbench");
@@ -383,11 +401,16 @@ impl Host {
         }
     }
 
+    /// The settings that the person's apps share.
+    pub(super) fn settings_file(&self) -> SettingsFile {
+        SettingsFile {
+            path: self.root.path().join("settings.json"),
+        }
+    }
+
     /// Gives the service the settings that the person's apps share. Answers their file.
     pub(super) fn keeps_settings(&self, policy: fn() -> nexus_desktop_core::policy::Policy) -> SettingsFile {
-        let file = SettingsFile {
-            path: self.root.path().join("settings.json"),
-        };
+        let file = self.settings_file();
         let settings = EngineSettings::new(file.clone(), self.root.path().to_path_buf()).with_policy(policy);
         self.server.local.as_ref().expect("the service").set_settings(settings);
         file
@@ -396,9 +419,7 @@ impl Host {
     /// Gives the service the list of MCP servers in the shared settings. Answers their file, and the store of the
     /// values.
     pub(super) fn keeps_servers(&self) -> (SettingsFile, nexus_desktop_core::secrets::Vault) {
-        let file = SettingsFile {
-            path: self.root.path().join("settings.json"),
-        };
+        let file = self.settings_file();
         let vault = nexus_desktop_core::secrets::Vault::Memory(Default::default());
         let own = crate::own_mcp::OwnServers::new(file.clone(), vault.clone());
         self.server.local.as_ref().expect("the service").set_own_servers(own);
@@ -461,6 +482,11 @@ impl AsyncTarget for Host {
                 buffer: kept.as_u64().expect("a number") as usize,
                 ..shell_pty::Limits::default()
             }));
+        }
+        if let Some(notes) = &setup.notes {
+            // A cloud machine keeps no notes that an app can change.
+            self.signs_out();
+            super::shared_memory_tests::saves(self, notes);
         }
         for session in &setup.sessions {
             let row = &session.row;
@@ -534,9 +560,7 @@ impl AsyncTarget for Host {
     }
 
     async fn send(&mut self, frame: Value) {
-        let app = self.app.as_mut().expect("a connection");
-        // A refused client can still write: what it reads next is the close.
-        let _ = app.sink.send(Message::text(frame.to_string())).await;
+        self.writes(&frame).await;
         if frame["call"] == "writeTerminal" {
             // The output of two writes can come in one push. A scenario expects one for each.
             self.settle().await;
@@ -587,6 +611,12 @@ impl AsyncTarget for Host {
             }
             // A watch finds it when it looks.
             tokio::time::advance(super::workspace::LOOK_EVERY).await;
+            return;
+        }
+        if let Some(note) = emit.get("note") {
+            super::shared_memory_tests::agent_writes(self, note);
+            // A watch finds it when it looks.
+            tokio::time::advance(super::shared_memory::LOOK_EVERY).await;
             return;
         }
         if let Some(print) = emit.get("print") {
