@@ -497,7 +497,7 @@ impl Client {
             args.remove("notes");
         }
         let run = async {
-            let answer = self.run(call).await;
+            let answer = boxed(|| self.run(call)).await;
             let keep = answer.as_ref().err().is_none_or(is_first_answer);
             (kept(answer), keep)
         };

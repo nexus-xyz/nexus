@@ -479,7 +479,7 @@ impl Workbench {
             after_setup,
             ..SendContext::default()
         };
-        self.send_with(thread_id, text, images, None, true, first).await
+        nexus_task::boxed(|| self.send_with(thread_id, text, images, None, true, first)).await
     }
 
     /// A new session's first message while its setup runs. It is logged now, so it has its turn's id, a retry of the
