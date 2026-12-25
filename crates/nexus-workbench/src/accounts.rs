@@ -44,6 +44,10 @@ pub struct Choice {
     pub skip: Vec<Option<String>>,
 }
 
+/// The plan account that a start names. The session stays on it, as a subsession on one that its agent named does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NamedAccount(pub Option<String>);
+
 /// The service's call that takes the [`Choice`] list again, after Settings saved it.
 pub const SERVICE_CALL: &str = "host_accounts";
 
@@ -467,6 +471,13 @@ impl crate::Workbench {
             skip: rotation.skip.clone(),
         })
     }
+}
+
+/// Whether a session of `agent` on its plan can go on with another account once it has started.
+pub fn moves_sessions(agent: SessionAgent) -> bool {
+    harness(agent)
+        .accounts()
+        .is_some_and(|folders| folders.moves_running_session)
 }
 
 #[cfg(test)]

@@ -96,6 +96,7 @@ impl Machines {
             turn: None,
             team: None,
             web_search: None,
+            delivery: None,
             idempotency_key: id.into(),
         };
         let Ok(sent) = ask::<SendSessionMessage>(client.clone(), args).await? else {

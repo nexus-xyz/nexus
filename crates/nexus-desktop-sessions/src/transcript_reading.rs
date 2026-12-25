@@ -83,7 +83,7 @@ pub fn restore_question(files: u32) -> String {
     }
 }
 
-/// Which new files a restore leaves where they are, and why. None: it leaves none.
+/// Which files a restore leaves as they are, and why. None: it leaves none.
 pub fn restore_leaves(restored: &Restored) -> Option<String> {
     const SHOWN: usize = 5;
     let shown = &restored.stayed[..restored.stayed.len().min(SHOWN)];
@@ -98,10 +98,10 @@ pub fn restore_leaves(restored: &Restored) -> Option<String> {
     match count {
         0 => None,
         1 => Some(format!(
-            "1 new file stays, because nothing shows that the agent made it as it is now: {names}{more}"
+            "1 file stays as it is, because nothing shows that the agent made it as it is now: {names}{more}"
         )),
         count => Some(format!(
-            "{count} new files stay, because nothing shows that the agent made them as they are now: {names}{more}"
+            "{count} files stay as they are, because nothing shows that the agent made them as they are now: {names}{more}"
         )),
     }
 }
