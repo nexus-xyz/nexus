@@ -142,6 +142,7 @@ pub mod personal_files;
 pub mod phone_push;
 pub use nexus_session_types::picker_values;
 mod no_project;
+mod own_sandbox;
 pub mod plan_book;
 pub mod plan_rule;
 pub mod plan_steps;
@@ -8572,6 +8573,7 @@ impl Workbench {
                 }
                 live.state().cursor = Some(at);
             }
+            Out::OwnSandboxOff => self.own_sandbox_off(thread_id, live)?,
             Out::AutoOffered(offered) => {
                 let summary = self.record(thread_id)?.summary;
                 self.inner
