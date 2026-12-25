@@ -66,6 +66,7 @@ fn fixture() -> (Workbench, Arc<Live>) {
         .expect("a session");
     let config = Config {
         scope: "scope".into(),
+        terminal: true,
         ..Config::default()
     };
     let wb = Workbench::new(store, Arc::new(Quiet), config).expect("a workbench");
@@ -305,6 +306,33 @@ fn an_incomplete_approval_stays_pending_until_denied() {
     wb.approve("t", "incomplete", Decision::Deny, None, None, None)
         .expect("Deny closes the incomplete request");
     assert!(!live.state().pending.contains_key("incomplete"));
+}
+
+/// A new host reads a command that waits for the person as cancelled. A sleep loses nothing of it.
+#[tokio::test]
+async fn an_update_waits_for_a_command_that_the_person_has_yet_to_answer() {
+    let (wb, _live) = fixture();
+    let args = json!({"command": "make deploy", "request_id": "one"});
+    let asked = wb.terminal("t", "run", args, false).await.expect("staged");
+    assert_eq!(asked["status"], "awaitingUser");
+    let refused = wb.reserve(Reserve::Update).expect_err("the update would cancel it");
+    assert_eq!(
+        refused.to_string(),
+        "busy: This machine is still in use: a command waits for your answer."
+    );
+    let waits = |wb: &Workbench| wb.lease().holding(Reserve::Update).cloned().collect::<Vec<Claim>>();
+    let claims = waits(&wb);
+    assert_eq!(claims.len(), 1, "{claims:?}");
+    let claim = &claims[0];
+    assert_eq!((claim.thread.as_str(), claim.title.as_str()), ("t", "make deploy"));
+    assert_eq!(claim.terminal.as_deref(), asked["id"].as_str());
+    assert!(!wb.lease().held(), "a sleep does not wait for it");
+    assert!(wb.lease().awake_holds().is_empty());
+
+    let decline = json!({"id": asked["id"]});
+    wb.terminal("t", "decline", decline, true).await.expect("declined");
+    assert_eq!(waits(&wb), []);
+    assert!(wb.reserve(Reserve::Update).is_ok());
 }
 
 /// The app stops a background command or a sub-agent by its task, so the claim carries the id.

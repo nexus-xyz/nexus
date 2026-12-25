@@ -17,7 +17,7 @@ pub mod session;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tools;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod update_hold_tests;
 mod waits;
 pub(crate) mod watch;

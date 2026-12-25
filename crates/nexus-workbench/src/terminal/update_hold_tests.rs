@@ -1,4 +1,5 @@
-//! What an update of the host waits for in the shared terminal, besides a command that runs. These start real shells.
+//! An update of the host waits for a program in a shared shell. These start real shells. `lease_tests.rs` has the command
+//! that waits for the person.
 
 use std::time::{Duration, Instant};
 
@@ -12,34 +13,7 @@ fn waits_for(wb: &Workbench) -> Vec<Claim> {
     wb.lease().holding(Reserve::Update).cloned().collect()
 }
 
-/// A new host reads such a command as cancelled. A sleep loses nothing of it.
-#[tokio::test]
-async fn an_update_waits_for_a_command_that_the_person_has_yet_to_answer() {
-    let wb = workbench("default");
-    let args = json!({"command": "make deploy", "request_id": "one"});
-    let asked = wb.terminal(THREAD, "run", args, false).await.expect("staged");
-    assert_eq!(asked["status"], "awaitingUser");
-    let refused = wb.reserve(Reserve::Update).expect_err("the update would cancel it");
-    assert_eq!(
-        refused.to_string(),
-        "busy: This machine is still in use: a command waits for your answer."
-    );
-    let claims = waits_for(&wb);
-    assert_eq!(claims.len(), 1, "{claims:?}");
-    let claim = &claims[0];
-    assert_eq!((claim.thread.as_str(), claim.title.as_str()), (THREAD, "make deploy"));
-    assert_eq!(claim.terminal.as_deref(), asked["id"].as_str());
-    assert!(!wb.lease().held(), "a sleep does not wait for it");
-    assert!(wb.lease().awake_holds().is_empty());
-
-    let decline = json!({"id": asked["id"]});
-    wb.terminal(THREAD, "decline", decline, true).await.expect("declined");
-    assert_eq!(waits_for(&wb), []);
-    assert!(wb.reserve(Reserve::Update).is_ok());
-}
-
 /// Waits until the update waits for a shell, or for none.
-#[cfg(unix)]
 async fn shell(wb: &Workbench, works: bool) {
     let started = Instant::now();
     while waits_for(wb).iter().any(|claim| claim.work == Work::Shell) != works {
@@ -48,7 +22,6 @@ async fn shell(wb: &Workbench, works: bool) {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn an_update_waits_for_a_program_in_a_shared_shell_and_not_for_the_shell() {
     let wb = workbench("default");

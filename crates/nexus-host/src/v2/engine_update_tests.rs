@@ -1,15 +1,21 @@
 //! What an update of the service waits for: who hears it, and what an app may not see. The shared scenario
-//! `engine-update` has the list, its changes and a stop.
+//! `engine-update` has the list, its changes and a stop. `custom_agents_tests.rs` has the turns of the person's own agents.
 
 use std::sync::Arc;
 
+#[cfg(unix)]
+use base64::{Engine, engine::general_purpose::STANDARD};
 use nexus_protocol::conformance::AsyncTarget;
 use nexus_workbench::lease::{Claim, Work};
+#[cfg(unix)]
+use nexus_workbench::process::Shell;
+#[cfg(unix)]
+use nexus_workbench::shell_pty::{Limits, Shells};
 use serde_json::{Value, json};
 
 use super::conformance_tests::{Host, SCOPE, on_a_still_clock};
-use super::custom_agents_tests::{app, approved_agent, ask, peer, profile, project, ready, until, works};
-use super::ui_tests::comes;
+#[cfg(unix)]
+use super::terminals_tests::until;
 use super::watch_tests::{call, frame, made};
 use crate::server::Peer;
 
@@ -104,28 +110,62 @@ fn work_of_another_organization_shows_its_kind_only() {
     });
 }
 
-/// An app that shows no agents of the person's own has no session for this turn.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_turn_of_the_persons_own_agent_names_its_session_to_an_app_that_shows_these() {
-    let (mut host, agents) = ready().await;
-    let agent = approved_agent(&mut host, &agents, &profile(&peer("fresh"), &[])).await;
-    let start = json!({"agent": agent, "project": project(&host), "text": "ignore-cancel"});
-    let started = ask(&mut host, "startCustomAgent", start).await;
-    let session = started["ok"]["session"].clone();
-    assert!(session.is_string(), "{started}");
-    let workbench = host.server.api.workbench().clone();
-    until("the agent's turn", || async { works(&workbench).then_some(()) }).await;
+/// A push where the update waits for a program in these terminals, and for no other.
+#[cfg(unix)]
+fn waits_in(frame: &Value, terminals: &[&Value]) -> bool {
+    let Some(holds) = frame["payload"]["waitsFor"].as_array() else {
+        return false;
+    };
+    let programs = holds.iter().filter(|hold| hold["kind"] == "terminal");
+    let mut found: Vec<&Value> = programs.map(|hold| &hold["terminal"]).collect();
+    let mut expected = terminals.to_vec();
+    found.sort_by_key(|id| id.to_string());
+    expected.sort_by_key(|id| id.to_string());
+    found == expected
+}
 
-    for (features, expected) in [
-        (&["customAgents"][..], json!({"kind": "turn", "session": session})),
-        (&[], json!({"kind": "turn"})),
-    ] {
-        app(&mut host, Peer::Local, features).await;
-        host.writes(&json!({"id": 1, "call": "watchEngineUpdate", "args": {}}))
+/// Real shells: how a computer knows that one runs something differs per system. On Windows it cannot tell.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_update_waits_for_a_program_in_a_terminal_and_not_for_its_shell() {
+    let mut host = service().await;
+    let path = Arc::new(|| std::env::var("PATH").unwrap_or_default());
+    let shells = Shells::new(Shell::sh(), path, Limits::default());
+    let workbench = host.server.api.workbench().clone();
+    shells.claim_in(&workbench);
+    Arc::get_mut(&mut host.server).expect("no client yet").shells = Some(shells);
+    host.peer = Peer::Local;
+    host.connect().await;
+    host.send(json!({"hello": {"protocol": 2, "token": "t"}})).await;
+    until(&mut host, |frame| frame["hello"].is_object()).await;
+
+    let args = json!({"session": "a", "cols": 80, "rows": 24, "idempotencyKey": "k-1"});
+    host.send(json!({"id": 1, "call": "openTerminal", "args": args})).await;
+    let opened = until(&mut host, |frame| frame["id"] == 1).await;
+    let mine = opened["ok"]["terminal"]["id"].clone();
+    let shared = workbench
+        .terminal("a", "open", json!({"request_id": "one"}), true)
+        .await;
+    let shared = shared.expect("a shared shell")["id"].clone();
+    host.send(json!({"id": 2, "call": "watchEngineUpdate", "args": {}}))
+        .await;
+    until(&mut host, |frame| waits_in(frame, &[])).await;
+
+    let mut types = 2;
+    for (keys, waits) in [("sleep 300\n", vec![&mine]), ("\u{3}", vec![])] {
+        types += 1;
+        let args = json!({"session": "a", "terminal": mine, "data": STANDARD.encode(keys),
+            "idempotencyKey": format!("k-{types}")});
+        host.send(json!({"id": types, "call": "writeTerminal", "args": args}))
             .await;
-        assert!(comes(&mut host).await["ok"]["sub"].is_u64());
-        let push = comes(&mut host).await;
-        let shown = push["payload"]["waitsFor"].as_array().expect("a list");
-        assert!(shown.contains(&expected), "{features:?}: {push}");
+        until(&mut host, |frame| waits_in(frame, &waits)).await;
     }
+    for (keys, waits) in [("sleep 300\n", vec![&shared]), ("\u{3}", vec![])] {
+        let args = json!({"id": shared, "data": keys});
+        workbench.terminal("a", "input", args, true).await.expect("typed");
+        until(&mut host, |frame| waits_in(frame, &waits)).await;
+    }
+    host.server.shells.as_ref().expect("shells").close_all();
+    let stop = json!({"id": shared});
+    workbench.terminal("a", "stop", stop, true).await.expect("stopped");
 }

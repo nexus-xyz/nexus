@@ -710,6 +710,9 @@ nothing holds an update. The engine sends it whether an update waits or not: onl
 and `since` when the engine knows it. So does work that belongs to no session. Offer a stop only for an entry that has the
 ids for it. Read an unknown `kind` as work that ends by itself.
 
+On Windows the engine cannot tell whether a shell runs something. There only a terminal that was opened with a command has a
+`terminal` entry, and an update ends a program that the person typed in a shell.
+
 ### When an app falls behind
 
 Each server bounds what waits for each connection.
