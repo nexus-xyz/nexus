@@ -536,11 +536,17 @@ pub fn add_review_worktree(
         git(repo, &["rev-parse", "--verify", &format!("{commit}^{{commit}}")])
             .map_err(|_| format!("The reviewed commit {commit} is no longer in this repository."))?
     } else {
-        git_fetch(repo, &["--", "origin", &format!("+{source}:{tracking}")], FETCH_SILENCE)
-            .map_err(|error| format!("Could not fetch {} {}: {error}", host.request(), host.reference(number)))?;
+        // `--no-prune` on both: with `fetch.prune` set in the person's git config, the base's fetch would otherwise delete
+        // the pull request's ref (it is no branch on the remote), and a second review of it would fail.
+        git_fetch(
+            repo,
+            &["--no-prune", "--", "origin", &format!("+{source}:{tracking}")],
+            FETCH_SILENCE,
+        )
+        .map_err(|error| format!("Could not fetch {} {}: {error}", host.request(), host.reference(number)))?;
         let head = git(repo, &["rev-parse", &tracking])?;
         // Offline or a base that is gone: the copy of it already here, if any, is enough for the diff.
-        let _ = git_fetch(repo, &["--", "origin", base], FETCH_SILENCE);
+        let _ = git_fetch(repo, &["--no-prune", "--", "origin", base], FETCH_SILENCE);
         head
     };
     crate::clone::complete_history(repo, tool_path, HISTORY_WAIT)?;
@@ -2995,6 +3001,8 @@ mod tests {
         commit(&repo, "one");
         run(&root, &["init", "--quiet", "--bare", &remote.to_string_lossy()]);
         run(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+        // Many people set this: a review must not let the base's fetch prune the pull request's ref.
+        run(&repo, &["config", "fetch.prune", "true"]);
         run(&repo, &["push", "--quiet", "origin", "main"]);
         // Someone's pull request #7: a commit GitHub keeps at refs/pull/7/head, on no branch here.
         run(&repo, &["switch", "--quiet", "-c", "theirs"]);
