@@ -6955,13 +6955,6 @@ impl Workbench {
         }
         start_timing::mark("account");
         live.state().account_dir = request.account_dir.clone();
-        // The Desktop host requests an MCP key before it checks the launch route.
-        #[cfg(feature = "vibe")]
-        if agent == SessionAgent::Vibe
-            && let Err(error) = harness::harness(agent).launch_refusal(request.via, None)
-        {
-            return fail(self, steps.take(), error, None);
-        }
         // The person's instructions and skills from their Nexus account, on the disk before the agent reads it.
         if let Some(text) = self.inner.host.agent_context(agent).await
             && let Err(error) = self.append(&thread_id, WbEvent::notice(text))
@@ -6997,20 +6990,12 @@ impl Workbench {
                 .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx, steps.take())
                 .await;
         }
-        #[cfg(feature = "vibe")]
-        if agent == SessionAgent::Vibe {
-            match nexus_local_agents::agents::vibe_acp_program(
-                &launch.spawn.program,
-                &launch.spawn.env,
-                &launch.spawn.cwd,
-            ) {
-                Ok(program) => launch.spawn.program = program,
-                Err(error) => {
-                    drop(local_run.take());
-                    self.end_unspawned(launch.nexus_session.clone()).await;
-                    return fail(self, steps.take(), error, None);
-                }
-            }
+        if let Some(step) = &steps
+            && let Err(error) = step.prepare_program(&mut launch.spawn)
+        {
+            drop(local_run.take());
+            self.end_unspawned(launch.nexus_session.clone()).await;
+            return fail(self, steps.take(), error, None);
         }
         let context_reset = if agent == SessionAgent::Nexus {
             let prepared = self.inner.host.prepare_nexus_agent(&mut launch.spawn).await;
@@ -7105,41 +7090,14 @@ impl Workbench {
                 session_memory.as_ref(),
             );
         }
-        #[cfg(feature = "vibe")]
-        let vibe_instructions = if agent == SessionAgent::Vibe {
-            let configured = harness::vibe::launch::instructions_base(
-                config.instructions.as_deref(),
-                Path::new(&project.path),
-                &launch.spawn.cwd,
-            )
-            .and_then(|directory| {
-                harness::vibe::launch::configure(
-                    &mut launch.spawn.env,
-                    &launch.session_mcp,
-                    &directory,
-                    trust.instructions.as_deref(),
-                    session_memory.as_ref().and_then(startup_memory::SessionPrompt::file),
-                )
-            });
-            match configured {
-                Ok(instructions) => {
-                    live.protocol()
-                        .additional_directories(vec![instructions.path().to_path_buf()]);
-                    Some(instructions)
-                }
-                Err(error) => {
-                    drop(local_run.take());
-                    self.end_unspawned(launch.nexus_session.clone()).await;
-                    return fail(self, steps.take(), error, None);
-                }
-            }
-        } else {
-            None
-        };
         if let Some(step) = &mut steps {
             let facts = harness::SpawnFacts {
                 session_mcp: &launch.session_mcp,
                 project_settings_limited: trust.project_settings_limited,
+                instructions_base: config.instructions.as_deref(),
+                startup_memory: session_memory.as_ref().and_then(startup_memory::SessionPrompt::file),
+                project_instructions: trust.instructions.as_deref(),
+                project_root: Path::new(&project.path),
             };
             let prepared = step.prepare_spawn(&mut launch.spawn, live.protocol().as_mut(), &facts);
             if let Err(error) = prepared {
@@ -7599,8 +7557,6 @@ impl Workbench {
             }
             drop(steps);
             drop(startup_directory);
-            #[cfg(feature = "vibe")]
-            drop(vibe_instructions);
             this.finish(&thread_id, &live, exit_of(status), started).await;
             let _ = exited_tx.send(true);
         });
@@ -8069,8 +8025,8 @@ impl Workbench {
                 let held = live.state().book.due(Some(Instant::now()));
                 self.append_held(thread_id, live, held);
                 let cost = match live.agent.coding() {
-                    Some(nexus_agents::Agent::Vibe) => 0.0,
                     Some(nexus_agents::Agent::Opencode) if live.saved_provider => 0.0,
+                    Some(agent) if !agent.entry().billing.estimates_call_cost => 0.0,
                     _ => self.inner.host.price(&model, &usage).unwrap_or(0.0),
                 };
                 let context = (parent.is_none() && !live.context_from_usage_update).then_some(
@@ -9713,18 +9669,19 @@ impl Workbench {
         // A running agent gets the change first; the session saves it once the agent accepts it (see `Out::Ack`), or
         // when the agent ends without answering (`finish`). An agent on its way out gets nothing: saved now.
         let live = self.live(thread_id);
-        #[cfg(feature = "vibe")]
-        if patch
-            .model
-            .as_ref()
-            .is_some_and(|model| model.as_deref().is_none_or(str::is_empty))
-            && live
-                .as_ref()
-                .is_some_and(|live| live.agent == SessionAgent::Vibe && live.state().can_send_input())
-        {
-            return Err(acp::LIVE_DEFAULT_MODEL_REFUSAL.into());
-        }
         if let Some(live) = &live {
+            if patch
+                .model
+                .as_ref()
+                .is_some_and(|model| model.as_deref().is_none_or(str::is_empty))
+            {
+                let protocol = live.protocol();
+                if live.state().can_send_input()
+                    && let Some(reason) = protocol.live_default_model_refusal()
+                {
+                    return Err(reason.into());
+                }
+            }
             if let Some(mode) = patch.permission_mode
                 && self.tell_change(thread_id, live, Change::Mode(mode), |request| Say::Mode {
                     request,

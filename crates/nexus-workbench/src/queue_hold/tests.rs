@@ -128,9 +128,29 @@ fn fixture_with(store: Store, host: Arc<Quiet>) -> (Workbench, Arc<Live>) {
 #[cfg(feature = "vibe")]
 #[test]
 fn refusing_vibes_default_keeps_the_paired_thinking_level() {
-    use crate::event::{Effort, SessionAgent};
+    use crate::driver::Start;
+    use crate::event::{Effort, PermissionMode, SessionAgent};
+    use crate::harness::Harness as _;
+
     let (workbench, _) = fixture();
-    let (mut live, _input) = test_live(Quiet::default());
+    let start = Start {
+        on_subscription: true,
+        mode: PermissionMode::Default,
+        model: Some("chosen"),
+        effort: Some(Effort::High),
+        fast: false,
+        native_id: "native-t",
+        resume: false,
+        fork: false,
+        cwd: ".",
+        rewind: None,
+        rewind_required: false,
+        instructions: None,
+        prompt: None,
+        name: None,
+    };
+    let protocol = nexus_agents::Vibe.protocol(&start);
+    let (mut live, _input) = crate::test_live::live_in(protocol, "scope-a");
     Arc::get_mut(&mut live).expect("fixture owns the live session").agent = SessionAgent::Vibe;
     workbench
         .inner

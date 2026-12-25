@@ -6,10 +6,11 @@ use nexus_agents::{AgentT, Vibe};
 use serde_json::Value;
 
 use super::{
-    AccountFolders, AppTools, Harness, Instructions, LauncherDelivery, LinkedPolicy, McpDelivery, McpStatus,
+    AccountFolders, AppTools, Harness, Instructions, LauncherDelivery, Launching, LinkedPolicy, McpDelivery, McpStatus,
     ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, ToolNames,
     effort_under,
 };
+use crate::LaunchRequest;
 use crate::acp::{AppHttp, Driver, ModeMapping, Profile, ProfileKind, Steering, ThinkingLevels, UsageCounts};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
@@ -126,6 +127,17 @@ impl Harness for Vibe {
                 .with_project_admission(trust::check)
                 .with_first_prompt_check(plan::CHECK),
         )
+    }
+
+    fn refuse_request(&self, request: &LaunchRequest) -> Result<(), String> {
+        self.launch_refusal(request.via, None)
+    }
+
+    fn launch(&self, start: &Start) -> Launching {
+        Launching {
+            protocol: self.protocol(start),
+            steps: Some(Box::new(launch::Steps::default())),
+        }
     }
 
     fn capabilities(&self, _version: Option<&str>) -> Option<AgentCapabilities> {

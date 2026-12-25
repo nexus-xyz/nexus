@@ -46,6 +46,7 @@ static ANTIGRAVITY: AgentEntry = AgentEntry {
         configured_provider: None,
         gateway: None,
         accepts_subscription_usage: true,
+        estimates_call_cost: true,
         // Each one makes `agy` bill a Gemini API key, Vertex or ADC, or send its calls to another endpoint.
         plan_overrides: &[
             "GEMINI_API_KEY",

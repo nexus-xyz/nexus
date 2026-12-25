@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -74,6 +74,10 @@ fn stderr_hook_redacts_across_reads_and_flushes_at_eof() {
             &SpawnFacts {
                 session_mcp: &mcp,
                 project_settings_limited: Some(true),
+                instructions_base: None,
+                startup_memory: None,
+                project_instructions: None,
+                project_root: Path::new("."),
             },
         )
         .expect("prepare");
