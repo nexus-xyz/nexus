@@ -1078,6 +1078,7 @@ The engine of a person's own computer offers it only to an app on that computer,
 
 - `startOn` picks the account that new sessions start on. Open sessions keep theirs.
 - `switchAccounts` lets sessions move to another account near a limit. `skipAccount` keeps them off one account.
+  When it is off, no open session changes its account by itself.
   A session whose start named its account never moves by itself.
 - `signOut` signs an account out. An account that the person added goes away. A session on it needs another account.
 - `useReset` clears the account's limits now, for one of its `resets`. Ask the person first: nothing brings it back.
