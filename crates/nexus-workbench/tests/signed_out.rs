@@ -5,7 +5,7 @@ use crate::support;
 use std::time::Duration;
 
 use nexus_workbench::event::{NoticeKind, SessionAgent, StoredEvent, TurnStatus, Via, WbEvent};
-use nexus_workbench::signed_out::LIMIT;
+use nexus_workbench::signed_out::{AccountStop, LIMIT};
 use nexus_workbench::{Halt, NewThread};
 use support::*;
 
@@ -52,7 +52,7 @@ async fn an_accounts_agents_end_with_what_they_left_running_and_a_local_one_goes
     let pids = pids(&s).await;
     s.wait_for_event(&mine, at_work).await;
 
-    let stop = s.workbench.stop_account_agents(LIMIT).await;
+    let stop = AccountStop::begin(&s.workbench, LIMIT).await;
     assert_eq!(stop.still_running(), [] as [String; 0]);
     assert!(!pids.iter().any(|pid| runs(*pid)), "{pids:?}");
     let events = s.workbench.events(&mine, 0).expect("its log");
@@ -81,7 +81,7 @@ async fn an_agent_that_starts_does_not_start_and_its_message_stays() {
     let id = s.workbench.create_thread(new).await.expect("a session").id;
     until("the launch", || launches_of(&s, &id).len() == 1).await;
     let workbench = s.workbench.clone();
-    let stop = tokio::spawn(async move { workbench.stop_account_agents(LIMIT).await });
+    let stop = tokio::spawn(async move { AccountStop::begin(&workbench, LIMIT).await });
     tokio::time::sleep(Duration::from_millis(100)).await;
     gate.add_permits(1);
     let stop = stop.await.expect("stopped");
@@ -100,7 +100,7 @@ async fn a_session_that_waits_for_the_result_of_one_that_stopped_does_not_go_on(
     s.wait_for_event(&child.id, at_work).await;
     end_relay(&s, &lead.id).await;
     let launches = launches_of(&s, &lead.id).len();
-    drop(s.workbench.stop_account_agents(LIMIT).await);
+    drop(AccountStop::begin(&s.workbench, LIMIT).await);
     assert_eq!(s.workbench.halt(&lead.id), Ok(Some(Halt::Person)));
     until("the result", || has_result(&s.workbench, &lead.id, &child.id)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -116,7 +116,7 @@ async fn an_agent_that_does_not_end_in_time_is_named() {
     let new = new_root(&s.project, "keepchild session slow");
     let id = s.workbench.create_thread(new).await.expect("a session").id;
     let pids = pids(&s).await;
-    let stop = s.workbench.stop_account_agents(Duration::ZERO).await;
+    let stop = AccountStop::begin(&s.workbench, Duration::ZERO).await;
     assert_eq!(stop.still_running(), [id.clone()]);
     drop(stop);
     until("its end", || !s.workbench.is_live(&id)).await;

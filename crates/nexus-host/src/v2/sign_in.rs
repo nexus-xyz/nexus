@@ -5,7 +5,7 @@ use nexus_protocol::args::{SignInAnswer, SignInEngineArgs};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops;
 use nexus_workbench::session_choice::sign_in_identity;
-use nexus_workbench::signed_out::LIMIT;
+use nexus_workbench::signed_out::{AccountStop, LIMIT};
 use tokio::runtime::Handle;
 
 use super::calls::{Answer, Client, failed, ok, read};
@@ -112,7 +112,7 @@ fn without_agents(
     still_running: &mut Vec<String>,
     change: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let stop = runtime.block_on(server.api.workbench().stop_account_agents(LIMIT));
+    let stop = runtime.block_on(AccountStop::begin(server.api.workbench(), LIMIT));
     *still_running = stop.still_running().to_vec();
     change()
 }

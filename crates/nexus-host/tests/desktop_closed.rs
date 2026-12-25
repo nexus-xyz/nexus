@@ -466,6 +466,7 @@ async fn another_persons_sign_in_stops_the_agents_and_another_organization_does_
     let said = |event: &Value| event["event"]["noticeKind"]["type"] == "signedOut";
     assert!(events.iter().any(said), "{events:?}");
     cli.close();
+}
 
 /// The name of the small file beside the settings that says which sign-in the engine in `data` keeps.
 fn small_file(data: &Path) -> String {

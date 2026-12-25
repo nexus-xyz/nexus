@@ -6692,7 +6692,7 @@ impl Workbench {
                 if let Some(refusal) = self.admission_closed() {
                     return Err(refusal.into());
                 }
-                if self.account_ending(&live.scope) {
+                if signed_out::ending(self, &live.scope) {
                     return Err(signed_out::SIGNING_OUT.into());
                 }
                 if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, &turn) {

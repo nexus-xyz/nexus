@@ -35,48 +35,26 @@ pub struct AccountStop {
 }
 
 impl AccountStop {
-    /// The sessions whose agent, or something it left running, did not end in time.
-    pub fn still_running(&self) -> &[String] {
-        &self.still_running
-    }
-}
-
-impl Drop for AccountStop {
-    fn drop(&mut self) {
-        self.workbench.inner.accounts_ending.fetch_sub(1, SeqCst);
-    }
-}
-
-pub(crate) fn notice() -> crate::event::WbEvent {
-    NoticeKind::SignedOut.notice(SIGNED_OUT)
-}
-
-impl Workbench {
-    /// Whether `scope`'s agents may not start now. Read it under the lock of the running agents, where one registers.
-    pub(crate) fn account_ending(&self, scope: &str) -> bool {
-        self.inner.accounts_ending.load(SeqCst) > 0 && !SessionScope::decode(scope).is_local()
-    }
-
     /// Stops every running or starting agent of a session that belongs to an account, and waits for their end for at
     /// most `limit` ([`LIMIT`]).
-    pub async fn stop_account_agents(&self, limit: Duration) -> AccountStop {
+    pub async fn begin(workbench: &Workbench, limit: Duration) -> AccountStop {
         // Before the look: an agent that registers later sees it.
-        self.inner.accounts_ending.fetch_add(1, SeqCst);
+        workbench.inner.accounts_ending.fetch_add(1, SeqCst);
         let mut stop = AccountStop {
-            workbench: self.clone(),
+            workbench: workbench.clone(),
             still_running: Vec::new(),
         };
-        let mut lives = self.all_live();
+        let mut lives = workbench.all_live();
         lives.retain(|(_, live)| !SessionScope::decode(&live.scope).is_local());
         for (id, live) in &lives {
             // Bound first: a halt reads the log, and never under a run's lock.
             let working = live.state().has_open_turn();
-            if working && let Err(error) = self.halt_up(id) {
+            if working && let Err(error) = workbench.halt_up(id) {
                 eprintln!("nexus-workbench: {id}: {error}");
             }
         }
         for (_, live) in &lives {
-            self.stop_live(live, StopReason::SignOut, None);
+            workbench.stop_live(live, StopReason::SignOut, None);
         }
         let deadline = tokio::time::Instant::now() + limit;
         let waits = lives.into_iter().map(|(id, live)| async move {
@@ -94,6 +72,26 @@ impl Workbench {
         }
         stop
     }
+
+    /// The sessions whose agent, or something it left running, did not end in time.
+    pub fn still_running(&self) -> &[String] {
+        &self.still_running
+    }
+}
+
+impl Drop for AccountStop {
+    fn drop(&mut self) {
+        self.workbench.inner.accounts_ending.fetch_sub(1, SeqCst);
+    }
+}
+
+pub(crate) fn notice() -> crate::event::WbEvent {
+    NoticeKind::SignedOut.notice(SIGNED_OUT)
+}
+
+/// Whether `scope`'s agents may not start now. Read it under the lock of the running agents, where one registers.
+pub(crate) fn ending(workbench: &Workbench, scope: &str) -> bool {
+    workbench.inner.accounts_ending.load(SeqCst) > 0 && !SessionScope::decode(scope).is_local()
 }
 
 /// Until the run ended. What an exited agent left running is ended by the task that reaped it.
