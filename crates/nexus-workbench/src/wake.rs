@@ -121,6 +121,7 @@ pub(crate) fn lost_notice(at: i64, lost: Lost, clock: impl Fn(i64) -> String) ->
         }
         Lost::Ended(Some(StopReason::Stop | StopReason::Restart)) => "the agent was stopped",
         Lost::Ended(Some(StopReason::Quit)) => "Nexus quit",
+        Lost::Ended(Some(StopReason::SignOut)) => "Nexus signed out",
         Lost::Ended(Some(StopReason::Idle)) => "Nexus stopped the idle agent",
         Lost::Ended(Some(StopReason::Move)) => "the session moved to a new agent process",
         Lost::Ended(None) => "the agent's process ended",

@@ -14,13 +14,12 @@ use nexus_workbench::event::{
     Decision, Effort, Image, LimitStop, Pending, PermissionMode, QUESTION_TOOL, SessionAgent, StoredEvent, TaskStatus,
     ThreadStatus, ThreadSummary, TurnStatus, Usage, Via, WbEvent,
 };
+use nexus_workbench::files_back::FilesBack;
 use nexus_workbench::plans::{Limit, PlanUsage};
 use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
 use nexus_workbench::turn_results::message_turn_id;
-use nexus_workbench::{
-    Config, Emit, Host, Launch, LaunchRequest, NewThread, NewWorktree, ProcessEnd, WentBack, Workbench,
-};
+use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, NewWorktree, ProcessEnd, Workbench};
 
 mod held;
 mod start_account;
@@ -6993,9 +6992,13 @@ async fn reverts_to_an_earlier_turn_and_the_agent_forgets_the_later_ones() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-fn went_back(files: u32, stayed: &[&str]) -> WentBack {
+fn went_back(files: u32, stayed: &[&str]) -> FilesBack {
     let stayed = stayed.iter().map(|path| path.to_string()).collect();
-    WentBack { files, stayed }
+    FilesBack {
+        files,
+        stayed,
+        edited: vec![],
+    }
 }
 
 /// The agent's own new file goes. The person's, and the one that no call of the agent names, stay.
@@ -7013,7 +7016,9 @@ async fn a_revert_removes_only_the_new_files_that_the_agent_made() {
     std::fs::write(repo.join("mine.txt"), "the person's\n").unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(repo.join("a.txt"), "two\n").unwrap_or_else(|e| panic!("{e}"));
 
-    let expected = went_back(2, &["mine.txt", "msg-3.txt"]);
+    let mut expected = went_back(2, &["mine.txt", "msg-3.txt"]);
+    // The older one comes back over the person's text, so the count says that before the press.
+    expected.edited = vec!["a.txt".into()];
     assert_eq!(s.workbench.revert_preview(&id, turns[0]).await, Ok(expected.clone()));
     assert!(read("msg-2.txt").is_some(), "it only counts");
     assert_eq!(s.workbench.revert_to_turn(&id, turns[0]).await, Ok(expected));

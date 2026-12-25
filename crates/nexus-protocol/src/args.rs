@@ -104,15 +104,24 @@ pub struct SignInEngineArgs {
     /// It then forgets an earlier one, as it does with every sign-in. Only for a server with the `keepSignIn` feature.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep: bool,
+    /// Who the person is, in a word that stays the same in each of their organizations, such as Gateway's id of the user.
+    /// When the engine worked for someone else, or does not know for whom, every agent of a session that belongs to an
+    /// account stops first. Absent: no agent stops. It is only a hint for whom to stop, and gives no right. Only for a server with the `signOutStopsAgents` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
 }
 
-/// What the computer's credential store did with a sign-in.
+/// What a sign-in or a sign-out left undone.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SignInAnswer {
     /// What the store did not do, for the person. Absent: everything was done. The call itself had its effect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store_error: Option<String>,
+    /// The sessions whose agent, or something it left running, did not end in time. The call still had its
+    /// effect, and the engine goes on trying.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub still_running: Vec<String>,
 }
 
 /// Which rows a list or a watch covers. Every filter is optional.
@@ -161,6 +170,7 @@ pub struct SessionArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct GetSessionAnswer {
     pub row: SessionRow,
     pub prompts: Vec<OpenPrompt>,
@@ -171,6 +181,9 @@ pub struct GetSessionAnswer {
     /// What the agent changed in the app that can still be undone, as in `sessionLive`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<crate::requests::SessionAction>>,
+    /// The message that the session starts with, while it has no event, as in `sessionLive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_message: Option<crate::first_message::FirstMessage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

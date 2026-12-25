@@ -1751,7 +1751,7 @@
     },
     {
       "name": "signOutEngine",
-      "summary": "Signs the local engine out, and forgets the sign-in that it kept.",
+      "summary": "Signs the local engine out, and forgets the sign-in that it kept. The agents that run on the account stop first.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -5575,7 +5575,8 @@
         "keepSignIn",
         "fixedGateway",
         "ownWorktrees",
-        "queueHeldBy"
+        "queueHeldBy",
+        "signOutStopsAgents"
       ],
       "x-nexus-open": true
     },
@@ -5737,6 +5738,53 @@
         "idempotencyKey"
       ]
     },
+    "FirstMessage": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "type": "string",
+          "description": "The id its turn has, or will have."
+        },
+        "text": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FirstMessageFile"
+          },
+          "description": "The files that go with it, in the person's order."
+        }
+      },
+      "required": [
+        "turn",
+        "text"
+      ],
+      "description": "The message that a session starts with, until the session has its first event. Whoever may read the session may read\nit. Its files come by name only."
+    },
+    "FirstMessageFile": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/FirstMessageFileKind"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
+    "FirstMessageFileKind": {
+      "type": "string",
+      "enum": [
+        "image",
+        "file"
+      ],
+      "x-nexus-open": true
+    },
     "Folder": {
       "type": "object",
       "properties": {
@@ -5886,6 +5934,17 @@
             "$ref": "#/$defs/SessionAction"
           },
           "description": "What the agent changed in the app that can still be undone, as in `sessionLive`."
+        },
+        "firstMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FirstMessage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The message that the session starts with, while it has no event, as in `sessionLive`."
         }
       },
       "required": [
@@ -10468,6 +10527,22 @@
           "format": "uint32",
           "minimum": 0,
           "description": "How many stay."
+        },
+        "edited": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The files that changed after the agent's last turn, and lose that change because an older one comes back. Nothing\nshows who changed them. At most 200 paths."
+        },
+        "editedCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many files lose such a change. Absent: this server does not say, so there can be some."
         }
       },
       "required": [
@@ -10486,7 +10561,7 @@
         },
         "dryRun": {
           "type": "boolean",
-          "description": "Only counts the files, and names those that would stay."
+          "description": "Only counts the files, and names those that would stay and those that would lose a change."
         },
         "idempotencyKey": {
           "type": "string"
@@ -12003,6 +12078,17 @@
             "$ref": "#/$defs/SessionAction"
           },
           "description": "What the agent changed in the app that can still be undone. It comes with `requests`."
+        },
+        "firstMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FirstMessage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The message that the session starts with. Only while the session has no event, also after a start that failed.\nNo push says that it is gone: drop it at the session's first event. Absent: there is none, or the server does\nnot say."
         }
       },
       "required": [
@@ -12981,9 +13067,16 @@
             "null"
           ],
           "description": "What the store did not do, for the person. Absent: everything was done. The call itself had its effect."
+        },
+        "stillRunning": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The sessions whose agent, or something it left running, did not end in time. The call still had its\neffect, and the engine goes on trying."
         }
       },
-      "description": "What the computer's credential store did with a sign-in."
+      "description": "What a sign-in or a sign-out left undone."
     },
     "SignInEngineArgs": {
       "type": "object",
@@ -13003,6 +13096,13 @@
         "keep": {
           "type": "boolean",
           "description": "The engine also saves the sign-in in the computer's credential store, and signs in with it when it starts.\nIt then forgets an earlier one, as it does with every sign-in. Only for a server with the `keepSignIn` feature."
+        },
+        "person": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Who the person is, in a word that stays the same in each of their organizations, such as Gateway's id of the user.\nWhen the engine worked for someone else, or does not know for whom, every agent of a session that belongs to an\naccount stops first. Absent: no agent stops. It is only a hint for whom to stop, and gives no right. Only for a server with the `signOutStopsAgents` feature."
         }
       },
       "required": [

@@ -1274,6 +1274,7 @@ export type WbEvent =
  * - `cut`: a stop of the host cut the turn: it died (`closed`), the app quit (`quit`), or the machine shut down.
  * - `resumed`: Nexus resumed the turn by itself, after a restart of Nexus or of the machine, or after a crash.
  * - `agentRestarted`, `backgroundEnded`: the agent's process ended, and its background work with it.
+ * - `signedOut`: the account the agent ran on was signed out. Only the person makes the session go on.
  * - `claudeSandboxDisabled`: Desktop applies its own sandbox to Claude Code.
  * - `moved`: the session moved into a new worktree. `spendStop`: the crew spend cap stopped an automatic turn.
  * - `compacted`: the agent compacted its conversation. `omitted`: Gateway's history did not keep this event.
@@ -1286,6 +1287,7 @@ export type NoticeKind =
   | { type: "cut"; by: "closed" | "quit" | "machineStop" }
   | { type: "resumed"; after: "restart" | "machineRestart" | "crash" }
   | { type: "agentRestarted" }
+  | { type: "signedOut" }
   | { type: "backgroundEnded" }
   | { type: "claudeSandboxDisabled" }
   | { type: "moved" }

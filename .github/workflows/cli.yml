@@ -5,7 +5,7 @@ name: cli
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
   push:
@@ -20,9 +20,7 @@ permissions:
 # A pull request run cancels the one it replaces. A run on main never does: a release needs a finished green run
 # on the exact commit, so each push to main gets its own group.
 concurrency:
-  # A label that changes nothing here gets its own group, so it cancels no run. Its jobs skip under another name, so
-  # they replace no check.
-  group: cli-${{ github.event_name == 'push' && github.sha || (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) && github.run_id || github.ref }}
+  group: cli-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -56,8 +54,7 @@ jobs:
   # and every later step runs only when it does. A skipped change passes with its steps skipped, in one runner start.
   # A decision that fails or times out runs the checks: only an explicit run=false skips them.
   cli:
-    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) && 'cli (label ignored)' || 'cli' }}
-    if: ${{ !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) }}
+    name: cli
     # Boat (RUNNER_OPEN_M, or RUNNER_OPEN_L while it is unset) for a push to main or a merge group (reviewed code, as on
     # main), or a pull request whose author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else,
     # and no such variable: ubuntu-latest. This picks a machine; it is not a security boundary.
@@ -121,8 +118,7 @@ jobs:
   # Claude Code's hooks and Codex's app-server. Unit tests only: the agents need sign-ins, and tests/runner.rs is
   # Unix-only. It makes the same path decision as `cli`, so it runs beside it instead of after it.
   windows:
-    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) && 'windows (label ignored)' || 'windows' }}
-    if: ${{ !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) }}
+    name: windows
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:

@@ -253,3 +253,54 @@ async fn a_terminal_closes_while_its_program_reads_no_keys() {
     }
     assert!(host.server.shells.as_ref().expect("shells").is_empty());
 }
+
+/// A program typed into a shell holds the service, as a command does, until it ends. A shell at its prompt holds
+/// nothing: it would keep the service up for good.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_program_in_a_windows_shell_holds_the_service_until_it_ends() {
+    /// A cold runner can need 20 s to start a shell. A hang fails here.
+    const SLOW: Duration = Duration::from_secs(90);
+
+    let path = Arc::new(|| std::env::var("PATH").unwrap_or_default());
+    let shells = Shells::new(Shell::Login, path, Limits::default());
+    let args = nexus_workbench::shell_pty::OpenArgs {
+        cols: 80,
+        rows: 24,
+        ..Default::default()
+    };
+    let id = shells.open(std::env::temp_dir(), &args).expect("a shell");
+    let mut cursor = 0;
+    let mut screen = Vec::new();
+    // Before the shell runs, its terminal asks an app where the cursor is.
+    for (shows, keys) in [("\x1b[6n", "\x1b[1;1R"), (">", "")] {
+        let shown = async {
+            while !String::from_utf8_lossy(&screen).contains(shows) {
+                let read = shells.read(&id, cursor, Duration::from_secs(1)).await.expect("read");
+                assert!(!read.exited, "{:?}", String::from_utf8_lossy(&screen));
+                cursor = read.next;
+                screen.extend(read.bytes());
+            }
+        };
+        let shown = tokio::time::timeout(SLOW, shown).await;
+        assert!(shown.is_ok(), "no {shows:?}: {:?}", String::from_utf8_lossy(&screen));
+        shells.input(&id, keys.as_bytes()).expect("typed");
+    }
+    assert!(!shells.any_busy(), "a shell at its prompt");
+
+    let becomes = async |busy: bool| {
+        let done = async {
+            while shells.any_busy() != busy {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let done = tokio::time::timeout(SLOW, done).await;
+        assert!(done.is_ok(), "never {}", if busy { "busy" } else { "idle" });
+    };
+    // A second shell in the first: it runs until the test ends it.
+    shells.input(&id, b"cmd /d\r").expect("typed");
+    becomes(true).await;
+    shells.input(&id, b"exit\r").expect("typed");
+    becomes(false).await;
+    shells.close(&id).expect("closed");
+}
