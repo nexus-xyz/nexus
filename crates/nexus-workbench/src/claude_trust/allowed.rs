@@ -5,7 +5,8 @@
 //!
 //! - The person allowed exactly this content in this repository, on this computer.
 //! - It was in the project's own folder when the person trusted the project. An answer from before Nexus kept this list
-//!   takes in what the folder has when a session first starts there.
+//!   takes in what the folder has when a session first starts there, for that folder only. A yes for another copy takes
+//!   in nothing.
 //! - It is on the repository's main branch, as the remote itself says it ([`super::main_branch`]).
 //!
 //! A thing the person keeps off stays off, and does not ask again. What cannot be read has no id, so nothing allows it.
@@ -54,15 +55,29 @@ pub(crate) fn things_of(agent: SessionAgent, root: &Path, folder: &Path) -> Vec<
     }
 }
 
-/// Allows what the project's own folder has now: the person says yes to the project as it is.
-pub(super) fn adopt(store: &Store, repository: &Repository, root: &Path) -> Result<()> {
+/// Where a yes to a project as it is counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Copies {
+    /// In every copy of the repository: the person answered the question about it.
+    All,
+    /// In this folder: the person picked it, or answered before Nexus asked about single things.
+    This,
+}
+
+/// Allows what the project's own folder has now, but for what the person keeps off: this yes does not name it.
+pub(super) fn adopt(store: &Store, repository: &Repository, root: &Path, copies: Copies) -> Result<()> {
     let things: BTreeSet<String> = AGENTS
         .iter()
         .flat_map(|agent| things_of(*agent, root, root))
         .map(|thing| thing.id)
         .collect();
-    store.answer_things(repository, things.iter().map(String::as_str), true)?;
-    store.set_adopted(repository)
+    let known = store.trust_answers(repository)?;
+    let new = things.iter().filter(|id| !known.contains_key(*id)).map(String::as_str);
+    match copies {
+        Copies::All => store.answer_things(repository, new, true)?,
+        Copies::This => store.allow_things_here(repository, new)?,
+    }
+    store.set_adopted(root)
 }
 
 /// The answers for a session of `agent` in `folder` of a trusted `project`. With `ask_remote`, a thing nobody answered
@@ -75,23 +90,20 @@ pub(super) fn answers(
     ask_remote: bool,
 ) -> Result<Answers> {
     let root = Path::new(&project.path);
-    let things = things_of(agent, root, folder);
-    if things.is_empty() {
-        return Ok(Answers::new());
-    }
     let repository = Repository::of(root);
     let scope = workbench.config().scope;
     let (known, proves) = {
         let store = workbench.store();
-        // A yes from before this list. The organization's own yes takes in nothing: its main branch says what runs.
-        if store.claude_trust_answer(&project.id)? == Some(true) && !store.adopted(&repository)? {
-            adopt(&store, &repository, root)?;
+        // A yes from before this list, also when there is nothing to take in: what comes later is new.
+        if !store.adopted(root)? && store.trusted_itself(&project.id, &repository)? {
+            adopt(&store, &repository, root, Copies::This)?;
         }
         (
             store.trust_answers(&repository)?,
             store.remote_trusted(&repository, &scope)?,
         )
     };
+    let things = things_of(agent, root, folder);
     let new: Vec<&Thing> = things.iter().filter(|thing| !known.contains_key(&thing.id)).collect();
     if new.is_empty() || !ask_remote || !proves {
         return Ok(known);

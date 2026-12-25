@@ -98,10 +98,7 @@ fn a_second_start_leaves_nothing_of_the_first() {
 
 #[test]
 fn what_cannot_be_read_stays_off_whatever_was_allowed() {
-    let source = super::super::things::Source {
-        file: "x".into(),
-        folder: Path::new("/"),
-    };
+    let source = super::super::things::Source::new("x", Path::new("/"));
     let unread = source.unread();
     assert_eq!(unread.kind, Kind::Setting);
     assert!(unread.is_off(&BTreeMap::from([(String::new(), true)])));

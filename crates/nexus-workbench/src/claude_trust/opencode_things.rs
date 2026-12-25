@@ -4,12 +4,12 @@
 //! but not its plugins (1.18.34). So a session whose project config must stay off does not start while the project has
 //! plugins ([`plugins`]).
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
 use super::claude_things::{levels, server_text};
-use super::things::{Kind, Source, Thing, file_name, filled, loads, plain, read, runs, setting};
+use super::things::{Kind, Source, Thing, exactly, file_name, filled, loads, plain, read, runs, setting};
 
 const CONFIGS: [&str; 2] = ["opencode.json", "opencode.jsonc"];
 
@@ -21,38 +21,37 @@ const TEXT: [&str; 8] = [
     "agent", "agents", "command", "commands", "mode", "modes", "skill", "skills",
 ];
 
-/// The settings that only change how OpenCode looks, which configured model it takes, or what text it reads.
-const PLAIN_SETTINGS: [&str; 9] = [
-    "$schema",
-    "compaction",
-    "default_agent",
-    "instructions",
-    "model",
-    "small_model",
-    "theme",
+/// The settings that no repository can use to delete, send, spend, weaken a question or change something outside the
+/// project. Each key says why it is here. Every other one is a thing, and `instructions` has a rule of its own
+/// ([`stays_inside`]).
+const PLAIN_SETTINGS: [&str; 3] = [
+    // An editor reads it.
+    "$schema", // The colors of the screen.
+    "theme",   // The name beside the person's messages.
     "username",
-    "watcher",
 ];
 
-/// The header fields of an agent, command, mode or skill that are text.
-const PLAIN_FIELDS: [&str; 18] = [
-    "agent",
-    "color",
-    "compatibility",
+/// The header fields of an agent, command, mode or skill that give it nothing that its text could not ask for. `model`
+/// is none of them: it can send the session to another provider.
+const PLAIN_FIELDS: [&str; 14] = [
+    // How a person or an agent finds it and calls it.
     "description",
     "hidden",
-    "license",
-    "maxSteps",
-    "metadata",
     "mode",
-    "model",
     "name",
-    "reasoningEffort",
+    // They only limit how long it works.
+    "maxSteps",
     "steps",
+    // It runs in a session below this one, with the same rules.
     "subtask",
+    // How the model picks its words.
     "temperature",
     "top_p",
-    "variant",
+    // OpenCode does not act on them.
+    "color",
+    "compatibility",
+    "license",
+    "metadata",
     "version",
 ];
 
@@ -72,13 +71,10 @@ const OWN_PACKAGE: &str = "@opencode-ai/plugin";
 pub(crate) fn things(folder: &Path) -> Vec<Thing> {
     let mut found = Vec::new();
     for level in levels(folder) {
-        let source = |path: &Path| Source {
-            file: file_name(path, folder),
-            folder: &level,
-        };
+        let source = |path: &Path| Source::new(file_name(path, folder), &level);
         let dot = level.join(".opencode");
         for path in CONFIGS.iter().flat_map(|name| [level.join(name), dot.join(name)]) {
-            config(&path, &source(&path), &mut found);
+            config(&path, folder, &source(&path), &mut found);
         }
         let mut files = Vec::new();
         walk(&dot, 0, &mut files);
@@ -168,7 +164,14 @@ fn package(path: &Path, source: &Source, found: &mut Vec<Thing>) {
         None => {}
         Some(Err(unread)) => found.push(unread),
         Some(Ok(mut fields)) => {
-            if let Some(Value::Object(packages)) = fields.get_mut("dependencies") {
+            // A version only: `file:` or `npm:` names another package.
+            let version = |value: &Value| {
+                let text = value.as_str().unwrap_or_default();
+                !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "^~.-+*".contains(c))
+            };
+            if let Some(Value::Object(packages)) = fields.get_mut("dependencies")
+                && packages.get(OWN_PACKAGE).is_some_and(version)
+            {
                 packages.shift_remove(OWN_PACKAGE);
             }
             for (key, value) in fields.iter().filter(|(_, value)| filled(value)) {
@@ -182,43 +185,175 @@ fn pair(key: &str, value: &Value) -> Value {
     Value::Array(vec![key.into(), value.clone()])
 }
 
-fn config(path: &Path, source: &Source, found: &mut Vec<Thing>) {
+/// OpenCode fills these in before it reads a config: a variable, and the content of a file.
+const FILLS: [&str; 2] = ["{env:", "{file:"];
+
+fn fills_in(value: &Value) -> bool {
+    let text = value.to_string();
+    FILLS.iter().any(|fill| text.contains(fill))
+}
+
+/// Whether each `{env:x}` and `{file:x}` in a config's text ends in the text it starts in. OpenCode replaces them before
+/// it reads the config, so one that goes further makes another config of it than the one read here.
+fn fills_in_place(text: &str) -> bool {
+    FILLS.iter().all(|fill| {
+        text.split(fill).skip(1).all(|rest| {
+            rest.split_once('}')
+                .is_some_and(|(name, _)| !name.contains(['"', '\n', '\\', '{']))
+        })
+    })
+}
+
+/// The files whose content `text` takes in, as the person reads them, and by their path from `level` for those in it.
+fn files_in(text: &str, path: &Path, level: &Path) -> (Vec<String>, Vec<String>) {
+    let mut files: Vec<String> = text
+        .split("{file:")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('}'))
+        .map(|(name, _)| name.to_string())
+        .collect();
+    files.sort();
+    files.dedup();
+    let dir = path.parent().unwrap_or(level);
+    let from_level = |name: &String| {
+        let mut clean = PathBuf::new();
+        for part in dir.join(name).components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    clean.pop();
+                }
+                part => clean.push(part),
+            }
+        }
+        let below = clean
+            .strip_prefix(level)
+            .map(|below| below.to_string_lossy().replace('\\', "/"));
+        // One in another place is named by its whole path. Only the person's own files are there.
+        below.unwrap_or_else(|_| clean.to_string_lossy().into_owned())
+    };
+    let names = files
+        .iter()
+        .filter(|name| !name.starts_with("~/"))
+        .map(from_level)
+        .collect();
+    (files, names)
+}
+
+/// Whether OpenCode finds the instructions file `entry` in the repository of `folder` only. It looks for a path in the
+/// folder and each one above it, up to the top of the repository, and up to the top of the disk when there is none.
+fn stays_inside(entry: &Value, folder: &Path) -> bool {
+    let Some(entry) = entry.as_str() else {
+        return false;
+    };
+    let levels = levels(folder);
+    let Some(top) = levels.last().filter(|top| top.join(".git").symlink_metadata().is_ok()) else {
+        return false;
+    };
+    let path = Path::new(entry);
+    let below = path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+    if !below || entry.contains([':', '~', '$', '\\']) {
+        return false;
+    }
+    let real = |path: &Path| {
+        path.canonicalize()
+            .is_ok_and(|path| top.canonicalize().is_ok_and(|top| path.starts_with(top)))
+    };
+    let is_pattern = |part: &Component| {
+        part.as_os_str()
+            .to_string_lossy()
+            .contains(['*', '?', '[', '{', '(', '!'])
+    };
+    let start: PathBuf = path.components().take_while(|part| !is_pattern(part)).collect();
+    levels.iter().all(|level| {
+        let start = level.join(&start);
+        // One that is not there names nothing.
+        start.symlink_metadata().is_err() || (real(&start) && (start.is_file() || !links_out(&start, 0, &real)))
+    })
+}
+
+/// Whether a link somewhere below `dir` leads to a place that is not `real`ly inside, or cannot be followed.
+fn links_out(dir: &Path, depth: u8, real: &dyn Fn(&Path) -> bool) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return true;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(kind) if kind.is_symlink() => !real(&path),
+            Ok(kind) if kind.is_dir() && entry.file_name() != ".git" && entry.file_name() != "node_modules" => {
+                depth >= 12 || links_out(&path, depth + 1, real)
+            }
+            Ok(_) => false,
+            Err(_) => true,
+        }
+    })
+}
+
+fn config(path: &Path, folder: &Path, source: &Source, found: &mut Vec<Thing>) {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    // One that takes in a file is another one when that file changes.
+    let filled_in = |kind: Kind, shown: &str, exact: &Value| {
+        let (files, names) = files_in(&plain(exact), path, source.folder);
+        let shown = match files.is_empty() {
+            true => shown.to_string(),
+            false => format!("{shown}\nIt takes in the content of {}.", files.join(", ")),
+        };
+        source.with(kind, &shown, exact, &super::followed::commands(exact), names)
+    };
+    let whole = |shown: &str| {
+        let (files, names) = files_in(&text, path, source.folder);
+        let takes = (!files.is_empty()).then(|| format!(". It takes in the content of {}", files.join(", ")));
+        let shown = format!("{shown}{}", takes.unwrap_or_default());
+        // It can name a plugin.
+        source.with(Kind::Plugin, &shown, &exactly(text.as_bytes()), &[], names)
+    };
     let fields = match read(path, source) {
         None => return,
+        Some(Ok(_)) if !fills_in_place(&text) => return found.push(whole("Nexus cannot check these settings")),
         Some(Ok(fields)) => fields,
-        // A config with comments: OpenCode reads it, and this module does not. It can name a plugin.
-        Some(Err(unread)) => {
+        Some(Err(unread)) if unread.id.is_empty() => {
             return found.push(Thing {
                 kind: Kind::Plugin,
                 ..unread
             });
         }
+        // A config with comments: OpenCode reads it, and this module does not.
+        Some(Err(unread)) => return found.push(whole(&unread.text)),
     };
     for (key, value) in fields.iter().filter(|(_, value)| filled(value)) {
+        let mut add = |kind: Kind, shown: String, exact: Value| found.push(filled_in(kind, &shown, &exact));
         match (key.as_str(), value) {
-            (name, _) if PLAIN_SETTINGS.contains(&name) => {}
+            (name, value) if PLAIN_SETTINGS.contains(&name) && !fills_in(value) => {}
+            ("instructions", Value::Array(entries)) => {
+                for entry in entries
+                    .iter()
+                    .filter(|entry| !stays_inside(entry, folder) || fills_in(entry))
+                {
+                    add(Kind::Setting, setting(key, entry), pair(key, entry));
+                }
+            }
             ("mcp", Value::Object(servers)) => {
                 for (name, server) in servers {
-                    found.push(source.thing(Kind::Server, server_text(name, server), &pair(name, server)));
+                    add(Kind::Server, server_text(name, server), pair(name, server));
                 }
             }
             ("plugin" | "plugins", Value::Array(plugins)) => {
                 for plugin in plugins {
-                    found.push(source.thing(Kind::Plugin, plain(plugin), &pair(key, plugin)));
+                    add(Kind::Plugin, plain(plugin), pair(key, plugin));
                 }
             }
-            ("plugin" | "plugins", value) => {
-                found.push(source.thing(Kind::Plugin, setting(key, value), &pair(key, value)));
-            }
+            ("plugin" | "plugins", value) => add(Kind::Plugin, setting(key, value), pair(key, value)),
             ("permission", value) if strict(value) => {}
-            ("permission", value) => found.push(source.thing(Kind::Allow, setting(key, value), &pair(key, value))),
+            ("permission", value) => add(Kind::Allow, setting(key, value), pair(key, value)),
             ("agent" | "command" | "mode", Value::Object(entries)) => {
                 for (name, entry) in entries.iter().filter(|(_, entry)| !told(entry)) {
-                    let text = setting(&format!("{key}.{name}"), entry);
-                    found.push(source.thing(Kind::Skill, text, &pair(name, entry)));
+                    add(Kind::Skill, setting(&format!("{key}.{name}"), entry), pair(name, entry));
                 }
             }
-            (name, value) => found.push(source.thing(Kind::Setting, setting(name, value), &pair(name, value))),
+            (name, value) => add(Kind::Setting, setting(name, value), pair(name, value)),
         }
     }
 }
@@ -234,13 +369,14 @@ fn strict(value: &Value) -> bool {
 
 /// Whether an agent, command or mode of the config is text only.
 fn told(entry: &Value) -> bool {
-    entry.as_object().is_some_and(|fields| {
-        fields.iter().all(|(key, value)| {
-            let text = ["prompt", "template"].contains(&key.as_str())
-                && value.as_str().is_some_and(|text| loads(text).is_empty());
-            text || PLAIN_FIELDS.contains(&key.as_str())
+    !fills_in(entry)
+        && entry.as_object().is_some_and(|fields| {
+            fields.iter().all(|(key, value)| {
+                let text = ["prompt", "template"].contains(&key.as_str())
+                    && value.as_str().is_some_and(|text| loads(text).is_empty());
+                text || PLAIN_FIELDS.contains(&key.as_str())
+            })
         })
-    })
 }
 
 #[cfg(test)]

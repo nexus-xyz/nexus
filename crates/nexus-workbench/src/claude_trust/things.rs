@@ -9,16 +9,19 @@
 //! an agent adds waits for the person, until it is on one of the lists of plain keys here.
 //!
 //! A thing's id says exactly what runs: its kind, its text, and the content of each file of the project that the text
-//! names (`./setup.sh`). It does not follow such a file further: a script that calls another one, or `npm run x`, keeps
-//! its id when that other file changes.
+//! names (`./setup.sh`, [`super::followed`]). It does not follow such a file further: a script that calls another one, or
+//! `npm run x`, keeps its id when that other file changes.
 
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+
+use super::followed::{self, Listing};
+use super::readable::readable;
 
 /// What kind of thing it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -73,6 +76,7 @@ pub(crate) struct Source<'a> {
     pub file: String,
     /// The folder its commands run in.
     pub folder: &'a Path,
+    files: Listing,
 }
 
 /// The name of the file at `path` for the person: from `folder`, else the whole path. With `/` on every system.
@@ -81,15 +85,23 @@ pub(crate) fn file_name(path: &Path, folder: &Path) -> String {
     if cfg!(windows) { name.replace('\\', "/") } else { name }
 }
 
-/// More of a text than this is no command to read in a question.
-const SHOWN: usize = 2000;
+impl<'a> Source<'a> {
+    pub(crate) fn new(file: impl Into<String>, folder: &'a Path) -> Self {
+        Self {
+            file: file.into(),
+            folder,
+            files: Listing::default(),
+        }
+    }
 
-impl Source<'_> {
     pub(crate) fn thing(&self, kind: Kind, text: impl Into<String>, exact: &Value) -> Thing {
-        let mut names = Vec::new();
-        named(exact, self.folder, &mut names);
-        names.sort();
-        names.dedup();
+        self.with(kind, &text.into(), exact, &followed::commands(exact), Vec::new())
+    }
+
+    /// The thing that `exact` is. Its `commands` run, and it takes in the content of the files `also`.
+    pub(crate) fn with(&self, kind: Kind, text: &str, exact: &Value, commands: &[String], also: Vec<String>) -> Thing {
+        let mut names = followed::names(kind, exact, commands, self.folder, &self.files);
+        names.extend(also);
         let mut digest = Sha256::new();
         let mut part = |bytes: &[u8]| {
             digest.update((bytes.len() as u64).to_le_bytes());
@@ -105,14 +117,12 @@ impl Source<'_> {
                 None => part(b"unreadable"),
             }
         }
-        let mut text = text.into();
-        crate::git::cut_at(&mut text, SHOWN);
         Thing {
             id: digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect(),
             kind,
-            text,
-            file: self.file.clone(),
-            names,
+            text: readable(text),
+            file: readable(&self.file),
+            names: names.into_iter().collect(),
         }
     }
 
@@ -122,14 +132,16 @@ impl Source<'_> {
             id: String::new(),
             kind: Kind::Setting,
             text: "Nexus cannot read this file or folder".into(),
-            file: self.file.clone(),
+            file: readable(&self.file),
             names: Vec::new(),
         }
     }
 
     /// The whole file as one thing: it does not read as settings.
     pub(crate) fn whole(&self, kind: Kind, text: &str, bytes: &[u8]) -> Thing {
-        self.thing(kind, text, &Value::String(String::from_utf8_lossy(bytes).into_owned()))
+        // Of a skill or a hook, `text` is what runs. The rest of the file only tells the agent something.
+        let runs = matches!(kind, Kind::Skill | Kind::Hook).then(|| text.to_string());
+        self.with(kind, text, &exactly(bytes), runs.as_slice(), Vec::new())
     }
 }
 
@@ -145,49 +157,10 @@ fn content(path: &Path) -> Option<Vec<u8>> {
     }
 }
 
-/// The files in `folder` that the texts of `value` name, as a shell would split them.
-fn named(value: &Value, folder: &Path, names: &mut Vec<String>) {
-    match value {
-        Value::String(text) => names.extend(words(text).filter_map(|word| inside(&word, folder))),
-        Value::Array(items) => items.iter().for_each(|item| named(item, folder, names)),
-        Value::Object(fields) => fields.values().for_each(|field| named(field, folder, names)),
-        _ => {}
-    }
-}
-
-/// The words of `text`. Quotes join what they touch (`"$DIR"/x.sh`), and what is between two of them is a word too
-/// (`"my hook.sh"`).
-fn words(text: &str) -> impl Iterator<Item = String> {
-    const QUOTES: [char; 2] = ['"', '\''];
-    let plain = text.split(|c: char| c.is_whitespace() || "`;&|()<>=,".contains(c));
-    plain
-        .map(|word| word.replace(QUOTES, ""))
-        .chain(text.split(QUOTES).map(String::from))
-        .filter(|word| !word.is_empty())
-}
-
-/// `word` as a file of `folder`, by its path from there: `./x.sh`, `$CLAUDE_PROJECT_DIR/x.sh` and `x.sh` are one file.
-fn inside(word: &str, folder: &Path) -> Option<String> {
-    let word = [
-        "$CLAUDE_PROJECT_DIR",
-        "${CLAUDE_PROJECT_DIR}",
-        "${CLAUDE_PROJECT_DIR:-.}",
-    ]
-    .iter()
-    .find_map(|name| word.strip_prefix(name))
-    .map_or(word, |rest| rest.trim_start_matches('/'));
-    let path = Path::new(word);
-    let path = path.strip_prefix(folder).unwrap_or(path);
-    let mut clean = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::Normal(part) => clean.push(part),
-            Component::ParentDir if clean.pop() => {}
-            _ => return None,
-        }
-    }
-    (!clean.as_os_str().is_empty() && folder.join(&clean).is_file()).then(|| clean.to_string_lossy().into_owned())
+/// A file's bytes as a value: as text they can lose what does not read as text, so their digest goes with it.
+pub(crate) fn exactly(bytes: &[u8]) -> Value {
+    let digest: String = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+    Value::Array(vec![String::from_utf8_lossy(bytes).into(), digest.into()])
 }
 
 /// A value that sets something: not null, and not an empty list, object or text.
@@ -282,8 +255,12 @@ fn header(text: &str, plain_keys: &[&str]) -> Vec<String> {
     let body = text.trim_start_matches('\u{feff}').trim_start();
     let mut lines = body.split(['\n', '\r']);
     let mut found = Vec::new();
-    if !lines.next().is_some_and(|line| line.trim_end().starts_with("---")) {
+    let Some(first) = lines.next().filter(|line| line.starts_with("---")) else {
         return found;
+    };
+    // A language after the dashes (`---js`) makes the header code.
+    if first.trim_end().chars().any(|c| c != '-') {
+        found.push(first.trim_end().to_string());
     }
     let mut keyed = false;
     for line in lines {

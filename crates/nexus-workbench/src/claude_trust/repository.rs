@@ -5,8 +5,9 @@
 //! on this computer: the main checkout for a worktree, the folder itself outside a repository.
 //!
 //! Both are claims of the folder, and somebody can hand over a folder with a made-up `.git`. So a name decides only
-//! what a repository may *say*: its text loads, and its sessions may start others. Nothing runs because of a name.
-//! What runs is allowed by its exact content ([`super::things`]), so a made-up name brings nothing new to run.
+//! what a repository may *say*: its text loads. Nothing runs because of a name: what runs is allowed by its exact content
+//! ([`super::things`]). And its sessions start no others until the folder itself has a yes, or was the same as its
+//! remote's main branch, file by file (`Workbench::confirmed_trust`).
 
 use std::path::{Path, PathBuf};
 

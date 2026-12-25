@@ -14,6 +14,11 @@
 //!
 //! "Don't trust" wins over both.
 //!
+//! **What a yes for another copy gives.** A folder says itself which repository it is a copy of. So a yes that only the
+//! remote brings loads the folder's text and what the remote's main branch runs. Its sessions start other sessions once
+//! Nexus itself saw that the folder was the same as that main branch, or the person says yes there
+//! ([`Workbench::confirmed_trust`]).
+//!
 //! **What is asked about.** Only what runs by itself or lets something run unasked ([`things`]). Text never asks: a
 //! project that has only skills, subagents, slash commands and instructions loads them before anybody answered.
 //!
@@ -63,15 +68,19 @@ use crate::{Result, Workbench};
 
 pub(crate) mod allowed;
 pub(crate) mod claude_things;
+mod followed;
 mod main_branch;
 pub(crate) mod opencode_things;
 mod organization;
 mod partial;
+mod readable;
 pub(crate) mod repository;
 pub(crate) mod things;
 
-use allowed::Answers;
 pub use allowed::Picked;
+use allowed::{Answers, Copies};
+pub use main_branch::copies as main_branch_copies;
+use repository::Repository;
 use things::{Kind, Thing};
 
 /// The start of the session notice for a project nobody answered yet ([`Workbench::claude_trust_launch`]).
@@ -150,6 +159,10 @@ impl Found {
 pub struct ClaudeTrust {
     /// None: never asked. Some(false): the person chose Don't trust.
     pub trusted: Option<bool>,
+    /// The yes is from another copy of the repository, or from the organization, and nothing shows yet that this folder
+    /// is a copy ([`Workbench::confirmed_trust`]). An older runner's answer says nothing.
+    #[serde(default)]
+    pub unconfirmed: bool,
     /// What the project's Claude settings would turn on.
     pub found: Found,
     /// What the project's OpenCode config would turn on ([`scan_opencode`]). An older runner's answer has none.
@@ -165,6 +178,11 @@ impl ClaudeTrust {
     /// The question still waits for the person about Claude: never answered, and there is something to ask about.
     pub fn asks(&self) -> bool {
         self.asks_for(SessionAgent::Claude)
+    }
+
+    /// The answer that holds for this very folder. None offers the person to give it.
+    pub fn confirmed(&self) -> Option<bool> {
+        self.trusted.filter(|trusted| !(*trusted && self.unconfirmed))
     }
 
     /// What `agent`'s project settings would turn on; None for an agent whose project settings are not limited.
@@ -535,9 +553,9 @@ fn new_things(agent: &Limiter, things: &[Thing], answers: &Answers) -> Option<St
     let mut text = format!("{NEW_NOTICE}:");
     for thing in new.iter().take(SHOWN) {
         text.push_str(&format!(
-            "\n- `{}` ({})",
-            thing.text.replace(['\n', '`'], " "),
-            thing.file
+            "\n- {} ({})",
+            readable::in_a_line(&thing.text),
+            readable::in_a_line(&thing.file)
         ));
     }
     if new.len() > SHOWN {
@@ -697,9 +715,56 @@ impl Workbench {
         self.store().claude_trust(project_id, &scope)
     }
 
+    /// [`Self::project_trust`] for what reaches further than the folder's own text: its sessions start others. A folder can
+    /// claim any remote, so a yes found by the remote counts once Nexus saw that the folder is a copy of it
+    /// ([`Self::look_for_proof`]). Until then nobody answered.
+    pub(crate) fn confirmed_trust(&self, project_id: &str) -> Result<Option<bool>> {
+        let trusted = self.project_trust(project_id)?;
+        let store = self.store();
+        let Some(project) = store.project(project_id)?.filter(|_| trusted == Some(true)) else {
+            return Ok(trusted);
+        };
+        let (root, repository) = (Path::new(&project.path), Repository::of(project.path.as_ref()));
+        let proven = || match crate::git::project_top(root).zip(repository.remote.as_ref()) {
+            Some((top, remote)) => store.proven(&top, remote),
+            None => Ok(false),
+        };
+        Ok((store.trusted_here(&repository)? || proven()?).then_some(true))
+    }
+
+    /// [`Self::look_for_proof`] on a thread of its own: nothing waits for it.
+    pub(crate) fn look_for_proof_beside(&self, project: &Project) {
+        let (workbench, project) = (self.clone(), project.clone());
+        std::thread::spawn(move || {
+            if let Err(error) = workbench.look_for_proof(&project) {
+                eprintln!("nexus-workbench: could not compare the project with its remote: {error}");
+            }
+        });
+    }
+
+    /// Looks whether the project's folder is a copy of its remote's main branch, when only the remote says that it is
+    /// trusted. It takes some seconds: not on the async threads.
+    fn look_for_proof(&self, project: &Project) -> Result<()> {
+        if self.project_trust(&project.id)? != Some(true) || self.confirmed_trust(&project.id)?.is_some() {
+            return Ok(());
+        }
+        let root = Path::new(&project.path);
+        let remote = Repository::of(root).remote;
+        let Some((top, remote)) = crate::git::project_top(root).zip(remote) else {
+            return Ok(());
+        };
+        let copy = main_branch::is_copy(&top, &self.inner.host.tool_path());
+        // The folder may name another remote by now.
+        if copy && Repository::of(root).remote.as_ref() == Some(&remote) {
+            self.store().set_proven(&top, &remote)?;
+        }
+        Ok(())
+    }
+
     /// The project's answer and what its folder's settings would turn on.
     pub fn claude_trust(&self, project_id: &str) -> Result<ClaudeTrust> {
         let trusted = self.project_trust(project_id)?;
+        let unconfirmed = trusted == Some(true) && self.confirmed_trust(project_id)?.is_none();
         let store = self.store();
         let project = store
             .project(project_id)?
@@ -707,6 +772,7 @@ impl Workbench {
         drop(store);
         Ok(ClaudeTrust {
             trusted,
+            unconfirmed,
             found: scan(Path::new(&project.path)),
             opencode: scan_opencode(Path::new(&project.path)),
             #[cfg(feature = "muse")]
@@ -720,19 +786,24 @@ impl Workbench {
         if store.project(project_id)?.is_none() {
             return Err("That project is no longer open.".into());
         }
-        answer(&store, project_id, trusted)?;
+        answer(&store, project_id, trusted, Copies::All)?;
         drop(store);
         self.claude_trust(project_id)
     }
 
     /// Trusts a project the person made their own: the empty workspace, or a folder they added in the app. A project
-    /// already answered keeps its answer, so this never undoes Don't trust. Answers whether it trusted the project now.
+    /// already answered keeps its answer, so this never undoes Don't trust. A yes for another copy of its repository is
+    /// none for this folder. Answers whether it trusted the project now.
     pub fn trust_own_project(&self, project_id: &str) -> Result<bool> {
         let store = self.store();
-        if store.claude_trust_answer(project_id)?.is_some() {
+        let Some(project) = store.project(project_id)? else {
+            return Ok(false);
+        };
+        let repository = Repository::of(project.path.as_ref());
+        if store.claude_trust_answer(project_id)? == Some(false) || store.trusted_itself(project_id, &repository)? {
             return Ok(false);
         }
-        answer(&store, project_id, true)?;
+        answer(&store, project_id, true, Copies::This)?;
         Ok(true)
     }
 
@@ -759,6 +830,10 @@ impl Workbench {
         organization::refresh_for(self, &project.id).await;
         let (workbench, project, folder) = (self.clone(), project.clone(), folder.to_path_buf());
         let (events, thread) = (events.to_vec(), thread.to_string());
+        if !review {
+            // Now, as the agent's first change makes another folder of it.
+            self.look_for_proof_beside(&project);
+        }
         nexus_task::spawn_blocking(move || {
             workbench.trust_launch(agent, &project, &folder, review, &events, &thread, true)
         })
@@ -835,13 +910,17 @@ impl Workbench {
     }
 }
 
-/// Keeps the person's answer about the project. A yes allows what its folder has now.
-fn answer(store: &crate::store::Store, project: &str, trusted: bool) -> Result<()> {
+/// Keeps the person's answer about the project. A yes allows what its folder has now, in `copies`. A folder that is picked
+/// again takes in nothing more.
+fn answer(store: &crate::store::Store, project: &str, trusted: bool, copies: Copies) -> Result<()> {
     store.set_claude_trust(project, trusted)?;
     match store.project(project)?.filter(|_| trusted) {
         Some(project) => {
             let root = Path::new(&project.path);
-            allowed::adopt(store, &repository::Repository::of(root), root)
+            match copies == Copies::This && store.adopted(root)? {
+                true => Ok(()),
+                false => allowed::adopt(store, &Repository::of(root), root, copies),
+            }
         }
         None => Ok(()),
     }

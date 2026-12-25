@@ -329,10 +329,7 @@ pub(crate) fn things(root: &Path, folder: &Path) -> Vec<Thing> {
 }
 
 fn thing(cwd: &Path, path: &Path) -> Thing {
-    let source = |folder| Source {
-        file: file_name(path, cwd),
-        folder,
-    };
+    let source = |folder| Source::new(file_name(path, cwd), folder);
     let read = || {
         let base = path.ancestors().find_map(|path| {
             let parent = path.parent()?;

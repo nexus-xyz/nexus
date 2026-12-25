@@ -97,7 +97,8 @@ impl Workspace {
         let answers = answered
             .iter()
             .filter_map(|id| self.claude_trust.read.get(id))
-            .map(|answer| answer.trusted);
+            // A yes that is only from another copy leaves the person a yes to give for this one.
+            .map(|answer| answer.confirmed());
         let Some(action) = trust_row(self.project_trust_saving(ids), answers) else {
             if ids.is_empty() {
                 return None;

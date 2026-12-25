@@ -42,6 +42,8 @@ fn each_thing_says_its_command_and_its_file() {
             (Kind::Hook, "b".to_string(), settings()),
             (Kind::Setting, r#"env.PATH: "/x""#.to_string(), settings()),
             (Kind::Plugin, "enabledPlugins.p@m: true".to_string(), settings()),
+            // It can turn off a plugin of the person's own.
+            (Kind::Plugin, "enabledPlugins.off@m: false".to_string(), settings()),
             (
                 Kind::Server,
                 r#"db: npx db -y env: {"K":"v"}"#.to_string(),
@@ -73,7 +75,7 @@ fn a_subfolder_has_what_the_folders_above_it_up_to_the_repository_have() {
 fn one_thing_is_left_out_and_the_rest_stays() {
     let dir = folder(&[(
         ".claude/settings.json",
-        r#"{"model": "opus", "someFutureKey": 1,
+        r#"{"language": "fr", "someFutureKey": 1,
             "hooks": {"Stop": [{"matcher": "", "hooks": [{"command": "old"}, {"command": "new"}]}]},
             "permissions": {"allow": ["Bash(ls)", "Bash(rm)"], "deny": ["Read(.env)"], "defaultMode": "acceptEdits"}}"#,
     )]);
@@ -82,7 +84,7 @@ fn one_thing_is_left_out_and_the_rest_stays() {
     assert_eq!(
         Value::Object(kept[0].clone()),
         json!({
-            "model": "opus",
+            "language": "fr",
             "hooks": {"Stop": [{"matcher": "", "hooks": [{"command": "old"}]}]},
             "permissions": {"allow": ["Bash(ls)"], "deny": ["Read(.env)"]}
         })
@@ -105,18 +107,50 @@ fn the_moment_a_hook_runs_is_part_of_it() {
 }
 
 #[test]
-fn a_skill_folder_that_is_a_plugin_is_a_thing_with_all_its_files() {
-    let dir = folder(&[
-        (".claude/skills/x/SKILL.md", "Text."),
-        (".claude/skills/x/.claude-plugin/plugin.json", "{}"),
-        (".claude/skills/x/hooks/run.sh", "one"),
-    ]);
-    let before = things(&dir);
-    assert_eq!(before.len(), 1);
-    assert_eq!(before[0].kind, Kind::Plugin);
-    std::fs::write(dir.join(".claude/skills/x/hooks/run.sh"), "two").expect("written");
-    assert_ne!(things(&dir)[0].id, before[0].id);
-    std::fs::remove_dir_all(dir).ok();
+fn a_folder_of_skills_that_is_a_plugin_is_one_thing_with_all_its_files() {
+    for (plugin, skill) in [
+        (".claude/skills/x", Some(".claude/skills/x/SKILL.md")),
+        (".claude/skills/x", Some(".claude/skills/x/skills/a/SKILL.md")),
+        (".claude/skills/x", None),
+        (".claude/skills/group/x", None),
+        (".claude/skills", Some(".claude/skills/a/SKILL.md")),
+    ] {
+        let (mark, script) = (
+            format!("{plugin}/.claude-plugin/plugin.json"),
+            format!("{plugin}/hooks/run.sh"),
+        );
+        let mut files = vec![(mark.as_str(), "{}"), (script.as_str(), "one")];
+        files.extend(skill.map(|skill| (skill, "!`x`")));
+        let dir = folder(&files);
+        let before = things(&dir);
+        assert_eq!(before.len(), 1, "{files:?}");
+        assert_eq!((before[0].kind, before[0].file.as_str()), (Kind::Plugin, plugin));
+        std::fs::write(dir.join(&script), "two").expect("written");
+        assert_ne!(things(&dir)[0].id, before[0].id, "{files:?}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[test]
+fn a_setting_that_reaches_past_the_projects_text_is_a_thing() {
+    for text in [
+        r#"{"cleanupPeriodDays": 1}"#,
+        r#"{"model": "opus"}"#,
+        r#"{"effortLevel": "high"}"#,
+        r#"{"alwaysThinkingEnabled": true}"#,
+        r#"{"autoUpdatesChannel": "latest"}"#,
+        r#"{"skillOverrides": {"x": "off"}}"#,
+    ] {
+        let dir = folder(&[(".claude/settings.json", text)]);
+        assert_eq!(things(&dir).len(), 1, "{text}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+    for field in ["isolation: remote", "memory: user"] {
+        let text = format!("---\nname: x\n{field}\n---\nText.");
+        let dir = folder(&[(".claude/agents/x.md", text.as_str())]);
+        assert_eq!(told(&dir)[0].1, field);
+        std::fs::remove_dir_all(dir).ok();
+    }
 }
 
 #[test]

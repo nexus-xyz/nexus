@@ -9,8 +9,8 @@
 //!   `/project:release`. A slash command from a plugin has no short name, but a skill has, so commands go in as skills.
 //! - The instructions go in with Nexus's own, as in every limited session ([`super::project_instructions`]).
 //!
-//! What is lost until the person answers: the project's output styles, and a skill's path to its own files, which its
-//! copy names.
+//! What is lost until the person answers: the project's output styles, a skill's path to its own files, which its copy
+//! names, and the hooks and servers of a plugin among the skills.
 
 use std::collections::BTreeMap;
 use std::io::Write;
