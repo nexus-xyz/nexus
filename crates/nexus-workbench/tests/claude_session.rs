@@ -6420,10 +6420,10 @@ async fn another_claude_account_with_room_takes_the_refused_turn_on_at_once() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// The person chose another account in Settings after the session hit its limit. Continuing moves the open
-/// session there, not to the account with the most left.
+/// Sessions do not switch accounts near a limit, and the person chose another account for new sessions after this one
+/// hit its limit. The open session stays where it is, until the person picks an account for it.
 #[tokio::test]
-async fn a_used_up_session_continues_on_the_account_the_person_chose() {
+async fn a_used_up_session_moves_only_to_the_account_the_person_picks_for_it() {
     let s = setup("limitchosen");
     let (accounts, home) = (s.root.join("accounts"), s.root.join("home-claude"));
     let _ = std::fs::create_dir_all(&home);
@@ -6491,9 +6491,18 @@ async fn a_used_up_session_continues_on_the_account_the_person_chose() {
     assert_eq!(stopped.account, None);
 
     workbench.use_account(Some(chosen.clone()));
-    workbench.resume(&id).await.unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&workbench, &id, |e| turn_ends(e).len() == 2).await;
-    assert_eq!(turn_ends(&events), [TurnStatus::Error, TurnStatus::Completed]);
+    workbench.send(&id, "hello").await.unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&workbench, &id, |e| turn_ends(e).len() == 2).await;
+    assert_eq!(thread(&workbench, &id).account, None, "it did not move by itself");
+
+    let pick = nexus_workbench::ThreadPatch {
+        account: Some(Some(chosen.clone())),
+        ..Default::default()
+    };
+    workbench.update(&id, pick).unwrap_or_else(|e| panic!("{e}"));
+    workbench.send(&id, "go on").await.unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&workbench, &id, |e| turn_ends(e).len() == 3).await;
+    assert_eq!(turn_ends(&events).last(), Some(&TurnStatus::Completed));
     assert_eq!(thread(&workbench, &id).account.as_deref(), Some(chosen.as_str()));
     let launch = s
         .host

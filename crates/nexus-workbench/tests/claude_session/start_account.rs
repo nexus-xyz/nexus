@@ -241,6 +241,25 @@ async fn a_named_account_that_is_gone_starts_no_agent_on_another() {
     bench.ends().await;
 }
 
+/// With "Switch accounts near a limit" off, a session whose account is gone says so. It takes no other account.
+#[tokio::test]
+async fn with_switching_off_a_session_whose_account_is_gone_does_not_move() {
+    let b = bench("switching-off-gone");
+    b.plans(vec![usage(None, 5.0), usage(Some(&b.first), 10.0)]);
+    b.api.workbench().set_rotation(false);
+    b.api.workbench().use_account(Some(b.first.clone()));
+    let plan = json!({ "provider": "subscription:claude:own" });
+    let id = b.start("k-1", "hello", plan).await.expect("started").session;
+    b.turns(&id, 1).await;
+    b.api.workbench().stop(&id).expect("stopped");
+    until_stopped(b.api.workbench(), &id).await;
+    std::fs::remove_dir_all(b.s.root.join("accounts/claude").join(&b.first)).expect("removed");
+    let _ = b.api.workbench().send(&id, "hello again").await;
+    assert_eq!(b.turns(&id, 2).await, [TurnStatus::Completed, TurnStatus::Error]);
+    assert_eq!(b.ran_on(), [Some(b.first.clone())], "no other account took the turn");
+    b.ends().await;
+}
+
 #[tokio::test]
 async fn a_start_on_an_account_that_cannot_pay_makes_no_session() {
     let b = bench("named-account-refused");
