@@ -154,6 +154,7 @@ The server answers:
 - An engine lists `customAgents` when it can run the person's own agents and the app is on the same computer.
   The app lists it too, when it can show a person the whole review. Without that the engine refuses these calls.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
+- A server lists `messageDelivery` when `sendSessionMessage` takes `delivery`: the message steers, or it waits.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
 - `limits` holds every limit and timing that the server applies. Each name is in `protocol.json`.
@@ -290,7 +291,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `getTurn` | A turn's state and result. It can wait for the turn's end. | both | `sessions.read` | stable |
 | `listSessionTools` | The agent's tools, and what each needs from an app. | engine | `sessions.read` | beta |
 | `listModels` | The agents and models the person can pick. | both | `models.use` | stable |
-| `sendSessionMessage` | Sends a message. It starts a turn, or waits in the queue. | both | `sessions.steer` | stable |
+| `sendSessionMessage` | Sends a message. It starts a turn, joins the running one, or waits in the queue. | both | `sessions.steer` | stable |
 | `changeQueuedMessage` | Edits, moves, holds, sends now or cancels a queued message. | both | `sessions.steer` | beta |
 | `answerSessionPrompt` | Answers an open prompt. | both | `sessions.decide` | stable |
 | `interruptSession` | Stops the running turn. The session stays open. | both | `sessions.steer` | stable |
@@ -797,6 +798,15 @@ It is internal and owner-only.
 ## Turns and prompts
 
 - `sendSessionMessage` answers `{turn, queued, position}`. `turn` is the id the message's turn has, or will have.
+- `delivery` says when the message reaches the agent while a turn runs. Without it, the message waits.
+  Only a server with the `messageDelivery` feature reads it. With no turn that runs, either word starts one.
+  - `steer`: the message joins the turn that runs, at the agent's next step. The answer is `queued: false`.
+    `getTurn` with the answer's `turn` then answers the state and the result of the turn that it joined.
+  - `wait`: the message waits for the end of the turn.
+  - An agent that takes no message in the middle of a turn leaves a `steer` in the queue. The answer is `queued: true`.
+  - Some agents refuse a `steer` only after the answer. The message is then the next turn, before the queue.
+  - Behind a turn that was stopped and has yet to end, a `steer` waits for that end, and then goes first.
+  - Any other word gets `invalid_request`, with `delivery` in `param`.
 - In a chat, `team` names the team that pays for the answer, by its slug. Without it, the person's default team pays.
   `webSearch` says whether the model may search the web. It stays for later messages.
   Both count from the start of the message's turn, not from its call.

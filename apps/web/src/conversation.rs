@@ -416,6 +416,7 @@ impl Conversation {
             turn: None,
             team: None,
             web_search: self.web_search.filter(|_| settings),
+            delivery: None,
             idempotency_key: key.clone(),
         };
         let answer = change::<SendSessionMessage>(client, args);

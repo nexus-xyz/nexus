@@ -366,6 +366,15 @@ function opensPrompt({ feature }: JsonObject): boolean {
   return feature !== "browser" && feature !== "window";
 }
 
+/** The agents that take a person's message in the middle of a turn. */
+const STEERS = new Set(["claude", "codex", "muse"]);
+
+/** Turn `id`. A message that joined a turn has its own id, and the state of that turn. */
+function turnOf(session: Session | undefined, id: string): Turn | undefined {
+  const turn = session?.turns.get(session.joined.get(id) ?? id);
+  return turn && { ...turn, id };
+}
+
 /** A tool that waits for an app. Its prompt, when it has one, has the same id. */
 interface UiWait {
   session: string;
@@ -383,6 +392,8 @@ interface Session {
   running?: string;
   /** The messages that wait, in order. */
   queue: QueuedMessage[];
+  /** The turn that each steered message joined, by the message's own turn id. */
+  joined: Map<string, string>;
   /** A person sent a waiting message now: the queue goes on, however the turn ends. */
   now?: boolean;
   /** The turn that failed last, and the reason in its `turnEnd`, while its reason can still come. */
@@ -580,6 +591,7 @@ export class FakeServer implements Target {
       tools: [],
       notIncluded: false,
       pullRequests: [],
+      joined: new Map(),
     };
   }
 
@@ -688,7 +700,8 @@ export class FakeServer implements Target {
     this.fanOut(sessionId, "sessionEvents", { session: sessionId, events: [stored] }, Number(stored.seq));
     const event = emit.event as JsonObject;
     if (event.kind === "turnEnd") {
-      this.answerWaits((wait) => wait.session === sessionId && wait.turn === String(event.turnId));
+      const ended = (turn: string) => (session.joined.get(turn) ?? turn) === String(event.turnId);
+      this.answerWaits((wait) => wait.session === sessionId && ended(wait.turn));
       // A turn that was stopped or failed holds what waits: the person reads it first.
       if (!session.now && event.status !== "completed") {
         session.queue = session.queue.map((queued) => ({ ...queued, byEnd: true }));
@@ -736,7 +749,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery"],
       limits: this.limits,
       now: this.now(),
     };
@@ -1050,11 +1063,20 @@ export class FakeServer implements Target {
         if (args.turn !== undefined && !this.connectsOut) {
           throw new Refusal("invalid_request", "Only Gateway names a message's turn.", "turn");
         }
+        if (!["steer", "wait"].includes(String(args.delivery ?? "wait"))) {
+          throw new Refusal("invalid_request", "A message steers the running turn, or waits.", "delivery");
+        }
         const id = args.turn === undefined ? `tu_${this.turnCounter++}` : String(args.turn);
         session.row.actedAt = this.now();
         delete session.row.limited;
         relist(session, { settled: false });
         session.queue = goOn(session.queue);
+        const { running } = session;
+        if (args.delivery === "steer" && running && !isOffline(session) && STEERS.has(String(session.row.agent))) {
+          session.joined.set(id, running);
+          after.push(() => this.happen({ session: sessionId, turn: running, event: { kind: "user", text: String(args.text) } }));
+          return { turn: id, queued: false };
+        }
         if (session.running || isOffline(session)) {
           session.turns.set(id, { id, state: "queued" });
           session.queue.push({ id, text: String(args.text) });
@@ -1920,7 +1942,7 @@ export class FakeServer implements Target {
 
   /** A turn as `getTurn` answers it, with one page of its result's text from `offset`, in UTF-16 units. */
   private turnPage(sessionId: Json | undefined, turnId: Json | undefined, offset: Json | undefined): JsonObject {
-    const turn = this.session(sessionId).turns.get(String(turnId));
+    const turn = turnOf(this.session(sessionId), String(turnId));
     if (!turn) throw new Refusal("turn_not_found", `No turn ${String(turnId)} in this session.`, "turn");
     const answer = { ...turn } as unknown as JsonObject;
     const text = turn.result?.text;
@@ -1943,7 +1965,7 @@ export class FakeServer implements Target {
   /** Holds a `getTurn` with `waitMs` while its turn is queued or running. False: answer it now. */
   private waitForTurn(id: number, args: JsonObject): boolean {
     const wait = Math.min(typeof args.waitMs === "number" ? args.waitMs : 0, this.limits.turnWaitMs);
-    const state = this.sessions.get(String(args.session))?.turns.get(String(args.turn))?.state;
+    const state = turnOf(this.sessions.get(String(args.session)), String(args.turn))?.state;
     if (wait === 0 || (state !== "queued" && state !== "running")) return false;
     const offset = typeof args.offset === "number" ? args.offset : 0;
     this.app.waits.push({ id, session: String(args.session), turn: String(args.turn), offset, deadline: this.clock + wait });

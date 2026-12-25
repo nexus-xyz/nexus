@@ -643,6 +643,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "62-merge-back-third-party",
     "63-rewind-with-files",
     "64-rewind-with-files-owner-only",
+    "66-steer",
     "computer/01-connects-out",
     "computer/02-offline",
     "computer/03-waiting-message",
