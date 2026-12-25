@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 
 use nexus_workbench::event::{NoticeKind, PermissionMode, SessionAgent, StoredEvent, TurnStatus, Via, WbEvent};
-use nexus_workbench::schedules::{RunStatus, ScheduleInput, When};
+use nexus_workbench::schedules::{CUT_RUN_WAITS, RunStatus, ScheduleInput, When};
 use nexus_workbench::session_choice::sign_in_identity;
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, NewThread, Workbench};
@@ -133,6 +133,28 @@ impl Shared {
             .expect("queued");
         workbench.shutdown().await;
         id
+    }
+}
+
+/// An hourly schedule with `prompt`, which Nexus's credits pay.
+fn schedule(shared: &Shared, prompt: &str) -> ScheduleInput {
+    ScheduleInput {
+        project_id: shared.s.project.clone(),
+        title: Some("Triage".into()),
+        prompt: prompt.into(),
+        agent: SessionAgent::Claude,
+        model: None,
+        permission_mode: PermissionMode::AcceptEdits,
+        effort: None,
+        via: Via::Nexus,
+        worktree: false,
+        repo: None,
+        when: When::Interval { minutes: 60 },
+        enabled: true,
+        max_runs_per_day: None,
+        catch_up: true,
+        overlap: Default::default(),
+        timeout_minutes: None,
     }
 }
 
@@ -277,24 +299,7 @@ async fn continue_at_reset_waits_for_its_person() {
 #[tokio::test]
 async fn a_timed_schedule_runs_for_the_person_who_keeps_it() {
     let shared = Shared::new("owner-schedule").await;
-    let input = || ScheduleInput {
-        project_id: shared.s.project.clone(),
-        title: Some("Triage".into()),
-        prompt: "Triage the new issues".into(),
-        agent: SessionAgent::Claude,
-        model: None,
-        permission_mode: PermissionMode::AcceptEdits,
-        effort: None,
-        via: Via::Nexus,
-        worktree: false,
-        repo: None,
-        when: When::Interval { minutes: 60 },
-        enabled: true,
-        max_runs_per_day: None,
-        catch_up: true,
-        overlap: Default::default(),
-        timeout_minutes: None,
-    };
+    let input = || schedule(&shared, "Triage the new issues");
     // The runs that started, and those that wait.
     let ran = |workbench: &Workbench, id: &str| {
         let view = workbench.schedule_view_of(id).expect("schedule");
@@ -368,6 +373,60 @@ async fn a_timed_schedule_runs_for_the_person_who_keeps_it() {
         [ran(&ada, &kept.id), ran(&ada, &earlier.id)],
         [(3, 1), (2, 1)],
         "caught up, once, after Bea's Run now of the first"
+    );
+    ada.shutdown().await;
+}
+
+/// A restart cuts two runs. The one whose turn goes on keeps its place and gets that turn's result; the one that
+/// somebody took over by hand did not complete.
+#[tokio::test]
+async fn a_cut_scheduled_run_ends_with_the_turn_that_goes_on() {
+    let shared = Shared::new("owner-cut-run").await;
+    let ada = shared.start("ada_1").await;
+    let save = || {
+        ada.save_schedule(None, schedule(&shared, "slow work"), None)
+            .expect("saved")
+            .schedule
+    };
+    let (goes_on, taken) = (save(), save());
+    let due = taken.next_run_at.expect("a time");
+    ada.run_schedules(due).await;
+    let session = |id: &str| {
+        let run = ada.schedule_view_of(id).expect("schedule").schedule.runs.remove(0);
+        run.thread_id.expect("a session")
+    };
+    let sessions = [session(&goes_on.id), session(&taken.id)];
+    for id in &sessions {
+        wait_for(&ada, id, |events| reads(events) == 1).await;
+    }
+    ada.shutdown().await;
+
+    // What the run says after a tick, and whether the schedule still counts it as at work.
+    let run = |workbench: &Workbench, id: &str| {
+        let mut schedule = workbench.schedule_view_of(id).expect("schedule").schedule;
+        let run = schedule.runs.remove(schedule.runs.len() - 1);
+        (run.status, run.note, !schedule.active.is_empty())
+    };
+    let bea = shared.start("bea_1").await;
+    bea.send(&sessions[1], "go on for me").await.expect("sent");
+    bea.run_schedules(due).await;
+    let waits = Some(CUT_RUN_WAITS.to_owned());
+    assert_eq!(run(&bea, &goes_on.id), (RunStatus::Started, waits, true));
+    let (status, _, at_work) = run(&bea, &taken.id);
+    assert_eq!((status, at_work), (RunStatus::Failed, false));
+    wait_for(&bea, &sessions[1], |events| turn_ends(events).len() == 2).await;
+    bea.shutdown().await;
+
+    let ada = shared.start("ada_2").await;
+    ada.run_schedules(due).await;
+    let (status, note, _) = run(&ada, &goes_on.id);
+    assert_eq!((status, note), (RunStatus::Started, None), "it waits no more");
+    wait_for(&ada, &sessions[0], |events| turn_ends(events).len() == 2).await;
+    ada.run_schedules(due).await;
+    assert_eq!(
+        run(&ada, &goes_on.id),
+        (RunStatus::Started, None, false),
+        "it completed"
     );
     ada.shutdown().await;
 }
