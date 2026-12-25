@@ -40,9 +40,22 @@ pub(crate) fn forget(repo: &Path, dir: &Path) -> Result<(), String> {
     };
     let listed = git(repo, &["worktree", "list", "--porcelain"])?;
     let mut paths = listed.lines().filter_map(|line| line.strip_prefix("worktree "));
-    match paths.any(|path| Path::new(path) == dir) {
+    let dir = resolved(dir);
+    match paths.any(|path| resolved(Path::new(path)) == dir) {
         true => Err(error),
         false => Ok(()),
+    }
+}
+
+/// `path` without symlinks, also when it is gone: git keeps a worktree's resolved path, and a session the one it was
+/// given. Only the part that is there can be resolved.
+fn resolved(path: &Path) -> PathBuf {
+    let there = path
+        .ancestors()
+        .find_map(|part| Some((part, part.canonicalize().ok()?)));
+    match there.and_then(|(part, real)| Some(real.join(path.strip_prefix(part).ok()?))) {
+        Some(real) => real,
+        None => path.to_path_buf(),
     }
 }
 
