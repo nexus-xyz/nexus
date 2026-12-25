@@ -51,65 +51,6 @@ suite() {
   done
 }
 
-# THROWAWAY, not to merge: starts Android again and again, until Maestro's driver dies before the first flow.
-[ "$platform" = ios ] && exit 0
-say() { echo "$(date +%T) $*" | tee -a "$out/hunt.txt"; }
-a() { timeout 25 adb "$@"; }
-# booted <seconds>: waits that long for Android to say it is up.
-booted() {
-  local end=$((SECONDS + $1))
-  while [ $SECONDS -lt $end ]; do
-    [ "$(timeout 8 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n')" = 1 ] && return 0
-    sleep 1
-  done
-  return 1
-}
-# again: the whole device, else only Android's own processes, else nothing (the driver alone starts again).
-way=reboot
-again() {
-  if [ $way = reboot ]; then
-    a reboot; sleep 8
-    booted 120 && return
-    say "no boot in 120 s after a reboot: $(a get-state 2>&1)"; way=framework
-  fi
-  if [ $way = framework ]; then
-    a root; sleep 3; a shell "setprop sys.boot_completed 0; stop; start"
-    booted 90 && return
-    say "Android did not start again in 90 s"; way=driver
-  fi
-}
-hunt() {
-  local end=$((SECONDS + 1380)) n=0 dir log began code s
-  printf 'appId: com.android.settings\n---\n- pressKey: Home\n' > "$RUNNER_TEMP/first.yaml"
-  a shell cat /proc/sys/net/ipv4/ip_local_port_range /proc/version > "$out/device.txt"
-  while [ $SECONDS -lt $end ]; do
-    n=$((n + 1)); dir="$out/hunt-$n"; mkdir -p "$dir"
-    if [ $n -gt 1 ]; then
-      again
-      a shell input keyevent 82
-      a install -r "$RUNNER_TEMP/apk/app-debug.apk" > /dev/null
-      a shell am set-debug-app --persistent com.android.chrome
-    fi
-    timeout 170 adb logcat -b main,system,crash,events -v threadtime > "$dir/device.log" 2>&1 &
-    log=$!; began=$SECONDS
-    # Work on the runner, as Metro's first bundle is in a real run. It ends by itself.
-    for s in 1 2 3; do timeout 40 sh -c 'while :; do :; done' & done
-    timeout 150 maestro test --format junit --output "$dir/report.xml" "$RUNNER_TEMP/first.yaml" > "$dir/maestro.txt" 2>&1; code=$?
-    kill $log 2>/dev/null
-    if [ $code = 0 ]; then
-      say "hunt $n ($way): up after $((SECONDS - began)) s"; rm -r "$dir"
-    else
-      say "hunt $n ($way): FAILED, code $code, after $((SECONDS - began)) s"; failed=1
-      grep -hE "DeviceServerDied|did not start|Caused by" "$dir/report.xml" "$dir/maestro.txt" | sort -u | head -5
-      cp -r ~/.maestro/tests "$dir/maestro-tests"
-    fi
-    sleep 1
-  done
-  say "end: $n starts"
-}
-hunt
-exit "$failed"
-
 if [ "$platform" = android ]; then
   # The device's own log of the whole run. Maestro saves one per flow, so none when its driver dies before a flow starts.
   adb logcat -b main,system,crash,events -v threadtime > "$out/device.log" 2>&1 &
