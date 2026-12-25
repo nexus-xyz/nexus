@@ -200,6 +200,7 @@ pub mod session_choice;
 pub use nexus_session_types::session_name;
 pub mod session_commands;
 pub mod session_feed;
+mod session_log;
 pub mod session_notices;
 pub mod session_pulls;
 pub mod session_results;

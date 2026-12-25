@@ -2548,6 +2548,17 @@ export type SessionCommandArgs = {
   idempotencyKey: string;
 };
 
+/** The agent of the person's own that a session runs on. */
+export type SessionCustomAgent = {
+  /**
+   * As in `listCustomAgents`. An agent that is not there any more was revoked: its sessions stay readable, and take
+   * no message.
+   */
+  id: string;
+  /** Absent: the server cannot read it. */
+  name?: string | null;
+};
+
 /** `sessionDelta`: streamed text of one item, before its final event. Deltas are never stored. */
 export type SessionDelta = {
   session: string;
@@ -2807,6 +2818,11 @@ export type SessionRow = {
   wake?: Wake | null;
   /** The session that handed its work to this one, as it was then. */
   handoffFrom?: HandoffFrom | null;
+  /**
+   * The agent of the person's own that it runs on. `agent` is then `acp`. Only an app that lists the `customAgents`
+   * feature gets such a session.
+   */
+  customAgent?: SessionCustomAgent | null;
   /** More facts, in a list that asked for `details`. A server without the `sessionDetails` feature never sends it. */
   details?: SessionDetails | null;
 };

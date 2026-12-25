@@ -48,6 +48,9 @@ mod independence_tests;
 mod mcp_servers;
 #[cfg(test)]
 mod mcp_servers_tests;
+mod own_sessions;
+#[cfg(all(test, target_os = "linux"))]
+mod own_sessions_tests;
 #[cfg(test)]
 mod played_folder;
 mod project_settings;

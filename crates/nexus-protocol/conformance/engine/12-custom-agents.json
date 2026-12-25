@@ -1,6 +1,6 @@
 {
   "name": "custom-agents",
-  "about": "A session's agent proposes an agent of the person's own. Nothing starts before the person approves the last review of it. A decline ends the request. After a revoke nothing starts. An app that cannot show a review gets none of it.",
+  "about": "A session's agent proposes an agent of the person's own. Nothing starts before the person approves the last review of it. A decline ends the request. After a revoke nothing starts. A session on it is read and steered as any other. An app that cannot show a review gets none of it.",
   "covers": ["access", "errors"],
   "needs": ["ownComputer"],
   "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Set up Hermes", "state": "running", "busy": true, "openPrompts": 0, "queued": 0, "where": {"kind": "local"}, "org": "org_1", "project": null, "agent": "claude", "model": "opus", "parent": null, "archived": false, "createdAt": "2026-12-24T06:30:00Z", "updatedAt": "2026-12-24T06:59:00Z"}, "events": []}]},
@@ -38,7 +38,11 @@
     {"send": {"id": 13, "call": "listCustomAgents", "args": {}}},
     {"expect": {"id": 13, "ok": {"agents": [{"id": "$var:agent", "name": "Hermes", "command": "$string", "problem": "$absent"}]}}},
     {"send": {"id": 14, "call": "startCustomAgent", "args": {"agent": "$var:agent", "project": "p_1", "text": "Hello", "idempotencyKey": "k14"}}},
-    {"expect": {"id": 14, "ok": {"session": "$string"}}},
+    {"expect": {"id": 14, "ok": {"session": "$save:own"}}},
+    {"send": {"id": 30, "call": "getSession", "args": {"session": "$var:own"}}},
+    {"expect": {"id": 30, "ok": {"row": {"id": "$var:own", "agent": "acp", "customAgent": {"id": "$var:agent", "name": "Hermes"}, "busy": true}, "turn": {"state": "running"}}}},
+    {"send": {"id": 31, "call": "sendSessionMessage", "args": {"session": "$var:own", "text": "And then?", "idempotencyKey": "k31"}}},
+    {"expect": {"id": 31, "ok": {"turn": "$string", "queued": true, "position": 1}}},
     {"emit": {"session": "cs_a", "request": {"id": "ca_2", "kind": "customAgent"}}},
     {"send": {"id": 15, "call": "declineCustomAgent", "args": {"request": "ca_2", "idempotencyKey": "k15"}}},
     {"expect": {"id": 15, "ok": {}}},
@@ -52,6 +56,13 @@
     {"expect": {"id": 19, "error": {"code": "custom_agent_not_found", "param": "agent"}}},
     {"send": {"id": 20, "call": "startCustomAgent", "args": {"agent": "$var:agent", "project": "p_1", "text": " ", "idempotencyKey": "k20"}}},
     {"expect": {"id": 20, "error": {"code": "invalid_request", "param": "text"}}},
+    {"reconnect": null},
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 32, "call": "getSession", "args": {"session": "$var:own"}}},
+    {"expect": {"id": 32, "error": {"code": "session_not_found", "param": "session"}}},
+    {"send": {"id": 33, "call": "sendSessionMessage", "args": {"session": "$var:own", "text": "Hello", "idempotencyKey": "k33"}}},
+    {"expect": {"id": 33, "error": {"code": "session_not_found", "param": "session"}}},
     {"expectQuiet": null}
   ]
 }
