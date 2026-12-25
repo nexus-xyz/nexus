@@ -190,7 +190,7 @@ fn a_result_after_capture_prevents_the_interrupt() {
 
 #[test]
 fn a_person_stop_does_not_cancel_a_replacement_turn() {
-    let (_, live, mut input) = fixture(TurnPhase::Active);
+    let (wb, live, mut input) = fixture(TurnPhase::Active);
     let stopped = live.state().turns.front().expect("current turn").id.clone();
     {
         let mut state = live.state();
@@ -201,9 +201,9 @@ fn a_person_stop_does_not_cancel_a_replacement_turn() {
         state.turns.push_back(replacement);
     }
 
-    InterruptSource::Person.interrupt(&live, &stopped);
+    InterruptSource::Person.interrupt(&wb, "child", &live, &stopped);
     assert!(matches!(input.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
-    InterruptSource::Person.interrupt(&live, "turn_after");
+    InterruptSource::Person.interrupt(&wb, "child", &live, "turn_after");
     assert!(matches!(input.try_recv(), Ok(Input::Line(line)) if line == "interrupt"));
 }
 
@@ -440,4 +440,59 @@ fn a_late_steer_receipt_cannot_restore_a_known_turn_order() {
     steers.taken(&[], &[(4, false)]);
     steers.ended_turn();
     assert!(steers.crossed_result);
+}
+
+/// An agent of any kind that has yet to open its session: the message waits in its driver. A stop ends the turn at
+/// once, whoever asks for it, and the agent never gets the message.
+#[tokio::test]
+async fn a_stop_before_the_agent_opens_its_session_ends_the_turn() {
+    use crate::event::{TurnStatus, WbEvent};
+
+    for source in [
+        InterruptSource::Person,
+        InterruptSource::Halt,
+        InterruptSource::Spend("turn_before".into()),
+    ] {
+        let (wb, live, mut input) = fixture(TurnPhase::Waiting);
+        let mut record = crate::store::test_record("child", "scope-a");
+        record.summary.status = crate::event::ThreadStatus::Running;
+        wb.store().insert_thread(&record).expect("a session");
+        let start = crate::driver::Start {
+            on_subscription: false,
+            mode: crate::event::PermissionMode::Default,
+            model: None,
+            effort: None,
+            fast: false,
+            native_id: "",
+            resume: false,
+            fork: false,
+            cwd: "/",
+            rewind: None,
+            rewind_required: false,
+            instructions: None,
+            prompt: None,
+            name: None,
+        };
+        let mut agent = crate::acp::Driver::new(&start, crate::acp::Profile::generic("Sample".into()));
+        agent.open();
+        *live.protocol() = Box::new(agent);
+        line_up_prompt(&live);
+        wb.send_lined_up("child", &live).expect("give the driver the prompt");
+        assert!(live.state().turns[0].phase == TurnPhase::Active);
+
+        wb.stop_turn("child", source).expect("stop");
+        let events = wb.events("child", 0).expect("events");
+        let ends: Vec<_> = events
+            .iter()
+            .filter_map(|stored| match &stored.event {
+                WbEvent::TurnEnd { status, .. } => Some(*status),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, [TurnStatus::Interrupted]);
+        assert!(live.state().turns.is_empty());
+        while let Ok(sent) = input.try_recv() {
+            assert!(!matches!(sent, Input::Line(line) if line.contains("session/prompt")));
+        }
+    }
 }

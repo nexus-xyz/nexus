@@ -589,6 +589,37 @@ pub async fn runtime_cancels_pending_approval_then_runs_the_queued_turn() {
     ));
 }
 
+/// Nothing awaits between the message and the stop, so the process cannot have begun the turn.
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_stops_a_message_that_has_not_begun_its_turn() {
+    let fixture = Fixture::new();
+    fixture.approve(true);
+    let wb = fixture.workbench();
+    let mut process = fixture.fresh(&wb).await;
+    process
+        .prompt("missing".into())
+        .expect("queue before the session opens");
+    process.interrupt().expect("stop before the session opens");
+    turn(&mut process, TurnStatus::Interrupted).await;
+    process.prompt("missing".into()).expect("queue the second prompt");
+    process.interrupt().expect("stop before the second turn");
+    turn(&mut process, TurnStatus::Interrupted).await;
+    let prompts = |fixture: &Fixture| {
+        let trace = fixture.trace();
+        trace.iter().filter(|row| row["method"] == "session/prompt").count()
+    };
+    assert_eq!(prompts(&fixture), 0, "the agent got no message");
+
+    // A stop with no message waiting touches none that comes after it.
+    process.interrupt().expect("stop an idle session");
+    process.prompt("missing".into()).expect("queue the third prompt");
+    let request = ask(&mut process).await;
+    process.decide(request, true).expect("allow the tool");
+    turn(&mut process, TurnStatus::Completed).await;
+    assert_eq!(prompts(&fixture), 1);
+    process.stop().await.expect("stop the peer");
+}
+
 #[runtime_test(flavor = "current_thread")]
 pub async fn runtime_drains_a_stuck_turn_and_its_descendant() {
     let fixture = Fixture::new();
@@ -1735,6 +1766,7 @@ macro_rules! local_acp_runtime_tests {
             runtime_streams_unpriced_turns_and_resumes_after_restart,
             runtime_accepts_a_saved_approval_before_its_live_event,
             runtime_cancels_pending_approval_then_runs_the_queued_turn,
+            runtime_stops_a_message_that_has_not_begun_its_turn,
             runtime_drains_a_stuck_turn_and_its_descendant,
             runtime_account_switch_during_startup_drains_before_the_next_claim,
             runtime_reopens_partial_text_after_stop_exit_or_oversized_input,

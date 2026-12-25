@@ -357,7 +357,11 @@ impl Session<'_> {
                             }
                         }
                         Input::Prompt(Waits { turn, text }) => {
-                            self.turns.begin(turn, &text)?;
+                            self.turns.begin(turn.clone(), &text)?;
+                            if self.turns.is_stopped(&turn) {
+                                self.turns.complete(None, true)?;
+                                continue;
+                            }
                             let out = self.driver.say(Say::User { text, images: Vec::new() });
                             if self.apply(out, &mut stdin).await? {
                                 return Err("The local ACP agent closed the session.".into());

@@ -39,6 +39,8 @@ struct Line {
     /// The process ended, and gave its session back.
     over: bool,
     messages: VecDeque<Waits>,
+    /// The turn that a stop reached before it started.
+    stopped: Option<String>,
 }
 
 #[derive(Default)]
@@ -80,6 +82,17 @@ impl Shown {
         line.messages.iter().skip(usize::from(!line.works)).cloned().collect()
     }
 
+    /// A stop. With no turn, it is for the message that is about to start: true, and its turn ends as it starts.
+    pub(super) fn stop_next(&self) -> bool {
+        let mut line = self.line();
+        let next = line.messages.front().filter(|_| !line.works);
+        let Some(next) = next.map(|message| message.turn.clone()) else {
+            return false;
+        };
+        line.stopped = Some(next);
+        true
+    }
+
     /// Whether the message of turn `turn` still waits.
     pub(crate) fn waits(&self, turn: &str) -> bool {
         self.line().messages.iter().any(|message| message.turn == turn)
@@ -109,6 +122,11 @@ impl Shown {
             _ => {}
         }
         self.partial().event(event);
+    }
+
+    /// Whether a stop came for turn `turn` before it started.
+    pub(super) fn is_stopped(&self, turn: &str) -> bool {
+        self.line().stopped.take_if(|stopped| stopped == turn).is_some()
     }
 
     /// The whole text so far of a message that streams.
