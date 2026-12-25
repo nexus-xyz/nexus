@@ -164,6 +164,7 @@ async fn an_update_waits_for_a_program_in_a_terminal_and_not_for_its_shell() {
     let shells = Shells::new(Shell::sh(), path, Limits::default());
     let workbench = host.server.api.workbench().clone();
     shells.claim_in(&workbench);
+    workbench.start_commands();
     Arc::get_mut(&mut host.server).expect("no client yet").shells = Some(shells);
     host.peer = Peer::Local;
     host.connect().await;
