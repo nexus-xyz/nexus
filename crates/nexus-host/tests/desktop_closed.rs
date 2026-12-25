@@ -313,6 +313,7 @@ fn due_schedule(project: &str, now: i64) -> Schedule {
         webhook: false,
         moved: None,
         turned_on: None,
+        kept_by: None,
         overlap: Default::default(),
         timeout_minutes: None,
         queued: None,

@@ -396,6 +396,7 @@ async fn a_kept_wake_up_waits_for_its_own_person_and_organization() {
         let signs_in = |person: &str| {
             *s.host.choice_identity.lock().unwrap_or_else(|p| p.into_inner()) = Some(person.into());
         };
+        s.host.person.store(true, std::sync::atomic::Ordering::SeqCst);
         update(&s.workbench).await;
         let late = if in_time { HOUR } else { Duration::from_secs(1) };
         let again = match who {

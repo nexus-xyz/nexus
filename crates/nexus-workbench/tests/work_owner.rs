@@ -1,13 +1,14 @@
 //! Work that starts by itself on a person's own computer goes on for the person who ran it: a turn a stop cut, with the
-//! messages behind it, a message between sessions and "Continue at reset". Two people of one organization share the
-//! computer here. A small Gateway names each sign-in.
+//! messages behind it, a message between sessions, "Continue at reset" and a timed schedule. Two people of one
+//! organization share the computer here. A small Gateway names each sign-in.
 
 use crate::support;
 
 use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 
-use nexus_workbench::event::{NoticeKind, StoredEvent, TurnStatus, Via, WbEvent};
+use nexus_workbench::event::{NoticeKind, PermissionMode, SessionAgent, StoredEvent, TurnStatus, Via, WbEvent};
+use nexus_workbench::schedules::{RunStatus, ScheduleInput, When};
 use nexus_workbench::session_choice::sign_in_identity;
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, NewThread, Workbench};
@@ -132,6 +133,16 @@ impl Shared {
             .expect("queued");
         workbench.shutdown().await;
         id
+    }
+}
+
+/// Waits until every run of `schedules` has ended its first turn. A stop before that makes it a failed run.
+async fn runs_end(workbench: &Workbench, schedules: &[&str]) {
+    for id in schedules {
+        let view = workbench.schedule_view_of(id).expect("schedule");
+        for session in view.schedule.runs.iter().filter_map(|run| run.thread_id.as_deref()) {
+            wait_for(workbench, session, |events| !turn_ends(events).is_empty()).await;
+        }
     }
 }
 
@@ -260,5 +271,103 @@ async fn continue_at_reset_waits_for_its_person() {
     let ada = shared.start("ada_2").await;
     ada.continue_at_resets(after).await;
     until("it goes on", || shared.launches() == before + 1).await;
+    ada.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_timed_schedule_runs_for_the_person_who_keeps_it() {
+    let shared = Shared::new("owner-schedule").await;
+    let input = || ScheduleInput {
+        project_id: shared.s.project.clone(),
+        title: Some("Triage".into()),
+        prompt: "Triage the new issues".into(),
+        agent: SessionAgent::Claude,
+        model: None,
+        permission_mode: PermissionMode::AcceptEdits,
+        effort: None,
+        via: Via::Nexus,
+        worktree: false,
+        repo: None,
+        when: When::Interval { minutes: 60 },
+        enabled: true,
+        max_runs_per_day: None,
+        catch_up: true,
+        overlap: Default::default(),
+        timeout_minutes: None,
+    };
+    // The runs that started, and those that wait.
+    let ran = |workbench: &Workbench, id: &str| {
+        let view = workbench.schedule_view_of(id).expect("schedule");
+        assert_eq!(view.schedule.kept_by, None, "no view has the sign-in");
+        let count = |status| view.schedule.runs.iter().filter(|run| run.status == status).count();
+        (count(RunStatus::Started), count(RunStatus::Skipped))
+    };
+    let ada = shared.start("ada_1").await;
+    let kept = ada.save_schedule(None, input(), None).expect("saved").schedule;
+    let earlier = ada.save_schedule(None, input(), None).expect("saved").schedule;
+    let unnamed = "update schedules set body = json_remove(body, '$.keptBy') where id = ?1";
+    shared
+        .db()
+        .execute(unnamed, [&earlier.id])
+        .expect("an earlier version's row");
+    let due = earlier.next_run_at.expect("a time");
+
+    // One person uses this computer: a schedule from before Nexus kept that runs on.
+    ada.run_schedules(due).await;
+    assert_eq!([ran(&ada, &kept.id), ran(&ada, &earlier.id)], [(1, 0); 2]);
+    runs_end(&ada, &[&kept.id, &earlier.id]).await;
+    ada.shutdown().await;
+
+    let bea = shared.start("bea_1").await;
+    let due = due + 3 * 3_600_000;
+    bea.run_schedules(due).await;
+    bea.run_schedules(due + 3_600_000).await;
+    let waits = [(1, 1); 2];
+    assert_eq!(
+        [ran(&bea, &kept.id), ran(&bea, &earlier.id)],
+        waits,
+        "each says it once"
+    );
+    // Nobody known keeps this one, and two people use this computer: it waits until Bea saves it.
+    let taken = bea.save_schedule(None, input(), None).expect("saved").schedule;
+    shared
+        .db()
+        .execute(unnamed, [&taken.id])
+        .expect("an earlier version's row");
+    bea.run_schedules(due + 7_200_000).await;
+    assert_eq!(ran(&bea, &taken.id), (0, 1));
+    let saved = bea
+        .save_schedule(Some(&taken.id), input(), None)
+        .expect("saved")
+        .schedule;
+    bea.run_schedules(saved.next_run_at.expect("a time")).await;
+    assert_eq!(ran(&bea, &taken.id), (1, 1));
+    // Run now makes Bea the keeper of one without, and takes none from Ada: the end of this test runs hers.
+    let pressed = bea.save_schedule(None, input(), None).expect("saved").schedule;
+    let keeper = |id: &str| -> Option<String> {
+        let kept_by = "select json_extract(body, '$.keptBy') from schedules where id = ?1";
+        shared.db().query_row(kept_by, [id], |row| row.get(0)).expect("reads")
+    };
+    shared
+        .db()
+        .execute(unnamed, [&pressed.id])
+        .expect("an earlier version's row");
+    let adas = keeper(&kept.id);
+    for id in [&pressed.id, &kept.id] {
+        bea.run_schedule_now(id).await.expect("runs now");
+    }
+    assert_eq!(keeper(&pressed.id), Some(sign_in_identity("bea_1")));
+    assert_eq!(keeper(&kept.id), adas);
+    runs_end(&bea, &[&pressed.id, &kept.id, &taken.id]).await;
+    bea.shutdown().await;
+
+    let ada = shared.start("ada_2").await;
+    ada.run_schedules(due + 7_200_000).await;
+    ada.run_schedules(due + 7_200_000).await;
+    assert_eq!(
+        [ran(&ada, &kept.id), ran(&ada, &earlier.id)],
+        [(3, 1), (2, 1)],
+        "caught up, once, after Bea's Run now of the first"
+    );
     ada.shutdown().await;
 }
