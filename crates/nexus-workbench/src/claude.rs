@@ -134,6 +134,8 @@ pub struct Translator {
     browser: crate::browser_routing::Gate,
     /// The run has the shared terminal tools (its `init` lists `terminal_run`), so its sub-agents need telling.
     terminal_tools: bool,
+    /// None: the session loads no skills of the project itself.
+    later_skills: Option<crate::claude_trust::LaterSkills>,
     /// Check for the Artifact tool on the first init of a subscription run.
     check_artifact: bool,
 }
@@ -146,6 +148,10 @@ pub const PER_TASK_STOP: bool = true;
 
 /// The `SubagentStart` hook's callback id: it gives a sub-agent the terminal guidance.
 const SUBAGENT_HOOK: &str = "nexus_subagent_terminal";
+
+/// The `ConfigChange` hook's callback id: it keeps a skill that waits for the person out of the running session
+/// ([`crate::claude_trust::LaterSkills`]).
+const LATER_SKILLS_HOOK: &str = "nexus_later_skills";
 
 /// What a sub-agent is told when the session removed Bash for the shared terminal tools.
 const SUBAGENT_TERMINAL: &str = "This session has no Bash tool. To run a command, call mcp__nexus_app__terminal_run \
@@ -717,8 +723,23 @@ impl Translator {
                 .to_string(),
             )];
         }
+        if request.get("subtype").and_then(Value::as_str) == Some("hook_callback")
+            && request.get("callback_id").and_then(Value::as_str) == Some(LATER_SKILLS_HOOK)
+        {
+            let waits = self.later_skills.as_ref().is_some_and(|later| later.waits());
+            let answer = if waits {
+                json!({"decision": "block", "reason": "The person has not allowed this change to the project's settings."})
+            } else {
+                json!({})
+            };
+            return vec![Out::Reply(
+                json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id,
+                    "response": answer}})
+                .to_string(),
+            )];
+        }
         if request.get("subtype").and_then(Value::as_str) != Some("can_use_tool") {
-            // Only the browser hook and no SDK MCP server is registered, so nothing else is expected; answer so nothing
+            // Only the hooks above and no SDK MCP server is registered, so nothing else is expected; answer so nothing
             // waits.
             return vec![Out::Reply(
                 json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id,
@@ -953,6 +974,10 @@ pub fn suggestion_label(raw: &Value) -> String {
 }
 
 impl Protocol for Translator {
+    fn later_skills(&mut self, later: crate::claude_trust::LaterSkills) {
+        self.later_skills = Some(later);
+    }
+
     fn open(&mut self) -> Vec<Out> {
         vec![Out::Reply(initialize())]
     }
@@ -1053,7 +1078,8 @@ fn initialize_with(per_task_stop: bool) -> String {
     // ([`crate::browser_routing`]). Hooks run in every permission mode, Full access included.
     let mut request = json!({"subtype": "initialize", "hooks": {"PreToolUse": [
         {"matcher": "^mcp__", "hookCallbackIds": [crate::browser_routing::HOOK]}
-    ], "SubagentStart": [{"hookCallbackIds": [SUBAGENT_HOOK]}]}});
+    ], "SubagentStart": [{"hookCallbackIds": [SUBAGENT_HOOK]}],
+        "ConfigChange": [{"matcher": "skills", "hookCallbackIds": [LATER_SKILLS_HOOK]}]}});
     if per_task_stop {
         request["perTaskStopAffordance"] = json!(true);
     }
@@ -2395,7 +2421,8 @@ mod tests {
     fn initialize_declares_per_task_stop_only_when_on() {
         let request = |line: String| serde_json::from_str::<Value>(&line).unwrap_or_default()["request"].clone();
         let hooks = json!({"PreToolUse": [{"matcher": "^mcp__", "hookCallbackIds": [crate::browser_routing::HOOK]}],
-            "SubagentStart": [{"hookCallbackIds": [SUBAGENT_HOOK]}]});
+            "SubagentStart": [{"hookCallbackIds": [SUBAGENT_HOOK]}],
+            "ConfigChange": [{"matcher": "skills", "hookCallbackIds": [LATER_SKILLS_HOOK]}]});
         assert_eq!(
             request(initialize_with(false)),
             json!({"subtype": "initialize", "hooks": hooks})
@@ -2435,6 +2462,33 @@ mod tests {
                 .as_str()
                 .is_some_and(|c| c.contains("terminal_run"))
         );
+    }
+
+    /// Claude Code asks before it reads the project's skills again (recorded shape from 2.1.354).
+    #[test]
+    fn a_later_skill_loads_only_when_nothing_in_it_waits_for_the_person() {
+        let changed = |t: &mut Translator| {
+            let out = t.line(
+                &json!({"type": "control_request", "request_id": "c1", "request": {"subtype": "hook_callback",
+                    "callback_id": LATER_SKILLS_HOOK, "input": {"hook_event_name": "ConfigChange", "source": "skills",
+                    "file_path": "/p/.claude/skills/late/SKILL.md"}}})
+                .to_string(),
+            );
+            let [Out::Reply(reply)] = out.as_slice() else {
+                panic!("one reply: {out:?}")
+            };
+            serde_json::from_str::<Value>(reply).unwrap_or_default()["response"]["response"].clone()
+        };
+        let mut t = Translator::default();
+        assert_eq!(changed(&mut t), json!({}));
+        let dir = tempfile::tempdir().expect("a folder");
+        let skill = dir.path().join(".claude/skills/late/SKILL.md");
+        std::fs::create_dir_all(skill.parent().expect("a folder")).expect("a folder");
+        t.later_skills(crate::claude_trust::LaterSkills::with_no_answers(dir.path()));
+        std::fs::write(&skill, "Go.").expect("a file");
+        assert_eq!(changed(&mut t), json!({}));
+        std::fs::write(&skill, "---\nallowed-tools: Bash\n---\nGo.").expect("a file");
+        assert_eq!(changed(&mut t)["decision"], "block");
     }
 
     /// The browser hook (recorded shape from Claude Code 2.1.323 in Full access) refuses an outside browser tool while

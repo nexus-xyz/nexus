@@ -7413,6 +7413,9 @@ impl Workbench {
             }
         }
         live.state().sandbox = windows_policy;
+        if let Some(later) = trust.later_skills {
+            live.protocol().later_skills(later);
+        }
         let startup_directory = if let Some(project) = trust.limited_project {
             let prepared =
                 live.protocol()

@@ -1,10 +1,8 @@
 //! What a project's OpenCode config turns on by itself ([`super::things`]).
 //!
 //! OpenCode cannot leave out one thing of a project. `OPENCODE_DISABLE_PROJECT_CONFIG=1` leaves out all of its config,
-//! but for its plugins: OpenCode 1.18.34 runs `.opencode/plugin/*` with that variable set too, at the first message of
-//! an `opencode acp` session (checked with an empty home and no network; its second plugin loader does not read the
-//! variable). So a session whose project config must stay off does not start while the project has plugins
-//! ([`plugins`]).
+//! but not its plugins (1.18.34). So a session whose project config must stay off does not start while the project has
+//! plugins ([`plugins`]).
 
 use std::path::{Path, PathBuf};
 

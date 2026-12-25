@@ -22,7 +22,7 @@
 //! and its `.mcp.json` servers do not (also with `enableAllProjectMcpServers` in the user's settings, so
 //! `--strict-mcp-config`, which would drop the person's own servers too, is not needed). The flag also keeps out the
 //! project's skills, subagents and slash commands. A session that does load the project's settings keeps out what is
-//! added to them while it runs ([`later_settings_wait`]).
+//! added to them while it runs ([`later_settings_wait`]), and the skills that wait for the person ([`LaterSkills`]).
 //!
 //! It keeps out the project's instructions too (`CLAUDE.md`, `.claude/rules/`, and `CLAUDE.local.md` from the local
 //! source). Those are plain text the agent could read from the folder anyway, so a limited launch passes them on itself
@@ -377,6 +377,8 @@ pub struct Launch {
     /// Why the session must not start: the agent runs something of the project that has to stay off.
     pub(crate) refusal: Option<String>,
     pub(crate) limited_project: Option<PathBuf>,
+    /// What may still load of the project's skills while the session runs. None: it loads none of them itself.
+    pub(crate) later_skills: Option<LaterSkills>,
     /// None when the agent did not ask for a project-settings decision.
     pub(crate) project_settings_limited: Option<bool>,
 }
@@ -550,15 +552,44 @@ fn new_things(agent: &Limiter, things: &[Thing], answers: &Answers) -> Option<St
     Some(text)
 }
 
-/// Settings that keep what was not there at the start out of a running session. Claude Code reads a project's settings
-/// again when they change, and runs a new hook at once: an agent could write one and have it run. A `ConfigChange` hook
-/// that fails keeps the change out. Checked against 2.1.354: a hook written after the first message ran at the second,
-/// and did not run with this. The person's "Always allow in this project" still works, in the session and after it.
+/// Settings that keep a later change of the project's settings files out of a running session: Claude Code reads them
+/// again when they change, and a `ConfigChange` hook that fails keeps the change out. The next session asks about what is
+/// new. The person's "Always allow in this project" still works, in the session and after it. Skills have their own
+/// answer ([`LaterSkills`]).
 fn later_settings_wait() -> Value {
     json!({"hooks": {"ConfigChange": [{
         "matcher": "project_settings|local_settings",
         "hooks": [{"type": "command", "command": "exit 2"}]
     }]}})
+}
+
+/// What may still load of a project's skills, subagents and slash commands while a session runs. Claude Code reads them
+/// again when one changes, and asks its `ConfigChange` hook first. One that is only text loads. One that runs something
+/// or loosens what asks waits for the person, as at the start: this session goes on with what it had, and the next one
+/// says what is new. Claude Code reads the whole folder after a yes, so the answer is about all of it and not about the
+/// file that changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaterSkills {
+    folder: PathBuf,
+    /// The answers as they were when the session started.
+    answers: Answers,
+}
+
+impl LaterSkills {
+    #[cfg(test)]
+    pub(crate) fn with_no_answers(folder: &Path) -> Self {
+        Self {
+            folder: folder.into(),
+            answers: Answers::new(),
+        }
+    }
+
+    pub(crate) fn waits(&self) -> bool {
+        let places = claude_things::Places::of(&self.folder);
+        let extras = places.extras();
+        let mut things = extras.iter().filter_map(|extra| extra.thing(&places));
+        things.any(|thing| thing.is_off(&self.answers))
+    }
 }
 
 /// Adds a launch's own arguments to the agent's. Claude Code takes one `--settings`, so theirs become one.
@@ -587,6 +618,10 @@ pub fn launch(place: Place, events: &[StoredEvent]) -> Launch {
     let Some(notice) = limited(&CLAUDE, place, events) else {
         return Launch {
             args: vec!["--settings".into(), later_settings_wait().to_string()],
+            later_skills: Some(LaterSkills {
+                folder: place.folder.to_path_buf(),
+                answers: place.answers.clone(),
+            }),
             ..Launch::default()
         };
     };

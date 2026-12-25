@@ -245,6 +245,10 @@ impl Protocol for Titled {
         self.inner.limit_project_settings(project, spawn, instructions)
     }
 
+    fn later_skills(&mut self, later: crate::claude_trust::LaterSkills) {
+        self.inner.later_skills(later);
+    }
+
     fn agent_temp_dir(&mut self, path: std::path::PathBuf) {
         self.inner.agent_temp_dir(path);
     }
