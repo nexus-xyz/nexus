@@ -201,6 +201,7 @@ pub use nexus_session_types::session_name;
 pub mod session_commands;
 pub mod session_feed;
 mod session_log;
+mod session_marks;
 pub mod session_notices;
 pub mod session_pulls;
 pub mod session_results;
@@ -729,6 +730,8 @@ pub struct Config {
     pub interrupt_grace: Duration,
     /// Where sessions' worktrees go (`<this>/<repository>/<branch>`); None: sessions work in their project's folder only.
     pub worktrees: Option<PathBuf>,
+    /// The git settings that hold the person's name ([`Workbench::set_git_identity`]); None: the computer's own.
+    pub git_settings: Option<PathBuf>,
     /// Where review sessions' worktrees go (`<this>/<repository>/pr-<number>`); None: no review sessions.
     pub reviews: Option<PathBuf>,
     /// What a new worktree's branch starts with when none is named ([`git::BRANCH_PREFIX`] unless the person set one).
@@ -817,6 +820,7 @@ impl Default for Config {
             idle_after: Duration::from_secs(30 * 60),
             interrupt_grace: Duration::from_secs(5),
             worktrees: None,
+            git_settings: None,
             reviews: None,
             branch_prefix: git::BRANCH_PREFIX.to_string(),
             accounts: None,
@@ -1082,14 +1086,16 @@ impl DeferredInterrupt {
 }
 
 impl InterruptSource {
-    fn interrupt(&self, live: &Live, turn_id: &str) {
-        let request = live.next_request();
-        live.tell_if(Say::Interrupt { request }, |state, _| {
+    /// The agent can still have to open its session. Its driver then takes the message back and answers with the turn's
+    /// end, which ends the turn here.
+    fn interrupt(&self, workbench: &Workbench, thread_id: &str, live: &Live, turn_id: &str) {
+        let ready = |state: &mut LiveState| {
             state.can_send_input()
                 && state.turns.front().is_some_and(|turn| {
                     turn.id == turn_id && turn.phase != TurnPhase::ResultReady && self.applies_to(Some(turn))
                 })
-        });
+        };
+        linked::child_interrupt::send_interrupt(workbench, thread_id, live, ready, || {});
     }
 
     fn applies_to(&self, turn: Option<&Turn>) -> bool {
@@ -1533,6 +1539,8 @@ impl LiveState {
 
 struct Live {
     partial: Mutex<stream_snapshot::Partial>,
+    /// The prompts that wait and the turn under way. Locked as `partial` is: last, and it takes no other lock.
+    marks: Mutex<session_marks::Marks>,
     /// The shell commands of this run that may open a pull request, until their results come (created_pulls.rs).
     created: Mutex<created_pulls::Commands>,
     identity: Option<String>,
@@ -1575,6 +1583,10 @@ impl Live {
 
     fn state(&self) -> MutexGuard<'_, LiveState> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn marks(&self) -> MutexGuard<'_, session_marks::Marks> {
+        self.marks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn turn_order(&self) -> MutexGuard<'_, ()> {
@@ -2960,6 +2972,7 @@ impl Workbench {
         let mut created = created_pulls::Found::default();
         if let Some(live) = live {
             live.partial.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
+            live.marks().event(stored.seq, stored.at, &stored.event);
             created = live.created.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
         }
         drop(lives);
@@ -3003,6 +3016,7 @@ impl Workbench {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .event(&event.event);
+                live.marks().event(event.seq, event.at, &event.event);
             }
         }
         drop(lives);
@@ -6560,6 +6574,7 @@ impl Workbench {
         let (exited_tx, exited) = watch::channel(false);
         let live = Arc::new(Live {
             partial: Mutex::default(),
+            marks: Mutex::default(),
             created: Mutex::default(),
             identity: self.inner.host.session_choice_identity(),
             agent,

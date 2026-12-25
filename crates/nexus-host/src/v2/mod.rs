@@ -43,6 +43,7 @@ mod extras_tests;
 mod full_workspace_tests;
 #[cfg(test)]
 mod fuzz_tests;
+mod git_setup;
 #[cfg(test)]
 mod independence_tests;
 mod mcp_servers;
@@ -103,6 +104,7 @@ use nexus_protocol::hello::{Feature, Limits, PROTOCOL_VERSION, ServerHello, Serv
 use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::rows::{Place, PlaceKind};
 use nexus_protocol::wire::Time;
+use nexus_workbench::session_feed::Moved;
 use nexus_workbench::terminal::OUTPUT_LIMIT;
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -203,6 +205,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::AgentWork,
         Feature::SessionDetails,
         Feature::PullRequests,
+        Feature::GitSetup,
         Feature::ProjectSettings,
         Feature::Folders,
         Feature::Schedules,
@@ -219,7 +222,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
     }
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {
-        features.push(Feature::Terminals);
+        features.extend([Feature::Terminals, Feature::TerminalList]);
     }
     if shares {
         features.extend([Feature::SharedCommands, Feature::CommandHistory]);
@@ -464,10 +467,13 @@ pub(crate) async fn serve<Si, St>(
                                 nexus_task::spawn(async move {
                                     turn.comes().await;
                                     let runs = client.running.starts(&call);
-                                    let id = call.id;
+                                    let (id, relists) = (call.id, terminals::relists(&call));
                                     let frame = answered(id, client.command(call).await);
                                     let _ = outbox.send(Out::answer(frame)).await;
                                     drop(runs);
+                                    if let Some(session) = relists {
+                                        client.server.hub.moved(Moved::Session(session));
+                                    }
                                 });
                                 continue;
                             } else {

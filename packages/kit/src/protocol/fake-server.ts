@@ -3,6 +3,7 @@
 // limit and does not merge waiting deltas: a queue fills by message count only.
 import type { Json, JsonObject, Received, Setup, SetupSchedule, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { changeAgentWork, readAgentWork } from "./fake-agent-work";
+import { draftText, gitIdentity } from "./fake-git-setup";
 import { FakeEngineSettings } from "./fake-engine-settings";
 import { FakeAgents, ownComputer } from "./fake-agents";
 import { FakeCustomAgents } from "./fake-custom-agents";
@@ -17,7 +18,7 @@ import { FakeSchedules, schedulesChange } from "./fake-schedules";
 import { refused, startOf } from "./fake-start";
 import { changeQueue, goOn, isHeld, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
 import { cloudNotesProblem, FakeSharedMemory, notesChange, type ToldNotes } from "./fake-shared-memory";
-import { FakeTerminal } from "./fake-terminals";
+import { FakeTerminal, withoutHead } from "./fake-terminals";
 import { type Ask, askOf, decode, FakeWorkspace, page, repoOf, total } from "./fake-workspace";
 import { QUESTION_TOOL, questionsOf } from "./store/prompts";
 import type { PromptQuestion } from "./types";
@@ -118,7 +119,11 @@ const INTERNAL = new Set([
   "changePullRequest",
   "mergePullRequest",
   "watchPullRequests",
+  "watchTerminals",
   "changePullRequestWatch",
+  "getGitIdentity",
+  "setGitIdentity",
+  "draftSessionText",
   "getProjectCommands",
   "setProjectCommands",
   "changeTask",
@@ -205,6 +210,7 @@ const CHANGES_STATE = new Set([
   "changePullRequest",
   "mergePullRequest",
   "changePullRequestWatch",
+  "setGitIdentity",
   "setProjectCommands",
   "changeTask",
   "compactSession",
@@ -321,7 +327,11 @@ const REQUIRED: Record<string, string[]> = {
   changePullRequest: ["session", "url", "change"],
   mergePullRequest: ["session", "url", "head", "how", "method"],
   watchPullRequests: [],
+  watchTerminals: ["session"],
   changePullRequestWatch: ["session", "change"],
+  getGitIdentity: ["session"],
+  setGitIdentity: ["name", "email"],
+  draftSessionText: ["session", "kind"],
   getProjectCommands: [],
   setProjectCommands: ["commands"],
   changeTask: ["session", "change"],
@@ -492,6 +502,7 @@ interface Watch {
     | { kind: "notes"; told: ToldNotes }
     | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
+    | { kind: "terminals"; sent: Map<string, string> }
     | { kind: "pullRequests"; sent: Map<string, JsonObject> }
     | ({ kind: "sessions" } & ListWatch);
   /** The last seq the app has read on this subscription. */
@@ -569,6 +580,8 @@ export class FakeServer implements Target {
   private uploads = new FakeUploads();
   private commands = new FakeCommands();
   private codeHost = new FakeCodeHost();
+  /** The person's name and email for git. */
+  private gitIdentity: JsonObject = {};
   private start: SetupStart = {};
   private account: Pick<Setup, "orgs" | "projects"> = {};
   private projects = new FakeProjects([]);
@@ -804,7 +817,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch", "keepSignIn"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch", "gitSetup", "terminalList", "keepSignIn"],
       limits: this.limits,
       now: this.now(),
     };
@@ -948,6 +961,17 @@ export class FakeServer implements Target {
         });
         return { sub };
       }
+      case "watchTerminals": {
+        const session = this.session(args.session);
+        const sub = this.newSub();
+        after.push(() => {
+          const terminals = this.terminalPage(session, {}).terminals as JsonObject[];
+          const follows = { kind: "terminals" as const, sent: withoutHead(terminals) };
+          this.app.watches.set(sub, { session: String(args.session), follows, read: 0 });
+          this.sendTo(sub, "terminalsChanged", { session: args.session!, reset: true, more: false, terminals, removed: [] });
+        });
+        return { sub };
+      }
       case "watchPullRequests": {
         const sub = this.newSub();
         after.push(() => {
@@ -1061,6 +1085,12 @@ export class FakeServer implements Target {
         return this.answerRequest(args, after);
       case "getSessionPullRequests":
         return pullsOf(this.session(args.session));
+      case "getGitIdentity":
+        this.session(args.session);
+        return this.gitIdentity;
+      case "draftSessionText":
+        this.session(args.session);
+        return draftText(args.kind);
       case "getPullRequest":
         return this.codeHost.page(this.session(args.session), args.url);
       case "listCustomAgents":
@@ -1118,6 +1148,10 @@ export class FakeServer implements Target {
     if (name === "updateSchedule") return this.schedules.update(args);
     if (name === "deleteSchedule") return this.schedules.remove(args);
     if (name === "runSchedule") return this.runSchedule(args, after);
+    if (name === "setGitIdentity") {
+      this.gitIdentity = gitIdentity(args);
+      return {};
+    }
     if (name === "setProjectCommands") return this.commands.set(this.namedProject(args), args.commands);
     const session = this.session(args.session);
     const sessionId = String(args.session);
@@ -1755,6 +1789,17 @@ export class FakeServer implements Target {
         if (follows.kind !== "sessions") continue;
         const change = listChange(follows, this.rows(follows.filter));
         if (change) this.sendTo(sub, "sessionsChanged", change);
+      }
+      for (const [sub, { session, follows }] of [...this.app.watches]) {
+        const of = follows.kind === "terminals" && this.sessions.get(session);
+        if (!of || follows.kind !== "terminals") continue;
+        const rows = this.terminalPage(of, {}).terminals as JsonObject[];
+        const now = withoutHead(rows);
+        const terminals = rows.filter(({ id }) => follows.sent.get(String(id)) !== now.get(String(id)));
+        const removed = [...follows.sent.keys()].filter((id) => !now.has(id));
+        follows.sent = now;
+        if (terminals.length === 0 && removed.length === 0) continue;
+        this.sendTo(sub, "terminalsChanged", { session, reset: false, more: false, terminals, removed });
       }
       for (const [sub, { follows }] of [...this.app.watches]) {
         if (follows.kind !== "pullRequests") continue;

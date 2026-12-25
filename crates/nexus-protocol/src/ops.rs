@@ -14,6 +14,7 @@ use crate::delete_file::*;
 use crate::engine_settings::*;
 use crate::extras::*;
 use crate::folders::*;
+use crate::git_setup::{DraftSessionTextAnswer, DraftSessionTextArgs, GitIdentity, SetGitIdentityArgs};
 use crate::machines::*;
 use crate::mcp_servers::*;
 use crate::project_settings::*;
@@ -155,6 +156,8 @@ const AGENT_WORK: Option<&str> = Some("agentWork");
 const REWIND_FILES: Option<&str> = Some("rewindFiles");
 const PULL_REQUESTS: Option<&str> = Some("pullRequests");
 const PULL_REQUEST_WATCH: Option<&str> = Some("pullRequestWatch");
+const GIT_SETUP: Option<&str> = Some("gitSetup");
+const TERMINAL_LIST: Option<&str> = Some("terminalList");
 const DELETE_FILE: Option<&str> = Some("deleteFile");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
@@ -662,6 +665,21 @@ operations! {
         scope: None, level: Internal, servers: Engine, feature: PULL_REQUEST_WATCH, changes_state: true,
         pushes: []
     }
+    /// The name and email that a commit in the session's folder has.
+    GetGitIdentity = "getGitIdentity" (GetSessionGitArgs => GitIdentity) {
+        scope: None, level: Internal, servers: Both, feature: GIT_SETUP, changes_state: false,
+        pushes: []
+    }
+    /// Saves the person's name and email for git on that computer.
+    SetGitIdentity = "setGitIdentity" (SetGitIdentityArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: GIT_SETUP, changes_state: true,
+        pushes: []
+    }
+    /// A model writes the message of a commit, or the title and text of a pull request, from the changes.
+    DraftSessionText = "draftSessionText" (DraftSessionTextArgs => DraftSessionTextAnswer) {
+        scope: None, level: Internal, servers: Both, feature: GIT_SETUP, changes_state: false,
+        pushes: []
+    }
     /// The shell commands that the person keeps for a project.
     GetProjectCommands = "getProjectCommands" (GetProjectCommandsArgs => ProjectCommands) {
         scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: false,
@@ -681,6 +699,11 @@ operations! {
     OpenTerminal = "openTerminal" (OpenTerminalArgs => TerminalAnswer) {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
         pushes: []
+    }
+    /// The session's terminals, then each that opens, changes, ends or goes.
+    WatchTerminals = "watchTerminals" (SessionArgs => WatchAnswer) {
+        scope: None, level: Internal, servers: Both, feature: TERMINAL_LIST, changes_state: false,
+        pushes: ["terminalsChanged", "lagged", "subscriptionEnded"]
     }
     /// Output after a byte cursor, then live output.
     WatchTerminal = "watchTerminal" (WatchTerminalArgs => WatchTerminalAnswer) {
@@ -752,6 +775,9 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
         g.subschema_for::<crate::session::SessionsChanged>()
     }),
     ("projectsChanged", |g| g.subschema_for::<ProjectsChanged>()),
+    ("terminalsChanged", |g| {
+        g.subschema_for::<crate::terminals::TerminalsChanged>()
+    }),
     ("pullRequestsChanged", |g| {
         g.subschema_for::<crate::pull_requests::PullRequestsChanged>()
     }),

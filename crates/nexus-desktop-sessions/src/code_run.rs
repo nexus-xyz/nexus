@@ -1156,7 +1156,6 @@ impl CodeRunner {
             };
             let remote = nexus_remote::machine::Remote::start(Arc::new(local.clone()), sink.clone(), backoff);
             sink.attach(remote.clone());
-            runtime.spawn_boxed(nexus_remote::local::update_when_idle(remote.clone()));
             remote
         };
         // The pull request watch reads the sessions from the store and changes them through the service.
@@ -3709,6 +3708,11 @@ impl Machine for GpuiMachine {
 
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
         agent_info(agent)
+    }
+
+    fn has_agent(&self, agent: SessionAgent) -> bool {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| home());
+        nexus_workbench::agent_launch::find(agent, &agent_env(), &cwd).is_some()
     }
 
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {

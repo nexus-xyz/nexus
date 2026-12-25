@@ -81,6 +81,7 @@ mod session_name;
 mod setup_script;
 mod shared_memory;
 mod stand_in_words;
+mod start_waits;
 mod support;
 mod terminal;
 #[cfg(unix)]

@@ -437,10 +437,33 @@ The pull requests of every session as they change, under the `pullRequestWatch` 
 
 <!-- /protocol.json -->
 
+The start of work with git, under the `gitSetup` feature. It also adds `remotes` to `getSessionGit` and the `init`
+action to `runSessionGit`:
+
+<!-- protocol.json: gitSetup -->
+
+| Operation | What it does | Scope | Level |
+| --- | --- | --- | --- |
+| `getGitIdentity` | The name and email that a commit in the session's folder has. | none | internal |
+| `setGitIdentity` | Saves the person's name and email for git on that computer. | none | internal |
+| `draftSessionText` | A model writes the message of a commit, or the title and text of a pull request, from the changes. | none | internal |
+
+<!-- /protocol.json -->
+
 <!-- protocol.json: terminals -->
 
 Terminal operations, under the `terminals` feature, are all internal:
 `listTerminals`, `openTerminal`, `watchTerminal`, `writeTerminal`, `resizeTerminal`, `closeTerminal` and `changeTerminal`.
+
+<!-- /protocol.json -->
+
+The list of a session's terminals as it changes, under the `terminalList` feature:
+
+<!-- protocol.json: terminalList -->
+
+| Operation | What it does | Scope | Level |
+| --- | --- | --- | --- |
+| `watchTerminals` | The session's terminals, then each that opens, changes, ends or goes. | none | internal |
 
 <!-- /protocol.json -->
 
@@ -1007,6 +1030,10 @@ Both operations are internal. The token of an agent or a machine signs nobody in
 
 - A session names its machine in `where.machine`. A machine names the session that it was made for in `session`.
 - `online: false` on a machine that is `ready` means that Nexus on it does not answer now. It connects again by itself.
+- `features` holds the features of the server's hello that work for the sessions on the machine.
+  A machine with an older Nexus can lack some. Then offer no control for those on its sessions.
+  Without the field, the server does not know, so go by the hello. It does not mean that the machine has none.
+  A machine that sleeps keeps its last list.
 - `start` holds the steps of a session's start, with their times. The step that runs has no `finishedAt`.
   A step that did not begin is not in it. A machine from a server that knows no steps has none.
 - `failure` says why, in words for the person. `step` names the step that failed.
@@ -1197,6 +1224,14 @@ For a session on a person's computer, Gateway forwards in the same way and answe
     `changePullRequestWatch` answers `watch_elsewhere`. The next read comes after it left.
 - `changePullRequestWatch` takes a `change` with a `kind`: `person` and `tellAgent` with `on`, `stopAgent` or `seen`.
   It answers the session as `pullRequestsChanged` tells it.
+- `remotes` of `getSessionGit` names each remote with its `host` and `repository`, never with its URL. A remote that is a
+  folder has only a `name`. With no remote there is nowhere to push.
+- The `init` action makes a repository of a folder that is in none. It commits nothing.
+- A commit when git knows no name answers `git_failed`, with `nexus.reason` `noIdentity`. Ask the person, send
+  `setGitIdentity`, then commit again. The name is for every repository on that computer that has none of its own.
+- `draftSessionText` gives words to show in a form. It commits and opens nothing. The model runs through Nexus Gateway
+  with the sign-in of the server, on the account that pays for the session's organization. A server with no sign-in
+  answers `engine_signed_out`. With no change to describe, the answer is `git_failed`.
 - `getProjectCommands` and `setProjectCommands` name a `project` or a `session`, never both. The commands stay on the
   computer that has the project. To run one, open a terminal with its text.
 - A terminal's `kind` is `shell` or `command`. A `shell` is the person's own. The agent and the person share a
@@ -1228,7 +1263,14 @@ Shared commands:
   cursor of the page with older ones.
 - With `commandHistory`, `agentInputs` counts how many times the agent typed in a shared shell.
   `listAgentInputs` gives the last inputs, for the person to check. What the person types is not recorded.
-- No push says that the list changed. List again when the session's events move, and after your own calls.
+- `watchTerminals` sends `terminalsChanged` pushes: the first page of `listTerminals` with `reset: true`, then the
+  terminals that opened, changed or ended, and the `removed` ids. Output sends none, so take `head` from
+  `watchTerminal`. Older commands come only from `listTerminals`.
+- With `terminalList`, a `shell` that runs has `idle`: it waits at its prompt, and no program runs in it.
+  - A server that cannot tell leaves `idle` out, as on Windows. Such a shell can run something. Do not offer to close it
+    as an idle one, and ask the person before you close it.
+- A server without `terminalList` does not say that the list changed. List again when the session's events move, and
+  after your own calls.
 
 Access:
 
@@ -1237,8 +1279,8 @@ Access:
 - `readSessionOutput` reads any file that the engine's own user can read. An agent can name such a file in an answer.
   Read one only when the person asks to see it.
 - So `writeSessionFile`, `deleteSessionFile`, `runSessionGit`, `openSessionPullRequest`, `readSessionOutput`, every
-  terminal operation and every operation under `workspaceExtras`, `agentWork`, `pullRequests` and
-  `pullRequestWatch` are internal, and owner-only, in this version.
+  terminal operation and every operation under `workspaceExtras`, `agentWork`, `pullRequests`,
+  `pullRequestWatch` and `gitSetup` are internal, and owner-only, in this version.
   Anyone else gets `owner_only`, before any other check.
   Nothing under `.git` is readable for anyone else either: a read gets `path_private`.
 - Only the person's own app merges a pull request or writes on it. No tool of an agent offers these operations, and
@@ -1398,6 +1440,7 @@ An error is the object that Gateway's REST API returns under `error`:
 | `pull_request_not_found` | No such pull request is linked to the session. |
 | `pull_request_changed` | The pull request changed after the app read it. Show it again before a merge. |
 | `merge_blocked` | The pull request cannot merge now. The message says why. |
+| `draft_failed` | The model wrote no text. The message says why, for the person. |
 | `watch_elsewhere` | An older app on that computer runs the watch of the pull requests. Change it there. |
 | `code_host_failed` | The code host did not do this. `nexus.reason` says why. |
 | `terminal_not_found` | No such terminal in the session. |
