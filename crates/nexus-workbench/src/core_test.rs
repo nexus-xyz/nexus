@@ -269,6 +269,16 @@ impl PlayedSession {
     /// The agent proposes a custom agent with its own tool, in a run that has the app's tools. Answers what the tool
     /// says.
     pub async fn proposes(&self, profile: &str) -> Value {
+        self.sets_up(crate::app_actions::acp_setup::PROPOSE, json!({"profile": profile}))
+            .await
+    }
+
+    /// What the agent's tool says of proposals now: how to make one, or why it cannot.
+    pub async fn proposal_help(&self) -> Value {
+        self.sets_up(crate::app_actions::acp_setup::HELP, json!({})).await
+    }
+
+    async fn sets_up(&self, action: &str, args: Value) -> Value {
         let grant = {
             let mut state = self.live.state();
             let grant = state.grant.get_or_insert_with(crate::orchestra::Grant::new);
@@ -276,10 +286,7 @@ impl PlayedSession {
             grant.choice_identity = self.workbench.inner.host.session_choice_identity();
             grant.clone()
         };
-        let call = Map::from_iter([
-            ("id".to_owned(), crate::app_actions::acp_setup::PROPOSE.into()),
-            ("args".to_owned(), json!({"profile": profile})),
-        ]);
+        let call = Map::from_iter([("id".to_owned(), action.into()), ("args".to_owned(), args)]);
         crate::orchestra::actions::call(&self.workbench, &self.id, Some(&grant), "do_app_action", &call)
             .await
             .unwrap_or_default()
