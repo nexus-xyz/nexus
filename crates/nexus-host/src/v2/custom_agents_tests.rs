@@ -378,6 +378,29 @@ async fn an_agent_proposes_only_while_an_app_can_show_it() {
     requests(&mut host, "a", 0).await;
 }
 
+/// The app leaves while the engine looks at the queue, so the look ends last. No app is left to end the request later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_that_ends_after_the_app_left_brings_no_request_back() {
+    let (mut host, agents) = ready().await;
+    let own = host.server.local.clone().expect("the service");
+    let request = proposed(&mut host, &agents, &profile(&peer("fresh"), &[])).await;
+    agents
+        .looks_during(async {
+            app(&mut host, Peer::Local, &[]).await;
+            until("the end of the review", || async {
+                own.acp_setup().is_err().then_some(())
+            })
+            .await;
+        })
+        .await;
+    assert_eq!(agents.request_of("a"), None);
+    assert_eq!(requests(&mut host, "a", 0).await, Vec::<Value>::new());
+
+    // The proposal itself still waits for an app that can show it.
+    app(&mut host, Peer::Local, &["customAgents"]).await;
+    assert_eq!(requests(&mut host, "a", 1).await[0]["id"], request);
+}
+
 /// An agent may propose only in a turn that the person typed, in an app that shows reviews. A message from any other
 /// app takes that away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -161,7 +161,8 @@ impl Workbench {
         let Ok(record) = self.record(thread_id) else {
             return false;
         };
-        if record.summary.dormant() || crate::linked::Halt::of(&record).is_some() {
+        let halted = crate::linked::Halt::of(&record).is_some();
+        if record.summary.dormant() || halted || crate::work_owner::waits(self, thread_id) {
             return false;
         }
         if let Some(live) = self.live(thread_id) {

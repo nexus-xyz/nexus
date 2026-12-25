@@ -6,6 +6,7 @@ name: cli
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call: # full-ci.yml
   merge_group:
     types: [checks_requested]
   push:

@@ -1059,7 +1059,7 @@ impl Workbench {
                         && !state.done
                         && !state.settling_turn
                         && state.turns.is_empty()
-                        && state.unsent.is_empty(),
+                        && state.line_is_empty(),
                     held: state.agents_running() || owed || state.steered_notices.holds(),
                     approval: !state.pending.is_empty(),
                 }
@@ -1602,7 +1602,8 @@ impl Workbench {
             && !parent.summary.dormant()
             && parent.halt.is_none()
             && self.in_scope(&parent.scope)
-            && self.reader().result_resume_armed(&parent.summary.id)?)
+            && self.reader().result_resume_armed(&parent.summary.id)?
+            && !crate::work_owner::waits(self, &parent.summary.id))
     }
 
     async fn resume_results(&self, id: &str) -> crate::Result<()> {

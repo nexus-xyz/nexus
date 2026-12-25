@@ -372,6 +372,8 @@ fn an_installer_that_hangs_does_not_hold_an_update_of_the_service_for_ever() {
             host.settle().await;
             assert!(hangs.ends.is_canceled(), "nothing of it still runs");
             workbench.reserve(Reserve::Update).expect("the update goes on");
+            // The first connection said nothing for so long that the service closed it. The run went on.
+            joins(&mut host, Peer::Local).await;
             let run = codex_now_again(&mut host).await["install"]["run"].take();
             assert_eq!(
                 (&run["state"], &run["error"]["code"]),

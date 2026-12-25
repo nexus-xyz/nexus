@@ -486,8 +486,7 @@ fn session_claims(
             ..Claim::new(id, Work::Approval)
         });
         true
-    } else if !state.initialized || !state.turns.is_empty() || !state.unsent.is_empty() || state.steered_notices.holds()
-    {
+    } else if !state.initialized || !state.turns.is_empty() || !state.line_is_empty() || state.steered_notices.holds() {
         claims.push(Claim::new(id, if waits_on_crew { Work::Linked } else { Work::Turn }));
         true
     } else {
@@ -619,7 +618,7 @@ impl Workbench {
     }
 
     /// The host was reserved for its replacement: the stop that comes now is an update's.
-    pub(crate) fn reserved_for_update(&self) -> bool {
+    pub fn stops_for_update(&self) -> bool {
         self.reserved()
             .is_some_and(|reserved| reserved.why == Reserve::Update && Instant::now() < reserved.until)
     }
