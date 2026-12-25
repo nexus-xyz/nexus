@@ -488,6 +488,12 @@ _version: 2
 "Working":
   es: "Trabajando"
   pt-BR: "Trabalhando"
+"1 message waiting":
+  es: "1 mensaje en espera"
+  pt-BR: "1 mensagem esperando"
+"{count} messages waiting":
+  es: "{count} mensajes en espera"
+  pt-BR: "{count} mensagens esperando"
 "Waiting on 1 task":
   es: "Espera 1 tarea"
   pt-BR: "Aguardando 1 tarefa"

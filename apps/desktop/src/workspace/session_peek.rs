@@ -14,7 +14,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::session_peek_frame::{Zones, frame, title_row};
-use super::sidebar::{session_state_word, status_mark};
+use super::sidebar::{session_state_word, status_mark, waiting_messages_text};
 use super::{Workspace, glyph};
 use crate::code::{self, CodeSession, Status};
 use crate::motion;
@@ -347,6 +347,19 @@ impl Workspace {
                 .into_any_element()
         }));
         head.extend(cloud_detail.map(|detail| div().text_color(palette.faint).child(detail).into_any_element()));
+        // Read as the card draws, so it never shows a message the agent has been given since the card opened.
+        let waiting = self
+            .runner
+            .as_ref()
+            .and_then(|runner| runner.waiting_message_count(&session.id))
+            .unwrap_or_default();
+        head.extend(waiting_messages_text(waiting).map(|text| {
+            div()
+                .debug_selector(|| "session-peek-waiting-messages".into())
+                .text_color(palette.faint)
+                .child(text)
+                .into_any_element()
+        }));
         let mut body: Vec<AnyElement> = wake
             .map(IntoElement::into_any_element)
             .into_iter()

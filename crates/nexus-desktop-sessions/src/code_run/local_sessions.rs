@@ -54,6 +54,11 @@ impl CodeRunner {
         (self.host.acp_proposals.is_ok() && self.commands_in_process()).then(|| self.local_sessions())
     }
 
+    /// How many messages wait in session `thread_id` of this computer; None when this app cannot say.
+    pub fn waiting_message_count(&self, thread_id: &str) -> Option<usize> {
+        self.api.waiting_message_count(thread_id)
+    }
+
     pub fn local_sessions(&self) -> LocalSessions {
         let sessions = LocalSessions::new(self.api.clone(), self.acp_runner(), self.keep_running.clone());
         LocalSessions {

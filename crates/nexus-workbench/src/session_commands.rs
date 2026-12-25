@@ -155,6 +155,12 @@ fn before(waiting: &[i64], message: i64, position: u32) -> Option<i64> {
 }
 
 impl Workbench {
+    /// How many of the person's messages in `thread_id` their agent has not been given yet: those in line behind a
+    /// running turn, and those kept until the person goes on.
+    pub fn waiting_message_count(&self, thread_id: &str) -> Result<usize> {
+        Ok(self.reader().owed_messages(thread_id)?.len())
+    }
+
     /// The seqs of the messages that wait for the running turn, first the next one.
     fn waiting_messages(&self, thread_id: &str) -> Vec<i64> {
         let line = self.waiting_line(thread_id);
