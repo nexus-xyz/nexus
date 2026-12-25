@@ -762,6 +762,7 @@ impl Cloud {
                 turn: None,
                 team: None,
                 web_search: None,
+                delivery: None,
                 idempotency_key: Core::new_key(),
             };
             if changed(link.call::<SendSessionMessage>(&args, ANSWER))

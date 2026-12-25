@@ -55,7 +55,7 @@ impl Api {
             .into_iter()
             .filter(|agent| match &session {
                 Some((selected, _)) => selected == agent,
-                None => phone_offers(*agent),
+                None => phone_offers(*agent) && self.machine().offers(*agent),
             })
             .collect();
         let profiles = match session {

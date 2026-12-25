@@ -584,7 +584,14 @@ impl Driver {
 
     /// The run cannot go on: say why and close the agent's input.
     fn fail(text: String) -> Vec<Out> {
-        vec![Out::Event(WbEvent::Error { text, detail: None }), Out::Close]
+        vec![
+            Out::Event(WbEvent::Error {
+                text,
+                detail: None,
+                code: None,
+            }),
+            Out::Close,
+        ]
     }
 
     /// A load takes the servers again: an ACP agent starts a conversation's servers each time it opens it.
@@ -2653,6 +2660,11 @@ impl Protocol for Driver {
 
     fn live_steering(&self) -> Option<bool> {
         Some(self.steering.supports_steering())
+    }
+
+    /// The person's message waits here for the turn's end, also with an agent that takes a notice in the middle of one.
+    fn person_steering(&self) -> Option<bool> {
+        Some(false)
     }
 
     fn quiet_after(&self) -> Option<Duration> {

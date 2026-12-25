@@ -100,6 +100,7 @@ open_enum! {
         SessionDetails = "sessionDetails",
         ProjectSettings = "projectSettings",
         Folders = "folders",
+        Schedules = "schedules",
         NestedSessions = "nestedSessions",
         Projects = "projects",
         NoProject = "noProject",
@@ -109,8 +110,16 @@ open_enum! {
         Machines = "machines",
         GitSetup = "gitSetup",
         TerminalList = "terminalList",
+        EngineSettings = "engineSettings",
+        McpServers = "mcpServers",
+        MergeBack = "mergeBack",
         Agents = "agents",
         AgentAccounts = "agentAccounts",
+        CustomAgents = "customAgents",
+        PlanAccount = "planAccount",
+        RewindFiles = "rewindFiles",
+        MessageDelivery = "messageDelivery",
+        SharedMemory = "sharedMemory",
     }
 }
 

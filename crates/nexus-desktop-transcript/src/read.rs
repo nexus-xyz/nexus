@@ -556,7 +556,7 @@ pub fn read_blocks_for_agent(
             // An agent that failed (`Workbench::finish`: it could not start, or it stopped) says why, with what it
             // printed. A launch that failed ends its turn with the same words first (`Workbench::start`'s `fail`): the
             // error shows once, with the detail under it.
-            WbEvent::Error { text, detail } if !text.trim().is_empty() => {
+            WbEvent::Error { text, detail, .. } if !text.trim().is_empty() => {
                 let detail = detail.filter(|detail| !detail.trim().is_empty());
                 match turn_error
                     .take()

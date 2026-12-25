@@ -55,6 +55,7 @@ mod linked_unlimited;
 mod linked_watch_results;
 mod local_bot_runs;
 mod local_children;
+mod message_delivery;
 mod message_rewind;
 mod move_to_worktree;
 #[cfg(unix)]
@@ -71,6 +72,7 @@ mod project_place;
 #[cfg(unix)]
 mod pull_request_link;
 mod schedule_overlap;
+mod schedule_words;
 mod schedules;
 mod schedules_multi_repo;
 mod schedules_newer;

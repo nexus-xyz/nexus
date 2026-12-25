@@ -40,6 +40,7 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
         kills_when_closed_early: false,
         state: Mutex::new(LiveState {
             sandbox: None,
+            starts_with: None,
             pid: None,
             pending: HashMap::new(),
             app_work: HashMap::new(),
