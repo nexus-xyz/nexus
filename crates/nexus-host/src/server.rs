@@ -71,6 +71,10 @@ use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
+/// The answer about a session that this host does not show while it has no sign-in.
+pub(crate) const CANNOT_TELL: &str =
+    "This Nexus host has no sign-in now, so it cannot tell whether it has this session.";
+
 /// How long a new connection has to say hello.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -846,21 +850,38 @@ impl Server {
         }
     }
 
+    /// Whether this is the service on a person's computer, with no organization now. A new sign-in reaches the host
+    /// first and the sessions a moment later.
+    pub(crate) fn signed_out(&self) -> bool {
+        let local = self.local.as_ref();
+        local.is_some_and(|host| host.session_scope().is_local() || self.api.workbench().scope().is_local())
+    }
+
     /// A call names its session as `threadId`. For one that this host does not show now, the answer is the same as for
-    /// one it does not have, as in version 2. A session of another store, such as another computer's, is not decided here.
+    /// one it does not have, as in version 2: with no sign-in, that it cannot tell. A session of another store, such as
+    /// another computer's, is not decided here.
     async fn shows_session(&self, args: &Value) -> Result<(), String> {
-        let Some(id) = args.get("threadId").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(named) = args.get("threadId").and_then(Value::as_str) else {
             return Ok(());
         };
+        let id = named.to_owned();
         let workbench = self.api.workbench().clone();
-        nexus_task::spawn_blocking(move || {
+        let began_signed_out = self.signed_out();
+        let shown = nexus_task::spawn_blocking(move || {
             if workbench.holds_session(&id)? || !workbench.has_session(&id)? {
-                return Ok(());
+                return Ok(true);
             }
-            Err(format!("No session {id}."))
+            Ok::<_, String>(false)
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())??;
+        if shown {
+            Ok(())
+        } else if began_signed_out || self.signed_out() {
+            Err(CANNOT_TELL.into())
+        } else {
+            Err(format!("No session {named}."))
+        }
     }
 
     /// `host_browser_frame`: a frame of the machine's own browser for the person's app (`crate::cloud_browser`). Only the
@@ -1970,7 +1991,7 @@ pub(crate) mod tests {
         let workbench = nexus_workbench::Workbench::new(store, host.clone(), Default::default()).expect("workbench");
         let machine = crate::gateway::HeadlessMachine {
             home: dir.path().into(),
-            host,
+            host: host.clone(),
         };
         server.api = Api::new(workbench.clone(), Arc::new(machine));
         let ask = async |call: &str, more: Value| {
@@ -1986,15 +2007,22 @@ pub(crate) mod tests {
             server.answer(request, Peer::Local).await.answer
         };
 
-        workbench.set_scope("gw|other");
-        for (call, more) in [
+        let calls = [
             ("wb_thread_events", json!({"afterSeq": 0})),
             ("wb_files", json!({})),
             ("host_folder", json!({})),
             ("wb_thread_update", json!({"title": "Mine"})),
             ("wb_send", json!({"text": "Go on"})),
             ("wb_thread_delete", json!({})),
-        ] {
+        ];
+        // With no organization it cannot tell. In another one it has no such session.
+        workbench.set_scope("|");
+        for (call, more) in calls.clone() {
+            assert_eq!(ask(call, more).await, Answer::Error(CANNOT_TELL.into()), "{call}");
+        }
+        host.sign_in("http://127.0.0.1:9", "nxs_t", "gw|other");
+        workbench.set_scope("gw|other");
+        for (call, more) in calls {
             assert_eq!(
                 ask(call, more).await,
                 Answer::Error("No session t_acme.".into()),

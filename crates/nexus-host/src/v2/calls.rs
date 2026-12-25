@@ -91,11 +91,9 @@ impl Client {
         }
     }
 
-    /// Whether this is the service on a person's computer, with no organization now. A new sign-in reaches the host
-    /// first and the sessions a moment later.
+    /// [`crate::server::Server::signed_out`].
     pub(super) fn signed_out(&self) -> bool {
-        let local = self.server.local.as_ref();
-        local.is_some_and(|host| host.session_scope().is_local() || self.workbench().scope().is_local())
+        self.server.signed_out()
     }
 
     /// `answer` to a call that began while the service was signed out, or not (`began_signed_out`). A signed-out service
@@ -105,8 +103,7 @@ impl Client {
             if error.code != "session_not_found" || !(began_signed_out || self.signed_out()) {
                 return error;
             }
-            let message = "This Nexus host has no sign-in now, so it cannot tell whether it has this session.";
-            ErrorObject::new("engine_signed_out", message).with_param("session")
+            ErrorObject::new("engine_signed_out", crate::server::CANNOT_TELL).with_param("session")
         })
     }
 
