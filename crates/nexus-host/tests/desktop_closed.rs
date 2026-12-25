@@ -457,6 +457,7 @@ async fn an_agents_calls_to_the_engine() {
 
 /// What an agent reaches of the kept sign-in, in the agent sandbox and with it off. The token opens the engine's calls,
 /// so an agent without it neither signs the engine in nor out. With the sandbox off, it runs as the person and does both.
+/// The agent starts first, and the engine keeps the sign-in while it runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engines_token() {
     for sandbox in ["off", "on"] {
@@ -472,13 +473,13 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
             .into();
         std::fs::remove_file(saved.join("vault.json")).expect("this app saved no sign-in");
         let reached = root.join("reached");
-        // The kept entry is in this file on Linux only. A Mac has it in the Keychain.
-        let files = [
-            local.data.join("token"),
-            local.data.join("kept-sign-in.json"),
-            saved.join("vault.json"),
-        ];
-        let files = &files[..if cfg!(target_os = "linux") { 3 } else { 2 }];
+        // The kept entry is in the second file on Linux. A Mac has it in the Keychain, and the test looks at the small
+        // file that names it. That file has no secret, so the test leaves it out on Linux.
+        let kept = match cfg!(target_os = "linux") {
+            true => saved.join("vault.json"),
+            false => local.data.join("kept-sign-in.json"),
+        };
+        let files = [local.data.join("token"), kept];
         // The engine also starts the agent's program for its version. Only the start of a session says what it could read.
         let looks: String = files
             .iter()
@@ -488,11 +489,11 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
             })
             .collect();
         let agent = env!("CARGO_BIN_EXE_fake-claude");
-        // Its calls wait for the end of the turn, which runs on the account.
+        // It looks and calls once the engine has kept the sign-in, after its turn.
         let (go, called) = (root.join("go"), root.join("called"));
         let this = std::env::current_exe().expect("test binary");
         let calls = format!(
-            "(for i in $(seq 300); do [ -e '{go}' ] && break; sleep 0.1; done; mkdir '{called}.once' && \\
+            "(for i in $(seq 300); do [ -e '{go}' ] && break; sleep 0.1; done; mkdir '{called}.once' || exit; {looks}
              {CALLS_AT}='{socket}' {CALLS_TOKEN}='{token}' {GATEWAY}='{gateway}' \\
              '{this}' --exact an_agents_calls_to_the_engine --nocapture > '{called}.part' && \\
              mv '{called}.part' '{called}') < /dev/null > /dev/null 2>&1 &\n",
@@ -503,7 +504,7 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
             gateway = gateway.url,
             this = this.display(),
         );
-        let looks = format!("echo started >> '{}'\n{looks}{calls}", reached.display());
+        let looks = format!("echo started >> '{}'\n{calls}", reached.display());
         let script = format!("case \"$*\" in *permission-prompt-tool*)\n{looks};;\nesac\nexec '{agent}' \"$@\"");
         program(&root, "agent", &script);
         local.env.retain(|(name, _)| name != "NEXUS_CLAUDE_BIN");
@@ -515,8 +516,11 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
             ("NEXUS_DESKTOP_KEYCHAIN".into(), "file".into()),
             ("NEXUS_DESKTOP_AGENT_SANDBOX".into(), sandbox.into()),
         ]);
-        let sign_in = json!({"gateway": gateway.url, "token": SAVED_TOKEN, "org": "acme", "keep": true});
-        assert_eq!(call_v2(&local, "signInEngine", sign_in).await["ok"], json!({}));
+        let sign_in = async |keep: bool| {
+            let args = json!({"gateway": gateway.url, "token": SAVED_TOKEN, "org": "acme", "keep": keep});
+            assert_eq!(call_v2(&local, "signInEngine", args).await["ok"], json!({}));
+        };
+        sign_in(false).await;
 
         let cli = plain_client(&local).await;
         let path = json!({ "path": root.join("repo") });
@@ -534,19 +538,21 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
         })
         .await;
         cli.close();
-        let reached = std::fs::read_to_string(&reached).unwrap_or_default();
+        let read = || std::fs::read_to_string(&reached).unwrap_or_default();
         // A Linux computer may have no working bubblewrap. Then the agent does not start.
         if sandbox == "on" && cfg!(target_os = "linux") && end["event"]["status"] != "completed" {
-            assert_eq!(reached, "", "{end}");
+            assert_eq!(read(), "", "{end}");
             eprintln!("Sandbox part skipped: this computer cannot start the sandbox.");
             continue;
         }
         assert_eq!(end["event"]["status"], "completed", "{end}");
-        let reached: BTreeSet<&str> = reached.lines().collect();
-        let files = files.iter().filter(|_| sandbox == "off");
-        let files: Vec<String> = files.map(|file| file.display().to_string()).collect();
-        let expected = files.iter().map(String::as_str).chain(["started"]).collect();
-        assert_eq!(reached, expected, "sandbox {sandbox}");
+        assert_eq!(read(), "started\n", "sandbox {sandbox}");
+        // The files are new after the first, and take the place of the earlier ones after the second.
+        sign_in(true).await;
+        sign_in(true).await;
+        for file in &files {
+            assert!(file.exists(), "{}", file.display());
+        }
 
         std::fs::write(&go, "").expect("the calls may start");
         let said = eventually("the agent's calls", Duration::from_secs(30), async || {
@@ -558,6 +564,12 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
             said.contains(&format!("signed in: {can}, signed out: {can}")),
             "sandbox {sandbox}: {said}"
         );
+        let reached = read();
+        let reached: BTreeSet<&str> = reached.lines().collect();
+        let files = files.iter().filter(|_| sandbox == "off");
+        let files: Vec<String> = files.map(|file| file.display().to_string()).collect();
+        let expected = files.iter().map(String::as_str).chain(["started"]).collect();
+        assert_eq!(reached, expected, "sandbox {sandbox}");
     }
 }
 
