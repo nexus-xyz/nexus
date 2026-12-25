@@ -286,6 +286,23 @@ fn icacls_replaces_an_older_modify_grant_for_read_only_folders() {
 }
 
 #[test]
+fn a_closed_file_gets_an_entry_of_its_own() {
+    use WindowsAccess::*;
+    assert_eq!(
+        icacls_args(Path::new("token"), ClosedFile),
+        ["token", "/deny", "*S-1-5-12:(F)"]
+    );
+    // Windows writes the same rights as a number or as names.
+    for held in ["0xc0042", "DCDTWDWO"] {
+        let folder = format!("D:AI(D;;{held};;;RC)(A;;FA;;;OW)(A;OICIID;FA;;;BA)");
+        assert!(icacls_has_entry(&folder, HeldFolder) && icacls_has_entry(&folder, OwnerHere));
+        assert!(!icacls_has_entry(&folder, Closed) && !icacls_has_entry(&folder, Owner));
+    }
+    // An entry that a file has from its folder is not its own.
+    assert!(!icacls_has_entry("D:AI(D;ID;FA;;;RC)", ClosedFile));
+}
+
+#[test]
 fn an_entry_already_there_is_not_added_again() {
     use WindowsAccess::*;
     let closed = "D:AI(D;OICI;FA;;;RC)(A;OICI;FA;;;OW)";

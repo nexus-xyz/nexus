@@ -709,6 +709,66 @@ fn a_restricted_command_cannot_read_a_closed_folder() {
 
 #[cfg(windows)]
 #[test]
+fn a_restricted_command_cannot_read_or_replace_a_closed_file() {
+    let temp = tempfile::tempdir().expect("data folder");
+    let data = temp.path();
+    let (token, grants) = (data.join("token"), data.join("outside-access.json"));
+    let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into());
+    let restricted = |words: &[&str]| {
+        let mut command = vec![comspec.clone(), "/d".into(), "/c".into()];
+        command.extend(words.iter().map(ToString::to_string));
+        let line = policy::windows_command_line(&command);
+        nexus_process_tree::restricted::run_restricted(line.as_ref()).expect("started") == 0
+    };
+    let at = |path: &Path| path.to_string_lossy().into_owned();
+    let made = crate::files::token(&token).expect("the engine makes its token");
+    std::fs::create_dir(data.join("worktree")).expect("an agent's folder");
+    // With the sandbox off nothing closes the file, so each refusal below comes from its entries.
+    assert!(restricted(&["type", &at(&token)]));
+
+    let plan = Plan {
+        files: vec![token.clone(), grants.clone()],
+        ..Plan::default()
+    };
+    close_folders(&plan).expect("close the files");
+    close_folders(&plan).expect("close the files again");
+    let refused = |state: &str| {
+        assert!(!restricted(&["type", &at(&token)]), "{state}: read");
+        assert!(
+            !restricted(&["copy", &at(&token), &at(&data.join("worktree/copy"))]),
+            "{state}: copied"
+        );
+        // `del` and `move` can report success, so look at the file.
+        restricted(&["del", "/f", "/q", &at(&token)]);
+        restricted(&["move", "/y", &at(&token), &at(&data.join("worktree/moved"))]);
+        restricted(&["icacls", &at(&token), "/reset"]);
+        restricted(&["icacls", &at(data), "/reset"]);
+        assert!(!restricted(&["type", &at(&token)]), "{state}: read after a reset");
+        assert!(
+            token.is_file() && !data.join("worktree/moved").exists(),
+            "{state}: moved"
+        );
+        // The grants do not exist yet. An agent must not write its own.
+        restricted(&["echo", "mine", ">", &at(&grants)]);
+        assert!(!grants.exists(), "{state}: an agent made the grants file");
+    };
+    refused("closed");
+    // The engine still reads its token, and a rewrite leaves the file closed.
+    assert_eq!(crate::files::token(&token).expect("read"), made);
+    std::fs::write(&token, "short").expect("the engine writes in place");
+    let next = crate::files::token(&token).expect("the engine replaces its token");
+    assert_ne!(next, made);
+    refused("rewritten");
+    assert_eq!(crate::files::token(&token).expect("read again"), next);
+    // Agents still work in the folders beside it.
+    let work = at(&data.join("worktree/work.txt"));
+    assert!(restricted(&["echo", "work", ">", &work]) && restricted(&["type", &work]));
+    restricted(&["del", "/q", &work]);
+    assert!(!Path::new(&work).exists(), "an agent removes its own files");
+}
+
+#[cfg(windows)]
+#[test]
 fn sandbox_folder_error_names_the_path_it_could_not_protect() {
     let file = tempfile::NamedTempFile::new().expect("fixture file");
     let plan = Plan {

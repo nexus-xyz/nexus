@@ -31,7 +31,9 @@
 //!   Landlock allows access under selected folders. To close `~/.nexus`, Desktop would need to list every other
 //!   entry in the home folder. New entries would remain closed until the next launch.
 //! - Windows: a restricted token (`nexus_process_tree::restricted`) and access rules for `NT AUTHORITY\RESTRICTED`
-//!   ([`icacls_args`]). The person's own processes never carry that SID.
+//!   ([`icacls_args`]). The person's own processes never carry that SID. A single closed file gets the entry itself,
+//!   and its folder an entry that keeps restricted processes from replacing it. Nexus's own rewrites of the file keep
+//!   the entry ([`crate::atomic_file::write_atomic_closed`]).
 //!
 //! Linux and macOS close the requested-secrets folder ([`secrets_base`], `~/.nexus-secrets`).
 //! Only the launching session's folder stays open.
@@ -80,7 +82,7 @@
 //! Commands the person writes or edits and shells they open run outside it.
 //! Agents in the Desktop sandbox cannot send input to those processes.
 //! Nexus's own agent runs outside the sandbox and is unavailable through orchestration from sandboxed sessions.
-//! On Linux and macOS, the sandbox closes the Desktop service token, socket, and outside access grants.
+//! The sandbox closes the Desktop service token and outside access grants, and on Linux and macOS its socket.
 //! The window and the service must use the same sandbox setting.
 //! The first sandboxed launch asks clients to approve outside access again. Existing grants stay in place.
 //! Stop a running protected Desktop service before opening an older app.
@@ -399,39 +401,53 @@ pub enum WindowsAccess {
     ReadExecute,
     DenyChanges,
     Owner,
+    /// One closed file.
+    ClosedFile,
+    /// The folder of a closed file: no new, removed or replaced file directly in it. Its subfolders stay as they are.
+    HeldFolder,
+    /// [`Self::Owner`] for one file or folder, without what is in it.
+    OwnerHere,
 }
 
 impl WindowsAccess {
     // icacls argument, icacls rights, and their Windows access mask in SDDL.
     fn entry(self) -> (&'static str, &'static str, u32) {
         match self {
-            Self::Closed => ("/deny", "F", 0x1f01ff),
+            Self::Closed | Self::ClosedFile => ("/deny", "F", 0x1f01ff),
+            // Without the last two, a restricted process could give itself the first two back.
+            Self::HeldFolder => ("/deny", "WD,DC,WDAC,WO", 0x0c0042),
             Self::Open => ("/grant", "M", 0x1301bf),
             Self::ReadExecute => ("/grant:r", "RX", 0x1200a9),
             // The restricted token also carries the user's SIDs. A reduced grant alone cannot take
             // away their write access. Deny changes without denying rights shared by read and write.
             Self::DenyChanges => ("/deny", "DE,DC,WDAC,WO,WD,AD,WEA,WA", 0x0d0156),
             // An explicit OWNER RIGHTS entry replaces the filesystem's implicit owner grant.
-            Self::Owner => ("/grant:r", "F", 0x1f01ff),
+            Self::Owner | Self::OwnerHere => ("/grant:r", "F", 0x1f01ff),
         }
     }
 
     fn sid(self) -> (&'static str, &'static str) {
         match self {
-            Self::Owner => ("S-1-3-4", "OW"),
+            Self::Owner | Self::OwnerHere => ("S-1-3-4", "OW"),
             _ => ("S-1-5-12", "RC"),
         }
     }
+
+    /// Whether what is in the folder gets the entry too.
+    fn inherited(self) -> bool {
+        !matches!(self, Self::ClosedFile | Self::HeldFolder | Self::OwnerHere)
+    }
 }
 
-/// Apply an inheritable Windows access entry.
+/// Apply a Windows access entry.
 pub fn icacls_args(dir: &Path, access: WindowsAccess) -> Vec<String> {
     let (verb, rights, _) = access.entry();
     let (sid, _) = access.sid();
+    let inherit = if access.inherited() { "(OI)(CI)" } else { "" };
     vec![
         dir.to_string_lossy().into_owned(),
         verb.into(),
-        format!("*{sid}:(OI)(CI)({rights})"),
+        format!("*{sid}:{inherit}({rights})"),
     ]
 }
 
@@ -451,7 +467,11 @@ pub fn icacls_entry_count(dacl: &str, access: WindowsAccess) -> usize {
                 return false;
             };
             *actual == kind
-                && matches!(*flags, "OICI" | "CIOI")
+                && if access.inherited() {
+                    matches!(*flags, "OICI" | "CIOI")
+                } else {
+                    flags.is_empty()
+                }
                 && matches!(*trustee, value if value == sid || value == alias)
                 && sddl_access_mask(rights) == Some(mask)
         })

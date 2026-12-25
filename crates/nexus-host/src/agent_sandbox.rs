@@ -74,12 +74,13 @@ pub struct Places {
     pub files: Vec<PathBuf>,
 }
 
-/// The token, grants and socket of Nexus for desktop's background service, whose data folder is `data`.
+/// The token, grants and socket of Nexus for desktop's background service, whose data folder is `data`. On Windows the
+/// service listens on a port, and only the token opens it.
 pub fn desktop_service_files(data: &Path) -> Vec<PathBuf> {
-    if !cfg!(unix) {
-        return Vec::new();
-    }
     let mut files = ["token", "outside-access.json"].map(|name| data.join(name)).to_vec();
+    if !cfg!(unix) {
+        return files;
+    }
     // The allowed sessions socket shares these directories with the service socket.
     let fallback = service::socket(settings::APP_IDENTIFIER, data, None);
     let current = service::socket_here(settings::APP_IDENTIFIER, data);
