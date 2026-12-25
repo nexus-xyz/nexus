@@ -852,7 +852,11 @@ impl Workbench {
         if settings_limit(agent).is_none() {
             return Launch::default();
         }
-        organization::refresh_for(self, &project.id).await;
+        // On a task of its own: a start is deep in the stack already, and a request to Gateway goes deeper.
+        let (workbench, id) = (self.clone(), project.id.clone());
+        let read = nexus_task::spawn(async move { organization::refresh_for(&workbench, &id).await });
+        // One that failed keeps the last list.
+        let _ = read.await;
         let (workbench, project, folder) = (self.clone(), project.clone(), folder.to_path_buf());
         let (events, thread) = (events.to_vec(), thread.to_string());
         nexus_task::spawn_blocking(move || {
