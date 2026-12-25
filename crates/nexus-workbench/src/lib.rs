@@ -390,6 +390,12 @@ pub trait Host: Send + Sync + 'static {
         &provider::LocalProvidersOptIn::Disabled
     }
 
+    /// Why no new session starts here now, for the person: this host saves its sessions on a computer that keeps
+    /// nothing. None, the default: they start. The sessions already saved stay as they are.
+    fn refuses_new_sessions(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Something changed that an app watching a session or the list has to hear ([`session_feed::Moved`]). Called with
     /// the session's state locked, so it only passes the news on. [`Host::emit`] tells of events and rows.
     fn moved(&self, _moved: session_feed::Moved) {}
@@ -4153,6 +4159,15 @@ impl Workbench {
         }
     }
 
+    /// Before a start, a subsession, a fork and a side chat ([`Host::refuses_new_sessions`]). A handoff goes on with the
+    /// session that it replaces, so it does not ask.
+    pub(crate) fn check_new_session(&self) -> Result<()> {
+        self.inner
+            .host
+            .refuses_new_sessions()
+            .map_or(Ok(()), |why| Err(why.into()))
+    }
+
     async fn create_thread_id(
         &self,
         new: NewThread,
@@ -4162,6 +4177,7 @@ impl Workbench {
         expected_scope: Option<&api::StartAuthority>,
         account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
+        self.check_new_session()?;
         local_acp::require_builtin(new.agent)?;
         if new.provider.is_some() {
             self.check_saved_provider_creation(guard.as_ref())?;
@@ -4649,6 +4665,7 @@ impl Workbench {
         turn: Option<i64>,
         subscription: Option<ForkSubscription>,
     ) -> Result<ThreadSummary> {
+        self.check_new_session()?;
         // Capture one incarnation and its events together, before asynchronous filesystem work.
         let (source, all) = {
             let store = self.store();

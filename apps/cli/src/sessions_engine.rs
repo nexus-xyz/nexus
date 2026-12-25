@@ -10,6 +10,8 @@
 //!   connection that closes before the command.
 //! - Each command hands the engine this CLI's sign-in, as the app does, so another login moves the engine with it.
 //!   `nexus auth logout` stops the engine.
+//! - Where the organization keeps nothing on this computer (`nexus_host::keeps_nothing`), `start` is refused, because the
+//!   engine saves its sessions on disk. The other commands still reach the sessions already saved.
 //! - The engine stops by itself when nothing runs (`nexus_host::lifetime`).
 
 use std::collections::{HashMap, HashSet};
@@ -452,6 +454,10 @@ fn start(words: &[String], ctx: &Context, config: &Config, args: &Args, json: bo
     let project = project_of(ctx, args.flag_set("project").unwrap_or("."));
     if !std::path::Path::new(&project).is_dir() {
         return usage("Give --project a folder on this computer.", Some(START_USAGE));
+    }
+    // The engine refuses it too. Asked here first, so no engine starts, and its folder is not made.
+    if let Some(refusal) = nexus_host::keeps_nothing::refusal() {
+        return Err(CliError::new(refusal).into());
     }
     let (link, project) = open::<Project>(ctx, config, ("wb_project_add", json!({"path": project})))?;
     let sessions = Cloud::on_engine(link);

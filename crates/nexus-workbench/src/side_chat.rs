@@ -75,6 +75,7 @@ impl Workbench {
     /// conversation, as a fork from the latest turn does; while a turn runs there, it starts a new conversation told
     /// what was said up to the last finished turn. Its first message is the person's question, sent separately.
     pub async fn side_chat(&self, session_id: &str) -> Result<ThreadSummary> {
+        self.check_new_session()?;
         let (session, all) = {
             let store = self.store();
             let session = store

@@ -847,6 +847,7 @@ impl Workbench {
                 account,
             });
         }
+        self.check_new_session()?;
         let prompt = child.prompt.clone();
         let (record, checkout, from, setup_authority) = match starter {
             Starter::Agent(origin) => {
