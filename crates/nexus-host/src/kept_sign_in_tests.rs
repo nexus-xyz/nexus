@@ -21,7 +21,11 @@ impl Engine {
 
     /// The engine as it starts.
     fn starts(&self) -> KeptSignIn {
-        KeptSignIn::new(self.vault.clone(), self.data.path(), self.file())
+        self.starts_for(GATEWAY)
+    }
+
+    fn starts_for(&self, gateway: &str) -> KeptSignIn {
+        KeptSignIn::new(self.vault.clone(), self.data.path(), self.file(), gateway.into())
     }
 
     /// The Gateway and the token that its next start signs in with.
@@ -53,8 +57,14 @@ fn the_last_sign_in_alone_comes_back_and_only_when_the_app_asked() {
     assert_eq!(engine.signs_in(Some((GATEWAY, "nxc_second"))), None);
     assert_eq!(engine.next(), is(GATEWAY, "nxc_second"));
     let other = "https://other.test";
-    assert_eq!(engine.signs_in(Some((other, "nxc_third"))), None);
-    assert_eq!(engine.next(), is(other, "nxc_third"));
+    let started = engine.starts_for(other);
+    assert!(
+        started.saved().is_none() && !started.is_kept(),
+        "it is another Gateway's"
+    );
+    assert_eq!(started.change(Some((other, "nxc_third")), || Ok(())), Ok(None));
+    assert_eq!(started.saved().expect("the third").token.as_str(), "nxc_third");
+    assert_eq!(engine.next(), None);
     let file = std::fs::read_to_string(engine.file()).expect("the file");
     assert!(!file.contains("nxc_"), "{file}");
 

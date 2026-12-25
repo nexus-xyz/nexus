@@ -120,6 +120,7 @@ open_enum! {
         SharedMemory = "sharedMemory",
         StartNotes = "startNotes",
         KeepSignIn = "keepSignIn",
+        FixedGateway = "fixedGateway",
     }
 }
 

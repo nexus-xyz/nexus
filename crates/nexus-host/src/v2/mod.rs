@@ -293,6 +293,9 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     if sign_in::offered(server, peer) {
         ours.features.push(Feature::KeepSignIn);
     }
+    if sign_in::has_fixed_gateway(server, peer) {
+        ours.features.push(Feature::FixedGateway);
+    }
     if agents::offered(server, peer) {
         ours.features.push(Feature::AgentAccounts);
     }

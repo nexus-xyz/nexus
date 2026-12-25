@@ -1124,6 +1124,7 @@ mod tests {
             settings: None,
             closed: Vec::new(),
             secret_service: false,
+            gateway: None,
         }));
         let mut features = vec![];
         let custom = data.join("custom-store");

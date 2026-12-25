@@ -5,7 +5,8 @@
 //! - **The token is in the store of the settings' secrets** ([`crate::own_mcp::vault`]): the Keychain on a Mac, Credential
 //!   Manager or the sealed file on Windows, and on Linux the file beside the settings, which the agent sandbox closes.
 //!   Only the engine writes it, so the entry is the engine's own on every system. No call of this module shows a dialog.
-//! - **One entry for each engine's folder and Gateway** ([`KeptSignIn::account`]).
+//! - **One entry for each engine's folder and Gateway** ([`KeptSignIn::account`]). An engine uses only an entry of the
+//!   Gateway it was started with (`--gateway`). Without one, it keeps nothing.
 //! - **A small file in the engine's folder says which entry counts**, and has no secret. The engine clears it before it
 //!   deletes the entry. So a store that does not answer never brings an old account back. When the file cannot be
 //!   written, the deletion alone does the same. When both fail, the app hears it as an error.
@@ -28,6 +29,8 @@ pub(crate) struct KeptSignIn {
     file: PathBuf,
     /// Names the engine's folder in the store.
     home: String,
+    /// The Gateway the engine was started with.
+    gateway: String,
     policy: fn() -> Policy,
     /// Held for a whole change: two apps that sign in at once leave the account of the later one, in both places.
     changes: Mutex<()>,
@@ -66,14 +69,16 @@ impl Left {
 }
 
 impl KeptSignIn {
-    /// For the engine in the folder `home`, which says in `file` which entry of `vault` it uses.
-    pub(crate) fn new(vault: Vault, home: &Path, file: PathBuf) -> Self {
+    /// For the engine in the folder `home` that was started with `gateway`. It says in `file` which entry of `vault` it
+    /// uses.
+    pub(crate) fn new(vault: Vault, home: &Path, file: PathBuf, gateway: String) -> Self {
         let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
         let digest = Sha256::digest(home.as_os_str().as_encoded_bytes());
         Self {
             vault,
             file,
             home: digest[..8].iter().map(|byte| format!("{byte:02x}")).collect(),
+            gateway,
             policy: managed,
             changes: Mutex::new(()),
         }
@@ -104,9 +109,13 @@ impl KeptSignIn {
             .map_err(|error| format!("{}: {error}", self.file.display()))
     }
 
+    fn is_ours(&self, which: &Which) -> bool {
+        crate::own_account::same_origin(&self.gateway, &which.gateway)
+    }
+
     /// Whether the engine has a sign-in for its next start.
     pub(crate) fn is_kept(&self) -> bool {
-        matches!(self.which(), Ok(Some(which)) if which.in_use)
+        matches!(self.which(), Ok(Some(which)) if which.in_use && self.is_ours(&which))
     }
 
     /// Runs `apply`, which changes whose engine this is. Then `keep` (a Gateway and its token) is the only sign-in of
@@ -188,16 +197,21 @@ fn managed() -> Policy {
 
 static SERVED: OnceLock<Arc<KeptSignIn>> = OnceLock::new();
 
-/// The engine in this process can keep its sign-in, when an app named its settings. While it has one, it runs with no
-/// app connected as long as the person wants it, and the app is still installed.
+/// The engine in this process can keep its sign-in, when an app named its settings and its Gateway. While it has one, it
+/// runs with no app connected as long as the person wants it, and the app is still installed.
 pub(crate) fn serve(options: &crate::local::Options) {
-    let (Some(vault), Some(settings)) = (crate::local::secrets(), crate::local::settings()) else {
+    let (Some(vault), Some(settings), Some(gateway)) = (
+        crate::local::secrets(),
+        crate::local::settings(),
+        options.gateway.clone(),
+    ) else {
         return;
     };
     let kept = Arc::new(KeptSignIn::new(
         vault.clone(),
         &options.data,
         options.paths().kept_sign_in(),
+        gateway,
     ));
     let _ = SERVED.set(kept.clone());
     crate::local::set_own_account(kept.clone());
@@ -222,6 +236,9 @@ impl Source for KeptSignIn {
         if !which.in_use {
             // The store did not delete it before.
             let _ = self.forget();
+            return None;
+        }
+        if !self.is_ours(&which) {
             return None;
         }
         let token = self.vault.get_unasked(&self.account(&which.gateway))?;

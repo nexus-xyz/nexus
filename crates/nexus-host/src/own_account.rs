@@ -168,6 +168,17 @@ pub struct OwnAccount {
     first_try: watch::Sender<bool>,
     /// The sign-in that the service keeps itself, where an app can ask it to.
     kept: std::sync::OnceLock<Arc<crate::kept_sign_in::KeptSignIn>>,
+    /// The only Gateway it signs in to, when the app that started the service named one (`--gateway`).
+    gateway: std::sync::OnceLock<String>,
+}
+
+/// Whether both addresses have the same scheme, host and port. An address that does not read is like no other.
+pub(crate) fn same_origin(one: &str, other: &str) -> bool {
+    let origin = |address: &str| {
+        let url = url::Url::parse(address.trim()).ok()?;
+        Some(url.origin()).filter(url::Origin::is_tuple)
+    };
+    origin(one).is_some_and(|one| origin(other) == Some(one))
 }
 
 impl OwnAccount {
@@ -182,6 +193,26 @@ impl OwnAccount {
 
     pub(crate) fn set_kept(&self, kept: Arc<crate::kept_sign_in::KeptSignIn>) {
         let _ = self.kept.set(kept);
+    }
+
+    pub(crate) fn set_gateway(&self, gateway: String) {
+        let _ = self.gateway.set(gateway);
+    }
+
+    /// The Gateway the service was started with, when it signs in to no other.
+    pub(crate) fn gateway(&self) -> Option<&str> {
+        // Called as OnceLock::get: the desktop API inventory reads a method named get as a Gateway call.
+        std::sync::OnceLock::get(&self.gateway).map(String::as_str)
+    }
+
+    /// `Err` says why the service does not sign in at `address`.
+    pub(crate) fn check_gateway(&self, address: &str) -> Result<(), String> {
+        match self.gateway() {
+            Some(own) if !same_origin(own, address) => Err(format!(
+                "This engine works with {own} only. Start it again to use another Gateway."
+            )),
+            _ => Ok(()),
+        }
     }
 
     pub(crate) fn kept(&self) -> Option<&Arc<crate::kept_sign_in::KeptSignIn>> {

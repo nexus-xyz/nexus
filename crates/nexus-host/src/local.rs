@@ -135,6 +135,8 @@ pub struct Options {
     /// Linux: that app keeps a sign-in in the Secret Service. An agent in the sandbox then does not start when the
     /// session bus cannot be closed.
     pub secret_service: bool,
+    /// The only Gateway this engine signs in to. None: an app's sign-in names any.
+    pub gateway: Option<String>,
 }
 
 impl Options {
@@ -164,6 +166,9 @@ impl Options {
         }
         if self.secret_service {
             args.push("--secret-service".to_string());
+        }
+        if let Some(gateway) = &self.gateway {
+            args.extend(["--gateway".to_string(), gateway.clone()]);
         }
         args
     }
@@ -196,6 +201,12 @@ impl Options {
                 .map(|pair| PathBuf::from(&pair[1]))
                 .collect(),
             secret_service: args.iter().any(|arg| arg == "--secret-service"),
+            gateway: match args.iter().any(|arg| arg == "--gateway") {
+                true => Some(nexus_desktop_core::settings::gateway_address(
+                    &flag("--gateway").unwrap_or_default(),
+                )?),
+                false => None,
+            },
         };
         options.check_closed(nexus_desktop_core::agent_sandbox::enabled())?;
         Ok(options)
@@ -437,6 +448,7 @@ mod tests {
                 std::env::temp_dir().join("browser"),
             ],
             secret_service: true,
+            gateway: Some("https://gateway.test".into()),
         };
         assert_eq!(Options::from_args(&options.to_args()), Ok(options.clone()));
         let paths = options.paths();
@@ -446,6 +458,11 @@ mod tests {
         let bare = Options::from_args(&["--data".into(), "/d".into(), "--socket".into(), "/s".into()]);
         assert_eq!(bare.map(|o| o.idle_exit), Ok(IDLE_EXIT));
         assert!(Options::from_args(&["--data".into(), "/d".into()]).is_err());
+        // An address that does not read never means "any address".
+        for bad in ["", "http://gateway.test", "gateway.test"] {
+            let args = ["--data", "/d", "--socket", "/s", "--gateway", bad].map(String::from);
+            assert!(Options::from_args(&args).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

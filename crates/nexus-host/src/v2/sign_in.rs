@@ -15,6 +15,12 @@ pub(super) fn offered(server: &Server, peer: Peer) -> bool {
     service.is_some_and(|host| host.own_account().kept().is_some())
 }
 
+/// Whether this host was started with the one Gateway it signs in to.
+pub(super) fn has_fixed_gateway(server: &Server, peer: Peer) -> bool {
+    let service = server.local.as_ref().filter(|_| peer == Peer::Local);
+    service.is_some_and(|host| host.own_account().gateway().is_some())
+}
+
 fn not_done(error: NotDone) -> ErrorObject {
     match error {
         NotDone::Account(reason) => ErrorObject::new("invalid_request", reason),
@@ -31,6 +37,11 @@ impl Client {
                 let error = ErrorObject::new("invalid_request", format!("{param} is empty."));
                 return Err(error.with_param(param));
             }
+        }
+        // Before anything changes: the earlier sign-in and the kept one stay.
+        if let Some(host) = &self.server.local {
+            let known = host.own_account().check_gateway(&gateway);
+            known.map_err(|reason| ErrorObject::new("other_gateway", reason).with_param("gateway"))?;
         }
         let (token, keep) = (args.token, args.keep);
         let kept = self

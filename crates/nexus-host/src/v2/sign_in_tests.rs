@@ -115,8 +115,11 @@ fn keeps() -> (Arc<Server>, Arc<KeptSignIn>, tempfile::TempDir) {
     let server = Arc::new(local_service(true));
     let data = tempfile::tempdir().expect("a folder");
     let store = Vault::Memory(Default::default());
-    let kept = Arc::new(KeptSignIn::new(store, data.path(), data.path().join("kept.json")));
+    let gateway = "https://gateway.invalid".to_owned();
+    let file = data.path().join("kept.json");
+    let kept = Arc::new(KeptSignIn::new(store, data.path(), file, gateway.clone()));
     let own = server.local.as_ref().expect("the service").own_account();
+    own.set_gateway(gateway);
     own.set_kept(kept.clone());
     (server, kept, data)
 }
@@ -150,6 +153,41 @@ async fn an_app_asks_the_engine_to_keep_the_sign_in_and_signs_it_out() {
     // An app can sign it in again.
     assert_eq!(app.answer(sign_in("nxc_second", "acme")).await, Ok(Default::default()));
     assert!(!kept.is_kept() && host.client().is_some());
+}
+
+#[tokio::test]
+async fn an_engine_that_was_started_with_a_gateway_takes_no_other() {
+    let (server, kept, _data) = keeps();
+    let host = server.local.clone().expect("the service");
+    let app = client(&server, Peer::Local);
+    assert_eq!(app.answer(kept_sign_in("nxc_first")).await, Ok(Default::default()));
+    let to = |gateway: &str| {
+        let mut call = kept_sign_in("nxc_second");
+        call.args.insert("gateway".into(), gateway.into());
+        call
+    };
+    for other in [
+        "https://other.invalid",
+        "http://gateway.invalid",
+        "https://gateway.invalid:8443",
+        "https://gateway.invalid.other.invalid",
+        "https://gateway.invalid@other.invalid",
+        "gateway.invalid",
+    ] {
+        let refused = app.answer(to(other)).await.expect_err(other);
+        assert_eq!(
+            (refused.code.as_str(), refused.param.as_deref()),
+            ("other_gateway", Some("gateway"))
+        );
+        let older = serde_json::from_value(json!({"gateway": other, "token": "nxc_second", "scope": "x|acme"}));
+        assert!(server.sign_in(&older.expect("a sign-in")).is_err(), "{other}");
+    }
+    assert_eq!(host.scope(), "https://gateway.invalid|acme");
+    assert_eq!(kept.saved().expect("the first").token.as_str(), "nxc_first");
+    assert_eq!(
+        app.answer(to("https://GATEWAY.invalid:443/")).await,
+        Ok(Default::default())
+    );
 }
 
 #[tokio::test]

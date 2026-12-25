@@ -1061,6 +1061,7 @@ impl Server {
         if nexus_workbench::session_scope::SessionScope::decode(&body.scope).is_local() {
             return Err("Choose a Nexus organization to sign in to.".into());
         }
+        host.own_account().check_gateway(&body.gateway)?;
         if host.app_tools().is_some_and(|tools| tools.relay.is_none()) {
             return Err(
                 "The background service could not open its tools socket. Restart the service before signing in.".into(),

@@ -518,6 +518,9 @@ pub async fn serve_locked(
     if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
         workbench.set_hooks(source);
     }
+    if let Some(gateway) = local.as_ref().and_then(|options| options.gateway.clone()) {
+        host.own_account().set_gateway(gateway);
+    }
     // The settings the person's apps share. The folders of the command line win until one of the apps changes them.
     if let (Some(options), Some(file)) = (local.as_ref(), local::settings()) {
         let settings = engine_settings::EngineSettings::new(file.clone(), home.clone());
@@ -1099,6 +1102,7 @@ mod tests {
             settings: None,
             closed: Vec::new(),
             secret_service: false,
+            gateway: None,
         }));
         let app = build_host(
             &local,
@@ -1130,6 +1134,7 @@ mod tests {
             settings: None,
             closed: Vec::new(),
             secret_service: false,
+            gateway: None,
         }));
         let (plain, lock) = service_auth(&mode, &mut paths, |_| Ok(None))
             .await
@@ -1224,6 +1229,7 @@ mod tests {
             settings: None,
             closed: Vec::new(),
             secret_service: false,
+            gateway: None,
         }));
         assert_eq!(
             subsession_config(&local, None).orchestration,

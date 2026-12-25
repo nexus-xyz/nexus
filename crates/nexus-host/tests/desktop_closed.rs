@@ -406,7 +406,9 @@ async fn a_plain_client_works_with_the_sign_in_that_the_engine_kept() {
     let mut local = service(&root, &gateway.url, Duration::from_secs(600));
     let settings = root.join("saved").join("settings.json").display().to_string();
     local.program = env!("CARGO_BIN_EXE_nexus-host").into();
-    local.command = ["local", "--settings", &settings].map(String::from).into();
+    local.command = ["local", "--settings", &settings, "--gateway", &gateway.url]
+        .map(String::from)
+        .into();
     let vault = root.join("saved").join("vault.json");
     std::fs::remove_file(&vault).expect("this app saved no sign-in");
     // The file beside the settings on every system, and never this computer's own store.
@@ -418,8 +420,43 @@ async fn a_plain_client_works_with_the_sign_in_that_the_engine_kept() {
     a_plain_client_works(root, gateway, local).await;
 }
 
+const CALLS_AT: &str = "TEST_AGENT_CALLS_AT";
+const CALLS_TOKEN: &str = "TEST_AGENT_CALLS_TOKEN";
+
+/// Not a test of its own: the agent of the test below runs this binary with it, and it calls the engine as an app does.
+#[tokio::test]
+async fn an_agents_calls_to_the_engine() {
+    let read = |name| std::env::var(name).ok();
+    let (Some(socket), Some(token)) = (read(CALLS_AT), read(CALLS_TOKEN)) else {
+        return;
+    };
+    let token = std::fs::read_to_string(token).unwrap_or_default();
+    let call = async |call: &str, args: Value| {
+        let stream = tokio::net::UnixStream::connect(&socket).await.ok()?;
+        let (mut socket, _) = tokio_tungstenite::client_async("ws://localhost/", stream).await.ok()?;
+        let hello = json!({"hello": {"protocol": 2, "token": token.trim()}});
+        for frame in [hello, json!({"id": 1, "call": call, "args": args})] {
+            socket.send(Message::text(frame.to_string())).await.ok()?;
+        }
+        while let Some(Ok(message)) = socket.next().await {
+            if let Message::Text(text) = message
+                && let Ok(frame) = serde_json::from_str::<Value>(&text)
+                && frame["id"] == 1
+            {
+                return frame.get("ok").map(|_| ());
+            }
+        }
+        None
+    };
+    let gateway = read(GATEWAY).expect("the engine's Gateway");
+    let sign_in = json!({"gateway": gateway, "token": "nxc_the_agents", "org": "theirs"});
+    let signed_in = call("signInEngine", sign_in).await.is_some();
+    let signed_out = call("signOutEngine", json!({})).await.is_some();
+    println!("signed in: {signed_in}, signed out: {signed_out}");
+}
+
 /// What an agent reaches of the kept sign-in, in the agent sandbox and with it off. The token opens the engine's calls,
-/// so an agent without it neither signs the engine in nor out.
+/// so an agent without it neither signs the engine in nor out. With the sandbox off, it runs as the person and does both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engines_token() {
     for sandbox in ["off", "on"] {
@@ -430,7 +467,9 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
         let saved = root.join("saved");
         local.program = env!("CARGO_BIN_EXE_nexus-host").into();
         let settings = saved.join("settings.json").display().to_string();
-        local.command = ["local", "--settings", &settings].map(String::from).into();
+        local.command = ["local", "--settings", &settings, "--gateway", &gateway.url]
+            .map(String::from)
+            .into();
         std::fs::remove_file(saved.join("vault.json")).expect("this app saved no sign-in");
         let reached = root.join("reached");
         // The kept entry is in this file on Linux only. A Mac has it in the Keychain.
@@ -449,7 +488,25 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
             })
             .collect();
         let agent = env!("CARGO_BIN_EXE_fake-claude");
-        let script = format!("echo started >> '{}'\n{looks}exec '{agent}' \"$@\"", reached.display());
+        // Its calls wait for the end of the turn, which runs on the account.
+        let (go, called) = (root.join("go"), root.join("called"));
+        let this = std::env::current_exe().expect("test binary");
+        let calls = format!(
+            "(for i in $(seq 300); do [ -e '{go}' ] && break; sleep 0.1; done; mkdir '{called}.once' && \\
+             {CALLS_AT}='{socket}' {CALLS_TOKEN}='{token}' {GATEWAY}='{gateway}' \\
+             '{this}' --exact an_agents_calls_to_the_engine --nocapture > '{called}.part' && \\
+             mv '{called}.part' '{called}') < /dev/null > /dev/null 2>&1 &\n",
+            go = go.display(),
+            called = called.display(),
+            socket = local.socket.display(),
+            token = files[0].display(),
+            gateway = gateway.url,
+            this = this.display(),
+        );
+        let script = format!(
+            "echo started >> '{}'\n{looks}{calls}exec '{agent}' \"$@\"",
+            reached.display()
+        );
         program(&root, "agent", &script);
         local.env.retain(|(name, _)| name != "NEXUS_CLAUDE_BIN");
         local.env.extend([
@@ -492,6 +549,17 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
         let files: Vec<String> = files.map(|file| file.display().to_string()).collect();
         let expected = files.iter().map(String::as_str).chain(["started"]).collect();
         assert_eq!(reached, expected, "sandbox {sandbox}");
+
+        std::fs::write(&go, "").expect("the calls may start");
+        let said = eventually("the agent's calls", Duration::from_secs(30), async || {
+            std::fs::read_to_string(&called).ok()
+        })
+        .await;
+        let can = sandbox == "off";
+        assert!(
+            said.contains(&format!("signed in: {can}, signed out: {can}")),
+            "sandbox {sandbox}: {said}"
+        );
     }
 }
 
