@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::{SinkExt, StreamExt};
 use nexus_desktop_core::settings_file::SettingsFile;
 use nexus_host::own_account::{Org, Saved, Source};
 use nexus_host::server::SignInBody;
@@ -31,6 +32,7 @@ use nexus_workbench::store::Store;
 use nexus_workbench::{mcp_launch, mcp_servers};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_tungstenite::tungstenite::Message;
 
 const SAVED_TOKEN: &str = "nxc_saved_by_the_app";
 /// The service's own flags, for [`the_service_process`]. Its folders have no spaces.
@@ -375,19 +377,43 @@ async fn a_plain_client_works_with_the_desktop_closed() {
     a_plain_client_works(root, gateway, local).await;
 }
 
-/// The same with the engine's own program, whose app only says on the command line where its settings and sign-in are.
+/// One call on version 2 of the core protocol, as an app on this computer.
+async fn call_v2(local: &LocalService, call: &str, args: Value) -> Value {
+    let access = local.start_and_locate().await.expect("the service");
+    let stream = access.connect().await.expect("a connection");
+    let opened = tokio_tungstenite::client_async("ws://localhost/", stream).await;
+    let (mut socket, _) = opened.expect("a WebSocket");
+    let hello = json!({"hello": {"protocol": 2, "token": access.token}});
+    for frame in [hello, json!({"id": 1, "call": call, "args": args})] {
+        socket.send(Message::text(frame.to_string())).await.expect("sent");
+    }
+    loop {
+        if let Message::Text(text) = socket.next().await.expect("a frame").expect("a frame") {
+            let frame: Value = serde_json::from_str(&text).expect("JSON");
+            if frame["id"] == 1 {
+                return frame;
+            }
+        }
+    }
+}
+
+/// The same with the engine's own program, which another app signed in once and asked to keep it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_plain_client_works_with_the_sign_in_that_another_app_saved() {
+async fn a_plain_client_works_with_the_sign_in_that_the_engine_kept() {
     let root = common::root("closed-named");
     let gateway = Gateway::start().await;
     let mut local = service(&root, &gateway.url, Duration::from_secs(600));
     let settings = root.join("saved").join("settings.json").display().to_string();
     local.program = env!("CARGO_BIN_EXE_nexus-host").into();
-    local.command = ["local", "--settings", &settings, "--saved-sign-in", &gateway.url]
-        .map(String::from)
-        .into();
+    local.command = ["local", "--settings", &settings].map(String::from).into();
+    let vault = root.join("saved").join("vault.json");
+    std::fs::remove_file(&vault).expect("this app saved no sign-in");
     // The file beside the settings on every system, and never this computer's own store.
     local.env.push(("NEXUS_DESKTOP_KEYCHAIN".into(), "file".into()));
+    let sign_in = json!({"gateway": gateway.url, "token": SAVED_TOKEN, "org": "acme", "keep": true});
+    assert_eq!(call_v2(&local, "signInEngine", sign_in).await["ok"], json!({}));
+    assert_eq!(local.stop().await, Ok(true));
+    assert_eq!(files_with(&local.data, SAVED_TOKEN), Vec::<PathBuf>::new());
     a_plain_client_works(root, gateway, local).await;
 }
 

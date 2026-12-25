@@ -15,6 +15,8 @@ struct Store {
     /// Whether it allows the service to keep whose the sign-in is.
     remembers: bool,
     reads: AtomicUsize,
+    /// How often Gateway ended the sign-in.
+    ended: AtomicUsize,
 }
 
 impl Store {
@@ -25,6 +27,7 @@ impl Store {
             allows: true,
             remembers: true,
             reads: AtomicUsize::new(0),
+            ended: AtomicUsize::new(0),
         })
     }
 }
@@ -41,6 +44,11 @@ impl Source for Store {
     fn sign_in(&self, saved: &Saved, org: &Org) -> Option<SignInBody> {
         self.allows
             .then(|| body(&saved.gateway, &saved.token, &org.scope(&saved.gateway)))
+    }
+
+    fn ended(&self, saved: &Saved) {
+        assert_eq!(saved.token.as_str(), TOKEN);
+        self.ended.fetch_add(1, Ordering::Relaxed);
     }
 
     fn may_remember(&self) -> bool {
@@ -111,6 +119,7 @@ async fn signed_out_it_asks_gateway_nothing() {
         allows: true,
         remembers: true,
         reads: AtomicUsize::new(0),
+        ended: AtomicUsize::new(0),
     });
     try_sign_in(&server, store, memory(&data)).await.expect("nothing to do");
     assert!(!state(&server).1);
@@ -161,6 +170,7 @@ async fn it_stays_out_of_an_organization_the_policy_does_not_allow() {
         allows: false,
         remembers: true,
         reads: AtomicUsize::new(0),
+        ended: AtomicUsize::new(0),
     });
     try_sign_in(&server, store, memory(&data))
         .await
@@ -301,16 +311,19 @@ async fn it_runs_on_what_it_remembers_until_gateway_answers() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_refusal_ends_what_it_remembers() {
-    for status in [401, 403] {
+    // A 403 can come from the network's own rules, and pass.
+    for (status, ends) in [(401, 1), (403, 0)] {
         let Held { url, go, .. } = held_gateway(status, json!({})).await;
         let (server, data) = (Arc::new(local_service(true)), folder());
         memory(&data).keep(&saved(&url, TOKEN), &acme());
-        let signs_in = signs_in_from_memory(&server, Store::at(&url), &data).await;
+        let store = Store::at(&url);
+        let signs_in = signs_in_from_memory(&server, store.clone(), &data).await;
         assert!(state(&server).1);
 
         go.send(()).expect("Gateway answers");
         signs_in.await.expect("the task").expect_err("refused");
         assert_eq!(state(&server), ("|".to_string(), false), "{status}");
+        assert_eq!(store.ended.load(Ordering::Relaxed), ends, "{status}");
         assert_eq!(memory(&data).org_of(&saved(&url, TOKEN)), None);
     }
 }
@@ -375,6 +388,7 @@ async fn where_the_policy_allows_no_local_copy_it_remembers_nothing() {
         allows: true,
         remembers: false,
         reads: AtomicUsize::new(0),
+        ended: AtomicUsize::new(0),
     });
     try_sign_in(&server, store, memory(&data)).await.expect("signed in");
     assert!(state(&server).1);

@@ -78,6 +78,7 @@ const INTERNAL = new Set([
   "runSchedule",
   "setScheduleWebhook",
   "signInEngine",
+  "signOutEngine",
   "watchMachines",
   "changeMachine",
   "watchAgents",
@@ -230,6 +231,7 @@ const REQUIRED: Record<string, string[]> = {
   runSchedule: ["schedule"],
   setScheduleWebhook: ["schedule", "on"],
   signInEngine: ["gateway", "token", "org"],
+  signOutEngine: [],
   listSessions: [],
   watchSessions: [],
   getSession: ["session"],
@@ -749,7 +751,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "keepSignIn"],
       limits: this.limits,
       now: this.now(),
     };
@@ -961,6 +963,8 @@ export class FakeServer implements Target {
         for (const field of ["gateway", "org"]) {
           if (args[field] === "") throw new Refusal("invalid_request", `${field} is empty.`, field);
         }
+        return {};
+      case "signOutEngine":
         return {};
       case "listSessionTools": {
         const tools = this.session(args.session).tools.map(({ name: tool, server, requires = [] }): JsonObject => ({

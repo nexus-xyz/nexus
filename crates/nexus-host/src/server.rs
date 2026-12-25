@@ -987,6 +987,13 @@ impl Server {
         })
     }
 
+    /// An app signs the service out (`signOutEngine`), and the service keeps running.
+    pub(crate) fn sign_out_account(&self) -> Result<(), String> {
+        let host = self.own_service()?;
+        host.own_account().sign_out(|| self.end_sign_in(host));
+        Ok(())
+    }
+
     /// The service's own sign-in ([`crate::own_account`]). It does nothing once an app has signed the service in.
     pub(crate) fn sign_in_own(&self, body: &SignInBody) -> Result<(), String> {
         let host = self.own_service()?;

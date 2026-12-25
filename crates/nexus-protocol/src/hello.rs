@@ -116,6 +116,7 @@ open_enum! {
         PlanAccount = "planAccount",
         RewindFiles = "rewindFiles",
         MessageDelivery = "messageDelivery",
+        KeepSignIn = "keepSignIn",
     }
 }
 

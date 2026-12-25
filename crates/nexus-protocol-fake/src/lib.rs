@@ -271,6 +271,7 @@ impl FakeServer {
                 Feature::PlanAccount,
                 Feature::RewindFiles,
                 Feature::MessageDelivery,
+                Feature::KeepSignIn,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {

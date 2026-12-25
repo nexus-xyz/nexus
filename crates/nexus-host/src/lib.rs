@@ -38,6 +38,7 @@ pub mod gateway;
 pub mod git_push;
 pub mod in_app;
 pub mod keep_awake;
+mod kept_sign_in;
 pub mod lifetime;
 pub mod local;
 pub mod local_sync;
@@ -60,7 +61,6 @@ pub mod pull_watch;
 pub mod relay;
 pub mod remote_control;
 mod saved_mcp;
-mod saved_sign_in;
 mod secrets;
 pub mod server;
 mod server_agents;
@@ -525,6 +525,9 @@ pub async fn serve_locked(
         host.set_settings(settings);
         if let Some(vault) = local::secrets() {
             host.set_own_servers(own_mcp::OwnServers::new(file.clone(), vault.clone()));
+        }
+        if let Some(kept) = kept_sign_in::served() {
+            host.own_account().set_kept(kept.clone());
         }
     }
     let plans = local.as_ref().and_then(|_| own_plans::follow(workbench.clone()));
@@ -1094,7 +1097,6 @@ mod tests {
             idle_exit: local::IDLE_EXIT,
             app_program: None,
             settings: None,
-            saved_sign_in: None,
             closed: Vec::new(),
             secret_service: false,
         }));
@@ -1126,7 +1128,6 @@ mod tests {
             idle_exit: local::IDLE_EXIT,
             app_program: None,
             settings: None,
-            saved_sign_in: None,
             closed: Vec::new(),
             secret_service: false,
         }));
@@ -1221,7 +1222,6 @@ mod tests {
             idle_exit: local::IDLE_EXIT,
             app_program: None,
             settings: None,
-            saved_sign_in: None,
             closed: Vec::new(),
             secret_service: false,
         }));

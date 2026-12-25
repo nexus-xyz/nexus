@@ -772,7 +772,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "keepSignIn" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -2751,14 +2751,25 @@ export type SignInAgentArgs = {
   idempotencyKey: string;
 };
 
+/** What the computer's credential store did with a sign-in. */
+export type SignInAnswer = {
+  /** What the store did not do, for the person. Absent: everything was done. The call itself had its effect. */
+  storeError?: string | null;
+};
+
 /** Whose account the engine works for from now on. */
 export type SignInEngineArgs = {
   /** Gateway's address, such as `https://gateway.example.com`. */
   gateway: string;
-  /** The person's Gateway token. The engine keeps it in memory only. */
+  /** The person's Gateway token. The engine keeps it in memory only, unless `keep` is true. */
   token: string;
   /** The organization's slug, or its id when it has no slug. New sessions belong to it. */
   org: string;
+  /**
+   * The engine also saves the sign-in in the computer's credential store, and signs in with it when it starts.
+   * It then forgets an earlier one, as it does with every sign-in. Only for a server with the `keepSignIn` feature.
+   */
+  keep?: boolean;
 };
 
 export type SignInMode = "browser" | "deviceCode" | (string & {});
@@ -3572,7 +3583,9 @@ export interface Operations {
 
   answerUiRequest: { args: AnswerUiRequestArgs; answer: Empty };
 
-  signInEngine: { args: SignInEngineArgs; answer: Empty };
+  signInEngine: { args: SignInEngineArgs; answer: SignInAnswer };
+
+  signOutEngine: { args: Empty; answer: SignInAnswer };
 
   listSessionFiles: { args: ListSessionFilesArgs; answer: ListSessionFilesAnswer };
 
@@ -4559,6 +4572,17 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": null,
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "signOutEngine",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "keepSignIn",
     "idempotencyKey": false,
     "pushes": []
   },
