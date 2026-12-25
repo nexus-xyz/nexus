@@ -2,6 +2,7 @@
 //! app calls: `sendSessionMessage` and `changeQueuedMessage`.
 
 use nexus_protocol::args::{ChangeQueuedMessageArgs, MessageDelivery, QueueChange, SendSessionMessageArgs};
+use nexus_protocol::session::{HeldBy, QueuedMessage};
 use nexus_workbench::api::Api;
 use nexus_workbench::session_feed::Feed;
 
@@ -66,8 +67,8 @@ impl App {
         wait_for(&self.workbench, &self.id, |events| turn_ends(events).len() == turns).await
     }
 
-    /// What an app that opens the session now hears of the messages that wait: the words of each one, and its hold.
-    fn queue(&self) -> Vec<(String, bool)> {
+    /// What an app that opens the session now hears of the messages that wait.
+    fn waiting(&self) -> Vec<QueuedMessage> {
         let events = self.workbench.events(&self.id, 0).expect("events");
         let head = events.last().map_or(0, |last| last.seq);
         let feed = self.workbench.feed_session(&self.id, head.unsigned_abs());
@@ -75,8 +76,18 @@ impl App {
         let Feed::Live(live) = feed.next(&self.workbench, true).expect("a read") else {
             panic!("no live state");
         };
-        let queue = live.queue.expect("the queue").into_iter();
+        live.queue.expect("the queue")
+    }
+
+    /// The words of each one, and its hold.
+    fn queue(&self) -> Vec<(String, bool)> {
+        let queue = self.waiting().into_iter();
         queue.map(|message| (message.text, message.held)).collect()
+    }
+
+    /// Who holds each one.
+    fn holders(&self) -> Vec<Option<HeldBy>> {
+        self.waiting().into_iter().map(|message| message.held_by).collect()
     }
 
     /// Only the held message still waits, and nothing starts it. `turns`: how many started so far.
@@ -86,6 +97,7 @@ impl App {
         assert_eq!(turn_starts(&events), turns, "the held message started");
         assert_waits(&events, &["held recall"]);
         assert_eq!(self.queue(), [("held recall".into(), true)]);
+        assert_eq!(self.holders(), [Some(HeldBy::Person)]);
     }
 }
 
@@ -202,12 +214,15 @@ async fn a_held_message_stays_at_a_usage_limit_until_send_now() {
     let mut new = new_thread(&s.project, "slow");
     new.via = Via::Subscription;
     let (app, [_, held, _]) = holding(&s, new).await;
+    assert_eq!(app.holders(), [None, Some(HeldBy::Person), None]);
     app.stop_turn().await;
     app.send("hitlimit now", None).await;
     app.ends(2).await;
     until_idle(&s.workbench, &app.id).await;
     let all = ["first recall", "held recall", "last recall"].map(|text| (text.to_owned(), true));
     assert_eq!(app.queue(), all, "a failed turn stops the line");
+    let [person, engine] = [HeldBy::Person, HeldBy::Engine].map(Some);
+    assert_eq!(app.holders(), [engine.clone(), person, engine]);
 
     s.workbench.continue_at_resets((resets + 3600) * 1000).await;
     let events = app.ends(5).await;

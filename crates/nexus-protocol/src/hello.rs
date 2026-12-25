@@ -122,6 +122,7 @@ open_enum! {
         MessageDelivery = "messageDelivery",
         SharedMemory = "sharedMemory",
         StartNotes = "startNotes",
+        QueueHeldBy = "queueHeldBy",
     }
 }
 
