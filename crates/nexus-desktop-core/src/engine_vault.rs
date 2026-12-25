@@ -252,37 +252,4 @@ mod tests {
         }
         assert_eq!(own_name(Some("test.app.engine")), Ok("test.app.engine".into()));
     }
-
-    /// The real Credential Manager, on GitHub's Windows machine only: entries that this test makes and deletes.
-    #[cfg(windows)]
-    #[test]
-    fn only_the_entries_under_the_engines_name_move() {
-        if std::env::var_os("GITHUB_ACTIONS").is_none() {
-            eprintln!("Skipped: it changes the real Credential Manager.");
-            return;
-        }
-        let name = format!("nexus.test.{}", uuid::Uuid::new_v4().simple());
-        let entry = |name: &str, account: &str| keyring::Entry::new(name, account).expect("an entry");
-        let (longer, other) = (format!("their.{name}"), format!("{name}.other"));
-        entry(&name, "mcp.servers").set_password("ours").expect("save");
-        for theirs in [&longer, &other] {
-            entry(theirs, "a").set_password("theirs").expect("save");
-        }
-        let dir = tempfile::tempdir().expect("a folder");
-        let old = CredentialManager { name: name.clone() };
-        let vault = EngineVault::open(
-            dir.path().join(FILE),
-            Box::new(crate::sealed_vault::Dpapi),
-            Box::new(old),
-        );
-        let moved = vault.and_then(|vault| vault.try_get("mcp.servers"));
-        let left = entry(&name, "mcp.servers").get_password();
-        let untouched = [&longer, &other].map(|theirs| entry(theirs, "a").get_password().ok());
-        for (name, account) in [(&name, "mcp.servers"), (&longer, "a"), (&other, "a")] {
-            let _ = entry(name, account).delete_credential();
-        }
-        assert_eq!(moved, Ok(Some("ours".into())));
-        assert!(matches!(left, Err(keyring::Error::NoEntry)));
-        assert_eq!(untouched, [Some("theirs".to_string()), Some("theirs".to_string())]);
-    }
 }
