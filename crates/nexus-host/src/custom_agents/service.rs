@@ -19,10 +19,8 @@ use nexus_desktop_core::local_acp::{Registry, person_id};
 use nexus_protocol::custom_agents::{CustomAgent, CustomAgentFolder, ProposedAgent, ReviewCustomAgentAnswer};
 use nexus_workbench::acp_profile::{Declaration, LocalScope, ProfileId, REVIEW_WARNING, ToolGroup};
 use nexus_workbench::app_actions::acp_setup::{NOT_APPROVED, Review, Unavailable};
-use nexus_workbench::event::ThreadStatus;
 use nexus_workbench::session_feed::Moved;
 use nexus_workbench::session_rows::Names;
-use nexus_workbench::store::custom::CustomThreadStatus;
 use nexus_workbench::{Workbench, session_scope::SessionScope};
 use serde_json::Value;
 use tokio::runtime::Handle;
@@ -228,6 +226,8 @@ impl ServiceAgents {
 
     /// An app that shows the person a review connected.
     pub(crate) fn app_joins(self: &Arc<Self>, workbench: &Workbench) -> AppShows {
+        // Before an agent can run: an update and a sleep wait for its turn.
+        workbench.local_acp_holds_machine();
         let mut shown = lock(&self.shown);
         self.apps.fetch_add(1, Ordering::SeqCst);
         if shown.is_none()
@@ -610,22 +610,9 @@ impl ServiceAgents {
         };
         // It checks the approval again, under the lock that a revoke takes.
         let runner = self.runner(workbench).await?;
+        let _sending = workbench.admit_local_acp().map_err(Refused::Unavailable)?;
         let started = runner.start(new, None, None).await.map_err(Refused::Failed)?;
         Ok(started.id)
-    }
-
-    /// Whether an agent of the person's own works on a turn, or waits for an answer in one.
-    pub(crate) fn works(&self, workbench: &Workbench) -> bool {
-        let history = workbench.custom_acp_history();
-        self.adapter.running().iter().any(|session| {
-            let status = history.thread(session).map(|thread| thread.status);
-            matches!(
-                status,
-                Ok(CustomThreadStatus::Known(
-                    ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Approval
-                ))
-            )
-        })
     }
 
     /// Ends every agent, and starts no more.

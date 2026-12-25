@@ -169,6 +169,7 @@ impl Client {
                 if args.text.trim().is_empty() {
                     return Err(invalid("text", "Write a message first."));
                 }
+                let _sending = self.workbench().admit_local_acp().map_err(did_nothing)?;
                 let sent = runner.send(args.session, args.text).await.map_err(did_nothing)?;
                 ok::<ops::SendSessionMessage>(&SendSessionMessageAnswer {
                     turn: sent.turn,
