@@ -72,7 +72,7 @@ Calls about different resources do not wait for each other.
 
 | Resource | Calls that share one order |
 | --- | --- |
-| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `finishSession`, `addSessionCard`, `compactSession`, `restoreSessionFiles`, `rewindSessionWithFiles`, `changeSessionWorktree` and `deleteSession` |
+| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `finishSession`, `addSessionCard`, `compactSession`, `restoreSessionFiles`, `rewindSessionWithFiles`, `changeSessionWorktree`, `cancelSessionStart` and `deleteSession` |
 | What a session's agent asks of the app | `answerSessionRequest` and `undoSessionAction` |
 | The approvals of the person's own agents | `approveCustomAgent`, `declineCustomAgent` and `revokeCustomAgent` |
 | A session's workspace changes | `writeSessionFile`, `deleteSessionFile` and `runSessionGit` |
@@ -128,6 +128,7 @@ The server answers:
   - `changeQueuedMessage` takes `attachments` with an `edit`.
 - A server lists `relatedSessions` when it offers `startFromSession` and `finishSession`.
 - A server lists `mergeBack` when `finishSession` `merge` also takes a session with no parent. Others refuse that.
+- A server lists `cancelStart` when it offers `cancelSessionStart`.
 - A server lists `sessionCards` when it offers `addSessionCard`.
 - A server lists `sessionRequests` when it offers `answerSessionRequest` and `undoSessionAction`.
 - A server lists `sessionDetails` when its lists of sessions take `details`. A server without it ignores the argument.
@@ -324,6 +325,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `stopSession` | Ends a session. It stays readable. | both | `sessions.steer` | stable |
 | `updateSession` | Renames, names, archives, pins, settles or snoozes a session, or sets if it continues at a limit's reset. | both | `sessions.steer` | stable |
 | `deleteSession` | Deletes a session and its events. | both | none | internal |
+| `cancelSessionStart` | Ends the start of a cloud session before its agent has the first message. Nothing of the session stays. | Gateway | none | internal |
 | `startFromSession` | Starts a fork, a side chat or a subsession of a session. | both | none | internal |
 | `finishSession` | Sends back, merges, keeps, discards or closes a session that comes from another one. | both | none | internal |
 | `answerSessionRequest` | Answers an agent's request to start a session or to run an app action. | both | none | internal |
@@ -750,6 +752,7 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
   On Gateway each connection has one account, so it leaves the field out.
 - The engine also takes `default` as `model` and `effort`: the agent's own, over what the project or the person saved.
 - The engine also takes a pull request's number as `review`, for the project's own repository.
+- While the row says `starting`, `cancelSessionStart` ends the start. See below.
 - A caller can only narrow the person's choices. A value it may not use gets `start_refused`, with `param` naming the field.
   The server never puts another value in the place of one that was asked for.
 - When a setting names a value that the caller may not use, the server takes one that it may. `from` is then `policy`.
@@ -770,6 +773,20 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
   that new sessions start on now. The answer of `createSession` then has `null` until the server is sure of it:
   a limit can still move the session as its agent starts. `details.account` says it later.
 - It changes nothing for other sessions. `changeAgent` with `startOn` picks where new ones start.
+
+### End a start that is still going
+
+A cloud session can take minutes to start: it waits for a machine, clones the repository and runs the setup.
+`cancelSessionStart`, under the `cancelStart` feature, ends that. Only the session's owner may, in a Nexus app.
+
+- It works until the agent has the first message, and also on a start that failed before that.
+- After `{}`, nothing of the session stays. Its machine is deleted, so it costs nothing more.
+  The session leaves every list, with its first message and its files. A server that the person brought stays.
+- `session_started` means that the agent has the message. Nothing changed: offer to stop or to delete the session.
+- `session_not_found` means that the session is gone already. For the person that is the same as `{}`.
+- After any other error, the machine can still be there. Send the call again with the same key.
+- `createSession` gives the session's id. When its answer is lost, send it again with its own key, then end the start.
+- `stopSession` is for a session that has started, and keeps it. `deleteSession` deletes it in any state.
 
 ### A session from another session
 
@@ -1436,6 +1453,7 @@ An error is the object that Gateway's REST API returns under `error`:
 | `session_not_found` | This server holds no such session. |
 | `session_local` | The session lives on a person's computer, and Gateway does not serve it: remote control does not include it. |
 | `session_ended` | The session stopped or failed. It takes no more commands. |
+| `session_started` | The session's agent has its first message, so there is no start left to end. Nothing changed. |
 | `host_offline` | Gateway cannot reach the session's machine now. |
 | `computer_offline` | The session's computer is offline, and this call does not wait for it. |
 | `idempotency_key_required` | This operation needs `idempotencyKey`. |

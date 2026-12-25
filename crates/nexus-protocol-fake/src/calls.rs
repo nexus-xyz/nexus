@@ -6,6 +6,7 @@ use nexus_protocol::args::{
     ListSessionEventsArgs, ListSessionsArgs, MessageDelivery, SendSessionMessageArgs, SessionArgs, UnwatchArgs,
     UpdateSessionArgs, WatchSessionArgs, WatchSessionsArgs,
 };
+use nexus_protocol::cancel_start::CancelSessionStartArgs;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Level};
 use nexus_protocol::prompt_events::unfit_answers;
@@ -85,6 +86,7 @@ const OFFERED: &[&str] = &[
     "configureSession",
     "updateSession",
     "deleteSession",
+    "cancelSessionStart",
     "startFromSession",
     "finishSession",
     "addSessionCard",
@@ -225,7 +227,12 @@ impl FakeServer {
             ));
         }
         if let Some(session) = args.get("session").and_then(Value::as_str) {
-            self.shown(session)?;
+            // A call that took the session away, sent again, still gets its first answer.
+            let again = args.get("idempotencyKey").and_then(Value::as_str);
+            let again = again.is_some_and(|key| self.remembered.contains_key(&(self.guest, key.to_owned())));
+            if !again || self.session(session).is_ok() {
+                self.shown(session)?;
+            }
         }
         if !entry.info.changes_state {
             self.needs_computer(name, args)?;
@@ -613,6 +620,14 @@ impl FakeServer {
                 let args: DeleteSessionArgs = parse(args)?;
                 self.session(&args.session)?;
                 after.push(Effect::Delete { session: args.session });
+                Ok(json!({}))
+            }
+            "cancelSessionStart" => {
+                let CancelSessionStartArgs { session, .. } = parse(args)?;
+                if !self.session(&session)?.starts() {
+                    return Err(ErrorObject::new("session_started", "This session has started."));
+                }
+                after.push(Effect::Delete { session });
                 Ok(json!({}))
             }
             "startFromSession" => self.start_from(args, after),
