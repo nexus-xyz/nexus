@@ -6,8 +6,7 @@
 
 use crate::url::enc;
 pub use nexus_client_core::agent_sessions::{
-    conversation_children, session, session_approvals, session_hand_back, session_messages, session_stop,
-    session_take_over,
+    conversation_children, session_approvals, session_hand_back, session_messages, session_stop, session_take_over,
 };
 
 /// `GET` and `PUT`: which coding agents the organization lets this person use.

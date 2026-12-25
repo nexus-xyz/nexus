@@ -9,7 +9,6 @@ fn a_child_session_path_encodes_its_id() {
     );
     assert_eq!(session("cs_1"), "/v1/sessions/cs_1");
     assert_eq!(session("a/b"), "/v1/sessions/a%2Fb");
-    assert_eq!(session("cs_1"), "/v1/sessions/cs_1");
     assert_eq!(session_stop("cs_1"), "/v1/sessions/cs_1/stop");
     assert_eq!(
         cloud_history_events("cm_1", "t_1"),
