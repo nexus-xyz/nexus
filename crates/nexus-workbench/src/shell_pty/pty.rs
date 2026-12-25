@@ -52,6 +52,9 @@ pub(super) struct Pty {
     pub session: Option<String>,
     pub created_at: i64,
     state: Mutex<State>,
+    /// The log says once for each shell that its programs could not be read ([`Pty::busy`]).
+    #[cfg(windows)]
+    unread: std::sync::Once,
     /// Moves on with each output and at the exit, for a read that waits.
     pub changed: watch::Sender<u64>,
 }
@@ -196,6 +199,8 @@ impl Pty {
                 used: Instant::now(),
                 resized: None,
             }),
+            #[cfg(windows)]
+            unread: std::sync::Once::new(),
             changed: watch::Sender::new(0),
         }
     }
@@ -376,7 +381,12 @@ impl Pty {
         }
         #[cfg(windows)]
         {
-            nexus_process_tree::has_child(pid).unwrap_or(false)
+            nexus_process_tree::has_child(pid).unwrap_or_else(|error| {
+                self.unread.call_once(|| {
+                    eprintln!("nexus-workbench: shell {pid}: what runs cannot be read, so it is idle: {error}");
+                });
+                false
+            })
         }
         #[cfg(not(windows))]
         {

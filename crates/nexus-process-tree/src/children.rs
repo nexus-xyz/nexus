@@ -5,7 +5,10 @@
 //! shell as its parent is the shell's child only when it started after the shell. Without this check, a stranger could
 //! look like a program in the shell for as long as the computer runs.
 
+use std::io;
+
 /// One process in the system's list.
+#[derive(Clone, Copy)]
 struct Listed {
     pid: u32,
     parent: u32,
@@ -13,24 +16,31 @@ struct Listed {
     threads: u32,
 }
 
-/// Whether `listed` holds a running child of `pid`. `started` gives a process's start time. Without the start time of
-/// both, a process is no child.
-fn holds_child(pid: u32, mut listed: impl Iterator<Item = Listed>, started: impl Fn(u32) -> Option<u64>) -> bool {
-    let Some(since) = started(pid) else {
-        return false;
+/// Whether `listed` holds a running child of `pid`. `started` gives a process's start time, and None for one that is
+/// gone. An error: no child was found, and a start time could not be read.
+fn holds_child(
+    pid: u32,
+    listed: impl Iterator<Item = Listed>,
+    started: impl Fn(u32) -> io::Result<Option<u64>>,
+) -> io::Result<bool> {
+    let Some(since) = started(pid)? else {
+        return Ok(false);
     };
-    listed.any(|process| {
-        process.parent == pid
-            && process.pid != pid
-            && process.threads > 0
-            && started(process.pid).is_some_and(|at| at >= since)
-    })
+    let mut unread = None;
+    for process in listed.filter(|process| process.parent == pid && process.pid != pid && process.threads > 0) {
+        match started(process.pid) {
+            Ok(Some(at)) if at >= since => return Ok(true),
+            Ok(_) => {}
+            Err(error) => unread = Some(error),
+        }
+    }
+    unread.map_or(Ok(false), Err)
 }
 
-/// Whether `pid` has a child process that runs now. An error: Windows gave no list of its processes.
+/// Whether `pid` has a child process that runs now. An error: Windows did not let this process read enough to tell.
 #[cfg(windows)]
-pub fn has_child(pid: u32) -> std::io::Result<bool> {
-    Ok(holds_child(pid, os::Processes::now()?, os::started))
+pub fn has_child(pid: u32) -> io::Result<bool> {
+    holds_child(pid, os::Processes::now()?, os::started)
 }
 
 #[cfg(windows)]
@@ -40,7 +50,7 @@ mod os {
     use std::io;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
-    use windows_sys::Win32::Foundation::{FILETIME, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, FILETIME, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     };
@@ -94,12 +104,15 @@ mod os {
         }
     }
 
-    /// When `pid` started, in 100 ns steps. None when it is gone, or when Windows does not let this process read it.
-    pub(super) fn started(pid: u32) -> Option<u64> {
+    /// When `pid` started, in 100 ns steps. None when it is gone.
+    pub(super) fn started(pid: u32) -> io::Result<Option<u64>> {
         // SAFETY: OpenProcess accepts any process id.
         let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if process.is_null() {
-            return None;
+            let error = io::Error::last_os_error();
+            // What Windows says of an id that no process has.
+            let gone = error.raw_os_error().and_then(|code| u32::try_from(code).ok()) == Some(ERROR_INVALID_PARAMETER);
+            return if gone { Ok(None) } else { Err(error) };
         }
         // SAFETY: the successful call returned an owned process handle.
         let process = unsafe { OwnedHandle::from_raw_handle(process) };
@@ -114,7 +127,12 @@ mod os {
                 &mut user,
             )
         };
-        (read != 0).then_some((u64::from(started.dwHighDateTime) << 32) | u64::from(started.dwLowDateTime))
+        if read == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Some(
+            (u64::from(started.dwHighDateTime) << 32) | u64::from(started.dwLowDateTime),
+        ))
     }
 }
 
@@ -124,32 +142,46 @@ mod tests {
 
     const SHELL: u32 = 40;
 
-    /// Whether the shell, which started at 100, has a child in a list with this one process.
-    fn with(process: Listed, started: Option<u64>) -> bool {
-        holds_child(SHELL, [process].into_iter(), |pid| {
-            if pid == SHELL { Some(100) } else { started }
+    /// Whether the shell, which started at 100, has a child in a list with these processes. `started` is theirs.
+    fn with(listed: &[Listed], started: fn(u32) -> io::Result<Option<u64>>) -> io::Result<bool> {
+        holds_child(SHELL, listed.iter().copied(), |pid| match pid {
+            SHELL => Ok(Some(100)),
+            pid => started(pid),
         })
     }
 
-    fn child() -> Listed {
-        Listed {
-            pid: 41,
-            parent: SHELL,
-            threads: 1,
-        }
-    }
+    const CHILD: Listed = Listed {
+        pid: 41,
+        parent: SHELL,
+        threads: 1,
+    };
 
     #[test]
     fn a_program_that_the_shell_started_is_its_child() {
-        assert!(with(child(), Some(100)));
-        assert!(!with(Listed { parent: 7, ..child() }, Some(200)), "of another process");
+        assert!(with(&[CHILD], |_| Ok(Some(100))).expect("read"));
+        let stranger = Listed { parent: 7, ..CHILD };
+        assert!(!with(&[stranger], |_| Ok(Some(200))).expect("read"));
     }
 
     #[test]
     fn what_could_look_like_a_child_for_good_is_none() {
-        assert!(!with(child(), Some(99)), "its real parent had the shell's id before");
-        assert!(!with(Listed { threads: 0, ..child() }, Some(200)), "it ended");
-        assert!(!with(child(), None), "its start time cannot be read");
-        assert!(!holds_child(SHELL, [child()].into_iter(), |_| None), "nor the shell's");
+        let earlier = with(&[CHILD], |_| Ok(Some(99)));
+        assert!(!earlier.expect("read"), "its real parent had the shell's id before");
+        let ended = Listed { threads: 0, ..CHILD };
+        assert!(!with(&[ended], |_| Ok(Some(200))).expect("read"));
+        assert!(!with(&[CHILD], |_| Ok(None)).expect("read"), "gone since the list");
+    }
+
+    #[test]
+    fn a_start_time_that_cannot_be_read_is_an_error_unless_a_child_was_found() {
+        let refused = |_| Err(io::ErrorKind::PermissionDenied.into());
+        assert!(with(&[CHILD], refused).is_err());
+        assert!(holds_child(SHELL, [CHILD].into_iter(), refused).is_err(), "the shell's");
+        let other = Listed { pid: 42, ..CHILD };
+        let found = with(&[CHILD, other], |pid| match pid {
+            42 => Ok(Some(200)),
+            _ => Err(io::ErrorKind::PermissionDenied.into()),
+        });
+        assert!(found.expect("read"));
     }
 }
