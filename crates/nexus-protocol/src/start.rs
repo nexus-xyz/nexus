@@ -4,6 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::cloud_notes::CloudNotes;
 use crate::open_enum;
 use crate::rows::{Place, SessionRow};
 
@@ -178,6 +179,12 @@ pub struct CreateSessionArgs {
     /// nothing and answers `start_refused`, with `account` as its `param`. Absent: any account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// What `readNotesForCloud` of the person's own engine answered, for a cloud session. Only for a server with the
+    /// `startNotes` feature: another one ignores it. Notes over the limits get `invalid_request`, with `notes` as its
+    /// `param`, and nothing starts. They are no part of what makes a key the same start: other notes with the key of a
+    /// session that started get that session, which keeps its first notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<CloudNotes>,
     pub idempotency_key: String,
 }
 

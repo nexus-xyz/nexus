@@ -6,6 +6,10 @@ import { Refusal } from "./fake-refusal";
 /** The most notes in one `listNotes` page. */
 const PAGE = 200;
 
+/** The most notes that go with a cloud session, and the most bytes of their text. */
+const CLOUD_NOTES = 100;
+const CLOUD_NOTE_BYTES = 32 * 1024;
+
 const EVERYWHERE: JsonObject = { kind: "everywhere" };
 
 interface Kept {
@@ -17,6 +21,22 @@ interface Kept {
 export interface ToldNotes {
   on: boolean;
   notes: JsonObject[];
+}
+
+const bytesOf = (text: unknown) => new TextEncoder().encode(String(text)).length;
+
+/** Why a start does not take these notes, or none when it does. */
+export function cloudNotesProblem({ notes }: JsonObject): string | undefined {
+  const all = notes as JsonObject[];
+  if (all.length > CLOUD_NOTES) return "Too many notes go with this session.";
+  if (all.reduce((sum, { text }) => sum + bytesOf(text), 0) > CLOUD_NOTE_BYTES) {
+    return "The notes that go with this session are too long.";
+  }
+  if (all.some(({ name, description }) => [...String(name ?? "")].length > 80 || [...String(description ?? "")].length > 500)) {
+    return "The name or the description of a note is too long.";
+  }
+  const folder = all.some(({ place }) => (place as JsonObject).kind === "folder");
+  return folder ? "A note for a folder cannot go with a cloud session." : undefined;
 }
 
 const refused = (message: string, param: string) => new Refusal("invalid_request", message, param);
@@ -106,6 +126,7 @@ export class FakeSharedMemory {
   }
 
   read(name: string, args: JsonObject): JsonObject {
+    if (name === "readNotesForCloud") return this.forCloud(args);
     this.open();
     if (name === "listNotes") return this.list(args);
     if (name === "listNoteRepositories") return { repositories: this.repositories() };
@@ -122,6 +143,27 @@ export class FakeSharedMemory {
     const end = start + Math.min(Math.max(Number(limit ?? PAGE), 1), PAGE);
     const notes = found.slice(start, end).map(({ note }) => note);
     return { notes, total: found.length, ...(end < found.length && { next: String(end) }) };
+  }
+
+  /** The notes that go with a cloud session: the repository's first, and never the person's own. */
+  private forCloud({ repository }: JsonObject): JsonObject {
+    const key = repository == null ? undefined : `remote:${String(repository).replace(/^\w+:\/\//, "").replace(/\/?(\.git)?$/, "")}`;
+    const newest = this.on ? [...this.notes].reverse() : [];
+    const own = newest.filter(({ note }) => key !== undefined && same(note.place, { kind: "repository", repository: key }));
+    const shared = newest.filter(({ note }) => same(note.place, EVERYWHERE) && note.savedBy !== "person");
+    const notes: JsonObject[] = [];
+    let bytes = 0;
+    let leftOut = 0;
+    for (const { note, text } of [...own, ...shared]) {
+      if (notes.length === CLOUD_NOTES || bytes + bytesOf(text) > CLOUD_NOTE_BYTES) {
+        leftOut += 1;
+        continue;
+      }
+      bytes += bytesOf(text);
+      const { preview: _, placeName: __, ...sent } = note;
+      notes.push({ ...sent, text });
+    }
+    return { notes, leftOut };
   }
 
   private repositories(): JsonObject[] {
