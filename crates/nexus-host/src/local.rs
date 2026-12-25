@@ -241,9 +241,13 @@ impl Options {
 }
 
 /// Whether work holds the machine ([`nexus_workbench::lease`]): a turn, one that waits for the person too, or work
-/// left past it, or an agent's sign-in, which waits for the person in the browser. The service's stop would end it.
+/// left past it, or an agent's sign-in, which waits for the person in the browser, or a turn of an agent of the
+/// person's own. The service's stop would end it.
 fn busy(server: &Server) -> bool {
-    server.api.workbench().lease().held() || server.hub.agents.signs_in() || crate::lifetime::stays(server)
+    server.api.workbench().lease().held() || server.hub.agents.signs_in() || crate::lifetime::stays(server) || {
+        let own = server.local.as_ref().and_then(|host| host.custom_agents());
+        own.is_some_and(|agents| agents.works(server.api.workbench()))
+    }
 }
 
 /// Sends `quit` once no client has been connected and no session busy for `limit`, or at once when the app asks
