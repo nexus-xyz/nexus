@@ -49,6 +49,7 @@ pub mod one_host;
 pub mod outputs;
 pub mod own_account;
 mod own_mcp;
+mod own_plans;
 mod owner_key;
 mod person_sandbox;
 pub mod personal_files;
@@ -522,6 +523,7 @@ pub async fn serve_locked(
             host.set_own_servers(own_mcp::OwnServers::new(file.clone(), vault.clone()));
         }
     }
+    let plans = local.as_ref().and_then(|_| own_plans::follow(workbench.clone()));
     // The person's own shells, which no agent sees.
     let shells = {
         let machine = machine.clone();
@@ -929,6 +931,9 @@ pub async fn serve_locked(
     let _ = stop.wait_for(|stopped| *stopped).await;
     let _ = accept.await;
     upkeep.abort();
+    if let Some(plans) = plans {
+        plans.abort();
+    }
     if let Some(own_account) = own_account {
         own_account.abort();
     }

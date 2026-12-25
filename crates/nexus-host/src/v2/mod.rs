@@ -205,6 +205,8 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::PlanAccount,
         Feature::Agents,
         Feature::DeleteFile,
+        Feature::RewindFiles,
+        Feature::MessageDelivery,
     ];
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {

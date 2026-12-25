@@ -3,8 +3,8 @@
 
 use nexus_protocol::args::{
     AddSessionCardArgs, AnswerSessionPromptArgs, ConfigureSessionArgs, DeleteSessionArgs, GetTurnArgs,
-    ListSessionEventsArgs, ListSessionsArgs, SendSessionMessageArgs, SessionArgs, UnwatchArgs, UpdateSessionArgs,
-    WatchSessionArgs, WatchSessionsArgs,
+    ListSessionEventsArgs, ListSessionsArgs, MessageDelivery, SendSessionMessageArgs, SessionArgs, UnwatchArgs,
+    UpdateSessionArgs, WatchSessionArgs, WatchSessionsArgs,
 };
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Level};
@@ -111,6 +111,7 @@ const OFFERED: &[&str] = &[
     "getSessionConnection",
     "stopSessionSetup",
     "restoreSessionFiles",
+    "rewindSessionWithFiles",
     "changeSessionWorktree",
     "listTerminals",
     "openTerminal",
@@ -343,6 +344,10 @@ impl FakeServer {
                         return Err(error.with_param(param));
                     }
                 }
+                if matches!(args.delivery, Some(MessageDelivery::Other(_))) {
+                    let error = ErrorObject::new("invalid_request", "A message steers the running turn, or waits.");
+                    return Err(error.with_param("delivery"));
+                }
                 let given = self.given_turn(args.turn)?;
                 let id = given.unwrap_or_else(|| format!("tu_{}", self.turn_counter));
                 let now = self.now();
@@ -352,6 +357,20 @@ impl FakeServer {
                 session.unsettle();
                 session.go_on();
                 let busy = session.running.is_some() || session.offline();
+                if args.delivery == Some(MessageDelivery::Steer)
+                    && !session.offline()
+                    && session.steers()
+                    && let Some(turn) = session.running.clone()
+                {
+                    session.joined.insert(id.clone(), turn.clone());
+                    self.turn_counter += 1;
+                    after.push(Effect::Store {
+                        session: args.session,
+                        event: json!({"kind": "user", "text": args.text}),
+                        turn: Some(turn),
+                    });
+                    return Ok(json!({"turn": id, "queued": false}));
+                }
                 session.turns.insert(id.clone(), json!({"id": id, "state": "queued"}));
                 self.turn_counter += 1;
                 if busy {
@@ -380,6 +399,7 @@ impl FakeServer {
             "compactSession" => self.compact(args),
             "stopSessionSetup" => self.stop_setup(args),
             "restoreSessionFiles" => self.restore_files(args, after),
+            "rewindSessionWithFiles" => self.rewind_with_files(args, after),
             "changeSessionWorktree" => self.change_worktree(args),
             "changeQueuedMessage" => self.change_queued(args, after),
             "interruptSession" => self.stop_turn(args, after),
@@ -625,7 +645,7 @@ impl FakeServer {
 
     /// A turn as `getTurn` answers it, with one page of its result's text from `offset`, in UTF-16 units.
     pub(crate) fn turn_page(&self, session: &str, turn: &str, offset: u32) -> Answer {
-        let mut turn = self.session(session)?.turns.get(turn).cloned().ok_or_else(|| {
+        let mut turn = self.session(session)?.turn(turn).ok_or_else(|| {
             ErrorObject::new("turn_not_found", format!("No turn {turn} in this session.")).with_param("turn")
         })?;
         if let Some(text) = turn.pointer("/result/text").and_then(Value::as_str) {
@@ -660,7 +680,7 @@ impl FakeServer {
         let running = self
             .session(&args.session)
             .ok()
-            .and_then(|session| session.turns.get(&args.turn))
+            .and_then(|session| session.turn(&args.turn))
             .is_some_and(|turn| turn["state"] == "queued" || turn["state"] == "running");
         if wait == 0 || !running {
             return false;

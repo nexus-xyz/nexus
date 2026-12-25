@@ -21,6 +21,7 @@ use crate::projects::*;
 use crate::pull_requests::*;
 use crate::related::*;
 use crate::requests::*;
+use crate::rewind::*;
 use crate::schedules::*;
 use crate::start::*;
 use crate::terminals::*;
@@ -150,6 +151,7 @@ const WORKSPACE: Option<&str> = Some("workspace");
 const FULL_WORKSPACE: Option<&str> = Some("fullWorkspace");
 const WORKSPACE_EXTRAS: Option<&str> = Some("workspaceExtras");
 const AGENT_WORK: Option<&str> = Some("agentWork");
+const REWIND_FILES: Option<&str> = Some("rewindFiles");
 const PULL_REQUESTS: Option<&str> = Some("pullRequests");
 const DELETE_FILE: Option<&str> = Some("deleteFile");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
@@ -374,7 +376,7 @@ operations! {
     ListModels = "listModels" (Empty => ListModelsAnswer) {
         scope: Some("models.use"), level: Stable, servers: Both, feature: SESSIONS, changes_state: false, pushes: []
     }
-    /// Sends a message. It starts a turn, or waits in the queue.
+    /// Sends a message. It starts a turn, joins the running one, or waits in the queue.
     SendSessionMessage = "sendSessionMessage" (SendSessionMessageArgs => SendSessionMessageAnswer) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
@@ -470,6 +472,11 @@ operations! {
     /// Puts the files back as they were at the end of a turn, or counts them.
     RestoreSessionFiles = "restoreSessionFiles" (RestoreSessionFilesArgs => RestoreSessionFilesAnswer) {
         scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: true,
+        pushes: []
+    }
+    /// Goes back to an earlier message and puts the files back too: both, or neither.
+    RewindSessionWithFiles = "rewindSessionWithFiles" (RewindSessionWithFilesArgs => RewindSessionWithFilesAnswer) {
+        scope: None, level: Internal, servers: Both, feature: REWIND_FILES, changes_state: true,
         pushes: []
     }
     /// Moves the session to a worktree of its own, or removes its worktree.

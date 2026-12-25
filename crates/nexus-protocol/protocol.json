@@ -944,7 +944,7 @@
     },
     {
       "name": "sendSessionMessage",
-      "summary": "Sends a message. It starts a turn, or waits in the queue.",
+      "summary": "Sends a message. It starts a turn, joins the running one, or waits in the queue.",
       "level": "stable",
       "scope": "sessions.steer",
       "servers": [
@@ -1377,6 +1377,25 @@
       },
       "answer": {
         "$ref": "#/$defs/RestoreSessionFilesAnswer"
+      }
+    },
+    {
+      "name": "rewindSessionWithFiles",
+      "summary": "Goes back to an earlier message and puts the files back too: both, or neither.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "rewindFiles",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/RewindSessionWithFilesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/RewindSessionWithFilesAnswer"
       }
     },
     {
@@ -4965,7 +4984,9 @@
         "agentAccounts",
         "customAgents",
         "agentInstalls",
-        "planAccount"
+        "planAccount",
+        "rewindFiles",
+        "messageDelivery"
       ],
       "x-nexus-open": true
     },
@@ -7330,6 +7351,14 @@
       ],
       "description": "A merge, as the person saw and confirmed it. Any difference by now refuses it."
     },
+    "MessageDelivery": {
+      "type": "string",
+      "enum": [
+        "steer",
+        "wait"
+      ],
+      "x-nexus-open": true
+    },
     "Model": {
       "type": "object",
       "properties": {
@@ -9240,6 +9269,79 @@
         "idempotencyKey"
       ]
     },
+    "RewindSessionWithFilesAnswer": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many files changed, or would change."
+        },
+        "stayed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The files that stay as they are, for nothing shows that the agent made them so. At most 200 paths."
+        },
+        "stayedCount": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many files stay."
+        },
+        "edited": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The files that changed after the agent's last turn, and lose that change because an older one comes back. Nothing\nshows who changed them. At most 200 paths."
+        },
+        "editedCount": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many files lose such a change."
+        }
+      },
+      "required": [
+        "files",
+        "stayed",
+        "stayedCount",
+        "edited",
+        "editedCount"
+      ]
+    },
+    "RewindSessionWithFilesArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/Seq",
+          "description": "The `user` event to go back to: its `seq`, as in `rewindSession`."
+        },
+        "after": {
+          "$ref": "#/$defs/Seq",
+          "description": "The `turnEnd` event whose files come back: its `seq`, as in `restoreSessionFiles`. It must be the last turn that\nended before `to`."
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "Only says what would happen to the files."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "to",
+        "after",
+        "idempotencyKey"
+      ]
+    },
     "RowAnswer": {
       "type": "object",
       "properties": {
@@ -9754,7 +9856,7 @@
         },
         "queued": {
           "type": "boolean",
-          "description": "The message waits in the queue."
+          "description": "The message waits in the queue. `false`: it started a turn, or joined the one that runs."
         },
         "position": {
           "type": [
@@ -9807,6 +9909,17 @@
             "null"
           ],
           "description": "A chat: whether the model may search the web, from this message's turn on. Absent: as it is.\nOnly for a server with the `chatSettings` feature."
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessageDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the message reaches the agent while a turn runs. Absent: `wait`.\nOnly for a server with the `messageDelivery` feature."
         },
         "idempotencyKey": {
           "type": "string"

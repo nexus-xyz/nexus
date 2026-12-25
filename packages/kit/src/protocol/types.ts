@@ -812,7 +812,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | "rewindFiles" | "messageDelivery" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1524,6 +1524,8 @@ export type MergePullRequestArgs = {
   idempotencyKey: string;
 };
 
+export type MessageDelivery = "steer" | "wait" | (string & {});
+
 /** One model of an agent. */
 export type Model = {
   id: string;
@@ -2131,6 +2133,36 @@ export type RewindSessionArgs = {
   idempotencyKey: string;
 };
 
+export type RewindSessionWithFilesAnswer = {
+  /** How many files changed, or would change. */
+  files: number;
+  /** The files that stay as they are, for nothing shows that the agent made them so. At most 200 paths. */
+  stayed: string[];
+  /** How many files stay. */
+  stayedCount: number;
+  /**
+   * The files that changed after the agent's last turn, and lose that change because an older one comes back. Nothing
+   * shows who changed them. At most 200 paths.
+   */
+  edited: string[];
+  /** How many files lose such a change. */
+  editedCount: number;
+};
+
+export type RewindSessionWithFilesArgs = {
+  session: string;
+  /** The `user` event to go back to: its `seq`, as in `rewindSession`. */
+  to: Seq;
+  /**
+   * The `turnEnd` event whose files come back: its `seq`, as in `restoreSessionFiles`. It must be the last turn that
+   * ended before `to`.
+   */
+  after: Seq;
+  /** Only says what would happen to the files. */
+  dryRun?: boolean;
+  idempotencyKey: string;
+};
+
 /** The answer that gives the session's row after the change. */
 export type RowAnswer = {
   row: SessionRow;
@@ -2282,7 +2314,7 @@ export type SearchSessionFilesArgs = {
 export type SendSessionMessageAnswer = {
   /** The id the message's turn has, or will have. */
   turn: string;
-  /** The message waits in the queue. */
+  /** The message waits in the queue. `false`: it started a turn, or joined the one that runs. */
   queued: boolean;
   /** Its place in the queue, from 1, when it waits. */
   position?: number | null;
@@ -2305,6 +2337,11 @@ export type SendSessionMessageArgs = {
    * Only for a server with the `chatSettings` feature.
    */
   webSearch?: boolean | null;
+  /**
+   * When the message reaches the agent while a turn runs. Absent: `wait`.
+   * Only for a server with the `messageDelivery` feature.
+   */
+  delivery?: MessageDelivery | null;
   idempotencyKey: string;
 };
 
@@ -3581,6 +3618,8 @@ export interface Operations {
 
   restoreSessionFiles: { args: RestoreSessionFilesArgs; answer: RestoreSessionFilesAnswer };
 
+  rewindSessionWithFiles: { args: RewindSessionWithFilesArgs; answer: RewindSessionWithFilesAnswer };
+
   changeSessionWorktree: { args: ChangeSessionWorktreeArgs; answer: RowAnswer };
 
   listAppActions: { args: Empty; answer: ListAppActionsAnswer };
@@ -4517,6 +4556,18 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "agentWork",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "rewindSessionWithFiles",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "rewindFiles",
     "idempotencyKey": true,
     "pushes": []
   },

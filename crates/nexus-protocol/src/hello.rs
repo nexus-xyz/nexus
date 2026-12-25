@@ -115,6 +115,8 @@ open_enum! {
         CustomAgents = "customAgents",
         AgentInstalls = "agentInstalls",
         PlanAccount = "planAccount",
+        RewindFiles = "rewindFiles",
+        MessageDelivery = "messageDelivery",
     }
 }
 

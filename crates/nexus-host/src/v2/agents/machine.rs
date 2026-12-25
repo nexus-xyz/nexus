@@ -1,10 +1,9 @@
 //! The agents on this computer, as programs that this host starts.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::future::BoxFuture;
 use nexus_client::local_agents;
@@ -20,6 +19,7 @@ use nexus_workbench::process::Shell;
 use nexus_workbench::{accounts, plans, usage};
 
 use super::{Ask, Login, Programs, Reading, Update};
+use crate::own_plans;
 use crate::server::Server;
 
 pub(super) struct Machine;
@@ -222,48 +222,25 @@ fn read(server: &Server, agent: SessionAgent, ask: Ask) -> Reading {
     let coding = agent.coding().expect("only coding agents are read");
     let (local, plans) = std::thread::scope(|threads| {
         let plans = threads.spawn(|| {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .ok()?;
             let reads = usage::prepare(
                 [agent].into_iter().filter(|agent| harness(*agent).reads_plan_usage()),
                 |_| program.clone(),
                 |root, agent| {
                     if own_computer {
-                        adopt(root, agent, &env);
+                        own_plans::adopt(root, agent, &env);
                     }
                 },
                 |agent| crate::gateway::plan_env(agent, &shell),
                 root.as_deref(),
                 ask == Ask::Check,
             );
-            let (_, reads) = reads.into_parts();
-            let mut plans: Vec<(usize, PlanUsage)> = runtime.block_on(reads.collect());
-            plans.sort_by_key(|(index, _)| *index);
-            Some(plans.into_iter().map(|(_, plan)| plan).collect::<Vec<_>>())
+            own_plans::collect(reads)
         });
         let local = local_agents::local_with(coding, program.as_deref(), &env, &cwd);
-        (local, plans.join().ok().flatten().unwrap_or_default())
+        (local, plans.join().ok().and_then(Result::ok).unwrap_or_default())
     });
     let update = program
         .filter(|_| own_computer)
         .and_then(|program| update_of(coding, &program, &env, local.version.as_deref()));
     Reading { local, plans, update }
-}
-
-/// Links the agent's logins that the person made outside Nexus (`~/.claude-work` beside `~/.claude`). One that they
-/// removed stays removed.
-fn adopt(root: &Path, agent: SessionAgent, env: &HashMap<String, String>) {
-    let Some(home) = env.get("HOME").or_else(|| env.get("USERPROFILE")).map(PathBuf::from) else {
-        return;
-    };
-    let Some(own) = accounts::profile_dir(agent, &home, &|name| env.get(name).cloned()) else {
-        return;
-    };
-    for profile in accounts::discover(agent, &home, &own, &[]) {
-        if let Err(error) = accounts::adopt(root, agent, &profile) {
-            eprintln!("nexus-host: could not list {}: {error}", profile.display());
-        }
-    }
 }

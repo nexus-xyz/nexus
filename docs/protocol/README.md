@@ -72,7 +72,7 @@ Calls about different resources do not wait for each other.
 
 | Resource | Calls that share one order |
 | --- | --- |
-| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `finishSession`, `addSessionCard`, `compactSession`, `restoreSessionFiles`, `changeSessionWorktree` and `deleteSession` |
+| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `finishSession`, `addSessionCard`, `compactSession`, `restoreSessionFiles`, `rewindSessionWithFiles`, `changeSessionWorktree` and `deleteSession` |
 | What a session's agent asks of the app | `answerSessionRequest` and `undoSessionAction` |
 | The approvals of the person's own agents | `approveCustomAgent`, `declineCustomAgent` and `revokeCustomAgent` |
 | A session's workspace changes | `writeSessionFile`, `deleteSessionFile` and `runSessionGit` |
@@ -84,8 +84,8 @@ Calls about different resources do not wait for each other.
 - `changeTask` and `stopSessionSetup` of a session wait only for each other: they end what its other commands wait for.
 - An app that watches a session gets the answer to its command before the pushes that the command caused.
   `answerUiRequest` keeps this order too. Some commands can wait for an agent or for git, so their pushes can come
-  first: `sendSessionMessage`, `configureSession`, `rewindSession`, `startFromSession`, `finishSession`, and every one
-  under `agentWork` but `stopSessionSetup`.
+  first: `sendSessionMessage`, `configureSession`, `rewindSession`, `rewindSessionWithFiles`, `startFromSession`,
+  `finishSession`, and every one under `agentWork` but `stopSessionSetup`.
 - `changePullRequest` and `mergePullRequest` of a session wait only for each other: they wait for the code host.
 - A program that reads no keys can keep `writeTerminal` waiting. So `closeTerminal`, and `changeTerminal` with `stop`,
   can run before the calls sent before them. On the engine they wait 1 second first.
@@ -152,9 +152,11 @@ The server answers:
 - An engine lists `agentInstalls` when it offers `installAgent` and `cancelAgentInstall`. It lists it only to an app on
   the same computer, when that computer is the person's own.
 - A server lists `deleteFile` when it offers `deleteSessionFile`.
+- A server lists `rewindFiles` when it offers `rewindSessionWithFiles`.
 - An engine lists `customAgents` when it can run the person's own agents and the app is on the same computer.
   The app lists it too, when it can show a person the whole review. Without that the engine refuses these calls.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
+- A server lists `messageDelivery` when `sendSessionMessage` takes `delivery`: the message steers, or it waits.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
 - `limits` holds every limit and timing that the server applies. Each name is in `protocol.json`.
@@ -293,7 +295,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `getTurn` | A turn's state and result. It can wait for the turn's end. | both | `sessions.read` | stable |
 | `listSessionTools` | The agent's tools, and what each needs from an app. | engine | `sessions.read` | beta |
 | `listModels` | The agents and models the person can pick. | both | `models.use` | stable |
-| `sendSessionMessage` | Sends a message. It starts a turn, or waits in the queue. | both | `sessions.steer` | stable |
+| `sendSessionMessage` | Sends a message. It starts a turn, joins the running one, or waits in the queue. | both | `sessions.steer` | stable |
 | `changeQueuedMessage` | Edits, moves, holds, sends now or cancels a queued message. | both | `sessions.steer` | beta |
 | `answerSessionPrompt` | Answers an open prompt. | both | `sessions.decide` | stable |
 | `interruptSession` | Stops the running turn. The session stays open. | both | `sessions.steer` | stable |
@@ -310,6 +312,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `finishSession` | Sends back, merges, keeps, discards or closes a session that comes from another one. | both | none | internal |
 | `answerSessionRequest` | Answers an agent's request to start a session or to run an app action. | both | none | internal |
 | `undoSessionAction` | Undoes an app action that a session's agent ran. | both | none | internal |
+| `rewindSessionWithFiles` | Goes back to an earlier message and puts the files back too: both, or neither. | both | none | internal |
 | `listAppActions` | The action catalog this server offers. | both | `actions.use` | beta |
 | `runAppAction` | Runs one action. | both | `actions.use` | beta |
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |
@@ -769,9 +772,45 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
 - An act that the agent or the session cannot do now gets `invalid_request`, with the reason in its message.
   When no agent runs, that is the answer to `background`, `compactSession`, `readTaskOutput` and `getSessionConnection`.
 
+### Going back with the files
+
+`rewindSessionWithFiles`, under the `rewindFiles` feature, does what `rewindSession` does and also puts the files back.
+It is internal and owner-only.
+
+- `to` is the message, as in `rewindSession`. `after` is the last turn that ended before it, and any other turn is
+  refused. `dryRun: true` changes nothing and answers what would happen to the files.
+- `files` in the answer is how many files change. A file that was changed or deleted since comes back.
+- A new file goes only when the session's log shows that the agent made it with its own write call, and it is as the
+  agent's last turn with it left it. Every other new file stays: one that the person made or changed, and one that a
+  command made. A link stays, and so does a repository inside the folder with all that is in it.
+  `stayed` names the first 200 of them, and `stayedCount` says how many there are. Show them to the person.
+  An older file that git ignores now, or that is over 16 MiB now, stays and is named too.
+- When such a file is where an older one must come back, the call is refused and names it.
+- What goes or is written over is first kept in a hidden copy, as `restoreSessionFiles` does. Without that copy, the call
+  is refused and nothing changes.
+- `edited` and `editedCount` say the same way which files changed after the agent's last turn and lose that change, for
+  an older one comes back. The server does not know who changed them. Warn the person before the press.
+- Do not call `restoreSessionFiles` and then `rewindSession`. The first one takes the later turns out of the conversation,
+  and the message with them, so the second one is refused.
+- Both happen, or neither. When a step fails, the server puts each file as it was and refuses with the reason.
+  When it cannot do that for some files, `nexus.left` in the error lists them, with the place that holds what they had.
+  The conversation is then as it was.
+- When no answer comes, send the call again with the same `idempotencyKey`. The conversation goes back last, so a session
+  whose message is still there can go back again.
+- The `rewind` event has `files`, how many changed. Without it, the files stayed as they were.
+
 ## Turns and prompts
 
 - `sendSessionMessage` answers `{turn, queued, position}`. `turn` is the id the message's turn has, or will have.
+- `delivery` says when the message reaches the agent while a turn runs. Without it, the message waits.
+  Only a server with the `messageDelivery` feature reads it. With no turn that runs, either word starts one.
+  - `steer`: the message joins the turn that runs, at the agent's next step. The answer is `queued: false`.
+    `getTurn` with the answer's `turn` then answers the state and the result of the turn that it joined.
+  - `wait`: the message waits for the end of the turn.
+  - An agent that takes no message in the middle of a turn leaves a `steer` in the queue. The answer is `queued: true`.
+  - Some agents refuse a `steer` only after the answer. The message is then the next turn, before the queue.
+  - Behind a turn that was stopped and has yet to end, a `steer` waits for that end, and then goes first.
+  - Any other word gets `invalid_request`, with `delivery` in `param`.
 - In a chat, `team` names the team that pays for the answer, by its slug. Without it, the person's default team pays.
   `webSearch` says whether the model may search the web. It stays for later messages.
   Both count from the start of the message's turn, not from its call.
