@@ -272,9 +272,9 @@ impl Channels {
             panel = panel.child(label(note, p).px(px(20.)).py(px(7.)).flex_none());
         }
         let empty = if thread {
-            self.thread.is_empty()
+            self.replies.item_count() == 0
         } else {
-            self.roots.is_empty()
+            self.timeline.item_count() == 0
         };
         if self.problem.is_some() || (empty && self.loading) {
             panel = panel.child(self.status(p, cx));

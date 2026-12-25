@@ -221,7 +221,7 @@ impl Channels {
         let editing = self.pane(pane).editor.edit.is_some();
         let mentioned = !editing && sessions::tagged(&self.pane(pane).input.read(cx).value());
         let tagged = mentioned && self.can_request_turn(pane);
-        let busy = self.writing.is_some() || self.destination.path.is_none() || (tagged && self.turn_pending(pane));
+        let busy = self.destination.path.is_none() || self.post_blocked(pane, tagged).is_some();
         let enabled = !busy && self.pane(pane).has_draft(cx);
         let send = if busy {
             "Working…"
@@ -382,19 +382,6 @@ impl Channels {
                     .map(|s| div().mx(px(12.)).text_size(px(12.)).text_color(p.destructive).child(s)),
             );
         let mut panel = panel;
-        if self.pane(pane).editor.draft.following.is_some() {
-            panel = panel.child(
-                action("restore-following", "Discard failed message and restore next draft", p)
-                    .mx(px(12.))
-                    .truncate()
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if this.writing.is_none() && this.pane(pane).editor.draft.following.is_some() {
-                            this.pane_mut(pane).take_post(w, cx);
-                            cx.notify();
-                        }
-                    })),
-            );
-        }
         if !self.pane(pane).editor.draft.files.is_empty() {
             let mut files = h_flex()
                 .id("attached-files")

@@ -145,6 +145,9 @@ pub struct NewMessage {
     /// Attachment IDs from [`crate::Board::upload`], 10 at most.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// Labels the Board returns on the stored message and in the live feed.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
     /// An idempotency key: a retry with the same `id` gets back the message that landed, never a second one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -166,6 +169,7 @@ impl NewMessage {
             place,
             text,
             attachments: Vec::new(),
+            labels: BTreeMap::new(),
             id: None,
         }
     }

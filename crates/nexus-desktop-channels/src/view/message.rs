@@ -1,3 +1,4 @@
+use super::super::outbox::{Delivery, Outgoing};
 use super::*;
 use crate::ui::buttons::focusable;
 use crate::ui::tooltip::Tip as _;
@@ -67,21 +68,44 @@ fn reply_text(n: u64) -> String {
     }
 }
 
+enum Row<'a> {
+    Root(&'a ThreadSummary),
+    Thread(&'a Message),
+    Local(&'a Outgoing),
+}
+
+impl<'a> Row<'a> {
+    fn message(&self) -> &'a Message {
+        match self {
+            Row::Root(root) => &root.message,
+            Row::Thread(message) => message,
+            Row::Local(post) => &post.message,
+        }
+    }
+}
+
 impl Channels {
+    fn message_at(&self, pane: Pane, index: usize) -> Option<Row<'_>> {
+        let (row, saved) = match pane {
+            Pane::Channel => (self.roots.get(index).map(Row::Root), self.roots.len()),
+            Pane::Thread => (self.thread.get(index).map(Row::Thread), self.thread.len()),
+        };
+        row.or_else(|| self.local_posts(pane).get(index - saved).map(Row::Local))
+    }
+
     pub(super) fn messages(&self, thread: bool, width: f32, p: Palette, cx: &Context<Self>) -> Div {
         let state = if thread { &self.replies } else { &self.timeline };
+        let pane = if thread { Pane::Thread } else { Pane::Channel };
+        let count = state.item_count();
         let view = cx.weak_entity();
         let items = list(state.clone(), move |index, _, cx| {
             view.update(cx, |this, cx| {
-                let row = |i: usize| {
-                    if thread {
-                        this.thread.get(i).map(|m| (m, None))
-                    } else {
-                        this.roots.get(i).map(|r| (&r.message, Some(r)))
-                    }
-                };
-                let (m, root) = row(index)?;
-                let previous = index.checked_sub(1).and_then(row).map(|(prev, _)| prev);
+                let row = this.message_at(pane, index)?;
+                let m = row.message();
+                let previous = index
+                    .checked_sub(1)
+                    .and_then(|i| this.message_at(pane, i))
+                    .map(|r| r.message());
                 let new = !thread && this.first_new.as_ref() == Some(&m.id);
                 let today = date_time(&m.created_at).map(|dt| dt.date_naive());
                 let yesterday = previous
@@ -95,7 +119,7 @@ impl Channels {
                             .w_full()
                             .gap(px(12.))
                             .py(px(10.))
-                            .child(label(reply_text(this.thread.len().saturating_sub(1) as u64), p))
+                            .child(label(reply_text(count.saturating_sub(1) as u64), p))
                             .child(horizontal(p)),
                     )
                 } else if thread && index == 0 {
@@ -111,7 +135,7 @@ impl Channels {
                     .w_full()
                     .when(thread && index == 0, |el| el.pt(px(8.)))
                     .children(line.map(|line| div().px(px(if width < 520. { 12. } else { 24. })).child(line)))
-                    .child(this.message_row(m, root, width, p, cx, compact));
+                    .child(this.message_row(row, width, p, cx, compact));
                 Some(item.into_any_element())
             })
             .ok()
@@ -370,7 +394,13 @@ impl Channels {
         bar
     }
 
-    fn attachment_row(&self, file: &nexus_board_client::Attachment, p: Palette, cx: &Context<Self>) -> Stateful<Div> {
+    fn attachment_row(
+        &self,
+        file: &nexus_board_client::Attachment,
+        local: bool,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let busy = self.download.as_ref().is_some_and(|job| job.id == file.id);
         let name = download::save_name(&file.name).to_owned();
         let details = if busy {
@@ -378,10 +408,17 @@ impl Channels {
         } else {
             crate::ui::format::file_size(file.size)
         };
-        let attachment = file.clone();
-        focusable(h_flex().id(SharedString::from(format!("file-{}", file.id))), p)
-            .aria_label(format!("Download {name}"))
-            .debug_selector(|| "board-download".into())
+        h_flex()
+            .id(SharedString::from(format!("file-{}", file.id)))
+            .when(!local, |row| {
+                let attachment = file.clone();
+                focusable(row, p)
+                    .aria_label(format!("Download {name}"))
+                    .debug_selector(|| "board-download".into())
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(p.hover))
+                    .on_click(cx.listener(move |this, _, _, cx| this.download(attachment.clone(), cx)))
+            })
             .mt(px(8.))
             .px(px(12.))
             .py(px(8.))
@@ -391,8 +428,6 @@ impl Channels {
             .rounded(px(tokens::radius::CARD))
             .border_1()
             .border_color(p.control_ring(false))
-            .cursor_pointer()
-            .hover(move |s| s.bg(p.hover))
             .child(glyph(Lucide::FileText, p.icon).size(px(17.)))
             .child(
                 v_flex()
@@ -407,19 +442,50 @@ impl Channels {
                     )
                     .child(label(details, p).font_family(tokens::CODE_FONT).text_size(px(11.))),
             )
-            .child(glyph(Lucide::Download, p.icon))
-            .on_click(cx.listener(move |this, _, _, cx| this.download(attachment.clone(), cx)))
+            .when(!local, |row| row.child(glyph(Lucide::Download, p.icon)))
     }
 
-    fn message_row(
-        &self,
-        m: &Message,
-        root: Option<&ThreadSummary>,
-        width: f32,
-        p: Palette,
-        cx: &Context<Self>,
-        compact: bool,
-    ) -> Stateful<Div> {
+    fn send_failed(&self, post: &Outgoing, reason: &'static str, p: Palette, cx: &Context<Self>) -> Div {
+        let m = &post.message;
+        let pane = if m.re.is_some() { Pane::Thread } else { Pane::Channel };
+        let blocked = self.post_blocked(pane, post.tagged);
+        let retry = m.id.clone();
+        let discard = m.id.clone();
+        h_flex()
+            .max_w_full()
+            .flex_wrap()
+            .child(
+                label(reason, p)
+                    .max_w_full()
+                    .whitespace_normal()
+                    .text_color(p.destructive),
+            )
+            .child(
+                action("retry-post", "Retry", p)
+                    .debug_selector(|| "board-retry-post".into())
+                    .text_color(p.strong)
+                    .font_weight(FontWeight::MEDIUM)
+                    .when_some(blocked, |b, reason| {
+                        b.opacity(0.4).cursor_default().tip_disabled(reason)
+                    })
+                    .when(blocked.is_none(), |b| {
+                        b.on_click(cx.listener(move |this, _, w, cx| this.retry_post(pane, &retry, w, cx)))
+                    }),
+            )
+            .child(
+                action("discard-post", "Discard", p)
+                    .debug_selector(|| "board-discard-post".into())
+                    .on_click(cx.listener(move |this, _, _, cx| this.discard_post(pane, &discard, cx))),
+            )
+    }
+
+    fn message_row(&self, row: Row<'_>, width: f32, p: Palette, cx: &Context<Self>, compact: bool) -> Stateful<Div> {
+        let m = row.message();
+        let root = matches!(row, Row::Root(_));
+        let local = match row {
+            Row::Local(post) => Some(post),
+            _ => None,
+        };
         // Only a receipt identified by the service gets the Nexus mark. A
         // member-supplied profile name alone never proves a session started.
         let receipt = m.by.profile.as_deref() == Some("nexus")
@@ -428,13 +494,13 @@ impl Channels {
                 .and_then(|root| self.sessions.links.get(root))
                 .and_then(|link| link.card.as_ref())
                 == Some(&m.id);
-        let accepted = root.is_none()
+        let accepted = matches!(row, Row::Thread(_))
             && !m.deleted
             && m.edited_at.is_none()
             && m.re.as_ref().and_then(|id| self.sessions.acknowledged.get(id)) == Some(&m.id);
         let name = self.author_name(m);
         let bot = is_bot(m);
-        let group = SharedString::from(format!("{}-{}", if root.is_some() { "root" } else { "reply" }, m.id));
+        let group = SharedString::from(format!("{}-{}", if root { "root" } else { "reply" }, m.id));
         let face = if width < 345. { 25. } else { 32. };
         let head = h_flex()
             .items_center()
@@ -512,7 +578,16 @@ impl Channels {
                         .child(post_text(text, p)),
                 );
             }
-            content = content.children(m.attachments.iter().map(|file| self.attachment_row(file, p, cx)));
+            content = content.children(
+                m.attachments
+                    .iter()
+                    .map(|file| self.attachment_row(file, local.is_some(), p, cx)),
+            );
+            if let Some(post) = local
+                && let Delivery::Failed(reason) = post.delivery
+            {
+                content = content.child(self.send_failed(post, reason, p, cx));
+            }
             if !m.reactions.is_empty() {
                 content = content.child(self.reaction_row(m, p, cx));
             }
@@ -538,7 +613,7 @@ impl Channels {
                 );
             }
         }
-        if let Some(root) = root
+        if let Row::Root(root) = row
             && root.replies > 0
         {
             content = content.child(self.thread_summary(root, width, p, cx));
@@ -581,11 +656,18 @@ impl Channels {
                 )
             })
             .child(content);
+        if let Some(post) = local {
+            return row.when(post.delivery == Delivery::Sending, |r| {
+                r.opacity(0.65)
+                    .tip_status("Sending…")
+                    .debug_selector(|| "board-sending".into())
+            });
+        }
         row.when(!m.deleted, |row| {
             if self.reacting.as_ref() == Some(&m.id) {
                 row.child(self.reaction_options(m, p, cx))
             } else {
-                row.child(self.hover_tools(m, root.is_some(), width, p, cx, group))
+                row.child(self.hover_tools(m, root, width, p, cx, group))
             }
         })
     }
