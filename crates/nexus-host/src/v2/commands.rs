@@ -29,8 +29,8 @@ use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, read};
 use super::{
-    agent_work, agents, custom_agents, extras, git_setup, project_settings, projects, pull_requests, schedules,
-    shared_memory,
+    agent_work, agents, custom_agents, extras, git_setup, project_settings, project_trust, projects, pull_requests,
+    schedules, shared_memory,
 };
 use crate::server::Peer;
 
@@ -125,6 +125,7 @@ pub(super) fn is_command(name: &str) -> bool {
         pull_requests::COMMANDS,
         git_setup::COMMANDS,
         project_settings::COMMANDS,
+        project_trust::COMMANDS,
         schedules::COMMANDS,
         agents::COMMANDS,
         custom_agents::COMMANDS,
@@ -152,6 +153,9 @@ fn lane(call: &Call) -> String {
         format!("new\n{}", field("idempotencyKey"))
     } else if call.call == ops::AddProject::INFO.name || project_settings::COMMANDS.contains(&call.call.as_str()) {
         "projects".to_owned()
+    } else if project_trust::COMMANDS.contains(&call.call.as_str()) {
+        // It reads the project's files, and the list of projects stays as it is.
+        format!("trust\n{}", field("project"))
     } else if call.call == ops::RunSchedule::INFO.name {
         // It waits for a session to start, and a change that stops a schedule never waits behind it.
         format!("new\n{}", field("idempotencyKey"))
@@ -707,6 +711,7 @@ impl Client {
             name if git_setup::COMMANDS.contains(&name) => boxed(|| self.set_git_identity(call)).await,
             name if projects::COMMANDS.contains(&name) => boxed(|| self.clone_project(call)).await,
             name if project_settings::COMMANDS.contains(&name) => boxed(|| self.change_project(call)).await,
+            name if project_trust::COMMANDS.contains(&name) => boxed(|| self.project_trust(call)).await,
             name if custom_agents::COMMANDS.contains(&name) => boxed(|| self.change_custom_agents(call)).await,
             name if schedules::COMMANDS.contains(&name) => boxed(|| self.change_schedules(call)).await,
             name if agents::COMMANDS.contains(&name) => boxed(|| self.change_agents(call)).await,

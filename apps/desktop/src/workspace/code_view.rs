@@ -1392,6 +1392,10 @@ impl Workspace {
             Some(Block::Notice(text)) if let Some(notice) = nexus_workbench::claude_trust::trust_notice(text) => {
                 column.pt(top).child(self.render_trust_notice(ix, &notice, palette, cx))
             }
+            // Something new that a trusted project would run: each thing with Allow and Keep off (`new_things.rs`).
+            Some(Block::Notice(text)) if nexus_workbench::claude_trust::is_new_notice(text) => column
+                .pt(top)
+                .child(self.render_new_things_notice(ix, text, palette, cx)),
             // The session moved to another plan account, named as the accounts here name it (`account_names.rs`).
             Some(Block::AccountMove { account, name }) => {
                 let name = name

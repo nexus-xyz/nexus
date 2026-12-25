@@ -36,7 +36,7 @@ const WAIT: Duration = Duration::from_secs(4);
 const FRESH_MS: i64 = 10 * 60 * 1000;
 
 /// [`refresh`], when the list would decide: nobody answered for the project's folder.
-pub(super) async fn refresh_for(workbench: &Workbench, project: &str) {
+pub(crate) async fn refresh_for(workbench: &Workbench, project: &str) {
     let answer = workbench.store().claude_trust_answer(project);
     if matches!(answer, Ok(None)) {
         refresh(workbench).await;

@@ -1157,6 +1157,7 @@ fn folder_trust_can_be_retried_granted_and_revoked_later(cx: &mut TestAppContext
                     }))
                 }
                 "wb_project_memory_sharing" => Ok(json!("shared")),
+                "getProjectTrust" => Err("No engine here".into()),
                 _ => panic!("unexpected request: {name}"),
             };
             reply.send(result).unwrap();

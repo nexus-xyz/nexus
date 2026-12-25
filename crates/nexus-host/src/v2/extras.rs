@@ -20,7 +20,7 @@ pub(super) const COMMANDS: &[&str] = &[
 ];
 
 impl Client {
-    async fn held_if_named(&self, session: Option<&String>) -> Answer<()> {
+    pub(super) async fn held_if_named(&self, session: Option<&String>) -> Answer<()> {
         match session {
             Some(session) => self.held(session).await,
             None => Ok(()),

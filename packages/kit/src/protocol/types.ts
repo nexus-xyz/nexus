@@ -210,6 +210,23 @@ export type AgentsChanged = {
   agents: AgentStatus[];
 };
 
+/** The person's answer. The engine refuses all of it when one id is not in the folder any more: read it again then. */
+export type AnswerProjectTrustArgs = {
+  project: string;
+  /** As in `getProjectTrust`. */
+  session?: string | null;
+  /**
+   * Whether the repository's own settings load at all. Absent: as it is. A yes allows nothing that runs by itself: send
+   * the ids that the person saw in `allow`.
+   */
+  trusted?: boolean | null;
+  /** The ids of the things that may run. */
+  allow?: string[];
+  /** The ids of the things that stay off, and do not ask again. */
+  keepOff?: string[];
+  idempotencyKey: string;
+};
+
 export type AnswerSessionPromptArgs = {
   session: string;
   requestId: string;
@@ -880,7 +897,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "fixedGateway" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "projectTrust" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "fixedGateway" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -955,6 +972,12 @@ export type GetProjectCommandsArgs = {
 
 export type GetProjectSettingsArgs = {
   project: string;
+};
+
+export type GetProjectTrustArgs = {
+  project: string;
+  /** Looks in the folder of this session of the project, such as a worktree. Absent: in the project's own folder. */
+  session?: string | null;
 };
 
 export type GetPullRequestArgs = {
@@ -1967,6 +1990,32 @@ export type ProjectSettings = {
   setup?: string | null;
   /** Only from a server with the `sharedMemory` feature. */
   sharedMemory?: ProjectMemory | null;
+};
+
+/**
+ * What a folder of the project runs by itself, and what the person said of it. An answer counts from the next start of
+ * an agent. A yes is for this folder and its worktrees. A no and `keepOff` are for every copy of the repository on this
+ * computer.
+ */
+export type ProjectTrust = {
+  project: string;
+  state: TrustState;
+  /** Nobody was asked: Nexus made this clone itself, of a repository of the person's organization. */
+  byOrganization?: boolean;
+  /**
+   * How many skills, subagents and commands run nothing by themselves, but load only after a yes. Nexus passes the
+   * others before that. Only with `unanswered`.
+   */
+  textWaits?: number;
+  /** What it runs by itself. Those that wait for an answer come first. */
+  things: TrustThing[];
+  /** How many more there are than `things` has. */
+  more?: number;
+  /**
+   * The agents with things here that cannot leave out one of them. All of the project's settings for such an agent stay
+   * off until each of its things is allowed.
+   */
+  allOrNothing?: string[];
 };
 
 /** `projectsChanged`: projects in the same way as `sessionsChanged`, archived ones too. */
@@ -3543,6 +3592,31 @@ export type Tracking = {
   behind: number;
 };
 
+export type TrustKind = "hook" | "server" | "rule" | "plugin" | "skill" | "setting" | (string & {});
+
+export type TrustState = "unanswered" | "trusted" | "keptOff" | "outsidePullRequest" | (string & {});
+
+/** One thing that runs by itself, or lets something run unasked. */
+export type TrustThing = {
+  /**
+   * Names exactly this content. It changes with one character of the command, or of a file that the command names.
+   * Absent when the engine cannot read it: it stays off, and no answer allows it.
+   */
+  id?: string | null;
+  kind: TrustKind;
+  /**
+   * What the person reads: the exact command, the rule, or the setting with its value. Text of the repository, so show
+   * it as plain text.
+   */
+  text: string;
+  /** The file it is in, from the folder. */
+  file: string;
+  /** The agents that would run it. */
+  agents: string[];
+  /** The answer. Absent: it is new, and off until the person allows it. */
+  allowed?: boolean | null;
+};
+
 /** A turn's state and, once it ends, its result (`getTurn`). */
 export type Turn = {
   /** The id of the queued message the turn answers (`sendSessionMessage`'s `turn`). */
@@ -3914,6 +3988,10 @@ export interface Operations {
   updateProject: { args: UpdateProjectArgs; answer: ProjectSettings };
 
   removeProject: { args: RemoveProjectArgs; answer: Empty };
+
+  getProjectTrust: { args: GetProjectTrustArgs; answer: ProjectTrust };
+
+  answerProjectTrust: { args: AnswerProjectTrustArgs; answer: ProjectTrust };
 
   getEngineSettings: { args: Empty; answer: EngineSettings };
 
@@ -4297,6 +4375,28 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "projectSettings",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "getProjectTrust",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "projectTrust",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "answerProjectTrust",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "projectTrust",
     "idempotencyKey": true,
     "pushes": []
   },

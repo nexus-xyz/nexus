@@ -1747,6 +1747,9 @@ impl CodeRunner {
             if let Some(answer) = logs.project_call(name, &args).await {
                 return answer;
             }
+            if let Some(answer) = local_projects::trust_call(&logs, &api, name, &args).await {
+                return answer;
+            }
             if let Some(read) = logs.read_call(name, &args).await {
                 return Ok(read);
             }

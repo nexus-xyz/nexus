@@ -16,7 +16,7 @@ use crate::kept_sign_in::KeptSignIn;
 use crate::own_account::Source as _;
 use crate::server::{Peer, Server, SignInBody, tests::local_service};
 
-fn client(server: &Arc<Server>, peer: Peer) -> Client {
+pub(super) fn client(server: &Arc<Server>, peer: Peer) -> Client {
     Client {
         place: super::place(server),
         server: server.clone(),
@@ -28,7 +28,7 @@ fn client(server: &Arc<Server>, peer: Peer) -> Client {
     }
 }
 
-fn sign_in(token: &str, org: &str) -> Call {
+pub(super) fn sign_in(token: &str, org: &str) -> Call {
     let args = json!({"gateway": "https://gateway.invalid/", "token": token, "org": org});
     serde_json::from_value(json!({"id": 1, "call": "signInEngine", "args": args})).expect("a call")
 }

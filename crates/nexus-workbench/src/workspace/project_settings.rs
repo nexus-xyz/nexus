@@ -1,10 +1,12 @@
-//! The core protocol's `projectSettings` operations. The handlers of the older `wb_project_*` calls do the work.
+//! The core protocol's `projectSettings` operations, for which the handlers of the older `wb_project_*` calls do the
+//! work, and its `projectTrust` operations ([`super::project_trust`]).
 
 use nexus_agent_memory::Sharing;
 use nexus_protocol::project_settings::{ProjectSettings, UpdateProjectArgs};
+use nexus_protocol::project_trust::{AnswerProjectTrustArgs, GetProjectTrustArgs, ProjectTrust};
 use nexus_protocol::shared_memory::ProjectMemory;
 
-use super::{Found, Problem};
+use super::{Found, Problem, project_trust};
 use crate::Workbench;
 
 fn failed(reason: String) -> Problem {
@@ -68,5 +70,18 @@ impl Workbench {
             workbench.remove_project(&project).map_err(failed)
         })
         .await
+    }
+
+    /// `getProjectTrust`, with the organization's projects as Gateway lists them now.
+    pub async fn get_project_trust(&self, args: GetProjectTrustArgs) -> Found<ProjectTrust> {
+        crate::claude_trust::organization::refresh_for(self, &args.project).await;
+        self.off_thread(move |workbench| project_trust::get(workbench, &args))
+            .await
+    }
+
+    /// `answerProjectTrust`. Only for an app on the person's own computer: the caller checks who asks.
+    pub async fn answer_project_trust(&self, args: AnswerProjectTrustArgs) -> Found<ProjectTrust> {
+        self.off_thread(move |workbench| project_trust::answer(workbench, &args))
+            .await
     }
 }

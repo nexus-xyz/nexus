@@ -16,6 +16,7 @@ mod git_panel;
 mod listing;
 mod path;
 mod project_settings;
+mod project_trust;
 
 pub use changes::{ChangesFeed, total};
 pub(crate) use clones::Clones;

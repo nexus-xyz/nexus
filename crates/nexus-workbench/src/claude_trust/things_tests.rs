@@ -80,3 +80,9 @@ fn tempfile_dir() -> PathBuf {
     std::fs::create_dir_all(dir.join("sub")).expect("a folder");
     dir
 }
+
+#[test]
+fn a_files_name_hides_nothing() {
+    let source = Source::new("a\u{202e}b", Path::new("/"));
+    assert_eq!(source.unread().file, "a\\u{202e}b");
+}

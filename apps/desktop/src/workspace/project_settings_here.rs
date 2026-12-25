@@ -8,10 +8,12 @@ use std::path::PathBuf;
 
 use gpui_kit::*;
 use nexus_agent_memory::Sharing;
+use nexus_protocol::project_trust::TrustThing;
 
 use super::Workspace;
 use super::cloud_default::{RunDefault, Why, default_for};
 use super::new_project::default_project_folder;
+use super::new_things::Place;
 use crate::models::project_store::remotes_key;
 pub(super) use crate::project_groups::RunAt;
 
@@ -59,6 +61,14 @@ impl RunsHere {
     }
 }
 
+/// What one copy of the project would run by itself (`new_things.rs`).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FolderThings {
+    pub project: String,
+    pub things: Vec<TrustThing>,
+    pub busy: bool,
+}
+
 /// This computer's settings for one project, as the page draws them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Here {
@@ -75,6 +85,8 @@ pub(super) struct Here {
     pub trusted: Option<bool>,
     pub trust_saving: bool,
     pub trust_reading: bool,
+    /// What the copies here would run by themselves, once they are trusted.
+    pub things: Vec<FolderThings>,
     pub memory: Option<Sharing>,
     pub memory_saving: bool,
     /// Its set-up dialog, minimized while it clones: what the Folder section shows in place of the two choices.
@@ -204,6 +216,11 @@ impl Here {
             trust_reading: locals.iter().any(|id| trust.menu_reading.contains_key(id)),
             memory: first.and_then(|id| trust.memory.read.get(id).copied()),
             memory_saving: locals.iter().any(|id| trust.memory.saving.contains(id)),
+            things: locals
+                .iter()
+                .filter_map(|id| trust.things.in_folder(id))
+                .filter(|_| trusted == Some(true))
+                .collect(),
             trusted,
             folder,
             locals: locals.clone(),
@@ -241,6 +258,7 @@ impl Here {
         for id in locals_of(workspace, row, gateway) {
             workspace.read_project_trust(id.clone(), cx);
             workspace.read_project_memory(&id, cx);
+            workspace.read_things(Place::folder(&id), cx);
         }
     }
 
@@ -266,6 +284,17 @@ impl Here {
         }
         workspace.save_project_trust(targets, trusted, false, cx);
         cx.notify();
+    }
+
+    /// Whether thing `id` of the copy `project` may run.
+    pub(super) fn answer_thing(
+        workspace: &mut Workspace,
+        project: &str,
+        id: String,
+        allow: bool,
+        cx: &mut Context<Workspace>,
+    ) {
+        workspace.answer_thing(Place::folder(project), id, allow, cx);
     }
 
     pub(super) fn set_memory(

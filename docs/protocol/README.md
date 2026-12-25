@@ -139,6 +139,8 @@ The server answers:
 - A server lists `pullRequestWatch` when it offers `watchPullRequests` and `changePullRequestWatch`. Of the engines,
   only the service on a person's computer does.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
+- An engine lists `projectTrust` when it offers `getProjectTrust` and `answerProjectTrust`. Only an app on the same
+  computer sees it.
 - An engine lists `folders` when it offers `listFolders`.
 - A server lists `startNotes` when `createSession` takes `notes`. Another server ignores them.
 - An engine lists `sharedMemory` when it offers `watchSharedMemory`, the operations on notes, and `sharedMemory` in the
@@ -213,6 +215,21 @@ Local engine:
 - With `projectSettings`, that app also reads a project with `getProjectSettings`, changes it with `updateProject` and
   takes it off the list with `removeProject`. An update keeps every field it leaves out, and a refused one changes
   nothing. The `setup` script runs in each new worktree of the project, as the person. The folder itself stays as it is.
+- With `projectTrust`, an app on the same computer shows what a project runs by itself with `getProjectTrust`: hooks, MCP
+  servers, rules that let something run unasked, plugins, and skills that run something. Each has its exact command, its
+  file and an `id`. One with no `allowed` is new, and it stays off until the person answers. The rest loads.
+  - `answerProjectTrust` keeps the person's answer. `trusted` says whether the project's settings load at all.
+    `allow` and `keepOff` name single things. Send only ids that the person saw.
+  - A yes is for the project's folder and its worktrees, not for another copy of the repository. A no and `keepOff` are
+    for every copy. `byOrganization` says that nobody was asked: Nexus made the clone itself, of a repository of the
+    person's organization.
+  - `textWaits` counts the skills, subagents and commands that run nothing, but load only after a yes. Show the question
+    also when only this is there.
+  - An `id` names exact content. If one is not in the folder any more, the engine keeps nothing and answers
+    `invalid_request` with the argument's name. Read again, and ask again.
+  - Name a `session` to look in its folder: a worktree or a branch can have something new.
+  - The answer counts from the next start of an agent. An app that Gateway relays gets
+    `unknown_call`, and no agent tool has these operations.
 - With `folders`, that app also shows the folders of the engine's computer with `listFolders`, for the person who looks
   for one to add. It reads names, branches and projects, and no file's content.
 - With `projects`, that app also clones a repository into a new folder with `cloneProject`, and the clone becomes a project.
@@ -279,6 +296,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `getProjectSettings` | A project's name, whether it is pinned or archived, its setup script, and what its agents share. | engine | none | internal |
 | `updateProject` | Renames a project, pins it, archives it, or changes its setup script or what its agents share. | engine | none | internal |
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
+| `getProjectTrust` | What a project runs by itself on the engine's computer, and what the person said of it. | engine | none | internal |
+| `answerProjectTrust` | Keeps the person's answer about a project, or about things that it runs by itself. | engine | none | internal |
 | `getEngineSettings` | What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools. | engine | none | internal |
 | `updateEngineSettings` | Changes some of these settings. It keeps every setting that the call leaves out. | engine | none | internal |
 | `listMcpServers` | The person's own MCP servers on this computer. | engine | none | internal |

@@ -390,6 +390,16 @@ pub fn scan_opencode(folder: &Path) -> Found {
     found
 }
 
+/// How many skills, subagents and commands of `folder` are only text and still do not load without a yes: Nexus has no
+/// file of its own for them, or the agent takes none.
+pub(crate) fn text_that_waits(folder: &Path) -> u32 {
+    let run = opencode_things::things(folder);
+    let run = run.iter().filter(|thing| thing.kind == Kind::Skill).count();
+    let (extras, _) = worktree::opencode_left_out(folder);
+    let extras = extras.saturating_sub(u32::try_from(run).unwrap_or(u32::MAX));
+    clean_copies::of(folder).left_out.saturating_add(extras)
+}
+
 /// The arguments that limit which settings Claude Code loads: none for a trusted project, else only the person's own.
 pub fn setting_sources(trusted: Option<bool>) -> Vec<String> {
     if trusted == Some(true) {
@@ -528,6 +538,12 @@ pub fn trust_notice(text: &str) -> Option<TrustNotice> {
             found: found.to_string(),
         })
     })
+}
+
+/// Whether the notice `text` is about new things in a trusted project ([`limited`]), so a window can offer the answers
+/// beside it.
+pub fn is_new_notice(text: &str) -> bool {
+    text.starts_with(NEW_NOTICE)
 }
 
 /// The variable that keeps OpenCode from loading the project's `opencode.json(c)` and `.opencode/` folders.

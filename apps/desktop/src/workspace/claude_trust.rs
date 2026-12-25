@@ -8,16 +8,19 @@
 //! answers is not held: that session starts with only the person's settings, and its transcript says why.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use futures::{channel::oneshot, future::join_all};
 
 use gpui_kit::*;
+use nexus_protocol::project_trust::ProjectTrust;
 use nexus_workbench::claude_trust::ClaudeTrust;
 use nexus_workbench::event::SessionAgent;
 use serde_json::{Value, json};
 
+use super::new_things::{ANSWER, OnAnswer, Place, READ};
 use super::overlay::OverlaySlot;
-use super::runs::Runs;
+use super::runs::{Runs, Source};
 use super::{View, Workspace};
 use crate::i18n::tr;
 
@@ -34,6 +37,8 @@ pub(super) struct Asks {
     pub(super) saving: HashSet<String>,
     /// Projects whose answer a session's trust notice asked for (`trust_notice_row.rs`): each is read once.
     pub(super) notice_reads: HashSet<String>,
+    /// What trusted projects would run by themselves, and the answers about it (`new_things.rs`).
+    pub(super) things: super::new_things::Things,
     /// The same project menu's Memory row: each project's shared memory choice (`project_memory_menu.rs`).
     pub(super) memory: super::project_memory_menu::MemoryMenu,
 }
@@ -251,6 +256,98 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    /// This computer's runner of the project. Asking another one would wake its machine for nothing.
+    fn things_runner(&self, place: &Place) -> Option<Runs> {
+        self.runs(&place.project)
+            .filter(|runs| matches!(runs.source(), Source::Local { .. }))
+    }
+
+    pub(super) fn read_things(&mut self, place: Place, cx: &mut Context<Self>) {
+        self.things_call(place.clone(), READ, place.args(), cx);
+    }
+
+    /// Whether the thing `id` may run there, and in every other copy of the repository.
+    pub(super) fn answer_thing(&mut self, place: Place, id: String, allow: bool, cx: &mut Context<Self>) {
+        let mut args = place.args();
+        args[if allow { "allow" } else { "keepOff" }] = json!([id]);
+        self.things_call(place, ANSWER, args, cx);
+    }
+
+    fn things_call(&mut self, place: Place, name: &'static str, args: Value, cx: &mut Context<Self>) {
+        let Some(runs) = self.things_runner(&place) else {
+            return;
+        };
+        if !self.claude_trust.things.busy.insert(place.clone()) {
+            return;
+        }
+        let answer = runs.call(name, args);
+        cx.spawn(async move |this, cx| {
+            let trust = match answer.await {
+                Ok(Ok(value)) => serde_json::from_value::<ProjectTrust>(value).map_err(|error| error.to_string()),
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err("The answer was lost.".into()),
+            };
+            this.update(cx, |this, cx| {
+                this.claude_trust.things.busy.remove(&place);
+                match trust {
+                    Ok(trust) => {
+                        this.claude_trust.things.read.insert(place, trust);
+                    }
+                    Err(error) if name == ANSWER => {
+                        this.composer.pass_note(error, cx);
+                        // The content can have changed: the person sees what is there now.
+                        this.read_things(place, cx);
+                    }
+                    Err(error) => eprintln!("nexus-desktop: the project's new settings were not read: {error}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// A session's notice about new things (`nexus_workbench::claude_trust::is_new_notice`), each with its answer.
+    pub(super) fn render_new_things_notice(
+        &self,
+        ix: usize,
+        notice: &str,
+        palette: crate::palette::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let place = self.code_session().map(|session| Place {
+            project: session.project_id.clone(),
+            session: Some(session.id.clone()),
+        });
+        let place = place.filter(|place| self.things_runner(place).is_some());
+        let things = &self.claude_trust.things;
+        let read = place.as_ref().and_then(|place| things.read.get(place));
+        if let Some(place) = place
+            .clone()
+            .filter(|place| read.is_none() && !things.asked.contains(place))
+        {
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if this.claude_trust.things.asked.insert(place.clone()) {
+                        this.read_things(place, cx);
+                    }
+                });
+            });
+        }
+        let answerable = place.zip(read).map(|(place, trust)| {
+            let enabled = !things.busy.contains(&place);
+            let this = cx.weak_entity();
+            let answer: OnAnswer = Rc::new(move |id, allow, _, cx| {
+                let place = place.clone();
+                let _ = this.update(cx, |this, cx| this.answer_thing(place, id, allow, cx));
+            });
+            (trust, enabled, answer)
+        });
+        super::new_things::card(ix, notice, answerable, palette)
     }
 
     fn project_trust_place(&self, id: &str) -> String {

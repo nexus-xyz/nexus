@@ -165,6 +165,7 @@ impl Client {
             name if name == ops::GetPullRequest::INFO.name => self.pull_request(call).await,
             name if name == ops::ListFolders::INFO.name => self.folders(call).await,
             name if name == ops::GetProjectSettings::INFO.name => self.project_settings(call).await,
+            name if name == ops::GetProjectTrust::INFO.name => nexus_task::boxed(|| self.project_trust(call)).await,
             name if name == ops::GetEngineSettings::INFO.name => self.engine_settings(call).await,
             name if name == ops::ListMcpServers::INFO.name => self.mcp_servers(call).await,
             name if super::schedules::CALLS.contains(&name) => self.schedules(call).await,
