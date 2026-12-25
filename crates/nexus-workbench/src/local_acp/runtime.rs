@@ -271,10 +271,14 @@ impl Processes {
             .cloned()
     }
 
-    /// Whether one of them works on a turn that holds the machine.
-    pub(crate) fn hold(&self) -> bool {
+    /// The sessions whose turn holds the machine.
+    pub(crate) fn holding(&self) -> Vec<String> {
         let state = self.state();
-        state.hold && state.running.values().any(|control| control.shown.works())
+        let working = state
+            .running
+            .values()
+            .filter(|control| state.hold && control.shown.works());
+        working.map(|control| control.session.clone()).collect()
     }
 
     fn stop_all(&self) -> Vec<Control> {
