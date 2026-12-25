@@ -84,7 +84,7 @@ windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse",
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { workspace = true, features = ["fs"] }
 # Dictation from a chosen microphone (`dictation.rs`): PipeWire's ALSA device opened with the source's name.
-alsa = "0.9"
+alsa = "0.10"
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
