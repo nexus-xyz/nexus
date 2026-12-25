@@ -285,9 +285,40 @@ pub const CODES: &[CodeInfo] = &[
         "The action needs the person to confirm.",
     ),
     code(
+        "shared_memory_off",
+        "invalid_request_error",
+        "Shared memory is off on this computer. Turn it on first.",
+    ),
+    code("note_not_found", "not_found", "No such note in shared memory."),
+    code(
+        "note_changed",
+        "invalid_request_error",
+        "The note changed after the person saw it. What is there now follows under `nexus`.",
+    ),
+    code(
         "action_not_found",
         "not_found",
         "This server offers no such app action.",
+    ),
+    code(
+        "custom_agent_not_found",
+        "not_found",
+        "The person has no such approved agent of their own.",
+    ),
+    code(
+        "custom_agent_exists",
+        "invalid_request_error",
+        "An approved agent has this name or this command already.",
+    ),
+    code(
+        "custom_agents_unavailable",
+        "invalid_request_error",
+        "The engine cannot run the person's own agents now. The message says why.",
+    ),
+    code(
+        "review_changed",
+        "invalid_request_error",
+        "This is not the last review of the proposal, or the proposal changed after it. Review it again.",
     ),
     code(
         "policy_locked",

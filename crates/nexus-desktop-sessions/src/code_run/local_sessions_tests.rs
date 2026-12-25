@@ -15,7 +15,7 @@ use nexus_workbench::{
 use super::*;
 use crate::code_run::{
     GpuiHost, GpuiMachine,
-    acp_runs::tests::{SessionFixture, wait_until},
+    acp_sessions::tests::{SessionFixture, wait_until},
 };
 
 #[path = "local_sessions_parity_tests.rs"]
@@ -96,7 +96,12 @@ impl Pair {
             Arc::new(move || service.load(Ordering::SeqCst))
         };
         let layer = LocalSessions::new(engine, Some(fixture.runner.clone()), keep_running);
-        assert!(fixture.runner.check_sidebar_admission(layer.keep_running.as_ref()));
+        assert!(
+            fixture
+                .runner
+                .adapter()
+                .check_sidebar_admission(layer.keep_running.as_ref())
+        );
         let builtin_identity = SessionIdentity::new(SessionAgent::Antigravity, None).unwrap();
         let custom_identity = SessionIdentity::Acp(fixture.approve("load", false).await);
         let builtin = layer
@@ -663,6 +668,7 @@ async fn switching_accounts_withdraws_the_custom_row() {
     switch.await.unwrap().unwrap();
     pair.fixture
         .runner
+        .adapter()
         .check_sidebar_admission(pair.layer.keep_running.as_ref());
     assert_ne!(pair.layer.sidebar_epoch(&scope).unwrap(), first);
     let rows = pair.layer.list().await.unwrap();
@@ -707,6 +713,7 @@ async fn switching_to_service_mode_withdraws_custom_sessions_from_the_retained_l
     assert!(
         pair.fixture
             .runner
+            .adapter()
             .check_sidebar_admission(pair.layer.keep_running.as_ref())
     );
     assert!(pair.layer.sidebar_epoch(&scope).is_none());
@@ -838,7 +845,7 @@ async fn the_custom_start_guard_is_rechecked_before_sending_the_prompt() {
             Some(current),
         )
         .await;
-    assert_eq!(result.unwrap_err(), EXPIRED);
+    assert_eq!(result.unwrap_err(), nexus_host::custom_agents::EXPIRED);
     let original = &pair.custom.summary.id;
     let rows = pair.fixture.runner.threads().await.unwrap();
     let rejected = rows.iter().find(|row| &row.id != original).unwrap();
