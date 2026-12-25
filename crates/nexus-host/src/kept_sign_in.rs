@@ -7,7 +7,8 @@
 //!   Only the engine writes it, so the entry is the engine's own on every system. No call of this module shows a dialog.
 //! - **One entry for each engine's folder and Gateway** ([`KeptSignIn::account`]).
 //! - **A small file in the engine's folder says which entry counts**, and has no secret. The engine clears it before it
-//!   deletes the entry. So a store that does not answer never brings an old account back.
+//!   deletes the entry. So a store that does not answer never brings an old account back. When the file cannot be
+//!   written, the deletion alone does the same. When both fail, the app hears it as an error.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -45,7 +46,7 @@ struct Which {
 pub(crate) enum NotDone {
     /// The engine did not take the account.
     Account(String),
-    /// The earlier sign-in is still the one of the next start. Nothing changed.
+    /// The next start may still use the earlier sign-in.
     StillKept(String),
 }
 
@@ -53,6 +54,15 @@ pub(crate) enum NotDone {
 struct Left {
     gateway: String,
     error: String,
+}
+
+impl Left {
+    fn said(self) -> String {
+        format!(
+            "Nexus no longer uses the earlier sign-in, but could not delete it from this computer. {}",
+            self.error
+        )
+    }
 }
 
 impl KeptSignIn {
@@ -120,12 +130,22 @@ impl KeptSignIn {
                 return Ok(None);
             }
         }
-        Ok(left.map(|left| {
-            format!(
-                "Nexus no longer uses the earlier sign-in, but could not delete it from this computer. {}",
-                left.error
-            )
-        }))
+        Ok(left.map(Left::said))
+    }
+
+    /// Signs out: `apply` ends the sign-in of this run, whatever the store answers. `Err`: the next start may still use
+    /// the kept one.
+    pub(crate) fn end(&self, apply: impl FnOnce() -> Result<(), String>) -> Result<Option<String>, NotDone> {
+        let _changes = self.changes.lock().unwrap_or_else(PoisonError::into_inner);
+        let left = self.forget();
+        apply().map_err(NotDone::Account)?;
+        let left = left.map_err(|error| {
+            NotDone::StillKept(format!(
+                "Nexus signed you out now, but could not remove the saved sign-in, so its engine may sign in again at \
+                 its next start. {error}"
+            ))
+        })?;
+        Ok(left.map(Left::said))
     }
 
     fn save(&self, gateway: &str, token: &str) -> Result<(), String> {
@@ -145,10 +165,12 @@ impl KeptSignIn {
         let Some(which) = self.which()? else {
             return Ok(None);
         };
-        if which.in_use {
-            self.say(&which.gateway, false)?;
-        }
+        let said = match which.in_use {
+            true => self.say(&which.gateway, false),
+            false => Ok(()),
+        };
         if let Err(error) = self.vault.delete_unasked(&self.account(&which.gateway)) {
+            said.map_err(|said| format!("{said} {error}"))?;
             return Ok(Some(Left {
                 gateway: which.gateway,
                 error,

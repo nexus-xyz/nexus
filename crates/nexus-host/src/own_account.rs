@@ -53,7 +53,7 @@ pub trait Source: Send + Sync {
     /// `saved` as the app's hello hands it over, for the organization Gateway named (`GET /v1/tenants/me`). None when
     /// this computer's policy does not allow that organization.
     fn sign_in(&self, saved: &Saved, org: &Org) -> Option<SignInBody>;
-    /// Gateway said that `saved` is no longer good (401). A refusal for another reason (403) can pass.
+    /// Gateway said that it does not know the token of `saved` ([`token_ended`]). Every other refusal can pass.
     fn ended(&self, _saved: &Saved) {}
     /// Whether this computer's policy lets the service keep whose the sign-in is ([`Memory`]).
     fn may_remember(&self) -> bool {
@@ -353,6 +353,12 @@ fn refused(error: &Error) -> bool {
     matches!(error, Error::Core(error) if matches!(error.status, 401 | 403))
 }
 
+/// Whether Gateway itself answered that the token signs no one in. A 401 without its code can come from something in
+/// between, such as a proxy that asks for a sign-in of its own.
+fn token_ended(error: &Error) -> bool {
+    matches!(error, Error::Core(error) if error.status == 401 && error.code.as_deref() == Some("invalid_credential"))
+}
+
 /// Why the service cannot sign in with what is saved. `ended`: the sign-in itself is over.
 struct Refused {
     ended: bool,
@@ -385,7 +391,7 @@ async fn organization(server: &Server, saved: &Saved, once: bool) -> Result<Opti
             }
             Err(error) if refused(&error) => {
                 return Err(Refused {
-                    ended: matches!(error, Error::Core(error) if error.status == 401),
+                    ended: token_ended(&error),
                     why: "Gateway refused it. Sign in again in Nexus.".into(),
                 });
             }

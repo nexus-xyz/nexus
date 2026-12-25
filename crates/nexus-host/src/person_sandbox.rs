@@ -52,7 +52,11 @@ fn places(options: &Options, home: Option<PathBuf>) -> Places {
     let env = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let mut files = Vec::new();
     if cfg!(unix) {
-        files.extend([options.paths().token(), options.socket.clone()]);
+        files.extend([
+            options.paths().token(),
+            options.paths().kept_sign_in(),
+            options.socket.clone(),
+        ]);
         if let Some(data) = accounts::desktop_data_dir(home.as_deref(), &env) {
             files.extend(desktop_service_files(&data));
         }
@@ -109,7 +113,7 @@ mod tests {
         // Linux keeps the values of the person's MCP servers beside the settings.
         closed.extend(cfg!(target_os = "linux").then(|| at("config")));
         assert_eq!(places.closed, closed);
-        for file in [options.paths().token(), at("s.sock")] {
+        for file in [options.paths().token(), options.paths().kept_sign_in(), at("s.sock")] {
             assert_eq!(places.files.contains(&file), cfg!(unix), "{}", file.display());
         }
     }

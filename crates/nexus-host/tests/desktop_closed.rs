@@ -16,6 +16,7 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -415,6 +416,83 @@ async fn a_plain_client_works_with_the_sign_in_that_the_engine_kept() {
     assert_eq!(local.stop().await, Ok(true));
     assert_eq!(files_with(&local.data, SAVED_TOKEN), Vec::<PathBuf>::new());
     a_plain_client_works(root, gateway, local).await;
+}
+
+/// What an agent reaches of the kept sign-in, in the agent sandbox and with it off. The token opens the engine's calls,
+/// so an agent without it neither signs the engine in nor out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engines_token() {
+    for sandbox in ["off", "on"] {
+        let root = common::root(&format!("closed-reach-{sandbox}"));
+        let gateway = Gateway::start().await;
+        let mut local = service(&root, &gateway.url, Duration::from_secs(600));
+        let _ends = Ends(local.clone(), root.clone());
+        let saved = root.join("saved");
+        local.program = env!("CARGO_BIN_EXE_nexus-host").into();
+        let settings = saved.join("settings.json").display().to_string();
+        local.command = ["local", "--settings", &settings].map(String::from).into();
+        std::fs::remove_file(saved.join("vault.json")).expect("this app saved no sign-in");
+        let reached = root.join("reached");
+        // The kept entry is in this file on Linux only. A Mac has it in the Keychain.
+        let files = [
+            local.data.join("token"),
+            local.data.join("kept-sign-in.json"),
+            saved.join("vault.json"),
+        ];
+        let files = &files[..if cfg!(target_os = "linux") { 3 } else { 2 }];
+        // The engine starts the agent's program more than once. Each start says what it could read.
+        let looks: String = files
+            .iter()
+            .map(|file| {
+                let (file, reached) = (file.display(), reached.display());
+                format!("[ -n \"$(cat '{file}')\" ] && echo '{file}' >> '{reached}'\n")
+            })
+            .collect();
+        let agent = env!("CARGO_BIN_EXE_fake-claude");
+        let script = format!("echo started >> '{}'\n{looks}exec '{agent}' \"$@\"", reached.display());
+        program(&root, "agent", &script);
+        local.env.retain(|(name, _)| name != "NEXUS_CLAUDE_BIN");
+        local.env.extend([
+            (
+                "NEXUS_CLAUDE_BIN".into(),
+                root.join("bin").join("agent").display().to_string(),
+            ),
+            ("NEXUS_DESKTOP_KEYCHAIN".into(), "file".into()),
+            ("NEXUS_DESKTOP_AGENT_SANDBOX".into(), sandbox.into()),
+        ]);
+        let sign_in = json!({"gateway": gateway.url, "token": SAVED_TOKEN, "org": "acme", "keep": true});
+        assert_eq!(call_v2(&local, "signInEngine", sign_in).await["ok"], json!({}));
+
+        let cli = plain_client(&local).await;
+        let path = json!({ "path": root.join("repo") });
+        let project = cli.call("wb_project_add", path).await.expect("project");
+        let start = json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "hello", "images": [], "worktree": null,
+        });
+        let session = cli.call("wb_thread_create", start).await.expect("a session")["id"].clone();
+        let end = eventually("the turn's end", Duration::from_secs(20), async || {
+            let args = json!({ "threadId": session, "afterSeq": 0 });
+            let events = cli.call("wb_thread_events", args).await.ok()?;
+            let ends = |event: &&Value| event["event"]["kind"] == "turnEnd";
+            events.as_array()?.iter().find(ends).cloned()
+        })
+        .await;
+        cli.close();
+        let reached = std::fs::read_to_string(&reached).unwrap_or_default();
+        // A Linux computer may have no working bubblewrap. Then the agent does not start.
+        if sandbox == "on" && cfg!(target_os = "linux") && end["event"]["status"] != "completed" {
+            assert_eq!(reached, "", "{end}");
+            eprintln!("Sandbox part skipped: this computer cannot start the sandbox.");
+            continue;
+        }
+        assert_eq!(end["event"]["status"], "completed", "{end}");
+        let reached: BTreeSet<&str> = reached.lines().collect();
+        let files = files.iter().filter(|_| sandbox == "off");
+        let files: Vec<String> = files.map(|file| file.display().to_string()).collect();
+        let expected = files.iter().map(String::as_str).chain(["started"]).collect();
+        assert_eq!(reached, expected, "sandbox {sandbox}");
+    }
 }
 
 async fn a_plain_client_works(root: PathBuf, gateway: Gateway, local: LocalService) {

@@ -152,6 +152,19 @@ async fn an_app_asks_the_engine_to_keep_the_sign_in_and_signs_it_out() {
     assert!(!kept.is_kept() && host.client().is_some());
 }
 
+#[tokio::test]
+async fn a_sign_out_ends_the_account_at_once_also_when_the_kept_one_stays() {
+    let (server, _kept, data) = keeps();
+    let host = server.local.clone().expect("the service");
+    let app = client(&server, Peer::Local);
+    assert_eq!(app.answer(sign_in("nxc_first", "acme")).await, Ok(Default::default()));
+    // Nothing can read or replace it.
+    std::fs::create_dir(data.path().join("kept.json")).expect("a folder in its place");
+    let error = app.answer(sign_out()).await.expect_err("it is said");
+    assert!(error.message.contains("signed you out now"), "{}", error.message);
+    assert!(host.client().is_none());
+}
+
 /// The person's other devices come through Gateway. An agent has no token of the engine.
 #[tokio::test]
 async fn no_other_device_keeps_or_ends_the_sign_in() {

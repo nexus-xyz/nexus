@@ -76,6 +76,9 @@ fn two_engines_on_a_computer_keep_their_own() {
     assert_eq!(one.next(), is(GATEWAY, "nxc_one"));
     two.signs_in(None);
     assert_eq!((one.next(), two.next()), (is(GATEWAY, "nxc_one"), None));
+    // The file of the first one, in the folder of the second.
+    std::fs::copy(one.file(), two.file()).expect("copy");
+    assert_eq!(two.next(), None);
 }
 
 /// A damaged file stands for a store that does not answer.
@@ -115,6 +118,37 @@ fn a_sign_in_stops_when_the_earlier_one_would_come_back() {
     std::fs::create_dir(engine.file()).expect("a folder in its place");
     let stopped = engine.starts().change(None, || panic!("the account changed"));
     assert!(matches!(stopped, Err(NotDone::StillKept(_))), "{stopped:?}");
+}
+
+/// The folder takes no change, so the small file still names the entry.
+#[cfg(unix)]
+#[test]
+fn a_sign_out_holds_when_the_file_or_the_store_takes_it_and_says_when_neither_does() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let folder = tempfile::tempdir().expect("a folder");
+    let store = folder.path().join("vault.json");
+    let engine = Engine::with(Vault::File(store.clone()));
+    let locked = |on: bool| {
+        let mode = std::fs::Permissions::from_mode(if on { 0o500 } else { 0o700 });
+        std::fs::set_permissions(engine.data.path(), mode).expect("the folder's rights");
+    };
+    engine.signs_in(Some((GATEWAY, "nxc_first")));
+    locked(true);
+    assert_eq!(engine.starts().end(|| Ok(())), Ok(None));
+    assert_eq!(engine.next(), None);
+    locked(false);
+
+    engine.signs_in(Some((GATEWAY, "nxc_second")));
+    locked(true);
+    std::fs::write(&store, "damaged").expect("write");
+    let mut ended = false;
+    let said = engine.starts().end(|| {
+        ended = true;
+        Ok(())
+    });
+    locked(false);
+    assert!(ended, "the account of this run ends at once");
+    assert!(matches!(said, Err(NotDone::StillKept(_))), "{said:?}");
 }
 
 #[test]

@@ -65,7 +65,7 @@ impl Client {
                 .as_ref()
                 .and_then(|host| host.own_account().kept().cloned());
             match kept {
-                Some(kept) => kept.change(None, || server.sign_out_account()).map_err(not_done),
+                Some(kept) => kept.end(|| server.sign_out_account()).map_err(not_done),
                 None => Ok(None),
             }
         });
