@@ -35,6 +35,32 @@ pub enum Lock {
     IfPossible,
 }
 
+/// The settings at one path, for a process that shares them with the app: its background service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsFile {
+    pub path: PathBuf,
+}
+
+impl SettingsFile {
+    /// The saved settings; the defaults when there are none, or when the file does not read.
+    pub fn load(&self) -> Settings {
+        crate::settings::load(&self.path)
+    }
+
+    /// [`change`], never without the lock: the app is connected too.
+    pub fn change<T>(&self, change: impl FnOnce(&mut Settings) -> Result<T, String>) -> Result<(Settings, T), String> {
+        self::change(&self.path, Lock::Needed, change)
+    }
+
+    /// [`change_with_rollback`], never without the lock.
+    pub fn change_with_rollback<T, F: FnOnce() -> Result<(), String>>(
+        &self,
+        change: impl FnOnce(&mut Settings) -> Result<(T, F), String>,
+    ) -> Result<(Settings, T), String> {
+        self::change_with_rollback(&self.path, Lock::Needed, change)
+    }
+}
+
 /// Changes the settings at `path`. `change` checks its input first, and refuses with a reason for the person: then
 /// nothing is saved. Answers the settings as saved, and what `change` answered.
 pub fn change<T>(

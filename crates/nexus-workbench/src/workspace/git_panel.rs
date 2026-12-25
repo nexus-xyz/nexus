@@ -106,7 +106,9 @@ impl Workbench {
     /// Runs one action, in the repository `repo` when there is one, then answers the state after it.
     pub async fn run_session_git(&self, session: &str, repo: Option<&str>, action: GitAction) -> Found<SessionGit> {
         let folder = repo_folder(&self.session_folder(session)?, repo)?;
-        if !git::in_repo(&folder) {
+        let within = folder.clone();
+        let in_repo = nexus_task::spawn_blocking(move || git::in_repo(&within));
+        if !in_repo.await.map_err(|error| Problem::failed(error.to_string()))? {
             return Err(git_failed("The session's folder has no git repository."));
         }
         let done = match action {

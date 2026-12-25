@@ -7,6 +7,7 @@ use std::sync::Arc;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use nexus_client::local_agents;
+use nexus_desktop_core::settings_file::SettingsFile;
 use nexus_workbench::agent_login::{self, Event, Runner};
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::harness::{PlanDepth, PlanProbe, harness};
@@ -15,7 +16,6 @@ use nexus_workbench::process::Shell;
 use nexus_workbench::{accounts, plans, usage};
 
 use super::{Ask, Login, Programs, Reading};
-use crate::pull_watch::WatchSettings;
 use crate::server::Server;
 
 pub(super) struct Machine;
@@ -88,8 +88,8 @@ impl Programs for Machine {
         runtime()?.block_on(plans::codex_reset(program, env, dir, attempt))
     }
 
-    fn settings(&self) -> Option<Arc<dyn WatchSettings>> {
-        crate::local::watch_settings()
+    fn settings(&self) -> Option<SettingsFile> {
+        crate::local::settings().cloned()
     }
 
     fn has_browser(&self, server: &Server) -> bool {

@@ -1920,7 +1920,7 @@ fn errors(events: &[StoredEvent]) -> Vec<(&str, Option<&str>)> {
     events
         .iter()
         .filter_map(|e| match &e.event {
-            WbEvent::Error { text, detail } => Some((text.as_str(), detail.as_deref())),
+            WbEvent::Error { text, detail, .. } => Some((text.as_str(), detail.as_deref())),
             _ => None,
         })
         .collect()

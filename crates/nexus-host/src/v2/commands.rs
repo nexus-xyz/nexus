@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, read};
-use super::{agent_work, agents, extras, project_settings, projects, pull_requests};
+use super::{agent_work, agents, custom_agents, extras, project_settings, projects, pull_requests, schedules};
 use crate::server::Peer;
 
 /// The operations this host offers that change something.
@@ -58,10 +58,19 @@ const OFFERED: &[&str] = &[
     ops::CloseTerminal::INFO.name,
     ops::RunAppAction::INFO.name,
     ops::UndoAppAction::INFO.name,
+    ops::UpdateEngineSettings::INFO.name,
+    ops::ChangeMcpServer::INFO.name,
 ];
 
 /// The app actions. They name no session.
 const ACTIONS: &[&str] = &[ops::RunAppAction::INFO.name, ops::UndoAppAction::INFO.name];
+
+/// Each makes a session.
+const STARTS: &[&str] = &[
+    ops::CreateSession::INFO.name,
+    ops::StartFromSession::INFO.name,
+    ops::StartCustomAgent::INFO.name,
+];
 
 /// The person's part in what a session's agent asks of the app.
 const REQUESTS: &[&str] = &[ops::AnswerSessionRequest::INFO.name, ops::UndoSessionAction::INFO.name];
@@ -109,7 +118,9 @@ pub(super) fn is_command(name: &str) -> bool {
         agent_work::COMMANDS,
         pull_requests::COMMANDS,
         project_settings::COMMANDS,
+        schedules::COMMANDS,
         agents::COMMANDS,
+        custom_agents::COMMANDS,
         projects::COMMANDS,
     ]
     .iter()
@@ -128,11 +139,16 @@ fn lane(call: &Call) -> String {
     let field = |name: &str| call.args.get(name).and_then(Value::as_str).unwrap_or_default();
     if call.call == ops::UploadAttachment::INFO.name {
         format!("upload\n{}\n{}", field("session"), field("upload"))
-    } else if [ops::CreateSession::INFO.name, ops::StartFromSession::INFO.name].contains(&call.call.as_str()) {
+    } else if STARTS.contains(&call.call.as_str()) {
         // The new session waits for no other, so a stop of the one it comes from never waits behind it.
         format!("new\n{}", field("idempotencyKey"))
     } else if call.call == ops::AddProject::INFO.name || project_settings::COMMANDS.contains(&call.call.as_str()) {
         "projects".to_owned()
+    } else if call.call == ops::RunSchedule::INFO.name {
+        // It waits for a session to start, and a change that stops a schedule never waits behind it.
+        format!("new\n{}", field("idempotencyKey"))
+    } else if schedules::COMMANDS.contains(&call.call.as_str()) {
+        "schedules".to_owned()
     } else if projects::COMMANDS.contains(&call.call.as_str()) {
         "clones".to_owned()
     } else if call.call == ops::SetProjectCommands::INFO.name {
@@ -140,9 +156,13 @@ fn lane(call: &Call) -> String {
         "project commands".to_owned()
     } else if ACTIONS.contains(&call.call.as_str()) {
         "actions".to_owned()
+    } else if [ops::UpdateEngineSettings::INFO.name, ops::ChangeMcpServer::INFO.name].contains(&call.call.as_str()) {
+        "settings".to_owned()
     } else if agents::COMMANDS.contains(&call.call.as_str()) {
         // A cancel names its sign-in alone, so it never waits behind a slow change of the agent.
         format!("agent\n{}\n{}", field("agent"), field("signIn"))
+    } else if custom_agents::COMMANDS.contains(&call.call.as_str()) {
+        "custom agents".to_owned()
     } else if REQUESTS.contains(&call.call.as_str()) {
         // So an answer never waits behind a message that starts the agent.
         format!("request\n{}", field("session"))
@@ -383,10 +403,13 @@ fn key(call: &Call) -> Answer<String> {
     }
 }
 
-/// An app corrects a call that got `invalid_request`, and tries again after a fault of the host's: both run anew with
-/// the same key.
+/// An app corrects a call that got `invalid_request`, and tries again after a fault of the host's, or once the person's
+/// own agents can run: each runs anew with the same key.
 fn is_first_answer(error: &ErrorObject) -> bool {
-    !matches!(error.code.as_str(), "invalid_request" | "server_error")
+    !matches!(
+        error.code.as_str(),
+        "invalid_request" | "server_error" | "custom_agents_unavailable"
+    )
 }
 
 /// An answer as the store keeps it.
@@ -412,11 +435,20 @@ impl Client {
             // Before the key: this refusal is no answer to keep.
             self.offers_actions(&call.call)?;
         }
+        if call.call == ops::UpdateEngineSettings::INFO.name {
+            self.settings_here(&call.call)?;
+        }
+        if call.call == ops::ChangeMcpServer::INFO.name {
+            self.servers_here(&call.call)?;
+        }
         if agents::COMMANDS.contains(&call.call.as_str()) && !agents::offered(&self.server, self.peer) {
             return Err(ErrorObject::new(
                 "unknown_call",
                 format!("This Nexus host does not offer {} here.", call.call),
             ));
+        }
+        if custom_agents::COMMANDS.contains(&call.call.as_str()) {
+            self.custom_agents(&call.call)?;
         }
         let key = key(&call)?;
         if !QUIET.contains(&call.call.as_str()) {
@@ -425,6 +457,9 @@ impl Client {
         }
         let (name, mut args) = (call.call.clone(), call.args.clone());
         args.remove("idempotencyKey");
+        if name == ops::ChangeMcpServer::INFO.name {
+            super::mcp_servers::without_values(&mut args);
+        }
         let run = async {
             let answer = self.run(call).await;
             let keep = answer.as_ref().err().is_none_or(is_first_answer);
@@ -468,7 +503,9 @@ impl Client {
         match call.call.as_str() {
             name if name == ops::CreateSession::INFO.name => {
                 let args = args::<ops::CreateSession>(call.args)?;
-                let Started { session, start, turn } = api.create_session(args).await.map_err(not_started)?;
+                let (typed, key) = (&self.server.hub.typed, args.idempotency_key.clone());
+                let started = typed.run(&key, self.typed_here(), api.create_session(args)).await;
+                let Started { session, start, turn } = started.map_err(not_started)?;
                 let RowAnswer { row } = self.row(session).await?;
                 ok::<ops::CreateSession>(&CreateSessionAnswer { row, start, turn })
             }
@@ -491,7 +528,8 @@ impl Client {
                 let args: SendSessionMessageArgs = args::<ops::SendSessionMessage>(call.args)?;
                 self.held(&args.session).await?;
                 let typed = &self.server.hub.typed;
-                let sent = typed.run(&args.idempotency_key, api.send_session_message(&args)).await;
+                let sends = api.send_session_message(&args);
+                let sent = typed.run(&args.idempotency_key, self.typed_here(), sends).await;
                 ok::<ops::SendSessionMessage>(&sent.map_err(refused)?)
             }
             name if name == ops::ChangeQueuedMessage::INFO.name => {
@@ -499,7 +537,7 @@ impl Client {
                 self.held(&args.session).await?;
                 let (typed, key) = (&self.server.hub.typed, args.idempotency_key.clone());
                 typed
-                    .run(&key, api.change_queued_message(args))
+                    .run(&key, self.typed_here(), api.change_queued_message(args))
                     .await
                     .map_err(refused)?;
                 ok::<ops::ChangeQueuedMessage>(&done)
@@ -613,10 +651,14 @@ impl Client {
             name if pull_requests::COMMANDS.contains(&name) => self.change_pull_request(call).await,
             name if projects::COMMANDS.contains(&name) => self.clone_project(call).await,
             name if project_settings::COMMANDS.contains(&name) => self.change_project(call).await,
+            name if custom_agents::COMMANDS.contains(&name) => self.change_custom_agents(call).await,
+            name if schedules::COMMANDS.contains(&name) => self.change_schedules(call).await,
             name if agents::COMMANDS.contains(&name) => self.change_agents(call).await,
             name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
             name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,
             name if name == ops::UndoAppAction::INFO.name => self.undo_action(call).await,
+            name if name == ops::UpdateEngineSettings::INFO.name => self.change_engine_settings(call).await,
+            name if name == ops::ChangeMcpServer::INFO.name => self.change_mcp_server(call).await,
             name => Err(ErrorObject::new(
                 "unknown_call",
                 format!("This Nexus host does not offer {name}."),

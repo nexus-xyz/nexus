@@ -141,13 +141,15 @@ fn wrong(param: &str, message: impl Into<String>) -> ErrorObject {
 }
 
 impl Held {
+    pub(super) fn installed(&self) -> bool {
+        self.install
+            .as_ref()
+            .is_some_and(|install| install.state == InstallState::Installed)
+    }
+
     /// What this host can do for `agent` now. `settings`: it may change the person's settings.
     pub(super) fn can(&self, server: &Server, agent: SessionAgent, settings: bool) -> Vec<AgentAbility> {
-        let installed = self
-            .install
-            .as_ref()
-            .is_some_and(|install| install.state == InstallState::Installed);
-        let Some(way) = way(agent).filter(|_| installed) else {
+        let Some(way) = way(agent).filter(|_| self.installed()) else {
             return Vec::new();
         };
         let mut can = vec![AgentAbility::SignIn, AgentAbility::SignOut];
@@ -362,13 +364,16 @@ impl Agents {
     }
 
     /// Changes the person's settings, and the running sessions' workbench with them. Nothing on a host without them.
-    async fn settle(&self, server: &Arc<Server>, mut change: impl FnMut(&mut Settings) + Send + 'static) -> Answer<()> {
+    async fn settle(&self, server: &Arc<Server>, change: impl FnOnce(&mut Settings) + Send + 'static) -> Answer<()> {
         let Some(settings) = self.programs.settings() else {
             return Ok(());
         };
         let workbench = server.api.workbench().clone();
         let saved = nexus_task::spawn_blocking(move || {
-            let saved = settings.update(&mut change)?;
+            let (saved, ()) = settings.change(|settings| {
+                change(settings);
+                Ok(())
+            })?;
             workbench.apply_account_choices(&saved.account_choices());
             Ok::<_, String>(())
         });

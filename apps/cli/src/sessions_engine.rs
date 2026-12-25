@@ -60,8 +60,12 @@ const START: Duration = Duration::from_secs(120);
 const ANSWER: Duration = Duration::from_secs(30);
 const LIST_LIMIT: u64 = 50;
 
-/// Runs the engine when `argv` asks for it, until it stops. None: an ordinary command.
+/// Runs the engine when `argv` asks for it, until it stops, or an agent of that engine in the Windows sandbox. None: an
+/// ordinary command.
 pub fn serve(argv: &[String]) -> Option<i32> {
+    if let Some(code) = nexus_host::agent_sandbox::launcher() {
+        return Some(code);
+    }
     let (first, flags) = argv.split_first()?;
     (first == SERVE).then(|| nexus_host::local::main(flags))
 }

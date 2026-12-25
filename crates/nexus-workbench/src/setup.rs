@@ -461,7 +461,14 @@ impl Workbench {
                 .await
             {
                 crate::start_timing::failed();
-                let _ = wb.append(&thread_id, WbEvent::Error { text, detail: None });
+                let _ = wb.append(
+                    &thread_id,
+                    WbEvent::Error {
+                        text,
+                        detail: None,
+                        code: None,
+                    },
+                );
             }
         };
         nexus_task::spawn(async move {
