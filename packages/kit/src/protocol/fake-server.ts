@@ -4,6 +4,7 @@
 import type { Json, JsonObject, Received, Setup, SetupSchedule, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { changeAgentWork, readAgentWork } from "./fake-agent-work";
 import { draftText, gitIdentity } from "./fake-git-setup";
+import { ownWorktrees } from "./fake-own-worktrees";
 import { FakeEngineSettings } from "./fake-engine-settings";
 import { FakeAgents, ownComputer } from "./fake-agents";
 import { FakeCustomAgents } from "./fake-custom-agents";
@@ -67,6 +68,7 @@ const INTERNAL = new Set([
   "getProjectSettings",
   "updateProject",
   "removeProject",
+  "ownSessionWorktrees",
   "getEngineSettings",
   "updateEngineSettings",
   "listMcpServers",
@@ -169,6 +171,7 @@ const CHANGES_STATE = new Set([
   "changeMachine",
   "updateProject",
   "removeProject",
+  "ownSessionWorktrees",
   "updateEngineSettings",
   "changeMcpServer",
   "addSchedule",
@@ -271,6 +274,7 @@ const REQUIRED: Record<string, string[]> = {
   getProjectSettings: ["project"],
   updateProject: ["project"],
   removeProject: ["project"],
+  ownSessionWorktrees: ["otherData", "sessions"],
   getEngineSettings: [],
   updateEngineSettings: [],
   listMcpServers: [],
@@ -821,7 +825,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch", "gitSetup", "terminalList", "commitFiles", "cancelStart"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "ownWorktrees", "pullRequestWatch", "gitSetup", "terminalList", "commitFiles", "cancelStart"],
       limits: this.limits,
       now: this.now(),
     };
@@ -1148,6 +1152,7 @@ export class FakeServer implements Target {
       this.schedules.without(args.project);
       return removed;
     }
+    if (name === "ownSessionWorktrees") return ownWorktrees(args, (session) => this.sessions.has(session));
     if (name === "addSchedule") return this.schedules.add(args);
     if (name === "updateSchedule") return this.schedules.update(args);
     if (name === "deleteSchedule") return this.schedules.remove(args);

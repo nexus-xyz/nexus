@@ -2833,6 +2833,7 @@ mod tests {
             base: "origin/main".into(),
             removed: false,
             borrowed: false,
+            was: None,
             pull_request: Some("https://github.com/o/r/pull/1".into()),
             pull_requests: Vec::new(),
             created_pull_requests: vec!["https://github.com/o/r/pull/1".into()],

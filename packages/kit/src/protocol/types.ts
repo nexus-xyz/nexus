@@ -880,7 +880,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "ownWorktrees" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1182,6 +1182,13 @@ export type LastTurn = {
   state: TurnState;
   /** Why a failed turn failed, in words for a person. Absent: the agent did not say. */
   error?: string | null;
+};
+
+export type LeftToTheOther = {
+  session: string;
+  what: OtherAppsPart;
+  /** Why, in words for a log. */
+  reason: string;
 };
 
 /** A turn that the person's plan stopped at its usage limit. */
@@ -1850,6 +1857,25 @@ export type Org = {
   name: string;
   /** Its handle in addresses, when it has one. */
   handle?: string | null;
+};
+
+export type OtherAppsPart = "folder" | "savedPoints" | (string & {});
+
+export type OwnSessionWorktreesAnswer = {
+  /** The sessions whose worktree is their own now, also the ones where it was before. */
+  owned: string[];
+  /** What stays the other app's. A session can be here for its saved points, and in `owned` for its folder. */
+  left: LeftToTheOther[];
+};
+
+export type OwnSessionWorktreesArgs = {
+  /**
+   * The whole path of the data folder of the app that made the folders. That app must not run, nor its background
+   * service.
+   */
+  otherData: string;
+  sessions: SessionToOwn[];
+  idempotencyKey: string;
 };
 
 /** The person a connection acts for. */
@@ -3023,6 +3049,15 @@ export type SessionState = "starting" | "running" | "stopped" | "failed" | (stri
 
 export type SessionStatus = "idle" | "starting" | "running" | "waiting" | "interrupted" | "failed" | (string & {});
 
+export type SessionToOwn = {
+  session: string;
+  /**
+   * The id that the same session has in the other app, when it is not the same one. A later delete of the session then
+   * also deletes the saved points under that id.
+   */
+  was?: string | null;
+};
+
 /** One tool the session's agent can call. */
 export type SessionTool = {
   name: string;
@@ -3912,6 +3947,8 @@ export interface Operations {
 
   removeProject: { args: RemoveProjectArgs; answer: Empty };
 
+  ownSessionWorktrees: { args: OwnSessionWorktreesArgs; answer: OwnSessionWorktreesAnswer };
+
   getEngineSettings: { args: Empty; answer: EngineSettings };
 
   updateEngineSettings: { args: UpdateEngineSettingsArgs; answer: EngineSettings };
@@ -4292,6 +4329,17 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "projectSettings",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "ownSessionWorktrees",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "ownWorktrees",
     "idempotencyKey": true,
     "pushes": []
   },
@@ -5859,6 +5907,11 @@ export const ERROR_CODES = [
     "code": "draft_failed",
     "type": "server_error",
     "meaning": "The model wrote no text. The message says why, for the person."
+  },
+  {
+    "code": "other_app_running",
+    "type": "invalid_request_error",
+    "meaning": "The other app, or its background service, still runs. Nothing changed. Close it, then call again."
   },
   {
     "code": "watch_elsewhere",

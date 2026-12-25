@@ -52,6 +52,9 @@ mod mcp_servers_tests;
 mod own_sessions;
 #[cfg(all(test, target_os = "linux"))]
 mod own_sessions_tests;
+mod own_worktrees;
+#[cfg(test)]
+mod own_worktrees_tests;
 #[cfg(test)]
 mod played_folder;
 mod project_settings;
@@ -292,6 +295,9 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     }
     if mcp_servers::offered(server, peer).is_some() {
         ours.features.push(Feature::McpServers);
+    }
+    if own_worktrees::offered(server, peer) {
+        ours.features.push(Feature::OwnWorktrees);
     }
     if agents::offered(server, peer) {
         ours.features.push(Feature::AgentAccounts);

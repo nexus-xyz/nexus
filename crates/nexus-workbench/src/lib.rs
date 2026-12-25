@@ -4363,6 +4363,7 @@ impl Workbench {
                 base,
                 removed: false,
                 borrowed: false,
+                was: None,
                 pull_request: None,
                 pull_requests: Vec::new(),
                 created_pull_requests: Vec::new(),
@@ -4404,6 +4405,7 @@ impl Workbench {
                 base: format!("origin/{}", review.base),
                 removed: false,
                 borrowed: false,
+                was: None,
                 pull_request: None,
                 pull_requests: Vec::new(),
                 created_pull_requests: Vec::new(),
@@ -4430,6 +4432,9 @@ impl Workbench {
             .ok_or_else(|| "This session has no worktree to remove.".to_string())?;
         if worktree.borrowed {
             return Err("Another app made this session's worktree, so Nexus doesn't remove it.".into());
+        }
+        if workspace::borrower(self, thread_id, Path::new(&worktree.path))?.is_some() {
+            return Err("Another session works in this worktree. Delete that session first.".into());
         }
         if self.is_live(thread_id) {
             return Err("Stop the session's agent first.".into());
@@ -4515,6 +4520,12 @@ impl Workbench {
             .as_ref()
             .filter(|worktree| worktree.is_own())
             .map(|worktree| PathBuf::from(&worktree.path));
+        // Another session borrows it: the folder and its branch stay for that one.
+        let shared = match &known_worktree {
+            Some(dir) => workspace::borrower(self, thread_id, dir)?.is_some(),
+            None => false,
+        };
+        let known_worktree = known_worktree.filter(|_| !shared);
         // A folder git no longer reads as a worktree has nothing to check: an earlier delete removed what it could.
         if !discard_uncommitted && let Some(dir) = known_worktree.clone().filter(|dir| git::is_worktree(dir)) {
             nexus_task::spawn_blocking(move || git::would_lose_work(&dir))
@@ -4536,13 +4547,20 @@ impl Workbench {
         // Without its project the repository is unknown: the session goes, any refs or worktree stay behind.
         let mut left = Vec::new();
         if let Some(project) = project {
-            let prefix = checkpoint_prefix(thread_id);
+            let was = worktree.as_ref().and_then(|worktree| worktree.was.as_deref());
+            let prefixes: Vec<String> = [thread_id].into_iter().chain(was).map(checkpoint_prefix).collect();
             left = nexus_task::spawn_blocking(move || -> Result<Vec<String>> {
                 let repo = &match &worktree {
                     Some(worktree) => worktree_repo(Path::new(&project.path), Path::new(&worktree.path)),
                     None => PathBuf::from(&project.path),
                 };
                 let mut left = Vec::new();
+                if let Some(worktree) = worktree.as_ref().filter(|_| shared) {
+                    let path = &worktree.path;
+                    left.push(format!(
+                        "Its folder {path} is still there: another session works in it."
+                    ));
+                }
                 if let Some(dir) = known_worktree {
                     // Checks again: the agent may have written more before it stopped.
                     if !discard_uncommitted && git::is_worktree(&dir) {
@@ -4568,13 +4586,15 @@ impl Workbench {
                     return Ok(left);
                 }
                 if !discard_uncommitted
-                    && let Some(worktree) = worktree.filter(|worktree| !worktree.borrowed)
+                    && let Some(worktree) = worktree.filter(|worktree| !worktree.borrowed && !shared)
                     && let Err(error) = git::delete_branch_if_safe(repo, &worktree.branch)
                 {
                     left.push(format!("Its branch {} is still there ({error}).", worktree.branch));
                 }
-                if let Err(error) = git::drop_refs(repo, &prefix) {
-                    left.push(format!("Its checkpoints are still in the repository ({error})."));
+                for prefix in prefixes {
+                    if let Err(error) = git::drop_refs(repo, &prefix) {
+                        left.push(format!("Its checkpoints are still in the repository ({error})."));
+                    }
                 }
                 Ok(left)
             })
@@ -4734,6 +4754,7 @@ impl Workbench {
                 base,
                 removed: false,
                 borrowed: false,
+                was: None,
                 pull_request: None,
                 pull_requests: Vec::new(),
                 created_pull_requests: Vec::new(),

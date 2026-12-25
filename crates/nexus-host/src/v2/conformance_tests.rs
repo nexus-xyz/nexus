@@ -753,6 +753,9 @@ fn the_host_plays_every_scenario_it_offers() {
                 host.signs_out();
                 host.keeps_servers();
             }
+            if scenario.name == "own-worktrees" {
+                host.signs_out();
+            }
             if scenario.name == "schedules" {
                 host.install_claude();
             }

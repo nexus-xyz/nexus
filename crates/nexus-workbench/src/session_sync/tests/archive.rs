@@ -242,6 +242,7 @@ async fn deleted_elsewhere_with_work(f: &Fixture) -> (std::path::PathBuf, std::p
         base: "main".into(),
         removed: false,
         borrowed: false,
+        was: None,
         pull_request: None,
         pull_requests: Vec::new(),
         created_pull_requests: Vec::new(),

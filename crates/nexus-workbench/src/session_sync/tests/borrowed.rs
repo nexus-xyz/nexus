@@ -9,21 +9,21 @@ use crate::changes_source::checkpoint_prefix;
 use crate::cleanup::Rules;
 use crate::event::Worktree;
 
-const THREAD: &str = "thread-borrowed";
+pub(super) const THREAD: &str = "t_0a1b2c3d4e5f";
 /// The same session in the app that made the folder. Its id starts like ours, so a loose match would take its refs.
-const THEIRS: &str = "thread-borrowed-theirs";
-const BRANCH: &str = "theirs/work";
+pub(super) const THEIRS: &str = "t_0a1b2c3d4e5f6071";
+pub(super) const BRANCH: &str = "theirs/work";
 
-struct Borrowed {
-    f: Fixture,
-    repo: PathBuf,
-    dir: PathBuf,
-    before: String,
+pub(super) struct Borrowed {
+    pub(super) f: Fixture,
+    pub(super) repo: PathBuf,
+    pub(super) dir: PathBuf,
+    pub(super) before: String,
 }
 
 /// A folder with a commit on no remote, a changed file, a staged one and an untracked one, and a session that borrows
 /// it. The folder is where Nexus keeps its own worktrees, so only the mark tells them apart.
-fn borrowed() -> Borrowed {
+pub(super) fn borrowed() -> Borrowed {
     let f = Fixture::new();
     let repo = f.root.join("repo");
     let dir = f.root.join("trees").join("repo").join("theirs-work");
@@ -54,6 +54,7 @@ fn borrowed() -> Borrowed {
         base: "main".into(),
         removed: false,
         borrowed: true,
+        was: None,
         pull_request: None,
         pull_requests: Vec::new(),
         created_pull_requests: Vec::new(),
@@ -68,7 +69,7 @@ fn borrowed() -> Borrowed {
 }
 
 /// The folder's files, what git says of them, the worktrees, and every ref but the session's own saved points.
-fn state(repo: &Path, dir: &Path) -> String {
+pub(super) fn state(repo: &Path, dir: &Path) -> String {
     let refs = git(repo, &["for-each-ref", "--format=%(refname) %(objectname)"]);
     let refs: Vec<&str> = refs
         .lines()
@@ -87,14 +88,19 @@ fn state(repo: &Path, dir: &Path) -> String {
 }
 
 fn own_points(repo: &Path) -> usize {
+    points(repo, THREAD)
+}
+
+/// How many saved points there are under the session id `id`.
+pub(super) fn points(repo: &Path, id: &str) -> usize {
     let refs = git(repo, &["for-each-ref", "--format=%(refname)"]);
     refs.lines()
-        .filter(|name| name.starts_with(&checkpoint_prefix(THREAD)))
+        .filter(|name| name.starts_with(&checkpoint_prefix(id)))
         .count()
 }
 
 impl Borrowed {
-    fn archive(&self) {
+    pub(super) fn archive(&self) {
         let archived = ThreadPatch {
             archived: Some(true),
             ..Default::default()
@@ -256,46 +262,4 @@ async fn another_sessions_delete_leaves_the_git_entry_of_a_borrowed_folder_that_
         assert!(branch(BRANCH), "theirs stays, discard {discard}: {listed}");
         assert!(!branch("nexus/ours"), "ours goes, discard {discard}: {listed}");
     }
-}
-
-/// Once the other app is gone, an app takes the mark off, and the session is as any of ours: also in a folder that is
-/// not where Nexus keeps its worktrees.
-#[tokio::test]
-async fn without_the_mark_the_folder_is_the_sessions_own() {
-    let b = borrowed();
-    b.f.wb.set_worktree_roots(Some(b.f.root.join("elsewhere")), None);
-    b.f.wb
-        .change(THREAD, |record| {
-            record.summary.worktree.as_mut().expect("a worktree").borrowed = false;
-        })
-        .expect("saved");
-    let wb = b.f.reopen();
-    let listed = wb.worktrees().expect("worktrees");
-    let listed: Vec<_> = listed.iter().map(|tree| tree.thread_id.as_deref()).collect();
-    assert_eq!(listed, [Some(THREAD)], "Settings lists it");
-
-    let uncommitted = crate::git::WORKTREE_UNCOMMITTED;
-    assert_eq!(
-        wb.remove_worktree(THREAD).await.expect_err("work would be lost"),
-        uncommitted
-    );
-    assert_eq!(wb.delete_thread(THREAD).await.expect_err("it asks first"), uncommitted);
-    assert_eq!(state(&b.repo, &b.dir), b.before);
-
-    let left = wb
-        .delete_thread_with_options(THREAD, true)
-        .await
-        .expect("the person said yes");
-    assert_eq!(left, Vec::<String>::new());
-    assert!(!b.dir.exists(), "the folder goes");
-    assert_eq!(own_points(&b.repo), 0);
-    let theirs = git(
-        &b.repo,
-        &["for-each-ref", "--format=%(refname)", &checkpoint_prefix(THEIRS)],
-    );
-    assert_eq!(
-        theirs.lines().count(),
-        1,
-        "nobody drops the saved points of the other id"
-    );
 }

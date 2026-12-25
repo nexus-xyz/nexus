@@ -25,6 +25,7 @@
 //! - [`folders`]: the folders of the engine's computer.
 //! - [`machines`]: the cloud machines that sessions run on.
 //! - [`project_settings`]: a project's name, its place in the list and its setup script.
+//! - [`own_worktrees`]: folders of an older app that become the sessions' own.
 //! - [`projects`]: the list of projects as it changes, and the clones that become projects.
 //! - [`schedules`]: the scheduled sessions of the engine's computer.
 //! - [`shared_memory`]: the notes that a person's agents share on their computer.
@@ -58,6 +59,7 @@ pub mod lint;
 pub mod machines;
 pub mod mcp_servers;
 pub mod ops;
+pub mod own_worktrees;
 pub mod project_settings;
 pub mod projects;
 pub mod prompt_events;

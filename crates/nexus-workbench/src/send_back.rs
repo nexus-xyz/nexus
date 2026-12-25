@@ -103,6 +103,7 @@ mod tests {
             base: "origin/main".into(),
             removed,
             borrowed: false,
+            was: None,
             pull_request: None,
             pull_requests: Vec::new(),
             created_pull_requests: Vec::new(),

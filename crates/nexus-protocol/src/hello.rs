@@ -123,6 +123,7 @@ open_enum! {
         MessageDelivery = "messageDelivery",
         SharedMemory = "sharedMemory",
         StartNotes = "startNotes",
+        OwnWorktrees = "ownWorktrees",
     }
 }
 

@@ -18,6 +18,7 @@ use crate::folders::*;
 use crate::git_setup::{DraftSessionTextAnswer, DraftSessionTextArgs, GitIdentity, SetGitIdentityArgs};
 use crate::machines::*;
 use crate::mcp_servers::*;
+use crate::own_worktrees::*;
 use crate::project_settings::*;
 use crate::projects::*;
 use crate::pull_requests::*;
@@ -167,6 +168,7 @@ const PROJECTS: Option<&str> = Some("projects");
 const MACHINES: Option<&str> = Some("machines");
 const ENGINE_SETTINGS: Option<&str> = Some("engineSettings");
 const MCP_SERVERS: Option<&str> = Some("mcpServers");
+const OWN_WORKTREES: Option<&str> = Some("ownWorktrees");
 const SCHEDULES: Option<&str> = Some("schedules");
 const AGENTS: Option<&str> = Some("agents");
 const SHARED_MEMORY: Option<&str> = Some("sharedMemory");
@@ -229,6 +231,10 @@ operations! {
     /// Takes a project off the list and archives its sessions. Its folder stays.
     RemoveProject = "removeProject" (RemoveProjectArgs => Empty) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: true, pushes: []
+    }
+    /// Makes folders that an older app made the sessions' own, after an update replaced that app. It deletes nothing.
+    OwnSessionWorktrees = "ownSessionWorktrees" (OwnSessionWorktreesArgs => OwnSessionWorktreesAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: OWN_WORKTREES, changes_state: true, pushes: []
     }
     /// What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools.
     GetEngineSettings = "getEngineSettings" (Empty => EngineSettings) {

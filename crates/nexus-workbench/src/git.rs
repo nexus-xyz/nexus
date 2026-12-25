@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 pub mod editor;
 mod force_remove;
 
-pub(crate) use force_remove::force_drop_worktree;
+pub(crate) use force_remove::{force_drop_worktree, own_linked_worktree};
 
 /// The checked-out branch of the repository at `path` (a worktree too), or None for a detached HEAD or no repository.
 pub fn branch(path: &Path) -> Option<String> {
