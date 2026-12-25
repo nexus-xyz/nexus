@@ -303,13 +303,15 @@ fn next(wb: &Workbench, id: &str, seq: i64) -> Next {
     Next::Start(kept, row)
 }
 
-/// Whether the session is of the person and the organization that are signed in now. Two people of one organization can
-/// use the same computer, one after the other. A session that never ran signed in is nobody else's.
+/// Whether the session is of the person and the organization that are signed in now.
 fn of_the_signed_in(wb: &Workbench, record: &ThreadRecord) -> bool {
+    wb.in_scope(&record.scope) && of_nobody_else(wb, record)
+}
+
+/// Whether the session is of the person who is signed in now, or of no account. Two people of one organization can use
+/// the same computer, one after the other. A session that never ran signed in is nobody else's.
+pub(crate) fn of_nobody_else(wb: &Workbench, record: &ThreadRecord) -> bool {
     let id = &record.summary.id;
-    if !wb.in_scope(&record.scope) {
-        return false;
-    }
     match wb.reader().owner_identity(id, &record.scope) {
         Ok(Some(_)) => wb.peer_owned(id).unwrap_or(false),
         Ok(None) => !matches!(wb.synced_for_me(id), Ok(Some(false)) | Err(_)),

@@ -1369,6 +1369,8 @@ For a session on a person's computer, Gateway forwards in the same way and answe
   `truncated` is true when the server no longer keeps some bytes after your cursor.
   A cursor past the last byte gets `invalid_request`.
 - `terminalExit` carries the exit code, then the subscription ends.
+- An update of an app closes its engine's shells. The next engine opens each again, with its old `id`, in the same
+  folder: its old text, then a new shell. Watch it again from your cursor. Nothing runs again.
 - A server whose hello has no `limits.terminals` opens no shells. It can have shared commands.
 
 Shared commands:

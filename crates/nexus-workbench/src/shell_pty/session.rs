@@ -254,6 +254,7 @@ impl Shells {
 
     /// Closes the shells of a session that was deleted. Waits a moment: call it off the async threads.
     pub fn close_all_in(&self, session: &str) {
+        self.forget_waiting_in(session);
         for (id, _) in self.all_in(session) {
             let _ = self.close(&id);
         }

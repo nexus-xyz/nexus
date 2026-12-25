@@ -17,6 +17,8 @@
 mod common;
 #[path = "desktop_closed/keeps_nothing.rs"]
 mod keeps_nothing;
+#[path = "desktop_closed/shells.rs"]
+mod shells;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

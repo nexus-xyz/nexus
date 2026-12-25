@@ -351,6 +351,12 @@ impl Workbench {
         Ok(self.held_session(thread_id)?.is_some())
     }
 
+    /// Whether this host's clients may see session `thread_id`, and it is of the person who is signed in or of no account.
+    pub fn is_the_signed_ins(&self, thread_id: &str) -> bool {
+        let held = self.held_session(thread_id).ok().flatten();
+        held.is_some_and(|record| crate::wake::kept::of_nobody_else(self, &record))
+    }
+
     /// Whether the store has the session, also one this computer does not show.
     pub fn has_session(&self, thread_id: &str) -> Result<bool> {
         Ok(self.reader().thread(thread_id)?.is_some())

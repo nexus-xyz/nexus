@@ -10081,7 +10081,7 @@ impl Workbench {
             let (reason, update) = (reason as u8, Shutdown::Update as u8);
             self.inner
                 .kept_wakes
-                .stopping(reason == update || current == update || self.reserved_for_update());
+                .stopping(reason == update || current == update || self.stops_for_update());
             if current != Shutdown::Quit as u8 && current != Shutdown::MachineStop as u8 {
                 self.inner.shutdown.store(reason, SeqCst);
             }
