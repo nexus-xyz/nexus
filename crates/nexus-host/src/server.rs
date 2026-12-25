@@ -674,6 +674,12 @@ impl Server {
         if let Some(runners) = &self.runners {
             runners.note(&request.call, &mut request.args);
         }
+        if let Err(reason) = self.shows_session(&request.args).await {
+            return Reply {
+                id: request.id,
+                answer: Answer::Error(reason),
+            };
+        }
         if !nexus_remote::activity::background(&request.call) {
             self.hub.interacted(now_ms());
         }
@@ -838,6 +844,23 @@ impl Server {
             },
             _ => self.api.answer(request).await,
         }
+    }
+
+    /// A call names its session as `threadId`. For one that this host does not show now, the answer is the same as for
+    /// one it does not have, as in version 2. A session of another store, such as another computer's, is not decided here.
+    async fn shows_session(&self, args: &Value) -> Result<(), String> {
+        let Some(id) = args.get("threadId").and_then(Value::as_str).map(str::to_owned) else {
+            return Ok(());
+        };
+        let workbench = self.api.workbench().clone();
+        nexus_task::spawn_blocking(move || {
+            if workbench.holds_session(&id)? || !workbench.has_session(&id)? {
+                return Ok(());
+            }
+            Err(format!("No session {id}."))
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     /// `host_browser_frame`: a frame of the machine's own browser for the person's app (`crate::cloud_browser`). Only the
@@ -1916,6 +1939,75 @@ pub(crate) mod tests {
             server.answer(stop(3), Peer::Local).await.answer,
             Answer::Error(_)
         ));
+    }
+
+    /// The organization decides for every call that names a session, a read and a change alike.
+    #[tokio::test]
+    async fn a_call_reaches_only_a_session_that_this_host_shows() {
+        use nexus_workbench::store::{Store, ThreadRecord};
+        let dir = tempfile::tempdir().expect("folder");
+        let store = Store::in_memory().expect("store");
+        let project = store.add_project(dir.path(), 1).expect("project");
+        let summary = serde_json::from_value(json!({
+            "id": "t_acme", "projectId": project.id, "title": "Docs", "agent": "claude", "model": null,
+            "permissionMode": "default", "via": "nexus", "status": "idle", "costUsd": 0.0, "nexusSessions": [],
+            "contextTokens": null, "contextWindow": null, "createdAt": 1, "updatedAt": 1, "archived": false,
+        }));
+        let record = ThreadRecord {
+            summary: summary.expect("a session"),
+            native_id: "native".into(),
+            native_started: false,
+            scope: "gw|acme".into(),
+            fork_from: None,
+            seed: None,
+            automatic_title: false,
+            delivered_seq: 0,
+            halt: None,
+        };
+        store.insert_thread(&record).expect("saved");
+        let mut server = local_service(false);
+        let host = server.local.clone().expect("the app's service");
+        let workbench = nexus_workbench::Workbench::new(store, host.clone(), Default::default()).expect("workbench");
+        let machine = crate::gateway::HeadlessMachine {
+            home: dir.path().into(),
+            host,
+        };
+        server.api = Api::new(workbench.clone(), Arc::new(machine));
+        let ask = async |call: &str, more: Value| {
+            let mut args = json!({"threadId": "t_acme"});
+            args.as_object_mut()
+                .expect("fields")
+                .extend(more.as_object().cloned().unwrap_or_default());
+            let request = Request {
+                id: 1,
+                call: call.into(),
+                args,
+            };
+            server.answer(request, Peer::Local).await.answer
+        };
+
+        workbench.set_scope("gw|other");
+        for (call, more) in [
+            ("wb_thread_events", json!({"afterSeq": 0})),
+            ("wb_files", json!({})),
+            ("host_folder", json!({})),
+            ("wb_thread_update", json!({"title": "Mine"})),
+            ("wb_send", json!({"text": "Go on"})),
+            ("wb_thread_delete", json!({})),
+        ] {
+            assert_eq!(
+                ask(call, more).await,
+                Answer::Error("No session t_acme.".into()),
+                "{call}"
+            );
+        }
+
+        workbench.set_scope("gw|acme");
+        assert_eq!(
+            ask("wb_thread_events", json!({"afterSeq": 0})).await,
+            Answer::Ok(json!([]))
+        );
+        assert_eq!(workbench.threads().expect("the sessions")[0].title, "Docs");
     }
 
     #[tokio::test]

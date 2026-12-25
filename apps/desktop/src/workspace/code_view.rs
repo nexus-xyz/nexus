@@ -520,7 +520,7 @@ impl Workspace {
             self.replace_diff_comments(Vec::new(), cx);
             self.start_pending_with_profile(new, profile, submitted.as_ref(), window, cx);
         }
-        self.upload_view();
+        self.upload_view(cx);
         self.composer.edit(cx, |composer, _| composer.note = None);
         self.composer
             .text
@@ -1914,6 +1914,7 @@ impl Workspace {
         let Some(runs) = self.runs(&thread) else {
             return;
         };
+        let from = self.session_home(&thread, cx);
         let rewind = runs.call("wb_rewind_message", serde_json::json!({"threadId": thread, "seq": seq}));
         cx.spawn_in(window, async move |this, cx| {
             let rewind = rewind.await.unwrap_or_else(|_| Err("The rewind was cancelled.".into()));
@@ -1923,12 +1924,18 @@ impl Workspace {
                 Err(error) => Err(error),
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                let View::Code(view) = &mut this.view else {
-                    return;
+                let view = match &mut this.view {
+                    View::Code(view) if view.id == thread => view,
+                    // The message is out of the log, and its session is not open: the new words wait for it.
+                    _ => {
+                        if let Err(error) = answer
+                            && rewound
+                        {
+                            this.put_back_elsewhere(&thread, from, text, draft, &error, window, cx);
+                        }
+                        return;
+                    }
                 };
-                if view.id != thread {
-                    return;
-                }
                 match answer {
                     Ok(_) => {
                         view.editing = None;
