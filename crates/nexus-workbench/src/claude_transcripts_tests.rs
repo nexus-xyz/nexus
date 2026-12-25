@@ -82,6 +82,44 @@ fn restores_the_fullest_transcript_found_and_leaves_one_in_place() {
 }
 
 #[test]
+fn an_older_state_never_replaces_a_newer_one() {
+    let root = temp("newest");
+    let cwd = root.join("repo");
+    std::fs::create_dir_all(&cwd).unwrap_or_else(|e| panic!("{e}"));
+    let (a, b) = (root.join(".claude-a"), root.join(".claude-b"));
+    let at = |profile: &Path| expected(profile, &cwd, "s1").unwrap_or_else(|| panic!("a place"));
+    let (on_a, on_b) = (at(&a), at(&b));
+    let copy = copy_path(&root.join("copies"), "t_1", "s1");
+    let written = |path: &Path, text: &str, second: u64| {
+        write(path, text);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(second)))
+            .unwrap_or_else(|e| panic!("{e}"));
+    };
+    let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{e}"));
+    let profiles = vec![a.clone(), b.clone()];
+    // One goes on from the other, whatever their times say.
+    written(&on_a, "1\n", 9);
+    written(&on_b, "1\n2\n", 5);
+    written(&copy, "1\n2\n", 6);
+    assert_eq!(keep(&profiles, Some(&on_a), "s1", &copy).ok(), Some(false));
+    assert_eq!(read(&copy), "1\n2\n");
+    let copies = root.join("copies");
+    assert!(restore(&on_a, &profiles, Some(&copies), "s1").is_ok_and(|from| from.is_some()));
+    assert_eq!(read(&on_a), "1\n2\n");
+    assert_eq!(restore(&on_b, &profiles, Some(&copies), "s1").ok(), Some(None));
+    // They went on apart: the one of the last turn, though it is shorter.
+    written(&on_a, "1\n2\nlonger\n", 7);
+    written(&on_b, "1\n2\n3\n", 8);
+    assert_eq!(restore(&on_b, &profiles, Some(&copies), "s1").ok(), Some(None));
+    assert_eq!(restore(&on_a, &profiles, Some(&copies), "s1").ok(), Some(Some(on_b)));
+    assert_eq!(read(&on_a), "1\n2\n3\n");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn keeps_a_copy_only_when_the_transcript_changed_and_drops_older_conversations() {
     let root = temp("keep");
     let cwd = root.join("repo");
