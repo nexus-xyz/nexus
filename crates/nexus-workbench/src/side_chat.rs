@@ -91,14 +91,7 @@ impl Workbench {
         if session.summary.side_chat {
             return Err("A side chat has no side chats of its own. Open one on its session.".into());
         }
-        if session
-            .summary
-            .worktree
-            .as_ref()
-            .is_some_and(|worktree| worktree.removed)
-        {
-            return Err("This session's worktree was removed, so a side chat has no folder to work in.".into());
-        }
+        crate::gone_folder::refuse_gone(self, &session, "a side chat has no folder to work in")?;
         let sync_identity = self.inherited_sync_identity(&session);
         // The session's last finished turn that was not reverted (0: none yet).
         let (kept, rewind) = conversation(&all, session.summary.agent);

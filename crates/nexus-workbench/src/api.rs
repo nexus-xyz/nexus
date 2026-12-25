@@ -2920,12 +2920,12 @@ impl Api {
     }
 
     /// How many files reverting to the turn ending at event `turn` would change, and which new ones would stay.
-    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<crate::WentBack> {
+    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<crate::files_back::FilesBack> {
         self.wb.revert_preview(thread_id, turn).await
     }
 
     /// Puts the session's files back as they were after that turn; the agent forgets the later turns.
-    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<crate::WentBack> {
+    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<crate::files_back::FilesBack> {
         self.wb.revert_to_turn(thread_id, turn).await
     }
 
@@ -3193,6 +3193,7 @@ impl Api {
         if !files.is_empty() && self.wb.record(thread_id)?.summary.provider.is_some() {
             return Err("This computer cannot save shared files for a local provider session.".into());
         }
+        crate::gone_folder::refuse_message(&self.wb, &self.wb.record(thread_id)?)?;
         let dir = self.wb.folder(thread_id)?;
         let context = self.mention_context(dir, text).await;
         let (text, _) = self.prepare_files(thread_id, text, files).await?;

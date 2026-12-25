@@ -67,7 +67,7 @@
 //!   `FAKE_CLAUDE_BACKGROUND_MS` later (default 1000; `task_notification`).
 //! - `recall`: repeats the whole message it was given, after `Heard:`.
 //! - `wakeup`: sets a wake-up ten minutes on (`FAKE_CLAUDE_WAKE_SECONDS` when set; `ScheduleWakeup`, reason "watching
-//!   CI run") and reports it scheduled; with `wakeup-refused`, the call fails, as a denied tool does. It never wakes
+//!   CI run", prompt "check CI" or `FAKE_CLAUDE_WAKE_PROMPT`) and reports it scheduled; with `wakeup-refused`, the call fails, as a denied tool does. It never wakes
 //!   by itself: `autoturn` begins the turn a wake-up would.
 //! - `repeating-timer`: sets a timer that repeats (`CronCreate`), with Claude Code 2.1.354's answer. It never comes.
 //! - `manycalls`: reports 500 more model calls' usage before the answer's own, as a long turn of many steps does.
@@ -1073,13 +1073,14 @@ fn main() {
                 if text.contains("wakeup") {
                     let call = format!("toolu_wake_{count}");
                     let refused = text.contains("wakeup-refused");
+                    let prompt = std::env::var("FAKE_CLAUDE_WAKE_PROMPT").unwrap_or("check CI".into());
                     let delay: f64 = std::env::var("FAKE_CLAUDE_WAKE_SECONDS")
                         .ok()
                         .and_then(|seconds| seconds.parse().ok())
                         .unwrap_or(600.);
                     out(
                         json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("wake-{count}"), "content": [{"type": "tool_use",
-                        "id": call, "name": "ScheduleWakeup", "input": {"delaySeconds": delay, "reason": "watching CI run", "prompt": "check CI"}}]}}),
+                        "id": call, "name": "ScheduleWakeup", "input": {"delaySeconds": delay, "reason": "watching CI run", "prompt": prompt}}]}}),
                     );
                     let result = if refused { "denied" } else { "Wake-up scheduled." };
                     out(

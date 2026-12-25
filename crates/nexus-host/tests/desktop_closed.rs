@@ -420,6 +420,177 @@ async fn a_plain_client_works_with_the_sign_in_that_the_engine_kept() {
     a_plain_client_works(root, gateway, local).await;
 }
 
+/// The agent goes on when its person moves to another organization, and stops for someone else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_persons_sign_in_stops_the_agents_and_another_organization_does_not() {
+    let root = common::root("closed-person");
+    let gateway = Gateway::start().await;
+    let mut local = service(&root, &gateway.url, Duration::from_secs(600));
+    let _ends = Ends(local.clone(), root.clone());
+    local.program = env!("CARGO_BIN_EXE_nexus-host").into();
+    let settings = root.join("saved/settings.json").display().to_string();
+    local.command = ["local", "--settings", &settings].map(String::from).into();
+    let sign_in = async |person: &str, token: &str, org: &str| {
+        let args = json!({"gateway": gateway.url, "token": token, "org": org, "person": person});
+        assert_eq!(call_v2(&local, "signInEngine", args).await["ok"], json!({}));
+    };
+    sign_in("usr_1", SAVED_TOKEN, "acme").await;
+
+    let cli = plain_client(&local).await;
+    let path = json!({ "path": root.join("repo") });
+    let project = cli.call("wb_project_add", path).await.expect("project");
+    let start = json!({
+        "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+        "effort": null, "via": "nexus", "text": "slow", "images": [], "worktree": null,
+    });
+    let session = cli.call("wb_thread_create", start).await.expect("a session")["id"].clone();
+    let log = async || {
+        let args = json!({ "threadId": session, "afterSeq": 0 });
+        let events = cli.call("wb_thread_events", args).await.ok()?;
+        events.as_array().cloned()
+    };
+    let has = |events: &[Value], kind: &str| events.iter().any(|event| event["event"]["kind"] == kind);
+    eventually("the turn", Duration::from_secs(20), async || {
+        log().await.filter(|events| has(events, "turnStart"))
+    })
+    .await;
+
+    sign_in("usr_1", "nxc_their_other_organization", "other").await;
+    sign_in("usr_1", SAVED_TOKEN, "acme").await;
+    assert!(!has(&log().await.expect("its log"), "turnEnd"), "it goes on");
+
+    sign_in("usr_2", "nxc_someone_else", "acme").await;
+    let events = log().await.expect("its log");
+    let end = events.iter().find(|event| event["event"]["kind"] == "turnEnd");
+    assert_eq!(end.expect("it ended")["event"]["status"], "interrupted");
+    let said = |event: &Value| event["event"]["noticeKind"]["type"] == "signedOut";
+    assert!(events.iter().any(said), "{events:?}");
+    cli.close();
+}
+
+/// A signed-in engine with an agent that never ends: what it left running comes again each time it is ended.
+#[cfg(target_os = "linux")]
+struct Stuck {
+    root: PathBuf,
+    local: LocalService,
+    cli: Connection,
+    session: Value,
+    /// The agent ends once this folder is gone. The test removes it in every case.
+    again: PathBuf,
+    comes_again: tokio::process::Child,
+    _ends: Ends,
+    _gateway: Gateway,
+}
+
+#[cfg(target_os = "linux")]
+async fn stuck(name: &str) -> Stuck {
+    use nexus_workbench::run_mark::RUN_VAR;
+    let root = common::root(name);
+    let gateway = Gateway::start().await;
+    let mut local = service(&root, &gateway.url, Duration::from_secs(600));
+    let ends = Ends(local.clone(), root.clone());
+    let settings = root.join("saved/settings.json").display().to_string();
+    local.program = env!("CARGO_BIN_EXE_nexus-host").into();
+    local.command = ["local", "--settings", &settings, "--gateway", &gateway.url]
+        .map(String::from)
+        .into();
+    std::fs::remove_file(root.join("saved/vault.json")).expect("this app saved no sign-in");
+    local.env.push(("NEXUS_DESKTOP_KEYCHAIN".into(), "file".into()));
+    let sign_in = json!({"gateway": gateway.url, "token": SAVED_TOKEN, "org": "acme", "keep": true});
+    assert_eq!(call_v2(&local, "signInEngine", sign_in).await["ok"], json!({}));
+
+    let cli = plain_client(&local).await;
+    let path = json!({ "path": root.join("repo") });
+    let project = cli.call("wb_project_add", path).await.expect("project");
+    let start = json!({
+        "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+        "effort": null, "via": "nexus", "text": "slow keepchild", "images": [], "worktree": null,
+    });
+    let session = cli.call("wb_thread_create", start).await.expect("a session")["id"].clone();
+    let run = eventually("the agent", Duration::from_secs(20), async || {
+        let pids = std::fs::read_to_string(root.join("repo/keepchild.pids")).ok()?;
+        nexus_process_tree::env_value(pids.split_whitespace().next()?.parse().ok()?, RUN_VAR)
+    })
+    .await;
+    let again = root.join("again");
+    std::fs::create_dir(&again).expect("folder");
+    let comes_again = nexus_workbench::process::async_command("sh")
+        .args(["-c", r#"while [ -d "$1" ]; do env "$2" sleep 1; done"#, "sh"])
+        .arg(&again)
+        .arg(format!("{RUN_VAR}={run}"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("sh");
+    Stuck {
+        root,
+        local,
+        cli,
+        session,
+        again,
+        comes_again,
+        _ends: ends,
+        _gateway: gateway,
+    }
+}
+
+/// The account is gone all the same, and a message sent meanwhile starts no agent, also not later.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_out_counts_when_an_agent_does_not_end() {
+    let test = async {
+        let mut stuck = stuck("closed-stuck").await;
+        let (saved, memory) = (stuck.root.join("saved"), stuck.root.join("memory"));
+        let none = Vec::<PathBuf>::new();
+        assert_ne!(files_with(&saved, SAVED_TOKEN), none, "it is kept");
+        let answer = call_v2(&stuck.local, "signOutEngine", json!({})).await;
+        assert_eq!(answer["ok"], json!({ "stillRunning": [stuck.session] }));
+        assert_eq!(files_with(&saved, SAVED_TOKEN), none);
+
+        let message = json!({ "threadId": stuck.session, "text": "after the end", "images": [] });
+        let sent = stuck.cli.call("wb_thread_send", message);
+        let ends = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            std::fs::remove_dir(&stuck.again).expect("removed");
+            stuck.comes_again.wait().await.expect("it ended");
+        };
+        let (sent, ()) = tokio::join!(sent, ends);
+        assert!(sent.is_err(), "{sent:?}");
+        // What the agent was told is in its own folder.
+        assert_ne!(files_with(&memory, "slow keepchild"), none);
+        assert_eq!(files_with(&memory, "after the end"), none);
+        stuck.cli.close();
+    };
+    let limit = Duration::from_secs(55);
+    tokio::time::timeout(limit, test).await.expect("it takes too long");
+}
+
+/// The engine goes on trying to end the agent, and that keeps no stop of the engine.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_engine_stops_when_an_agent_does_not_end() {
+    let test = async {
+        let stuck = stuck("closed-stuck-stop").await;
+        let answer = call_v2(&stuck.local, "signOutEngine", json!({})).await;
+        assert_eq!(answer["ok"], json!({ "stillRunning": [stuck.session] }));
+        stuck.cli.close();
+        let pid = stuck.local.running().expect("the engine runs");
+        let stat = format!("/proc/{pid}/stat");
+        let pid = nix::unistd::Pid::from_raw(pid);
+        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).expect("the stop");
+        eventually("the engine's end", Duration::from_secs(20), async || {
+            // The process, which can outlive its lock. One that ended shows until its parent has read that.
+            let stat = std::fs::read_to_string(&stat).unwrap_or_default();
+            (stat.is_empty() || stat.contains(") Z ")).then_some(())
+        })
+        .await;
+    };
+    let limit = Duration::from_secs(55);
+    tokio::time::timeout(limit, test).await.expect("it takes too long");
+}
+
 /// The name of the small file beside the settings that says which sign-in the engine in `data` keeps.
 fn small_file(data: &Path) -> String {
     use sha2::{Digest as _, Sha256};
@@ -461,12 +632,13 @@ async fn an_agents_calls_to_the_engine() {
     let gateway = read(GATEWAY).expect("the engine's Gateway");
     let sign_in = json!({"gateway": gateway, "token": "nxc_the_agents", "org": "theirs"});
     let signed_in = call("signInEngine", sign_in).await.is_some();
-    let signed_out = call("signOutEngine", json!({})).await.is_some();
+    // A sign-out ends every agent, this one too. So one that can sign in does not try.
+    let signed_out = !signed_in && call("signOutEngine", json!({})).await.is_some();
     println!("signed in: {signed_in}, signed out: {signed_out}");
 }
 
 /// What an agent reaches of the kept sign-in, in the agent sandbox and with it off. The token opens the engine's calls,
-/// so an agent without it neither signs the engine in nor out. With the sandbox off, it runs as the person and does both.
+/// so an agent without it neither signs the engine in nor out. With the sandbox off, it runs as the person and signs in.
 /// The agent starts first, and the engine keeps the sign-in while it runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engines_token() {
@@ -586,7 +758,7 @@ async fn an_agent_in_the_sandbox_reaches_neither_the_kept_sign_in_nor_the_engine
         .await;
         let can = sandbox == "off";
         assert!(
-            said.contains(&format!("signed in: {can}, signed out: {can}")),
+            said.contains(&format!("signed in: {can}, signed out: false")),
             "sandbox {sandbox}: {said}"
         );
         for ((file, before), after) in files.iter().zip(before).zip(contents()) {

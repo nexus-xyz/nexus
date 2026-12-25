@@ -513,6 +513,26 @@ impl Worktree {
         Some(Worktree { removed, ..kept })
     }
 
+    /// Whether the session has the folder to work in. The app that made a borrowed one can remove it at any time, so this
+    /// looks on the disk.
+    pub fn is_there(&self) -> bool {
+        !self.removed && (!self.borrowed || std::path::Path::new(&self.path).is_dir())
+    }
+
+    /// Why a session cannot do something in a folder that is not there. `so`: what it cannot do.
+    pub fn gone(&self, so: &str) -> Option<String> {
+        if self.is_there() {
+            return None;
+        }
+        Some(match self.borrowed {
+            true => format!(
+                "Another app made this session's folder, and {} is not there any more, so {so}.",
+                self.path
+            ),
+            false => format!("This session's worktree was removed, so {so}."),
+        })
+    }
+
     /// The folder and the branch are the session's own, and still there: only then does Nexus remove them.
     pub fn is_own(&self) -> bool {
         !self.removed && !self.borrowed

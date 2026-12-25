@@ -51,25 +51,27 @@ use nexus_workbench::app_actions::acp_setup::{Review as AcpReview, Unavailable a
 use nexus_workbench::cleanup;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{Decision, Effort, PermissionMode, SessionAgent, Usage, Via, WbEvent};
+use nexus_workbench::files_back::FilesBack;
 use nexus_workbench::owner::StoreOwner;
 use nexus_workbench::process::Shell;
 use nexus_workbench::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
-    Config, Emit, GitState, Host, Launch, LaunchRequest, ProcessEnd, WentBack, Workbench, accounts, nexus_runtime,
-    plan_rule,
+    Config, Emit, GitState, Host, Launch, LaunchRequest, ProcessEnd, Workbench, accounts, nexus_runtime, plan_rule,
 };
 use serde_json::{Map, Value, json};
 
 /// What "Restore to here" did to the files, or would do.
 pub use nexus_protocol::agent_work::RestoreSessionFilesAnswer as Restored;
 
-fn restored(WentBack { files, stayed }: WentBack) -> Restored {
-    let stayed_count = u32::try_from(stayed.len()).unwrap_or(u32::MAX);
+fn restored(FilesBack { files, stayed, edited }: FilesBack) -> Restored {
+    let count = |paths: &[String]| u32::try_from(paths.len()).unwrap_or(u32::MAX);
     Restored {
         files,
+        stayed_count: count(&stayed),
         stayed,
-        stayed_count,
+        edited_count: Some(count(&edited)),
+        edited,
     }
 }
 
