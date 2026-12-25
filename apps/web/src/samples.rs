@@ -97,6 +97,7 @@ pub fn store(id: &str, messages: &[(bool, &str)]) -> SessionStore {
         queue: None,
         requests: None,
         actions: None,
+        first_message: None,
     };
     store.apply(SessionPush::Live(live));
     store

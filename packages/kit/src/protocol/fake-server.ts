@@ -469,6 +469,8 @@ interface Session {
   tools: SetupTool[];
   /** Remote control does not include it: it stays on its computer. */
   notIncluded: boolean;
+  /** The message it starts with. */
+  firstMessage?: JsonObject;
   /** Where it comes from. None: a person started it. */
   origin?: "fork" | "sideChat" | "child";
   /** The URLs of its linked pull requests, the latest last. */
@@ -529,6 +531,9 @@ const said = (queued: QueuedMessage) => ({
   held: isHeld(queued),
   ...(isHeld(queued) ? { heldBy: queued.byPerson ? "person" : "engine" } : {}),
 });
+
+/** The message that a session starts with, until it has an event. */
+const first = ({ events, firstMessage }: Session): JsonObject => (firstMessage && events.length === 0 ? { firstMessage } : {});
 
 /** One app's connection. */
 export interface Connection {
@@ -636,12 +641,13 @@ export class FakeServer implements Target {
   }
 
   /** One more session. Each watch on the list hears of it. */
-  add({ row, events = [], workspace, terminals = [], tools = [], notIncluded = false }: SetupSession): void {
+  add({ row, events = [], workspace, terminals = [], tools = [], notIncluded = false, firstMessage }: SetupSession): void {
     const session: Session = {
       ...this.emptySession({ ...row }),
       workspace: new FakeWorkspace(workspace ?? {}, this.now()),
       tools,
       notIncluded,
+      ...(firstMessage && { firstMessage }),
       terminals: terminals.map(({ id, kind, command, state = "running", output = "", agentInputs = [] }) => {
         const terminal = new FakeTerminal(id, kind, state, 80, 24, this.now()).runs(command);
         terminal.agentInputs = agentInputs;
@@ -1061,7 +1067,7 @@ export class FakeServer implements Target {
       }
       case "getSession": {
         const session = this.session(args.session);
-        return { row: this.row(session), prompts: [...session.prompts.values()] as unknown as Json[], turn: this.current(session), ...session.asks.now };
+        return { row: this.row(session), prompts: [...session.prompts.values()] as unknown as Json[], turn: this.current(session), ...session.asks.now, ...first(session) };
       }
       case "listSessionEvents": {
         const session = this.session(args.session);
@@ -1852,6 +1858,7 @@ export class FakeServer implements Target {
         turn: this.current(session),
         queue,
         ...asks,
+        ...first(session),
       };
       this.push({ frame: { event: "sessionLive", sub, payload: live }, sub });
     });
