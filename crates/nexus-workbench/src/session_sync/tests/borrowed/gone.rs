@@ -49,16 +49,18 @@ impl Borrowed {
 
     /// Another session in the same project. The person trusts the project, so it may message sessions it did not start.
     fn sender(&self) {
-        self.f.thread(SENDER);
+        let identity = &self.f.backend.identity;
         let project = self.f.wb.record(THREAD).expect("thread").summary.project_id;
         self.f.wb.set_claude_trust(&project, true).expect("trusted");
+        // A session's project is written once, when the session is made.
+        let mut sender = record(SENDER, &identity.scope);
+        sender.summary.project_id = project;
+        self.f.wb.store().insert_thread(&sender).expect("sender");
+        self.f.wb.register_session_sync(SENDER, Some(identity));
         for id in [SENDER, THREAD] {
             self.f
                 .wb
-                .change(id, |record| {
-                    record.summary.project_id = project.clone();
-                    record.summary.orchestration = true;
-                })
+                .change(id, |record| record.summary.orchestration = true)
                 .expect("saved");
         }
     }
