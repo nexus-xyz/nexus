@@ -308,6 +308,17 @@ fn of_the_signed_in(wb: &Workbench, record: &ThreadRecord) -> bool {
     wb.in_scope(&record.scope) && !crate::work_owner::waits(wb, &record.summary.id)
 }
 
+/// Whether the session is of the person who is signed in now, or of no account. Two people of one organization can use
+/// the same computer, one after the other. A session that never ran signed in is nobody else's.
+pub(crate) fn of_nobody_else(wb: &Workbench, record: &ThreadRecord) -> bool {
+    let id = &record.summary.id;
+    match wb.reader().owner_identity(id, &record.scope) {
+        Ok(Some(_)) => wb.peer_owned(id).unwrap_or(false),
+        Ok(None) => !matches!(wb.synced_for_me(id), Ok(Some(false)) | Err(_)),
+        Err(_) => false,
+    }
+}
+
 /// Starts the agent at its wake-up. `row`: the notice of an earlier try. False when it must try again.
 async fn start(wb: &Workbench, id: &str, kept: Kept, row: Option<i64>) -> bool {
     let WakeupNotice { call, wake, .. } = &kept.notice;

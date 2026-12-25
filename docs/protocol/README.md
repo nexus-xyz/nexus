@@ -674,6 +674,8 @@ They belong to the session, not to a device or a person. `listing` holds them:
 3. `sessionLive` ends the catch-up. It carries the streaming text as `partials`, the open `prompts`, the current turn
    and the messages that wait, as `queue`.
 4. Then the server sends each new event and each delta, in the order the engine made them.
+5. A server can send `sessionLive` again on the same subscription. It does so when something in it changed and no event
+   says so, such as when the machine of a session is lost with a prompt open. It replaces all that the last one said.
 
 Rules:
 
@@ -1370,6 +1372,8 @@ For a session on a person's computer, Gateway forwards in the same way and answe
   `truncated` is true when the server no longer keeps some bytes after your cursor.
   A cursor past the last byte gets `invalid_request`.
 - `terminalExit` carries the exit code, then the subscription ends.
+- An update of an app closes its engine's shells. The next engine opens each again, with its old `id`, in the same
+  folder: its old text, then a new shell. Watch it again from your cursor. Nothing runs again.
 - A server whose hello has no `limits.terminals` opens no shells. It can have shared commands.
 
 Shared commands:
