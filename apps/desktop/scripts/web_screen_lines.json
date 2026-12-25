@@ -1,0 +1,91 @@
+{
+  "#2833, the organization's usage": 267,
+
+  "#2858, push notifications": 330,
+
+  "accounts.rs": 119,
+
+  "app.rs": 1335,
+
+  "assistant.rs": 677,
+
+  "assistant_place.rs": 187,
+
+  "channels.rs": 310,
+
+  "chat.rs": 373,
+
+  "chat_list.rs": 421,
+
+  "chats.rs": 58,
+
+  "cloud.rs": 486,
+
+  "cloud/settings.rs": 345,
+
+  "code/asks.rs": 525,
+
+  "code/cards.rs": 329,
+
+  "code/changes.rs": 412,
+
+  "code/files.rs": 673,
+
+  "code/log.rs": 177,
+
+  "code/mod.rs": 313,
+
+  "code/rewind.rs": 98,
+
+  "code/rows.rs": 250,
+
+  "code/terminal.rs": 642,
+
+  "composer.rs": 149,
+
+  "conversation.rs": 533,
+
+  "direction.rs": 21,
+
+  "elsewhere.rs": 34,
+
+  "fonts.rs": 75,
+
+  "health.rs": 117,
+
+  "images.rs": 349,
+
+  "inbox.rs": 330,
+
+  "lines.rs": 98,
+
+  "mac_keys.rs": 49,
+
+  "model_menu.rs": 405,
+
+  "notice.rs": 74,
+
+  "outbox.rs": 183,
+
+  "paste.rs": 94,
+
+  "queue.rs": 152,
+
+  "samples.rs": 134,
+
+  "search.rs": 515,
+
+  "session_rows.rs": 235,
+
+  "settings.rs": 313,
+
+  "settings_pages.rs": 51,
+
+  "shell.rs": 576,
+
+  "skills.rs": 278,
+
+  "start.rs": 189,
+
+  "transcript.rs": 81
+}

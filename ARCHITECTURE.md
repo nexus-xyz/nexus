@@ -130,6 +130,8 @@ These rules hold today. Each one names where it is enforced or written.
   CI runs it in `.github/workflows/architecture.yml`.
 - **The session engine stays inside its size limits.** The same check counts the fields of `LiveState` and `Inner`,
   the files with an `impl Workbench` block, and the lines of `crates/nexus-workbench/src/lib.rs`.
+- **Desktop and the browser app draw the same screens.** The same check stops new screen code in `apps/web`,
+  native crates in the browser app's build, and shared screens that ask for the target.
 - **Shared crates start processes through `nexus_workbench::process`.** `crates/clippy.toml` forbids `Command::new`, so no console window opens on Windows.
 - **`nexus-client` prints nothing.** Callers decide what a person sees (`crates/nexus-client/src/lib.rs`).
 - **`nexus-agents` and `nexus-providers` do no I/O.** Their `lib.rs` docs say so.
