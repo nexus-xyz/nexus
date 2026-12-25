@@ -1,7 +1,9 @@
 //! What an update of the service waits for: who hears it, and what an app may not see. The shared scenario
-//! `engine-update` has the list, its changes and a stop. `custom_agents_tests.rs` has the turns of the person's own agents.
+//! `engine-update` has the list, its changes and a stop. `custom_agents_tests.rs` has the turns of the person's own
+//! agents.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(unix)]
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -14,7 +16,6 @@ use nexus_workbench::shell_pty::{Limits, Shells};
 use serde_json::{Value, json};
 
 use super::conformance_tests::{Host, SCOPE, on_a_still_clock};
-#[cfg(unix)]
 use super::terminals_tests::until;
 use super::watch_tests::{call, frame, made};
 use crate::server::Peer;
@@ -108,6 +109,36 @@ fn work_of_another_organization_shows_its_kind_only() {
         }
         assert_eq!(shown, [json!({"kind": "turn"}), json!({"kind": "command"})]);
     });
+}
+
+/// An app shows what the update waits for until it hears that nothing holds it. Here the last work ends without a
+/// change of any session, as a program in a terminal does. The clock runs, as in the service.
+#[tokio::test]
+async fn an_app_hears_that_the_last_work_ended() {
+    let mut host = service().await;
+    let runs = Arc::new(AtomicBool::new(true));
+    let command = runs.clone();
+    let claims = move || match command.load(Ordering::Relaxed) {
+        true => vec![Claim::new("a", Work::Shell)],
+        false => Vec::new(),
+    };
+    host.server.api.workbench().add_lease_claims(Box::new(claims));
+    host.peer = Peer::Local;
+    host.connect().await;
+    host.send(json!({"hello": {"protocol": 2, "token": "t"}})).await;
+    host.send(json!({"id": 1, "call": "watchEngineUpdate", "args": {}}))
+        .await;
+    let (turn, program) = (
+        json!({"kind": "turn", "session": "a"}),
+        json!({"kind": "terminal", "session": "a"}),
+    );
+    let waits_for = |all: Value| move |frame: &Value| frame["payload"]["waitsFor"] == all;
+    until(&mut host, waits_for(json!([turn, program]))).await;
+
+    host.sessions["a"].rests().expect("stored");
+    until(&mut host, waits_for(json!([program]))).await;
+    runs.store(false, Ordering::Relaxed);
+    until(&mut host, waits_for(json!([]))).await;
 }
 
 /// A push where the update waits for a program in these terminals, and for no other.

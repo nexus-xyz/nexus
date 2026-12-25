@@ -1,5 +1,5 @@
-//! An update of the host waits for a program in a shared shell. These start real shells. `lease_tests.rs` has the command
-//! that waits for the person.
+//! An update of the host waits for a program in a shared shell. These start real shells. `lease_tests.rs` has the
+//! command that waits for the person.
 
 use std::time::{Duration, Instant};
 

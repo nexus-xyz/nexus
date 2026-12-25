@@ -23,7 +23,7 @@ use super::watch::{Over, Pushes};
 use crate::server::{Peer, Server};
 
 /// A program that ends in a terminal moves no session, so the lease is read again this often.
-const EVERY: Duration = Duration::from_secs(2);
+pub(super) const EVERY: Duration = Duration::from_secs(2);
 /// Changes go at most this often.
 const PACE: Duration = Duration::from_millis(250);
 

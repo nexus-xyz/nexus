@@ -179,7 +179,6 @@ fn the_agent_sees_nothing_of_a_private_terminal() {
 }
 
 /// The frames up to the first that `is`, on a clock that runs.
-#[cfg(unix)]
 pub(super) async fn until(host: &mut Host, is: impl Fn(&Value) -> bool) -> Value {
     let found = async {
         loop {
