@@ -49,6 +49,8 @@ pub(super) enum GitCall {
         body: String,
         /// The Nexus footer, when the person turned it on.
         footer: Option<nexus_workbench::attribution::PrFooter>,
+        /// Commit only these before the push. None: every change.
+        files: Option<Vec<String>>,
     },
     /// Check out another local branch.
     Switch { branch: String },
@@ -94,11 +96,17 @@ impl GitCall {
             match self {
                 GitCall::State => api.git_state(&thread, repo).await.map(GitAnswer::Git),
                 GitCall::Fetch => api.git_fetch(&thread, repo).await.map(GitAnswer::Git),
-                GitCall::Commit { message, push } => {
-                    api.commit(&thread, repo, &message, push).await.map(GitAnswer::Git)
-                }
-                GitCall::PullRequest { title, body, footer } => api
-                    .pull_request(&thread, &title, &body, footer.as_ref())
+                GitCall::Commit { message, push } => api
+                    .commit(&thread, repo, &message, push, None)
+                    .await
+                    .map(GitAnswer::Git),
+                GitCall::PullRequest {
+                    title,
+                    body,
+                    footer,
+                    files,
+                } => api
+                    .pull_request(&thread, &title, &body, footer.as_ref(), files)
                     .await
                     .map(|_| GitAnswer::Opened),
                 GitCall::Switch { branch } => api.switch_branch(&thread, repo, &branch).await.map(GitAnswer::Git),
@@ -387,7 +395,7 @@ impl Workspace {
         }
         let original = input.read(cx).value().to_string();
         let (id, repo, input) = (panel.id.clone(), panel.repo.clone(), input.clone());
-        let Some(work) = self.write_draft(&id, repo.clone(), nexus_workbench::draft::Kind::Commit) else {
+        let Some(work) = self.write_draft(&id, repo.clone(), nexus_workbench::draft::Kind::Commit, None) else {
             return;
         };
         if let Some(TopPanel::Git(panel)) = self.overlay.code_top_mut() {

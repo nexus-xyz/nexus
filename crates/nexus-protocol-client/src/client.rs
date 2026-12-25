@@ -12,9 +12,11 @@ use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::error::{ErrorObject, ErrorType};
 use nexus_protocol::machines::MachinesChanged;
 use nexus_protocol::projects::ProjectsChanged;
+use nexus_protocol::pull_requests::PullRequestPush;
 use nexus_protocol::schedules::SchedulesChanged;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged};
-use nexus_protocol::terminals::TerminalPush;
+use nexus_protocol::shared_memory::SharedMemoryChanged;
+use nexus_protocol::terminals::{TerminalPush, TerminalsChanged};
 use nexus_protocol::wire::{Bytes, Seq};
 use nexus_protocol::workspace::{SessionChanges, WatchSessionChangesArgs};
 use nexus_protocol::{Operation, ServerHello};
@@ -179,6 +181,12 @@ impl Client {
         self.watch(|items| Subject::Machines { items })
     }
 
+    /// Watches the pull requests of every session, and what is new on them. After a reconnect the whole list comes
+    /// again, with `reset`, and old news does not. Only on a server with the `pullRequestWatch` feature.
+    pub fn watch_pull_requests(&self) -> Watch<PullRequestPush> {
+        self.watch(|items| Subject::PullRequests { items })
+    }
+
     /// Watches the scheduled sessions of the engine's computer. Only on a server with the `schedules` feature.
     pub fn watch_schedules(&self) -> Watch<SchedulesChanged> {
         self.watch(|items| Subject::Schedules { items })
@@ -190,9 +198,22 @@ impl Client {
         self.watch(|items| Subject::Agents { args, items })
     }
 
+    /// Watches the notes that the person's agents share, and whether shared memory is on. Only on an engine with the
+    /// `sharedMemory` feature.
+    pub fn watch_shared_memory(&self) -> Watch<SharedMemoryChanged> {
+        self.watch(|items| Subject::SharedMemory { items })
+    }
+
     /// Watches the files a session changed. Each change brings the whole list again, in pages, with `reset` on the first.
     pub fn watch_changes(&self, args: WatchSessionChangesArgs) -> Watch<SessionChanges> {
         self.watch(|items| Subject::Changes { args, items })
+    }
+
+    /// Watches the list of a session's terminals. After a reconnect the whole list comes again, with `reset`. Only on a
+    /// server with the `terminalList` feature.
+    pub fn watch_terminals(&self, session: impl Into<String>) -> Watch<TerminalsChanged> {
+        let session = session.into();
+        self.watch(|items| Subject::Terminals { session, items })
     }
 
     /// Watches a terminal from the cursor after the last byte the app has, or 0. No byte is lost or comes twice,

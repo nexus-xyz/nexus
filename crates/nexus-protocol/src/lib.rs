@@ -18,6 +18,7 @@
 //! - [`agents`]: the coding agents of a server, their accounts and what is left of their plans.
 //! - [`extras`]: large saves, a session's pull requests and its project's commands.
 //! - [`facts`]: small facts of rows, prompts and streamed text.
+//! - [`git_setup`]: a repository, a name to commit with, remotes, and drafted words.
 //! - [`engine_settings`]: what the person set for the engine of their computer.
 //! - [`mcp_servers`]: the person's own MCP servers on their computer.
 //! - [`pull_requests`]: a pull request as its code host has it now, and what the person does on it.
@@ -26,6 +27,8 @@
 //! - [`project_settings`]: a project's name, its place in the list and its setup script.
 //! - [`projects`]: the list of projects as it changes, and the clones that become projects.
 //! - [`schedules`]: the scheduled sessions of the engine's computer.
+//! - [`shared_memory`]: the notes that a person's agents share on their computer.
+//! - [`cloud_notes`]: the ones that go with a new cloud session.
 //! - [`turn_events`]: how a turn ended and what it gave, by the session's events.
 //! - [`wire`]: the wire rules every type follows.
 //! - [`lint`] and [`compat`]: the checks on `protocol.json`: the wire rules, and no breaking change to a stable operation.
@@ -35,6 +38,8 @@
 pub mod agent_work;
 pub mod agents;
 pub mod args;
+pub mod cancel_start;
+pub mod cloud_notes;
 pub mod compat;
 pub mod conformance;
 pub mod custom_agents;
@@ -47,6 +52,7 @@ pub mod extras;
 pub mod facts;
 pub mod folders;
 pub mod fuzz;
+pub mod git_setup;
 pub mod hello;
 pub mod lint;
 pub mod machines;
@@ -58,10 +64,12 @@ pub mod prompt_events;
 pub mod pull_requests;
 pub mod related;
 pub mod requests;
+pub mod rewind;
 pub mod rows;
 pub mod schedules;
 pub mod schema;
 pub mod session;
+pub mod shared_memory;
 pub mod start;
 pub mod terminals;
 pub mod turn_events;

@@ -1098,6 +1098,13 @@ impl Server {
         }
         let changed = host.signed_in() != owner(body);
         host.sign_in(&body.gateway, &body.token, &body.scope);
+        // An app that hands over no accounts has them in the settings that it named.
+        if body.accounts.is_none()
+            && let (Some(settings), Some((_, org))) = (host.settings(), body.scope.rsplit_once('|'))
+        {
+            settings.enter_org(org, self.api.workbench());
+            self.hub.agents.moved();
+        }
         if changed {
             self.hub.push(nexus_workbench::secret_files::CHANGED, &Value::Null);
         }

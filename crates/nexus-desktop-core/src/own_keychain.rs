@@ -52,6 +52,14 @@ impl Store for OsStore {
             .map_err(|()| "The keyring is locked or not there.".to_string())
     }
 
+    /// macOS asks the person before a program reads an item that another program made. Not here: the read fails then.
+    #[cfg(target_os = "macos")]
+    fn read_unasked(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+        let _quiet = security_framework::os::macos::keychain::SecKeychain::disable_user_interaction()
+            .map_err(|error| error.to_string())?;
+        self.read(service, account).map_err(|error| error.to_string())
+    }
+
     fn read(&self, service: &str, account: &str) -> Result<Option<String>, keyring::Error> {
         match keyring::Entry::new(service, account).and_then(|entry| entry.get_password()) {
             Ok(secret) => Ok(Some(secret)),

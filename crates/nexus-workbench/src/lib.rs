@@ -65,6 +65,8 @@ pub use nexus_local_agents::codex_models;
 pub mod code_skills;
 pub mod command_answers;
 mod commands;
+pub mod commit_files;
+mod commits;
 pub use nexus_session_types::composer_drafts;
 pub mod computer;
 pub mod connection;
@@ -92,6 +94,7 @@ pub mod faults;
 pub mod file_origin;
 pub mod file_refs;
 pub mod files;
+pub mod files_back;
 pub mod find;
 pub mod first_action;
 pub mod git;
@@ -199,6 +202,8 @@ pub mod session_choice;
 pub use nexus_session_types::session_name;
 pub mod session_commands;
 pub mod session_feed;
+mod session_log;
+mod session_marks;
 pub mod session_notices;
 pub mod session_pulls;
 pub mod session_results;
@@ -727,6 +732,8 @@ pub struct Config {
     pub interrupt_grace: Duration,
     /// Where sessions' worktrees go (`<this>/<repository>/<branch>`); None: sessions work in their project's folder only.
     pub worktrees: Option<PathBuf>,
+    /// The git settings that hold the person's name ([`Workbench::set_git_identity`]); None: the computer's own.
+    pub git_settings: Option<PathBuf>,
     /// Where review sessions' worktrees go (`<this>/<repository>/pr-<number>`); None: no review sessions.
     pub reviews: Option<PathBuf>,
     /// What a new worktree's branch starts with when none is named ([`git::BRANCH_PREFIX`] unless the person set one).
@@ -815,6 +822,7 @@ impl Default for Config {
             idle_after: Duration::from_secs(30 * 60),
             interrupt_grace: Duration::from_secs(5),
             worktrees: None,
+            git_settings: None,
             reviews: None,
             branch_prefix: git::BRANCH_PREFIX.to_string(),
             accounts: None,
@@ -1080,14 +1088,16 @@ impl DeferredInterrupt {
 }
 
 impl InterruptSource {
-    fn interrupt(&self, live: &Live, turn_id: &str) {
-        let request = live.next_request();
-        live.tell_if(Say::Interrupt { request }, |state, _| {
+    /// The agent can still have to open its session. Its driver then takes the message back and answers with the turn's
+    /// end, which ends the turn here.
+    fn interrupt(&self, workbench: &Workbench, thread_id: &str, live: &Live, turn_id: &str) {
+        let ready = |state: &mut LiveState| {
             state.can_send_input()
                 && state.turns.front().is_some_and(|turn| {
                     turn.id == turn_id && turn.phase != TurnPhase::ResultReady && self.applies_to(Some(turn))
                 })
-        });
+        };
+        linked::child_interrupt::send_interrupt(workbench, thread_id, live, ready, || {});
     }
 
     fn applies_to(&self, turn: Option<&Turn>) -> bool {
@@ -1125,7 +1135,8 @@ struct Turn {
     /// A queued message the agent has not been given yet: it gets it once the turn before has ended and its checkpoint
     /// was taken, so the checkpoint never holds this turn's first edits.
     held: Option<Say>,
-    /// The person is rewriting this queued message: the queue does not move on while one is (`queue_hold.rs`).
+    /// The person holds this queued message, as while they rewrite it: the queue does not move on while one is
+    /// (`queue_hold.rs`).
     editing: bool,
     /// The person's message that asked for this turn: its `User` event's number. None for a turn the agent started.
     seq: Option<i64>,
@@ -1530,6 +1541,8 @@ impl LiveState {
 
 struct Live {
     partial: Mutex<stream_snapshot::Partial>,
+    /// The prompts that wait and the turn under way. Locked as `partial` is: last, and it takes no other lock.
+    marks: Mutex<session_marks::Marks>,
     /// The shell commands of this run that may open a pull request, until their results come (created_pulls.rs).
     created: Mutex<created_pulls::Commands>,
     identity: Option<String>,
@@ -1572,6 +1585,10 @@ impl Live {
 
     fn state(&self) -> MutexGuard<'_, LiveState> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn marks(&self) -> MutexGuard<'_, session_marks::Marks> {
+        self.marks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn turn_order(&self) -> MutexGuard<'_, ()> {
@@ -2091,7 +2108,7 @@ fn conversation(events: &[StoredEvent], agent: SessionAgent) -> (Vec<(i64, Optio
                 rewind = None;
                 message_rewind = false;
             }
-            WbEvent::Rewind { before, cursor } => {
+            WbEvent::Rewind { before, cursor, .. } => {
                 message_rewind = cursor.is_some();
                 kept.retain(|(seq, _)| seq < before);
                 if cursor.is_none() {
@@ -2156,56 +2173,6 @@ pub struct Repo {
     pub name: String,
     pub branch: Option<String>,
     pub uncommitted: Option<git::Stat>,
-}
-
-/// [`Workbench::draft_context`]'s reading, in `dir`.
-fn draft_context_in(dir: &Path, kind: draft::Kind, made_from: Option<String>) -> Result<draft::Context> {
-    let branch = git::checked_out(dir);
-    let mut untracked = git::untracked_files(dir)?;
-    untracked.truncate(draft::UNTRACKED_NAMES);
-    let mut context = draft::Context {
-        kind,
-        branch: branch.clone(),
-        base: None,
-        subjects: vec![],
-        commits: vec![],
-        template: None,
-        diff: String::new(),
-        cut: false,
-        untracked,
-    };
-    match kind {
-        draft::Kind::Commit => {
-            context.subjects = git::subjects(dir, "HEAD", draft::STYLE_SUBJECTS);
-            // A repository with no commit yet has no HEAD to compare with: its files are all untracked.
-            if !context.subjects.is_empty() {
-                (context.diff, context.cut) = git::patch_since(dir, "HEAD", draft::DIFF_CAP)?;
-            }
-            if context.diff.is_empty() && context.untracked.is_empty() {
-                return Err("Nothing to commit.".into());
-            }
-        }
-        draft::Kind::PullRequest => {
-            let base = branch
-                .as_deref()
-                .and_then(|branch| git::base_ref(dir, branch))
-                .or(made_from)
-                .ok_or_else(|| "This branch has no base to compare with.".to_string())?;
-            let start = git::merge_base(dir, &base, "HEAD")?;
-            context.commits = git::subjects(dir, &format!("{start}..HEAD"), draft::BRANCH_COMMITS);
-            context.commits.reverse();
-            context.subjects = git::subjects(dir, &base, draft::STYLE_SUBJECTS);
-            (context.diff, context.cut) = git::patch_since(dir, &start, draft::DIFF_CAP)?;
-            context.template = git::pull_request_template(dir, draft::TEMPLATE_CAP);
-            if context.diff.is_empty() && context.untracked.is_empty() && context.commits.is_empty() {
-                return Err(format!(
-                    "Nothing to describe yet: this branch has no changes against {base}."
-                ));
-            }
-            context.base = Some(base);
-        }
-    }
-    Ok(context)
 }
 
 fn read_git(dir: &Path, own_worktree: bool) -> GitState {
@@ -2957,6 +2924,7 @@ impl Workbench {
         let mut created = created_pulls::Found::default();
         if let Some(live) = live {
             live.partial.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
+            live.marks().event(stored.seq, stored.at, &stored.event);
             created = live.created.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
         }
         drop(lives);
@@ -3000,6 +2968,7 @@ impl Workbench {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .event(&event.event);
+                live.marks().event(event.seq, event.at, &event.event);
             }
         }
         drop(lives);
@@ -3606,7 +3575,7 @@ impl Workbench {
         let rotation = || state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         // A linked session starts on its parent's account (`start_child`), and never moves the active one.
         let linked = record.summary.parent_thread_id.is_some();
-        let settled = record.native_started || linked || record.summary.source_thread_id.is_some();
+        let settled = self.keeps_its_account(record)?;
         if !folders.moves_running_session && settled {
             return Ok(record.summary.account.clone());
         }
@@ -3632,6 +3601,7 @@ impl Workbench {
             .is_some_and(|account| self.account_dir(agent, account).is_err());
         let (chosen, moved) = {
             let mut rotation = rotation();
+            let gone = gone && !(settled && rotation.manual);
             let chosen = rotation.choose_for(&preferred, gone, record.summary.model.as_deref());
             // An older session resumed on another account leaves the active one as it is.
             if !linked && rotation.active == preferred {
@@ -3697,8 +3667,7 @@ impl Workbench {
             return Err("This agent keeps one account for the whole session. Pick another for new sessions.".into());
         }
         let record = self.record(&summary.id)?;
-        let settled = record.native_started || summary.parent_thread_id.is_some() || summary.source_thread_id.is_some();
-        if !settled {
+        if !self.keeps_its_account(&record)? {
             return Err(self.starts_on(&summary.id)?);
         }
         if let Some(id) = account {
@@ -5071,6 +5040,7 @@ impl Workbench {
 
     /// Commits what the session's worktree changed (as `title`), pushes its branch and opens its pull request with the
     /// GitHub CLI against the worktree's base, or finds the one already open (the push updated it). `path` finds `gh`.
+    /// With `files`, commits only these, and with an empty list nothing.
     pub async fn open_pull_request(
         &self,
         thread_id: &str,
@@ -5078,8 +5048,10 @@ impl Workbench {
         body: &str,
         path: &str,
         footer: Option<&attribution::PrFooter>,
+        files: Option<Vec<String>>,
     ) -> Result<ThreadSummary> {
-        self.pull_request_url(thread_id, title, body, path, footer).await?;
+        self.pull_request_url(thread_id, title, body, path, footer, files)
+            .await?;
         Ok(self.record(thread_id)?.summary)
     }
 
@@ -5091,6 +5063,7 @@ impl Workbench {
         body: &str,
         path: &str,
         footer: Option<&attribution::PrFooter>,
+        files: Option<Vec<String>>,
     ) -> Result<String> {
         let record = self.record(thread_id)?;
         let worktree = record
@@ -5113,7 +5086,7 @@ impl Workbench {
         let marked = self.inner.host.marks_commits().await;
         let url = nexus_task::spawn_blocking(move || {
             let dir = Path::new(&worktree.path);
-            git::commit_all(dir, &title, marked)?;
+            commit_files::commit_before_push(dir, &title, files.as_deref(), marked)?;
             git::push(dir, &worktree.branch)?;
             let base = git::merge_base_branch(dir, &worktree.branch).unwrap_or_else(|| {
                 worktree
@@ -5164,67 +5137,6 @@ impl Workbench {
         nexus_task::spawn_blocking(move || read_git(&dir, own))
             .await
             .map_err(|error| error.to_string())
-    }
-
-    /// Commits everything that changed in the session's folder (or `repo` inside it) as `message` (the person's own git
-    /// identity, so their hooks run), then pushes its branch when `push`. An empty message with `push` only pushes.
-    /// Fails mid-turn.
-    pub async fn commit(&self, thread_id: &str, repo: Option<&str>, message: &str, push: bool) -> Result<GitState> {
-        let record = self.record(thread_id)?;
-        let dir = self.git_folder(thread_id, repo)?;
-        if self.is_live(thread_id) && record.summary.status != ThreadStatus::Idle {
-            return Err("Wait for the agent to finish its turn.".into());
-        }
-        let message = message.trim().to_string();
-        if message.is_empty() && !push {
-            return Err("Write a commit message.".into());
-        }
-        let own = repo.is_none() && record.summary.worktree.is_some();
-        if push && repo.is_none() && record.summary.worktree.as_ref().is_some_and(|w| w.review.is_some()) {
-            return Err(REVIEW_NO_PUSH.into());
-        }
-        let marked = self.inner.host.marks_commits().await;
-        nexus_task::spawn_blocking(move || {
-            if !message.is_empty() && !git::commit_all(&dir, &message, marked)? && !push {
-                return Err("Nothing to commit.".to_string());
-            }
-            if push {
-                let branch = git::checked_out(&dir).ok_or_else(|| "Check out a branch to push.".to_string())?;
-                git::push(&dir, &branch)?;
-            }
-            Ok(read_git(&dir, own))
-        })
-        .await
-        .map_err(|error| error.to_string())?
-    }
-
-    /// What a draft of the commit message (`kind` Commit: the session's folder, or `repo` inside it) or of the pull
-    /// request's title and description (the session's own worktree) is written from: the change, the repository's
-    /// recent subjects and its pull request template. An error when there is nothing to describe.
-    pub async fn draft_context(
-        &self,
-        thread_id: &str,
-        repo: Option<&str>,
-        kind: draft::Kind,
-    ) -> Result<draft::Context> {
-        let record = self.record(thread_id)?;
-        let dir = match kind {
-            draft::Kind::Commit => self.git_folder(thread_id, repo)?,
-            draft::Kind::PullRequest => {
-                let worktree = record
-                    .summary
-                    .worktree
-                    .as_ref()
-                    .filter(|worktree| !worktree.removed)
-                    .ok_or_else(|| "Only a session with its own worktree opens a pull request.".to_string())?;
-                PathBuf::from(&worktree.path)
-            }
-        };
-        // What the worktree was made from, for a pull request whose base was never recorded (`open_pull_request`).
-        let made_from = record.summary.worktree.as_ref().map(|worktree| worktree.base.clone());
-        nexus_task::spawn_blocking(move || draft_context_in(&dir, kind, made_from))
-            .await
-            .map_err(|error| error.to_string())?
     }
 
     /// Checks out another local branch in the session's project folder (or `repo` inside it). A session with its own
@@ -6144,6 +6056,7 @@ impl Workbench {
             let turn = &mut state.turns[at];
             turn.setup_authority = if turn.person { desktop_authority } else { None };
         }
+        self.hold_message(thread_id, seq, false)?;
         // The rewritten text no longer holds the results said in front of it.
         self.release_message(thread_id, seq);
         self.append(thread_id, WbEvent::QueueEdit { seq, text: text.into() })?;
@@ -6185,6 +6098,7 @@ impl Workbench {
                 let before = state.turns.iter().skip(1).find_map(|turn| turn.seq);
                 queue_hold::to_next(&mut state, at);
                 drop(state);
+                self.hold_message(thread_id, seq, false)?;
                 if before != Some(seq) {
                     self.append(thread_id, WbEvent::QueueMove { seq, before })?;
                 }
@@ -6195,6 +6109,7 @@ impl Workbench {
             if state.paused {
                 queue_hold::to_front(&mut state, at);
                 drop(state);
+                self.hold_message(thread_id, seq, false)?;
                 return self.resume_queue(thread_id, &live, true);
             }
             let Some(queued) = state.turns.remove(at) else {
@@ -6218,7 +6133,8 @@ impl Workbench {
             )
         };
         // Sent even when the log write fails: left at the front of the line, it would hold every later message back.
-        let logged = self.append(thread_id, WbEvent::QueueSteer { seq });
+        let logged = self.hold_message(thread_id, seq, false);
+        let logged = logged.and_then(|_| self.append(thread_id, WbEvent::QueueSteer { seq }));
         let sent = if first {
             self.send_lined_up(thread_id, &live)
         } else {
@@ -6549,6 +6465,7 @@ impl Workbench {
         let (exited_tx, exited) = watch::channel(false);
         let live = Arc::new(Live {
             partial: Mutex::default(),
+            marks: Mutex::default(),
             created: Mutex::default(),
             identity: self.inner.host.session_choice_identity(),
             agent,
@@ -6981,6 +6898,11 @@ impl Workbench {
         };
         start_timing::mark("launch");
         // OpenCode's limit on the project's own config (claude_trust.rs), over anything the host set.
+        #[cfg(feature = "opencode")]
+        if agent == SessionAgent::Opencode && !trust.env.is_empty() {
+            let roots = self.inner.host.opencode_config_roots(&launch.spawn.env);
+            harness::opencode_skills::keep_own(&mut launch.spawn, std::path::Path::new(&project.path), &roots);
+        }
         launch.spawn.env.extend(trust.env);
         let mut local_run = launch.local_run.take().map(|id| LocalRun {
             host: self.inner.host.clone(),
@@ -10922,7 +10844,7 @@ mod tests {
         git(&["init", "--quiet", "--initial-branch", "main"]);
         // No commit yet: the new files are the whole change.
         write("a.txt", "one\n");
-        let first = draft_context_in(&root, draft::Kind::Commit, None).unwrap_or_else(|e| panic!("{e}"));
+        let first = commits::draft_context_in(&root, draft::Kind::Commit, None, None).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!((first.subjects.len(), first.diff.as_str()), (0, ""));
         assert_eq!(first.untracked, vec!["a.txt".to_string()]);
 
@@ -10930,7 +10852,7 @@ mod tests {
         git(&["add", "."]);
         git(&["commit", "--quiet", "-m", "feat: one"]);
         assert_eq!(
-            draft_context_in(&root, draft::Kind::Commit, None),
+            commits::draft_context_in(&root, draft::Kind::Commit, None, None),
             Err("Nothing to commit.".to_string())
         );
         git(&["switch", "--quiet", "-c", "ada/eng-1-two"]);
@@ -10939,13 +10861,15 @@ mod tests {
         git(&["commit", "--quiet", "-am", "feat: two"]);
         write("a.txt", "three\n");
 
-        let commit = draft_context_in(&root, draft::Kind::Commit, None).unwrap_or_else(|e| panic!("{e}"));
+        let commit =
+            commits::draft_context_in(&root, draft::Kind::Commit, None, None).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(commit.branch.as_deref(), Some("ada/eng-1-two"));
         assert_eq!(commit.subjects, vec!["feat: two".to_string(), "feat: one".to_string()]);
         assert!(commit.diff.contains("-two\n+three"), "{}", commit.diff);
         assert!(commit.untracked.is_empty() && commit.commits.is_empty() && commit.template.is_none());
 
-        let pr = draft_context_in(&root, draft::Kind::PullRequest, None).unwrap_or_else(|e| panic!("{e}"));
+        let pr =
+            commits::draft_context_in(&root, draft::Kind::PullRequest, None, None).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(pr.base.as_deref(), Some("main"));
         assert_eq!(pr.commits, vec!["feat: two".to_string()]);
         assert_eq!(pr.subjects, vec!["feat: one".to_string()]);

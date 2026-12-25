@@ -854,6 +854,10 @@ impl Host for HeadlessHost {
     /// The app's own probe ([`crate::local::set_plans`]), off the async threads: it starts each agent to ask. None set
     /// (a server): no readings.
     fn plans(&self) -> BoxFuture<'static, Vec<nexus_workbench::plans::PlanUsage>> {
+        // The engine's own reading goes to the workbench when it is there: a start does not wait for it.
+        if crate::own_plans::read_behind() {
+            return Box::pin(async { Vec::new() });
+        }
         let probe = crate::local::plans();
         let cache = self.plans_cache.clone();
         Box::pin(async move {
@@ -1531,6 +1535,11 @@ impl Machine for HeadlessMachine {
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         nexus_workbench::agent_launch::agent_info(agent, &agent_env(&self.host.shell), &cwd)
+    }
+
+    fn has_agent(&self, agent: SessionAgent) -> bool {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        nexus_workbench::agent_launch::find(agent, &agent_env(&self.host.shell), &cwd).is_some()
     }
 
     fn offers(&self, agent: SessionAgent) -> bool {

@@ -19,6 +19,12 @@ export type AccountState = "signedIn" | "apiKey" | "signedOut" | "unknown" | (st
 
 export type ActionTier = "read" | "reversible" | "confirm" | (string & {});
 
+export type AddNoteArgs = {
+  text: string;
+  place: NotePlace;
+  idempotencyKey: string;
+};
+
 export type AddProjectArgs = {
   /** The folder's full path on the engine's computer. `~` stands for the person's home folder. */
   folder: string;
@@ -403,6 +409,12 @@ export type Call = {
   };
 };
 
+export type CancelSessionStartArgs = {
+  /** As in the row that `createSession` answered. */
+  session: string;
+  idempotencyKey: string;
+};
+
 export type ChangeAgentArgs = {
   /** As in [`WatchAgentsArgs`]. */
   machine?: string | null;
@@ -422,10 +434,24 @@ export type ChangeMcpServerArgs = {
   idempotencyKey: string;
 };
 
+export type ChangeNoteArgs = {
+  note: string;
+  /** The version that the person saw. */
+  version: string;
+  change: NoteChange;
+  idempotencyKey: string;
+};
+
 export type ChangePullRequestArgs = {
   session: string;
   url: string;
   change: PullRequestChange;
+  idempotencyKey: string;
+};
+
+export type ChangePullRequestWatchArgs = {
+  session: string;
+  change: WatchChange;
   idempotencyKey: string;
 };
 
@@ -505,6 +531,17 @@ export type CleanupChange = {
   idleDays?: number | null;
 };
 
+export type ClearNotesArgs = {
+  /** Absent: every note, and the files that do not read. */
+  place?: NotePlace | null;
+  /**
+   * How many notes the person agreed to delete. Another number than there are gets `confirmation_required`, with
+   * `nexus.notes`: how many there are.
+   */
+  count: number;
+  idempotencyKey: string;
+};
+
 /** A frame from an app to a server. */
 export type ClientFrame = {
   hello: ClientHello;
@@ -553,6 +590,30 @@ export type CloseTerminalArgs = {
   session: string;
   terminal: string;
   idempotencyKey: string;
+};
+
+/** A note as a cloud session gets it. Nothing in it names a folder of the person's computer. */
+export type CloudNote = {
+  id: string;
+  /** Differs after each change of the note, as in `listNotes`. */
+  version: string;
+  text: string;
+  name?: string | null;
+  /** What the note is about. */
+  description?: string | null;
+  /** Never a folder. */
+  place: NotePlace;
+  savedBy: NoteAuthor;
+  agent?: string | null;
+  savedAt: Time;
+};
+
+/** The notes of the person's computer that a cloud session may read. */
+export type CloudNotes = {
+  /** At most 100, with at most 32 KiB of text together. */
+  notes: CloudNote[];
+  /** How many more notes the session would read on the person's computer. They did not fit. */
+  leftOut?: number;
 };
 
 export type CodeHost = "github" | "gitlab" | (string & {});
@@ -658,6 +719,13 @@ export type CreateSessionArgs = {
    * nothing and answers `start_refused`, with `account` as its `param`. Absent: any account.
    */
   account?: string | null;
+  /**
+   * What `readNotesForCloud` of the person's own engine answered, for a cloud session. Only for a server with the
+   * `startNotes` feature: another one ignores it. Notes over the limits get `invalid_request`, with `notes` as its
+   * `param`, and nothing starts. They are no part of what makes a key the same start: other notes with the key of a
+   * session that started get that session, which keeps its first notes.
+   */
+  notes?: CloudNotes | null;
   idempotencyKey: string;
 };
 
@@ -678,6 +746,15 @@ export type Decision = "allow" | "allowSession" | "allowAlways" | "deny" | (stri
 export type DeclineCustomAgentArgs = {
   /** The request's `id`. */
   request: string;
+  idempotencyKey: string;
+};
+
+export type DeleteNotesArgs = {
+  /**
+   * All of them go, or none. When any changed, `note_changed` has those under `nexus.changed`, as [`Note`]s, at most
+   * 200 of them. A note that is gone already counts as deleted.
+   */
+  notes: NoteVersion[];
   idempotencyKey: string;
 };
 
@@ -729,6 +806,32 @@ export type DiffTotal = {
   removed: number;
 };
 
+export type DraftKind = "commit" | "pullRequest" | (string & {});
+
+/** Words for the person to read and change. Nothing is committed or opened. */
+export type DraftSessionTextAnswer = {
+  /** The whole message of a commit, or the title of a pull request. */
+  title: string;
+  /** The description of a pull request, in Markdown. */
+  body?: string;
+};
+
+export type DraftSessionTextArgs = {
+  session: string;
+  /**
+   * `commit` is a commit of every change, or of `files`. `pullRequest` is the pull request of the session's own
+   * branch, with what is not committed yet, or only `files` of it.
+   */
+  kind: DraftKind;
+  /** For a commit: a repository inside the session's folder, by its path in `repositories` of `getSessionGit`. */
+  repo?: string | null;
+  /**
+   * For a commit of only these files, as in the `commit` action, or a pull request that commits only them. Only for
+   * a server with the `commitFiles` feature.
+   */
+  files?: string[] | null;
+};
+
 /** No fields: `{}`. */
 export type Empty = Record<string, unknown>;
 
@@ -772,7 +875,12 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "deleteFile" | "machines" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | (string & {});
+export type ExportNotesArgs = {
+  to: NoteExport;
+  idempotencyKey: string;
+};
+
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -830,6 +938,10 @@ export type Folder = {
   /** As in [`ListFoldersAnswer::branch`]. A short commit when it is on no branch. */
   branch?: string | null;
   project?: string | null;
+};
+
+export type GetNoteArgs = {
+  note: string;
 };
 
 /**
@@ -938,6 +1050,14 @@ export type GetTurnArgs = {
 export type GitAction = {
   kind: "commit";
   message: string;
+  /**
+   * Paths in the folder that the action runs in, as `getSessionChanges` gives them, at least one. Each goes in
+   * whole, also a new, deleted or renamed one (either path names it), and what is staged of other files stays
+   * staged. A path outside the folder or with no change gets `git_failed`, which names it in `nexus.output`.
+   *
+   * Only for a server with the `commitFiles` feature. Another one ignores it and commits every change.
+   */
+  files?: string[] | null;
 } | {
   kind: "fetch";
 } | {
@@ -950,11 +1070,30 @@ export type GitAction = {
 } | {
   kind: "push";
 } | {
+  kind: "init";
+} | {
   kind: "createBranch";
   name: string;
 } | {
   kind: "switchBranch";
   name: string;
+};
+
+/** Whose name a commit in the session's folder has. Both absent: git knows no name, and refuses to commit. */
+export type GitIdentity = {
+  name?: string | null;
+  email?: string | null;
+};
+
+/**
+ * A remote of a repository, such as `origin` at `owner/name` on `github.com`. It never has the URL, which can hold a
+ * password.
+ */
+export type GitRemote = {
+  name: string;
+  /** Absent, as `repository`, for a remote that is a folder or has another kind of URL. */
+  host?: string | null;
+  repository?: string | null;
 };
 
 /** The session that handed its work to another one, as it was then. */
@@ -1015,6 +1154,14 @@ export type Hunk = {
    * line with no line break.
    */
   lines: string[];
+};
+
+export type ImportNotesArgs = {
+  /** `claude` or `codex`. */
+  agent: string;
+  /** Its memory of the repository that this folder is in. Absent: its memory for all projects. */
+  folder?: string | null;
+  idempotencyKey: string;
 };
 
 export type InstallState = "installed" | "missing" | "unknown" | (string & {});
@@ -1132,6 +1279,29 @@ export type ListFoldersArgs = {
 
 export type ListModelsAnswer = {
   agents: AgentModels[];
+};
+
+export type ListNoteRepositoriesAnswer = {
+  repositories: NoteRepository[];
+};
+
+export type ListNotesAnswer = {
+  /** The newest come first. */
+  notes: Note[];
+  /** How many notes there are on all pages. */
+  total: number;
+  next?: string | null;
+};
+
+export type ListNotesArgs = {
+  /** Only the notes that have each of these words in their text, name or description, whatever the case. */
+  query?: string | null;
+  /** Absent: every place. */
+  place?: NotePlace | null;
+  /** The `next` of the page before. */
+  cursor?: string | null;
+  /** The most notes in the page. The server can send fewer. */
+  limit?: number | null;
 };
 
 export type ListOrgsAnswer = {
@@ -1290,6 +1460,11 @@ export type Machine = {
   state: MachineState;
   /** Nexus on the machine is connected to the server now. */
   online: boolean;
+  /**
+   * The features of the server's hello that work for the sessions on it. A machine with an older Nexus can lack some.
+   * Absent: not known, so go by the hello.
+   */
+  features?: Feature[] | null;
   /** The session it was made for. Absent for a server. */
   session?: string | null;
   /** A bot uses it. Show it as the bot's: the person sends it nothing. */
@@ -1470,6 +1645,8 @@ export type MergePullRequestArgs = {
   idempotencyKey: string;
 };
 
+export type MessageDelivery = "steer" | "wait" | (string & {});
+
 /** One model of an agent. */
 export type Model = {
   id: string;
@@ -1478,10 +1655,133 @@ export type Model = {
   default?: boolean;
 };
 
+/** Gives every note of a repository to the one that `folder` is in, such as after the person moved the repository. */
+export type MoveNotesArgs = {
+  repository: string;
+  folder: string;
+  idempotencyKey: string;
+};
+
 /** A webhook with its token. Only this answer has the token, so show it to the person now. */
 export type NewScheduleWebhook = {
   url: string;
   token: string;
+};
+
+/** One new thing on a pull request. */
+export type NewsItem = {
+  kind: "checkFailed";
+  name: string;
+  url?: string | null;
+} | {
+  kind: "checksPassed";
+} | {
+  kind: "reviewed";
+  author: string;
+  state: ReviewState;
+  body: string;
+} | {
+  kind: "commented";
+  author: string;
+  body: string;
+} | {
+  kind: "conflicts";
+} | {
+  kind: "merged";
+} | {
+  kind: "closed";
+};
+
+/** A note, without its whole text: `getNote` has that. */
+export type Note = {
+  id: string;
+  /** Differs after each change of the note. Send it with yours. */
+  version: string;
+  /** The start of its first line. */
+  preview: string;
+  /** Absent: it has no name of its own. */
+  name?: string | null;
+  place: NotePlace;
+  /** The name of a repository's place, for people, such as `owner/repo`. */
+  placeName?: string | null;
+  savedBy: NoteAuthor;
+  /** The agent that saved it, or that it was imported from. */
+  agent?: string | null;
+  /** An edit does not change it. */
+  savedAt: Time;
+};
+
+/** A note and its text. The error `note_changed` has it too, under `nexus.current`. */
+export type NoteAnswer = {
+  note: Note;
+  text: string;
+  /** The text is too long for one answer, and this is its start. The server takes no edit of this note. */
+  cut?: boolean;
+};
+
+export type NoteAuthor = "person" | "agent" | "import" | (string & {});
+
+export type NoteChange = {
+  kind: "edit";
+  text: string;
+} | {
+  kind: "move";
+  place: NotePlace;
+} | {
+  kind: "copy";
+  place: NotePlace;
+};
+
+/** How many notes the call moved, imported or exported. */
+export type NoteCount = {
+  notes: number;
+};
+
+export type NoteExport = {
+  kind: "agent";
+  agent: string;
+  folder?: string | null;
+} | {
+  kind: "file";
+  path: string;
+  /** Absent: every place. */
+  place?: NotePlace | null;
+};
+
+/** Where a note counts. */
+export type NotePlace = {
+  kind: "everywhere";
+} | {
+  kind: "repository";
+  repository: string;
+} | {
+  kind: "folder";
+  folder: string;
+};
+
+/** A repository that has notes, or that a project of the computer is in. */
+export type NoteRepository = {
+  /** As in [`NotePlace::Repository`]. */
+  repository: string;
+  /** For people, such as `owner/repo`. */
+  name: string;
+  notes: number;
+  /** The repository is not on the computer any more, so no agent reads its notes. `moveNotes` gives them to another. */
+  gone?: boolean;
+  /** The folders of the projects in it. */
+  folders?: string[];
+};
+
+/** The note that a change made, and its version now. */
+export type NoteSaved = {
+  note: string;
+  version: string;
+};
+
+/** A note as the person saw it. */
+export type NoteVersion = {
+  note: string;
+  version: string;
 };
 
 /**
@@ -1512,7 +1812,7 @@ export type OpenSessionPullRequestAnswer = {
 };
 
 /**
- * Commits every change with `title`, pushes the branch, and opens its pull request. One that is open already gets the
+ * Commits every change, or `files`, with `title`, pushes the branch, and opens its pull request. One that is open already gets the
  * new commits, and keeps its title and text.
  */
 export type OpenSessionPullRequestArgs = {
@@ -1522,6 +1822,11 @@ export type OpenSessionPullRequestArgs = {
   body?: string;
   /** A line the person chose to put below every description. */
   footer?: PullRequestFooter | null;
+  /**
+   * Commit only these, as in the `commit` action, before the push. An empty list commits nothing: only what is
+   * committed already goes out. Only for a server with the `commitFiles` feature.
+   */
+  files?: string[] | null;
   idempotencyKey: string;
 };
 
@@ -1650,6 +1955,8 @@ export type ProjectCommands = {
   commands: ProjectCommand[];
 };
 
+export type ProjectMemory = "shared" | "repository" | "off" | (string & {});
+
 /** A project as the engine keeps it, with no space around the name and the script. */
 export type ProjectSettings = {
   project: Project;
@@ -1658,6 +1965,8 @@ export type ProjectSettings = {
   archived: boolean;
   /** The shell script that runs in each new worktree of the project before the agent's first turn. */
   setup?: string | null;
+  /** Only from a server with the `sharedMemory` feature. */
+  sharedMemory?: ProjectMemory | null;
 };
 
 /** `projectsChanged`: projects in the same way as `sessionsChanged`, archived ones too. */
@@ -1791,6 +2100,16 @@ export type PullRequestFooter = {
   ownReposOnly?: boolean;
 };
 
+/** `pullRequestNews`: what changed for the better or the worse, once, for a notification. The first read is no news. */
+export type PullRequestNews = {
+  session: string;
+  url: string;
+  /** One for each thing that is new, in no order. */
+  news: NewsItem[];
+  /** The agent got it as a message, so the person has nothing to do. */
+  agentTold: boolean;
+};
+
 /** A pull request with its talk and its merge, read from the host for this call. */
 export type PullRequestPage = {
   pullRequest: PullRequestFacts;
@@ -1830,6 +2149,17 @@ export type PullRequestsChange = {
   number: number;
   /** It goes to the archive too. */
   archive?: boolean;
+};
+
+/**
+ * `pullRequestsChanged`: the first pushes carry `reset` and every session with a pull request, in pages, with `more`
+ * until the last page. Later pushes carry `sessions` to add or replace, and `removed` ids.
+ */
+export type PullRequestsChanged = {
+  reset?: boolean;
+  more?: boolean;
+  sessions?: WatchedPullRequests[];
+  removed?: string[];
 };
 
 /** A message the server sends on its own. A push of a subscription carries its `sub`. */
@@ -1886,6 +2216,14 @@ export type QueuedMessage = {
   held: boolean;
   /** Why the server could not start it, such as a limit that was reached. It is `held` then. */
   error?: ErrorObject | null;
+};
+
+export type ReadNotesForCloudArgs = {
+  /**
+   * The hosted URL of the repository that the session works on, such as `https://github.com/acme/web`. Absent: the
+   * session has no repository.
+   */
+  repository?: string | null;
 };
 
 export type ReadSessionFileAnswer = {
@@ -2077,6 +2415,36 @@ export type RewindSessionArgs = {
   idempotencyKey: string;
 };
 
+export type RewindSessionWithFilesAnswer = {
+  /** How many files changed, or would change. */
+  files: number;
+  /** The files that stay as they are, for nothing shows that the agent made them so. At most 200 paths. */
+  stayed: string[];
+  /** How many files stay. */
+  stayedCount: number;
+  /**
+   * The files that changed after the agent's last turn, and lose that change because an older one comes back. Nothing
+   * shows who changed them. At most 200 paths.
+   */
+  edited: string[];
+  /** How many files lose such a change. */
+  editedCount: number;
+};
+
+export type RewindSessionWithFilesArgs = {
+  session: string;
+  /** The `user` event to go back to: its `seq`, as in `rewindSession`. */
+  to: Seq;
+  /**
+   * The `turnEnd` event whose files come back: its `seq`, as in `restoreSessionFiles`. It must be the last turn that
+   * ended before `to`.
+   */
+  after: Seq;
+  /** Only says what would happen to the files. */
+  dryRun?: boolean;
+  idempotencyKey: string;
+};
+
 /** The answer that gives the session's row after the change. */
 export type RowAnswer = {
   row: SessionRow;
@@ -2228,7 +2596,7 @@ export type SearchSessionFilesArgs = {
 export type SendSessionMessageAnswer = {
   /** The id the message's turn has, or will have. */
   turn: string;
-  /** The message waits in the queue. */
+  /** The message waits in the queue. `false`: it started a turn, or joined the one that runs. */
   queued: boolean;
   /** Its place in the queue, from 1, when it waits. */
   position?: number | null;
@@ -2251,6 +2619,11 @@ export type SendSessionMessageArgs = {
    * Only for a server with the `chatSettings` feature.
    */
   webSearch?: boolean | null;
+  /**
+   * When the message reaches the agent while a turn runs. Absent: `wait`.
+   * Only for a server with the `messageDelivery` feature.
+   */
+  delivery?: MessageDelivery | null;
   idempotencyKey: string;
 };
 
@@ -2332,6 +2705,17 @@ export type SessionChanges = {
 export type SessionCommandArgs = {
   session: string;
   idempotencyKey: string;
+};
+
+/** The agent of the person's own that a session runs on. */
+export type SessionCustomAgent = {
+  /**
+   * As in `listCustomAgents`. An agent that is not there any more was revoked: its sessions stay readable, and take
+   * no message.
+   */
+  id: string;
+  /** Absent: the server cannot read it. */
+  name?: string | null;
 };
 
 /** `sessionDelta`: streamed text of one item, before its final event. Deltas are never stored. */
@@ -2428,6 +2812,11 @@ export type SessionGit = {
   pullRequests?: PullRequest[];
   /** The repositories right inside the folder, when the folder itself has none. The ones with changes come first. */
   repositories?: Repository[];
+  /**
+   * The repository's remotes, `origin` first. Empty: there is nowhere to push. Absent: there is no repository,
+   * the server has no `gitSetup` feature, or the caller is not the owner.
+   */
+  remotes?: GitRemote[] | null;
   /** The folder's full path on the session's computer. Only the owner gets it. */
   folder?: string | null;
 };
@@ -2593,6 +2982,11 @@ export type SessionRow = {
   wake?: Wake | null;
   /** The session that handed its work to this one, as it was then. */
   handoffFrom?: HandoffFrom | null;
+  /**
+   * The agent of the person's own that it runs on. `agent` is then `acp`. Only an app that lists the `customAgents`
+   * feature gets such a session.
+   */
+  customAgent?: SessionCustomAgent | null;
   /** More facts, in a list that asked for `details`. A server without the `sessionDetails` feature never sends it. */
   details?: SessionDetails | null;
 };
@@ -2664,6 +3058,13 @@ export type SessionsChanged = {
   removed?: string[];
 };
 
+/** The name and email for every repository on the computer that has none of its own. */
+export type SetGitIdentityArgs = {
+  name: string;
+  email: string;
+  idempotencyKey: string;
+};
+
 export type SetProjectCommandsArgs = {
   /** As in `getProjectCommands`. */
   project?: string | null;
@@ -2682,6 +3083,35 @@ export type SetScheduleWebhookArgs = {
   schedule: string;
   /** `true` makes a new token each time, and the token before it stops working. */
   on: boolean;
+};
+
+export type SetSharedMemoryArgs = {
+  on: boolean;
+  /**
+   * The person knows that agents stop using their notes. Without it, turning off with notes in the store gets
+   * `confirmation_required`, with `nexus.notes`: how many.
+   */
+  confirmed?: boolean;
+  idempotencyKey: string;
+};
+
+/** `sharedMemoryChanged`: what changed since the last push, whoever changed it. */
+export type SharedMemoryChanged = {
+  /** Forget the notes of the earlier pushes: these are all of them. */
+  reset: boolean;
+  /** The next push has more of the same change. */
+  more: boolean;
+  /**
+   * Whether shared memory is on. Off: agents neither read nor save notes, and `notes` is empty. The notes stay on
+   * the computer.
+   */
+  on: boolean;
+  /** How many note files on the computer do not read. No note here stands for them. */
+  unreadable: number;
+  /** Notes to add, or to put in the place of the ones with the same `id`. The newest come first. */
+  notes: Note[];
+  /** The ids of the notes that are gone. */
+  removed: string[];
 };
 
 /** A chat beside a session. */
@@ -2988,6 +3418,15 @@ export type Terminal = {
    * `commandHistory` feature.
    */
   agentInputs?: number;
+  /**
+   * Whether the person's own shell waits at its prompt, with no program running in it. Only for a shell that runs, from
+   * a server with the `terminalList` feature.
+   *
+   * Missing when the server cannot tell, as on Windows. Then never close the shell as an idle one: it can run
+   * something, so ask the person first. On macOS, `true` can miss a job in the background, and everywhere it can miss
+   * a loop of the shell's own commands.
+   */
+  idle?: boolean | null;
   /** When its process started. */
   startedAt?: Time | null;
   endedAt?: Time | null;
@@ -3056,6 +3495,20 @@ export type TerminalOutput = {
 };
 
 export type TerminalState = "awaitingUser" | "starting" | "running" | "completed" | "failed" | "interrupted" | "declined" | "cancelled" | "denied" | "lost" | (string & {});
+
+/**
+ * `terminalsChanged`: the first push carries `reset` and the first page of `listTerminals`. Later pushes carry the
+ * terminals to add or replace, and `removed` ids. Output alone moves `head` and sends nothing.
+ */
+export type TerminalsChanged = {
+  session: string;
+  reset?: boolean;
+  /** More pushes of the same change follow at once. */
+  more?: boolean;
+  terminals?: Terminal[];
+  /** Closed, or a command that ended and is no longer among the last ones of the first page. */
+  removed?: string[];
+};
 
 export type TextKind = "text" | "thinking" | (string & {});
 
@@ -3153,6 +3606,8 @@ export type UpdateProjectArgs = {
   archived?: boolean | null;
   /** As in [`ProjectSettings::setup`]. A blank one takes the script away. */
   setup?: string | null;
+  /** Only for a server with the `sharedMemory` feature. The notes there are stay where they are. */
+  sharedMemory?: ProjectMemory | null;
   idempotencyKey: string;
 };
 
@@ -3250,6 +3705,28 @@ export type WatchAnswer = {
   sub: number;
 };
 
+/** Who asked for what, beside the setting for every session. */
+export type WatchAsked = {
+  /** The agent asked to be told of every change. */
+  byAgent: boolean;
+  /** The person asked for this session, whatever the setting is. */
+  byPerson: boolean;
+  /** The agent is told by itself when there is something to fix. */
+  tellsAgent: boolean;
+};
+
+export type WatchChange = {
+  kind: "person";
+  on: boolean;
+} | {
+  kind: "stopAgent";
+} | {
+  kind: "tellAgent";
+  on: boolean;
+} | {
+  kind: "seen";
+};
+
 export type WatchSessionAnswer = {
   sub: number;
   /** The session's last stored `seq` when the watch began. */
@@ -3296,6 +3773,24 @@ export type WatchTerminalArgs = {
   terminal: string;
   /** The cursor after the last byte the app has, or 0 for none. Past the last byte: `invalid_request`. */
   after?: Bytes;
+};
+
+/** A session's pull requests, as the server read them last. */
+export type WatchedPullRequests = {
+  session: string;
+  /** The latest first. */
+  pullRequests: PullRequestFacts[];
+  /** The URL of the one to show: the one that most needs the person. */
+  shown?: string | null;
+  /** Absent: not read yet. */
+  readAt?: Time | null;
+  /** Why the last read failed, for the person. The facts are from the read before. */
+  problem?: string | null;
+  /** The server reads them again and again, and pushes what changes. */
+  watching: boolean;
+  /** Something is there to fix, and nobody took it: neither the agent, nor the person with `seen`. */
+  needsYou: boolean;
+  asked: WatchAsked;
 };
 
 export type WhoamiAnswer = {
@@ -3433,6 +3928,32 @@ export interface Operations {
 
   setScheduleWebhook: { args: SetScheduleWebhookArgs; answer: SetScheduleWebhookAnswer };
 
+  watchSharedMemory: { args: Empty; answer: WatchAnswer };
+
+  setSharedMemory: { args: SetSharedMemoryArgs; answer: Empty };
+
+  listNotes: { args: ListNotesArgs; answer: ListNotesAnswer };
+
+  getNote: { args: GetNoteArgs; answer: NoteAnswer };
+
+  listNoteRepositories: { args: Empty; answer: ListNoteRepositoriesAnswer };
+
+  readNotesForCloud: { args: ReadNotesForCloudArgs; answer: CloudNotes };
+
+  addNote: { args: AddNoteArgs; answer: NoteSaved };
+
+  changeNote: { args: ChangeNoteArgs; answer: NoteSaved };
+
+  deleteNotes: { args: DeleteNotesArgs; answer: Empty };
+
+  clearNotes: { args: ClearNotesArgs; answer: Empty };
+
+  moveNotes: { args: MoveNotesArgs; answer: NoteCount };
+
+  importNotes: { args: ImportNotesArgs; answer: NoteCount };
+
+  exportNotes: { args: ExportNotesArgs; answer: NoteCount };
+
   watchAccount: { args: Empty; answer: WatchAnswer };
 
   watchMachines: { args: Empty; answer: WatchAnswer };
@@ -3503,6 +4024,8 @@ export interface Operations {
 
   deleteSession: { args: DeleteSessionArgs; answer: DeleteSessionAnswer };
 
+  cancelSessionStart: { args: CancelSessionStartArgs; answer: Empty };
+
   startFromSession: { args: StartFromSessionArgs; answer: RowAnswer };
 
   finishSession: { args: FinishSessionArgs; answer: FinishSessionAnswer };
@@ -3522,6 +4045,8 @@ export interface Operations {
   stopSessionSetup: { args: SessionCommandArgs; answer: Empty };
 
   restoreSessionFiles: { args: RestoreSessionFilesArgs; answer: RestoreSessionFilesAnswer };
+
+  rewindSessionWithFiles: { args: RewindSessionWithFilesArgs; answer: RewindSessionWithFilesAnswer };
 
   changeSessionWorktree: { args: ChangeSessionWorktreeArgs; answer: RowAnswer };
 
@@ -3573,6 +4098,16 @@ export interface Operations {
 
   mergePullRequest: { args: MergePullRequestArgs; answer: Empty };
 
+  watchPullRequests: { args: Empty; answer: WatchAnswer };
+
+  changePullRequestWatch: { args: ChangePullRequestWatchArgs; answer: WatchedPullRequests };
+
+  getGitIdentity: { args: GetSessionGitArgs; answer: GitIdentity };
+
+  setGitIdentity: { args: SetGitIdentityArgs; answer: Empty };
+
+  draftSessionText: { args: DraftSessionTextArgs; answer: DraftSessionTextAnswer };
+
   getProjectCommands: { args: GetProjectCommandsArgs; answer: ProjectCommands };
 
   setProjectCommands: { args: SetProjectCommandsArgs; answer: ProjectCommands };
@@ -3580,6 +4115,8 @@ export interface Operations {
   listTerminals: { args: ListTerminalsArgs; answer: ListTerminalsAnswer };
 
   openTerminal: { args: OpenTerminalArgs; answer: TerminalAnswer };
+
+  watchTerminals: { args: SessionArgs; answer: WatchAnswer };
 
   watchTerminal: { args: WatchTerminalArgs; answer: WatchTerminalAnswer };
 
@@ -3884,6 +4421,153 @@ export const OPERATIONS = [
     ],
     "feature": "schedules",
     "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "watchSharedMemory",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "sharedMemory",
+    "idempotencyKey": false,
+    "pushes": [
+      "sharedMemoryChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "setSharedMemory",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "sharedMemory",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "listNotes",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "sharedMemory",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "getNote",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "sharedMemory",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "listNoteRepositories",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "sharedMemory",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "readNotesForCloud",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "sharedMemory",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "addNote",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "sharedMemory",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "changeNote",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "sharedMemory",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "deleteNotes",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "sharedMemory",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "clearNotes",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "sharedMemory",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "moveNotes",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "sharedMemory",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "importNotes",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "sharedMemory",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "exportNotes",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "sharedMemory",
+    "idempotencyKey": true,
     "pushes": []
   },
   {
@@ -4321,6 +5005,17 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "cancelSessionStart",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway"
+    ],
+    "feature": "cancelStart",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
     "name": "startFromSession",
     "level": "internal",
     "scope": null,
@@ -4437,6 +5132,18 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "agentWork",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "rewindSessionWithFiles",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "rewindFiles",
     "idempotencyKey": true,
     "pushes": []
   },
@@ -4744,6 +5451,69 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "watchPullRequests",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "pullRequestWatch",
+    "idempotencyKey": false,
+    "pushes": [
+      "pullRequestsChanged",
+      "pullRequestNews",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "changePullRequestWatch",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "pullRequestWatch",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "getGitIdentity",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "gitSetup",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "setGitIdentity",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "gitSetup",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "draftSessionText",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "gitSetup",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
     "name": "getProjectCommands",
     "level": "internal",
     "scope": null,
@@ -4790,6 +5560,22 @@ export const OPERATIONS = [
     "feature": "terminals",
     "idempotencyKey": true,
     "pushes": []
+  },
+  {
+    "name": "watchTerminals",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "terminalList",
+    "idempotencyKey": false,
+    "pushes": [
+      "terminalsChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
   },
   {
     "name": "watchTerminal",
@@ -4891,6 +5677,12 @@ export interface Pushes {
 
   projectsChanged: ProjectsChanged;
 
+  terminalsChanged: TerminalsChanged;
+
+  pullRequestsChanged: PullRequestsChanged;
+
+  pullRequestNews: PullRequestNews;
+
   schedulesChanged: SchedulesChanged;
 
   accountChanged: AccountChanged;
@@ -4898,6 +5690,8 @@ export interface Pushes {
   machinesChanged: MachinesChanged;
 
   agentsChanged: AgentsChanged;
+
+  sharedMemoryChanged: SharedMemoryChanged;
 
   sessionChanges: SessionChanges;
 
@@ -5054,6 +5848,16 @@ export const ERROR_CODES = [
     "meaning": "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`."
   },
   {
+    "code": "draft_failed",
+    "type": "server_error",
+    "meaning": "The model wrote no text. The message says why, for the person."
+  },
+  {
+    "code": "watch_elsewhere",
+    "type": "invalid_request_error",
+    "meaning": "Another app on that computer runs the watch of the pull requests. Change it there."
+  },
+  {
     "code": "terminal_not_found",
     "type": "not_found",
     "meaning": "No such terminal in the session."
@@ -5104,6 +5908,11 @@ export const ERROR_CODES = [
     "meaning": "The session stopped or failed. It takes no more commands."
   },
   {
+    "code": "session_started",
+    "type": "invalid_request_error",
+    "meaning": "The session's agent has its first message, so there is no start left to end. Nothing changed."
+  },
+  {
     "code": "host_offline",
     "type": "server_error",
     "meaning": "Gateway cannot reach the session's machine now."
@@ -5127,6 +5936,21 @@ export const ERROR_CODES = [
     "code": "confirmation_required",
     "type": "permission_error",
     "meaning": "The action needs the person to confirm."
+  },
+  {
+    "code": "shared_memory_off",
+    "type": "invalid_request_error",
+    "meaning": "Shared memory is off on this computer. Turn it on first."
+  },
+  {
+    "code": "note_not_found",
+    "type": "not_found",
+    "meaning": "No such note in shared memory."
+  },
+  {
+    "code": "note_changed",
+    "type": "invalid_request_error",
+    "meaning": "The note changed after the person saw it. What is there now follows under `nexus`."
   },
   {
     "code": "action_not_found",

@@ -54,14 +54,19 @@ impl PlanBack {
                 stayed,
             } = self.read()?;
             if now && !steps.is_empty() {
-                git::set_ref(&self.dir, &self.copy, &copy)
-                    .map_err(|error| format!("Nothing changed, because no copy of the files could be kept: {error}"))?;
+                self.keep_copy(&copy)?;
                 git::take_steps(&self.dir, &self.target, &steps)?;
             }
             let files = u32::try_from(steps.len()).unwrap_or(u32::MAX);
             Ok(WentBack { files, stayed })
         });
         taken.await.map_err(|error| error.to_string())?
+    }
+
+    /// Keeps the snapshot `now`, before anything of it goes.
+    pub(crate) fn keep_copy(&self, now: &str) -> Result<()> {
+        git::set_ref(&self.dir, &self.copy, now)
+            .map_err(|error| format!("Nothing changed, because no copy of the files could be kept: {error}"))
     }
 
     /// What changes, and which files stay. An error when one of those is where an older file must come back.
@@ -79,6 +84,11 @@ impl PlanBack {
             )),
         }
     }
+}
+
+/// Whether the checkpoint `name` is a copy from before a restore, and not how a turn left the files.
+pub(crate) fn is_copy(name: &str) -> bool {
+    name.rsplit('/').next().is_some_and(|name| name.contains('k'))
 }
 
 impl Workbench {
@@ -265,7 +275,7 @@ fn repository_over<'a>(dir: &Path, path: &'a Path) -> Option<&'a Path> {
 }
 
 /// What stays, and is where one of `steps` must put a file. git would replace it without a word.
-fn in_the_way<'a>(dir: &Path, steps: &'a [RevertStep]) -> Option<(PathBuf, &'a str)> {
+pub(crate) fn in_the_way<'a>(dir: &Path, steps: &'a [RevertStep]) -> Option<(PathBuf, &'a str)> {
     let gone = steps.iter().filter(|step| !step.kept);
     let gone: HashSet<&Path> = gone.map(|step| Path::new(&step.path)).collect();
     steps.iter().filter(|step| step.kept).find_map(|step| {

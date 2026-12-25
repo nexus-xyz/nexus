@@ -168,6 +168,9 @@ fn backfill_timestamps(db: &Connection) -> Result<()> {
 }
 
 /// Construct this from the active workbench scope and trusted local account.
+/// Another of the person's sessions has the name.
+pub const NAME_TAKEN: &str = "This custom session name is already taken.";
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct HistoryScope {
     pub(super) workbench: String,
@@ -187,7 +190,6 @@ impl HistoryScope {
         })
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn workbench(&self) -> &str {
         &self.workbench
     }
@@ -444,7 +446,7 @@ impl Store {
                 rusqlite::Error::SqliteFailure(code, _)
                     if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
                 {
-                    "This custom session name is already taken.".into()
+                    NAME_TAKEN.into()
                 }
                 error => sql(error),
             })?
@@ -786,7 +788,11 @@ fn insert_custom_event(db: &Transaction<'_>, id: &str, at: i64, body: &WbEvent) 
     Ok(seq)
 }
 
-fn push_custom_event(events: &mut Vec<CustomEvent>, previous: &mut Option<i64>, row: &Row<'_>) -> Result<()> {
+pub(super) fn push_custom_event(
+    events: &mut Vec<CustomEvent>,
+    previous: &mut Option<i64>,
+    row: &Row<'_>,
+) -> Result<()> {
     let at = row.get_ref(1).map_err(sql)?.as_i64().ok();
     let seq = row.get_ref(0).map_err(sql)?.as_i64().ok().filter(|seq| *seq > 0);
     let Some(seq) = seq else {

@@ -39,6 +39,25 @@ impl KeySource for OsProviderKeys {
     }
 }
 
+/// Provider keys in the engine's sealed file (`crate::engine_vault`).
+pub struct EngineProviderKeys(pub std::sync::Arc<crate::engine_vault::EngineVault>);
+
+impl KeySource for EngineProviderKeys {
+    fn read(&self, key: &KeyRef) -> Result<Option<Secret>, ProviderError> {
+        let saved = self.0.try_get(check_ref(key)?).map_err(ProviderError::KeychainUnread)?;
+        Ok(saved.map(Secret::new))
+    }
+
+    fn write(&self, key: &KeyRef, secret: Secret) -> Result<(), ProviderError> {
+        let saved = self.0.set(check_ref(key)?, secret.expose());
+        saved.map_err(ProviderError::KeychainUnread)
+    }
+
+    fn delete(&self, key: &KeyRef) -> Result<(), ProviderError> {
+        self.0.delete(check_ref(key)?).map_err(ProviderError::KeychainUnread)
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 mod os {
     use super::*;

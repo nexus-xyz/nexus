@@ -54,7 +54,8 @@
 //! OpenCode sessions take the same answer ([`opencode_launch`]). OpenCode loads a repository's `opencode.json`,
 //! `opencode.jsonc` and `.opencode/` folder by default: MCP servers, plugins and custom tools that run code as the
 //! session starts. A limited OpenCode session starts with `OPENCODE_DISABLE_PROJECT_CONFIG=1`, which skips the project's
-//! config files and its `.opencode/` folders while the person's own config still loads. Its plugins need more than that:
+//! config files and its `.opencode/` folders while the person's own config still loads, and with
+//! `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`, which skips skills in `.claude` and `.agents`. Its plugins need more than that:
 //! see [`opencode_things`].
 
 use std::collections::BTreeSet;
@@ -532,6 +533,10 @@ pub fn trust_notice(text: &str) -> Option<TrustNotice> {
 /// The variable that keeps OpenCode from loading the project's `opencode.json(c)` and `.opencode/` folders.
 pub const OPENCODE_PROJECT_CONFIG_OFF: &str = "OPENCODE_DISABLE_PROJECT_CONFIG";
 
+/// The variable that keeps OpenCode from loading skills out of `.claude/skills` and `.agents/skills`, the project's and
+/// the person's. `harness::opencode_skills` brings the person's back.
+pub(crate) const OPENCODE_EXTERNAL_SKILLS_OFF: &str = "OPENCODE_DISABLE_EXTERNAL_SKILLS";
+
 /// Whether a launch at `place` keeps the limit, and the notice its session gets once (`events` already holds it: not
 /// again). None: no limit.
 ///
@@ -705,8 +710,9 @@ pub fn launch(place: Place, events: &[StoredEvent]) -> Launch {
 }
 
 /// What an OpenCode launch at `place` passes ([`limited`]): a limited one turns the project's config off with
-/// [`OPENCODE_PROJECT_CONFIG_OFF`]. That also skips the project's `AGENTS.md`, so Nexus passes a copy on while nobody
-/// answered. OpenCode reads `CLAUDE.md` when there is none.
+/// [`OPENCODE_PROJECT_CONFIG_OFF`], and its skills in `.claude` and `.agents` with [`OPENCODE_EXTERNAL_SKILLS_OFF`].
+/// The first also skips the project's `AGENTS.md`, so Nexus passes a copy on while nobody answered. OpenCode reads
+/// `CLAUDE.md` when there is none.
 pub fn opencode_launch(place: Place, events: &[StoredEvent]) -> Launch {
     let Some(notice) = limited(&OPENCODE, place, events) else {
         return Launch::default();
@@ -730,7 +736,10 @@ pub fn opencode_launch(place: Place, events: &[StoredEvent]) -> Launch {
     Launch {
         notice,
         refusal: plugin,
-        env: vec![(OPENCODE_PROJECT_CONFIG_OFF.into(), "1".into())],
+        env: vec![
+            (OPENCODE_PROJECT_CONFIG_OFF.into(), "1".into()),
+            (OPENCODE_EXTERNAL_SKILLS_OFF.into(), "1".into()),
+        ],
         instructions: place
             .unanswered()
             .then(|| agents_md(place.folder).or_else(|| instructions_file(place.folder, "CLAUDE.md")))

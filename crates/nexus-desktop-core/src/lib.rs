@@ -51,6 +51,7 @@ pub mod plugins;
 pub mod policy;
 pub mod prefs;
 pub use nexus_desktop_values::presence;
+pub mod engine_vault;
 pub mod prompt_link;
 pub mod provider_keys;
 pub mod provider_settings;

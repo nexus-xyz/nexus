@@ -23,6 +23,8 @@ const LISTS = {
   watchSchedules: "schedulesChanged",
   watchSessionChanges: "sessionChanges",
   watchSessions: "sessionsChanged",
+  watchSharedMemory: "sharedMemoryChanged",
+  watchTerminals: "terminalsChanged",
 };
 
 interface Subscription {
@@ -203,11 +205,20 @@ export class ClientTarget implements Target {
       case "watchProjects":
         subscription.watch = client.watchProjects(named(LISTS[call]));
         return;
+      case "watchTerminals":
+        subscription.watch = client.watchTerminals(String(args.session), named(LISTS[call]));
+        return;
+      case "watchPullRequests":
+        subscription.watch = client.watchPullRequests(take);
+        return;
       case "watchSchedules":
         subscription.watch = client.watchSchedules(named(LISTS[call]));
         return;
       case "watchAgents":
         subscription.watch = client.watchAgents(args as WatchAgentsArgs, named(LISTS[call]));
+        return;
+      case "watchSharedMemory":
+        subscription.watch = client.watchSharedMemory(named(LISTS[call]));
         return;
       default:
         throw new Error(`the client has no ${call}`);

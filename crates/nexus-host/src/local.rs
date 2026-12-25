@@ -49,9 +49,8 @@ pub(crate) fn hooks() -> Option<Arc<dyn nexus_workbench::hooks::Source>> {
 /// The probe of the plans' logins and limits that the workbench's rotation reads ([`nexus_workbench::Host::plans`]).
 pub type PlanProbe = Arc<dyn Fn() -> Vec<nexus_workbench::plans::PlanUsage> + Send + Sync>;
 
-/// Where the service reads its plans: the app's binary sets it before [`main`], with the probe its Settings page runs.
-/// Without it, the service's rotation has no readings: it cannot skip a signed-out account or move near a limit. A
-/// server's host sets none.
+/// Where the service reads its plans. The app's binary sets it before [`main`], with the probe its Settings page runs.
+/// Any other local engine reads the logins on this computer itself ([`crate::own_plans`]).
 static PLANS: std::sync::OnceLock<PlanProbe> = std::sync::OnceLock::new();
 
 /// Sets the service's plan probe, once, before [`main`].
@@ -130,6 +129,9 @@ pub struct Options {
     pub app_program: Option<PathBuf>,
     /// The settings that the apps on this computer share (`settings.json`). None: those the binary set, if any.
     pub settings: Option<PathBuf>,
+    /// The Gateway whose saved sign-in the service may use while no app is connected ([`crate::saved_sign_in`]). None:
+    /// it waits for an app's.
+    pub saved_sign_in: Option<String>,
     /// More folders the agent sandbox closes, with everything in them: where the app that starts this engine keeps its
     /// own sign-in ([`crate::person_sandbox`]).
     pub closed: Vec<PathBuf>,
@@ -159,6 +161,9 @@ impl Options {
                 args.push(flag.to_string());
                 args.push(dir.to_string_lossy().into_owned());
             }
+        }
+        if let Some(gateway) = &self.saved_sign_in {
+            args.extend(["--saved-sign-in".to_string(), gateway.clone()]);
         }
         for dir in &self.closed {
             args.extend(["--close".to_string(), dir.to_string_lossy().into_owned()]);
@@ -191,6 +196,7 @@ impl Options {
             idle_exit,
             app_program: flag("--app-program").map(PathBuf::from),
             settings: flag("--settings").map(PathBuf::from),
+            saved_sign_in: flag("--saved-sign-in"),
             closed: args
                 .windows(2)
                 .filter(|pair| pair[0] == "--close")
@@ -198,15 +204,18 @@ impl Options {
                 .collect(),
             secret_service: args.iter().any(|arg| arg == "--secret-service"),
         };
+        if options.saved_sign_in.is_some() && options.settings.is_none() {
+            return Err("Name the settings too: --settings <file>. The saved sign-in is kept with them.".into());
+        }
         options.check_closed(nexus_desktop_core::agent_sandbox::enabled())?;
         Ok(options)
     }
 
-    /// The folder that a Linux engine closes because of `--settings`: the values of the person's MCP servers are in a
-    /// file beside the settings ([`crate::own_mcp::vault`]). A Mac and Windows keep them in the system's own store.
+    /// The folder that the engine closes because of `--settings`: on Linux and Windows the values of the person's MCP
+    /// servers are in a file beside the settings ([`crate::own_mcp::vault`]). A Mac keeps them in its Keychain.
     pub(crate) fn settings_folder(&self) -> Option<&Path> {
         let folder = self.settings.as_deref().and_then(Path::parent);
-        folder.filter(|_| cfg!(target_os = "linux"))
+        folder.filter(|_| crate::own_mcp::beside_settings())
     }
 
     /// A closed folder must not hold a folder that the agents work in: its worktrees and attachments would be gone.
@@ -242,13 +251,9 @@ impl Options {
 }
 
 /// Whether work holds the machine ([`nexus_workbench::lease`]): a turn, one that waits for the person too, or work
-/// left past it, or an agent's sign-in, which waits for the person in the browser, or a turn of an agent of the
-/// person's own. The service's stop would end it.
+/// left past it, or an agent's sign-in, which waits for the person in the browser. The service's stop would end it.
 fn busy(server: &Server) -> bool {
-    server.api.workbench().lease().held() || server.hub.agents.signs_in() || crate::lifetime::stays(server) || {
-        let own = server.local.as_ref().and_then(|host| host.custom_agents());
-        own.is_some_and(|agents| agents.works(server.api.workbench()))
-    }
+    server.api.workbench().lease().held() || server.hub.agents.signs_in() || crate::lifetime::stays(server)
 }
 
 /// Sends `quit` once no client has been connected and no session busy for `limit`, or at once when the app asks
@@ -290,10 +295,17 @@ pub fn main(args: &[String]) -> i32 {
             return 2;
         }
     };
-    if let Some(path) = options.settings.clone() {
-        follow_settings(path);
+    if let Some(path) = options.settings.clone()
+        && let Err(error) = follow_settings(path)
+    {
+        eprintln!("{error}");
+        return 1;
+    }
+    if let (Some(gateway), Some(settings)) = (&options.saved_sign_in, settings()) {
+        crate::saved_sign_in::serve(gateway, settings.clone(), options.app_program.clone());
     }
     crate::person_sandbox::apply(&options);
+    crate::own_plans::serve(options.paths().accounts());
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -331,7 +343,7 @@ pub fn main(args: &[String]) -> i32 {
         let home = nexus_client::config::home_dir(&|name| std::env::var(name).ok());
         let paths = options.paths();
         crate::serve_as(
-            Mode::Local(options),
+            Mode::Local(Box::new(options)),
             paths,
             home,
             Listen::Socket,
@@ -391,13 +403,15 @@ pub(crate) fn secrets() -> Option<&'static nexus_desktop_core::secrets::Vault> {
 
 /// Runs the service with the settings at `path`, for an app whose binary set nothing: subsessions, hooks and MCP servers
 /// come from there, as with the Nexus app's own, and so does Antigravity's switch ([`crate::person_sandbox`]).
-fn follow_settings(path: PathBuf) {
+fn follow_settings(path: PathBuf) -> Result<(), String> {
+    let vault = crate::own_mcp::vault(&path)?;
     set_hooks(Arc::new(nexus_desktop_core::hooks::FromSettings {
         path: path.clone(),
         notifier: None,
     }));
-    let _ = SECRETS.set(crate::own_mcp::vault(&path));
+    let _ = SECRETS.set(vault);
     set_settings(SettingsFile { path });
+    Ok(())
 }
 
 /// Settings › Agents › Antigravity's Sandbox switch, from the shared settings.json. The app's binary sets
@@ -430,6 +444,7 @@ mod tests {
             idle_exit: Duration::from_secs(90),
             app_program: Some("/Applications/Nexus.app/Contents/MacOS/nexus-desktop".into()),
             settings: Some("/c/settings.json".into()),
+            saved_sign_in: Some("https://gateway.test".into()),
             closed: vec![
                 std::env::temp_dir().join("sign-in"),
                 std::env::temp_dir().join("browser"),
@@ -444,6 +459,15 @@ mod tests {
         let bare = Options::from_args(&["--data".into(), "/d".into(), "--socket".into(), "/s".into()]);
         assert_eq!(bare.map(|o| o.idle_exit), Ok(IDLE_EXIT));
         assert!(Options::from_args(&["--data".into(), "/d".into()]).is_err());
+        let no_settings = [
+            "--data",
+            "/d",
+            "--socket",
+            "/s",
+            "--saved-sign-in",
+            "https://gateway.test",
+        ];
+        assert!(Options::from_args(&no_settings.map(String::from)).is_err());
     }
 
     #[test]
