@@ -211,7 +211,10 @@ Local engine:
 - With `signOutStopsAgents`, `signOutEngine` first stops every running or starting agent of a session that belongs to an
   account, with everything that agent left running. So does a `signInEngine` whose `person` is not the one before.
   - The answer comes when they ended, or after 12 seconds. `stillRunning` then names the sessions whose agent did not end.
-    The engine goes on trying, and the sign-out counts.
+    The engine goes on trying to end them.
+  - A sign-out always ends. After that wait, the engine has neither the account nor the sign-in that it kept, also when
+    `stillRunning` names a session. No new turn or message starts on that account.
+  - `person` is only a hint for whom to stop. It gives no right.
   - A turn that was cut ends as `interrupted`, with a notice whose `noticeKind` is `signedOut`. No later start or sign-in
     resumes it. Messages that wait stay for the person.
   - A session with no account goes on.

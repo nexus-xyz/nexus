@@ -468,6 +468,73 @@ async fn another_persons_sign_in_stops_the_agents_and_another_organization_does_
     cli.close();
 }
 
+/// What this agent left running comes again each time it is ended, so the agent never ends. The account is gone all the
+/// same, and a message sent meanwhile starts no agent, also not later.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_out_counts_when_an_agent_does_not_end() {
+    use nexus_workbench::run_mark::RUN_VAR;
+    let root = common::root("closed-stuck");
+    let gateway = Gateway::start().await;
+    let mut local = service(&root, &gateway.url, Duration::from_secs(600));
+    let _ends = Ends(local.clone(), root.clone());
+    let saved = root.join("saved");
+    let settings = saved.join("settings.json").display().to_string();
+    local.program = env!("CARGO_BIN_EXE_nexus-host").into();
+    local.command = ["local", "--settings", &settings, "--gateway", &gateway.url]
+        .map(String::from)
+        .into();
+    std::fs::remove_file(saved.join("vault.json")).expect("this app saved no sign-in");
+    local.env.push(("NEXUS_DESKTOP_KEYCHAIN".into(), "file".into()));
+    let sign_in = json!({"gateway": gateway.url, "token": SAVED_TOKEN, "org": "acme", "keep": true});
+    assert_eq!(call_v2(&local, "signInEngine", sign_in).await["ok"], json!({}));
+    assert_ne!(files_with(&saved, SAVED_TOKEN), Vec::<PathBuf>::new(), "it is kept");
+
+    let cli = plain_client(&local).await;
+    let path = json!({ "path": root.join("repo") });
+    let project = cli.call("wb_project_add", path).await.expect("project");
+    let start = json!({
+        "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+        "effort": null, "via": "nexus", "text": "slow keepchild", "images": [], "worktree": null,
+    });
+    let session = cli.call("wb_thread_create", start).await.expect("a session")["id"].clone();
+    let run = eventually("the agent", Duration::from_secs(20), async || {
+        let pids = std::fs::read_to_string(root.join("repo/keepchild.pids")).ok()?;
+        nexus_process_tree::env_value(pids.split_whitespace().next()?.parse().ok()?, RUN_VAR)
+    })
+    .await;
+    // It ends with this folder, which the test removes in every case.
+    let again = root.join("again");
+    std::fs::create_dir(&again).expect("folder");
+    let mut comes_again = tokio::process::Command::new("sh")
+        .args(["-c", r#"while [ -d "$1" ]; do env "$2" sleep 1; done"#, "sh"])
+        .arg(&again)
+        .arg(format!("{RUN_VAR}={run}"))
+        .spawn()
+        .expect("sh");
+
+    let answer = call_v2(&local, "signOutEngine", json!({})).await;
+    assert_eq!(answer["ok"], json!({ "stillRunning": [session] }));
+    assert_eq!(files_with(&saved, SAVED_TOKEN), Vec::<PathBuf>::new());
+
+    let message = json!({ "threadId": session, "text": "after the end", "images": [] });
+    let sent = cli.call("wb_thread_send", message);
+    let ends = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        std::fs::remove_dir(&again).expect("removed");
+        comes_again.wait().await.expect("it ended");
+    };
+    let (sent, ()) = tokio::join!(sent, ends);
+    assert!(sent.is_err(), "{sent:?}");
+    // What the agent was told is in its own folder.
+    assert_ne!(
+        files_with(&root.join("memory"), "slow keepchild"),
+        Vec::<PathBuf>::new()
+    );
+    assert_eq!(files_with(&root.join("memory"), "after the end"), Vec::<PathBuf>::new());
+    cli.close();
+}
+
 /// The name of the small file beside the settings that says which sign-in the engine in `data` keeps.
 fn small_file(data: &Path) -> String {
     use sha2::{Digest as _, Sha256};

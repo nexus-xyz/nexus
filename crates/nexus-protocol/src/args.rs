@@ -106,7 +106,7 @@ pub struct SignInEngineArgs {
     pub keep: bool,
     /// Who the person is, in a word that stays the same in each of their organizations, such as Gateway's id of the user.
     /// When the engine worked for someone else, or does not know for whom, every agent of a session that belongs to an
-    /// account stops first. Absent: no agent stops. Only for a server with the `signOutStopsAgents` feature.
+    /// account stops first. Absent: no agent stops. It is only a hint for whom to stop, and gives no right. Only for a server with the `signOutStopsAgents` feature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<String>,
 }
@@ -118,7 +118,8 @@ pub struct SignInAnswer {
     /// What the store did not do, for the person. Absent: everything was done. The call itself had its effect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store_error: Option<String>,
-    /// The sessions whose agent, or something it left running, did not end in time. The engine goes on trying.
+    /// The sessions whose agent, or something it left running, did not end in time. The call still had its
+    /// effect, and the engine goes on trying.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub still_running: Vec<String>,
 }

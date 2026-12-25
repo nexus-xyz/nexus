@@ -60,6 +60,8 @@ async fn an_accounts_agents_end_with_what_they_left_running_and_a_local_one_goes
     assert!(signed_out(&events));
     assert_eq!(s.workbench.halt(&mine), Ok(Some(Halt::Person)));
     assert!(s.workbench.is_live(&local));
+    let events = s.workbench.events(&local, 0).expect("its log");
+    assert!(turn_ends(&events).is_empty() && !signed_out(&events), "{events:?}");
 
     // The host has not changed the account yet.
     let early = s.workbench.send(&mine, "hello").await;
