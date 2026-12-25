@@ -1,5 +1,6 @@
 //! The person's answers about single things in each repository (`crate::claude_trust::allowed`).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use rusqlite::params;
@@ -49,6 +50,18 @@ impl Store {
             answers.insert(thing, both);
         }
         Ok(answers)
+    }
+
+    /// The things that have a yes in this very folder, and not only in another copy.
+    pub(crate) fn things_allowed_here(&self, repository: &Repository) -> Result<BTreeSet<String>> {
+        let mut statement = self
+            .db
+            .prepare_cached("select thing from repository_trust_things where name = ?1 and allowed = 1")
+            .map_err(sql)?;
+        let things = statement
+            .query_map([&repository.folder], |row| row.get(0))
+            .map_err(sql)?;
+        things.collect::<rusqlite::Result<_>>().map_err(sql)
     }
 
     /// Keeps one answer for each of `things`, in every copy of the repository.

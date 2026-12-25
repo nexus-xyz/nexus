@@ -346,7 +346,7 @@ fn config(path: &Path, folder: &Path, source: &Source, found: &mut Vec<Thing>) {
                 }
             }
             ("plugin" | "plugins", value) => add(Kind::Plugin, setting(key, value), pair(key, value)),
-            ("permission", value) if strict(value) => {}
+            ("permission", value) if refuses(value) => {}
             ("permission", value) => add(Kind::Allow, setting(key, value), pair(key, value)),
             ("agent" | "command" | "mode", Value::Object(entries)) => {
                 for (name, entry) in entries.iter().filter(|(_, entry)| !told(entry)) {
@@ -358,13 +358,11 @@ fn config(path: &Path, folder: &Path, source: &Source, found: &mut Vec<Thing>) {
     }
 }
 
-/// Permissions that ask or refuse, and allow nothing.
-fn strict(value: &Value) -> bool {
-    match value {
-        Value::String(rule) => rule == "ask" || rule == "deny",
-        Value::Object(rules) => rules.values().all(strict),
-        _ => false,
-    }
+/// Permissions that refuse a whole tool, or everything. An `ask` replaces what the person's own config says, which can
+/// be a `deny`. So does a list of patterns for one tool, whatever is in it (1.18.34).
+fn refuses(value: &Value) -> bool {
+    let deny = |value: &Value| value == "deny";
+    deny(value) || value.as_object().is_some_and(|tools| tools.values().all(deny))
 }
 
 /// Whether an agent, command or mode of the config is text only.

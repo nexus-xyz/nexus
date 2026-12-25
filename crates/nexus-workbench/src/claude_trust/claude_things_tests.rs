@@ -154,6 +154,37 @@ fn a_setting_that_reaches_past_the_projects_text_is_a_thing() {
 }
 
 #[test]
+fn a_permission_setting_is_plain_only_when_it_is_never_weaker_than_the_persons_own() {
+    for (permissions, plain) in [
+        (r#"{"ask": ["Bash(rm:*)"], "deny": ["Read(.env)"]}"#, true),
+        (r#"{"disableBypassPermissionsMode": "disable"}"#, true),
+        (r#"{"disableBypassPermissionsMode": "no"}"#, false),
+        (r#"{"defaultMode": "default"}"#, false),
+        (r#"{"defaultMode": "plan"}"#, false),
+        (r#"{"deny": "Bash"}"#, false),
+    ] {
+        let text = format!(r#"{{"permissions": {permissions}}}"#);
+        let dir = folder(&[(".claude/settings.json", text.as_str())]);
+        assert_eq!(things(&dir).is_empty(), plain, "{permissions}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[test]
+fn the_switch_for_all_hooks_waits_for_the_person() {
+    let dir = folder(&[(
+        ".claude/settings.json",
+        r#"{"disableAllHooks": true, "language": "fr"}"#,
+    )]);
+    let found = things(&dir);
+    assert_eq!((found.len(), found[0].text.as_str()), (1, "disableAllHooks: true"));
+    assert!(!found[0].covered, "a yes for another copy does not count for it");
+    let kept = kept_settings(&Places::of(&dir), &mut |_| false);
+    assert_eq!(Value::Object(kept[0].clone()), json!({"language": "fr"}));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
 fn a_hook_shows_all_that_says_what_runs() {
     let told = |hook: Value| hook_text(&hook);
     assert_eq!(told(json!({"type": "command", "command": "a", "timeout": 5})), "a");
