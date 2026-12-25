@@ -41,10 +41,6 @@ const SKIPPED: &[(&str, &str)] = &[
     ),
     ("token-expiry", "the host's token does not end"),
     (
-        "start-notes",
-        "only a cloud session takes notes with its start, and an engine starts none",
-    ),
-    (
         "start-request",
         "an agent asks to start a session from a project; the workbench's tests play that",
     ),
