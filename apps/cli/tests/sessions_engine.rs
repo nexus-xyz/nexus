@@ -59,6 +59,9 @@ impl Home {
             // No login shell to ask for `PATH`.
             .env("SHELL", "")
             .env("CI", "1")
+            // Half of what a thread has. A session's start is the deepest call here, and one that needs more than this
+            // leaves no room for the next change. Box the large futures on its way (`nexus_task::boxed`).
+            .env("RUST_MIN_STACK", "1048576")
             .env("NEXUS_CLAUDE_BIN", env!("CARGO_BIN_EXE_fake-claude"))
             .env("FAKE_CLAUDE_DIR", self.0.join("claude"))
             .output()
