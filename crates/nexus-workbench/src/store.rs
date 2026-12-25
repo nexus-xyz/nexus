@@ -635,7 +635,7 @@ impl Reader {
         self.with(|db| events_after(db, thread_id, after))
     }
 
-    #[cfg(test)]
+    /// For a feature that keeps its own query in its module.
     pub(crate) fn with_db<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.with(read)
     }
