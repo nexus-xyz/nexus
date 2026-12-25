@@ -3193,6 +3193,7 @@ impl Api {
         if !files.is_empty() && self.wb.record(thread_id)?.summary.provider.is_some() {
             return Err("This computer cannot save shared files for a local provider session.".into());
         }
+        crate::gone_folder::refuse_message(&self.wb, &self.wb.record(thread_id)?)?;
         let dir = self.wb.folder(thread_id)?;
         let context = self.mention_context(dir, text).await;
         let (text, _) = self.prepare_files(thread_id, text, files).await?;
