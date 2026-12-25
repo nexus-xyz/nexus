@@ -48,6 +48,7 @@ impl Workbench {
                 branch: worktree.branch.clone(),
                 base: worktree.base.clone(),
                 removed: worktree.removed,
+                borrowed: worktree.borrowed,
                 changes: worktree.changes.as_ref().map(|changes| DiffTotal {
                     files: changes.file_count,
                     added: changes.added,

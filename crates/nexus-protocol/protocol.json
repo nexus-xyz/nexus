@@ -1755,7 +1755,7 @@
     },
     {
       "name": "signOutEngine",
-      "summary": "Signs the local engine out, and forgets the sign-in that it kept.",
+      "summary": "Signs the local engine out, and forgets the sign-in that it kept. The agents that run on the account stop first.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -5594,6 +5594,8 @@
         "startNotes",
         "keepSignIn",
         "fixedGateway",
+        "queueHeldBy",
+        "signOutStopsAgents",
         "engineUpdate"
       ],
       "x-nexus-open": true
@@ -6276,6 +6278,14 @@
         "agent"
       ],
       "description": "The session that handed its work to another one, as it was then."
+    },
+    "HeldBy": {
+      "type": "string",
+      "enum": [
+        "person",
+        "engine"
+      ],
+      "x-nexus-open": true
     },
     "Hook": {
       "type": "object",
@@ -9988,6 +9998,17 @@
           "type": "boolean",
           "description": "It waits until a person lets it go: a person held it, or the turn before it was stopped or failed."
         },
+        "heldBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeldBy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who holds it, only while it is `held`, from a server with the `queueHeldBy` feature. A person's hold counts first.\nResume lets go what the engine keeps. It leaves what a person holds, or a holder that the app does not know."
+        },
         "error": {
           "anyOf": [
             {
@@ -12577,6 +12598,10 @@
           "type": "boolean",
           "description": "It is off the disk. The session can be read, and runs no more."
         },
+        "borrowed": {
+          "type": "boolean",
+          "description": "Another app made the folder and its branch, so they stay when the session goes. `changeSessionWorktree` does not\nremove it."
+        },
         "changes": {
           "anyOf": [
             {
@@ -12593,7 +12618,7 @@
         "branch",
         "base"
       ],
-      "description": "A session's own git worktree."
+      "description": "The git worktree that a session works in."
     },
     "SessionsChanged": {
       "type": "object",
@@ -12885,9 +12910,16 @@
             "null"
           ],
           "description": "What the store did not do, for the person. Absent: everything was done. The call itself had its effect."
+        },
+        "stillRunning": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The sessions whose agent, or something it left running, did not end in time. The call still had its\neffect, and the engine goes on trying."
         }
       },
-      "description": "What the computer's credential store did with a sign-in."
+      "description": "What a sign-in or a sign-out left undone."
     },
     "SignInEngineArgs": {
       "type": "object",
@@ -12907,6 +12939,13 @@
         "keep": {
           "type": "boolean",
           "description": "The engine also saves the sign-in in the computer's credential store, and signs in with it when it starts.\nIt then forgets an earlier one, as it does with every sign-in. Only for a server with the `keepSignIn` feature."
+        },
+        "person": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Who the person is, in a word that stays the same in each of their organizations, such as Gateway's id of the user.\nWhen the engine worked for someone else, or does not know for whom, every agent of a session that belongs to an\naccount stops first. Absent: no agent stops. It is only a hint for whom to stop, and gives no right. Only for a server with the `signOutStopsAgents` feature."
         }
       },
       "required": [

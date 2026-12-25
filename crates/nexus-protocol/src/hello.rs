@@ -125,6 +125,8 @@ open_enum! {
         StartNotes = "startNotes",
         KeepSignIn = "keepSignIn",
         FixedGateway = "fixedGateway",
+        QueueHeldBy = "queueHeldBy",
+        SignOutStopsAgents = "signOutStopsAgents",
         EngineUpdate = "engineUpdate",
     }
 }

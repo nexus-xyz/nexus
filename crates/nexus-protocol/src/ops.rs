@@ -569,7 +569,7 @@ operations! {
     SignInEngine = "signInEngine" (SignInEngineArgs => SignInAnswer) {
         scope: None, level: Internal, servers: Engine, feature: None, changes_state: false, pushes: []
     }
-    /// Signs the local engine out, and forgets the sign-in that it kept.
+    /// Signs the local engine out, and forgets the sign-in that it kept. The agents that run on the account stop first.
     SignOutEngine = "signOutEngine" (Empty => SignInAnswer) {
         scope: None, level: Internal, servers: Engine, feature: KEEP_SIGN_IN, changes_state: false, pushes: []
     }

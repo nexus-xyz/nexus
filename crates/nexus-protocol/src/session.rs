@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::envelope::Push;
 use crate::error::ErrorObject;
 use crate::facts::TextKind;
+use crate::open_enum;
 use crate::requests::{SessionAction, SessionRequest, SessionRequests};
 use crate::rows::{Org, Project, SessionRow};
 use crate::turns::{OpenPrompt, Turn};
@@ -140,9 +141,23 @@ pub struct QueuedMessage {
     pub text: String,
     /// It waits until a person lets it go: a person held it, or the turn before it was stopped or failed.
     pub held: bool,
+    /// Who holds it, only while it is `held`, from a server with the `queueHeldBy` feature. A person's hold counts first.
+    /// Resume lets go what the engine keeps. It leaves what a person holds, or a holder that the app does not know.
+    #[serde(default, rename = "heldBy", skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<HeldBy>,
     /// Why the server could not start it, such as a limit that was reached. It is `held` then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorObject>,
+}
+
+open_enum! {
+    /// Who holds a message that waits.
+    pub enum HeldBy {
+        /// A person holds this one, such as while they edit it. It stays until a person ends that hold or sends it now.
+        Person = "person",
+        /// The server keeps it after a stop, a failure, a limit or a crash, until a person goes on.
+        Engine = "engine",
+    }
 }
 
 /// `sessionQueue`: the messages that wait changed. It carries all of them, as in `sessionLive`.

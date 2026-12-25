@@ -358,6 +358,16 @@ impl Workbench {
         Ok(())
     }
 
+    /// The session is deleted: what it waits for, and what others wait for from it, ends. A later session with its id
+    /// (a keyed child) starts with none.
+    pub(crate) fn forget_subscriptions(&self, id: &str) {
+        let mut subs = self.subscriptions();
+        subs.by_target.retain(|target, entries| {
+            entries.remove(id);
+            target != id && !entries.is_empty()
+        });
+    }
+
     pub(crate) fn peer_turn_ended(&self, id: &str) {
         let watching = self.subscriptions().by_target.contains_key(id);
         let mut ready = Vec::new();
@@ -678,3 +688,7 @@ impl Workbench {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "messages_tests.rs"]
+mod tests;

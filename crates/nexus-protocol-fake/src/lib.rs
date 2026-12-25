@@ -300,6 +300,8 @@ impl FakeServer {
                 Feature::SharedMemory,
                 Feature::StartNotes,
                 Feature::KeepSignIn,
+                Feature::QueueHeldBy,
+                Feature::SignOutStopsAgents,
                 Feature::EngineUpdate,
             ],
             limits: self.limits,

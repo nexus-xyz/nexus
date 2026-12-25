@@ -137,7 +137,14 @@ impl Workbench {
 
     /// The person holds message `seq`, or no longer. Whether that changed.
     pub(crate) fn hold_message(&self, thread_id: &str, seq: i64, on: bool) -> Result<bool> {
-        self.store().hold_owed(thread_id, seq, on)
+        let changed = self.store().hold_owed(thread_id, seq, on)?;
+        if changed {
+            // No event says it, and an app that watches the queue shows who holds a message.
+            self.inner
+                .host
+                .moved(crate::session_feed::Moved::Session(thread_id.to_owned()));
+        }
+        Ok(changed)
     }
 
     /// The person's hold on message `seq` ends. It goes on with the line. Where the line is stopped, it waits with it.
@@ -270,6 +277,11 @@ impl Workbench {
                 words.insert((thread_id.to_owned(), seq), say.clone());
             }
         }
+    }
+
+    /// The session is deleted. A later one with its id (a keyed child) counts its messages from the start again.
+    pub(crate) fn forget_words(&self, thread_id: &str) {
+        self.kept_words().retain(|(session, _), _| session != thread_id);
     }
 
     /// The agent could not take message `seq`. A refused one is not owed: the sender has the error. One that was kept

@@ -221,6 +221,7 @@ pub mod setup_user;
 pub mod shell_pty;
 pub mod shown_turns;
 pub mod side_chat;
+pub mod signed_out;
 pub mod snooze;
 pub mod source_host;
 pub mod start_resolver;
@@ -1008,6 +1009,8 @@ enum StopReason {
     Move,
     /// The person restarted the agent ([`Workbench::restart`]): as `Stop`, and the log says so once it has ended.
     Restart,
+    /// The account the agent runs on ends ([`signed_out`]).
+    SignOut,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1739,6 +1742,8 @@ struct Inner {
     turns_moved: watch::Sender<u64>,
     /// Set under `live` before an update installs; agent launch checks it under the same lock.
     update_restart: std::sync::atomic::AtomicBool,
+    /// How many ends of an account are under way ([`signed_out`]).
+    accounts_ending: std::sync::atomic::AtomicUsize,
     /// A host's reservation for a stop ([`lease`]): set under `live` and every state, as `update_restart` is.
     reserved: Mutex<Option<lease::Reserved>>,
     /// Work outside the sessions that the machine's lease asks about ([`lease::Source`]).
@@ -2609,6 +2614,7 @@ impl Workbench {
                 inbox_admissions: watch::channel(HashMap::new()).0,
                 turns_moved: watch::channel(0).0,
                 update_restart: std::sync::atomic::AtomicBool::new(false),
+                accounts_ending: Default::default(),
                 reserved: Mutex::new(None),
                 lease_sources: Mutex::new(Vec::new()),
                 reply_streaming: std::sync::atomic::AtomicU8::new(0),
@@ -3879,7 +3885,7 @@ impl Workbench {
 
     /// Creates a session and starts its agent with the first message.
     pub async fn create_thread(&self, new: NewThread) -> Result<ThreadSummary> {
-        self.create_thread_id(new, None, String::new(), None, None, None).await
+        nexus_task::boxed(|| self.create_thread_id(new, None, String::new(), None, None, None)).await
     }
 
     /// [`Workbench::create_thread`] with `context` said to the agent after the first message, but not logged: what
@@ -3895,8 +3901,7 @@ impl Workbench {
         expected_scope: Option<&api::StartAuthority>,
         account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
-        self.create_thread_id(new, None, context, None, expected_scope, account)
-            .await
+        nexus_task::boxed(|| self.create_thread_id(new, None, context, None, expected_scope, account)).await
     }
 
     /// One session per renderer request, including retries after a lost command response.
@@ -3968,14 +3973,15 @@ impl Workbench {
                     .iter()
                     .all(|stored| !matches!(stored.event, WbEvent::User { .. }))
             {
-                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref(), None)
-                    .await?;
+                nexus_task::boxed(|| {
+                    self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref(), None)
+                })
+                .await?;
                 return self.record(&id).map(|record| record.summary);
             }
             return Ok(record.summary);
         }
-        self.create_thread_id(new, Some(id), context, guard, expected_scope, account)
-            .await
+        nexus_task::boxed(|| self.create_thread_id(new, Some(id), context, guard, expected_scope, account)).await
     }
 
     /// The lock retries of one creation (the session `id`) share.
@@ -4297,8 +4303,10 @@ impl Workbench {
             if self.begin_setup(&record.summary, &project.path)? {
                 self.send_after_setup(id.clone(), new.text, new.images, context, admitted)?;
             } else {
-                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref(), None)
-                    .await?;
+                nexus_task::boxed(|| {
+                    self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref(), None)
+                })
+                .await?;
             }
             self.record(&id).map(|record| record.summary)
         }
@@ -4362,6 +4370,7 @@ impl Workbench {
                 branch,
                 base,
                 removed: false,
+                borrowed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
                 created_pull_requests: Vec::new(),
@@ -4402,6 +4411,7 @@ impl Workbench {
                 branch,
                 base: format!("origin/{}", review.base),
                 removed: false,
+                borrowed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
                 created_pull_requests: Vec::new(),
@@ -4426,6 +4436,9 @@ impl Workbench {
             .clone()
             .filter(|worktree| !worktree.removed)
             .ok_or_else(|| "This session has no worktree to remove.".to_string())?;
+        if worktree.borrowed {
+            return Err("Another app made this session's worktree, so Nexus doesn't remove it.".into());
+        }
         if self.is_live(thread_id) {
             return Err("Stop the session's agent first.".into());
         }
@@ -4456,7 +4469,8 @@ impl Workbench {
     /// Deletes a session for good. Its agent is stopped and waited for; the worktree the app made for it is removed,
     /// with its branch unless that holds commits found nowhere else; its checkpoint refs are dropped; then it and its
     /// log leave the store. A worktree with uncommitted changes or unpushed commits refuses the whole delete, before
-    /// anything is stopped. The project's own folder is never touched, nor the agent's own transcript of the
+    /// anything is stopped. A borrowed worktree stays with its branch, whatever it holds, so it refuses nothing.
+    /// The project's own folder is never touched, nor the agent's own transcript of the
     /// conversation (Claude Code's or Codex's files).
     ///
     /// Once the agent is stopped and nothing would be lost, the session goes even when its files don't: Windows keeps
@@ -4507,7 +4521,7 @@ impl Workbench {
         // or git would refuse to delete its branch).
         let known_worktree = worktree
             .as_ref()
-            .filter(|worktree| !worktree.removed)
+            .filter(|worktree| worktree.is_own())
             .map(|worktree| PathBuf::from(&worktree.path));
         // A folder git no longer reads as a worktree has nothing to check: an earlier delete removed what it could.
         if !discard_uncommitted && let Some(dir) = known_worktree.clone().filter(|dir| git::is_worktree(dir)) {
@@ -4562,7 +4576,7 @@ impl Workbench {
                     return Ok(left);
                 }
                 if !discard_uncommitted
-                    && let Some(worktree) = worktree
+                    && let Some(worktree) = worktree.filter(|worktree| !worktree.borrowed)
                     && let Err(error) = git::delete_branch_if_safe(repo, &worktree.branch)
                 {
                     left.push(format!("Its branch {} is still there ({error}).", worktree.branch));
@@ -4599,6 +4613,7 @@ impl Workbench {
         self.inner.deleted_copies.notify_one();
         self.forget_transcripts(thread_id);
         self.forget_links(thread_id);
+        self.forget_words(thread_id);
         // The sessions it started become the person's own, unhalted, with their worktrees.
         self.free_children(thread_id)?;
         Ok(left)
@@ -4727,6 +4742,7 @@ impl Workbench {
                 branch,
                 base,
                 removed: false,
+                borrowed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
                 created_pull_requests: Vec::new(),
@@ -5433,7 +5449,7 @@ impl Workbench {
         person: bool,
         context: SendContext<'_>,
     ) -> Result<()> {
-        self.send_logged(thread_id, text, images, from, person, context)
+        nexus_task::boxed(|| self.send_logged(thread_id, text, images, from, person, context))
             .await
             .map(|_| ())
     }
@@ -5695,7 +5711,7 @@ impl Workbench {
         };
         let mut turn = turn.with_setup(setup_authority);
         turn.goes_on = typed_by_person || goes_on;
-        let started = Box::pin(self.start(record, say, user_seq, turn, 0, admitted_execution))
+        let started = nexus_task::boxed(|| self.start(record, say, user_seq, turn, 0, admitted_execution))
             .await
             .inspect_err(|_| {
                 if owed && !after_a_setup {
@@ -6581,6 +6597,9 @@ impl Workbench {
                 if let Some(refusal) = self.admission_closed() {
                     return Err(refusal.into());
                 }
+                if signed_out::ending(self, &live.scope) {
+                    return Err(signed_out::SIGNING_OUT.into());
+                }
                 if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, &turn) {
                     return Err(linked::inbox::QUIT.into());
                 }
@@ -7433,10 +7452,15 @@ impl Workbench {
             let mut exit = Box::pin(async move { child.wait().await.ok() });
             let mut status = None;
             let mut leftovers = None;
-            let wait_for_leftovers = steps.is_some();
+            let has_steps = steps.is_some();
             let reap = || {
                 live.mark_reaped();
-                harness::end_launch_leftovers(pid, run.clone(), wait_for_leftovers)
+                let sweep = match has_steps {
+                    _ if live.state().stop == Some(StopReason::SignOut) => harness::Sweep::UntilNoneIsLeft,
+                    true => harness::Sweep::Once,
+                    false => harness::Sweep::Behind,
+                };
+                harness::end_launch_leftovers(pid, run.clone(), sweep)
             };
             let mut drained_by = None;
             let mut reader = lines::Lines::new(BufReader::new(stdout), lines::MAX_LINE, thread_id.clone());
@@ -7557,7 +7581,7 @@ impl Workbench {
         let end = exit_of(child.wait().await.ok());
         live.mark_reaped();
         if steps.is_some()
-            && let Some(leftovers) = harness::end_launch_leftovers(pid, run.clone(), true)
+            && let Some(leftovers) = harness::end_launch_leftovers(pid, run.clone(), harness::Sweep::Once)
         {
             let _ = leftovers.await;
         }
@@ -8789,6 +8813,8 @@ impl Workbench {
                 self.append_from(thread_id, live, restart_resume::stop_notice(machine))?;
             } else if stop == Some(StopReason::Restart) {
                 self.append_from(thread_id, live, NoticeKind::AgentRestarted.notice(RESTARTED))?;
+            } else if stop == Some(StopReason::SignOut) && (had_turn || cut_short || background) {
+                self.append_from(thread_id, live, signed_out::notice())?;
             } else if background {
                 // Nothing else in the log says the agent is gone (it was stopped between turns, say), and the
                 // background work it reported would otherwise show as running for good.
@@ -9454,7 +9480,10 @@ impl Workbench {
             if state.spawned
                 && !state.reaped
                 && !state.done
-                && matches!(reason, StopReason::Stop | StopReason::Restart | StopReason::Quit)
+                && matches!(
+                    reason,
+                    StopReason::Stop | StopReason::Restart | StopReason::Quit | StopReason::SignOut
+                )
                 && busy
                 && let Some(turn) = state.turns.front_mut()
             {
@@ -9464,6 +9493,10 @@ impl Workbench {
                 // An explicit stop also revokes an idle shutdown already under way.
                 if reason == StopReason::Stop && state.stop == Some(StopReason::Idle) {
                     state.stop = Some(StopReason::Stop);
+                }
+                // Nothing that a stop under way would start again may start on the account.
+                if reason == StopReason::SignOut && state.stop != Some(StopReason::Quit) {
+                    state.stop = Some(StopReason::SignOut);
                 }
                 None
             } else {

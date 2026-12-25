@@ -153,6 +153,8 @@ The server answers:
   app on the same computer, and only when it knows where the person's settings are.
 - An engine lists `mcpServers` when it offers `listMcpServers` and `changeMcpServer`, to the same app.
 - An engine lists `keepSignIn` when `signInEngine` takes `keep` and it offers `signOutEngine`, to the same app.
+- An engine lists `signOutStopsAgents` when `signOutEngine`, and a `signInEngine` for another person, stop the agents
+  that run on an account, to the same app.
 - An engine lists `fixedGateway` when it was started with the one Gateway that it signs in to (`--gateway`), to the
   same app.
 - An engine that an app runs as its service lists `engineUpdate` when it offers `watchEngineUpdate`, to an app on the
@@ -166,6 +168,8 @@ The server answers:
   The app lists it too, when it can show a person the whole review. Without that the engine refuses these calls.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - A server lists `messageDelivery` when `sendSessionMessage` takes `delivery`: the message steers, or it waits.
+- A server lists `queueHeldBy` when it keeps the waiting messages itself after a stop, a failure, a limit or a crash,
+  and says in `heldBy` who holds each one.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
 - `limits` holds every limit and timing that the server applies. Each name is in `protocol.json`.
@@ -209,6 +213,18 @@ Local engine:
     (a 401 with the code `invalid_credential`).
   - `storeError` in the answer says what the store did not do, for the person. The sign-in or the sign-out still counts.
   - An app never writes into the engine's store. The engine shows no dialog for it.
+- With `signOutStopsAgents`, `signOutEngine` first stops every running or starting agent of a session that belongs to an
+  account, with the processes of its run. So does a `signInEngine` whose `person` is not the one before.
+  - The answer comes when they ended, or after 12 seconds. `stillRunning` then names the sessions whose agent did not end.
+    The engine goes on trying to end them.
+  - A sign-out always ends. After that wait, the engine has neither the account nor the sign-in that it kept, also when
+    `stillRunning` names a session. No new turn or message starts on that account.
+  - `person` is only a hint for whom to stop. It gives no right.
+  - A turn that was cut ends as `interrupted`, with a notice whose `noticeKind` is `signedOut`. No later start or sign-in
+    resumes it. Messages that wait stay for the person.
+  - A session with no account goes on.
+  - The same person in another organization gives the same `person`. The agents then go on with the sign-in they started
+    with. An app that gives no `person` calls `signOutEngine` before it signs another person in.
 - A Nexus app adds a folder as a project with the internal operation `addProject`.
   It sets `picked` only when the person chose the folder themselves. The engine then trusts the folder,
   but only when the app is on the same computer. A folder from another device is added and waits for the person's yes.
@@ -353,7 +369,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |
 | `answerUiRequest` | Answers a request that the server sent to this app. | both | none | internal |
 | `signInEngine` | Signs the local engine in to an account. | engine | none | internal |
-| `signOutEngine` | Signs the local engine out, and forgets the sign-in that it kept. | engine | none | internal |
+| `signOutEngine` | Signs the local engine out, and forgets the sign-in that it kept. The agents that run on the account stop first. | engine | none | internal |
 | `deleteSessionFile` | Deletes a file, if it still has the `sha256` the app read. So a person discards a new one. | both | none | internal |
 | `listAgentInputs` | What the agent typed in a shared shell, as the engine recorded it. | both | none | internal |
 
@@ -567,6 +583,8 @@ No other answer has them. They change often while an agent works, so ask only wh
 - `provider` is who pays, by the id that a start takes. On a plan, `costUsd` is an estimate at API prices.
 - `pullRequests` holds every pull request of the session, and `pullRequest` is the one to show.
   A session that reviews a pull request has it in `review`.
+- `worktree.borrowed` says that another app made the folder and its branch. They stay when the session is deleted,
+  archived or cleaned up.
 - `loaded` says that the agent's process runs, also between turns.
 - `source`, `startedBy`, `group` and `crossProject` say where the session comes from.
 - `openRequests`, `waitsOn` and `unreadResults` count or name what waits: requests to the person, the sessions that the
@@ -887,7 +905,7 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
   - When a file that stays is where an older one must come back, the call is refused and nothing changes.
 - `changeSessionWorktree` takes `move` or `remove`, and answers the row.
   `move` takes the changes that are not committed along, and leaves the project's folder clean.
-  `remove` is refused when work would be lost.
+  `remove` is refused when work would be lost, and for a worktree that is `borrowed`.
 - An act that the agent or the session cannot do now gets `invalid_request`, with the reason in its message.
   When no agent runs, that is the answer to `background`, `compactSession`, `readTaskOutput` and `getSessionConnection`.
 
@@ -951,6 +969,13 @@ It is internal and owner-only.
   So does the end of a turn or of the agent's process, a restart, and a server that goes on by itself.
   On a message that a stop or a failure held, `held: false` lets that one go on some servers, and does nothing on others.
   So an app goes on with `sendNow`, and does not `hold` a message that is `held` already.
+- With `queueHeldBy`, each `held` message says who holds it, in `heldBy`. A message that is not `held` has none.
+  - `person`: a person's own `hold`. It counts first, also when the server keeps the message too.
+  - `engine`: the server keeps it, until a person goes on. An engine says it too for a hold from before it stored who.
+  - A new holder sends a `sessionQueue`, also when `held` stays `true`.
+  - An app's Resume sends the first message with `engine`, by `sendNow`. It leaves what a `person` holds.
+    It also leaves a message with a word that the app does not know. The person can still send that one now.
+    Without `heldBy` on a `held` message, the server does not say, and Resume takes it.
 - When the server cannot start a message, such as at a limit, the message is `held` and its `error` says why.
 - `changeQueuedMessage` takes a message by its `turn`: `sendNow` sends it, `cancel` takes it back.
   Whoever may read the session may read the queue. A change needs `sessions.steer`.
