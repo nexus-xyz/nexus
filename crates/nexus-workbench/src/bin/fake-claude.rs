@@ -561,6 +561,17 @@ fn main() {
                     );
                     continue;
                 }
+                // `FAKE_CLAUDE_SETTINGS`: the settings in force. Its runs report a sandbox that is off.
+                if message.pointer("/request/subtype").and_then(Value::as_str) == Some("get_settings")
+                    && let Ok(settings) = std::env::var("FAKE_CLAUDE_SETTINGS")
+                {
+                    let settings: Value = serde_json::from_str(&settings).expect("Claude settings fixture");
+                    out(
+                        json!({"type": "control_response", "response": {"subtype": "success", "request_id": id,
+                        "response": {"effective": settings}}}),
+                    );
+                    continue;
+                }
                 let initialize = message.pointer("/request/subtype").and_then(Value::as_str) == Some("initialize");
                 if initialize && std::env::var_os("FAKE_CLAUDE_FAIL_INIT").is_some() {
                     out(json!({"type": "control_response", "response": {
@@ -589,7 +600,7 @@ fn main() {
                 if !initialized {
                     initialized = true;
                     out(
-                        json!({"type": "system", "subtype": "init", "session_id": session, "model": model, "cwd": std::env::current_dir().ok(), "slash_commands": ["compact", "review"], "skills":["fixture-check"], "plugins":[{"name":"fixture-plugin","path":"/private/fixture"}], "permissionMode":"default", "claude_code_version": version}),
+                        json!({"type": "system", "subtype": "init", "session_id": session, "model": model, "cwd": std::env::current_dir().ok(), "slash_commands": ["compact", "review"], "skills":["fixture-check"], "plugins":[{"name":"fixture-plugin","path":"/private/fixture"}], "permissionMode":"default", "claude_code_version": version, "sandbox_enabled": std::env::var_os("FAKE_CLAUDE_SETTINGS").map(|_| false)}),
                     );
                 }
             }
