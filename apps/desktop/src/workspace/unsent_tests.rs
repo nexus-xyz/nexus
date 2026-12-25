@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::attachments::{Attachment, Draft};
 use crate::code_run::CodeEvent;
 use crate::workspace::Auth;
-use crate::workspace::first_connection_tests::{LOCAL_SCOPE, fixture};
+use crate::workspace::first_connection_tests::{LOCAL_SCOPE, fixture, fixture_on};
 
 #[gpui_kit::test]
 fn an_unsent_message_goes_back_to_its_own_session_and_leaves_the_clipboard(cx: &mut TestAppContext) {
@@ -73,8 +73,11 @@ fn an_unsent_message_goes_back_to_its_own_session_and_leaves_the_clipboard(cx: &
 fn an_unsent_message_waits_for_the_account_it_was_sent_from(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let data = tempfile::tempdir().unwrap();
-    let (runner, _events) = crate::code_run::test_runner(data.path().to_path_buf(), "http://127.0.0.1:9|org-a");
-    let (workspace, cx) = fixture(cx, "http://127.0.0.1:9", Rc::new(runner));
+    let (runner, _events) =
+        crate::code_run::test_runner(data.path().to_path_buf(), "https://gateway.example.test|org-a");
+    // A signed-in page asks Gateway. An answer would come from outside the test's own scheduler.
+    let gateway = crate::gateway::Gateway::for_view_test(crate::code_run::runtime());
+    let (workspace, cx) = fixture_on(cx, gateway, Rc::new(runner));
     let account = |org: &str, person: &str| {
         crate::gateway::Account::from_json(&json!({
             "tenant": {"id": org, "slug": org, "kind": "organization"},
