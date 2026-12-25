@@ -1,0 +1,39 @@
+{
+  "name": "cancel-start",
+  "about": "cancelSessionStart ends a start that is still going, or that failed before the agent got its message, and nothing of the session stays. The same call again gets the same answer. A session whose agent has the message is not touched.",
+  "covers": ["start", "idempotency", "errors", "subscriptionEnded"],
+  "needs": ["engine"],
+  "setup": {"sessions": [
+    {"row": {"id": "cs_1", "kind": "code", "title": "Fix the login", "state": "starting", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:58:00Z", "updatedAt": "2026-12-21T06:59:00Z"}},
+    {"row": {"id": "cs_2", "kind": "code", "title": "Fix the login", "state": "failed", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_2"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:58:00Z", "updatedAt": "2026-12-21T06:59:00Z"}},
+    {"row": {"id": "cs_3", "kind": "code", "title": "Fix the login", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_3"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:58:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": [{"kind": "user", "text": "Fix the login"}, {"kind": "turnStart", "turnId": "t_1"}]},
+    {"row": {"id": "cs_4", "kind": "code", "title": "Fix the login", "state": "failed", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_4"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:58:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": [{"kind": "user", "text": "Fix the login"}, {"kind": "turnStart", "turnId": "t_1"}]}
+  ]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "watchSession", "args": {"session": "cs_1", "after": 0}}},
+    {"expect": {"id": 1, "ok": {"sub": "$save:sub", "head": 0}}},
+    {"expect": {"event": "sessionLive", "sub": "$var:sub", "payload": {"session": "cs_1"}}},
+    {"send": {"id": 2, "call": "cancelSessionStart", "args": {"session": "cs_1", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "ok": {}}},
+    {"expect": {"event": "subscriptionEnded", "sub": "$var:sub", "payload": {"error": {"code": "session_deleted"}}}},
+    {"send": {"id": 3, "call": "cancelSessionStart", "args": {"session": "cs_1", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 3, "ok": {}}},
+    {"send": {"id": 4, "call": "cancelSessionStart", "args": {"session": "cs_1", "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 4, "error": {"type": "not_found", "code": "session_not_found"}}},
+    {"send": {"id": 5, "call": "cancelSessionStart", "args": {"session": "cs_2", "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 5, "ok": {}}},
+    {"send": {"id": 6, "call": "cancelSessionStart", "args": {"session": "cs_3", "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 6, "error": {"type": "invalid_request_error", "code": "session_started"}}},
+    {"send": {"id": 7, "call": "cancelSessionStart", "args": {"session": "cs_4", "idempotencyKey": "k-5"}}},
+    {"expect": {"id": 7, "error": {"type": "invalid_request_error", "code": "session_started"}}},
+    {"send": {"id": 8, "call": "getSession", "args": {"session": "cs_3"}}},
+    {"expect": {"id": 8, "ok": {"row": {"id": "cs_3", "state": "running"}}}},
+    {"send": {"id": 9, "call": "getSession", "args": {"session": "cs_4"}}},
+    {"expect": {"id": 9, "ok": {"row": {"id": "cs_4", "state": "failed"}}}},
+    {"send": {"id": 10, "call": "getSession", "args": {"session": "cs_2"}}},
+    {"expect": {"id": 10, "error": {"type": "not_found", "code": "session_not_found"}}},
+    {"expectQuiet": null}
+  ]
+}

@@ -114,6 +114,7 @@ open_enum! {
         EngineSettings = "engineSettings",
         McpServers = "mcpServers",
         MergeBack = "mergeBack",
+        CancelStart = "cancelStart",
         Agents = "agents",
         AgentAccounts = "agentAccounts",
         CustomAgents = "customAgents",

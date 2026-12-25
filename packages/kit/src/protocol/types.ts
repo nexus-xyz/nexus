@@ -409,6 +409,12 @@ export type Call = {
   };
 };
 
+export type CancelSessionStartArgs = {
+  /** As in the row that `createSession` answered. */
+  session: string;
+  idempotencyKey: string;
+};
+
 export type ChangeAgentArgs = {
   /** As in [`WatchAgentsArgs`]. */
   machine?: string | null;
@@ -874,7 +880,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -4018,6 +4024,8 @@ export interface Operations {
 
   deleteSession: { args: DeleteSessionArgs; answer: DeleteSessionAnswer };
 
+  cancelSessionStart: { args: CancelSessionStartArgs; answer: Empty };
+
   startFromSession: { args: StartFromSessionArgs; answer: RowAnswer };
 
   finishSession: { args: FinishSessionArgs; answer: FinishSessionAnswer };
@@ -4997,6 +5005,17 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "cancelSessionStart",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway"
+    ],
+    "feature": "cancelStart",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
     "name": "startFromSession",
     "level": "internal",
     "scope": null,
@@ -5887,6 +5906,11 @@ export const ERROR_CODES = [
     "code": "session_ended",
     "type": "invalid_request_error",
     "meaning": "The session stopped or failed. It takes no more commands."
+  },
+  {
+    "code": "session_started",
+    "type": "invalid_request_error",
+    "meaning": "The session's agent has its first message, so there is no start left to end. Nothing changed."
   },
   {
     "code": "host_offline",
