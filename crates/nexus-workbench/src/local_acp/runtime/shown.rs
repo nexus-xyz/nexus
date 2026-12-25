@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::{
     Result,
     event::WbEvent,
+    session_marks::Marks,
     stream_snapshot::{self, Partial},
 };
 
@@ -39,12 +40,15 @@ struct Line {
     /// The process ended, and gave its session back.
     over: bool,
     messages: VecDeque<Waits>,
+    /// The turn that a stop reached before it started.
+    stopped: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct Shown {
     line: Mutex<Line>,
     partial: Mutex<Partial>,
+    marks: Mutex<Marks>,
 }
 
 impl Shown {
@@ -54,6 +58,10 @@ impl Shown {
 
     fn partial(&self) -> MutexGuard<'_, Partial> {
         self.partial.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn marks(&self) -> MutexGuard<'_, Marks> {
+        self.marks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Lines `text` up with `send`. Its turn cannot start before it is in the line.
@@ -80,6 +88,17 @@ impl Shown {
         line.messages.iter().skip(usize::from(!line.works)).cloned().collect()
     }
 
+    /// A stop. With no turn, it is for the message that is about to start: true, and its turn ends as it starts.
+    pub(super) fn stop_next(&self) -> bool {
+        let mut line = self.line();
+        let next = line.messages.front().filter(|_| !line.works);
+        let Some(next) = next.map(|message| message.turn.clone()) else {
+            return false;
+        };
+        line.stopped = Some(next);
+        true
+    }
+
     /// Whether the message of turn `turn` still waits.
     pub(crate) fn waits(&self, turn: &str) -> bool {
         self.line().messages.iter().any(|message| message.turn == turn)
@@ -103,8 +122,8 @@ impl Shown {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Shown {
-    /// The log got `event`.
-    pub(super) fn saw(&self, event: &WbEvent) {
+    /// The log got `event` as its event `seq`.
+    pub(super) fn saw(&self, seq: i64, at: i64, event: &WbEvent) {
         match event {
             WbEvent::TurnStart { turn_id } => {
                 let mut line = self.line();
@@ -115,6 +134,12 @@ impl Shown {
             _ => {}
         }
         self.partial().event(event);
+        self.marks().event(seq, at, event);
+    }
+
+    /// Whether a stop came for turn `turn` before it started.
+    pub(super) fn is_stopped(&self, turn: &str) -> bool {
+        self.line().stopped.take_if(|stopped| stopped == turn).is_some()
     }
 
     /// The whole text so far of a message that streams.
@@ -129,5 +154,6 @@ impl Shown {
             ..Line::default()
         };
         *self.partial() = Partial::default();
+        *self.marks() = Marks::default();
     }
 }

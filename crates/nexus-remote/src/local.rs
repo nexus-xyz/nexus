@@ -502,31 +502,12 @@ impl Link for LocalService {
         })
     }
 
-    /// Replaces the service with this app's version. The Remote asks only when no session is busy.
+    /// Replaces the service with this app's version. The Remote asks only once nothing runs on it.
     fn update(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             self.stop().await?;
             self.start().await
         })
-    }
-}
-
-/// A service of another version that was busy when the app connected is replaced once it is idle: checked every
-/// minute until the relay closes.
-pub async fn update_when_idle(remote: crate::machine::Remote) {
-    use crate::machine::Status;
-    loop {
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        if !matches!(remote.status(), Status::Connected { update: Some(_), .. }) {
-            if remote.is_closed() {
-                return;
-            }
-            continue;
-        }
-        let idle = remote.sessions_running().await == Some(false);
-        if idle && let Err(error) = remote.update().await {
-            eprintln!("nexus-desktop: background service: update: {error}");
-        }
     }
 }
 
