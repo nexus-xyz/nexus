@@ -59,7 +59,7 @@ export function changeAgentWork(name: string, session: Works, args: JsonObject, 
         // No turn of the fake changes a file, so none comes back.
         store({ kind: "revert", turn: args.after ?? null, files: 0 });
       }
-      return { files: 0 };
+      return { files: 0, editedCount: 0 };
     case "rewindSessionWithFiles": {
       rests(session);
       const kept = session.events.filter(({ seq }) => !takenBack(session.events, seq as number));

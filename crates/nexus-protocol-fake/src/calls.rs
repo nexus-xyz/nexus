@@ -321,10 +321,14 @@ impl FakeServer {
             "getSession" => {
                 let args: SessionArgs = parse(args)?;
                 let session = self.session(&args.session)?;
-                Ok(json!({
+                let mut answer = json!({
                     "row": session.row(), "prompts": session.prompts(), "turn": session.current(),
                     "requests": session.asks.requests(), "actions": session.asks.actions(),
-                }))
+                });
+                if let Some(first) = session.first_message() {
+                    answer["firstMessage"] = first.clone();
+                }
+                Ok(answer)
             }
             "listSessionEvents" => {
                 let args: ListSessionEventsArgs = parse(args)?;
@@ -798,7 +802,7 @@ impl FakeServer {
                     .chunks(PAGE)
                     .map(<[Value]>::to_vec)
                     .collect();
-                let live = json!({
+                let mut live = json!({
                     "session": session,
                     "head": state.head(),
                     "partials": state.partials(),
@@ -808,6 +812,9 @@ impl FakeServer {
                     "requests": asks.0,
                     "actions": asks.1,
                 });
+                if let Some(first) = state.first_message() {
+                    live["firstMessage"] = first.clone();
+                }
                 for page in pages {
                     let seq = page.last().and_then(|event| event.get("seq")).and_then(Value::as_u64);
                     let frame =

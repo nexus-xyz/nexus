@@ -67,6 +67,7 @@ fn part(store: &SessionStore, name: &str) -> Value {
         "queue" => store.queue().map_or(Value::Null, |queue| {
             queue.iter().map(|message| json!(message.text)).collect()
         }),
+        "firstMessage" => json!(store.first_message().map(|first| &first.text)),
         "turns" => store.turns().iter().map(|turn| json!([turn.id, turn.state])).collect(),
         other => panic!("the store has no part `{other}`"),
     }

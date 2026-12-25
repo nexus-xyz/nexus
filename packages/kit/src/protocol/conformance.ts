@@ -30,6 +30,8 @@ export interface SetupSession {
   tools?: SetupTool[];
   /** Remote control does not include it: it stays on its computer. */
   notIncluded?: boolean;
+  /** The message it starts with. A server tells it until the session has an event. */
+  firstMessage?: JsonObject;
 }
 
 /** A tool the session's agent has, and the app features it needs. */

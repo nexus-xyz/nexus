@@ -4,8 +4,8 @@ use crate::support;
 
 use std::path::{Path, PathBuf};
 
-use nexus_workbench::WentBack;
 use nexus_workbench::event::ThreadStatus;
+use nexus_workbench::files_back::FilesBack;
 use support::*;
 
 /// Holds Git's ref transaction after the snapshot exists, before its ref does. Drop releases it on assertion failure.
@@ -77,7 +77,14 @@ async fn delayed_checkpoint(preview: bool) {
     assert!(later.exists(), "files stay untouched while the checkpoint is held");
     drop(gate);
     let stayed = vec!["later.txt".to_owned()];
-    assert_eq!(revert.await, Ok(WentBack { files: 0, stayed }));
+    assert_eq!(
+        revert.await,
+        Ok(FilesBack {
+            files: 0,
+            stayed,
+            edited: vec![]
+        })
+    );
     assert!(later.exists());
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);

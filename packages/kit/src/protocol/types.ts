@@ -938,6 +938,25 @@ export type FinishSessionArgs = {
   idempotencyKey: string;
 };
 
+/**
+ * The message that a session starts with, until the session has its first event. Whoever may read the session may read
+ * it. Its files come by name only.
+ */
+export type FirstMessage = {
+  /** The id its turn has, or will have. */
+  turn: string;
+  text: string;
+  /** The files that go with it, in the person's order. */
+  files?: FirstMessageFile[];
+};
+
+export type FirstMessageFile = {
+  name: string;
+  kind: FirstMessageFileKind;
+};
+
+export type FirstMessageFileKind = "image" | "file" | (string & {});
+
 export type Folder = {
   name: string;
   /** As in [`ListFoldersAnswer::branch`]. A short commit when it is on no branch. */
@@ -985,6 +1004,8 @@ export type GetSessionAnswer = {
   requests?: SessionRequest[] | null;
   /** What the agent changed in the app that can still be undone, as in `sessionLive`. */
   actions?: SessionAction[] | null;
+  /** The message that the session starts with, while it has no event, as in `sessionLive`. */
+  firstMessage?: FirstMessage | null;
 };
 
 export type GetSessionChangesAnswer = {
@@ -2359,13 +2380,20 @@ export type RestoreSessionFilesAnswer = {
   stayed?: string[];
   /** How many stay. */
   stayedCount?: number;
+  /**
+   * The files that changed after the agent's last turn, and lose that change because an older one comes back. Nothing
+   * shows who changed them. At most 200 paths.
+   */
+  edited?: string[];
+  /** How many files lose such a change. Absent: this server does not say, so there can be some. */
+  editedCount?: number | null;
 };
 
 export type RestoreSessionFilesArgs = {
   session: string;
   /** The `turnEnd` event whose files come back: its `seq`. */
   after: Seq;
-  /** Only counts the files, and names those that would stay. */
+  /** Only counts the files, and names those that would stay and those that would lose a change. */
   dryRun?: boolean;
   idempotencyKey: string;
 };
@@ -2856,6 +2884,12 @@ export type SessionLive = {
   requests?: SessionRequest[] | null;
   /** What the agent changed in the app that can still be undone. It comes with `requests`. */
   actions?: SessionAction[] | null;
+  /**
+   * The message that the session starts with. Only while the session has no event, also after a start that failed.
+   * No push says that it is gone: drop it at the session's first event. Absent: there is none, or the server does
+   * not say.
+   */
+  firstMessage?: FirstMessage | null;
 };
 
 export type SessionMerge = {

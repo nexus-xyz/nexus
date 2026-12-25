@@ -843,6 +843,36 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
   a limit can still move the session as its agent starts. `details.account` says it later.
 - It changes nothing for other sessions. `changeAgent` with `startOn` picks where new ones start.
 
+### The first message, until the session has an event
+
+A cloud session has no event until its agent runs. Until then, `sessionLive` and the answer to `getSession` carry its
+first message, so each device of the person can show it:
+
+```json
+{"firstMessage": {"turn": "tu_…", "text": "Fix the login", "files": [{"name": "shot.png", "kind": "image"}]}}
+```
+
+- `turn` is the id that its turn has. `files` are names only, in the person's order. `kind` is `image` or `file`.
+- Drop it at the session's first event. No push says that it is gone. After that, the server leaves it out.
+- It stays after a start that failed, so the words are not lost.
+- Whoever may read the session may read it.
+- Absent: the session has an event, or the server does not say.
+
+### Try a failed start again
+
+A session with `state: failed` never goes on. To try again, create a new session and send the messages to it:
+
+1. Call `createSession` with the words of `firstMessage`. Make its `idempotencyKey` from the id of the session that failed.
+2. Send each message of the failed session's `queue`, in its order. Make each key from the message's old `turn`.
+
+- So two devices that try at the same time get one session, and each message goes once.
+  The device that tries with other words or settings gets `idempotency_key_reused`: the new session is there already.
+- When the new session fails too, it has another id. Then the next try has new keys.
+- After a failed start, a server that keeps the words still lists the waiting messages in `queue`, each one `held`.
+  They are only to read. `sendNow`, an edit and a new message get `session_ended`, and the row's `queued` is 0.
+  A server that does not keep them sends an empty `queue`.
+- `files` are only names, so a file goes with the new session only from a device that has it.
+
 ### End a start that is still going
 
 A cloud session can take minutes to start: it waits for a machine, clones the repository and runs the setup.
@@ -900,6 +930,9 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
   - A new file goes when the session's events show that the agent made it, and it is still as the agent left it.
   - Every other new file stays, also one that a command made. An older file stays as it is when git ignores it now, or
     when it is over 16 MiB now. `stayed` names 200 of them at most, and `stayedCount` says how many there are.
+  - `edited` and `editedCount` say the same way which files changed after the agent's last turn and lose that change,
+    for an older one comes back. The server does not know who changed them. Ask with `dryRun` first, and warn the person
+    before the press. Without `editedCount`, an older server does not say it.
   - What goes or is written over is first kept in a hidden copy, next to the session's checkpoints. Without that copy,
     the call is refused and nothing changes.
   - When a file that stays is where an older one must come back, the call is refused and nothing changes.
@@ -1298,6 +1331,12 @@ For a session on a person's computer, Gateway forwards in the same way and answe
   - `pullRequestNews` says what is new, once, for a notification. It comes after the push with the new state.
     With `agentTold` the agent already has it as a message. News from before you watched does not come, and news you missed after
     a drop does not come again. `pullRequestsChanged` always has the full state.
+  - When `tellAgent` is turned on, the agent gets what it was not told, if that is still true: a check that is still red
+    on the same run, a review, a conflict. No second `pullRequestNews` comes for it.
+  - So an app does not have to send that news itself. One that does, for an older server, sends the failed checks of one
+    `pullRequestNews` in one message, with an `idempotencyKey` made of these lines, joined by a line feed:
+    `pullRequestNews`, the `url`, then the `url` of each `checkFailed`, or its `name` when it has no `url`, sorted. The
+    server uses the same key, so the agent gets that news once, whoever is first.
   - An older app of the computer can run the watch itself. While it is connected, no push comes and
     `changePullRequestWatch` answers `watch_elsewhere`. The next read comes after it left.
 - `changePullRequestWatch` takes a `change` with a `kind`: `person` and `tellAgent` with `on`, `stopAgent` or `seen`.

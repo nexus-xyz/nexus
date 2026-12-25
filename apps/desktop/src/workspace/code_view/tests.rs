@@ -215,6 +215,7 @@ fn a_restore_names_the_files_that_stay() {
             files: 1,
             stayed: stayed.iter().map(|path| path.to_string()).collect(),
             stayed_count,
+            ..Default::default()
         })
     };
     let why = "because nothing shows that the agent made";

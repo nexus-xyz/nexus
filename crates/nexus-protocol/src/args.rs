@@ -170,6 +170,7 @@ pub struct SessionArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct GetSessionAnswer {
     pub row: SessionRow,
     pub prompts: Vec<OpenPrompt>,
@@ -180,6 +181,9 @@ pub struct GetSessionAnswer {
     /// What the agent changed in the app that can still be undone, as in `sessionLive`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<crate::requests::SessionAction>>,
+    /// The message that the session starts with, while it has no event, as in `sessionLive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_message: Option<crate::first_message::FirstMessage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

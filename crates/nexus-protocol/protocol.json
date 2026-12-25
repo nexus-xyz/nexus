@@ -5758,6 +5758,53 @@
         "idempotencyKey"
       ]
     },
+    "FirstMessage": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "type": "string",
+          "description": "The id its turn has, or will have."
+        },
+        "text": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FirstMessageFile"
+          },
+          "description": "The files that go with it, in the person's order."
+        }
+      },
+      "required": [
+        "turn",
+        "text"
+      ],
+      "description": "The message that a session starts with, until the session has its first event. Whoever may read the session may read\nit. Its files come by name only."
+    },
+    "FirstMessageFile": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/FirstMessageFileKind"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
+    "FirstMessageFileKind": {
+      "type": "string",
+      "enum": [
+        "image",
+        "file"
+      ],
+      "x-nexus-open": true
+    },
     "Folder": {
       "type": "object",
       "properties": {
@@ -5907,6 +5954,17 @@
             "$ref": "#/$defs/SessionAction"
           },
           "description": "What the agent changed in the app that can still be undone, as in `sessionLive`."
+        },
+        "firstMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FirstMessage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The message that the session starts with, while it has no event, as in `sessionLive`."
         }
       },
       "required": [
@@ -10415,6 +10473,22 @@
           "format": "uint32",
           "minimum": 0,
           "description": "How many stay."
+        },
+        "edited": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The files that changed after the agent's last turn, and lose that change because an older one comes back. Nothing\nshows who changed them. At most 200 paths."
+        },
+        "editedCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many files lose such a change. Absent: this server does not say, so there can be some."
         }
       },
       "required": [
@@ -10433,7 +10507,7 @@
         },
         "dryRun": {
           "type": "boolean",
-          "description": "Only counts the files, and names those that would stay."
+          "description": "Only counts the files, and names those that would stay and those that would lose a change."
         },
         "idempotencyKey": {
           "type": "string"
@@ -11950,6 +12024,17 @@
             "$ref": "#/$defs/SessionAction"
           },
           "description": "What the agent changed in the app that can still be undone. It comes with `requests`."
+        },
+        "firstMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FirstMessage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The message that the session starts with. Only while the session has no event, also after a start that failed.\nNo push says that it is gone: drop it at the session's first event. Absent: there is none, or the server does\nnot say."
         }
       },
       "required": [
