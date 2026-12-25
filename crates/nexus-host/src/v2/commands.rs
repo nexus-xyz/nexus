@@ -17,6 +17,7 @@ use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::related::{FinishSessionArgs, StartFromSessionArgs};
 use nexus_protocol::requests::{AnswerSessionRequestArgs, UndoSessionActionArgs};
 use nexus_protocol::start::CreateSessionAnswer;
+use nexus_task::boxed;
 use nexus_workbench::command_answers::Kept;
 use nexus_workbench::project_rows::project_row;
 use nexus_workbench::session_commands::Refusal;
@@ -496,11 +497,11 @@ impl Client {
             args.remove("notes");
         }
         let run = async {
-            let answer = self.run(call).await;
+            let answer = boxed(|| self.run(call)).await;
             let keep = answer.as_ref().err().is_none_or(is_first_answer);
             (kept(answer), keep)
         };
-        match self.workbench().command_once(&name, &args, &key, run).await {
+        match boxed(|| self.workbench().command_once(&name, &args, &key, run)).await {
             Ok(Kept::Answer(answer)) => first(answer),
             Ok(Kept::Reused) => {
                 let error = ErrorObject::new("idempotency_key_reused", "This key went with other arguments.");
@@ -538,8 +539,9 @@ impl Client {
         .await
     }
 
+    /// Each call's future is boxed ([`boxed`]), or a session's start would have no room left on the stack.
     async fn run(&self, call: Call) -> Answer {
-        if let Some(answer) = self.on_own_session(&call).await {
+        if let Some(answer) = boxed(|| self.on_own_session(&call)).await {
             return answer;
         }
         let api = &self.server.api;
@@ -548,7 +550,9 @@ impl Client {
             name if name == ops::CreateSession::INFO.name => {
                 let args = args::<ops::CreateSession>(call.args)?;
                 let (typed, key) = (&self.server.hub.typed, args.idempotency_key.clone());
-                let started = typed.run(&key, self.typed_here(), api.create_session(args)).await;
+                let started = typed
+                    .run(&key, self.typed_here(), boxed(|| api.create_session(args)))
+                    .await;
                 let Started { session, start, turn } = started.map_err(not_started)?;
                 let RowAnswer { row } = self.row(session).await?;
                 ok::<ops::CreateSession>(&CreateSessionAnswer { row, start, turn })
@@ -563,7 +567,7 @@ impl Client {
                 }
                 // Nobody at this computer picked a folder that comes from another device, so its settings wait for a yes.
                 let picked = picked && self.peer == Peer::Local;
-                let added = api.project_add(folder, picked).await.map_err(refused)?;
+                let added = boxed(|| api.project_add(folder, picked)).await.map_err(refused)?;
                 ok::<ops::AddProject>(&ProjectAnswer {
                     project: project_row(added),
                 })
@@ -572,7 +576,7 @@ impl Client {
                 let args: SendSessionMessageArgs = args::<ops::SendSessionMessage>(call.args)?;
                 self.held(&args.session).await?;
                 let typed = &self.server.hub.typed;
-                let sends = api.send_session_message(&args);
+                let sends = boxed(|| api.send_session_message(&args));
                 let sent = typed.run(&args.idempotency_key, self.typed_here(), sends).await;
                 ok::<ops::SendSessionMessage>(&sent.map_err(refused)?)
             }
@@ -581,7 +585,7 @@ impl Client {
                 self.held(&args.session).await?;
                 let (typed, key) = (&self.server.hub.typed, args.idempotency_key.clone());
                 typed
-                    .run(&key, self.typed_here(), api.change_queued_message(args))
+                    .run(&key, self.typed_here(), boxed(|| api.change_queued_message(args)))
                     .await
                     .map_err(refused)?;
                 ok::<ops::ChangeQueuedMessage>(&done)
@@ -590,7 +594,7 @@ impl Client {
                 let args: AnswerSessionPromptArgs = args::<ops::AnswerSessionPrompt>(call.args)?;
                 self.held(&args.session).await?;
                 self.may_close(&args.session, &args.request_id)?;
-                api.answer_session_prompt(args).await.map_err(refused)?;
+                boxed(|| api.answer_session_prompt(args)).await.map_err(refused)?;
                 ok::<ops::AnswerSessionPrompt>(&done)
             }
             name if name == ops::InterruptSession::INFO.name => {
@@ -613,7 +617,7 @@ impl Client {
                 let RewindSessionArgs { session, to, .. } = args::<ops::RewindSession>(call.args)?;
                 self.held(&session).await?;
                 let to = i64::try_from(to.0).unwrap_or(i64::MAX);
-                let rewound = api.rewind_message(&session, to).await;
+                let rewound = boxed(|| api.rewind_message(&session, to)).await;
                 rewound.map_err(|reason| refused(reason.into()))?;
                 ok::<ops::RewindSession>(&done)
             }
@@ -621,34 +625,36 @@ impl Client {
                 let args: ConfigureSessionArgs = args::<ops::ConfigureSession>(call.args)?;
                 self.held(&args.session).await?;
                 let session = args.session.clone();
-                api.configure_session(args).await.map_err(refused)?;
+                boxed(|| api.configure_session(args)).await.map_err(refused)?;
                 ok::<ops::ConfigureSession>(&self.row(session).await?)
             }
             name if name == ops::UpdateSession::INFO.name => {
                 let args: UpdateSessionArgs = args::<ops::UpdateSession>(call.args)?;
                 self.held(&args.session).await?;
                 let session = args.session.clone();
-                api.update_session(args).await.map_err(refused)?;
+                boxed(|| api.update_session(args)).await.map_err(refused)?;
                 ok::<ops::UpdateSession>(&self.row(session).await?)
             }
             name if name == ops::DeleteSession::INFO.name => {
                 let args: DeleteSessionArgs = args::<ops::DeleteSession>(call.args)?;
                 self.held(&args.session).await?;
                 let discard = args.discard_uncommitted == Some(true);
-                let left = api.delete_session(&args.session, discard).await.map_err(refused)?;
+                let left = boxed(|| api.delete_session(&args.session, discard))
+                    .await
+                    .map_err(refused)?;
                 self.close_terminals(args.session).await;
                 ok::<ops::DeleteSession>(&DeleteSessionAnswer { left })
             }
             name if name == ops::StartFromSession::INFO.name => {
                 let args: StartFromSessionArgs = args::<ops::StartFromSession>(call.args)?;
                 self.held(&args.session).await?;
-                let started = api.start_from_session(args).await.map_err(refused)?;
+                let started = boxed(|| api.start_from_session(args)).await.map_err(refused)?;
                 ok::<ops::StartFromSession>(&self.row(started).await?)
             }
             name if name == ops::FinishSession::INFO.name => {
                 let FinishSessionArgs { session, how, .. } = args::<ops::FinishSession>(call.args)?;
                 self.held(&session).await?;
-                let finished = api.finish_session(&session, how).await.map_err(refused)?;
+                let finished = boxed(|| api.finish_session(&session, how)).await.map_err(refused)?;
                 if finished.deleted {
                     self.close_terminals(session).await;
                 }
@@ -657,15 +663,13 @@ impl Client {
             name if name == ops::AddSessionCard::INFO.name => {
                 let AddSessionCardArgs { session, card, .. } = args::<ops::AddSessionCard>(call.args)?;
                 self.held(&session).await?;
-                api.add_session_card(session, card).await.map_err(refused)?;
+                boxed(|| api.add_session_card(session, card)).await.map_err(refused)?;
                 ok::<ops::AddSessionCard>(&done)
             }
             name if name == ops::AnswerSessionRequest::INFO.name => {
                 let args: AnswerSessionRequestArgs = args::<ops::AnswerSessionRequest>(call.args)?;
                 self.held(&args.session).await?;
-                let answered = api
-                    .answer_session_request(args.session, args.request, args.answer)
-                    .await;
+                let answered = boxed(|| api.answer_session_request(args.session, args.request, args.answer)).await;
                 answered.map_err(|refusal| match refusal {
                     Refusal::PromptNotOpen => super::ui::not_open(),
                     refusal => refused(refusal),
@@ -675,7 +679,7 @@ impl Client {
             name if name == ops::UndoSessionAction::INFO.name => {
                 let UndoSessionActionArgs { session, run, .. } = args::<ops::UndoSessionAction>(call.args)?;
                 self.held(&session).await?;
-                api.undo_session_action(session, run).await.map_err(refused)?;
+                boxed(|| api.undo_session_action(session, run)).await.map_err(refused)?;
                 ok::<ops::UndoSessionAction>(&done)
             }
             name if name == ops::UploadAttachment::INFO.name => {
@@ -683,28 +687,28 @@ impl Client {
                 if let Some(session) = &args.session {
                     self.held(session).await?;
                 }
-                let attachment = api.upload_attachment(args).await.map_err(refused)?;
+                let attachment = boxed(|| api.upload_attachment(args)).await.map_err(refused)?;
                 ok::<ops::UploadAttachment>(&UploadAttachmentAnswer { attachment })
             }
-            name if name == ops::WriteSessionFile::INFO.name => self.write_file(call).await,
-            name if name == ops::DeleteSessionFile::INFO.name => self.delete_file(call).await,
-            name if name == ops::RunSessionGit::INFO.name => self.run_git(call).await,
-            name if name == ops::OpenSessionPullRequest::INFO.name => self.open_pull_request(call).await,
-            name if extras::COMMANDS.contains(&name) => self.change_extras(call).await,
-            name if agent_work::COMMANDS.contains(&name) => self.change_agent_work(call).await,
-            name if pull_requests::COMMANDS.contains(&name) => self.change_pull_request(call).await,
-            name if git_setup::COMMANDS.contains(&name) => self.set_git_identity(call).await,
-            name if projects::COMMANDS.contains(&name) => self.clone_project(call).await,
-            name if project_settings::COMMANDS.contains(&name) => self.change_project(call).await,
-            name if custom_agents::COMMANDS.contains(&name) => self.change_custom_agents(call).await,
-            name if schedules::COMMANDS.contains(&name) => self.change_schedules(call).await,
-            name if agents::COMMANDS.contains(&name) => self.change_agents(call).await,
-            name if shared_memory::COMMANDS.contains(&name) => self.change_notes(call).await,
-            name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
-            name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,
-            name if name == ops::UndoAppAction::INFO.name => self.undo_action(call).await,
-            name if name == ops::UpdateEngineSettings::INFO.name => self.change_engine_settings(call).await,
-            name if name == ops::ChangeMcpServer::INFO.name => self.change_mcp_server(call).await,
+            name if name == ops::WriteSessionFile::INFO.name => boxed(|| self.write_file(call)).await,
+            name if name == ops::DeleteSessionFile::INFO.name => boxed(|| self.delete_file(call)).await,
+            name if name == ops::RunSessionGit::INFO.name => boxed(|| self.run_git(call)).await,
+            name if name == ops::OpenSessionPullRequest::INFO.name => boxed(|| self.open_pull_request(call)).await,
+            name if extras::COMMANDS.contains(&name) => boxed(|| self.change_extras(call)).await,
+            name if agent_work::COMMANDS.contains(&name) => boxed(|| self.change_agent_work(call)).await,
+            name if pull_requests::COMMANDS.contains(&name) => boxed(|| self.change_pull_request(call)).await,
+            name if git_setup::COMMANDS.contains(&name) => boxed(|| self.set_git_identity(call)).await,
+            name if projects::COMMANDS.contains(&name) => boxed(|| self.clone_project(call)).await,
+            name if project_settings::COMMANDS.contains(&name) => boxed(|| self.change_project(call)).await,
+            name if custom_agents::COMMANDS.contains(&name) => boxed(|| self.change_custom_agents(call)).await,
+            name if schedules::COMMANDS.contains(&name) => boxed(|| self.change_schedules(call)).await,
+            name if agents::COMMANDS.contains(&name) => boxed(|| self.change_agents(call)).await,
+            name if shared_memory::COMMANDS.contains(&name) => boxed(|| self.change_notes(call)).await,
+            name if ON_TERMINAL.contains(&name) => boxed(|| self.terminal(call)).await,
+            name if name == ops::RunAppAction::INFO.name => boxed(|| self.run_action(call)).await,
+            name if name == ops::UndoAppAction::INFO.name => boxed(|| self.undo_action(call)).await,
+            name if name == ops::UpdateEngineSettings::INFO.name => boxed(|| self.change_engine_settings(call)).await,
+            name if name == ops::ChangeMcpServer::INFO.name => boxed(|| self.change_mcp_server(call)).await,
             name => Err(ErrorObject::new(
                 "unknown_call",
                 format!("This Nexus host does not offer {name}."),

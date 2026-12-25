@@ -3879,7 +3879,7 @@ impl Workbench {
 
     /// Creates a session and starts its agent with the first message.
     pub async fn create_thread(&self, new: NewThread) -> Result<ThreadSummary> {
-        self.create_thread_id(new, None, String::new(), None, None, None).await
+        nexus_task::boxed(|| self.create_thread_id(new, None, String::new(), None, None, None)).await
     }
 
     /// [`Workbench::create_thread`] with `context` said to the agent after the first message, but not logged: what
@@ -3895,8 +3895,7 @@ impl Workbench {
         expected_scope: Option<&api::StartAuthority>,
         account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
-        self.create_thread_id(new, None, context, None, expected_scope, account)
-            .await
+        nexus_task::boxed(|| self.create_thread_id(new, None, context, None, expected_scope, account)).await
     }
 
     /// One session per renderer request, including retries after a lost command response.
@@ -3968,14 +3967,15 @@ impl Workbench {
                     .iter()
                     .all(|stored| !matches!(stored.event, WbEvent::User { .. }))
             {
-                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref(), None)
-                    .await?;
+                nexus_task::boxed(|| {
+                    self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref(), None)
+                })
+                .await?;
                 return self.record(&id).map(|record| record.summary);
             }
             return Ok(record.summary);
         }
-        self.create_thread_id(new, Some(id), context, guard, expected_scope, account)
-            .await
+        nexus_task::boxed(|| self.create_thread_id(new, Some(id), context, guard, expected_scope, account)).await
     }
 
     /// The lock retries of one creation (the session `id`) share.
@@ -4297,8 +4297,10 @@ impl Workbench {
             if self.begin_setup(&record.summary, &project.path)? {
                 self.send_after_setup(id.clone(), new.text, new.images, context, admitted)?;
             } else {
-                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref(), None)
-                    .await?;
+                nexus_task::boxed(|| {
+                    self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref(), None)
+                })
+                .await?;
             }
             self.record(&id).map(|record| record.summary)
         }
@@ -4605,6 +4607,7 @@ impl Workbench {
         self.inner.deleted_copies.notify_one();
         self.forget_transcripts(thread_id);
         self.forget_links(thread_id);
+        self.forget_words(thread_id);
         // The sessions it started become the person's own, unhalted, with their worktrees.
         self.free_children(thread_id)?;
         Ok(left)
@@ -5435,7 +5438,7 @@ impl Workbench {
         person: bool,
         context: SendContext<'_>,
     ) -> Result<()> {
-        self.send_logged(thread_id, text, images, from, person, context)
+        nexus_task::boxed(|| self.send_logged(thread_id, text, images, from, person, context))
             .await
             .map(|_| ())
     }
@@ -5694,7 +5697,7 @@ impl Workbench {
         };
         let mut turn = turn.with_setup(setup_authority);
         turn.goes_on = typed_by_person || goes_on;
-        let started = Box::pin(self.start(record, say, user_seq, turn, 0, admitted_execution))
+        let started = nexus_task::boxed(|| self.start(record, say, user_seq, turn, 0, admitted_execution))
             .await
             .inspect_err(|_| {
                 if owed && !after_a_setup {

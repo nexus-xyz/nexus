@@ -24,9 +24,9 @@ impl GitCall {
         match self {
             GitCall::State => ("wb_git_state", json!({ "threadId": thread, "repo": repo }), Answer::Git),
             GitCall::Fetch => ("wb_git_fetch", json!({ "threadId": thread, "repo": repo }), Answer::Git),
-            GitCall::Commit { message, push } => (
+            GitCall::Commit { message, push, files } => (
                 "wb_commit",
-                json!({ "threadId": thread, "repo": repo, "message": message, "push": push }),
+                json!({ "threadId": thread, "repo": repo, "message": message, "push": push, "files": files }),
                 Answer::Git,
             ),
             GitCall::PullRequest {
@@ -138,14 +138,16 @@ mod tests {
     }
 
     #[test]
-    fn a_push_and_a_pull_carry_their_switches() {
+    fn a_commit_and_a_pull_carry_their_choices() {
         let (name, args, _) = GitCall::Commit {
-            message: String::new(),
+            message: "Fix".into(),
             push: true,
+            files: Some(vec!["src/meter.rs".into()]),
         }
         .wire("t1", None);
         assert_eq!(name, "wb_commit");
         assert_eq!(args["push"], true);
+        assert_eq!(args["files"], json!(["src/meter.rs"]));
         let (name, args, kind) = GitCall::Pull { rebase: true }.wire("t1", None);
         assert_eq!((name, kind), ("wb_git_pull", Answer::Pulled));
         assert_eq!(args["rebase"], true);

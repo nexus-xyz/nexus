@@ -272,6 +272,11 @@ impl Workbench {
         }
     }
 
+    /// The session is deleted. A later one with its id (a keyed child) counts its messages from the start again.
+    pub(crate) fn forget_words(&self, thread_id: &str) {
+        self.kept_words().retain(|(session, _), _| session != thread_id);
+    }
+
     /// The agent could not take message `seq`. A refused one is not owed: the sender has the error. One that was kept
     /// (`again`) is kept again, and so is one that a shutdown cut.
     pub(crate) fn settle_refused(&self, thread_id: &str, seq: i64, again: bool) {
