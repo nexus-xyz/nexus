@@ -76,12 +76,13 @@ impl Workbench {
         });
         let running = running.flatten();
         let status = if running.is_some() { "running" } else { "idle" };
+        let mut logged = Vec::new();
         {
             let store = self.store();
             store.set_folder_of_no_project(&facts.folder)?;
             store.insert_thread(&record(facts, status)?)?;
             for event in events {
-                store.append(&facts.id, facts.updated_at, event)?;
+                logged.push(store.append(&facts.id, facts.updated_at, event)?);
             }
         }
         let start = Start {
@@ -108,8 +109,9 @@ impl Workbench {
             state.initialized = true;
             state.turns.extend(running.map(Turn::played));
         }
-        for event in events {
-            asks(&live, event);
+        for stored in &logged {
+            asks(&live, &stored.event);
+            live.marks().event(stored.seq, stored.at, &stored.event);
         }
         self.inner
             .live

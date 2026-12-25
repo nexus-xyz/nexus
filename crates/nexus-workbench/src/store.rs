@@ -643,6 +643,12 @@ impl Reader {
         self.with(read)
     }
 
+    /// Every connection that reads now have used, for a test that counts what they do.
+    #[cfg(test)]
+    pub(crate) fn idle_dbs(&self) -> std::sync::MutexGuard<'_, Vec<Connection>> {
+        self.idle.lock().expect("the connections")
+    }
+
     /// The side chats of session `session_id`, oldest first (side_chat.rs).
     pub fn side_chats(&self, session_id: &str) -> Result<Vec<ThreadRecord>> {
         self.with(|db| {
@@ -884,6 +890,12 @@ pub struct Store {
 }
 
 impl Store {
+    /// The connection, for a test that counts what a read does.
+    #[cfg(test)]
+    pub(crate) fn db_mut(&mut self) -> &mut Connection {
+        &mut self.db
+    }
+
     /// Continue ACP's usage indices from the previously recorded turns on this thread.
     pub(crate) fn subscription_usage_turns(&self, thread: &str) -> Result<u64> {
         self.db

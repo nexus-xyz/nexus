@@ -16,7 +16,7 @@ use crate::draft_boundary::DraftKey;
 use crate::event::WbEvent;
 use crate::session_asks::Asks;
 use crate::session_log::Kept;
-use crate::session_rows::{PageError, PageSize, current_turn, read_page};
+use crate::session_rows::{PageError, PageSize, read_page};
 use crate::store::ThreadRecord;
 use crate::stream_snapshot::Message;
 use crate::waiting_words::WaitingWords;
@@ -255,10 +255,7 @@ impl Workbench {
         let _store = self.store();
         let head = self.reader().latest_event_seq(thread_id)?.unsigned_abs();
         let live = match live {
-            true => Some((
-                self.answerable_prompts(record)?,
-                current_turn(&Kept(self.reader(), thread_id))?,
-            )),
+            true => Some((self.answerable_prompts(record)?, self.current_turn(record)?)),
             false => None,
         };
         let running = self.inner.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -279,3 +276,7 @@ impl Workbench {
         self.inner.host.moved(Moved::Text(thread_id.to_owned()));
     }
 }
+
+#[cfg(test)]
+#[path = "session_feed_tests.rs"]
+mod tests;
