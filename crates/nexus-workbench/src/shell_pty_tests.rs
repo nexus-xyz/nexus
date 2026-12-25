@@ -372,3 +372,125 @@ async fn a_sessions_shell_tells_how_it_ended() {
     assert_eq!(end("exit 3\n").await, (TerminalState::Failed, Some(3)));
     assert_eq!(end("kill -9 $$\n").await, (TerminalState::Interrupted, None));
 }
+
+fn in_session(shells: &Shells, session: &str, command: Option<&str>) -> String {
+    let folder = std::env::temp_dir();
+    let opened = shells.open_terminal(session, folder, (80, 24), command.map(str::to_owned), 9);
+    opened.expect("a shell").id
+}
+
+async fn runs(shells: &Shells, id: &str, line: &str, shows: &str) -> u64 {
+    shells.input(id, line.as_bytes()).expect("typed");
+    read_until(shells, id, |text, _| text.contains(shows)).await.1.next
+}
+
+/// An update: `first` keeps the shells of every session but "others", and the next service takes them over.
+fn update(first: &Shells, home: &std::path::Path) -> Shells {
+    first.keep(home, home, |session| session != "others").expect("kept");
+    first.close_all();
+    let next = shells(Limits::default());
+    next.take_over(home, home);
+    next
+}
+
+fn ids(shells: &Shells, session: &str) -> Vec<String> {
+    let terminals = shells.terminals(session).into_iter();
+    terminals.map(|terminal| terminal.id).collect()
+}
+
+#[tokio::test]
+async fn an_open_shell_comes_back_with_its_old_text_above_a_new_shell() {
+    let home = tempfile::tempdir().expect("a folder");
+    let first = shells(Limits::default());
+    let open = in_session(&first, "s", None);
+    let head = runs(&first, &open, "held=1; echo o''ld\n", "old\r\n").await;
+    in_session(&first, "s", Some("sleep 60"));
+    in_session(&first, "others", None);
+    let ended = in_session(&first, "s", None);
+    first.input(&ended, b"exit\n").expect("typed");
+    read_until(&first, &ended, |_, read| read.exited).await;
+
+    let next = update(&first, home.path());
+    next.come_back("s", || false);
+    assert!(next.is_empty(), "someone else is signed in");
+    for session in ["s", "others"] {
+        next.come_back(session, || true);
+    }
+    assert_eq!(
+        ids(&next, "s"),
+        std::slice::from_ref(&open),
+        "no command, and none that ended"
+    );
+    assert_eq!(next.len(), 1);
+
+    let (text, _) = read_until(&next, &open, |text, _| text.contains("This is a new shell.")).await;
+    assert!(text.contains("old\r\n"), "{text:?}");
+    let new = next.read(&open, head, Duration::ZERO).await.expect("read").bytes();
+    let new = String::from_utf8_lossy(&new).into_owned();
+    assert!(new.contains("This is a new shell.") && !new.contains("old"), "{new:?}");
+    runs(&next, &open, "echo is-${held:-new}\n", "is-new\r\n").await;
+    next.close_all();
+}
+
+#[tokio::test]
+async fn the_kept_text_is_the_persons_own_and_goes_at_the_next_start_whatever_it_is() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let home = tempfile::tempdir().expect("a folder");
+    let home = home.path();
+    let place = kept::place(home, home).expect("a folder");
+    let file = place.join("shells.json");
+    let mode = |path: &std::path::Path| std::fs::metadata(path).expect("kept").permissions().mode() & 0o777;
+    let day_old = std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60);
+    let changes: [(&str, &dyn Fn()); 4] = [
+        ("as it was", &|| {}),
+        ("a day old", &|| {
+            let file = std::fs::File::options().write(true).open(&file).expect("the file");
+            file.set_modified(day_old).expect("an old file");
+        }),
+        ("cut off", &|| std::fs::write(&file, "{").expect("written")),
+        ("a newer form", &|| {
+            let text = std::fs::read_to_string(&file).expect("the file");
+            std::fs::write(&file, text.replace("\"version\":1", "\"version\":2")).expect("written");
+        }),
+    ];
+    for (name, change) in changes {
+        let first = shells(Limits::default());
+        in_session(&first, "s", None);
+        first.keep(home, home, |_| true).expect("kept");
+        first.close_all();
+        assert_eq!((mode(&place), mode(&file)), (0o700, 0o600));
+        change();
+        let next = shells(Limits::default());
+        next.take_over(home, home);
+        assert!(!place.exists(), "{name}");
+        next.come_back("s", || true);
+        assert_eq!(next.len(), usize::from(name == "as it was"), "{name}");
+        next.close_all();
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_sessions_shell_does_not_come_back() {
+    let home = tempfile::tempdir().expect("a folder");
+    let first = shells(Limits::default());
+    in_session(&first, "s", None);
+    let next = update(&first, home.path());
+    next.close_all_in("s");
+    next.come_back("s", || true);
+    assert!(next.is_empty());
+}
+
+#[tokio::test]
+async fn no_text_is_kept_outside_the_folder_that_the_agents_sandbox_closes() {
+    let root = tempfile::tempdir().expect("a folder");
+    let (home, open) = (root.path().join("home"), root.path().join("open"));
+    std::fs::create_dir_all(home.join(".nexus")).expect("a folder");
+    std::fs::create_dir(&open).expect("a folder");
+    std::os::unix::fs::symlink(&open, home.join(".nexus").join("shells")).expect("a link");
+    let shells = shells(Limits::default());
+    in_session(&shells, "s", None);
+    shells.keep(&home, root.path(), |_| true).expect_err("a link");
+    assert_eq!(std::fs::read_dir(&open).expect("the folder").count(), 0);
+    shells.close_all();
+}

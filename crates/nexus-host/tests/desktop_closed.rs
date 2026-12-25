@@ -15,6 +15,8 @@
 #![cfg(unix)]
 
 mod common;
+#[path = "desktop_closed/shells.rs"]
+mod shells;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

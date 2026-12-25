@@ -18,7 +18,12 @@
 //!
 //! A shell nobody read, typed into or resized for [`Limits::orphan`] is closed ([`Shells::reap`]) when nothing runs
 //! in it: a dev server outlives a laptop that sleeps. A host keeps at most [`Limits::shells`].
+//!
+//! The desktop app's service hands its shells to the one that replaces it in an update ([`Shells::keep`],
+//! [`Shells::come_back`]).
 
+mod kept;
+mod old_text;
 mod output;
 #[cfg(feature = "core-test-support")]
 mod played;
@@ -132,6 +137,8 @@ pub struct Shells {
     /// The agents' `PATH`, asked at each open.
     path: Arc<dyn Fn() -> String + Send + Sync>,
     limits: Limits,
+    /// What an update closed ([`Shells::take_over`]).
+    waiting: Arc<Mutex<kept::Waiting>>,
     start: fn(Start<'_>) -> Result<Arc<Pty>>,
 }
 
@@ -174,6 +181,7 @@ impl Shells {
             shell,
             path,
             limits,
+            waiting: Arc::default(),
             start: Pty::start,
         }
     }
@@ -253,6 +261,7 @@ impl Shells {
             path: (self.path)(),
             buffer: self.limits.buffer,
             session: args.thread_id.clone(),
+            kept: None,
         })?;
         let id = format!("sh_{}", uuid::Uuid::new_v4().simple());
         self.open.lock().map_err(|_| closed())?.insert(id.clone(), pty.clone());
@@ -308,6 +317,7 @@ impl Shells {
     /// Closes the shells nobody used for [`Limits::orphan`] and with nothing running in them: an app that went away
     /// without closing them. A shell whose command or job still runs stays, as the person left it.
     pub fn reap(&self) {
+        self.forget_waiting();
         let orphans: Vec<Arc<Pty>> = match self.open.lock() {
             Ok(mut open) => {
                 let ids: Vec<String> = open
