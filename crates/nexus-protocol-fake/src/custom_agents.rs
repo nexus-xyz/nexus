@@ -1,7 +1,8 @@
 //! The `customAgents` operations. A scenario makes a session's agent propose one (`emit` with a `request` of the kind
-//! `customAgent`), and every proposal of the fake is of the same program. An approved agent starts nothing: the answer
-//! names a session that the fake does not have.
+//! `customAgent`), and every proposal of the fake is of the same program. A session on an approved agent is a session as
+//! any other, that only an app of the feature sees.
 
+use nexus_protocol::conformance::SetupWorkspace;
 use nexus_protocol::custom_agents::{
     ApproveCustomAgentArgs, CustomAgent, DeclineCustomAgentArgs, ReviewCustomAgentArgs, RevokeCustomAgentArgs,
     StartCustomAgentArgs,
@@ -10,7 +11,9 @@ use nexus_protocol::error::ErrorObject;
 use serde_json::{Value, json};
 
 use crate::FakeServer;
-use crate::calls::{Answer, parse};
+use crate::calls::{Answer, Effect, parse};
+use crate::engine::Session;
+use crate::workspace::Workspace;
 
 const PROGRAM: &str = "/opt/hermes/bin/hermes";
 
@@ -120,15 +123,44 @@ impl FakeServer {
         }
     }
 
-    pub(crate) fn start_custom_agent(&mut self, args: &Value) -> Answer {
+    pub(crate) fn start_custom_agent(&mut self, args: &Value, after: &mut Vec<Effect>) -> Answer {
         self.shows_reviews("startCustomAgent")?;
-        let StartCustomAgentArgs { agent, text, .. } = parse(args)?;
+        let StartCustomAgentArgs {
+            agent, project, text, ..
+        } = parse(args)?;
         if text.trim().is_empty() {
             return Err(ErrorObject::new("invalid_request", "Write a message first.").with_param("text"));
         }
-        let approved = self.custom.approved.iter().any(|approved| approved.id == agent);
-        approved.then_some(()).ok_or_else(not_found)?;
+        let approved = self.custom.approved.iter().find(|approved| approved.id == agent);
+        let name = approved.ok_or_else(not_found)?.name.clone();
         self.custom.made += 1;
-        Ok(json!({"session": format!("custom-{}", self.custom.made)}))
+        let (id, turn) = (
+            format!("custom-{}", self.custom.made),
+            format!("tu_{}", self.turn_counter),
+        );
+        self.turn_counter += 1;
+        let now = self.now();
+        let row = json!({
+            "id": id, "kind": "code", "title": text, "state": "running", "where": {"kind": "local"}, "org": null,
+            "project": project, "agent": "acp", "customAgent": {"id": agent, "name": name}, "model": null,
+            "parent": null, "archived": false, "createdAt": now, "updatedAt": now,
+        });
+        let workspace = Workspace::new(&SetupWorkspace::default(), &now);
+        let mut session = Session::new(row.as_object().cloned().unwrap_or_default(), workspace);
+        session
+            .turns
+            .insert(turn.clone(), json!({"id": turn, "state": "queued"}));
+        self.sessions.insert(id.clone(), session);
+        for (event, turn) in [
+            (json!({"kind": "user", "text": text}), None),
+            (json!({"kind": "turnStart", "turnId": turn}), Some(turn)),
+        ] {
+            after.push(Effect::Store {
+                session: id.clone(),
+                event,
+                turn,
+            });
+        }
+        Ok(json!({"session": id}))
     }
 }

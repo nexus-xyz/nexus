@@ -42,6 +42,7 @@ const OFFERED: &[&str] = &[
     "listNotes",
     "getNote",
     "listNoteRepositories",
+    "readNotesForCloud",
     "setSharedMemory",
     "addNote",
     "changeNote",
@@ -234,6 +235,10 @@ impl FakeServer {
         let mut rest = args.clone();
         if let Some(fields) = rest.as_object_mut() {
             fields.remove("idempotencyKey");
+            // The notes can change between two tries of one start.
+            if name == "createSession" {
+                fields.remove("notes");
+            }
         }
         let key = (self.guest, key);
         if let Some(seen) = self.remembered.get(&key) {
@@ -286,7 +291,7 @@ impl FakeServer {
             "listCustomAgents" => self.list_custom_agents(),
             "reviewCustomAgent" => self.review_custom_agent(args),
             "watchSharedMemory" => self.watch_notes(args, after),
-            "listNotes" | "getNote" | "listNoteRepositories" => self.read_notes(name, args),
+            "listNotes" | "getNote" | "listNoteRepositories" | "readNotesForCloud" => self.read_notes(name, args),
             "listSessions" => {
                 let args: ListSessionsArgs = parse(args)?;
                 self.has_within(&args.filter)?;
@@ -608,7 +613,7 @@ impl FakeServer {
             "approveCustomAgent" => self.approve_custom_agent(args),
             "declineCustomAgent" => self.decline_custom_agent(args),
             "revokeCustomAgent" => self.revoke_custom_agent(args),
-            "startCustomAgent" => self.start_custom_agent(args),
+            "startCustomAgent" => self.start_custom_agent(args, after),
             "updateProject" => self.update_project(args),
             "updateEngineSettings" => self.update_engine_settings(args),
             "changeMcpServer" => self.change_mcp_server(args),

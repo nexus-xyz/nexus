@@ -45,7 +45,7 @@ pub(super) fn joins(server: &Server, peer: Peer, offers: &[Feature]) -> Option<A
     Some(agents.app_joins(server.api.workbench()))
 }
 
-fn refused(refusal: Refused, param: &str) -> ErrorObject {
+pub(super) fn refused(refusal: Refused, param: &str) -> ErrorObject {
     match refusal {
         Refused::Unavailable(why) => ErrorObject::new("custom_agents_unavailable", why),
         Refused::NotOpen => {

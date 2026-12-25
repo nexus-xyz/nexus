@@ -569,6 +569,24 @@
       }
     },
     {
+      "name": "readNotesForCloud",
+      "summary": "The notes that a new cloud session may read, for `createSession`. The person's own notes never are among them.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ReadNotesForCloudArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/CloudNotes"
+      }
+    },
+    {
       "name": "addNote",
       "summary": "Adds a note of the person's.",
       "level": "internal",
@@ -4613,6 +4631,82 @@
         "idempotencyKey"
       ]
     },
+    "CloudNote": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string",
+          "description": "Differs after each change of the note, as in `listNotes`."
+        },
+        "text": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the note is about."
+        },
+        "place": {
+          "$ref": "#/$defs/NotePlace",
+          "description": "Never a folder."
+        },
+        "savedBy": {
+          "$ref": "#/$defs/NoteAuthor"
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "savedAt": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "text",
+        "place",
+        "savedBy",
+        "savedAt"
+      ],
+      "description": "A note as a cloud session gets it. Nothing in it names a folder of the person's computer."
+    },
+    "CloudNotes": {
+      "type": "object",
+      "properties": {
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CloudNote"
+          },
+          "description": "At most 100, with at most 32 KiB of text together."
+        },
+        "leftOut": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many more notes the session would read on the person's computer. They did not fit.",
+          "default": 0
+        }
+      },
+      "required": [
+        "notes"
+      ],
+      "description": "The notes of the person's computer that a cloud session may read."
+    },
     "CodeHost": {
       "type": "string",
       "enum": [
@@ -4903,6 +4997,17 @@
             "null"
           ],
           "description": "The `account` of the start that the person saw. When another account is signed in now, the server starts\nnothing and answers `start_refused`, with `account` as its `param`. Absent: any account."
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudNotes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What `readNotesForCloud` of the person's own engine answered, for a cloud session. Only for a server with the\n`startNotes` feature: another one ignores it. Notes over the limits get `invalid_request`, with `notes` as its\n`param`, and nothing starts. They are no part of what makes a key the same start: other notes with the key of a\nsession that started get that session, which keeps its first notes."
         },
         "idempotencyKey": {
           "type": "string"
@@ -5338,7 +5443,8 @@
         "planAccount",
         "rewindFiles",
         "messageDelivery",
-        "sharedMemory"
+        "sharedMemory",
+        "startNotes"
       ],
       "x-nexus-open": true
     },
@@ -9721,6 +9827,18 @@
       ],
       "description": "A message that waits for its turn. Whoever may read the session may read it."
     },
+    "ReadNotesForCloudArgs": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The hosted URL of the repository that the session works on, such as `https://github.com/acme/web`. Absent: the\nsession has no repository."
+        }
+      }
+    },
     "ReadSessionFileAnswer": {
       "type": "object",
       "properties": {
@@ -11197,6 +11315,26 @@
       ],
       "description": "A command on one session, with no other argument."
     },
+    "SessionCustomAgent": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "As in `listCustomAgents`. An agent that is not there any more was revoked: its sessions stay readable, and take\nno message."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Absent: the server cannot read it."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "The agent of the person's own that a session runs on."
+    },
     "SessionDelta": {
       "type": "object",
       "properties": {
@@ -12080,6 +12218,17 @@
             }
           ],
           "description": "The session that handed its work to this one, as it was then."
+        },
+        "customAgent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCustomAgent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The agent of the person's own that it runs on. `agent` is then `acp`. Only an app that lists the `customAgents`\nfeature gets such a session."
         },
         "details": {
           "anyOf": [

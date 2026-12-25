@@ -4,6 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::custom_agents::SessionCustomAgent;
 use crate::details::SessionDetails;
 use crate::facts::LastTurn;
 use crate::open_enum;
@@ -80,6 +81,10 @@ pub struct SessionRow {
     /// The session that handed its work to this one, as it was then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_from: Option<HandoffFrom>,
+    /// The agent of the person's own that it runs on. `agent` is then `acp`. Only an app that lists the `customAgents`
+    /// feature gets such a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_agent: Option<SessionCustomAgent>,
     /// More facts, in a list that asked for `details`. A server without the `sessionDetails` feature never sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Box<SessionDetails>>,

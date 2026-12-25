@@ -543,6 +543,7 @@ impl Cloud {
         let args = CreateSessionArgs {
             intent: in_the_cloud(project, text, settings),
             account: None,
+            notes: None,
             idempotency_key: key,
         };
         let started = conversation::change::<CreateSession>(&client, args);
