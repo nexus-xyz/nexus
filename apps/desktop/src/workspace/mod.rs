@@ -18,6 +18,7 @@ mod answer_links;
 mod api_keys_view;
 mod approval_keys;
 mod archive;
+mod archive_ask;
 mod artifact_picker;
 mod assistant;
 mod assistant_conversations;
@@ -3596,6 +3597,7 @@ impl Render for Workspace {
             .children(self.render_link_menu())
             .children(self.render_feedback())
             .children(self.render_new_bot())
+            .children(archive_ask::ArchiveAsk::render(self, palette, window, cx))
             .children(self.render_project_dialog())
             .children(self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()))

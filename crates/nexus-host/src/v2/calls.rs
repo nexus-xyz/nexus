@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use nexus_protocol::args::{
     Empty, GetTurnArgs, ListModelsAnswer, ListProjectsAnswer, ListProjectsArgs, ListSessionEventsArgs,
-    ListSessionsAnswer, ListSessionsArgs, PingAnswer, SessionArgs, SignInEngineArgs,
+    ListSessionsAnswer, ListSessionsArgs, PingAnswer, SessionArgs,
 };
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
@@ -85,7 +85,8 @@ impl Client {
     /// Until this host knows whose sessions it shows, for a call that needs it ([`crate::own_account`]). An app that
     /// signs the service in does not wait for the service's own try.
     pub(super) async fn knows_whose(&self, call: &str) {
-        if call != ops::SignInEngine::INFO.name && call != ops::Ping::INFO.name {
+        let signs = [ops::SignInEngine::INFO.name, ops::SignOutEngine::INFO.name];
+        if !signs.contains(&call) && call != ops::Ping::INFO.name {
             self.server.own_first_try().await;
         }
     }
@@ -118,17 +119,11 @@ impl Client {
             }
             // An app on this computer signs in the service of its own. A server and a cloud machine sign themselves in.
             name if name == ops::SignInEngine::INFO.name && self.peer == Peer::Local && self.server.local.is_some() => {
-                let SignInEngineArgs { gateway, token, org } = args::<ops::SignInEngine>(call.args)?;
-                let gateway = gateway.trim().trim_end_matches('/').to_owned();
-                for (param, value) in [("gateway", gateway.as_str()), ("org", org.trim())] {
-                    if value.is_empty() {
-                        let error = ErrorObject::new("invalid_request", format!("{param} is empty."));
-                        return Err(error.with_param(param));
-                    }
-                }
-                let signed_in = self.server.sign_in_account(&gateway, token.expose(), org.trim());
-                signed_in.map_err(|reason| ErrorObject::new("invalid_request", reason))?;
-                ok::<ops::SignInEngine>(&Empty {})
+                self.sign_in_engine(args::<ops::SignInEngine>(call.args)?).await
+            }
+            name if name == ops::SignOutEngine::INFO.name && super::sign_in::offered(&self.server, self.peer) => {
+                let Empty {} = args::<ops::SignOutEngine>(call.args)?;
+                self.sign_out_engine().await
             }
             name if name == ops::ListSessions::INFO.name => {
                 ok::<ops::ListSessions>(&self.sessions(args::<ops::ListSessions>(call.args)?).await?)
@@ -170,7 +165,7 @@ impl Client {
             name if name == ops::GetPullRequest::INFO.name => self.pull_request(call).await,
             name if name == ops::ListFolders::INFO.name => self.folders(call).await,
             name if name == ops::GetProjectSettings::INFO.name => self.project_settings(call).await,
-            name if name == ops::GetProjectTrust::INFO.name => self.project_trust(call).await,
+            name if name == ops::GetProjectTrust::INFO.name => nexus_task::boxed(|| self.project_trust(call)).await,
             name if name == ops::GetEngineSettings::INFO.name => self.engine_settings(call).await,
             name if name == ops::ListMcpServers::INFO.name => self.mcp_servers(call).await,
             name if super::schedules::CALLS.contains(&name) => self.schedules(call).await,

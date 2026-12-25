@@ -4,6 +4,7 @@
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
+use nexus_task::boxed;
 
 use super::calls::{Answer, Client, args, ok};
 use super::workspace::refused;
@@ -25,12 +26,12 @@ impl Client {
         if call.call == ops::GetProjectTrust::INFO.name {
             let args = args::<ops::GetProjectTrust>(call.args)?;
             self.held_if_named(args.session.as_ref()).await?;
-            let trust = self.workbench().get_project_trust(args).await;
+            let trust = boxed(|| self.workbench().get_project_trust(args)).await;
             return ok::<ops::GetProjectTrust>(&trust.map_err(refused)?);
         }
         let args = args::<ops::AnswerProjectTrust>(call.args)?;
         self.held_if_named(args.session.as_ref()).await?;
-        let trust = self.workbench().answer_project_trust(args).await;
+        let trust = boxed(|| self.workbench().answer_project_trust(args)).await;
         ok::<ops::AnswerProjectTrust>(&trust.map_err(refused)?)
     }
 }

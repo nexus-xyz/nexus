@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nexus_protocol::envelope::Call;
+use nexus_task::boxed;
 use nexus_workbench::api::{Answer as Older, Request};
 use nexus_workbench::core_test::{Facts, PlayedSession};
 use serde_json::{Value, json};
@@ -38,12 +39,12 @@ fn made(name: &str, mut args: Value) -> Call {
     serde_json::from_value(json!({"id": 1, "call": name, "args": args})).expect("a call")
 }
 
-/// The answer, or the error's code and argument.
+/// The answer, or the error's code and argument. Boxed, as the connection's loop does it.
 async fn call(server: &Arc<Server>, peer: Peer, name: &str, args: Value) -> Result<Value, (String, String)> {
     let client = client(server, peer);
     let answered = match name {
-        "getProjectTrust" => client.answer(made(name, args)).await,
-        _ => client.command(made(name, args)).await,
+        "getProjectTrust" => boxed(|| client.answer(made(name, args))).await,
+        _ => boxed(|| client.command(made(name, args))).await,
     };
     match answered {
         Ok(ok) => Ok(serde_json::to_value(ok).expect("an answer")),

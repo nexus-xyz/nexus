@@ -129,15 +129,14 @@ pub struct Options {
     pub app_program: Option<PathBuf>,
     /// The settings that the apps on this computer share (`settings.json`). None: those the binary set, if any.
     pub settings: Option<PathBuf>,
-    /// The Gateway whose saved sign-in the service may use while no app is connected ([`crate::saved_sign_in`]). None:
-    /// it waits for an app's.
-    pub saved_sign_in: Option<String>,
     /// More folders the agent sandbox closes, with everything in them: where the app that starts this engine keeps its
     /// own sign-in ([`crate::person_sandbox`]).
     pub closed: Vec<PathBuf>,
     /// Linux: that app keeps a sign-in in the Secret Service. An agent in the sandbox then does not start when the
     /// session bus cannot be closed.
     pub secret_service: bool,
+    /// The only Gateway this engine signs in to. None: an app's sign-in names any.
+    pub gateway: Option<String>,
 }
 
 impl Options {
@@ -162,14 +161,14 @@ impl Options {
                 args.push(dir.to_string_lossy().into_owned());
             }
         }
-        if let Some(gateway) = &self.saved_sign_in {
-            args.extend(["--saved-sign-in".to_string(), gateway.clone()]);
-        }
         for dir in &self.closed {
             args.extend(["--close".to_string(), dir.to_string_lossy().into_owned()]);
         }
         if self.secret_service {
             args.push("--secret-service".to_string());
+        }
+        if let Some(gateway) = &self.gateway {
+            args.extend(["--gateway".to_string(), gateway.clone()]);
         }
         args
     }
@@ -196,17 +195,19 @@ impl Options {
             idle_exit,
             app_program: flag("--app-program").map(PathBuf::from),
             settings: flag("--settings").map(PathBuf::from),
-            saved_sign_in: flag("--saved-sign-in"),
             closed: args
                 .windows(2)
                 .filter(|pair| pair[0] == "--close")
                 .map(|pair| PathBuf::from(&pair[1]))
                 .collect(),
             secret_service: args.iter().any(|arg| arg == "--secret-service"),
+            gateway: match args.iter().any(|arg| arg == "--gateway") {
+                true => Some(nexus_desktop_core::settings::gateway_address(
+                    &flag("--gateway").unwrap_or_default(),
+                )?),
+                false => None,
+            },
         };
-        if options.saved_sign_in.is_some() && options.settings.is_none() {
-            return Err("Name the settings too: --settings <file>. The saved sign-in is kept with them.".into());
-        }
         options.check_closed(nexus_desktop_core::agent_sandbox::enabled())?;
         Ok(options)
     }
@@ -216,6 +217,12 @@ impl Options {
     pub(crate) fn settings_folder(&self) -> Option<&Path> {
         let folder = self.settings.as_deref().and_then(Path::parent);
         folder.filter(|_| crate::own_mcp::beside_settings())
+    }
+
+    /// Which sign-in the engine keeps, never the sign-in itself ([`crate::kept_sign_in`]).
+    pub(crate) fn kept_sign_in(&self) -> Option<PathBuf> {
+        let settings = self.settings.as_deref()?;
+        Some(crate::kept_sign_in::file(&self.data, settings))
     }
 
     /// A closed folder must not hold a folder that the agents work in: its worktrees and attachments would be gone.
@@ -301,9 +308,7 @@ pub fn main(args: &[String]) -> i32 {
         eprintln!("{error}");
         return 1;
     }
-    if let (Some(gateway), Some(settings)) = (&options.saved_sign_in, settings()) {
-        crate::saved_sign_in::serve(gateway, settings.clone(), options.app_program.clone());
-    }
+    crate::kept_sign_in::serve(&options);
     crate::person_sandbox::apply(&options);
     crate::own_plans::serve(options.paths().accounts());
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
@@ -444,12 +449,12 @@ mod tests {
             idle_exit: Duration::from_secs(90),
             app_program: Some("/Applications/Nexus.app/Contents/MacOS/nexus-desktop".into()),
             settings: Some("/c/settings.json".into()),
-            saved_sign_in: Some("https://gateway.test".into()),
             closed: vec![
                 std::env::temp_dir().join("sign-in"),
                 std::env::temp_dir().join("browser"),
             ],
             secret_service: true,
+            gateway: Some("https://gateway.test".into()),
         };
         assert_eq!(Options::from_args(&options.to_args()), Ok(options.clone()));
         let paths = options.paths();
@@ -459,15 +464,11 @@ mod tests {
         let bare = Options::from_args(&["--data".into(), "/d".into(), "--socket".into(), "/s".into()]);
         assert_eq!(bare.map(|o| o.idle_exit), Ok(IDLE_EXIT));
         assert!(Options::from_args(&["--data".into(), "/d".into()]).is_err());
-        let no_settings = [
-            "--data",
-            "/d",
-            "--socket",
-            "/s",
-            "--saved-sign-in",
-            "https://gateway.test",
-        ];
-        assert!(Options::from_args(&no_settings.map(String::from)).is_err());
+        // An address that does not read never means "any address".
+        for bad in ["", "http://gateway.test", "gateway.test"] {
+            let args = ["--data", "/d", "--socket", "/s", "--gateway", bad].map(String::from);
+            assert!(Options::from_args(&args).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
