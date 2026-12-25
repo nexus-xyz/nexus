@@ -205,6 +205,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::SessionDetails,
         Feature::PullRequests,
         Feature::GitSetup,
+        Feature::CommitFiles,
         Feature::ProjectSettings,
         Feature::Folders,
         Feature::Schedules,

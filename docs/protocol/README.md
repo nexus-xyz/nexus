@@ -1231,6 +1231,13 @@ For a session on a person's computer, Gateway forwards in the same way and answe
 - The `init` action makes a repository of a folder that is in none. It commits nothing.
 - A commit when git knows no name answers `git_failed`, with `nexus.reason` `noIdentity`. Ask the person, send
   `setGitIdentity`, then commit again. The name is for every repository on that computer that has none of its own.
+- With `commitFiles`, a `commit` takes `files`: only these go in, whole, and what the person staged of other files stays
+  staged. Send the paths that the person sees, so that the commit has no edits they did not look at. Both paths of a
+  renamed file go in when you send one. Refused with `git_failed`, by name in `nexus.output`: a path outside the
+  folder, a path with no change, and every partial commit while a merge is not finished. `draftSessionText` takes the
+  same `files`, and `openSessionPullRequest` commits only them before it pushes. There an empty list commits nothing.
+  A server without `commitFiles` ignores the list and commits everything, so look at the features first.
+  A server offers it only when the computer of the session does as it says.
 - `draftSessionText` gives words to show in a form. It commits and opens nothing. The model runs through Nexus Gateway
   with the sign-in of the server, on the account that pays for the session's organization. A server with no sign-in
   answers `engine_signed_out`. With no change to describe, the answer is `git_failed`.

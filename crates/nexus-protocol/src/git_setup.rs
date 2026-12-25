@@ -39,12 +39,16 @@ pub struct SetGitIdentityArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DraftSessionTextArgs {
     pub session: String,
-    /// `commit` is a commit of every change. `pullRequest` is the pull request of the session's own branch, with what is
-    /// not committed yet.
+    /// `commit` is a commit of every change, or of `files`. `pullRequest` is the pull request of the session's own
+    /// branch, with what is not committed yet, or only `files` of it.
     pub kind: DraftKind,
     /// For a commit: a repository inside the session's folder, by its path in `repositories` of `getSessionGit`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    /// For a commit of only these files, as in the `commit` action, or a pull request that commits only them. Only for
+    /// a server with the `commitFiles` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
 }
 
 open_enum! {
