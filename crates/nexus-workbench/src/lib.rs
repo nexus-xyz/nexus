@@ -3996,7 +3996,7 @@ impl Workbench {
                     .iter()
                     .all(|stored| !matches!(stored.event, WbEvent::User { .. }))
             {
-                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref())
+                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref(), None)
                     .await?;
                 return self.record(&id).map(|record| record.summary);
             }
@@ -4323,7 +4323,7 @@ impl Workbench {
             if self.begin_setup(&record.summary, &project.path)? {
                 self.send_after_setup(id.clone(), new.text, new.images, context, admitted)?;
             } else {
-                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref())
+                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref(), None)
                     .await?;
             }
             self.record(&id).map(|record| record.summary)
@@ -5435,31 +5435,6 @@ impl Workbench {
         context: &str,
     ) -> Result<()> {
         self.send_message_as(thread_id, text, images, context, false).await
-    }
-
-    async fn send_creation_message(
-        &self,
-        thread_id: &str,
-        text: &str,
-        images: Vec<Image>,
-        context: &str,
-        admitted_execution: Option<&AdmittedExecution>,
-    ) -> Result<()> {
-        self.send_with(
-            thread_id,
-            text,
-            images,
-            None,
-            true,
-            SendContext {
-                mentions: context,
-                creating: true,
-                typed_by_person: true,
-                admitted_execution,
-                ..Default::default()
-            },
-        )
-        .await
     }
 
     /// [`Workbench::send_message_with`], as the person asked: `queued` (Ctrl+Enter) waits for the running turn to end

@@ -461,6 +461,27 @@ impl Workbench {
         true
     }
 
+    /// Sends a new session's first message. `after_setup`: it is logged already, and waits for the setup.
+    pub(crate) async fn send_creation_message(
+        &self,
+        thread_id: &str,
+        text: &str,
+        images: Vec<Image>,
+        context: &str,
+        admitted_execution: Option<&AdmittedExecution>,
+        after_setup: Option<First>,
+    ) -> Result<()> {
+        let first = SendContext {
+            mentions: context,
+            creating: true,
+            typed_by_person: true,
+            admitted_execution,
+            after_setup,
+            ..SendContext::default()
+        };
+        self.send_with(thread_id, text, images, None, true, first).await
+    }
+
     /// A new session's first message while its setup runs. It is logged now, so it has its turn's id, a retry of the
     /// start finds it, and a restart keeps it. It is sent from a task of its own, so making the session doesn't wait for
     /// the setup. Nobody waits for that send: a refusal goes into the session's log, and the message is kept
@@ -490,15 +511,10 @@ impl Workbench {
         let timing = crate::start_timing::current();
         let direct = crate::app_actions::setup_rights::direct_input();
         let send = async move {
-            let first = SendContext {
-                mentions: &context,
-                creating: true,
-                typed_by_person: true,
-                admitted_execution: admitted.as_ref(),
-                after_setup,
-                ..SendContext::default()
-            };
-            if let Err(text) = wb.send_with(&thread_id, &text, images, None, true, first).await {
+            let sent = wb
+                .send_creation_message(&thread_id, &text, images, &context, admitted.as_ref(), after_setup)
+                .await;
+            if let Err(text) = sent {
                 crate::start_timing::failed();
                 if wb.reader().is_owed(&thread_id, seq).unwrap_or(true)
                     && let Err(error) = wb.keep(&thread_id, &[seq])
