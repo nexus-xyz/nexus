@@ -1,10 +1,10 @@
 //! `agentInstalls` on version 2: installing and updating the agents of the person's own computer. A stand-in plays the
 //! installers, so no test installs anything (agents_tests.rs).
 
-use futures::FutureExt as _;
 use nexus_client::local_agents::install::Failure;
 use nexus_protocol::agent_installs::{ByHand, InstallKind};
 use nexus_protocol::conformance::AsyncTarget;
+use nexus_workbench::agent_replacing;
 use nexus_workbench::event::SessionAgent;
 use serde_json::{Value, json};
 
@@ -194,15 +194,9 @@ fn a_newer_version_shows_and_goes_away_once_it_is_here() {
         host.settle().await;
         let installs = installer(&codex);
         assert_eq!(installs.kind, InstallKind::Update);
-        // No session starts Codex while its files change. Claude Code's do not.
-        let replacing = host.server.local.as_ref().expect("the service").replacing().clone();
-        assert!(replacing.is_over(SessionAgent::Codex).now_or_never().is_none());
-        assert!(replacing.is_over(SessionAgent::Claude).now_or_never().is_some());
-
         with(&codex, |played| played.version = Some("2.2.0".into()));
         installs.ends.send(Ok(())).expect("it is followed");
         let after = codex_now(&mut host).await;
-        assert!(replacing.is_over(SessionAgent::Codex).now_or_never().is_some());
         assert_eq!(after["install"]["version"], "2.2.0");
         assert_eq!(after["install"]["run"]["state"], "done");
         assert!(
@@ -260,8 +254,6 @@ fn an_agent_is_not_replaced_while_a_session_runs_a_turn_on_it() {
         let (mut host, _) = watched(&codex).await;
         let refused = install(&mut host, "claude", "k-1").await;
         assert_eq!(refused["error"]["code"], "agent_in_use", "{refused}");
-        let replacing = host.server.local.as_ref().expect("the service").replacing().clone();
-        assert!(replacing.is_over(SessionAgent::Claude).now_or_never().is_some());
         let claude = named(&agents(&mut host).await, "claude").clone();
         assert_eq!(claude["install"]["run"], Value::Null, "nothing of it stays");
 
@@ -270,6 +262,17 @@ fn an_agent_is_not_replaced_while_a_session_runs_a_turn_on_it() {
         assert_eq!(still["error"]["code"], "agent_in_use", "the other one runs");
         host.sessions["b"].rests().expect("the turn ends");
         assert!(install(&mut host, "claude", "k-3").await["ok"].is_object());
+        host.settle().await;
+        assert!(!host.server.api.workbench().is_live("a"), "an idle one ended first");
+        let installs = installer(&codex);
+        // The hold ends with the update, whether or not it did its work.
+        assert!(agent_replacing::begin(host.server.api.workbench(), SessionAgent::Claude).is_none());
+        installs
+            .ends
+            .send(Err(Failure::Said("No.".into())))
+            .expect("it is followed");
+        host.settle().await;
+        assert!(agent_replacing::begin(host.server.api.workbench(), SessionAgent::Claude).is_some());
     });
 }
 

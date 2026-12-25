@@ -2,7 +2,6 @@
 //! An app names the agent and never a command. The maker's installer does the work ([`local_agents::install`]), or the
 //! agent's own updater ([`local_agents::update`]).
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use nexus_client::local_agents::install::Failure;
@@ -17,10 +16,11 @@ use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
 use nexus_workbench::agent_launch;
 use nexus_workbench::agent_login::strip_ansi;
+use nexus_workbench::agent_replacing::{self, Replaces};
 use nexus_workbench::event::SessionAgent;
-use tokio::sync::{Notify, watch};
+use tokio::sync::Notify;
 
-use super::super::calls::{Answer, Client, args, failed, ok, read};
+use super::super::calls::{Answer, Client, args, ok, read};
 use super::{Agents, Ask, Held, Reading, named};
 use crate::agent_releases;
 use crate::server::{Peer, Server};
@@ -52,41 +52,6 @@ pub(super) struct Run {
 impl Run {
     fn runs(&self) -> bool {
         self.shown.state == InstallRunState::Running
-    }
-}
-
-/// The agents whose files change now. No session starts one of them until that is over.
-#[derive(Clone, Default)]
-pub(crate) struct Replacing(Arc<watch::Sender<HashSet<SessionAgent>>>);
-
-/// While it lives, its agent is replaced.
-struct Replaces {
-    all: Replacing,
-    agent: SessionAgent,
-}
-
-impl Replacing {
-    fn begins(&self, agent: SessionAgent) -> Replaces {
-        self.0.send_modify(|agents| {
-            agents.insert(agent);
-        });
-        Replaces {
-            all: self.clone(),
-            agent,
-        }
-    }
-
-    /// Waits until nobody replaces `agent`.
-    pub(crate) async fn is_over(&self, agent: SessionAgent) {
-        let _ = self.0.subscribe().wait_for(|agents| !agents.contains(&agent)).await;
-    }
-}
-
-impl Drop for Replaces {
-    fn drop(&mut self) {
-        self.all.0.send_modify(|agents| {
-            agents.remove(&self.agent);
-        });
     }
 }
 
@@ -190,12 +155,19 @@ impl Agents {
         };
         let known = self.clone();
         let said = Arc::new(move |line: &str| known.says(agent, line));
+        let installs = async {
+            if let Some(replaces) = &replaces {
+                replaces.ready().await;
+            }
+            self.programs.install(&server, agent, kind, said).await
+        };
         let ended = tokio::select! {
-            ended = self.programs.install(&server, agent, kind, said) => Some(ended),
+            ended = installs => Some(ended),
             () = cancel.notified() => None,
         };
-        drop(replaces);
         agent_launch::forget_version(agent);
+        // The sessions that wait start the new program.
+        drop(replaces);
         let (programs, on) = (self.programs.clone(), server.clone());
         let reading = nexus_task::spawn_blocking(move || programs.read(&on, agent, Ask::Check));
         let reading = reading.await.ok();
@@ -312,7 +284,7 @@ impl Client {
         let replaces = match to.is_some().then(|| self.replaces(agent)) {
             None => None,
             Some(replaces) => match replaces.await {
-                Ok(replaces) => replaces,
+                Ok(replaces) => Some(replaces),
                 Err(error) => {
                     known.held().entry(agent).or_default().run = before;
                     known.moved();
@@ -329,23 +301,15 @@ impl Client {
         ok::<ops::InstallAgent>(&InstallAgentAnswer { run: shown })
     }
 
-    /// Holds back the sessions that would start `agent`. Refused while one runs a turn on it.
-    async fn replaces(&self, agent: SessionAgent) -> Answer<Option<Replaces>> {
-        // First the hold, then the look: a turn that starts between the two waits.
-        let replaces = self.server.local.as_ref().map(|local| local.replacing().begins(agent));
-        let runs = read(self.workbench(), move |workbench| {
-            agent_launch::runs_turn(workbench, agent).map_err(|error| failed(error.to_string()))
+    /// Holds back the sessions on `agent` while its program changes. Refused while one of them works.
+    async fn replaces(&self, agent: SessionAgent) -> Answer<Replaces> {
+        let holds = read(self.workbench(), move |workbench| {
+            Ok(agent_replacing::begin(workbench, agent))
         });
-        match runs.await? {
-            true => Err(refused(
-                "agent_in_use",
-                format!(
-                    "A session runs a turn on {}. Update it when the turn is over.",
-                    name(agent)
-                ),
-            )),
-            false => Ok(replaces),
-        }
+        holds.await?.ok_or_else(|| {
+            let message = format!("A session works on {}. Update it when that is over.", name(agent));
+            refused("agent_in_use", message)
+        })
     }
 
     fn cancel_install(&self, call: Call) -> Answer {

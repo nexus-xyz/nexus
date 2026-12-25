@@ -2359,6 +2359,49 @@ async fn background_work_that_never_reports_back_holds_the_agent_only_so_long() 
 }
 
 /// Waits until no agent runs for the session.
+/// An update of Claude Code finds this session at rest. A message that comes meanwhile starts no turn on the old
+/// program: it waits, and the new one takes it.
+#[tokio::test]
+async fn a_message_waits_while_its_agent_is_replaced() {
+    use nexus_workbench::agent_replacing;
+    let (s, id) = idle_setup("replaced", Duration::from_secs(600), 0, "hello").await;
+    let launches = || s.host.launches.lock().unwrap_or_else(|p| p.into_inner()).len();
+    assert!(s.workbench.is_live(&id));
+    let replaces = agent_replacing::begin(&s.workbench, SessionAgent::Claude).expect("nothing works on it");
+    let sending = {
+        let (workbench, id) = (s.workbench.clone(), id.clone());
+        nexus_task::spawn(async move { workbench.send(&id, "and now?").await })
+    };
+    replaces.ready().await;
+    // The message is there and its turn began, with no agent.
+    wait_for(&s.workbench, &id, |events| {
+        let begun = events.iter().filter(|e| matches!(&e.event, WbEvent::TurnStart { .. }));
+        begun.count() == 2
+    })
+    .await;
+    assert_eq!(launches(), 1, "nothing starts while the program changes");
+    assert!(agent_replacing::begin(&s.workbench, SessionAgent::Claude).is_none());
+    drop(replaces);
+    sending.await.expect("it ran").expect("it is sent");
+    wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
+    assert_eq!(launches(), 2);
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn an_agent_at_work_is_not_replaced() {
+    use nexus_workbench::agent_replacing;
+    let (s, id) = idle_setup("replaced-at-work", Duration::from_secs(600), 60_000, "background").await;
+    // Its turn is over, but the command that it left running would end with it.
+    assert!(agent_replacing::begin(&s.workbench, SessionAgent::Claude).is_none());
+    assert!(s.workbench.is_live(&id));
+    assert!(
+        agent_replacing::begin(&s.workbench, SessionAgent::Codex).is_some(),
+        "another agent is free"
+    );
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 async fn until_stopped(workbench: &Workbench, id: &str) {
     for _ in 0..400 {
         if !workbench.is_live(id) {

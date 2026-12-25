@@ -306,3 +306,31 @@ fn an_incomplete_approval_stays_pending_until_denied() {
         .expect("Deny closes the incomplete request");
     assert!(!live.state().pending.contains_key("incomplete"));
 }
+
+/// The look for a turn and the hold on an agent's update are one step: whatever began first keeps the other out. The
+/// session's stored status plays no part, since it is written after the turn began.
+#[tokio::test]
+async fn an_update_of_an_agent_and_a_turn_keep_each_other_out() {
+    use crate::agent_replacing;
+    use crate::event::SessionAgent;
+    use crate::steered_notices::TurnCause;
+    let (wb, live) = fixture();
+    live.state().spawned = true;
+    let begins = || wb.begin_turn("t", &live, false, None, true, TurnCause::Ordinary);
+
+    let replaces = agent_replacing::begin(&wb, SessionAgent::Claude).expect("it rests");
+    assert_eq!(begins(), Ok(false), "no turn on the program that changes");
+    assert!(wb.lease().claims().is_empty());
+    drop(replaces);
+
+    live.state().stop = None;
+    assert_eq!(begins(), Ok(true));
+    wb.set_status("t", crate::event::ThreadStatus::Idle)
+        .expect("a late status");
+    assert!(agent_replacing::begin(&wb, SessionAgent::Claude).is_none());
+    // Another thread is changing the session: it counts as a turn.
+    live.state().turns.clear();
+    let changing = live.state();
+    assert!(agent_replacing::begin(&wb, SessionAgent::Claude).is_none());
+    drop(changing);
+}

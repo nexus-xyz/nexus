@@ -18,6 +18,7 @@ pub mod agent_launch;
 pub mod agent_login;
 pub mod agent_models;
 mod agent_notices;
+pub mod agent_replacing;
 pub mod agent_sandbox;
 pub mod agent_switch;
 pub mod agents;
@@ -1719,6 +1720,7 @@ struct Inner {
     update_restart: std::sync::atomic::AtomicBool,
     /// A host's reservation for a stop ([`lease`]): set under `live` and every state, as `update_restart` is.
     reserved: Mutex<Option<lease::Reserved>>,
+    replacing: agent_replacing::Replacing,
     /// Work outside the sessions that the machine's lease asks about ([`lease::Source`]).
     lease_sources: Mutex<Vec<lease::Claims>>,
     /// "Show replies" ([`reply_stream::ReplyStreaming`], as its `to_u8`): read for each piece of streamed text.
@@ -2638,6 +2640,7 @@ impl Workbench {
                 turns_moved: watch::channel(0).0,
                 update_restart: std::sync::atomic::AtomicBool::new(false),
                 reserved: Mutex::new(None),
+                replacing: Default::default(),
                 lease_sources: Mutex::new(Vec::new()),
                 reply_streaming: std::sync::atomic::AtomicU8::new(0),
                 update_activities: std::sync::atomic::AtomicUsize::new(0),
@@ -6099,7 +6102,7 @@ impl Workbench {
         let turn_order = live.turn_order();
         let (first, first_in_line, steering, parked) = {
             let mut state = live.state();
-            if self.admission_closed().is_some() {
+            if self.admission_closed().is_some() || agent_replacing::ends(self, live, &state) {
                 return Ok(false);
             }
             if self.shutting_down() && user {
@@ -7231,6 +7234,10 @@ impl Workbench {
         // A stop that came in while the launch was being prepared wins over the launch failing: the session reads as
         // stopped either way, not as an error the person did not cause.
         let stopped = |live: &Live| live.state().stop.is_some();
+        if !agent_replacing::lets_start(self, &live).await {
+            let steps = steps.take();
+            return self.cancel_launch(&thread_id, &live, None, &exited_tx, steps).await;
+        }
         let pinned = if record.summary.parent_thread_id.is_some() && Self::plan_accounts(&record.summary).is_some() {
             match self.reader().account_is_pinned(&thread_id) {
                 Ok(pinned) => pinned,

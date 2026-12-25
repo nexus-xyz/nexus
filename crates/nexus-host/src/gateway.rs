@@ -308,7 +308,6 @@ pub struct HeadlessHost {
     /// How long a plan launch on a cloud machine waits for the agent's own sign-in there, made with its device code
     /// ([`nexus_workbench::cloud_agent::DEVICE_SIGN_IN_WAIT`]); shorter in tests.
     device_sign_in_wait: Duration,
-    replacing: crate::v2::agents::Replacing,
     /// Where a plan launch looks for the machine's own sign-in: the agents' environment, or a test's.
     plan_sign_in_env: Option<HashMap<String, String>>,
 }
@@ -454,7 +453,6 @@ impl HeadlessHost {
             },
             plan_sign_in_wait: PLAN_SIGN_IN_WAIT,
             device_sign_in_wait: nexus_workbench::cloud_agent::DEVICE_SIGN_IN_WAIT,
-            replacing: Default::default(),
             plan_sign_in_env: None,
         }
     }
@@ -600,10 +598,6 @@ impl HeadlessHost {
     /// The settings that this service shares with the person's apps.
     pub(crate) fn set_own_servers(&self, servers: crate::own_mcp::OwnServers) {
         let _ = self.own_servers.set(Arc::new(servers));
-    }
-
-    pub(crate) fn replacing(&self) -> &crate::v2::agents::Replacing {
-        &self.replacing
     }
 
     /// Where the newest versions of the agents are kept ([`crate::agent_releases`]).
@@ -994,9 +988,7 @@ impl Host for HeadlessHost {
         let plan_sign_in_wait = self.plan_sign_in_wait;
         let device_sign_in_wait = self.device_sign_in_wait;
         let plan_sign_in_env = self.plan_sign_in_env.clone();
-        let replacing = self.replacing.clone();
         let launched = async move {
-            replacing.is_over(agent_kind).await;
             let local = sign_in.local_launch(&request, on_server, &local_providers_opt_in);
             let SignIn {
                 client,

@@ -37,8 +37,8 @@ use crate::server::Server;
 mod installs;
 mod machine;
 mod sign_in;
+pub(crate) use installs::Update;
 pub(super) use installs::{COMMANDS as INSTALLS, offered as installs_offered};
-pub(crate) use installs::{Replacing, Update};
 use sign_in::SignIn;
 pub(super) use sign_in::{COMMANDS, Login, offered};
 

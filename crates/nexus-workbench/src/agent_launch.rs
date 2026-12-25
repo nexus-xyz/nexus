@@ -207,12 +207,6 @@ pub fn forget_version(agent: SessionAgent) {
     }
 }
 
-/// Whether a session runs a turn on `agent`, in any organization. One that waits for the person's answer counts.
-pub fn runs_turn(workbench: &crate::Workbench, agent: SessionAgent) -> crate::Result<bool> {
-    let busy = workbench.store().busy_threads()?;
-    Ok(busy.iter().any(|record| record.summary.agent == agent))
-}
-
 fn version_of(agent: nexus_agents::Agent, path: &Path, search: &str) -> io::Result<Option<String>> {
     let mut version = crate::process::command(path);
     version.arg("--version").env("PATH", search);

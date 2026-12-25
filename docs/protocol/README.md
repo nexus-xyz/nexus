@@ -990,8 +990,8 @@ The app sends the agent's id and never a command. The engine runs the command th
 
 - One install or update runs at a time, for all agents. A second one gets `install_running`.
 - `cancelAgentInstall` ends the installer. A stopped update can leave the agent missing. The app then installs it again.
-- An update gets `agent_in_use` while a session runs a turn on the agent.
-  A turn that starts during the update waits for its end.
+- An update gets `agent_in_use` while a session works on the agent: a turn, or a command that the agent left running.
+  A message that comes during the update waits for its end, and then starts the new version.
 - An installer never gets an administrator's rights and never asks for a password.
   When it needs one, the run fails with `password_needed`, and the person can use the command.
 - The run goes on when the app disconnects.
