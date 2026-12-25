@@ -108,8 +108,7 @@ mod tests {
         let output = format!(
             "{start} (Every minute). Next run: Dec 25 3:14pm. Session-only (not written to disk, dies when Claude exits). Auto-expires after 30 days. Use CronDelete to cancel sooner."
         );
-        let answer =
-            json!({"kind": "toolResult", "id": id, "output": output, "is_error": is_error, "truncated": false});
+        let answer = json!({"kind": "toolResult", "id": id, "output": output, "isError": is_error, "truncated": false});
         serde_json::from_value(answer).expect("an answer")
     }
 
