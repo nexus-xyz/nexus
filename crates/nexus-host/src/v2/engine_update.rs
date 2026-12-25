@@ -41,6 +41,7 @@ fn kind(work: Work) -> UpdateHoldKind {
         Work::Wakeup => UpdateHoldKind::WakeUp,
         Work::Mcp => UpdateHoldKind::Tool,
         Work::Setup => UpdateHoldKind::Setup,
+        Work::Install => UpdateHoldKind::AgentInstall,
         // The others hold no update.
         Work::Turn
         | Work::Linked
@@ -74,10 +75,12 @@ fn holds(lease: &Lease, mut sees: impl FnMut(&Claim, &str) -> Answer<bool>) -> A
         }
         let session = claim.own.as_deref().unwrap_or(&claim.thread);
         let seen = !session.is_empty() && sees(claim, session)?;
+        // The name of an agent belongs to this computer, and to no session.
+        let titled = seen || claim.work == Work::Install;
         let hold = UpdateHold {
             kind: kind(claim.work),
             session: seen.then(|| session.to_owned()),
-            title: Some(claim.title.clone()).filter(|title| seen && !title.is_empty()),
+            title: Some(claim.title.clone()).filter(|title| titled && !title.is_empty()),
             task: claim.task.clone().filter(|_| seen),
             terminal: claim.terminal.clone().filter(|_| seen),
             since: claim.since.and_then(time),

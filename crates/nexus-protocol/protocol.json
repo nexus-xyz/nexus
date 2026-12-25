@@ -1022,6 +1022,42 @@
       }
     },
     {
+      "name": "installAgent",
+      "summary": "Installs a missing agent, or updates one, on the engine's computer. It answers when the installer starts.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "agentInstalls",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/InstallAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/InstallAgentAnswer"
+      }
+    },
+    {
+      "name": "cancelAgentInstall",
+      "summary": "Stops an install or an update that runs.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "agentInstalls",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/CancelAgentInstallArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
       "name": "listSessions",
       "summary": "A page of session rows.",
       "level": "stable",
@@ -2663,6 +2699,31 @@
       "meaning": "The agent's sign-in is over."
     },
     {
+      "code": "install_running",
+      "type": "invalid_request_error",
+      "meaning": "An agent is being installed or updated already. One goes at a time."
+    },
+    {
+      "code": "install_not_running",
+      "type": "invalid_request_error",
+      "meaning": "The install or update is over."
+    },
+    {
+      "code": "install_failed",
+      "type": "server_error",
+      "meaning": "The agent's installer failed. The message has its reason."
+    },
+    {
+      "code": "agent_in_use",
+      "type": "invalid_request_error",
+      "meaning": "A session runs a turn on the agent, so it is not replaced now."
+    },
+    {
+      "code": "password_needed",
+      "type": "permission_error",
+      "meaning": "The installer needs an administrator's password. The person runs its command themself."
+    },
+    {
       "code": "no_reset_left",
       "type": "invalid_request_error",
       "meaning": "The account has no reset to use."
@@ -3233,7 +3294,9 @@
         "startOn",
         "switchAccounts",
         "useReset",
-        "moveSession"
+        "moveSession",
+        "install",
+        "update"
       ],
       "x-nexus-open": true
     },
@@ -3452,11 +3515,71 @@
             "null"
           ],
           "description": "Why it does not answer, for people."
+        },
+        "update": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentUpdate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A newer version. The maker's own list of versions has it. Only with the `agentInstalls` feature."
+        },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentInstallRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The install or update that runs, or the last one. Only with the `agentInstalls` feature."
         }
       },
       "required": [
         "state"
       ]
+    },
+    "AgentInstallRun": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/InstallKind"
+        },
+        "state": {
+          "$ref": "#/$defs/InstallRunState"
+        },
+        "stage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the installer said last, for people. Only while it runs."
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorObject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it failed."
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "state"
+      ],
+      "description": "An install or an update of an agent: the one that runs, or the last one."
     },
     "AgentModels": {
       "type": "object",
@@ -3604,7 +3727,7 @@
           "items": {
             "$ref": "#/$defs/AgentAbility"
           },
-          "description": "What this server can do for the agent now. Without the `agentAccounts` feature it has `moveSession` at most."
+          "description": "What this server can do for the agent now. Without the `agentAccounts` and\n`agentInstalls` features it has `moveSession` at most."
         },
         "signIn": {
           "anyOf": [
@@ -3616,6 +3739,13 @@
             }
           ],
           "description": "The sign-in that runs, or the last one that ended."
+        },
+        "signInCommand": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The shell command that signs it in, on the server's computer. Absent when `can` has `signIn`, and when the agent\nis not installed."
         }
       },
       "required": [
@@ -3624,6 +3754,36 @@
         "install"
       ],
       "description": "An agent as the server has it."
+    },
+    "AgentUpdate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The shell command that updates it the way it was installed, for the person to copy."
+        },
+        "byHand": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ByHand"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the person runs `command` themself. Absent: `installAgent` can do it."
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "description": "A newer version of an installed agent."
     },
     "AgentsChanged": {
       "type": "object",
@@ -4194,6 +4354,14 @@
       ],
       "description": "The sha256 the app read, or null for a new file. If the file differs, the answer is file_changed."
     },
+    "ByHand": {
+      "type": "string",
+      "enum": [
+        "needsPassword",
+        "otherInstaller"
+      ],
+      "x-nexus-open": true
+    },
     "Bytes": {
       "type": "integer",
       "minimum": 0,
@@ -4224,6 +4392,22 @@
         "call"
       ],
       "description": "One call. Missing `args` means `{}`."
+    },
+    "CancelAgentInstallArgs": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "type": "string",
+          "description": "The `id` of the run."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run",
+        "idempotencyKey"
+      ]
     },
     "CancelSessionStartArgs": {
       "type": "object",
@@ -5610,6 +5794,7 @@
         "agents",
         "agentAccounts",
         "customAgents",
+        "agentInstalls",
         "planAccount",
         "rewindFiles",
         "messageDelivery",
@@ -6581,6 +6766,51 @@
         "agent",
         "idempotencyKey"
       ]
+    },
+    "InstallAgentAnswer": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/AgentInstallRun"
+        }
+      },
+      "required": [
+        "run"
+      ]
+    },
+    "InstallAgentArgs": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "As in a session's `agent`."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "idempotencyKey"
+      ]
+    },
+    "InstallKind": {
+      "type": "string",
+      "enum": [
+        "install",
+        "update"
+      ],
+      "x-nexus-open": true
+    },
+    "InstallRunState": {
+      "type": "string",
+      "enum": [
+        "running",
+        "done",
+        "failed",
+        "cancelled"
+      ],
+      "x-nexus-open": true
     },
     "InstallState": {
       "type": "string",
@@ -14610,7 +14840,7 @@
             "string",
             "null"
           ],
-          "description": "A command's text, or what a subagent does. Absent: the session's own name says enough."
+          "description": "A command's text, what a subagent does, or the name of the agent that is installed. Absent: the session's own name says enough."
         },
         "task": {
           "type": [
@@ -14653,7 +14883,8 @@
         "subagent",
         "wakeUp",
         "tool",
-        "setup"
+        "setup",
+        "agentInstall"
       ],
       "x-nexus-open": true
     },

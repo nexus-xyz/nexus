@@ -95,7 +95,7 @@ export type Against = {
   id: string;
 };
 
-export type AgentAbility = "signIn" | "addAccount" | "deviceCode" | "signOut" | "startOn" | "switchAccounts" | "useReset" | "moveSession" | (string & {});
+export type AgentAbility = "signIn" | "addAccount" | "deviceCode" | "signOut" | "startOn" | "switchAccounts" | "useReset" | "moveSession" | "install" | "update" | (string & {});
 
 /** An account that an agent can run on. */
 export type AgentAccount = {
@@ -151,6 +151,21 @@ export type AgentInstall = {
   command?: string | null;
   /** Why it does not answer, for people. */
   problem?: string | null;
+  /** A newer version. The maker's own list of versions has it. Only with the `agentInstalls` feature. */
+  update?: AgentUpdate | null;
+  /** The install or update that runs, or the last one. Only with the `agentInstalls` feature. */
+  run?: AgentInstallRun | null;
+};
+
+/** An install or an update of an agent: the one that runs, or the last one. */
+export type AgentInstallRun = {
+  id: string;
+  kind: InstallKind;
+  state: InstallRunState;
+  /** What the installer said last, for people. Only while it runs. */
+  stage?: string | null;
+  /** Why it failed. */
+  error?: ErrorObject | null;
 };
 
 /** An agent the person can pick, and its models. */
@@ -199,10 +214,27 @@ export type AgentStatus = {
   accounts?: AgentAccount[];
   /** Sessions move to another account near a limit. Absent: this agent's sessions never do. */
   switchesAccounts?: boolean | null;
-  /** What this server can do for the agent now. Without the `agentAccounts` feature it has `moveSession` at most. */
+  /**
+   * What this server can do for the agent now. Without the `agentAccounts` and
+   * `agentInstalls` features it has `moveSession` at most.
+   */
   can?: AgentAbility[];
   /** The sign-in that runs, or the last one that ended. */
   signIn?: AgentSignIn | null;
+  /**
+   * The shell command that signs it in, on the server's computer. Absent when `can` has `signIn`, and when the agent
+   * is not installed.
+   */
+  signInCommand?: string | null;
+};
+
+/** A newer version of an installed agent. */
+export type AgentUpdate = {
+  version: string;
+  /** The shell command that updates it the way it was installed, for the person to copy. */
+  command?: string | null;
+  /** Why the person runs `command` themself. Absent: `installAgent` can do it. */
+  byHand?: ByHand | null;
 };
 
 /** `agentsChanged`: every agent, each time. Replace what you have. */
@@ -396,6 +428,8 @@ export type BackgroundWork = {
 /** The sha256 the app read, or null for a new file. If the file differs, the answer is file_changed. */
 export type BaseHash = string | null;
 
+export type ByHand = "needsPassword" | "otherInstaller" | (string & {});
+
 /** A number of bytes: a size, or a place in a file or in a terminal's output. */
 export type Bytes = number;
 
@@ -407,6 +441,12 @@ export type Call = {
   args?: {
     [key: string]: unknown;
   };
+};
+
+export type CancelAgentInstallArgs = {
+  /** The `id` of the run. */
+  run: string;
+  idempotencyKey: string;
 };
 
 export type CancelSessionStartArgs = {
@@ -885,7 +925,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1191,6 +1231,20 @@ export type ImportNotesArgs = {
   folder?: string | null;
   idempotencyKey: string;
 };
+
+export type InstallAgentAnswer = {
+  run: AgentInstallRun;
+};
+
+export type InstallAgentArgs = {
+  /** As in a session's `agent`. */
+  agent: string;
+  idempotencyKey: string;
+};
+
+export type InstallKind = "install" | "update" | (string & {});
+
+export type InstallRunState = "running" | "done" | "failed" | "cancelled" | (string & {});
 
 export type InstallState = "installed" | "missing" | "unknown" | (string & {});
 
@@ -3713,7 +3767,7 @@ export type UpdateHold = {
   kind: UpdateHoldKind;
   /** The session it belongs to. Absent: it belongs to none, or this app cannot see that session. */
   session?: string | null;
-  /** A command's text, or what a subagent does. Absent: the session's own name says enough. */
+  /** A command's text, what a subagent does, or the name of the agent that is installed. Absent: the session's own name says enough. */
   title?: string | null;
   /** The agent's task that this is: `changeTask` with `stop` ends it. */
   task?: string | null;
@@ -3726,7 +3780,7 @@ export type UpdateHold = {
   since?: Time | null;
 };
 
-export type UpdateHoldKind = "turn" | "question" | "command" | "terminal" | "subagent" | "wakeUp" | "tool" | "setup" | (string & {});
+export type UpdateHoldKind = "turn" | "question" | "command" | "terminal" | "subagent" | "wakeUp" | "tool" | "setup" | "agentInstall" | (string & {});
 
 /** Each absent field keeps what it has. The engine refuses the whole change or makes all of it. */
 export type UpdateProjectArgs = {
@@ -4116,6 +4170,10 @@ export interface Operations {
   revokeCustomAgent: { args: RevokeCustomAgentArgs; answer: Empty };
 
   startCustomAgent: { args: StartCustomAgentArgs; answer: StartCustomAgentAnswer };
+
+  installAgent: { args: InstallAgentArgs; answer: InstallAgentAnswer };
+
+  cancelAgentInstall: { args: CancelAgentInstallArgs; answer: Empty };
 
   listSessions: { args: ListSessionsArgs; answer: ListSessionsAnswer };
 
@@ -4901,6 +4959,28 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "customAgents",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "installAgent",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "agentInstalls",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "cancelAgentInstall",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "agentInstalls",
     "idempotencyKey": true,
     "pushes": []
   },
@@ -5937,6 +6017,31 @@ export const ERROR_CODES = [
     "code": "sign_in_not_open",
     "type": "invalid_request_error",
     "meaning": "The agent's sign-in is over."
+  },
+  {
+    "code": "install_running",
+    "type": "invalid_request_error",
+    "meaning": "An agent is being installed or updated already. One goes at a time."
+  },
+  {
+    "code": "install_not_running",
+    "type": "invalid_request_error",
+    "meaning": "The install or update is over."
+  },
+  {
+    "code": "install_failed",
+    "type": "server_error",
+    "meaning": "The agent's installer failed. The message has its reason."
+  },
+  {
+    "code": "agent_in_use",
+    "type": "invalid_request_error",
+    "meaning": "A session runs a turn on the agent, so it is not replaced now."
+  },
+  {
+    "code": "password_needed",
+    "type": "permission_error",
+    "meaning": "The installer needs an administrator's password. The person runs its command themself."
   },
   {
     "code": "no_reset_left",

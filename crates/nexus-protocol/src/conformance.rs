@@ -652,6 +652,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "50-machines",
     "51-agents",
     "52-agent-accounts",
+    "53-agent-installs",
     "58-last-turn",
     "59-fork",
     "60-merge-back",

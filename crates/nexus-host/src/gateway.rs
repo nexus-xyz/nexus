@@ -600,6 +600,11 @@ impl HeadlessHost {
         let _ = self.own_servers.set(Arc::new(servers));
     }
 
+    /// Where the newest versions of the agents are kept ([`crate::agent_releases`]).
+    pub(crate) fn agent_releases(&self) -> PathBuf {
+        self.data.join("agent-releases")
+    }
+
     pub(crate) fn own_servers(&self) -> Option<&Arc<crate::own_mcp::OwnServers>> {
         // Called as OnceLock::get: the desktop API inventory reads a method named get as a Gateway call.
         OnceLock::get(&self.own_servers)

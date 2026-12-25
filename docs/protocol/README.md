@@ -163,6 +163,8 @@ The server answers:
 - An engine lists `schedules` when it offers the operations on scheduled sessions.
 - A server lists `agents` when it offers `watchAgents` and `checkAgents`.
 - A server lists `agentAccounts` when it offers `signInAgent`, `continueAgentSignIn` and `changeAgent`.
+- An engine lists `agentInstalls` when it offers `installAgent` and `cancelAgentInstall`. It lists it only to an app on
+  the same computer, when that computer is the person's own.
 - A server lists `deleteFile` when it offers `deleteSessionFile`.
 - A server lists `rewindFiles` when it offers `rewindSessionWithFiles`.
 - An engine lists `customAgents` when it can run the person's own agents and the app is on the same computer.
@@ -348,6 +350,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `declineCustomAgent` | Declines a proposed agent. | engine | none | internal |
 | `revokeCustomAgent` | Takes an approval back. The agent's sessions stop, and no new one starts. | engine | none | internal |
 | `startCustomAgent` | Starts a session on an approved agent. | engine | none | internal |
+| `installAgent` | Installs a missing agent, or updates one, on the engine's computer. It answers when the installer starts. | engine | none | internal |
+| `cancelAgentInstall` | Stops an install or an update that runs. | engine | none | internal |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
 | `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |
 | `getSession` | One row, its open prompts and its current turn. | both | `sessions.read` | stable |
@@ -779,9 +783,10 @@ nothing holds an update. The engine sends it whether an update waits or not: onl
 | `wakeUp` | An agent set a time to go on. The engine does not wait for it today. | It ends at that time. |
 | `tool` | An agent waits for a tool. | What ends its turn or its subagent, which the list has too. |
 | `setup` | The computer sets a project up. | It ends by itself. |
+| `agentInstall` | An agent is installed or updated. `title` is its name. | `cancelAgentInstall` |
 
 `session`, `task` and `terminal` are the ids that these operations take. Work that this app cannot see has only its `kind`,
-and `since` when the engine knows it. So does work that belongs to no session. Offer a stop only for an entry that has the
+and `since` when the engine knows it. So does work that belongs to no session, but for `agentInstall`. Offer a stop only for an entry that has the
 ids for it. Read an unknown `kind` as work that ends by itself.
 
 On Windows the engine looks for a program that the shell started. It does not see a loop that the person typed into the
@@ -1233,9 +1238,10 @@ them.
   Any other agent keeps one account for the whole session, and `configureSession` refuses another.
   An older server never lists it, so offer no such control there.
 - `limits` is empty when the plan reports none, or when `problem` says why the server could not read it.
+- `signInCommand` is there when an installed agent has no `signIn` in `can`. The person runs it in a terminal.
 
 Under the `agentAccounts` feature, the app also changes them. `can` says what works for each agent.
-Without the feature, `can` has `moveSession` at most.
+Without this feature and `agentInstalls`, `can` has `moveSession` at most.
 The engine of a person's own computer offers it only to an app on that computer, not to one that comes through Gateway.
 
 `signInAgent` starts the agent's own sign-in, and answers its id. The rest comes in the agent's `signIn`:
@@ -1260,6 +1266,33 @@ The engine of a person's own computer offers it only to an app on that computer,
 - `signOut` signs an account out. An account that the person added goes away. A session on it needs another account.
 - `useReset` clears the account's limits now, for one of its `resets`. Ask the person first: nothing brings it back.
   Send the same `idempotencyKey` again after a lost answer, so that it uses one reset and no more.
+
+Under the `agentInstalls` feature, the app installs and updates the agents of the person's own computer.
+The app sends the agent's id and never a command. The engine runs the command that the agent's maker gives.
+
+- `install` in `can` means that the agent is missing, and that `installAgent` can install it.
+- `install.update` names a newer version. With `update` in `can`, `installAgent` updates the agent.
+- An update has a `byHand` when the engine cannot run it. Show its `command` for the person to copy:
+  - `otherInstaller`: another program installed the agent, such as Homebrew. The command updates it that same way.
+  - `needsPassword`: the update changes files that need an administrator's password.
+- The engine asks the agent's maker for the newest version, and keeps the answer for some hours.
+  `checkAgents` asks again. When the maker does not answer, no update shows, or the last one that the engine knew.
+
+`installAgent` answers its `run` at once. The rest comes in the agent's `install.run`:
+
+1. It is `running`. `stage` is the last line that the installer said. There is no percentage.
+2. It is `done`, `failed` with an `error`, or `cancelled`. `install` then has what is there now.
+
+- One install or update runs at a time, for all agents. A second one gets `install_running`.
+- `cancelAgentInstall` ends the installer. A stopped update can leave the agent missing. The app then installs it again.
+- An update gets `agent_in_use` while a session works on the agent: a turn, or a command that the agent left running.
+  A message that comes during the update waits for its end, and then starts the new version.
+- An installer never gets an administrator's rights and never asks for a password.
+  When it needs one, the run fails with `password_needed`, and the person can use the command.
+- The run goes on when the app disconnects. The engine stops an installer that takes more than some 10 minutes, and the
+  run fails with `install_failed`.
+- An update of the engine [waits for the run](#what-an-update-waits-for). Once the engine makes way for a newer one, no
+  run starts: the app asks again when the new engine is there.
 
 ## Agents of the person's own
 
