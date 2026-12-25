@@ -21,6 +21,7 @@
 //! - [`first_message`]: what a session starts with, until it has its first event.
 //! - [`git_setup`]: a repository, a name to commit with, remotes, and drafted words.
 //! - [`engine_settings`]: what the person set for the engine of their computer.
+//! - [`engine_update`]: what an update of the engine waits for.
 //! - [`mcp_servers`]: the person's own MCP servers on their computer.
 //! - [`pull_requests`]: a pull request as its code host has it now, and what the person does on it.
 //! - [`folders`]: the folders of the engine's computer.
@@ -47,6 +48,7 @@ pub mod custom_agents;
 pub mod delete_file;
 pub mod details;
 pub mod engine_settings;
+pub mod engine_update;
 pub mod envelope;
 pub mod error;
 pub mod extras;

@@ -86,7 +86,7 @@ pub(super) fn size(cols: u16, rows: u16) -> PtySize {
 
 /// The processes in session `leader` (the shell's), but the shell itself: Linux's `/proc`. None elsewhere, where the
 /// hangup and the process group are what ends a shell's jobs.
-fn session_members(leader: u32) -> Vec<i32> {
+pub(crate) fn session_members(leader: u32) -> Vec<i32> {
     #[cfg(target_os = "linux")]
     {
         let Ok(entries) = std::fs::read_dir("/proc") else {
