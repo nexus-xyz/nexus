@@ -1733,7 +1733,7 @@
     },
     {
       "name": "signOutEngine",
-      "summary": "Signs the local engine out, and forgets the sign-in that it kept.",
+      "summary": "Signs the local engine out, and forgets the sign-in that it kept. The agents that run on the account stop first.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -5551,7 +5551,8 @@
         "startNotes",
         "keepSignIn",
         "fixedGateway",
-        "queueHeldBy"
+        "queueHeldBy",
+        "signOutStopsAgents"
       ],
       "x-nexus-open": true
     },
@@ -12950,9 +12951,16 @@
             "null"
           ],
           "description": "What the store did not do, for the person. Absent: everything was done. The call itself had its effect."
+        },
+        "stillRunning": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The sessions whose agent, or something it left running, did not end in time. The call still had its\neffect, and the engine goes on trying."
         }
       },
-      "description": "What the computer's credential store did with a sign-in."
+      "description": "What a sign-in or a sign-out left undone."
     },
     "SignInEngineArgs": {
       "type": "object",
@@ -12972,6 +12980,13 @@
         "keep": {
           "type": "boolean",
           "description": "The engine also saves the sign-in in the computer's credential store, and signs in with it when it starts.\nIt then forgets an earlier one, as it does with every sign-in. Only for a server with the `keepSignIn` feature."
+        },
+        "person": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Who the person is, in a word that stays the same in each of their organizations, such as Gateway's id of the user.\nWhen the engine worked for someone else, or does not know for whom, every agent of a session that belongs to an\naccount stops first. Absent: no agent stops. It is only a hint for whom to stop, and gives no right. Only for a server with the `signOutStopsAgents` feature."
         }
       },
       "required": [

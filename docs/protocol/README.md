@@ -153,6 +153,8 @@ The server answers:
   app on the same computer, and only when it knows where the person's settings are.
 - An engine lists `mcpServers` when it offers `listMcpServers` and `changeMcpServer`, to the same app.
 - An engine lists `keepSignIn` when `signInEngine` takes `keep` and it offers `signOutEngine`, to the same app.
+- An engine lists `signOutStopsAgents` when `signOutEngine`, and a `signInEngine` for another person, stop the agents
+  that run on an account, to the same app.
 - An engine lists `fixedGateway` when it was started with the one Gateway that it signs in to (`--gateway`), to the
   same app.
 - An engine lists `schedules` when it offers the operations on scheduled sessions.
@@ -209,6 +211,18 @@ Local engine:
     (a 401 with the code `invalid_credential`).
   - `storeError` in the answer says what the store did not do, for the person. The sign-in or the sign-out still counts.
   - An app never writes into the engine's store. The engine shows no dialog for it.
+- With `signOutStopsAgents`, `signOutEngine` first stops every running or starting agent of a session that belongs to an
+  account, with the processes of its run. So does a `signInEngine` whose `person` is not the one before.
+  - The answer comes when they ended, or after 12 seconds. `stillRunning` then names the sessions whose agent did not end.
+    The engine goes on trying to end them.
+  - A sign-out always ends. After that wait, the engine has neither the account nor the sign-in that it kept, also when
+    `stillRunning` names a session. No new turn or message starts on that account.
+  - `person` is only a hint for whom to stop. It gives no right.
+  - A turn that was cut ends as `interrupted`, with a notice whose `noticeKind` is `signedOut`. No later start or sign-in
+    resumes it. Messages that wait stay for the person.
+  - A session with no account goes on.
+  - The same person in another organization gives the same `person`. The agents then go on with the sign-in they started
+    with. An app that gives no `person` calls `signOutEngine` before it signs another person in.
 - A Nexus app adds a folder as a project with the internal operation `addProject`.
   It sets `picked` only when the person chose the folder themselves. The engine then trusts the folder,
   but only when the app is on the same computer. A folder from another device is added and waits for the person's yes.
@@ -352,7 +366,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |
 | `answerUiRequest` | Answers a request that the server sent to this app. | both | none | internal |
 | `signInEngine` | Signs the local engine in to an account. | engine | none | internal |
-| `signOutEngine` | Signs the local engine out, and forgets the sign-in that it kept. | engine | none | internal |
+| `signOutEngine` | Signs the local engine out, and forgets the sign-in that it kept. The agents that run on the account stop first. | engine | none | internal |
 | `deleteSessionFile` | Deletes a file, if it still has the `sha256` the app read. So a person discards a new one. | both | none | internal |
 | `listAgentInputs` | What the agent typed in a shared shell, as the engine recorded it. | both | none | internal |
 

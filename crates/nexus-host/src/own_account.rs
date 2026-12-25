@@ -170,6 +170,8 @@ pub struct OwnAccount {
     kept: std::sync::OnceLock<Arc<crate::kept_sign_in::KeptSignIn>>,
     /// The only Gateway it signs in to, when the app that started the service named one (`--gateway`).
     gateway: std::sync::OnceLock<String>,
+    /// The person an app named with a sign-in, and that sign-in's identity.
+    person: Mutex<Option<(String, String)>>,
 }
 
 /// Whether both addresses have the same scheme, host and port. An address that does not read is like no other.
@@ -213,6 +215,19 @@ impl OwnAccount {
             )),
             _ => Ok(()),
         }
+    }
+
+    /// An app named the `person` of the sign-in with this `identity`.
+    pub(crate) fn set_person(&self, identity: String, person: String) {
+        *self.person.lock().unwrap_or_else(PoisonError::into_inner) = Some((identity, person));
+    }
+
+    /// Whether the sign-in with this `identity` is known to be `person`'s.
+    pub(crate) fn is_persons(&self, identity: &str, person: &str) -> bool {
+        let known = self.person.lock().unwrap_or_else(PoisonError::into_inner);
+        known
+            .as_ref()
+            .is_some_and(|known| *known == (identity.to_owned(), person.to_owned()))
     }
 
     pub(crate) fn kept(&self) -> Option<&Arc<crate::kept_sign_in::KeptSignIn>> {

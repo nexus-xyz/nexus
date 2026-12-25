@@ -126,6 +126,7 @@ open_enum! {
         KeepSignIn = "keepSignIn",
         FixedGateway = "fixedGateway",
         QueueHeldBy = "queueHeldBy",
+        SignOutStopsAgents = "signOutStopsAgents",
     }
 }
 
