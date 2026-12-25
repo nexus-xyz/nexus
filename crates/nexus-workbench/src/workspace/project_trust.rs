@@ -143,6 +143,7 @@ fn trust_of(workbench: &Workbench, asked: &Asked, ask_remote: bool) -> Found<Pro
     Ok(ProjectTrust {
         project: id.clone(),
         by_organization: trusted == Some(true) && said.is_none(),
+        unconfirmed: trusted == Some(true) && workbench.confirmed_trust(id).map_err(Problem::failed)?.is_none(),
         state,
         things,
         more: u32::try_from(more).unwrap_or(u32::MAX),
@@ -198,7 +199,7 @@ pub(super) fn answer(workbench: &Workbench, args: &AnswerProjectTrustArgs) -> Fo
         let keep = || -> crate::Result<()> {
             if args.trusted == Some(true) {
                 // The person said which things may run, so the first start takes in nothing by itself.
-                store.set_adopted(&repository)?;
+                store.set_adopted(Path::new(&asked.project.path))?;
             }
             store.answer_things(&repository, args.keep_off.iter().map(String::as_str), false)?;
             store.answer_things(&repository, args.allow.iter().map(String::as_str), true)?;

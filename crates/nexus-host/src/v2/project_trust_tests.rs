@@ -185,6 +185,44 @@ async fn a_session_shows_what_is_new_in_its_folder_and_a_review_takes_no_answer(
     assert_eq!(refused, Err(("invalid_request".into(), "session".into())));
 }
 
+/// A folder names its remote itself, so the yes of another copy is not yet one for this folder.
+#[tokio::test]
+async fn another_copy_says_that_it_is_unconfirmed_until_the_person_answers_there() {
+    let (one, two) = (
+        tempfile::tempdir().expect("a folder"),
+        tempfile::tempdir().expect("a folder"),
+    );
+    for copy in [&one, &two] {
+        write(copy.path(), ".git/HEAD", "ref: refs/heads/main");
+        // An address that does not prove who answers: nobody asks it.
+        let remote = "[remote \"origin\"]\n\turl = http://github.invalid/acme/app\n";
+        write(copy.path(), ".git/config", remote);
+    }
+    write(two.path(), ".claude/settings.json", hook("other"));
+    let (server, first) = service(one.path(), true).await;
+    let second = server.api.workbench().add_project(two.path()).expect("a project").id;
+    assert_eq!(
+        get(&server, json!({"project": first})).await["unconfirmed"],
+        Value::Null
+    );
+    let asked = get(&server, json!({"project": second})).await;
+    assert_eq!(
+        (&asked["state"], &asked["unconfirmed"]),
+        (&json!("trusted"), &json!(true))
+    );
+    assert_eq!(thing(&asked, "other")["allowed"], Value::Null);
+    let yes = json!({"project": second, "trusted": true});
+    let said = call(&server, Peer::Local, "answerProjectTrust", yes)
+        .await
+        .expect("kept");
+    assert_eq!(said["unconfirmed"], Value::Null);
+    assert_eq!(
+        thing(&said, "other")["allowed"],
+        Value::Null,
+        "this yes does not name it"
+    );
+}
+
 /// Another device of the person's, through Gateway, trusts nothing on this computer: over no protocol, for no project.
 #[tokio::test]
 async fn only_an_app_on_the_computer_trusts_its_projects() {

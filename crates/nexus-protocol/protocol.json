@@ -7751,6 +7751,10 @@
           "type": "boolean",
           "description": "Nobody was asked: the repository is one of a project of the person's organization."
         },
+        "unconfirmed": {
+          "type": "boolean",
+          "description": "The yes is for another copy of the repository, or from the organization, and the engine did not see yet that this\nfolder is a copy of it. Its text loads, but its sessions start no others until the person sends `trusted`."
+        },
         "things": {
           "type": "array",
           "items": {

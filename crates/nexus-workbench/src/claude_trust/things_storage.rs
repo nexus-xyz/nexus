@@ -1,5 +1,7 @@
 //! The person's answers about single things in each repository (`crate::claude_trust::allowed`).
 
+use std::path::Path;
+
 use rusqlite::params;
 
 use super::{Result, Store, sql};
@@ -18,6 +20,11 @@ pub(super) fn kept_things(db: &rusqlite::Connection) -> rusqlite::Result<()> {
          );
          create table repository_trust_adopted (
            name text primary key,
+           at integer not null
+         );
+         create table repository_trust_proven (
+           name text primary key,
+           remote text not null,
            at integer not null
          );",
     )
@@ -47,16 +54,32 @@ impl Store {
     /// Keeps one answer for each of `things`, in every copy of the repository.
     pub(crate) fn answer_things<'a>(
         &self,
-        repository: &Repository,
+        repository: &'a Repository,
+        things: impl IntoIterator<Item = &'a str>,
+        allowed: bool,
+    ) -> Result<()> {
+        let names = [Some(&repository.folder), repository.remote.as_ref()];
+        self.keep_things(names.into_iter().flatten(), things, allowed)
+    }
+
+    /// Allows `things` in this folder and its worktrees only: what is in one copy says nothing about the others.
+    pub(crate) fn allow_things_here<'a>(
+        &self,
+        repository: &'a Repository,
+        things: impl IntoIterator<Item = &'a str>,
+    ) -> Result<()> {
+        self.keep_things([&repository.folder].into_iter(), things, true)
+    }
+
+    fn keep_things<'a>(
+        &self,
+        names: impl Iterator<Item = &'a String> + Clone,
         things: impl IntoIterator<Item = &'a str>,
         allowed: bool,
     ) -> Result<()> {
         let now = crate::now_ms();
         for thing in things.into_iter().filter(|thing| !thing.is_empty()) {
-            for name in [Some(&repository.folder), repository.remote.as_ref()]
-                .into_iter()
-                .flatten()
-            {
+            for name in names.clone() {
                 self.db
                     .execute(
                         "insert or replace into repository_trust_things (name, thing, allowed, answered_at)
@@ -76,24 +99,52 @@ impl Store {
         transaction.commit().map_err(sql)
     }
 
-    /// Whether the folder's things were taken in with the person's yes ([`crate::claude_trust::allowed::adopt`]).
-    pub(crate) fn adopted(&self, repository: &Repository) -> Result<bool> {
+    /// Whether the things of the project at `root` were taken in with the person's yes
+    /// ([`crate::claude_trust::allowed::adopt`]).
+    pub(crate) fn adopted(&self, root: &Path) -> Result<bool> {
         self.db
             .query_row(
                 "select exists (select 1 from repository_trust_adopted where name = ?1)",
-                [&repository.folder],
+                [place(root)],
                 |row| row.get(0),
             )
             .map_err(sql)
     }
 
-    pub(crate) fn set_adopted(&self, repository: &Repository) -> Result<()> {
+    pub(crate) fn set_adopted(&self, root: &Path) -> Result<()> {
         self.db
             .execute(
                 "insert or replace into repository_trust_adopted (name, at) values (?1, ?2)",
-                params![repository.folder, crate::now_ms()],
+                params![place(root), crate::now_ms()],
             )
             .map(drop)
             .map_err(sql)
     }
+
+    /// Whether the checkout at `top` was once the main branch of `remote`, file by file
+    /// ([`crate::claude_trust::main_branch::is_copy`]).
+    pub(crate) fn proven(&self, top: &Path, remote: &str) -> Result<bool> {
+        self.db
+            .query_row(
+                "select exists (select 1 from repository_trust_proven where name = ?1 and remote = ?2)",
+                [place(top).as_str(), remote],
+                |row| row.get(0),
+            )
+            .map_err(sql)
+    }
+
+    pub(crate) fn set_proven(&self, top: &Path, remote: &str) -> Result<()> {
+        self.db
+            .execute(
+                "insert or replace into repository_trust_proven (name, remote, at) values (?1, ?2, ?3)",
+                params![place(top), remote, crate::now_ms()],
+            )
+            .map(drop)
+            .map_err(sql)
+    }
+}
+
+fn place(folder: &Path) -> String {
+    let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+    folder.display().to_string()
 }

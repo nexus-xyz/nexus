@@ -4,6 +4,9 @@
 //! An answer is kept under both names of its repository ([`Repository`]), so that it outlives the project.
 //! `project_claude_trust` has the answers from before that, one for each project, and an older Nexus app on this
 //! computer still writes there. They are carried over once each, and a "Don't trust" among them wins.
+//!
+//! A folder says itself which remote it has. So a yes found by the remote is weaker than one for the folder
+//! ([`Store::trusted_here`]): it lets the text load, and no more.
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -62,6 +65,27 @@ impl Store {
         self.claude_trust(project_id, "")
     }
 
+    /// Whether the person answered yes for this folder, or one of its worktrees, while it had the remote it has now.
+    pub(crate) fn trusted_here(&self, repository: &Repository) -> Result<bool> {
+        let here = self
+            .answer_row(&repository.folder)?
+            .is_some_and(|(trusted, remote)| trusted && (remote.is_none() || remote == repository.remote));
+        Ok(here && self.repository_answer(repository)? == Some(true))
+    }
+
+    /// Whether the person answered yes in this very project, and not only in another copy of its repository.
+    pub(crate) fn trusted_itself(&self, project_id: &str, repository: &Repository) -> Result<bool> {
+        let own: bool = self
+            .db
+            .query_row(
+                "select exists (select 1 from project_claude_trust where project_id = ?1 and trusted = 1)",
+                [project_id],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        Ok(own && self.trusted_here(repository)?)
+    }
+
     fn repository_trust(&self, repository: &Repository, scope: &str) -> Result<Option<bool>> {
         if let Some(answer) = self.repository_answer(repository)? {
             return Ok(Some(answer));
@@ -104,18 +128,9 @@ impl Store {
     /// "Don't trust" under either name wins. A yes for the folder counts only while the folder has the remote it had. A
     /// folder that had none may get one: the person published their project.
     fn repository_answer(&self, repository: &Repository) -> Result<Option<bool>> {
-        let row = |name: &str| {
-            self.db
-                .query_row(
-                    "select trusted, remote from repository_trust where name = ?1",
-                    [name],
-                    |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
-                )
-                .optional()
-                .map_err(sql)
-        };
-        let by_folder = row(&repository.folder)?;
-        let by_remote = repository.remote.as_deref().map(row).transpose()?.flatten();
+        let by_folder = self.answer_row(&repository.folder)?;
+        let by_remote = repository.remote.as_deref().map(|remote| self.answer_row(remote));
+        let by_remote = by_remote.transpose()?.flatten();
         let answers = [by_folder, by_remote];
         if answers.iter().flatten().any(|(trusted, _)| !trusted) {
             return Ok(Some(false));
@@ -125,6 +140,18 @@ impl Store {
             .flatten()
             .any(|(_, remote)| remote.is_none() || remote == repository.remote);
         Ok(yes.then_some(true))
+    }
+
+    /// The answer under one name, and the remote that the folder had then.
+    fn answer_row(&self, name: &str) -> Result<Option<(bool, Option<String>)>> {
+        self.db
+            .query_row(
+                "select trusted, remote from repository_trust where name = ?1",
+                [name],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(sql)
     }
 
     /// Keeps the person's answer for the project's repository, in every copy of it.
@@ -157,14 +184,20 @@ impl Store {
                 )
                 .map_err(sql)?;
         }
-        // The other copies that were answered on their own.
-        self.db
-            .execute(
-                "update repository_trust set trusted = ?2, answered_at = ?3 where remote = ?1",
-                params![repository.remote, trusted, at],
-            )
-            .map_err(sql)?;
+        // The other copies that were answered on their own. A no of theirs ends with this yes, but it is no yes for them.
+        let others = match trusted {
+            true => "delete from repository_trust where remote = ?1 and trusted = 0",
+            false => "update repository_trust set trusted = 0 where remote = ?1",
+        };
+        self.db.execute(others, [&repository.remote]).map_err(sql)?;
         Ok(())
+    }
+
+    /// An answer as an app from before the answers by repository keeps it.
+    #[cfg(test)]
+    pub(crate) fn old_trust_answer(&self, project_id: &str, trusted: bool, at: i64) {
+        let sql = "insert or replace into project_claude_trust (project_id, trusted, answered_at) values (?1, ?2, ?3)";
+        self.db.execute(sql, params![project_id, trusted, at]).expect("saved");
     }
 
     fn trust_carried(&self, project_id: &str, answered_at: i64) -> Result<()> {

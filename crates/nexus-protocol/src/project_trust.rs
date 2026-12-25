@@ -48,6 +48,10 @@ pub struct ProjectTrust {
     /// Nobody was asked: the repository is one of a project of the person's organization.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_organization: bool,
+    /// The yes is for another copy of the repository, or from the organization, and the engine did not see yet that this
+    /// folder is a copy of it. Its text loads, but its sessions start no others until the person sends `trusted`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unconfirmed: bool,
     /// What it runs by itself. Those that wait for an answer come first.
     pub things: Vec<TrustThing>,
     /// How many more there are than `things` has.

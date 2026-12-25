@@ -1,7 +1,8 @@
 //! Project trust and review checkout limits for agent-started sessions.
 //!
 //! A session in a project the person has not trusted, or in a worktree checked out from someone else's pull request,
-//! may be reading text the person never vouched for. An untrusted project's session starts nothing. A review session
+//! may be reading text the person never vouched for. So may one in a folder that only says it is a copy of a trusted
+//! repository (`Workbench::confirmed_trust`). An untrusted project's session starts nothing. A review session
 //! starts only local subsessions on its own pull request (`CallerTrust::ReviewContained`), so text in the pull
 //! request gains no reach it does not already have.
 //!
@@ -79,7 +80,7 @@ impl Workbench {
         let Some(project) = self.store().project(&caller.summary.project_id)? else {
             return refuse(OrchCode::ProjectNotOpen, GONE);
         };
-        match self.project_trust(&project.id) {
+        match self.confirmed_trust(&project.id) {
             Ok(Some(true)) => {}
             Ok(Some(false)) => return refuse(OrchCode::ProjectUntrusted, NOT_TRUSTED),
             Ok(None) => return refuse(OrchCode::ProjectUntrusted, NOT_ANSWERED),

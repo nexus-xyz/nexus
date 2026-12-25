@@ -198,6 +198,8 @@ Local engine:
   file and an `id`. One with no `allowed` is new, and it stays off until the person answers. The rest loads.
   - `answerProjectTrust` keeps the person's answer. `trusted` says whether the project's settings load at all.
     `allow` and `keepOff` name single things. Send only ids that the person saw.
+  - `unconfirmed` says that the yes comes from another copy or from the organization, not from this folder.
+    The project's text loads, but its sessions start no other sessions. An answer with `trusted: true` confirms it.
   - An `id` names exact content. If one is not in the folder any more, the engine keeps nothing and answers
     `invalid_request` with the argument's name. Read again, and ask again.
   - Name a `session` to look in its folder: a worktree or a branch can have something new.

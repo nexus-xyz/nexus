@@ -17,6 +17,7 @@ fn trust(things: Vec<TrustThing>) -> ProjectTrust {
         project: "p".into(),
         state: nexus_protocol::project_trust::TrustState::Trusted,
         by_organization: false,
+        unconfirmed: false,
         things,
         more: 0,
         all_or_nothing: vec!["opencode".into()],

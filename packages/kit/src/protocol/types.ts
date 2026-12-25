@@ -1692,6 +1692,11 @@ export type ProjectTrust = {
   state: TrustState;
   /** Nobody was asked: the repository is one of a project of the person's organization. */
   byOrganization?: boolean;
+  /**
+   * The yes is for another copy of the repository, or from the organization, and the engine did not see yet that this
+   * folder is a copy of it. Its text loads, but its sessions start no others until the person sends `trusted`.
+   */
+  unconfirmed?: boolean;
   /** What it runs by itself. Those that wait for an answer come first. */
   things: TrustThing[];
   /** How many more there are than `things` has. */

@@ -125,23 +125,14 @@ fn folders(cwd: &Path) -> io::Result<Vec<&Path>> {
 pub(crate) fn things(folder: &Path) -> Vec<Thing> {
     let place = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
     let mut found = Vec::new();
-    let unread = |file: &str, folder: &Path| {
-        Source {
-            file: file.into(),
-            folder,
-        }
-        .unread()
-    };
+    let unread = |file: &str, folder: &Path| Source::new(file, folder).unread();
     let Ok(folders) = folders(&place) else {
         return vec![unread(HOOKS, &place)];
     };
     for (level, folder) in folders.into_iter().rev().enumerate() {
         for (file, key) in [(HOOKS, "hooks"), (".mcp.json", "mcpServers")] {
             let path = folder.join(file);
-            let source = Source {
-                file: file_name(&path, &place),
-                folder,
-            };
+            let source = Source::new(file_name(&path, &place), folder);
             match (exists(&path), read(&path, &source)) {
                 (Ok(false), _) => {}
                 (Ok(true), Some(Ok(fields))) => settings(fields, key, level, &source, &mut found),

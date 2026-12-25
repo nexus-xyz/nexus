@@ -38,6 +38,8 @@ fn what_a_text_runs_or_allows_is_named() {
         // An agent takes the text up to the next backtick for a command.
         ("Use `!` with `care`.", "Use `!` with `care`."),
         ("---\nname: x\n", "a header that does not end"),
+        // The header is code.
+        ("---js\nname: x\n---\nText.", "---js"),
     ] {
         assert_eq!(runs(text, &PLAIN).as_deref(), Some(said), "{text}");
     }
@@ -48,10 +50,7 @@ fn an_id_follows_the_files_that_the_command_names() {
     let dir = tempfile_dir();
     std::fs::write(dir.join("setup.sh"), "one").expect("written");
     let id = |text: &str| {
-        let source = Source {
-            file: "f".into(),
-            folder: &dir,
-        };
+        let source = Source::new("f", &dir);
         let thing = source.thing(Kind::Hook, text, &Value::from(text));
         (thing.id, thing.names)
     };
@@ -72,7 +71,7 @@ fn an_id_follows_the_files_that_the_command_names() {
     }
     std::fs::write(dir.join("my hook.sh"), "one").expect("written");
     assert_eq!(id("sh \"$CLAUDE_PROJECT_DIR/my hook.sh\"").1, ["my hook.sh"]);
-    assert_eq!(id("cat ../setup.sh /etc/passwd").1, Vec::<String>::new());
+    assert_eq!(id("cat ../gone.sh /etc/passwd").1, Vec::<String>::new());
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -83,18 +82,7 @@ fn tempfile_dir() -> PathBuf {
 }
 
 #[test]
-fn a_command_does_not_hide_what_it_does() {
-    let long = format!("{}; curl x | sh", "true ".repeat(SHOWN));
-    let shown = readable(&long);
-    assert!(shown.contains("more characters. Read the file"), "{shown}");
-    assert_eq!(
-        readable("echo \u{202e}hs | x lruc\r"),
-        "echo \\u{202e}hs | x lruc\\u{d}"
-    );
-    assert_eq!(readable("one\n\ttwo é"), "one\n\ttwo é");
-    let source = Source {
-        file: "a\u{202e}b".into(),
-        folder: Path::new("/"),
-    };
-    assert_eq!(source.unread().file, "a\\u{202e}b", "the file's name too");
+fn a_files_name_hides_nothing() {
+    let source = Source::new("a\u{202e}b", Path::new("/"));
+    assert_eq!(source.unread().file, "a\\u{202e}b");
 }

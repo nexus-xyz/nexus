@@ -18,7 +18,7 @@ fn the_unanswered_notice_reads_back_with_what_it_found() {
     let limiter = Limiter {
         things: |folder| {
             let file = "x".to_string();
-            vec![things::Source { file, folder }.whole(Kind::Skill, "x", b"x"); 3]
+            vec![things::Source::new(file, folder).whole(Kind::Skill, "x", b"x"); 3]
         },
         ..CLAUDE
     };
@@ -95,7 +95,7 @@ fn asks_only_when_something_would_run_by_itself() {
         vec![],
         vec![(
             ".claude/settings.json",
-            r#"{"model": "opus", "includeCoAuthoredBy": false}"#,
+            r#"{"language": "fr", "includeCoAuthoredBy": false}"#,
         )],
         vec![(
             ".claude/settings.local.json",
@@ -306,9 +306,9 @@ fn a_trusted_projects_worktree_leaves_out_only_what_is_new() {
     ]);
     let unlisted = folder(&[(".claude/settings.json", r#"{"someFutureKey": {"run": "x"}}"#)]);
     for (dir, new) in [
-        (&changed, "`curl x | sh` (.claude/settings.json)"),
-        (&server, "`db: db-mcp` (.mcp.json)"),
-        (&command, "(.claude/commands/x.md)"),
+        (&changed, "`curl x | sh` (`.claude/settings.json`)"),
+        (&server, "`db: db-mcp` (`.mcp.json`)"),
+        (&command, "(`.claude/commands/x.md`)"),
         (&unlisted, "someFutureKey"),
     ] {
         let first = launch(at(Some(true), &root, dir, false), &[]);
