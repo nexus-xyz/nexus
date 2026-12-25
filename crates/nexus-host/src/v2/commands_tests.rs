@@ -157,7 +157,10 @@ fn an_app_gets_the_words_of_the_messages_that_wait() {
         assert!(frame(&mut host).await["hello"].is_object());
         let watched = call(&mut host, "watchSession", json!({"session": "a", "after": 3})).await;
         assert_eq!(watched["ok"]["head"], 3, "{watched}");
-        let said = |turn: &Value, text: &str, held: bool| json!({"turn": turn, "text": text, "held": held});
+        let said = |turn: &Value, text: &str, held: bool| match held {
+            true => json!({"turn": turn, "text": text, "held": true, "heldBy": "person"}),
+            false => json!({"turn": turn, "text": text, "held": false}),
+        };
         let live = frame(&mut host).await;
         assert_eq!(
             live["payload"]["queue"],

@@ -80,6 +80,7 @@ const INTERNAL = new Set([
   "runSchedule",
   "setScheduleWebhook",
   "signInEngine",
+  "signOutEngine",
   "watchMachines",
   "changeMachine",
   "watchAgents",
@@ -284,6 +285,7 @@ const REQUIRED: Record<string, string[]> = {
   runSchedule: ["schedule"],
   setScheduleWebhook: ["schedule", "on"],
   signInEngine: ["gateway", "token", "org"],
+  signOutEngine: [],
   listSessions: [],
   watchSessions: [],
   getSession: ["session"],
@@ -523,7 +525,12 @@ function relist(session: Session, change: { pinned?: boolean; settled?: boolean;
 }
 
 /** A message that waits, as `sessionLive` and `sessionQueue` say it. */
-const said = (queued: QueuedMessage) => ({ turn: queued.id, text: queued.text, held: isHeld(queued) });
+const said = (queued: QueuedMessage) => ({
+  turn: queued.id,
+  text: queued.text,
+  held: isHeld(queued),
+  ...(isHeld(queued) ? { heldBy: queued.byPerson ? "person" : "engine" } : {}),
+});
 
 /** The message that a session starts with, until it has an event. */
 const first = ({ events, firstMessage }: Session): JsonObject => (firstMessage && events.length === 0 ? { firstMessage } : {});
@@ -827,7 +834,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch", "gitSetup", "terminalList", "commitFiles", "cancelStart"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch", "gitSetup", "terminalList", "commitFiles", "cancelStart", "keepSignIn", "queueHeldBy"],
       limits: this.limits,
       now: this.now(),
     };
@@ -1078,6 +1085,8 @@ export class FakeServer implements Target {
         for (const field of ["gateway", "org"]) {
           if (args[field] === "") throw new Refusal("invalid_request", `${field} is empty.`, field);
         }
+        return {};
+      case "signOutEngine":
         return {};
       case "listSessionTools": {
         const tools = this.session(args.session).tools.map(({ name: tool, server, requires = [] }): JsonObject => ({

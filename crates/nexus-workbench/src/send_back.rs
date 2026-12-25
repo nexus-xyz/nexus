@@ -102,6 +102,7 @@ mod tests {
             branch: "nexus/fork-of-fix".into(),
             base: "origin/main".into(),
             removed,
+            borrowed: false,
             pull_request: None,
             pull_requests: Vec::new(),
             created_pull_requests: Vec::new(),
