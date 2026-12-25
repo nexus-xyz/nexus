@@ -308,7 +308,7 @@ impl Workspace {
         if text.trim().is_empty() && attachments.is_empty() {
             return;
         }
-        if let Some(from) = from.filter(|from| self.is_elsewhere(from, cx)) {
+        if let Some(from) = from.filter(|from| !self.is_elsewhere(from, cx)) {
             let draft = ParkedDraft {
                 text,
                 images: attachments.images,

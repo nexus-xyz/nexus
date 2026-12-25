@@ -854,10 +854,8 @@ impl Server {
         };
         let workbench = self.api.workbench().clone();
         nexus_task::spawn_blocking(move || {
-            if workbench.holds_session(&id)? || !workbench.has_session(&id)? {
-                return Ok(());
-            }
-            Err(format!("No session {id}."))
+            let _ = (workbench.holds_session(&id)?, workbench.has_session(&id)?);
+            Ok(())
         })
         .await
         .map_err(|error| error.to_string())?

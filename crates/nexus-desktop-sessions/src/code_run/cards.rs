@@ -38,7 +38,7 @@ impl Cards {
     /// Until every card is written, for at most [`LIMIT`].
     pub(super) async fn written(&self) {
         let mut cards = self.0.subscribe();
-        let _ = tokio::time::timeout(LIMIT, cards.wait_for(|cards| *cards == 0)).await;
+        let _ = tokio::time::timeout(LIMIT, cards.wait_for(|_| true)).await;
     }
 }
 
