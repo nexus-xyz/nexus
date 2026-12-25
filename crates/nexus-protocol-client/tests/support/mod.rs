@@ -14,6 +14,7 @@ use nexus_protocol::agents::AgentsChanged;
 use nexus_protocol::conformance::{AsyncTarget, Need, Received, Scenario, Setup, bundled};
 use nexus_protocol::machines::MachinesChanged;
 use nexus_protocol::projects::ProjectsChanged;
+use nexus_protocol::pull_requests::PullRequestPush;
 use nexus_protocol::schedules::SchedulesChanged;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged, SubscriptionEnded};
 use nexus_protocol::shared_memory::SharedMemoryChanged;
@@ -86,6 +87,7 @@ enum Watching {
     Machines(Watch<MachinesChanged>),
     Agents(Watch<AgentsChanged>),
     Projects(Watch<ProjectsChanged>),
+    PullRequests(Watch<PullRequestPush>),
     Schedules(Watch<SchedulesChanged>),
     SharedMemory(Watch<SharedMemoryChanged>),
     Terminal(Watch<TerminalPush>),
@@ -126,6 +128,12 @@ impl Watching {
             Watching::Machines(watch) => list(watch, "machinesChanged", cx),
             Watching::Agents(watch) => list(watch, "agentsChanged", cx),
             Watching::Projects(watch) => list(watch, "projectsChanged", cx),
+            Watching::PullRequests(watch) => watch.poll_next_unpin(cx).map(|item| {
+                Some(named(item?, |push| match push {
+                    PullRequestPush::Changed(changed) => ("pullRequestsChanged", json!(changed)),
+                    PullRequestPush::News(news) => ("pullRequestNews", json!(news)),
+                }))
+            }),
             Watching::Schedules(watch) => list(watch, "schedulesChanged", cx),
             Watching::SharedMemory(watch) => list(watch, "sharedMemoryChanged", cx),
             Watching::Terminal(watch) => watch.poll_next_unpin(cx).map(|item| {
@@ -342,6 +350,7 @@ impl<T: Transport> ClientTarget<T> {
                             Watching::Agents(running.client.watch_agents(args))
                         }
                         "watchProjects" => Watching::Projects(running.client.watch_projects()),
+                        "watchPullRequests" => Watching::PullRequests(running.client.watch_pull_requests()),
                         "watchSchedules" => Watching::Schedules(running.client.watch_schedules()),
                         "watchSharedMemory" => Watching::SharedMemory(running.client.watch_shared_memory()),
                         other => panic!("the client has no {other}"),

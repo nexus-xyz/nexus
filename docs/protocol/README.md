@@ -135,6 +135,8 @@ The server answers:
 - A server lists `workspaceExtras` when it offers those operations. An app that finds it missing uses what it used before.
 - A server lists `agentWork` when it offers the operations on the work of a session's agent.
 - A server lists `pullRequests` when it offers `getPullRequest`, `changePullRequest` and `mergePullRequest`.
+- A server lists `pullRequestWatch` when it offers `watchPullRequests` and `changePullRequestWatch`. Of the engines,
+  only the service on a person's computer does.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
 - An engine lists `folders` when it offers `listFolders`.
 - A server lists `startNotes` when `createSession` takes `notes`. Another server ignores them.
@@ -406,6 +408,17 @@ A pull request as its code host has it now, under the `pullRequests` feature:
 | `getPullRequest` | A session's pull request on its code host now: checks, reviews, comments, and what a merge does. | none | internal |
 | `changePullRequest` | Comments, answers, resolves or opens a review thread, or stops an automatic merge. | none | internal |
 | `mergePullRequest` | Merges a pull request as the person confirmed it. Only the person's own app may call it. | none | internal |
+
+<!-- /protocol.json -->
+
+The pull requests of every session as they change, under the `pullRequestWatch` feature:
+
+<!-- protocol.json: pullRequestWatch -->
+
+| Operation | What it does | Servers | Scope | Level |
+| --- | --- | --- | --- | --- |
+| `watchPullRequests` | The pull requests of every session as the server last read them, then each change, and what is new. | engine | none | internal |
+| `changePullRequestWatch` | Turns the watch of one session on or off, for the person or for its agent, or marks it as seen. | engine | none | internal |
 
 <!-- /protocol.json -->
 
@@ -844,6 +857,7 @@ It is internal and owner-only.
   - When the server goes on by itself, such as after a crash or at a limit's reset, the held messages follow that turn.
 - `hold` is a person's own hold on one message, such as during an edit. `held: false` ends it.
   A new message, or `sendNow` on another message, keeps it.
+  So does the end of a turn or of the agent's process, a restart, and a server that goes on by itself.
   On a message that a stop or a failure held, `held: false` lets that one go on some servers, and does nothing on others.
   So an app goes on with `sendNow`, and does not `hold` a message that is `held` already.
 - When the server cannot start a message, such as at a limit, the message is `held` and its `error` says why.
@@ -1157,6 +1171,17 @@ For a session on a person's computer, Gateway forwards in the same way and answe
   The server reads the pull request again first. When the head or `how` is another by now, the answer is
   `pull_request_changed`, and nothing merges. When it cannot merge, the answer is `merge_blocked`.
   - After a `timeout` the change may have gone through. Read the pull request again before you try with a new key.
+- `watchPullRequests` sends `pullRequestsChanged` pushes: every session with a pull request in pages, `reset: true` on
+  the first pages and `more: true` until the last. Later pushes hold the sessions that changed, and the `removed` ids.
+  - The server reads each pull request again every two minutes, after a turn and after `changePullRequest` or
+    `mergePullRequest`. `readAt` is the time of the last read. The checks have no `required` here: read the page for it.
+  - `pullRequestNews` says what is new, once, for a notification. It comes after the push with the new state.
+    With `agentTold` the agent already has it as a message. News from before you watched does not come, and news you missed after
+    a drop does not come again. `pullRequestsChanged` always has the full state.
+  - An older app of the computer can run the watch itself. While it is connected, no push comes and
+    `changePullRequestWatch` answers `watch_elsewhere`. The next read comes after it left.
+- `changePullRequestWatch` takes a `change` with a `kind`: `person` and `tellAgent` with `on`, `stopAgent` or `seen`.
+  It answers the session as `pullRequestsChanged` tells it.
 - `getProjectCommands` and `setProjectCommands` name a `project` or a `session`, never both. The commands stay on the
   computer that has the project. To run one, open a terminal with its text.
 - A terminal's `kind` is `shell` or `command`. A `shell` is the person's own. The agent and the person share a
@@ -1197,8 +1222,8 @@ Access:
 - `readSessionOutput` reads any file that the engine's own user can read. An agent can name such a file in an answer.
   Read one only when the person asks to see it.
 - So `writeSessionFile`, `deleteSessionFile`, `runSessionGit`, `openSessionPullRequest`, `readSessionOutput`, every
-  terminal operation and every operation under `workspaceExtras`, `agentWork` and `pullRequests` are internal, and
-  owner-only, in this version.
+  terminal operation and every operation under `workspaceExtras`, `agentWork`, `pullRequests` and
+  `pullRequestWatch` are internal, and owner-only, in this version.
   Anyone else gets `owner_only`, before any other check.
   Nothing under `.git` is readable for anyone else either: a read gets `path_private`.
 - Only the person's own app merges a pull request or writes on it. No tool of an agent offers these operations, and
@@ -1357,6 +1382,7 @@ An error is the object that Gateway's REST API returns under `error`:
 | `pull_request_not_found` | No such pull request is linked to the session. |
 | `pull_request_changed` | The pull request changed after the app read it. Show it again before a merge. |
 | `merge_blocked` | The pull request cannot merge now. The message says why. |
+| `watch_elsewhere` | An older app on that computer runs the watch of the pull requests. Change it there. |
 | `code_host_failed` | The code host did not do this. `nexus.reason` says why. |
 | `terminal_not_found` | No such terminal in the session. |
 | `terminal_limit` | The session has too many open terminals. |

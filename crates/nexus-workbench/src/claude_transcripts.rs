@@ -14,7 +14,7 @@
 //! When nothing is found, the resume fails and [`crate::resume_recovery`] starts over from Nexus's log.
 
 use nexus_task::SpawnBoxed;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -193,25 +193,23 @@ fn private_mode(_file: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Whether the first `len` bytes of both files are the same.
-fn same_start(a: &Path, b: &Path, len: u64) -> std::io::Result<bool> {
-    let open = |path| std::io::Result::Ok(BufReader::with_capacity(CHUNK, std::fs::File::open(path)?.take(len)));
-    let (mut a, mut b) = (open(a)?, open(b)?);
-    loop {
-        let (left, right) = (a.fill_buf()?, b.fill_buf()?);
-        let n = left.len().min(right.len());
-        if n == 0 {
-            return Ok(left.len() == right.len());
-        }
-        if left[..n] != right[..n] {
-            return Ok(false);
-        }
-        a.consume(n);
-        b.consume(n);
-    }
-}
+/// How much of two transcripts [`same_start`] reads.
+const END: u64 = 64 * 1024;
 
-const CHUNK: usize = 64 * 1024;
+/// Whether the first `len` bytes of both transcripts are the same, by the last [`END`] of those bytes. Each line has an
+/// id and a time of its own, so two transcripts with the same lines at the same place have the same lines before them.
+/// A long conversation is not read whole after each turn: 100 MB took 60 ms.
+fn same_start(a: &Path, b: &Path, len: u64) -> std::io::Result<bool> {
+    let from = len.saturating_sub(END);
+    let end = |path: &Path| -> std::io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(path)?;
+        file.seek(SeekFrom::Start(from))?;
+        let mut bytes = Vec::new();
+        file.take(len - from).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    Ok(end(a)? == end(b)?)
+}
 
 /// Whether transcript `a` is a later state of the conversation than `b`. Claude Code appends to a transcript, so the
 /// later one starts with all of the earlier one. Two that went on apart: the one written last. A file that cannot be

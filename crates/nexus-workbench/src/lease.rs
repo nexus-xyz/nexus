@@ -630,6 +630,10 @@ impl Workbench {
         if self.inner.update_activities.load(std::sync::atomic::Ordering::SeqCst) != 0 {
             claims.push(Claim::titled("", Work::Starting, "Updating"));
         }
+        // Read here, under `live`: a message to one of them is let in under it too.
+        if self.inner.custom_processes.hold() {
+            claims.push(Claim::new("", Work::Turn));
+        }
         claims.extend(outside.claims);
         claims.extend(outside.next_run.and_then(|at| schedule_claim(at, now)));
         Lease { claims, now }

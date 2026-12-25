@@ -154,6 +154,7 @@ const WORKSPACE_EXTRAS: Option<&str> = Some("workspaceExtras");
 const AGENT_WORK: Option<&str> = Some("agentWork");
 const REWIND_FILES: Option<&str> = Some("rewindFiles");
 const PULL_REQUESTS: Option<&str> = Some("pullRequests");
+const PULL_REQUEST_WATCH: Option<&str> = Some("pullRequestWatch");
 const DELETE_FILE: Option<&str> = Some("deleteFile");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
@@ -646,6 +647,16 @@ operations! {
         scope: None, level: Internal, servers: Both, feature: PULL_REQUESTS, changes_state: true,
         pushes: []
     }
+    /// The pull requests of every session as the server last read them, then each change, and what is new.
+    WatchPullRequests = "watchPullRequests" (Empty => WatchAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: PULL_REQUEST_WATCH, changes_state: false,
+        pushes: ["pullRequestsChanged", "pullRequestNews", "lagged", "subscriptionEnded"]
+    }
+    /// Turns the watch of one session on or off, for the person or for its agent, or marks it as seen.
+    ChangePullRequestWatch = "changePullRequestWatch" (ChangePullRequestWatchArgs => WatchedPullRequests) {
+        scope: None, level: Internal, servers: Engine, feature: PULL_REQUEST_WATCH, changes_state: true,
+        pushes: []
+    }
     /// The shell commands that the person keeps for a project.
     GetProjectCommands = "getProjectCommands" (GetProjectCommandsArgs => ProjectCommands) {
         scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: false,
@@ -736,6 +747,12 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
         g.subschema_for::<crate::session::SessionsChanged>()
     }),
     ("projectsChanged", |g| g.subschema_for::<ProjectsChanged>()),
+    ("pullRequestsChanged", |g| {
+        g.subschema_for::<crate::pull_requests::PullRequestsChanged>()
+    }),
+    ("pullRequestNews", |g| {
+        g.subschema_for::<crate::pull_requests::PullRequestNews>()
+    }),
     ("schedulesChanged", |g| g.subschema_for::<SchedulesChanged>()),
     ("accountChanged", |g| {
         g.subschema_for::<crate::session::AccountChanged>()

@@ -16,6 +16,7 @@ use nexus_protocol::envelope::{CallId, SubId};
 use nexus_protocol::hello::{Limits, ServerKind};
 use nexus_protocol::machines::MachinesChanged;
 use nexus_protocol::projects::ProjectsChanged;
+use nexus_protocol::pull_requests::PullRequestPush;
 use nexus_protocol::schedules::SchedulesChanged;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged};
 use nexus_protocol::shared_memory::SharedMemoryChanged;
@@ -94,6 +95,9 @@ pub(crate) enum Subject {
     },
     Machines {
         items: Items<MachinesChanged>,
+    },
+    PullRequests {
+        items: Items<PullRequestPush>,
     },
     Schedules {
         items: Items<SchedulesChanged>,

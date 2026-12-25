@@ -10,7 +10,7 @@ fn waiting(events: &[StoredEvent]) -> Vec<String> {
 }
 
 /// The person's messages the agent read, in the order it read them.
-fn read(events: &[StoredEvent]) -> Vec<String> {
+pub(super) fn read(events: &[StoredEvent]) -> Vec<String> {
     let words = |seq: i64| {
         events.iter().find_map(|e| match &e.event {
             WbEvent::User { text, .. } if e.seq == seq => Some(text.clone()),
@@ -24,7 +24,7 @@ fn read(events: &[StoredEvent]) -> Vec<String> {
     seqs.filter_map(words).collect()
 }
 
-fn turn_starts(events: &[StoredEvent]) -> usize {
+pub(super) fn turn_starts(events: &[StoredEvent]) -> usize {
     let starts = events.iter().filter(|e| matches!(e.event, WbEvent::TurnStart { .. }));
     starts.count()
 }
@@ -46,7 +46,7 @@ async fn stopped_with_two(name: &str) -> (Setup, String, Vec<i64>) {
     (s, id, seqs)
 }
 
-async fn end(s: Setup) {
+pub(super) async fn end(s: Setup) {
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

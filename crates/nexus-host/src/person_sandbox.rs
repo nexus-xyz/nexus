@@ -2,9 +2,9 @@
 //! sets both before it runs the service, and then nothing here applies. A server's host has neither setting.
 //!
 //! - The agent sandbox (`NEXUS_DESKTOP_AGENT_SANDBOX`), the one Desktop uses ([`crate::agent_sandbox`]). It closes this
-//!   engine's token and socket, Desktop's own, and the folders that the app named (`--close`). On Linux it also closes
-//!   the folder of the named settings (`--settings`). An agent that cannot start in the sandbox does not start, and its
-//!   session says why. The saved sessions stay readable.
+//!   engine's token and socket, Desktop's own, and the folders that the app named (`--close`). On Linux and Windows it
+//!   also closes the folder of the named settings (`--settings`). An agent that cannot start in the sandbox does not
+//!   start, and its session says why. The saved sessions stay readable.
 //! - Antigravity's Sandbox switch (Settings, Agents), read from the shared `settings.json` each time agy starts.
 
 use std::path::{Path, PathBuf};

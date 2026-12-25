@@ -207,6 +207,11 @@ pub const CODES: &[CodeInfo] = &[
         "invalid_request_error",
         "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`.",
     ),
+    code(
+        "watch_elsewhere",
+        "invalid_request_error",
+        "Another app on that computer runs the watch of the pull requests. Change it there.",
+    ),
     code("terminal_not_found", "not_found", "No such terminal in the session."),
     code(
         "terminal_limit",

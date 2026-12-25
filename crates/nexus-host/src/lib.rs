@@ -416,7 +416,11 @@ pub async fn serve_locked(
     };
     let local_providers_opt_in = match &mode {
         Mode::Local(_) => nexus_workbench::provider::LocalProvidersOptIn::from_env(|| {
-            Arc::new(nexus_desktop_core::provider_keys::OsProviderKeys)
+            use nexus_desktop_core::provider_keys::{EngineProviderKeys, OsProviderKeys};
+            match local::secrets() {
+                Some(nexus_desktop_core::secrets::Vault::Engine(vault)) => Arc::new(EngineProviderKeys(vault.clone())),
+                _ => Arc::new(OsProviderKeys),
+            }
         }),
         Mode::Server => nexus_workbench::provider::LocalProvidersOptIn::Disabled,
     };

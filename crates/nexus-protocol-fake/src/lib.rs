@@ -131,6 +131,10 @@ enum Follows {
         filter: WatchSessionsArgs,
         sent: BTreeMap<String, Value>,
     },
+    /// The pull requests of each session, as it sent them last.
+    PullRequests {
+        sent: BTreeMap<String, Value>,
+    },
 }
 
 /// One subscription.
@@ -173,6 +177,8 @@ pub struct FakeServer {
     uploads: BTreeMap<String, (String, Vec<u8>)>,
     /// What people did on each pull request, by its URL.
     on_host: BTreeMap<String, pull_requests::OnHost>,
+    /// Who asked for the watch of a session's pull requests.
+    pull_watch: BTreeMap<String, nexus_protocol::pull_requests::WatchAsked>,
     project_commands: BTreeMap<String, Vec<ProjectCommand>>,
     start: SetupStart,
     orgs: Vec<Org>,
@@ -261,6 +267,7 @@ impl FakeServer {
                 Feature::ProjectSettings,
                 Feature::NestedSessions,
                 Feature::PullRequests,
+                Feature::PullRequestWatch,
                 Feature::Folders,
                 Feature::Projects,
                 Feature::NoProject,
@@ -361,7 +368,8 @@ impl FakeServer {
                 | Follows::Notes(_)
                 | Follows::Projects(_)
                 | Follows::Schedules(_)
-                | Follows::Sessions { .. } => json!({}),
+                | Follows::Sessions { .. }
+                | Follows::PullRequests { .. } => json!({}),
             };
             self.push(json!({"event": "lagged", "sub": sub, "payload": payload}), None, None);
         }

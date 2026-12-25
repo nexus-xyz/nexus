@@ -34,6 +34,12 @@ export type SessionPush = Named<SessionPushName>;
 /** What `watchTerminal` pushes. `terminalExit` is the last item. */
 export type TerminalPush = Named<TerminalPushName>;
 
+/**
+ * What `watchPullRequests` pushes. After a reconnect the whole list comes again in `pullRequestsChanged`, and old news
+ * does not.
+ */
+export type PullRequestPush = Named<"pullRequestsChanged" | "pullRequestNews">;
+
 /** A live subscription. It goes on through reconnects until the app ends it. */
 export interface Watch {
   /** Ends it: no item comes after this, and the client tells the server. */
@@ -48,6 +54,7 @@ export type Subject =
   | { call: "watchSessions"; push: "sessionsChanged"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchProjects"; push: "projectsChanged"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchMachines"; push: "machinesChanged"; args: Fields; give(item: WatchItem<never>): void }
+  | { call: "watchPullRequests"; args: Fields; give(item: WatchItem<PullRequestPush>): void }
   | { call: "watchSchedules"; push: "schedulesChanged"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchAccount"; push: "accountChanged"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchAgents"; push: "agentsChanged"; args: Fields; give(item: WatchItem<never>): void }
@@ -242,6 +249,12 @@ function push(subject: Subject, event: string, payload: unknown): Then {
   if (subject.call === "watchSession") return sessionPush(subject, event, payload);
   if (subject.call === "watchTerminal") return terminalPush(subject, event, payload);
   if (event === "lagged") return { next: "watchAgain" };
+  if (subject.call === "watchPullRequests") {
+    if (event !== "pullRequestsChanged" && event !== "pullRequestNews") return {};
+    if (!isObject(payload)) return broken(subject);
+    subject.give({ kind: "push", push: { event, payload } as unknown as PullRequestPush });
+    return { new: payload.more !== true };
+  }
   if (event !== subject.push) return {};
   if (!isObject(payload)) return broken(subject);
   subject.give({ kind: "push", push: payload as never });

@@ -8,7 +8,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use uuid::Uuid;
 
 use super::LaunchRequest;
-use crate::{Result, Workbench, acp_profile::Profiles, event::WbEvent};
+use crate::{Result, UpdateActivity, Workbench, acp_profile::Profiles, event::WbEvent};
 
 mod approvals;
 use approvals::Approvals;
@@ -229,6 +229,9 @@ impl Control {
     }
 }
 
+/// A message on its way to a process ([`Workbench::admit_local_acp`]).
+pub struct Sending(#[allow(dead_code, reason = "its drop ends the claim")] UpdateActivity);
+
 #[derive(Default)]
 pub(crate) struct Processes(Mutex<ProcessState>);
 
@@ -237,6 +240,8 @@ struct ProcessState {
     epoch: u64,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     force_stopped: bool,
+    /// Their turns hold the machine ([`Workbench::local_acp_holds_machine`]).
+    hold: bool,
     running: HashMap<Uuid, Control>,
 }
 
@@ -260,6 +265,12 @@ impl Processes {
         running
             .find(|control| control.session == id && !control.shown.is_over())
             .cloned()
+    }
+
+    /// Whether one of them works on a turn that holds the machine.
+    pub(crate) fn hold(&self) -> bool {
+        let state = self.state();
+        state.hold && state.running.values().any(|control| control.shown.works())
     }
 
     fn stop_all(&self) -> Vec<Control> {
@@ -307,6 +318,18 @@ impl Workbench {
             let _ = (request, profiles, cwd);
             Err(super::UNAVAILABLE.into())
         }
+    }
+
+    /// From now on a turn of a local ACP process holds the machine ([`crate::lease`]), as every other turn. For a host
+    /// that runs on its own. The desktop app does not ask for it: it ends these processes when it quits.
+    pub fn local_acp_holds_machine(&self) {
+        self.inner.custom_processes.state().hold = true;
+    }
+
+    /// Lets a message go to a local ACP process, unless the machine is about to stop. The stop waits while the answer
+    /// is kept: until the process has the message, or has ended.
+    pub fn admit_local_acp(&self) -> Result<Sending> {
+        UpdateActivity::begin(self).map(Sending)
     }
 
     /// Request shutdown without waiting for the processes to drain.

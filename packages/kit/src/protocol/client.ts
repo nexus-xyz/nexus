@@ -16,7 +16,7 @@ import { Link, type Ping } from "./client/link";
 import { type End, Reconnect, Waits } from "./client/reconnect";
 import { type Runtime, systemRuntime } from "./client/runtime";
 import type { Socket, Transport } from "./client/transport";
-import { type SessionPush, type Subject, type TerminalPush, type Watch, Watches, type WatchItem } from "./client/watches";
+import { type PullRequestPush, type SessionPush, type Subject, type TerminalPush, type Watch, Watches, type WatchItem } from "./client/watches";
 import {
   type AccountChanged,
   type AgentsChanged,
@@ -46,7 +46,7 @@ import {
 export { CallError, type CallErrorKind } from "./client/errors";
 export { type Runtime, systemRuntime } from "./client/runtime";
 export { messagePortTransport, type PortClosed, type Socket, type SocketEvents, type Transport, webSocketTransport } from "./client/transport";
-export type { SessionPush, TerminalPush, Watch, WatchItem } from "./client/watches";
+export type { PullRequestPush, SessionPush, TerminalPush, Watch, WatchItem } from "./client/watches";
 
 /**
  * Where the client gets the token for its hello: a token that never changes, such as the local engine's, or a function.
@@ -104,8 +104,9 @@ export type Status =
 
 /** Calls about the connection they go out on. On the next one they mean something else, or nothing. */
 const OF_ONE_CONNECTION = new Set<string>([
-  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchAgents", "watchMachines", "watchProjects", "watchSchedules",
-  "watchSession", "watchSessionChanges", "watchSessions", "watchSharedMemory", "watchTerminal",
+  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchAgents", "watchMachines", "watchProjects",
+  "watchPullRequests", "watchSchedules", "watchSession", "watchSessionChanges", "watchSessions", "watchSharedMemory",
+  "watchTerminal",
 ] satisfies OperationName[]);
 const READS = new Set<string>(
   OPERATIONS.filter((operation) => !operation.idempotencyKey && !OF_ONE_CONNECTION.has(operation.name)).map(({ name }) => name),
@@ -215,6 +216,14 @@ export class Client {
   /** Watches the person's cloud machines. Only on a server with the `machines` feature. */
   watchMachines(onItem: (item: WatchItem<MachinesChanged>) => void): Watch {
     return this.#watch(onItem, (give) => ({ call: "watchMachines", push: "machinesChanged", args: {}, give }));
+  }
+
+  /**
+   * Watches the pull requests of every session, and what is new on them. After a reconnect the whole list comes again,
+   * with `reset`, and old news does not. Only on a server with the `pullRequestWatch` feature.
+   */
+  watchPullRequests(onItem: (item: WatchItem<PullRequestPush>) => void): Watch {
+    return this.#watch<PullRequestPush>(onItem, (give) => ({ call: "watchPullRequests", args: {}, give }));
   }
 
   /** Watches the scheduled sessions of the engine's computer. */

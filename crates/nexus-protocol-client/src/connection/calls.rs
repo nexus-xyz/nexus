@@ -23,6 +23,7 @@ const OF_ONE_CONNECTION: &[&str] = &[
     "watchAgents",
     "watchMachines",
     "watchProjects",
+    "watchPullRequests",
     "watchSchedules",
     "watchSession",
     "watchSessions",

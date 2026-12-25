@@ -57,6 +57,7 @@ mod project_settings;
 mod projects;
 #[cfg(test)]
 mod projects_tests;
+mod pull_request_watch;
 mod pull_requests;
 #[cfg(test)]
 mod requests_tests;
@@ -212,6 +213,9 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::RewindFiles,
         Feature::MessageDelivery,
     ];
+    if server.local.as_ref().is_some_and(|host| host.pull_watch().is_some()) {
+        features.push(Feature::PullRequestWatch);
+    }
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {
         features.push(Feature::Terminals);

@@ -174,6 +174,9 @@ pub trait Shell: Notifier + Clone + Send + Sync + 'static {
     fn watches(&self) -> Option<&Watches>;
     /// The event sink: a session's watch changed.
     fn emit(&self, state: &PullWatch);
+    /// Something new on `status` that the person's watch tells. `agent_told`: the session's agent got it as a message.
+    /// For an app that shows its own notifications.
+    fn news(&self, _thread_id: &str, _status: &PullRequestStatus, _news: &News, _agent_told: bool) {}
     fn settings(&self) -> Settings;
     /// Changes the settings and saves them.
     fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<Settings, String>;
@@ -269,7 +272,7 @@ pub struct PullWatch {
 }
 
 /// What is new in a read: what to tell the person, and the agent.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct News {
     pub failed: Vec<Check>,
     pub reviews: Vec<Review>,
@@ -1266,6 +1269,9 @@ async fn tell(
         },
         _ => false,
     };
+    if tells_person(&shell.settings(), &auto) {
+        shell.news(&session.id, status, news, woke);
+    }
     if !news.for_person() {
         // A green run, a remark or a merge: the agent's to know, nothing to notify.
         return woke;

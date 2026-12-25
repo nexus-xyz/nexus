@@ -29,6 +29,7 @@ const ERROR_TYPES: Record<string, string> = {
   pull_request_changed: "invalid_request_error",
   merge_blocked: "invalid_request_error",
   code_host_failed: "invalid_request_error",
+  watch_elsewhere: "invalid_request_error",
   terminal_not_found: "not_found",
   terminal_limit: "rate_limit_error",
   terminal_wrong_state: "invalid_request_error",

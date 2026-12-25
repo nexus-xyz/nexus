@@ -12,6 +12,7 @@ use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::error::{ErrorObject, ErrorType};
 use nexus_protocol::machines::MachinesChanged;
 use nexus_protocol::projects::ProjectsChanged;
+use nexus_protocol::pull_requests::PullRequestPush;
 use nexus_protocol::schedules::SchedulesChanged;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged};
 use nexus_protocol::shared_memory::SharedMemoryChanged;
@@ -178,6 +179,12 @@ impl Client {
     /// Watches the person's cloud machines. Only on a server with the `machines` feature.
     pub fn watch_machines(&self) -> Watch<MachinesChanged> {
         self.watch(|items| Subject::Machines { items })
+    }
+
+    /// Watches the pull requests of every session, and what is new on them. After a reconnect the whole list comes
+    /// again, with `reset`, and old news does not. Only on a server with the `pullRequestWatch` feature.
+    pub fn watch_pull_requests(&self) -> Watch<PullRequestPush> {
+        self.watch(|items| Subject::PullRequests { items })
     }
 
     /// Watches the scheduled sessions of the engine's computer. Only on a server with the `schedules` feature.
