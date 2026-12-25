@@ -85,7 +85,8 @@ pub(super) fn place(home: &Path, data: &Path) -> Option<PathBuf> {
     let shells = nexus.join(FOLDER);
     let place = secret_files::store_base(&shells, data);
     let linked = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
-    (![&nexus, &shells, &place].into_iter().any(|path| linked(path))).then_some(place)
+    let is_linked = [&nexus, &shells, &place].into_iter().any(|path| linked(path));
+    (!is_linked).then_some(place)
 }
 
 /// Deletes the folder: the file, and what a write that was cut off left. True: nothing is left there.
