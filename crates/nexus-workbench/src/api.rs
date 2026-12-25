@@ -40,6 +40,11 @@ pub trait Machine: Send + Sync + 'static {
     /// Where the agent is installed, and its `--version`; for Nexus's agent, the `nexus` that answers its handshake
     /// (`nexus_runtime`). Called off the async workers: it runs the agent.
     fn agent(&self, agent: SessionAgent) -> AgentInfo;
+    /// Whether the agent is installed. A machine that can say so without its `--version` does. Called off the async
+    /// workers.
+    fn has_agent(&self, agent: SessionAgent) -> bool {
+        self.agent(agent).path.is_some()
+    }
     /// Whether this machine lists `agent`. By default it lists each agent of the build.
     fn offers(&self, _agent: SessionAgent) -> bool {
         true
@@ -1902,6 +1907,22 @@ impl Api {
     /// carries its previous models, or none. A cached list is handed over once.
     pub async fn agent_models_each(&self, landed: impl FnMut(Vec<AgentInfo>) + Send) -> Result<Vec<AgentInfo>> {
         self.models.each(landed).await
+    }
+
+    /// The agents of this machine and which are installed: [`crate::agent_models::Cache::installed`].
+    pub(crate) async fn agents_installed(&self) -> Vec<(SessionAgent, bool)> {
+        self.models.installed().await
+    }
+
+    /// `agent` with its models, read unless they are known: [`crate::agent_models::Cache::get`]. None: it did not
+    /// answer in time.
+    pub(crate) async fn agent_with_models(&self, agent: SessionAgent) -> Option<AgentInfo> {
+        self.models.info(agent).await
+    }
+
+    /// Reads every agent's models behind the caller: [`crate::agent_models::Cache::warm`].
+    pub(crate) fn warm_agent_models(&self) {
+        self.models.warm();
     }
 
     /// `agent` alone, with the models already known: [`crate::agent_models::Cache::known`].
