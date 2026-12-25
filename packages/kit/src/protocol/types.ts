@@ -3041,10 +3041,7 @@ export type SessionWorktree = {
   branch: string;
   /** What the branch started from, such as `origin/main`. */
   base: string;
-  /**
-   * It is off the disk. The session can be read, and runs no more. A `borrowed` one can come back, and then the session
-   * runs again.
-   */
+  /** It is off the disk. The session can be read, and runs no more. */
   removed?: boolean;
   /**
    * Another app made the folder and its branch, so they stay when the session goes. `changeSessionWorktree` does not

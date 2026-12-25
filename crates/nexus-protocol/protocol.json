@@ -12531,7 +12531,7 @@
         },
         "removed": {
           "type": "boolean",
-          "description": "It is off the disk. The session can be read, and runs no more. A `borrowed` one can come back, and then the session\nruns again."
+          "description": "It is off the disk. The session can be read, and runs no more."
         },
         "borrowed": {
           "type": "boolean",
