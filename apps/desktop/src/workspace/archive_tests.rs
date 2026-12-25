@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
 use super::row_exit::{self, Frame};
@@ -288,6 +288,15 @@ fn the_menus_archive_asks_before_it_deletes_a_cloud_session(cx: &mut TestAppCont
     assert!(ended(&workspace, cx), "the yes ends it");
 }
 
+/// Enter, down and up: a focused button answers when the key comes up.
+fn enter(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").expect("a key"),
+    });
+    cx.run_until_parked();
+}
+
 /// Enter alone deletes nothing: the focus starts on Cancel. Tab reaches the other button.
 #[gpui_kit::test]
 fn the_question_keeps_the_session_on_a_bare_enter(cx: &mut TestAppContext) {
@@ -300,14 +309,14 @@ fn the_question_keeps_the_session_on_a_bare_enter(cx: &mut TestAppContext) {
         assert!(drawn(cx, "archive-ask").is_some(), "it asks");
     };
     ask(&workspace, cx);
-    cx.simulate_keystrokes("enter");
+    enter(cx);
     assert!(drawn(cx, "archive-ask").is_none(), "Enter answers");
     assert!(!ended(&workspace, cx), "with Cancel");
 
     ask(&workspace, cx);
     cx.simulate_keystrokes("tab");
     cx.run_until_parked();
-    cx.simulate_keystrokes("enter");
+    enter(cx);
     assert!(drawn(cx, "archive-ask").is_none());
     assert!(ended(&workspace, cx));
 }
