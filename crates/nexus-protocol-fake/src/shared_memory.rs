@@ -1,6 +1,7 @@
 //! The `sharedMemory` operations: the notes that a person's agents share on their computer.
 
 use nexus_protocol::args::Empty;
+use nexus_protocol::cloud_notes::{CLOUD_NOTE_BYTES, CLOUD_NOTES, CloudNote, CloudNotes, ReadNotesForCloudArgs};
 use nexus_protocol::conformance::SetupNote;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::shared_memory::{
@@ -210,6 +211,46 @@ impl Memory {
         Ok(answer)
     }
 
+    /// The notes that go with a cloud session: the repository's first, and never the person's own.
+    fn for_cloud(&self, args: &Value) -> Answer {
+        let ReadNotesForCloudArgs { repository } = parse(args)?;
+        let repository = repository.map(|url| {
+            let path = url.split_once("://").map_or(url.as_str(), |(_, path)| path);
+            format!("remote:{}", path.trim_end_matches('/').trim_end_matches(".git"))
+        });
+        let (mut own, mut shared) = (Vec::new(), Vec::new());
+        for Kept { note, text } in self.notes.iter().rev().filter(|_| self.on) {
+            let list = match &note.place {
+                NotePlace::Repository { repository: at } if Some(at) == repository.as_ref() => &mut own,
+                NotePlace::Everywhere if note.saved_by != NoteAuthor::Person => &mut shared,
+                _ => continue,
+            };
+            list.push(CloudNote {
+                id: note.id.clone(),
+                version: note.version.clone(),
+                text: text.clone(),
+                name: note.name.clone(),
+                description: None,
+                place: note.place.clone(),
+                saved_by: note.saved_by.clone(),
+                agent: note.agent.clone(),
+                saved_at: note.saved_at.clone(),
+            });
+        }
+        own.append(&mut shared);
+        let mut answer = CloudNotes::default();
+        let mut bytes = 0;
+        for note in own {
+            if answer.notes.len() == CLOUD_NOTES || bytes + note.text.len() > CLOUD_NOTE_BYTES {
+                answer.left_out += 1;
+                continue;
+            }
+            bytes += note.text.len();
+            answer.notes.push(note);
+        }
+        Ok(json!(answer))
+    }
+
     fn repositories(&self) -> Answer {
         let mut repositories: Vec<Value> = Vec::new();
         for Kept { note, .. } in &self.notes {
@@ -326,6 +367,9 @@ impl FakeServer {
     }
 
     pub(crate) fn read_notes(&self, name: &str, args: &Value) -> Answer {
+        if name == "readNotesForCloud" {
+            return self.memory.for_cloud(args);
+        }
         self.memory.open()?;
         match name {
             "listNotes" => self.memory.list(args),

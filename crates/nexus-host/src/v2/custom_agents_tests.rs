@@ -27,18 +27,18 @@ const CALLS: [&str; 6] = [
 ];
 
 /// A program that speaks ACP and calls no model. Its first message names what it does.
-fn peer(name: &str) -> PathBuf {
+pub(super) fn peer(name: &str) -> PathBuf {
     let peers = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nexus-workbench/tests/fixtures/acp");
     peers.join(name).canonicalize().expect("the offline peer")
 }
 
-fn profile(command: &Path, args: &[&str]) -> String {
+pub(super) fn profile(command: &Path, args: &[&str]) -> String {
     json!({"version": 1, "name": "Hermes", "protocol": "acp", "command": command, "args": args}).to_string()
 }
 
 /// The service on the computer of a person who is signed in, with the sessions `a` and `b`. Gateway says that they are
 /// in `organization`.
-async fn service(organization: &'static str) -> (Host, Arc<ServiceAgents>) {
+pub(super) async fn service(organization: &'static str) -> (Host, Arc<ServiceAgents>) {
     nexus_workbench::local_acp::install_launch_setup(|| Ok(()), || None);
     let session = |id: &str| {
         json!({
@@ -68,7 +68,7 @@ async fn service(organization: &'static str) -> (Host, Arc<ServiceAgents>) {
 }
 
 /// An app at `peer` that lists `features` says hello. Answers the features of the service.
-async fn app(host: &mut Host, peer: Peer, features: &[&str]) -> Value {
+pub(super) async fn app(host: &mut Host, peer: Peer, features: &[&str]) -> Value {
     host.peer = peer;
     host.connect().await;
     host.send(json!({"hello": {"protocol": 2, "token": "t", "features": features}}))
@@ -76,17 +76,17 @@ async fn app(host: &mut Host, peer: Peer, features: &[&str]) -> Value {
     comes(host).await["hello"]["features"].take()
 }
 
-async fn ask(host: &mut Host, name: &str, mut args: Value) -> Value {
+pub(super) async fn ask(host: &mut Host, name: &str, mut args: Value) -> Value {
     // Reads take no key, and a key is new for each change.
-    if !["listCustomAgents", "reviewCustomAgent", "getSession"].contains(&name) {
+    if !["list", "review", "get"].iter().any(|read| name.starts_with(read)) {
         args["idempotencyKey"] = uuid::Uuid::new_v4().to_string().into();
     }
-    host.send(json!({"id": 1, "call": name, "args": args})).await;
+    host.writes(&json!({"id": 1, "call": name, "args": args})).await;
     comes(host).await
 }
 
 /// Waits until `read` answers something.
-async fn until<T, F: Future<Output = Option<T>>>(what: &str, mut read: impl FnMut() -> F) -> T {
+pub(super) async fn until<T, F: Future<Output = Option<T>>>(what: &str, mut read: impl FnMut() -> F) -> T {
     for _ in 0..1500 {
         if let Some(found) = read().await {
             return found;
@@ -97,7 +97,7 @@ async fn until<T, F: Future<Output = Option<T>>>(what: &str, mut read: impl FnMu
 }
 
 /// A service with an app that shows reviews, ready for proposals.
-async fn ready() -> (Host, Arc<ServiceAgents>) {
+pub(super) async fn ready() -> (Host, Arc<ServiceAgents>) {
     let (mut host, agents) = service("org_1").await;
     let features = app(&mut host, Peer::Local, &["customAgents"]).await;
     assert!(features.as_array().expect("features").contains(&json!("customAgents")));
@@ -131,7 +131,7 @@ async fn requests(host: &mut Host, session: &str, count: usize) -> Vec<Value> {
 }
 
 /// The agent of `a` proposes `profile`. Answers the id of the request that the person gets.
-async fn proposed(host: &mut Host, agents: &ServiceAgents, profile: &str) -> String {
+pub(super) async fn proposed(host: &mut Host, agents: &ServiceAgents, profile: &str) -> String {
     host.sessions["a"].was_typed(&agents.typed().expect("the service"));
     let answer = host.sessions["a"].proposes(profile).await;
     if said(&answer) != "pending" {
@@ -143,13 +143,13 @@ async fn proposed(host: &mut Host, agents: &ServiceAgents, profile: &str) -> Str
     requests[0]["id"].as_str().expect("an id").to_owned()
 }
 
-async fn review(host: &mut Host, request: &str) -> Value {
+pub(super) async fn review(host: &mut Host, request: &str) -> Value {
     let mut answer = ask(host, "reviewCustomAgent", json!({"request": request})).await;
     assert!(answer["ok"].is_object(), "{answer}");
     answer["ok"].take()
 }
 
-async fn approves(host: &mut Host, review: &Value) -> Value {
+pub(super) async fn approves(host: &mut Host, review: &Value) -> Value {
     ask(host, "approveCustomAgent", json!({"review": review["review"]})).await
 }
 
@@ -158,18 +158,23 @@ async fn approved(host: &mut Host) -> Vec<Value> {
     answer["ok"]["agents"].as_array().expect("agents").clone()
 }
 
-fn project(host: &Host) -> String {
+pub(super) fn project(host: &Host) -> String {
     let added = host.server.api.workbench().add_project(host.folder());
     added.expect("a project").id
 }
 
-fn refused(answer: &Value, code: &str) {
+pub(super) fn refused(answer: &Value, code: &str) {
     assert_eq!(answer["error"]["code"], code, "{answer}");
 }
 
 /// An approved agent of the fixture `fresh`. Answers its id.
 async fn one_approved(host: &mut Host, agents: &ServiceAgents) -> String {
-    let request = proposed(host, agents, &profile(&peer("fresh"), &[])).await;
+    approved_agent(host, agents, &profile(&peer("fresh"), &[])).await
+}
+
+/// Answers the id of the agent of `profile`, once the person approved it.
+pub(super) async fn approved_agent(host: &mut Host, agents: &ServiceAgents, profile: &str) -> String {
+    let request = proposed(host, agents, profile).await;
     let review = review(host, &request).await;
     let answer = approves(host, &review).await;
     answer["ok"]["agent"].as_str().expect("the agent's id").to_owned()

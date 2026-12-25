@@ -120,6 +120,7 @@ open_enum! {
         RewindFiles = "rewindFiles",
         MessageDelivery = "messageDelivery",
         SharedMemory = "sharedMemory",
+        StartNotes = "startNotes",
     }
 }
 

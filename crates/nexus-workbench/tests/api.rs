@@ -2239,7 +2239,7 @@ async fn a_session_starts_with_no_project() {
     let rows = s
         .api
         .workbench()
-        .every_session_row(&WatchSessionsArgs::default(), &place)
+        .every_session_row(&WatchSessionsArgs::default(), &place, Vec::new())
         .expect("rows");
     assert_eq!(rows.iter().map(|row| &row.project).collect::<Vec<_>>(), [&None]);
     assert!(s.api.workbench().listed_projects().expect("projects").is_empty());
