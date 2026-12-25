@@ -9,9 +9,9 @@ use futures::future::BoxFuture;
 use nexus_protocol::start::{Choice, ResolveSessionStartAnswer};
 use nexus_workbench::agent_models::Model;
 use nexus_workbench::api::{AgentInfo, Api, Machine};
-use nexus_workbench::event::SessionAgent;
+use nexus_workbench::event::{SessionAgent, Usage};
 use nexus_workbench::store::Store;
-use nexus_workbench::{Config, Host, Launch, LaunchRequest, Workbench};
+use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Workbench};
 use serde_json::{Value, json};
 
 const CLAUDE: SessionAgent = SessionAgent::Claude;
@@ -26,6 +26,16 @@ impl Host for NoLaunch {
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
         Box::pin(async { Err("Nothing starts here.".into()) })
     }
+
+    fn ended(&self, _: String, _: ProcessEnd) -> BoxFuture<'static, bool> {
+        Box::pin(async { true })
+    }
+
+    fn price(&self, _: &str, _: &Usage) -> Option<f64> {
+        None
+    }
+
+    fn emit(&self, _: Emit) {}
 }
 
 /// A computer with Claude Code, Codex and Antigravity.
