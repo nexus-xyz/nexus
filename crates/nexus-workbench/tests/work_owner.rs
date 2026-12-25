@@ -136,6 +136,16 @@ impl Shared {
     }
 }
 
+/// Waits until every run of `schedules` has ended its first turn. A stop before that makes it a failed run.
+async fn runs_end(workbench: &Workbench, schedules: &[&str]) {
+    for id in schedules {
+        let view = workbench.schedule_view_of(id).expect("schedule");
+        for session in view.schedule.runs.iter().filter_map(|run| run.thread_id.as_deref()) {
+            wait_for(workbench, session, |events| !turn_ends(events).is_empty()).await;
+        }
+    }
+}
+
 fn reads(events: &[StoredEvent]) -> usize {
     let read = |event: &&StoredEvent| matches!(event.event, WbEvent::Read { .. });
     events.iter().filter(read).count()
@@ -305,6 +315,7 @@ async fn a_timed_schedule_runs_for_the_person_who_keeps_it() {
     // One person uses this computer: a schedule from before Nexus kept that runs on.
     ada.run_schedules(due).await;
     assert_eq!([ran(&ada, &kept.id), ran(&ada, &earlier.id)], [(1, 0); 2]);
+    runs_end(&ada, &[&kept.id, &earlier.id]).await;
     ada.shutdown().await;
 
     let bea = shared.start("bea_1").await;
@@ -347,6 +358,7 @@ async fn a_timed_schedule_runs_for_the_person_who_keeps_it() {
     }
     assert_eq!(keeper(&pressed.id), Some(sign_in_identity("bea_1")));
     assert_eq!(keeper(&kept.id), adas);
+    runs_end(&bea, &[&pressed.id, &kept.id, &taken.id]).await;
     bea.shutdown().await;
 
     let ada = shared.start("ada_2").await;
