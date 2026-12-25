@@ -774,6 +774,36 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
   a limit can still move the session as its agent starts. `details.account` says it later.
 - It changes nothing for other sessions. `changeAgent` with `startOn` picks where new ones start.
 
+### The first message, until the session has an event
+
+A cloud session has no event until its agent runs. Until then, `sessionLive` and the answer to `getSession` carry its
+first message, so each device of the person can show it:
+
+```json
+{"firstMessage": {"turn": "tu_…", "text": "Fix the login", "files": [{"name": "shot.png", "kind": "image"}]}}
+```
+
+- `turn` is the id that its turn has. `files` are names only, in the person's order. `kind` is `image` or `file`.
+- Drop it at the session's first event. No push says that it is gone. After that, the server leaves it out.
+- It stays after a start that failed, so the words are not lost.
+- Whoever may read the session may read it.
+- Absent: the session has an event, or the server does not say.
+
+### Try a failed start again
+
+A session with `state: failed` never goes on. To try again, create a new session and send the messages to it:
+
+1. Call `createSession` with the words of `firstMessage`. Make its `idempotencyKey` from the id of the session that failed.
+2. Send each message of the failed session's `queue`, in its order. Make each key from the message's old `turn`.
+
+- So two devices that try at the same time get one session, and each message goes once.
+  The device that tries with other words or settings gets `idempotency_key_reused`: the new session is there already.
+- When the new session fails too, it has another id. Then the next try has new keys.
+- After a failed start, a server that keeps the words still lists the waiting messages in `queue`, each one `held`.
+  They are only to read. `sendNow`, an edit and a new message get `session_ended`, and the row's `queued` is 0.
+  A server that does not keep them sends an empty `queue`.
+- `files` are only names, so a file goes with the new session only from a device that has it.
+
 ### End a start that is still going
 
 A cloud session can take minutes to start: it waits for a machine, clones the repository and runs the setup.

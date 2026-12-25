@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::envelope::Push;
 use crate::error::ErrorObject;
 use crate::facts::TextKind;
+use crate::first_message::FirstMessage;
 use crate::requests::{SessionAction, SessionRequest, SessionRequests};
 use crate::rows::{Org, Project, SessionRow};
 use crate::turns::{OpenPrompt, Turn};
@@ -111,6 +112,7 @@ pub struct SessionEvents {
 
 /// `sessionLive`: the catch-up has ended. Live events and deltas follow.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionLive {
     pub session: String,
     /// The last stored `seq` now.
@@ -130,6 +132,11 @@ pub struct SessionLive {
     /// What the agent changed in the app that can still be undone. It comes with `requests`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<SessionAction>>,
+    /// The message that the session starts with. Only while the session has no event, also after a start that failed.
+    /// No push says that it is gone: drop it at the session's first event. Absent: there is none, or the server does
+    /// not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_message: Option<Box<FirstMessage>>,
 }
 
 /// A message that waits for its turn. Whoever may read the session may read it.

@@ -56,6 +56,8 @@ pub struct Session {
     pub pull_requests: Vec<String>,
     /// Remote control does not include it: it stays on its computer.
     pub not_included: bool,
+    /// The message it starts with.
+    pub first_message: Option<Value>,
     /// The session it comes from. None: a person started it.
     pub(crate) origin: Option<Origin>,
 }
@@ -80,6 +82,7 @@ impl Session {
             tools: Vec::new(),
             pull_requests: Vec::new(),
             not_included: false,
+            first_message: None,
             origin: None,
         }
     }
@@ -124,6 +127,11 @@ impl Session {
 
     pub fn prompts(&self) -> Value {
         Value::Array(self.prompts.iter().map(|(_, prompt)| prompt.clone()).collect())
+    }
+
+    /// The message it starts with, until there is an event.
+    pub fn first_message(&self) -> Option<&Value> {
+        self.first_message.as_ref().filter(|_| self.events.is_empty())
     }
 
     pub fn partials(&self) -> Value {
