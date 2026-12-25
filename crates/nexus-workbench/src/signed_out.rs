@@ -1,6 +1,6 @@
 //! The end of an account on a computer whose service runs on: a sign-out, or another person's sign-in. Every agent of a
-//! session that belongs to an account stops, with the processes of its run ([`crate::run_mark`]), because each holds that account's keys.
-//! Sessions with no account ([`SessionScope::is_local`]) go on.
+//! session that belongs to an account stops, with the processes of its run ([`crate::run_mark`]), because each holds
+//! that account's keys. Sessions with no account ([`SessionScope::is_local`]) go on.
 //!
 //! - **The host still has the account meanwhile**, so Gateway hears that each run ended. The host changes the account
 //!   before it drops the [`AccountStop`], and until then no agent of an account starts.
