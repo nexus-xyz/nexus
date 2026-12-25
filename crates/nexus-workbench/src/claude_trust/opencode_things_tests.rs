@@ -18,7 +18,7 @@ fn text_and_strict_rules_are_no_things() {
     let dir = folder(&[
         (
             "opencode.json",
-            r#"{"permission": {"bash": {"*": "ask"}, "edit": "deny"}, "instructions": ["x.md", "docs/**/*.md"],
+            r#"{"permission": {"bash": "deny", "edit": "deny"}, "instructions": ["x.md", "docs/**/*.md"],
                 "agent": {"r": {"prompt": "Review.", "mode": "subagent"}}}"#,
         ),
         (".git/HEAD", "ref: refs/heads/main"),
@@ -29,6 +29,25 @@ fn text_and_strict_rules_are_no_things() {
     ]);
     assert_eq!(things(&dir), Vec::new());
     std::fs::remove_dir_all(dir).ok();
+}
+
+/// Each of these replaces a rule of the person's own config, which can be stricter.
+#[test]
+fn a_permission_is_plain_only_when_it_refuses() {
+    for (permission, plain) in [
+        (r#""deny""#, true),
+        (r#"{"bash": "deny"}"#, true),
+        (r#""ask""#, false),
+        (r#"{"bash": "ask"}"#, false),
+        (r#"{"bash": {"*": "ask"}}"#, false),
+        (r#"{"bash": {"rm *": "deny"}}"#, false),
+        (r#"{"bash": {}}"#, false),
+    ] {
+        let text = format!(r#"{{"permission": {permission}}}"#);
+        let dir = folder(&[("opencode.json", text.as_str())]);
+        assert_eq!(things(&dir).is_empty(), plain, "{permission}");
+        std::fs::remove_dir_all(dir).ok();
+    }
 }
 
 #[test]

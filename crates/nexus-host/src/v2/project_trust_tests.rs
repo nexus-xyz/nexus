@@ -223,6 +223,37 @@ async fn another_copy_says_that_it_is_unconfirmed_until_the_person_answers_there
     );
 }
 
+/// `npm run x` can run something else in each folder, so the yes of another copy does not show as one here.
+#[tokio::test]
+async fn a_command_that_runs_other_files_is_new_in_another_copy() {
+    let (one, two) = (
+        tempfile::tempdir().expect("a folder"),
+        tempfile::tempdir().expect("a folder"),
+    );
+    for copy in [&one, &two] {
+        write(copy.path(), ".git/HEAD", "ref: refs/heads/main");
+        let remote = "[remote \"origin\"]\n\turl = http://github.invalid/acme/app\n";
+        write(copy.path(), ".git/config", remote);
+        write(copy.path(), ".claude/settings.json", hook("npm run x"));
+    }
+    let (server, first) = service(one.path(), true).await;
+    let second = server.api.workbench().add_project(two.path()).expect("a project").id;
+    let id = thing(&get(&server, json!({"project": first})).await, "npm run x")["id"].clone();
+    let allow = async |project: &str| {
+        let args = json!({"project": project, "allow": [id]});
+        let said = call(&server, Peer::Local, "answerProjectTrust", args).await;
+        thing(&said.expect("kept"), "npm run x")["allowed"].clone()
+    };
+    assert_eq!(allow(&first).await, json!(true));
+    let asked = get(&server, json!({"project": second})).await;
+    assert_eq!(thing(&asked, "npm run x")["allowed"], Value::Null);
+    assert_eq!(
+        allow(&second).await,
+        json!(true),
+        "the person allowed it in this folder"
+    );
+}
+
 /// Another device of the person's, through Gateway, trusts nothing on this computer: over no protocol, for no project.
 #[tokio::test]
 async fn only_an_app_on_the_computer_trusts_its_projects() {

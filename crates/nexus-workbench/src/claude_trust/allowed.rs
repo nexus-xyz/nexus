@@ -9,6 +9,10 @@
 //!   in nothing.
 //! - It is on the repository's main branch, as the remote itself says it ([`super::main_branch`]).
 //!
+//! A folder can claim to be a copy. So while nothing shows that it is one ([`Workbench::confirmed_trust`]), a yes from
+//! elsewhere counts there only for a thing whose id covers all that it runs ([`Thing::covered`]). The rest waits for the
+//! person, or for the proof.
+//!
 //! A thing the person keeps off stays off, and does not ask again. What cannot be read has no id, so nothing allows it.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,6 +89,17 @@ pub(super) fn adopt(store: &Store, repository: &Repository, root: &Path, copies:
     store.set_adopted(root)
 }
 
+/// The answers that count for `things` of the project's folder, which is `confirmed` as a copy of `repository` or not.
+pub(crate) fn that_count(store: &Store, repository: &Repository, confirmed: bool, things: &[Thing]) -> Result<Answers> {
+    let mut answers = store.trust_answers(repository)?;
+    if !confirmed {
+        let here = store.things_allowed_here(repository)?;
+        let covered = |id: &String| things.iter().any(|thing| thing.id == *id && thing.covered);
+        answers.retain(|id, allowed| !*allowed || here.contains(id) || covered(id));
+    }
+    Ok(answers)
+}
+
 /// The answers for a session of `agent` in `folder` of a trusted `project`. With `ask_remote`, a thing nobody answered
 /// is looked for on the repository's main branch, which takes some seconds: not on the async threads.
 pub(crate) fn answers(
@@ -97,6 +112,8 @@ pub(crate) fn answers(
     let root = Path::new(&project.path);
     let repository = Repository::of(root);
     let scope = workbench.config().scope;
+    let things = things_of(agent, root, folder);
+    let confirmed = workbench.confirmed_trust(&project.id)? == Some(true);
     let (known, proves) = {
         let store = workbench.store();
         // A yes from before this list, also when there is nothing to take in: what comes later is new.
@@ -104,12 +121,13 @@ pub(crate) fn answers(
             adopt(&store, &repository, root, Copies::This)?;
         }
         (
-            store.trust_answers(&repository)?,
+            that_count(&store, &repository, confirmed, &things)?,
             store.remote_trusted(&repository, &scope)?,
         )
     };
-    let things = things_of(agent, root, folder);
-    let new: Vec<&Thing> = things.iter().filter(|thing| !known.contains_key(&thing.id)).collect();
+    // What the main branch runs says nothing about the other files of a folder that is not confirmed.
+    let new = things.iter().filter(|thing| thing.is_new(&known));
+    let new: Vec<&Thing> = new.filter(|thing| confirmed || thing.covered).collect();
     if new.is_empty() || !ask_remote || !proves {
         return Ok(known);
     }
@@ -120,7 +138,7 @@ pub(crate) fn answers(
     let new = new.iter().map(|thing| thing.id.as_str());
     let store = workbench.store();
     store.answer_things(&repository, new.filter(|id| on_main.contains(*id)), true)?;
-    store.trust_answers(&repository)
+    that_count(&store, &repository, confirmed, &things)
 }
 
 /// The rules of an "Always allow in this project" that a person is about to pick. Claude Code writes them into the

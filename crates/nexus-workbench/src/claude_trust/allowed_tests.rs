@@ -233,6 +233,46 @@ mod copies {
         assert_eq!(workbench.confirmed_trust(&app.id), Ok(Some(false)));
     }
 
+    /// `npm run x` runs what the folder's own `package.json` says, and its id does not say that.
+    #[test]
+    fn a_command_that_runs_other_files_needs_a_yes_or_a_proof_for_its_folder() {
+        let workbench = workbench();
+        let app = clone(&workbench, "acme/app", Some("npm run x"));
+        workbench.set_claude_trust(&app.id, true).expect("yes");
+        assert_eq!(off(&workbench, &app), Vec::<String>::new());
+        let copy = |command| clone(&workbench, "acme/app", Some(command));
+
+        let answered = copy("npm run x");
+        assert_eq!(off(&workbench, &answered), ["npm run x"]);
+        assert_eq!(off(&workbench, &answered), ["npm run x"], "the second start too");
+        workbench.set_claude_trust(&answered.id, true).expect("yes");
+        assert_eq!(off(&workbench, &answered), Vec::<String>::new());
+
+        let proven = copy("npm run x");
+        assert_eq!(off(&workbench, &proven), ["npm run x"]);
+        let root = Path::new(&proven.path);
+        workbench
+            .store()
+            .set_proven(root, "github.com/acme/app")
+            .expect("saved");
+        assert_eq!(off(&workbench, &proven), Vec::<String>::new());
+
+        // One that runs nothing else is the same in every copy.
+        let echo = HOOK.replace("./x.sh", "echo done");
+        std::fs::write(Path::new(&app.path).join(".claude/settings.json"), echo).expect("written");
+        workbench.set_claude_trust(&app.id, true).expect("yes");
+        assert_eq!(off(&workbench, &copy("echo done")), Vec::<String>::new());
+
+        // A "keep off" holds in every copy.
+        let store = workbench.store();
+        let thing = things_of(SessionAgent::Claude, root, root).remove(0).id;
+        store
+            .answer_things(&Repository::of(app.path.as_ref()), [thing.as_str()], false)
+            .expect("saved");
+        drop(store);
+        assert_eq!(off(&workbench, &answered), ["npm run x"]);
+    }
+
     #[test]
     fn a_picked_folder_takes_in_its_own_things_for_itself_only() {
         let workbench = workbench();

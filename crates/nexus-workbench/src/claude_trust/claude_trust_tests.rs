@@ -104,7 +104,7 @@ fn asks_only_when_something_would_run_by_itself() {
         vec![(".mcp.json", r#"{"mcpServers": {}}"#)],
         vec![(
             ".claude/settings.json",
-            r#"{"permissions": {"deny": ["Read(.env)"], "ask": ["Bash"], "defaultMode": "plan"}}"#,
+            r#"{"permissions": {"deny": ["Read(.env)"], "ask": ["Bash"]}}"#,
         )],
         vec![
             (".claude/skills/release/SKILL.md", "---\nname: release\n---\nShip it."),
@@ -132,6 +132,11 @@ fn asks_only_when_something_would_run_by_itself() {
                 ".claude/settings.json",
                 r#"{"permissions": {"defaultMode": "bypassPermissions"}}"#,
             )],
+            "1 pre-approved command",
+        ),
+        // The person's own start mode can be stricter.
+        (
+            vec![(".claude/settings.json", r#"{"permissions": {"defaultMode": "plan"}}"#)],
             "1 pre-approved command",
         ),
         (

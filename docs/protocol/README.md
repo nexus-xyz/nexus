@@ -200,6 +200,8 @@ Local engine:
     `allow` and `keepOff` name single things. Send only ids that the person saw.
   - `unconfirmed` says that the yes comes from another copy or from the organization, not from this folder.
     The project's text loads, but its sessions start no other sessions. An answer with `trusted: true` confirms it.
+    Until then, a command that can run other files of the project has no `allowed` here, even if another copy has a yes
+    for it. `trusted: true` also makes the other copies' answers count here.
   - An `id` names exact content. If one is not in the folder any more, the engine keeps nothing and answers
     `invalid_request` with the argument's name. Read again, and ask again.
   - Name a `session` to look in its folder: a worktree or a branch can have something new.

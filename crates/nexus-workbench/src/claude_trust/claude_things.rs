@@ -77,9 +77,6 @@ const PLAIN_FIELDS: [&str; 22] = [
     "version",
 ];
 
-/// The start modes that ask as much as the usual one, or more.
-const STRICT_MODES: [&str; 2] = ["default", "plan"];
-
 /// Each folder Claude Code reads for a session in one folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Places {
@@ -497,8 +494,10 @@ fn permissions(rules: Map<String, Value>, source: &Source, keep: &mut Keep) -> M
     for (key, value) in rules {
         let name = format!("permissions.{key}");
         let strict = match (key.as_str(), &value) {
-            ("deny" | "ask", _) | ("disableBypassPermissionsMode", _) => true,
-            ("defaultMode", mode) => mode.as_str().is_some_and(|mode| STRICT_MODES.contains(&mode)),
+            // They add up with the person's own, and a deny wins over an ask, wherever each one is.
+            ("deny" | "ask", Value::Array(_)) => true,
+            // Any other value would replace the person's own, and so would each `defaultMode`.
+            ("disableBypassPermissionsMode", value) => value == "disable",
             _ => !filled(&value),
         };
         let value = match (key.as_str(), value) {

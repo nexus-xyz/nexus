@@ -1,6 +1,7 @@
 //! What a project's settings turn on by itself, one [`Thing`] each: a hook, a server, a rule that lets something run
-//! unasked. Text is no thing: skills, subagents, slash commands, instructions, ask and deny rules only tell the agent
-//! something or hold it back.
+//! unasked. Text is no thing: skills, subagents, slash commands, instructions and deny rules only tell the agent
+//! something or hold it back. An ask rule is no thing where it cannot replace a deny of the person's own: in Claude Code,
+//! not in OpenCode.
 //!
 //! One walk serves two readers, so that they cannot disagree: the list of things, and a copy of the settings that leaves
 //! some of them out. The walk shows each thing to `keep`; a thing it refuses is left out.
@@ -10,7 +11,8 @@
 //!
 //! A thing's id says exactly what runs: its kind, its text, and the content of each file of the project that the text
 //! names (`./setup.sh`, [`super::followed`]). It does not follow such a file further: a script that calls another one, or
-//! `npm run x`, keeps its id when that other file changes.
+//! `npm run x`, keeps its id when that other file changes. So such a thing needs a yes for its own folder
+//! ([`super::allowed`]).
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -53,6 +55,9 @@ pub struct Thing {
     pub file: String,
     /// The files of the project that `text` names, from the folder it runs in.
     pub names: Vec<String>,
+    /// Whether the id covers all that runs ([`followed::covers_all`]). If not, the same id can run something else in
+    /// another folder.
+    pub covered: bool,
 }
 
 impl Thing {
@@ -123,6 +128,7 @@ impl<'a> Source<'a> {
             text: readable(text),
             file: readable(&self.file),
             names: names.into_iter().collect(),
+            covered: followed::covers_all(kind, exact),
         }
     }
 
@@ -134,6 +140,7 @@ impl<'a> Source<'a> {
             text: "Nexus cannot read this file or folder".into(),
             file: readable(&self.file),
             names: Vec::new(),
+            covered: false,
         }
     }
 

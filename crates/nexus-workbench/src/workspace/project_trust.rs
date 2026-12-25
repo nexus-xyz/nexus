@@ -129,8 +129,12 @@ fn trust_of(workbench: &Workbench, asked: &Asked, ask_remote: bool) -> Found<Pro
         take_in(workbench, asked, ask_remote)?;
     }
     let repository = Repository::of(Path::new(&asked.project.path));
-    let known = workbench.store().trust_answers(&repository).map_err(Problem::failed)?;
     let found = found(asked);
+    let confirmed = workbench.confirmed_trust(id).map_err(Problem::failed)? == Some(true);
+    let known = {
+        let things: Vec<Thing> = found.iter().map(|(_, thing)| thing.clone()).collect();
+        allowed::that_count(&workbench.store(), &repository, confirmed, &things).map_err(Problem::failed)?
+    };
     let mut all_or_nothing: Vec<String> = found
         .iter()
         .filter(|(agent, _)| !leaves_out_one(*agent))
@@ -143,7 +147,7 @@ fn trust_of(workbench: &Workbench, asked: &Asked, ask_remote: bool) -> Found<Pro
     Ok(ProjectTrust {
         project: id.clone(),
         by_organization: trusted == Some(true) && said.is_none(),
-        unconfirmed: trusted == Some(true) && workbench.confirmed_trust(id).map_err(Problem::failed)?.is_none(),
+        unconfirmed: trusted == Some(true) && !confirmed,
         state,
         things,
         more: u32::try_from(more).unwrap_or(u32::MAX),
