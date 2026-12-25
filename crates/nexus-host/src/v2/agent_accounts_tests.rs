@@ -349,7 +349,7 @@ fn the_person_picks_where_sessions_start_and_signs_out() {
             "{now}"
         );
         {
-            let settings = kept.0.lock().expect("settings");
+            let settings = kept.load();
             assert_eq!(settings.codex_account.as_ref(), Some(&ben));
             assert_eq!(settings.rotate_codex_accounts, Some(true));
             assert_eq!(settings.claude_account, None, "the other agent's stay");
@@ -370,7 +370,7 @@ fn the_person_picks_where_sessions_start_and_signs_out() {
         let now = codex_now(&mut host).await;
         assert_eq!(now["accounts"].as_array().map(Vec::len), Some(1), "{now}");
         assert_eq!(now["accounts"][0]["starts"], true);
-        assert_eq!(kept.0.lock().expect("settings").codex_account, None);
+        assert_eq!(kept.load().codex_account, None);
     });
 }
 
@@ -428,5 +428,39 @@ fn an_app_through_gateway_changes_no_account_on_a_persons_computer() {
         }
         let played = codex.0.lock().expect("the stand-in");
         assert!(played.logins.is_empty() && played.signed_out.is_empty());
+    });
+}
+
+/// `moveSession` and the call that moves a session say the same of each agent. An app through Gateway changes no
+/// account, but it configures sessions.
+#[test]
+fn an_agent_can_move_a_session_when_the_call_that_moves_one_takes_it() {
+    on_a_still_clock(async {
+        let mut host = service().await;
+        let sessions = ["claude", "codex"].map(|agent| {
+            json!({"events": [], "row": {"id": agent, "title": agent, "parent": null, "agent": agent,
+                "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z",
+                "details": {"provider": format!("subscription:{agent}")}}})
+        });
+        let setup = serde_json::from_value(json!({"sessions": sessions})).expect("a setup");
+        host.setup(&setup).await;
+        let codex = Codex::default();
+        codex.0.lock().expect("the stand-in").claude = true;
+        codex.says(vec![plan(None, "ana@example.com", &[4.0])]);
+        codex.moves_in(&mut host);
+        joins(&mut host, Peer::Relayed).await;
+        call(&mut host, "watchAgents", json!({})).await;
+        let agents = agents(&mut host).await;
+
+        for (agent, moves) in [("claude", true), ("codex", false)] {
+            let can = named(&agents, agent)["can"].as_array().cloned().unwrap_or_default();
+            assert_eq!(can.contains(&json!("moveSession")), moves, "{agent}: {can:?}");
+            let args = json!({"session": agent, "account": "", "idempotencyKey": format!("k-{agent}")});
+            let mut answer = call(&mut host, "configureSession", args).await;
+            while answer["event"].is_string() {
+                answer = frame(&mut host).await;
+            }
+            assert_eq!(answer["ok"].is_object(), moves, "{agent}: {answer}");
+        }
     });
 }

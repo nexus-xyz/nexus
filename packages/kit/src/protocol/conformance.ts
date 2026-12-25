@@ -72,6 +72,12 @@ export interface SetupTerminal {
   agentInputs?: string[];
 }
 
+/** A schedule and its prompt. */
+export interface SetupSchedule {
+  schedule: JsonObject;
+  prompt: string;
+}
+
 export interface Setup {
   token?: string;
   tokenExpiresMs?: number;
@@ -85,8 +91,12 @@ export interface Setup {
   projects?: JsonObject[];
   /** The person's cloud machines. */
   machines?: JsonObject[];
+  /** The schedules of the engine's computer, for a fake: a real engine makes its own. */
+  schedules?: SetupSchedule[];
   /** The agents of the server. */
   agents?: JsonObject[];
+  /** The notes that agents saved on the computer, oldest first. Absent: shared memory was never on. */
+  notes?: { text: string; place: JsonObject }[];
   start?: SetupStart;
   /** The server is a computer's engine that opened the connection itself. The scenario is Gateway. */
   connectsOut?: boolean;

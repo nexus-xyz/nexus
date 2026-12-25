@@ -150,6 +150,7 @@ impl Workbench {
                     WbEvent::Error {
                         text: "Nexus could not retry the turn.".into(),
                         detail: Some(error.to_string()),
+                        code: None,
                     },
                 );
             }

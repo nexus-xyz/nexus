@@ -16,11 +16,13 @@
 //! - [`session_sync`]: the server as a trusted device, and its sessions synced, encrypted, through Gateway.
 //!   [`local_sync`]: the desktop app's service syncs as the app's computer.
 //! - [`in_app`]: the core protocol for an app that runs the workbench itself, with no socket.
+//! - [`custom_agents`]: a person's own agent programs, which run on their own computer only.
 //! - [`local`]: the same host as the desktop app's own background service on this computer, so its agents keep
 //!   running when the app quits. [`app_relay`]: its agents' built-in Nexus server and the app's socket.
 
 pub mod agent_context;
 pub mod agent_files;
+pub mod agent_sandbox;
 mod alone;
 pub mod app_relay;
 mod child_gateway;
@@ -29,6 +31,8 @@ pub mod cloud;
 pub mod cloud_browser;
 pub mod cloud_history;
 pub mod cloud_tools;
+pub mod custom_agents;
+mod engine_settings;
 pub mod files;
 pub mod gateway;
 pub mod git_push;
@@ -43,7 +47,10 @@ pub mod memory_queue;
 pub mod one_host;
 pub mod outputs;
 pub mod own_account;
+mod own_mcp;
+mod own_plans;
 mod owner_key;
+mod person_sandbox;
 pub mod personal_files;
 mod plan_accounts;
 mod project_memory;
@@ -55,6 +62,7 @@ pub mod remote_control;
 mod saved_mcp;
 mod secrets;
 pub mod server;
+mod server_agents;
 /// The boot service: a systemd unit or a launchd agent.
 #[cfg(unix)]
 pub mod service;
@@ -67,6 +75,7 @@ mod subsession_settings;
 mod test_http;
 pub mod typed_input;
 mod v2;
+mod worktree_sweep;
 
 use nexus_task::SpawnBoxed;
 use std::path::PathBuf;
@@ -162,6 +171,7 @@ fn subsession_config(mode: &Mode, from_app: Option<nexus_workbench::Subsessions>
         Mode::Local(_) => from_app.unwrap_or_default(),
         Mode::Server => nexus_workbench::Subsessions {
             limits: SERVER_LIMITS,
+            agents: server_agents::subsessions(Default::default()),
             ..Default::default()
         },
     };
@@ -204,11 +214,36 @@ fn build_host(
     host
 }
 
+/// How long the service waits for the agents of the person's own to end, before it kills them.
+const CUSTOM_AGENTS_END: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The agents of the person's own, on the computers where they run today. A server and a cloud machine have none.
+fn own_agents(
+    host: &Arc<HeadlessHost>,
+    hub: &Hub,
+    paths: &Paths,
+    home: &std::path::Path,
+) -> Option<Arc<custom_agents::service::ServiceAgents>> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    custom_agents::service::install_launch(&paths.dir);
+    let allowed = Arc::new(nexus_desktop_core::local_acp::allowed_policy);
+    let agents =
+        custom_agents::service::ServiceAgents::new(host, hub.clone(), paths.dir.clone(), home.to_path_buf(), allowed);
+    host.set_custom_agents(agents.clone());
+    Some(agents)
+}
+
 /// One heartbeat: a wake's fresh token first, so the next launch and upload use it, then the beat itself.
 async fn beat_once(host: &HeadlessHost, server: &Server, sources: &cloud::Sources) {
     host.reload_credentials();
     cloud::beat(server, sources).await;
 }
+
+/// Where a local engine keeps requested secrets in its data folder, when the agent sandbox is off.
+pub(crate) const SERVICE_SECRETS: &str = "service-secret-files";
 
 // Select the locked store before workbench recovery can launch an agent, even without an app socket.
 fn secret_file_location(
@@ -219,7 +254,7 @@ fn secret_file_location(
     match mode {
         Mode::Local(_) => {
             let folder = desktop(data);
-            let base = folder.unwrap_or_else(|| data.join("service-secret-files"));
+            let base = folder.unwrap_or_else(|| data.join(SERVICE_SECRETS));
             nexus_workbench::secret_files::clear_files(&base);
             app_relay::FileLocation::Desktop(base)
         }
@@ -469,11 +504,25 @@ pub async fn serve_locked(
     });
     let api = Api::open(store, host.clone(), config, machine.clone())?;
     let workbench = api.workbench().clone();
+    let custom_agents = local.as_ref().and_then(|_| own_agents(&host, &hub, &paths, &home));
+    let follows_sign_in = custom_agents
+        .as_ref()
+        .map(|agents| nexus_task::spawn(agents.clone().follow_sign_in(workbench.clone())));
     // The app's service runs the app's hooks, which only the app's binary hands it. A server runs none: the
     // app that is connected to it runs them, on the person's computer.
     if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
         workbench.set_hooks(source);
     }
+    // The settings the person's apps share. The folders of the command line win until one of the apps changes them.
+    if let (Some(options), Some(file)) = (local.as_ref(), local::settings()) {
+        let settings = engine_settings::EngineSettings::new(file.clone(), home.clone());
+        settings.start(&workbench, options);
+        host.set_settings(settings);
+        if let Some(vault) = local::secrets() {
+            host.set_own_servers(own_mcp::OwnServers::new(file.clone(), vault.clone()));
+        }
+    }
+    let plans = local.as_ref().and_then(|_| own_plans::follow(workbench.clone()));
     // The person's own shells, which no agent sees.
     let shells = {
         let machine = machine.clone();
@@ -585,7 +634,7 @@ pub async fn serve_locked(
             if local.is_some()
                 && let Some(relay) = &relay
             {
-                if let Some(settings) = local::watch_settings() {
+                if let Some(settings) = local::settings().cloned() {
                     let path = {
                         let machine = machine.clone();
                         move || nexus_workbench::api::Machine::tool_path(machine.as_ref())
@@ -608,7 +657,8 @@ pub async fn serve_locked(
                         .with_local_memory(local.is_some())
                         .with_memory_copy(on_cloud.then(|| paths.memory_copy()))
                         // A server or a cloud machine keeps Settings' MCP servers across a restart or a wake.
-                        .with_saved_servers(local.is_none().then(|| paths.mcp_servers())),
+                        .with_saved_servers(local.is_none().then(|| paths.mcp_servers()))
+                        .with_own_servers(host.own_servers().cloned()),
                 );
             }
             relay
@@ -711,6 +761,9 @@ pub async fn serve_locked(
         let server = server.clone();
         let signed_in = local.is_none();
         let shells = shells.clone();
+        // A server and a cloud machine sweep when the app asks.
+        let settings = local.as_ref().and_then(|_| local::settings().cloned());
+        let sweeps = worktree_sweep::run(server.api.clone(), hub.clone(), settings);
         async move {
             // The app's service ends them once the app has signed it in (`Server::sign_in`).
             if signed_in {
@@ -737,7 +790,7 @@ pub async fn serve_locked(
                     workbench.run_schedules(now).await;
                 }
             };
-            tokio::join!(ticks, workbench.delete_copies_until_shutdown());
+            tokio::join!(ticks, workbench.delete_copies_until_shutdown(), sweeps);
         }
     });
 
@@ -877,6 +930,9 @@ pub async fn serve_locked(
     let _ = stop.wait_for(|stopped| *stopped).await;
     let _ = accept.await;
     upkeep.abort();
+    if let Some(plans) = plans {
+        plans.abort();
+    }
     if let Some(own_account) = own_account {
         own_account.abort();
     }
@@ -907,6 +963,12 @@ pub async fn serve_locked(
     }
     if let Some(idle) = idle {
         idle.abort();
+    }
+    if let Some(follows_sign_in) = follows_sign_in {
+        follows_sign_in.abort();
+    }
+    if let Some(agents) = custom_agents {
+        agents.shutdown(&workbench, CUSTOM_AGENTS_END).await;
     }
     // The sessions it cuts say what happened: on a cloud machine the machine stopped (it sleeps or restarts), not Nexus.
     if on_cloud {
@@ -1026,6 +1088,9 @@ mod tests {
             reviews: None,
             idle_exit: local::IDLE_EXIT,
             app_program: None,
+            settings: None,
+            closed: Vec::new(),
+            secret_service: false,
         });
         let app = build_host(
             &local,
@@ -1054,6 +1119,9 @@ mod tests {
             reviews: None,
             idle_exit: local::IDLE_EXIT,
             app_program: None,
+            settings: None,
+            closed: Vec::new(),
+            secret_service: false,
         });
         let (plain, lock) = service_auth(&mode, &mut paths, |_| Ok(None))
             .await
@@ -1145,6 +1213,9 @@ mod tests {
             reviews: None,
             idle_exit: local::IDLE_EXIT,
             app_program: None,
+            settings: None,
+            closed: Vec::new(),
+            secret_service: false,
         });
         assert_eq!(
             subsession_config(&local, None).orchestration,
@@ -1172,6 +1243,6 @@ mod tests {
         assert!(server.subsessions);
         assert_eq!(server.orchestration, SERVER_LIMITS);
         assert_eq!(server.watch_notice_limit, nexus_workbench::WatchNoticeLimit::UNLIMITED);
-        assert_eq!(server.subsession_agents, nexus_workbench::SubsessionAgents::default());
+        assert_eq!(server.subsession_agents, server_agents::subsessions(Default::default()));
     }
 }

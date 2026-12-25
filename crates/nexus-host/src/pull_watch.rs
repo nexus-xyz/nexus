@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use nexus_desktop_core::notify::Notifier;
 use nexus_desktop_core::settings::Settings;
+use nexus_desktop_core::settings_file::SettingsFile;
 use nexus_protocol::pull_requests::WatchChange;
 use nexus_pull_requests::pull_request::PullRequestStatus;
 use nexus_pull_requests::watch::{self, News, PullWatch, Shell, Watches};
@@ -35,13 +36,6 @@ use crate::server::Hub;
 /// How long after the last app left the first look at the sessions waits: the app may be restarting, and at the
 /// service's start the workbench first ends the sessions the last run left open.
 const FIRST_LOOK_AFTER: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 15_000 });
-
-/// The app's settings, as its binary gives them to the service. A change keeps every other value in the file,
-/// those of a newer app too.
-pub trait WatchSettings: Send + Sync {
-    fn load(&self) -> Settings;
-    fn update(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<Settings, String>;
-}
 
 /// One time with no app connected, and its watches. Over, it stays over: a task of its own that still reads finds no
 /// workbench, tells nobody and ends.
@@ -110,7 +104,7 @@ pub(crate) struct PullRequests {
     pub board: Arc<Board>,
     shell: Mutex<Option<ServiceShell>>,
     hub: Hub,
-    settings: Arc<dyn WatchSettings>,
+    settings: SettingsFile,
     path: Arc<dyn Fn() -> String + Send + Sync>,
     runtime: tokio::runtime::Handle,
     /// None once the service stops.
@@ -127,7 +121,7 @@ impl PullRequests {
     pub fn start(
         workbench: Workbench,
         hub: Hub,
-        settings: Arc<dyn WatchSettings>,
+        settings: SettingsFile,
         path: impl Fn() -> String + Send + Sync + 'static,
     ) -> Arc<PullRequests> {
         let pulls = Arc::new(PullRequests {
@@ -256,7 +250,7 @@ struct ServiceShell {
     shift: Arc<Shift>,
     board: Arc<Board>,
     hub: Hub,
-    settings: Arc<dyn WatchSettings>,
+    settings: SettingsFile,
     path: Arc<dyn Fn() -> String + Send + Sync>,
     runtime: tokio::runtime::Handle,
     workbench: Workbench,
@@ -306,12 +300,11 @@ impl Shell for ServiceShell {
         if !self.on() {
             return Err("The Nexus app is open: it changes its own settings.".into());
         }
-        let mut change = Some(change);
-        self.settings.update(&mut |settings| {
-            if let Some(change) = change.take() {
-                change(settings);
-            }
-        })
+        let saved = self.settings.change(|settings| {
+            change(settings);
+            Ok(())
+        });
+        saved.map(|(settings, ())| settings)
     }
 
     /// None as soon as an app connects: every change to a session goes through it.

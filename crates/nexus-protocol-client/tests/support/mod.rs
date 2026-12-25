@@ -15,7 +15,9 @@ use nexus_protocol::conformance::{AsyncTarget, Need, Received, Scenario, Setup, 
 use nexus_protocol::machines::MachinesChanged;
 use nexus_protocol::projects::ProjectsChanged;
 use nexus_protocol::pull_requests::PullRequestPush;
+use nexus_protocol::schedules::SchedulesChanged;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged, SubscriptionEnded};
+use nexus_protocol::shared_memory::SharedMemoryChanged;
 use nexus_protocol::terminals::{TerminalPush, TerminalsChanged};
 use nexus_protocol::wire::{Bytes, Seq};
 use nexus_protocol::workspace::SessionChanges;
@@ -87,6 +89,8 @@ enum Watching {
     Projects(Watch<ProjectsChanged>),
     PullRequests(Watch<PullRequestPush>),
     Terminals(Watch<TerminalsChanged>),
+    Schedules(Watch<SchedulesChanged>),
+    SharedMemory(Watch<SharedMemoryChanged>),
     Terminal(Watch<TerminalPush>),
 }
 
@@ -132,6 +136,8 @@ impl Watching {
                     PullRequestPush::News(news) => ("pullRequestNews", json!(news)),
                 }))
             }),
+            Watching::Schedules(watch) => list(watch, "schedulesChanged", cx),
+            Watching::SharedMemory(watch) => list(watch, "sharedMemoryChanged", cx),
             Watching::Terminal(watch) => watch.poll_next_unpin(cx).map(|item| {
                 Some(named(item?, |push| match push {
                     TerminalPush::Output(output) => ("terminalOutput", json!(output)),
@@ -298,6 +304,10 @@ impl<T: Transport> ClientTarget<T> {
         let mut frame = self.take_held("a hello", |frame| frame.get("hello").is_some());
         // The client speaks one version. The scenario that asks for another is about the server's answer.
         frame["hello"]["protocol"] = hello["protocol"].clone();
+        // It names no feature either. The server answers some calls only to an app that names theirs.
+        if let Some(features) = hello.get("features") {
+            frame["hello"]["features"] = features.clone();
+        }
         self.outbox.push_back(frame.to_string());
     }
 
@@ -344,6 +354,8 @@ impl<T: Transport> ClientTarget<T> {
                         }
                         "watchProjects" => Watching::Projects(running.client.watch_projects()),
                         "watchPullRequests" => Watching::PullRequests(running.client.watch_pull_requests()),
+                        "watchSchedules" => Watching::Schedules(running.client.watch_schedules()),
+                        "watchSharedMemory" => Watching::SharedMemory(running.client.watch_shared_memory()),
                         other => panic!("the client has no {other}"),
                     };
                     running.subscriptions.push(Subscription {

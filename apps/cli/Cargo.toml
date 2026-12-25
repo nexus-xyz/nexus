@@ -72,7 +72,7 @@ nexus-agent-memory.workspace = true
 nexus-workbench = { workspace = true, features = ["memory-mcp", "opencode"] }
 # `nexus sessions` with no desktop app: the engine that runs the sessions, and how to start and reach it
 # (src/sessions_engine.rs).
-nexus-host = { path = "../../crates/nexus-host" }
+nexus-host = { path = "../../crates/nexus-host", default-features = false }
 nexus-remote = { path = "../../crates/nexus-remote" }
 # `nexus agy` reads its calls' token counts from agy's conversation file (src/antigravity_usage.rs). nexus-workbench's
 # range and features, so the lock keeps the one rusqlite it already has.
