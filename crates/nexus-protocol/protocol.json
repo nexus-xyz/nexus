@@ -7078,6 +7078,16 @@
           "type": "boolean",
           "description": "Nexus on the machine is connected to the server now."
         },
+        "features": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/Feature"
+          },
+          "description": "The features of the server's hello that work for the sessions on it. A machine with an older Nexus can lack some.\nAbsent: not known, so go by the hello."
+        },
         "session": {
           "type": [
             "string",

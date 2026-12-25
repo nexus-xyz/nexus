@@ -1401,6 +1401,11 @@ export type Machine = {
   state: MachineState;
   /** Nexus on the machine is connected to the server now. */
   online: boolean;
+  /**
+   * The features of the server's hello that work for the sessions on it. A machine with an older Nexus can lack some.
+   * Absent: not known, so go by the hello.
+   */
+  features?: Feature[] | null;
   /** The session it was made for. Absent for a server. */
   session?: string | null;
   /** A bot uses it. Show it as the bot's: the person sends it nothing. */
