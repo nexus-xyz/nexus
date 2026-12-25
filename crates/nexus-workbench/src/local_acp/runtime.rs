@@ -189,6 +189,16 @@ impl Control {
         self.shown.waits(turn)
     }
 
+    /// The seqs of the events that opened the prompts that wait, oldest first.
+    pub(crate) fn prompts(&self) -> Vec<i64> {
+        self.shown.marks().prompts()
+    }
+
+    /// The turn under way. The outer None: this process started or ended no turn yet.
+    pub(crate) fn turn(&self) -> Option<Option<nexus_protocol::turns::Turn>> {
+        self.shown.marks().turn()
+    }
+
     pub(crate) fn texts(&self) -> Vec<crate::stream_snapshot::Message> {
         self.shown.texts()
     }

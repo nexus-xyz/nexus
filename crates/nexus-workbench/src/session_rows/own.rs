@@ -11,6 +11,7 @@ use nexus_protocol::turns::{OpenPrompt, Turn};
 use super::{Around, PageError, PageSize, current_turn, last_turn, read_page, row, shows};
 use crate::event::ThreadSummary;
 use crate::local_acp::{History, summary};
+use crate::session_log::Log;
 use crate::store::custom::{CustomThread, HistoryScope};
 use crate::store::{Store, ThreadRecord};
 use crate::{Result, Workbench, open_prompts};
@@ -94,9 +95,17 @@ pub(crate) fn prompts(wb: &Workbench, store: &Store, scope: &HistoryScope, id: &
         return Ok(Vec::new());
     }
     // `true`: it has no "Always allow", as a session with a parent has none.
-    let mut prompts = open_prompts::read(&store.custom_log(scope, id)?, true)?;
+    let mut prompts = open_prompts::opened_at(&store.custom_log(scope, id)?, true, &process.prompts())?;
     prompts.retain(|prompt| open.contains(&prompt.request_id));
     Ok(prompts)
+}
+
+/// The turn under way in a session, if any.
+pub(crate) fn turn(wb: &Workbench, log: &impl Log, id: &str) -> Result<Option<Turn>> {
+    match wb.inner.custom_processes.of(id).and_then(|process| process.turn()) {
+        Some(turn) => Ok(turn),
+        None => current_turn(log),
+    }
 }
 
 impl History<'_> {
@@ -138,7 +147,7 @@ impl History<'_> {
             let Some(thread) = threads.find(|thread| thread.id == id) else {
                 return Ok(None);
             };
-            let turn: Option<Turn> = current_turn(&store.custom_log(&scope, id)?)?;
+            let turn = turn(self.0, &store.custom_log(&scope, id)?, id)?;
             Ok(Some((Found::read(self.0, store, &scope, thread, names)?, turn)))
         })?;
         Ok(found.map(|(mut found, turn)| GetSessionAnswer {

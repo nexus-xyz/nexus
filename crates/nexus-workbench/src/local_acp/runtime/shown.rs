@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::{
     Result,
     event::WbEvent,
+    session_marks::Marks,
     stream_snapshot::{self, Partial},
 };
 
@@ -45,6 +46,7 @@ struct Line {
 pub(super) struct Shown {
     line: Mutex<Line>,
     partial: Mutex<Partial>,
+    marks: Mutex<Marks>,
 }
 
 impl Shown {
@@ -54,6 +56,10 @@ impl Shown {
 
     fn partial(&self) -> MutexGuard<'_, Partial> {
         self.partial.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn marks(&self) -> MutexGuard<'_, Marks> {
+        self.marks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Lines `text` up with `send`. Its turn cannot start before it is in the line.
@@ -103,8 +109,8 @@ impl Shown {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Shown {
-    /// The log got `event`.
-    pub(super) fn saw(&self, event: &WbEvent) {
+    /// The log got `event` as its event `seq`.
+    pub(super) fn saw(&self, seq: i64, at: i64, event: &WbEvent) {
         match event {
             WbEvent::TurnStart { turn_id } => {
                 let mut line = self.line();
@@ -115,6 +121,7 @@ impl Shown {
             _ => {}
         }
         self.partial().event(event);
+        self.marks().event(seq, at, event);
     }
 
     /// The whole text so far of a message that streams.
@@ -129,5 +136,6 @@ impl Shown {
             ..Line::default()
         };
         *self.partial() = Partial::default();
+        *self.marks() = Marks::default();
     }
 }

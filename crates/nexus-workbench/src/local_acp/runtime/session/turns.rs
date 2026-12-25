@@ -73,9 +73,10 @@ impl<'a> Turns<'a> {
     }
 
     fn save(&self, event: &WbEvent, status: ThreadStatus) -> LiveResult<i64> {
+        let at = now_ms();
         self.wb
             .custom_acp_history()
-            .append_live_then(self.run, now_ms(), event, status, || self.shown.saw(event))
+            .append_live_then(self.run, at, event, status, |seq| self.shown.saw(seq, at, event))
     }
 
     /// `text` is all the agent wrote of the message so far.
@@ -131,14 +132,15 @@ impl<'a> Turns<'a> {
                 let id = Uuid::new_v4().to_string();
                 let driver_id = std::mem::replace(request_id, id.clone());
                 self.expire(driver_id.clone())?;
+                let at = now_ms();
                 let seq = self.wb.custom_acp_history().append_live_then(
                     self.run,
-                    now_ms(),
+                    at,
                     &event,
                     ThreadStatus::Approval,
-                    || {
+                    |seq| {
                         self.approvals.register(id.clone());
-                        self.shown.saw(&event);
+                        self.shown.saw(seq, at, &event);
                     },
                 )?;
                 self.pending.insert(driver_id, id);
@@ -239,6 +241,8 @@ impl<'a> Turns<'a> {
             .append_dispatched_approval(self.run, dispatched, self.status())
             .await?;
         self.dispatched = None;
+        // Without the store: a reader leaves the prompt out since `expire` above.
+        self.shown.saw(seq, now_ms(), &event);
         self.emit(LocalEvent::Recorded { seq, event });
         Ok(())
     }

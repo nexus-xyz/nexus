@@ -9,7 +9,7 @@ use crate::Workbench;
 use crate::local_acp::History;
 use crate::session_asks::Asks;
 use crate::session_log::Log as _;
-use crate::session_rows::{PageError, PageSize, current_turn, own::prompts, read_page};
+use crate::session_rows::{PageError, PageSize, own, read_page};
 
 enum Next {
     Events(Vec<StoredEvent>),
@@ -60,7 +60,7 @@ impl History<'_> {
                 return Ok(Ok(Next::Events(page.events)));
             }
             let live = match live {
-                true => Some((prompts(wb, store, &scope, id)?, current_turn(&log)?)),
+                true => Some((own::prompts(wb, store, &scope, id)?, own::turn(wb, &log, id)?)),
                 false => None,
             };
             let process = wb.inner.custom_processes.of(id);
