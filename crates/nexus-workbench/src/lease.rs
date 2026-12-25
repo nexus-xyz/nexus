@@ -573,7 +573,7 @@ impl Workbench {
     }
 
     /// The host was reserved for its replacement: the stop that comes now is an update's.
-    pub(crate) fn reserved_for_update(&self) -> bool {
+    pub fn stops_for_update(&self) -> bool {
         self.reserved()
             .is_some_and(|reserved| reserved.why == Reserve::Update && Instant::now() < reserved.until)
     }
