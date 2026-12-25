@@ -52,6 +52,9 @@ pub const DEFAULT_RUNS_PER_DAY: u32 = 12;
 pub const LATE_MS: i64 = 5 * 60_000;
 /// Why a schedule that moved to a local bot is not deleted here: its bot runs it now.
 pub const MOVED: &str = "It runs as a local bot now. Turn it off or delete it on the bot's page: deleting it here would leave the bot running.";
+/// Why a due run or a webhook's run does not start while another person is signed in ([`Schedule::kept_by`]).
+pub const WAITS_FOR_ITS_PERSON: &str =
+    "Waits for the sign-in of the person who turned it on. Save the schedule to run it on your account.";
 /// Why a schedule a newer Nexus wrote is not run or changed here ([`newer`]).
 pub const NEWER: &str =
     "A newer Nexus made this schedule. Update Nexus to run or change it. You can turn it off or delete it here.";
@@ -225,6 +228,10 @@ pub struct Schedule {
     /// When the person last turned it on, and where. None: never, or before Nexus kept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turned_on: Option<TurnedOn>,
+    /// The sign-in (its opaque fingerprint) of the person who last saved it or turned it on. One without takes the first
+    /// person who presses Run now. Its timed and webhook runs are for them alone ([`crate::work_owner`]). No view has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_by: Option<String>,
     /// What a timed run does while a run it started still works. Absent (saved before it had one): [`Overlap::Allow`],
     /// as it ran then.
     #[serde(default = "Overlap::saved_before")]
@@ -388,6 +395,7 @@ impl Schedule {
                 }),
                 _ => None,
             },
+            kept_by: previous.and_then(|previous| previous.kept_by.clone()),
             overlap: input.overlap,
             timeout_minutes: input.timeout_minutes,
             // A held run waits only while the schedule is on and still queues.
@@ -496,6 +504,23 @@ impl Schedule {
     /// local bot is off here because its bot runs it. One a newer Nexus wrote is not turned on here at all.
     pub fn waits_for_person(&self) -> bool {
         self.created_by.is_some() && !self.enabled && self.moved.is_none() && !self.newer
+    }
+
+    /// A run that is due waits for the schedule's person: the runs say so, one time. Whether that is new.
+    fn says_it_waits(&mut self, now: i64) -> bool {
+        let due = self.enabled && self.next_run_at.is_some_and(|at| at <= now);
+        let said = self.runs.first().and_then(|run| run.note.as_deref()) == Some(WAITS_FOR_ITS_PERSON);
+        if !due || said {
+            return false;
+        }
+        self.record(Run {
+            at: now,
+            trigger: Trigger::Time,
+            status: RunStatus::Skipped,
+            thread_id: None,
+            note: Some(WAITS_FOR_ITS_PERSON.into()),
+        });
+        true
     }
 
     /// Remembers a run, newest first.
@@ -633,13 +658,21 @@ impl Workbench {
         scheduled || store.scheduled_continues(&scope).is_ok_and(|due| !due.is_empty())
     }
 
-    fn schedule_view(&self, schedule: Schedule) -> ScheduleView {
+    fn schedule_view(&self, mut schedule: Schedule) -> ScheduleView {
+        schedule.kept_by = None;
         let webhook_url = schedule
             .webhook
             .then(|| self.trigger_port())
             .flatten()
             .map(|port| trigger::url(port, &schedule.id));
         ScheduleView { schedule, webhook_url }
+    }
+
+    /// Whether `schedule` starts no run by itself now: it is another person's ([`crate::work_owner::schedule_waits`]).
+    fn schedule_waits(&self, schedule: &Schedule) -> bool {
+        let last_run = schedule.runs.iter().max_by_key(|run| (run.thread_id.is_some(), run.at));
+        let last_run = last_run.and_then(|run| run.thread_id.as_deref());
+        crate::work_owner::schedule_waits(self, schedule.kept_by.as_deref(), last_run)
     }
 
     /// The schedule `id` in the signed-in organization, also one a newer Nexus wrote.
@@ -721,6 +754,9 @@ impl Workbench {
         if by_agent && let Some(previous) = &previous {
             approval::keep_approval(previous, &mut schedule, now, &Local);
         }
+        if !by_agent {
+            schedule.kept_by = self.inner.host.session_choice_identity();
+        }
         store.save_schedule(&scope, &schedule)?;
         drop(store);
         Ok(self.schedule_view(schedule))
@@ -790,6 +826,9 @@ impl Workbench {
             .filter(|(scope, _)| self.in_scope(scope))
             .ok_or_else(|| "That schedule no longer exists.".to_string())?;
         schedule.webhook = on;
+        if on {
+            schedule.kept_by = self.inner.host.session_choice_identity();
+        }
         store.save_schedule(&scope, &schedule)?;
         store.set_schedule_token(id, token.as_deref())?;
         Ok(port.zip(token).map(|(port, token)| WebhookSecret {
@@ -824,7 +863,14 @@ impl Workbench {
         if only_on && !schedule.enabled {
             return Err(Refusal::Off);
         }
+        if only_on && self.schedule_waits(&schedule) {
+            return Err(Refusal::Failed(WAITS_FOR_ITS_PERSON.into()));
+        }
         schedule.take_run(now, &Local).map_err(Refusal::DailyLimit)?;
+        // Run now on one from before Nexus kept its person: the person who presses keeps it. Another person's stays theirs.
+        if !only_on && schedule.kept_by.is_none() {
+            schedule.kept_by = self.inner.host.session_choice_identity();
+        }
         store.save_schedule(&scope, &schedule).map_err(Refusal::Failed)?;
         Ok(schedule)
     }
@@ -849,6 +895,15 @@ impl Workbench {
             };
             let mut steps = vec![];
             for mut schedule in schedules {
+                if self.schedule_waits(&schedule) {
+                    // Its time stays due: when its person is back it counts as missed, once.
+                    if schedule.says_it_waits(now)
+                        && let Err(error) = store.save_schedule(&scope, &schedule)
+                    {
+                        eprintln!("nexus-workbench: schedule {}: {error}", schedule.id);
+                    }
+                    continue;
+                }
                 let busy = !schedule.active.is_empty();
                 let Some(step) = schedule.tick_while(now, &Local, busy) else {
                     continue;

@@ -771,6 +771,13 @@ impl Host for HeadlessHost {
         &self.local_providers_opt_in
     }
 
+    fn refuses_new_sessions(&self) -> Option<&'static str> {
+        if self.on_server {
+            return None;
+        }
+        crate::keeps_nothing::refusal()
+    }
+
     fn moved(&self, moved: nexus_workbench::session_feed::Moved) {
         self.hub.moved(moved);
     }

@@ -261,6 +261,9 @@ Local engine:
   - A schedule is a prompt on a project. It starts a new session at its times, by its webhook or with `runSchedule`.
   - It runs only while Nexus, or its background service, is open on that computer.
     With `catchUp`, a time that passed while it was closed runs once later.
+    On a person's own computer, its timed runs are for the person who last saved it or turned it on.
+    If it has no such person, the first person to press Run now keeps it.
+    While another person is signed in, a due run waits. `runs` says so once, as a skipped run with a `note`.
   - An agent has no token for these calls. A schedule that an agent adds with its own tool can wait for the person,
     and then has `waitsForPerson`.
   - `setScheduleWebhook` answers with a new token. No other answer or push has it.

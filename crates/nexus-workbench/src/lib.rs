@@ -128,6 +128,7 @@ pub mod mentions;
 pub mod moving;
 #[cfg(feature = "muse")]
 pub mod muse;
+mod new_session;
 pub mod nexus;
 pub mod nexus_runtime;
 pub mod open;
@@ -142,6 +143,7 @@ pub mod personal_files;
 pub mod phone_push;
 pub use nexus_session_types::picker_values;
 mod no_project;
+mod own_sandbox;
 pub mod plan_book;
 pub mod plan_rule;
 pub mod plan_steps;
@@ -390,6 +392,12 @@ pub trait Host: Send + Sync + 'static {
 
     fn local_providers_opt_in(&self) -> &provider::LocalProvidersOptIn {
         &provider::LocalProvidersOptIn::Disabled
+    }
+
+    /// Why no new session may be saved on this computer now, for the person: its organization keeps nothing here. None,
+    /// the default: it may. Sessions in memory start anyway, and those already saved stay as they are.
+    fn refuses_new_sessions(&self) -> Option<&'static str> {
+        None
     }
 
     /// Something changed that an app watching a session or the list has to hear ([`session_feed::Moved`]). Called with
@@ -4171,6 +4179,7 @@ impl Workbench {
         expected_scope: Option<&api::StartAuthority>,
         account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
+        new_session::check(self)?;
         local_acp::require_builtin(new.agent)?;
         if new.provider.is_some() {
             self.check_saved_provider_creation(guard.as_ref())?;
@@ -4678,6 +4687,7 @@ impl Workbench {
         turn: Option<i64>,
         subscription: Option<ForkSubscription>,
     ) -> Result<ThreadSummary> {
+        new_session::check(self)?;
         // Capture one incarnation and its events together, before asynchronous filesystem work.
         let (source, all) = {
             let store = self.store();
@@ -8572,6 +8582,7 @@ impl Workbench {
                 }
                 live.state().cursor = Some(at);
             }
+            Out::OwnSandboxOff => self.own_sandbox_off(thread_id, live)?,
             Out::AutoOffered(offered) => {
                 let summary = self.record(thread_id)?.summary;
                 self.inner

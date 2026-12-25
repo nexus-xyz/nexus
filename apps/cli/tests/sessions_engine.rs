@@ -11,6 +11,8 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use serde_json::{Value, json};
 
+mod keeps_nothing;
+
 /// Gateway's stand-in: it names the login's organization, and opens agent sessions.
 fn gateway(runtime: &tokio::runtime::Runtime) -> String {
     runtime.block_on(async {
@@ -37,9 +39,9 @@ fn gateway(runtime: &tokio::runtime::Runtime) -> String {
 struct Home(PathBuf);
 
 impl Home {
-    fn new(gateway: &str) -> Home {
+    fn new(name: &str, gateway: &str) -> Home {
         // Short: a Unix socket's path has a limit.
-        let root = std::env::temp_dir().join(format!("nx-engine-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("nx-{name}-{}", std::process::id()));
         for folder in ["home", "nexus", "repo", "claude"] {
             std::fs::create_dir_all(root.join(folder)).expect("folder");
         }
@@ -49,7 +51,11 @@ impl Home {
     }
 
     fn nexus(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_nexus"))
+        self.run(Path::new(env!("CARGO_BIN_EXE_nexus")), args)
+    }
+
+    fn run(&self, program: &Path, args: &[&str]) -> Output {
+        Command::new(program)
             .args(args)
             .current_dir(self.0.join("repo"))
             .env_clear()
@@ -141,7 +147,7 @@ fn written(repo: &Path) -> bool {
 #[test]
 fn a_session_runs_with_no_desktop_app() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let home = Home::new(&gateway(&runtime));
+    let home = Home::new("engine", &gateway(&runtime));
 
     // Before the first start, nothing runs in the background.
     let before = home.nexus(&["sessions", "list"]);
