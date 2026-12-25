@@ -568,7 +568,8 @@ No other answer has them. They change often while an agent works, so ask only wh
   A session that reviews a pull request has it in `review`.
 - `worktree.borrowed` says that another app made the folder and its branch. They stay when the session is deleted,
   archived or cleaned up. The other app can remove the folder: `worktree.removed` is then `true` too, the session can be
-  read, and a message to it is refused with the reason. The server never makes the folder again.
+  read, and a message to it is refused with the reason. The server never makes the folder again. It does not watch the
+  folder: a list that is open says `removed` when the session changes, or when something is refused for this.
   See [Folders of an older app](#folders-of-an-older-app) for how the folder becomes the session's own.
 - `loaded` says that the agent's process runs, also between turns.
 - `source`, `startedBy`, `group` and `crossProject` say where the session comes from.
