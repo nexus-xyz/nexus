@@ -530,6 +530,10 @@ impl Workspace {
             "commits": commits,
             "pullRequests": [],
         });
+        if reader == Reader::Owner {
+            // The fake's git has no remote.
+            git["remotes"] = json!([]);
+        }
         if state.branch != "main" {
             git["baseBranch"] = "main".into();
         }
@@ -597,7 +601,15 @@ impl Workspace {
         let failed = |output: &str| {
             Err(ErrorObject::new("git_failed", "Git refused the action.").with_detail("output", output.into()))
         };
-        let Some(folder) = self.repo(repo, Reader::Owner)? else {
+        let here = self.repo(repo, Reader::Owner)?;
+        if *action == GitAction::Init {
+            if here.is_some() {
+                return failed("The folder is in a git repository already.");
+            }
+            self.repos.insert(String::new(), Repo::new());
+            return Ok(());
+        }
+        let Some(folder) = here else {
             return failed("fatal: not a git repository (or any of the parent directories): .git");
         };
         let changed = self.compared(Ask {
@@ -609,11 +621,23 @@ impl Workspace {
             return Ok(());
         };
         match action {
-            GitAction::Commit { message } => {
+            GitAction::Commit { message, files } => {
                 if changed.is_empty() {
                     return failed("nothing to commit, working tree clean");
                 }
-                let mine = |path: &String| within(path, &folder).is_some();
+                let asked = |path: &str| files.as_ref().is_none_or(|files| files.iter().any(|file| file == path));
+                let same = files
+                    .iter()
+                    .flatten()
+                    .find(|file| !changed.iter().any(|(one, _)| one.path == **file));
+                if let Some(file) = same {
+                    return failed(&format!("No change to commit in {file}."));
+                }
+                if files.as_ref().is_some_and(Vec::is_empty) {
+                    return failed("Pick at least one file to commit.");
+                }
+                let changed = changed.into_iter().filter(|(file, _)| asked(&file.path)).collect();
+                let mine = |path: &String| within(path, &folder).is_some_and(asked);
                 self.files.retain(|path, file| !mine(path) || file.now.is_some());
                 let files = self.files.iter_mut().filter(|(path, file)| mine(path) && !file.ignored);
                 for (_, file) in files {
@@ -623,7 +647,7 @@ impl Workspace {
                 let number = state.commits.len() + 1;
                 state.commits.insert(0, commit(number, subject, at, changed));
             }
-            GitAction::Fetch => {}
+            GitAction::Fetch | GitAction::Init => {}
             GitAction::Pull { .. } => return failed("There is no tracking information for the current branch."),
             GitAction::Push => return failed("fatal: 'origin' does not appear to be a git repository"),
             GitAction::CreateBranch { name } => {
@@ -644,6 +668,16 @@ impl Workspace {
 }
 
 impl Repo {
+    /// As `git init` makes one.
+    fn new() -> Repo {
+        Repo {
+            branch: "main".into(),
+            branches: Vec::new(),
+            commits: Vec::new(),
+            own: None,
+        }
+    }
+
     fn switch(&mut self, name: &str) {
         self.branches.retain(|branch| branch != name);
         self.branches.insert(0, name.to_owned());

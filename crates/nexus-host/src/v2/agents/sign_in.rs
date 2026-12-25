@@ -369,12 +369,17 @@ impl Agents {
             return Ok(());
         };
         let workbench = server.api.workbench().clone();
+        let org = org(server);
         let saved = nexus_task::spawn_blocking(move || {
             let (saved, ()) = settings.change(|settings| {
                 change(settings);
                 Ok(())
             })?;
-            workbench.apply_account_choices(&saved.account_choices());
+            let choices = match org {
+                Some(org) => saved.account_choices_in(&org),
+                None => saved.account_choices(),
+            };
+            workbench.apply_account_choices(&choices);
             Ok::<_, String>(())
         });
         saved

@@ -90,7 +90,8 @@
 //! - `handoff` or `hand off`: as `orchestrate`, but calls `handoff_session` to the other agent the message names
 //!   (`codex` by default).
 //!
-//! `FAKE_LAUNCH_RECORD`: a file it writes its arguments and its environment to as it starts, as JSON.
+//! `FAKE_LAUNCH_RECORD`: a file it writes its arguments and its environment to as it starts, as JSON. Not when it is only
+//! asked for the plan or the models (`--no-session-persistence`): that is no session.
 //!
 //! `CLAUDE_CONFIG_DIR`: it also keeps each conversation as Claude Code does, a line per message in
 //! `$CLAUDE_CONFIG_DIR/projects/<working folder as a name>/<session id>.jsonl`, and `--resume` needs that file.
@@ -182,6 +183,9 @@ fn recorded_env() -> serde_json::Map<String, Value> {
 
 /// `FAKE_LAUNCH_RECORD`: what this process was started with, for the tests that check what the app gave it.
 fn record_launch(args: &[String]) {
+    if args.iter().any(|arg| arg == "--no-session-persistence") {
+        return;
+    }
     if let Ok(path) = std::env::var("FAKE_LAUNCH_RECORD") {
         let env: serde_json::Map<String, Value> = recorded_env();
         let staged = format!("{path}.tmp");

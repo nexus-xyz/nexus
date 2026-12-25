@@ -585,7 +585,9 @@ fn asks_about_opencode_config_only_when_something_would_change() {
 #[cfg(feature = "opencode")]
 #[test]
 fn opencode_loads_the_projects_config_only_once_trusted() {
-    let off = vec![(OPENCODE_PROJECT_CONFIG_OFF.to_string(), "1".to_string())];
+    let off = [OPENCODE_PROJECT_CONFIG_OFF, OPENCODE_EXTERNAL_SKILLS_OFF]
+        .map(|name| (name.to_string(), "1".to_string()))
+        .to_vec();
     let dir = folder(&[("opencode.json", OPENCODE_CONFIG)]);
     let first = opencode_launch(at(None, &dir, &dir, false), &[]);
     assert_eq!(first.env, off);
@@ -808,7 +810,12 @@ fn without_a_yes_every_agent_starts_with_the_projects_settings_off() {
                     }
                     #[cfg(feature = "opencode")]
                     SessionAgent::Opencode => {
-                        assert_eq!(launch.env, [(OPENCODE_PROJECT_CONFIG_OFF.into(), "1".into())], "{told}");
+                        let off = [OPENCODE_PROJECT_CONFIG_OFF, OPENCODE_EXTERNAL_SKILLS_OFF];
+                        assert_eq!(
+                            launch.env,
+                            off.map(|name| (name.to_string(), "1".to_string())),
+                            "{told}"
+                        );
                         assert!(launch.args.is_empty());
                     }
                     #[cfg(feature = "muse")]

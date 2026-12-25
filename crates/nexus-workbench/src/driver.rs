@@ -577,6 +577,10 @@ pub trait Protocol: Send {
     fn live_steering(&self) -> Option<bool> {
         None
     }
+    /// Whether the person's own message can join the turn under way. None: as the agent's features say.
+    fn person_steering(&self) -> Option<bool> {
+        None
+    }
     fn quiet_after(&self) -> Option<std::time::Duration> {
         None
     }

@@ -19,9 +19,8 @@ use nexus_desktop_core::local_acp::{Registry, person_id};
 use nexus_protocol::custom_agents::{CustomAgent, CustomAgentFolder, ProposedAgent, ReviewCustomAgentAnswer};
 use nexus_workbench::acp_profile::{Declaration, LocalScope, ProfileId, REVIEW_WARNING, ToolGroup};
 use nexus_workbench::app_actions::acp_setup::{NOT_APPROVED, Review, Unavailable};
-use nexus_workbench::event::ThreadStatus;
 use nexus_workbench::session_feed::Moved;
-use nexus_workbench::store::custom::CustomThreadStatus;
+use nexus_workbench::session_rows::Names;
 use nexus_workbench::{Workbench, session_scope::SessionScope};
 use serde_json::Value;
 use tokio::runtime::Handle;
@@ -39,6 +38,9 @@ use crate::server::Hub;
 
 /// How often a proposal that waits is looked at again, beside each move of its session.
 const LOOKS_AGAIN: Duration = Duration::from_secs(5);
+
+/// How often an app that shows reviews makes the engine try again to learn whose the agents are.
+const TRIES_AGAIN: Duration = Duration::from_secs(30);
 
 /// The longest title that a first message gives a session.
 const TITLE: usize = 60;
@@ -135,6 +137,8 @@ pub(crate) struct ServiceAgents {
     run: Uuid,
     /// The sign-in that the agents run under.
     bound: tokio::sync::Mutex<Option<SignedIn>>,
+    /// The names of that person's agents, for the rows of their sessions. None: nobody's agents run here now.
+    named: Mutex<Option<(SignedIn, Names)>>,
     /// The connected apps that show reviews. It changes under `shown` alone.
     apps: Arc<AtomicUsize>,
     shown: Mutex<Option<Shown>>,
@@ -167,7 +171,7 @@ impl ServiceAgents {
         home: PathBuf,
         allowed: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Arc<ServiceAgents> {
-        // One per engine, and a program runs one engine.
+        // Each call leaks this one lock. That is fine: an engine calls it once in its process.
         let switch: &'static RwLock<()> = Box::leak(Box::default());
         let setup = Setup {
             data,
@@ -183,6 +187,7 @@ impl ServiceAgents {
             switch,
             run: Uuid::new_v4(),
             bound: Default::default(),
+            named: Default::default(),
             apps: Default::default(),
             shown: Default::default(),
             asked: Default::default(),
@@ -221,6 +226,8 @@ impl ServiceAgents {
 
     /// An app that shows the person a review connected.
     pub(crate) fn app_joins(self: &Arc<Self>, workbench: &Workbench) -> AppShows {
+        // Before an agent can run: an update and a sleep wait for its turn.
+        workbench.local_acp_holds_machine();
         let mut shown = lock(&self.shown);
         self.apps.fetch_add(1, Ordering::SeqCst);
         if shown.is_none()
@@ -252,11 +259,22 @@ impl ServiceAgents {
     /// Keeps the session's request as its proposal is: there while the run of the agent that made it lives.
     async fn follow(self: Arc<Self>, surface: Arc<Surface>, mut signal: mpsc::Receiver<()>, workbench: Workbench) {
         let mut moves = self.hub.moves();
-        if let Err(why) = self.bind(&workbench).await {
-            log::debug!("custom agents for an app: {why:?}");
-        }
+        let bind = || async {
+            if let Err(why) = self.bind(&workbench).await {
+                log::debug!("custom agents for an app: {why:?}");
+            }
+        };
+        bind().await;
+        // The person's sessions are in no list before this, so an app is not left to ask again.
+        let mut tries = tokio::time::interval_at(tokio::time::Instant::now() + TRIES_AGAIN, TRIES_AGAIN);
+        tries.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            let waits = surface.waiting().await.map(|(session, proposal)| Asked {
+            let waits = {
+                // A decision of the person is never refused because this look holds the queue.
+                let _decides = self.reviewed.lock().await;
+                surface.waiting().await
+            };
+            let waits = waits.map(|(session, proposal)| Asked {
                 session,
                 request: request_id(proposal),
             });
@@ -276,6 +294,7 @@ impl ServiceAgents {
                         Err(RecvError::Closed) => return,
                     },
                     () = tokio::time::sleep(LOOKS_AGAIN), if session.is_some() => break,
+                    _ = tries.tick() => bind().await,
                 }
             }
         }
@@ -313,11 +332,15 @@ impl ServiceAgents {
 
     async fn release(&self, workbench: &Workbench, bound: &mut Option<SignedIn>) {
         *bound = None;
+        let had = lock(&self.named).take().is_some();
         let left = self.adapter.set_account(None, || workbench.request_stop_local_acp());
         if let Some(epoch) = left
             && let Err(error) = self.adapter.clone().transition(workbench.clone(), epoch).await
         {
             log::debug!("custom agents of an account that left: {error}");
+        }
+        if had {
+            self.hub.moved(Moved::Every);
         }
         self.decided.notify_one();
     }
@@ -364,7 +387,43 @@ impl ServiceAgents {
             ready.map_err(Refused::Unavailable)?;
         }
         *bound = Some(now);
+        self.learn_names().await;
+        // Their sessions are in the lists from now on.
+        self.hub.moved(Moved::Every);
         Ok(())
+    }
+
+    /// Reads the names again. The person's sessions are shown without a name when they cannot be read.
+    async fn learn_names(&self) {
+        let Some(host) = self.host.upgrade() else { return };
+        let (now, adapter) = (host.signed_in(), self.adapter.clone());
+        let names = nexus_task::spawn_blocking(move || adapter.names()).await;
+        let names = names.map_err(|error| error.to_string()).and_then(|names| names);
+        let names = names.unwrap_or_else(|error| {
+            log::debug!("the names of custom agents: {error}");
+            Names::new()
+        });
+        *lock(&self.named) = Some((now, names));
+    }
+
+    /// The names of the agents of whoever is signed in now. None: none of their sessions can be read now.
+    pub(crate) fn names(&self) -> Option<Names> {
+        let now = self.host.upgrade()?.signed_in();
+        let named = lock(&self.named);
+        named
+            .as_ref()
+            .filter(|(who, _)| *who == now)
+            .map(|(_, names)| names.clone())
+    }
+
+    /// Runs and stops the person's agents, once it is known whose they are.
+    pub(crate) async fn runner(&self, workbench: &Workbench) -> Result<AcpRunner<ServiceAccess>, Refused> {
+        self.bind(workbench).await?;
+        Ok(AcpRunner::new(
+            self.adapter.clone(),
+            workbench.clone(),
+            Handle::current(),
+        ))
     }
 
     fn surface(&self) -> Result<Arc<Surface>, Refused> {
@@ -465,6 +524,7 @@ impl ServiceAgents {
         let error = match approved {
             Ok(agent) => {
                 *reviewed = None;
+                self.learn_names().await;
                 self.decided.notify_one();
                 return Ok(agent.to_string());
             }
@@ -549,23 +609,10 @@ impl ServiceAgents {
             prompt: text,
         };
         // It checks the approval again, under the lock that a revoke takes.
-        let runner = AcpRunner::new(self.adapter.clone(), workbench.clone(), Handle::current());
+        let runner = self.runner(workbench).await?;
+        let _sending = workbench.admit_local_acp().map_err(Refused::Unavailable)?;
         let started = runner.start(new, None, None).await.map_err(Refused::Failed)?;
         Ok(started.id)
-    }
-
-    /// Whether an agent of the person's own works on a turn, or waits for an answer in one.
-    pub(crate) fn works(&self, workbench: &Workbench) -> bool {
-        let history = workbench.custom_acp_history();
-        self.adapter.running().iter().any(|session| {
-            let status = history.thread(session).map(|thread| thread.status);
-            matches!(
-                status,
-                Ok(CustomThreadStatus::Known(
-                    ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Approval
-                ))
-            )
-        })
     }
 
     /// Ends every agent, and starts no more.

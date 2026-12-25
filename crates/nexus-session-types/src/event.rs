@@ -1452,12 +1452,16 @@ pub enum WbEvent {
         turn: i64,
         files: u32,
     },
-    /// The conversation starts again before this user message. Files remain unchanged.
+    /// The conversation starts again before this user message.
     Rewind {
         before: i64,
         /// An exact native rewind point. None starts a fresh conversation from the retained transcript.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<String>,
+        /// The files went back too, as they were when the last turn before that message ended: how many changed.
+        /// None: they stayed as they were.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<u32>,
     },
     Notice {
         text: String,

@@ -40,6 +40,11 @@ pub trait Machine: Send + Sync + 'static {
     /// Where the agent is installed, and its `--version`; for Nexus's agent, the `nexus` that answers its handshake
     /// (`nexus_runtime`). Called off the async workers: it runs the agent.
     fn agent(&self, agent: SessionAgent) -> AgentInfo;
+    /// Whether the agent is installed. A machine that can say so without its `--version` does. Called off the async
+    /// workers.
+    fn has_agent(&self, agent: SessionAgent) -> bool {
+        self.agent(agent).path.is_some()
+    }
     /// Whether this machine lists `agent`. By default it lists each agent of the build.
     fn offers(&self, _agent: SessionAgent) -> bool {
         true
@@ -733,6 +738,8 @@ struct PullRequestArgs {
     /// The Nexus footer, when the person turned it on; absent from an older app.
     #[serde(default)]
     footer: Option<crate::attribution::PrFooter>,
+    /// Commit only these ([`crate::commit_files::FEATURE`]).
+    files: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -749,6 +756,8 @@ struct CommitArgs {
     repo: Option<String>,
     message: String,
     push: bool,
+    /// Only these ([`crate::commit_files::FEATURE`]).
+    files: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -757,6 +766,8 @@ struct DraftArgs {
     thread_id: String,
     repo: Option<String>,
     kind: draft::Kind,
+    /// Only these ([`crate::commit_files::FEATURE`]).
+    files: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -1365,7 +1376,7 @@ impl Api {
             "wb_pull_request" => {
                 let a: PullRequestArgs = args_of(name, args)?;
                 json(
-                    self.pull_request(&a.thread_id, &a.title, &a.body, a.footer.as_ref())
+                    self.pull_request(&a.thread_id, &a.title, &a.body, a.footer.as_ref(), a.files)
                         .await,
                 )
             }
@@ -1375,11 +1386,17 @@ impl Api {
             }
             "wb_commit" => {
                 let a: CommitArgs = args_of(name, args)?;
-                json(self.commit(&a.thread_id, a.repo.as_deref(), &a.message, a.push).await)
+                let done = self
+                    .wb
+                    .commit_files(&a.thread_id, a.repo.as_deref(), &a.message, a.push, a.files);
+                json(done.await)
             }
             "wb_draft_context" => {
                 let a: DraftArgs = args_of(name, args)?;
-                json(self.draft_context(&a.thread_id, a.repo.as_deref(), a.kind).await)
+                let context = self
+                    .wb
+                    .draft_context_of(&a.thread_id, a.repo.as_deref(), a.kind, a.files);
+                json(context.await)
             }
             "wb_switch_branch" => {
                 let a: SwitchArgs = args_of(name, args)?;
@@ -1901,6 +1918,22 @@ impl Api {
     /// carries its previous models, or none. A cached list is handed over once.
     pub async fn agent_models_each(&self, landed: impl FnMut(Vec<AgentInfo>) + Send) -> Result<Vec<AgentInfo>> {
         self.models.each(landed).await
+    }
+
+    /// The agents of this machine and which are installed: [`crate::agent_models::Cache::installed`].
+    pub(crate) async fn agents_installed(&self) -> Vec<(SessionAgent, bool)> {
+        self.models.installed().await
+    }
+
+    /// `agent` with its models, read unless they are known: [`crate::agent_models::Cache::get`]. None: it did not
+    /// answer in time.
+    pub(crate) async fn agent_with_models(&self, agent: SessionAgent) -> Option<AgentInfo> {
+        self.models.info(agent).await
+    }
+
+    /// Reads every agent's models behind the caller: [`crate::agent_models::Cache::warm`].
+    pub(crate) fn warm_agent_models(&self) {
+        self.models.warm();
     }
 
     /// `agent` alone, with the models already known: [`crate::agent_models::Cache::known`].
@@ -2801,16 +2834,20 @@ impl Api {
         mentions::block(&entries)
     }
 
-    /// Commits, pushes and opens (or updates) the session's pull request with the GitHub CLI.
+    /// Commits, pushes and opens (or updates) the session's pull request with the GitHub CLI. `files`: as
+    /// [`Workbench::open_pull_request`].
     pub async fn pull_request(
         &self,
         thread_id: &str,
         title: &str,
         body: &str,
         footer: Option<&crate::attribution::PrFooter>,
+        files: Option<Vec<String>>,
     ) -> Result<ThreadSummary> {
         let path = self.machine.tool_path();
-        self.wb.open_pull_request(thread_id, title, body, &path, footer).await
+        self.wb
+            .open_pull_request(thread_id, title, body, &path, footer, files)
+            .await
     }
 
     /// The `PATH` that finds this computer's `git`, `gh` and `glab`.
@@ -2932,6 +2969,26 @@ impl Api {
 
     pub async fn rewind_message(&self, thread_id: &str, seq: i64) -> Result<()> {
         self.wb.rewind_message(thread_id, seq).await
+    }
+
+    /// [`Api::rewind_message`] that also puts the files back as they were after the turn before it: both, or neither.
+    pub async fn rewind_with_files(
+        &self,
+        thread_id: &str,
+        seq: i64,
+        turn: i64,
+    ) -> std::result::Result<crate::files_back::FilesBack, crate::files_back::NotBack> {
+        self.wb.rewind_with_files(thread_id, seq, turn).await
+    }
+
+    /// What [`Api::rewind_with_files`] would do to the files.
+    pub async fn rewind_with_files_preview(
+        &self,
+        thread_id: &str,
+        seq: i64,
+        turn: i64,
+    ) -> Result<crate::files_back::FilesBack> {
+        self.wb.rewind_with_files_preview(thread_id, seq, turn).await
     }
 
     /// Takes a session's worktree off the disk, unless that would lose work.

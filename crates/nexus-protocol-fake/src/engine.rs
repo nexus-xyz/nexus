@@ -39,6 +39,8 @@ pub struct Session {
     pub running: Option<String>,
     /// The messages that wait, in order.
     pub(crate) queue: Vec<Message>,
+    /// The turn that each steered message joined, by the message's own turn id.
+    pub joined: BTreeMap<String, String>,
     /// A person sent a waiting message now: the queue goes on, however the turn ends.
     pub(crate) now: bool,
     /// What the agent asks the person for, and what it did that can be undone.
@@ -68,6 +70,7 @@ impl Session {
             turns: BTreeMap::new(),
             running: None,
             queue: Vec::new(),
+            joined: BTreeMap::new(),
             now: false,
             asks: Asks::default(),
             last_text: BTreeMap::new(),
@@ -99,6 +102,12 @@ impl Session {
         row.insert("openPrompts".into(), self.prompts.len().into());
         row.insert("queued".into(), self.queue.len().into());
         Value::Object(row)
+    }
+
+    /// Whether its agent has no message yet, so its start can still end.
+    pub fn starts(&self) -> bool {
+        let state = self.row.get("state").and_then(Value::as_str);
+        self.events.is_empty() && matches!(state, Some("starting" | "failed"))
     }
 
     /// Where people put the session, when its row says it.
@@ -136,6 +145,19 @@ impl Session {
     pub fn queue(&self) -> Value {
         let said = |message: &Message| json!({"turn": message.id, "text": message.text, "held": message.held()});
         Value::Array(self.queue.iter().map(said).collect())
+    }
+
+    /// Whether the agent takes a person's message in the middle of a turn. One of these does.
+    pub fn steers(&self) -> bool {
+        let agent = self.row.get("agent").and_then(Value::as_str);
+        matches!(agent, Some("claude" | "codex" | "muse"))
+    }
+
+    /// Turn `id`. A message that joined a turn has its own id, and the state of that turn.
+    pub fn turn(&self, id: &str) -> Option<Value> {
+        let mut turn = self.turns.get(self.joined.get(id).map_or(id, String::as_str))?.clone();
+        turn["id"] = id.into();
+        Some(turn)
     }
 
     /// The turn that runs now, or null.

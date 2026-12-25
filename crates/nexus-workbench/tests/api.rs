@@ -903,7 +903,7 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "persistent": true,
             "agentSubscriptions": true,
             "executionIdentities": [],
-            "features": ["orchestration", "session-commands", "session-connection", "code-skills", "code-skills-mcp", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "folder-setup-run", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree", "send-once"],
+            "features": ["orchestration", "session-commands", "session-connection", "code-skills", "code-skills-mcp", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "folder-setup-run", "diff-sources", "commit-files", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree", "send-once"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
         })
@@ -2239,7 +2239,7 @@ async fn a_session_starts_with_no_project() {
     let rows = s
         .api
         .workbench()
-        .every_session_row(&WatchSessionsArgs::default(), &place)
+        .every_session_row(&WatchSessionsArgs::default(), &place, Vec::new())
         .expect("rows");
     assert_eq!(rows.iter().map(|row| &row.project).collect::<Vec<_>>(), [&None]);
     assert!(s.api.workbench().listed_projects().expect("projects").is_empty());

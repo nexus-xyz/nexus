@@ -1,5 +1,6 @@
 //! A session's pull requests as their code host has them now, under the `pullRequests` feature: checks, reviews,
-//! comments and the merge. The server asks the host with the sign-in of its computer. Only the owner calls these.
+//! comments and the merge. The server asks the host with the sign-in of its computer. Under `pullRequestWatch` it also
+//! looks by itself, and tells what changed. Only the owner calls these.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -241,4 +242,122 @@ pub enum PullRequestChange {
     Reopen { thread: String },
     /// It does not merge by itself any more.
     StopAutomaticMerge,
+}
+
+/// `pullRequestsChanged`: the first pushes carry `reset` and every session with a pull request, in pages, with `more`
+/// until the last page. Later pushes carry `sessions` to add or replace, and `removed` ids.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PullRequestsChanged {
+    #[serde(default)]
+    pub reset: bool,
+    #[serde(default)]
+    pub more: bool,
+    #[serde(default)]
+    pub sessions: Vec<WatchedPullRequests>,
+    #[serde(default)]
+    pub removed: Vec<String>,
+}
+
+/// A session's pull requests, as the server read them last.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchedPullRequests {
+    pub session: String,
+    /// The latest first.
+    pub pull_requests: Vec<PullRequestFacts>,
+    /// The URL of the one to show: the one that most needs the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
+    /// Absent: not read yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<Time>,
+    /// Why the last read failed, for the person. The facts are from the read before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// The server reads them again and again, and pushes what changes.
+    pub watching: bool,
+    /// Something is there to fix, and nobody took it: neither the agent, nor the person with `seen`.
+    pub needs_you: bool,
+    pub asked: WatchAsked,
+}
+
+/// Who asked for what, beside the setting for every session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchAsked {
+    /// The agent asked to be told of every change.
+    pub by_agent: bool,
+    /// The person asked for this session, whatever the setting is.
+    pub by_person: bool,
+    /// The agent is told by itself when there is something to fix.
+    pub tells_agent: bool,
+}
+
+/// `pullRequestNews`: what changed for the better or the worse, once, for a notification. The first read is no news.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestNews {
+    pub session: String,
+    pub url: String,
+    /// One for each thing that is new, in no order.
+    pub news: Vec<NewsItem>,
+    /// The agent got it as a message, so the person has nothing to do.
+    pub agent_told: bool,
+}
+
+/// One new thing on a pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum NewsItem {
+    CheckFailed {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+    },
+    /// Every check is done and none failed, after some had not passed.
+    ChecksPassed,
+    /// `state` is `approved`, `changesRequested` or `commented`.
+    Reviewed {
+        author: String,
+        state: ReviewState,
+        body: String,
+    },
+    /// A comment on the whole pull request.
+    Commented {
+        author: String,
+        body: String,
+    },
+    /// It has conflicts with its base branch now.
+    Conflicts,
+    Merged,
+    /// Closed without a merge.
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangePullRequestWatchArgs {
+    pub session: String,
+    pub change: WatchChange,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum WatchChange {
+    /// The person wants this session watched, whatever the setting is, or no more.
+    Person { on: bool },
+    /// The watch that the agent asked for ends.
+    StopAgent,
+    /// Whether the agent is told by itself when there is something to fix.
+    TellAgent { on: bool },
+    /// The person looked: `needsYou` goes.
+    Seen,
+}
+
+/// A push on a `watchPullRequests` subscription. Only [`Changed`](Self::Changed) comes again after a reconnect.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PullRequestPush {
+    Changed(PullRequestsChanged),
+    News(PullRequestNews),
 }

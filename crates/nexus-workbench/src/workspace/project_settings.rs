@@ -1,14 +1,20 @@
 //! The core protocol's `projectSettings` operations, for which the handlers of the older `wb_project_*` calls do the
 //! work, and its `projectTrust` operations ([`super::project_trust`]).
 
+use nexus_agent_memory::Sharing;
 use nexus_protocol::project_settings::{ProjectSettings, UpdateProjectArgs};
 use nexus_protocol::project_trust::{AnswerProjectTrustArgs, GetProjectTrustArgs, ProjectTrust};
+use nexus_protocol::shared_memory::ProjectMemory;
 
 use super::{Found, Problem, project_trust};
 use crate::Workbench;
 
 fn failed(reason: String) -> Problem {
     Problem::failed(reason)
+}
+
+fn sharing(memory: &ProjectMemory) -> Found<Sharing> {
+    Sharing::parse(memory.as_str()).ok_or_else(|| Problem::argument("sharedMemory", "There is no such choice."))
 }
 
 impl Workbench {
@@ -19,6 +25,7 @@ impl Workbench {
             setup: self.project_setup(id).map_err(failed)?,
             pinned: project.pinned,
             archived: project.archived,
+            shared_memory: Some(self.memory_sharing(id).map_err(failed)?.as_str().into()),
             project: crate::project_rows::project_row(project),
         })
     }
@@ -37,6 +44,7 @@ impl Workbench {
             if args.name.as_ref().is_some_and(|name| name.trim().is_empty()) {
                 return Err(Problem::argument("name", "A project needs a name."));
             }
+            let sharing = args.shared_memory.as_ref().map(sharing).transpose()?;
             if let Some(name) = args.name.filter(|name| name.trim() != before.project.name) {
                 workbench.rename_project(id, &name).map_err(failed)?;
             }
@@ -46,6 +54,9 @@ impl Workbench {
             }
             if let Some(setup) = &args.setup {
                 workbench.set_project_setup(id, Some(setup)).map_err(failed)?;
+            }
+            if let Some(sharing) = sharing {
+                workbench.set_memory_sharing(id, sharing).map_err(failed)?;
             }
             workbench.settings_of(id)
         })

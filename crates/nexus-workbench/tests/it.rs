@@ -55,6 +55,7 @@ mod linked_unlimited;
 mod linked_watch_results;
 mod local_bot_runs;
 mod local_children;
+mod message_delivery;
 mod message_rewind;
 mod move_to_worktree;
 #[cfg(unix)]
@@ -80,6 +81,7 @@ mod session_name;
 mod setup_script;
 mod shared_memory;
 mod stand_in_words;
+mod start_waits;
 mod support;
 mod terminal;
 #[cfg(unix)]

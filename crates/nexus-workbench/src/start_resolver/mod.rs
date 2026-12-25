@@ -39,8 +39,7 @@ use crate::harness::{EVERY_MODE, harness};
 pub fn resolve(intent: &StartIntent, facts: &StartFacts) -> Result<ResolveSessionStartAnswer, ErrorObject> {
     let places = places(facts);
     let place = place(intent, facts, &places)?;
-    // A cloud start from this computer makes its machine; one on a cloud machine is already there.
-    let elsewhere = place.value.kind == PlaceKind::Cloud && !facts.on_cloud_machine;
+    let elsewhere = runs_elsewhere(&place, facts);
 
     let offered = agents(intent, facts, elsewhere);
     let (agent, agent_from) = agent(intent, facts, elsewhere, &offered)?;
@@ -97,6 +96,19 @@ pub fn resolve(intent: &StartIntent, facts: &StartFacts) -> Result<ResolveSessio
             review: works.review,
         },
     })
+}
+
+/// The agent that [`resolve`] starts. None: it refuses the place or the agent.
+fn starting_agent(intent: &StartIntent, facts: &StartFacts) -> Option<SessionAgent> {
+    let place = place(intent, facts, &places(facts)).ok()?;
+    let elsewhere = runs_elsewhere(&place, facts);
+    let (agent, _) = agent(intent, facts, elsewhere, &agents(intent, facts, elsewhere)).ok()?;
+    Some(agent)
+}
+
+/// A cloud start from this computer makes its machine; one on a cloud machine is already there.
+fn runs_elsewhere(place: &StartPlace, facts: &StartFacts) -> bool {
+    place.value.kind == PlaceKind::Cloud && !facts.on_cloud_machine
 }
 
 fn refused(param: &str, why: impl Into<String>) -> ErrorObject {
