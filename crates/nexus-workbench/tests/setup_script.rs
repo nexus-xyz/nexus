@@ -7,6 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
+use nexus_protocol::args::GetTurnArgs;
+use nexus_protocol::start::CreateSessionArgs;
+use nexus_protocol::turns::TurnState;
 use nexus_workbench::event::{PermissionMode, SessionAgent, SetupStatus, StoredEvent, TurnStatus, Usage, Via, WbEvent};
 use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
@@ -75,8 +78,21 @@ fn git(dir: &Path, args: &[&str]) {
 
 struct Bench {
     workbench: Workbench,
+    host: Arc<TestHost>,
     project: String,
     root: PathBuf,
+}
+
+/// The workbench of the store in `root`, as each start of the engine opens it.
+fn open(root: &Path, host: Arc<TestHost>) -> Workbench {
+    let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let config = Config {
+        scope: "gw|org".into(),
+        worktrees: Some(root.join("worktrees")),
+        shell: nexus_workbench::process::Shell::sh(),
+        ..Config::default()
+    };
+    Workbench::new(store, host, config).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// A workbench with one git project and a worktrees folder.
@@ -93,20 +109,14 @@ fn bench(name: &str) -> Bench {
         memory,
         ..TestHost::default()
     });
-    let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
-    let config = Config {
-        scope: "gw|org".into(),
-        worktrees: Some(root.join("worktrees")),
-        shell: nexus_workbench::process::Shell::sh(),
-        ..Config::default()
-    };
-    let workbench = Workbench::new(store, host, config).unwrap_or_else(|e| panic!("{e}"));
+    let workbench = open(&root, host.clone());
     let project = workbench
         .add_project(&repo)
         .map(|p| p.id)
         .unwrap_or_else(|e| panic!("{e}"));
     Bench {
         workbench,
+        host,
         project,
         root,
     }
@@ -471,4 +481,127 @@ async fn a_setup_cut_short_by_quitting_ends_as_failed_on_the_next_start() {
     assert_eq!(ends("t1"), Some((SetupStatus::Failed, None)));
     assert_eq!(ends("t2"), Some((SetupStatus::Done, None)));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A setup script that runs until the test calls [`end_setup`].
+const UNTIL_TOLD: &str = "until [ -e \"$NEXUS_PROJECT_ROOT/../go\" ]; do sleep 0.05; done";
+
+fn end_setup(root: &Path) {
+    std::fs::write(root.join("go"), "").unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// The core protocol's `createSession` in a new worktree, always with the same key: the session and its first turn.
+async fn start(workbench: &Workbench, root: &Path, project: &str) -> (String, String) {
+    let args = serde_json::json!({
+        "project": project, "agent": "claude", "text": "First", "worktree": true, "idempotencyKey": "k-1",
+    });
+    let args: CreateSessionArgs = serde_json::from_value(args).unwrap_or_else(|e| panic!("{e}"));
+    let api = crate::api::api_for(workbench.clone(), root.join("home"));
+    // A start that waits for the setup never answers here.
+    let started = match tokio::time::timeout(Duration::from_secs(20), api.create_session(args)).await {
+        Ok(Ok(started)) => started,
+        other => panic!("{other:?}"),
+    };
+    (started.session, started.turn)
+}
+
+async fn state(workbench: &Workbench, session: &str, turn: &str) -> TurnState {
+    let args = GetTurnArgs {
+        session: session.into(),
+        turn: turn.into(),
+        offset: None,
+        wait_ms: None,
+    };
+    let turn = workbench.turn(&args, &Default::default()).await;
+    turn.unwrap_or_else(|e| panic!("{e:?}")).state
+}
+
+/// The words of the person's messages, and the turns that started, in the log's order.
+fn said_and_started(events: &[StoredEvent]) -> (Vec<&str>, Vec<&str>) {
+    let said = events.iter().filter_map(|e| match &e.event {
+        WbEvent::User { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    let started = events.iter().filter_map(|e| match &e.event {
+        WbEvent::TurnStart { turn_id } => Some(turn_id.as_str()),
+        _ => None,
+    });
+    (said.collect(), started.collect())
+}
+
+#[tokio::test]
+async fn a_start_answers_while_the_setup_runs_and_its_message_goes_once() {
+    let b = bench("answers");
+    b.workbench
+        .set_project_setup(&b.project, Some(UNTIL_TOLD))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let (session, turn) = start(&b.workbench, &b.root, &b.project).await;
+    assert_eq!(state(&b.workbench, &session, &turn).await, TurnState::Queued);
+    // The answer was lost, so the app asks again while the setup still runs.
+    let again = start(&b.workbench, &b.root, &b.project).await;
+    assert_eq!(again, (session.clone(), turn.clone()));
+
+    end_setup(&b.root);
+    let events = wait_for(&b.workbench, &session, turn_ended).await;
+    assert_eq!(said_and_started(&events), (vec!["First"], vec![turn.as_str()]));
+    assert_eq!(state(&b.workbench, &session, &turn).await, TurnState::Done);
+    assert_eq!(start(&b.workbench, &b.root, &b.project).await, again);
+    assert_eq!(b.workbench.threads().map(|threads| threads.len()), Ok(1));
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[test]
+fn an_engine_that_restarts_during_the_setup_keeps_the_message_and_finds_the_session() {
+    let runtime = || {
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        runtime.enable_all().build().unwrap_or_else(|e| panic!("{e}"))
+    };
+    let first = runtime();
+    let (b, began) = first.block_on(async {
+        let b = bench("restart");
+        b.workbench
+            .set_project_setup(&b.project, Some(UNTIL_TOLD))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let began = start(&b.workbench, &b.root, &b.project).await;
+        (b, began)
+    });
+    // The engine dies: nothing that it did goes on.
+    drop(first);
+    end_setup(&b.root);
+
+    runtime().block_on(async {
+        let workbench = open(&b.root, b.host.clone());
+        let (session, turn) = began.clone();
+        assert_eq!(start(&workbench, &b.root, &b.project).await, began);
+        assert_eq!(workbench.threads().map(|threads| threads.len()), Ok(1));
+        assert_eq!(state(&workbench, &session, &turn).await, TurnState::Queued);
+
+        // The person goes on, as with every message that a restart kept.
+        let events = workbench.events(&session, 0).unwrap_or_default();
+        let message = events.iter().find(|e| matches!(e.event, WbEvent::User { .. }));
+        let seq = message.map(|e| e.seq).unwrap_or_default();
+        workbench.queue_steer(&session, seq).unwrap_or_else(|e| panic!("{e}"));
+        let events = wait_for(&workbench, &session, turn_ended).await;
+        assert_eq!(said_and_started(&events), (vec!["First"], vec![turn.as_str()]));
+    });
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[tokio::test]
+async fn a_first_message_that_cannot_go_after_the_setup_is_kept() {
+    let b = bench("kept");
+    b.workbench
+        .set_project_setup(&b.project, Some(UNTIL_TOLD))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let (session, turn) = start(&b.workbench, &b.root, &b.project).await;
+    b.workbench.remove_project(&b.project).unwrap_or_else(|e| panic!("{e}"));
+    end_setup(&b.root);
+    let events = wait_for(&b.workbench, &session, |events| {
+        let refused = |e: &StoredEvent| matches!(&e.event, WbEvent::Error { text, .. } if text.contains("project"));
+        events.iter().any(refused)
+    })
+    .await;
+    assert_eq!(said_and_started(&events), (vec!["First"], vec![]));
+    assert_eq!(state(&b.workbench, &session, &turn).await, TurnState::Queued);
+    let _ = std::fs::remove_dir_all(&b.root);
 }

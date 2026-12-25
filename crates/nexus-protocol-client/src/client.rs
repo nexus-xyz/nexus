@@ -13,7 +13,9 @@ use nexus_protocol::error::{ErrorObject, ErrorType};
 use nexus_protocol::machines::MachinesChanged;
 use nexus_protocol::projects::ProjectsChanged;
 use nexus_protocol::pull_requests::PullRequestPush;
+use nexus_protocol::schedules::SchedulesChanged;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged};
+use nexus_protocol::shared_memory::SharedMemoryChanged;
 use nexus_protocol::terminals::{TerminalPush, TerminalsChanged};
 use nexus_protocol::wire::{Bytes, Seq};
 use nexus_protocol::workspace::{SessionChanges, WatchSessionChangesArgs};
@@ -185,10 +187,21 @@ impl Client {
         self.watch(|items| Subject::PullRequests { items })
     }
 
+    /// Watches the scheduled sessions of the engine's computer. Only on a server with the `schedules` feature.
+    pub fn watch_schedules(&self) -> Watch<SchedulesChanged> {
+        self.watch(|items| Subject::Schedules { items })
+    }
+
     /// Watches the coding agents of a server: what is installed, the accounts, and what is left of each plan. Each push
     /// has every agent. Only on a server with the `agents` feature.
     pub fn watch_agents(&self, args: WatchAgentsArgs) -> Watch<AgentsChanged> {
         self.watch(|items| Subject::Agents { args, items })
+    }
+
+    /// Watches the notes that the person's agents share, and whether shared memory is on. Only on an engine with the
+    /// `sharedMemory` feature.
+    pub fn watch_shared_memory(&self) -> Watch<SharedMemoryChanged> {
+        self.watch(|items| Subject::SharedMemory { items })
     }
 
     /// Watches the files a session changed. Each change brings the whole list again, in pages, with `reset` on the first.
@@ -247,7 +260,7 @@ impl Client {
 
     /// Connects now instead of after the wait, or again after [`Status::Stopped`]. Call it when the computer wakes,
     /// the network returns or the person signs in. While connected it asks the server for a sign of life, and connects
-    /// again when nothing comes within 5 seconds: a socket that died during sleep still looks open.
+    /// again when nothing comes within 1.5 seconds: a socket that died during sleep still looks open.
     pub fn reconnect(&self) {
         let _ = self.commands.unbounded_send(Command::Reconnect);
     }

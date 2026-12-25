@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use nexus_protocol_client::transport::{Incoming, MemoryServer, ServerSide, pair};
+use nexus_protocol_client::transport::{Incoming, MemoryServer, ServerSide, pair_that_answers_pings};
 use nexus_protocol_client::{Client, Config, TokioRuntime};
 use nexus_workbench::api::PROTOCOL;
 use serde_json::{Value, json};
@@ -40,7 +40,7 @@ fn said(text: &str) -> WbEvent {
 }
 
 pub(in super::super) fn connect(machines: &Machines) -> (Client, MemoryServer) {
-    let (transport, connections) = pair();
+    let (transport, connections) = pair_that_answers_pings();
     let config = Config::new("test", "1", "t".to_owned());
     let (client, driver) = Client::new(config, transport, TokioRuntime::default());
     drop(nexus_task::spawn(driver.run()));

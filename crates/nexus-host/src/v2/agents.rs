@@ -9,15 +9,17 @@ use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedReceiver;
 use nexus_client::local_agents::{self, LocalAgent};
+use nexus_desktop_core::settings_file::SettingsFile;
 use nexus_protocol::agents::{
-    AccountState, AgentAccount, AgentInstall, AgentStatus, AgentsChanged, CheckAgentsArgs, InstallState, PlanLimit,
-    PlanResets, WatchAgentsArgs,
+    AccountState, AgentAbility, AgentAccount, AgentInstall, AgentStatus, AgentsChanged, CheckAgentsArgs, InstallState,
+    PlanLimit, PlanResets, WatchAgentsArgs,
 };
 use nexus_protocol::args::{Empty, WatchAnswer};
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops;
 use nexus_protocol::wire::Time;
+use nexus_workbench::accounts::moves_sessions;
 use nexus_workbench::agent_login::{Event, Runner};
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::harness::harness;
@@ -27,7 +29,6 @@ use tokio::time::Instant;
 
 use super::calls::{Answer, Client, args, ok};
 use super::watch::{Over, Pushes};
-use crate::pull_watch::WatchSettings;
 use crate::server::Server;
 
 mod machine;
@@ -80,7 +81,7 @@ pub(super) trait Programs: Send + Sync {
         attempt: &str,
     ) -> Result<ResetOutcome, String>;
     /// The person's settings, when this host may change them.
-    fn settings(&self) -> Option<Arc<dyn WatchSettings>>;
+    fn settings(&self) -> Option<SettingsFile>;
     /// Whether a login that starts here can open the person's browser.
     fn has_browser(&self, server: &Server) -> bool;
 }
@@ -201,6 +202,10 @@ impl Agents {
             let mut shown = held.shown(server, agent);
             if offered(server, client.peer) {
                 shown.can = held.can(server, agent, settings);
+            }
+            // The session's own call moves it, so this needs no say over the accounts.
+            if held.installed() && moves_sessions(agent) {
+                shown.can.push(AgentAbility::MoveSession);
             }
             shown
         };

@@ -9,16 +9,18 @@
     reason = "a refusal is the protocol's own error, built once for a start"
 )]
 
+mod account;
 mod create;
 mod facts;
 mod gather;
 mod model;
 mod payer;
 pub mod rules;
+mod scheduled;
 mod workspace;
 
 pub use create::{NotStarted, Started, request_id};
-pub use facts::{AgentFacts, ProjectFacts, SavedProvider, StartFacts};
+pub use facts::{AgentFacts, PlanAccount, ProjectFacts, SavedProvider, StartFacts};
 pub use model::DEFAULT;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::rows::{Place, PlaceKind};
@@ -28,6 +30,7 @@ use nexus_protocol::start::{
 };
 pub use payer::route_id;
 use rules::{first_agent, saved_agent, saved_mode};
+pub(crate) use scheduled::{Asked, Runner};
 
 use crate::event::{PermissionMode, SessionAgent};
 use crate::harness::{EVERY_MODE, harness};
@@ -47,7 +50,10 @@ pub fn resolve(intent: &StartIntent, facts: &StartFacts) -> Result<ResolveSessio
         && defaults.agent.is_none()
         && intent.agent.is_none()
         && intent.model.is_none();
-    let payer = payer::resolve(facts, intent.provider.as_deref(), agent, any_agent, elsewhere)?;
+    account::check(intent, facts, agent, elsewhere)?;
+    let asked = account::payer(intent, agent);
+    let payer = payer::resolve(facts, asked.as_deref(), agent, any_agent, elsewhere)?;
+    let plan_account = account::resolve(intent, facts, agent, &payer, elsewhere)?;
     let catalog = model::Catalog::of(facts, agent, &payer);
     let (model, effort) = model::resolve(intent, facts, agent, any_agent, &catalog)?;
     let works = workspace::resolve(facts, intent, elsewhere, payer.saved.is_some())?;
@@ -84,6 +90,7 @@ pub fn resolve(intent: &StartIntent, facts: &StartFacts) -> Result<ResolveSessio
             effort,
             mode,
             provider: text(Some(payer.id(agent).as_str()), payer.from.clone()),
+            plan_account: Some(plan_account),
             worktree: works.worktree,
             base: works.base,
             branch: works.branch,

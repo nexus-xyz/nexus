@@ -10,7 +10,7 @@ use base64::engine::general_purpose::STANDARD;
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use nexus_protocol::error::ErrorObject;
-use nexus_protocol_client::transport::{Incoming, ServerSide, pair};
+use nexus_protocol_client::transport::{Incoming, ServerSide, pair_that_answers_pings};
 use nexus_protocol_client::{Client, Config, TokioRuntime};
 use nexus_workbench::core_test::{Facts, PlayedSession};
 use nexus_workbench::diff_comment::parse_lines;
@@ -242,7 +242,7 @@ async fn rig() -> Rig {
 }
 
 async fn core(workbench: &Workbench, features: Value) -> Option<CoreWorkspace> {
-    let (transport, mut connections) = pair();
+    let (transport, mut connections) = pair_that_answers_pings();
     let config = Config::new("test", "1", "t".to_owned());
     let (client, driver) = Client::new(config, transport, TokioRuntime::default());
     drop(nexus_task::spawn(driver.run()));

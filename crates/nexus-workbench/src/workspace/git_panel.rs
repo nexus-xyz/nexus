@@ -226,7 +226,9 @@ impl Workbench {
             made.await?;
             return self.session_git(session, repo).await;
         }
-        if !git::in_repo(&folder) {
+        let within = folder.clone();
+        let in_repo = nexus_task::spawn_blocking(move || git::in_repo(&within));
+        if !in_repo.await.map_err(|error| Problem::failed(error.to_string()))? {
             return Err(git_failed("The session's folder has no git repository."));
         }
         let done = match action {

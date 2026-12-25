@@ -56,8 +56,10 @@ export type Subject =
   | { call: "watchMachines"; push: "machinesChanged"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchPullRequests"; args: Fields; give(item: WatchItem<PullRequestPush>): void }
   | { call: "watchTerminals"; push: "terminalsChanged"; args: Fields; give(item: WatchItem<never>): void }
+  | { call: "watchSchedules"; push: "schedulesChanged"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchAccount"; push: "accountChanged"; args: Fields; give(item: WatchItem<never>): void }
-  | { call: "watchAgents"; push: "agentsChanged"; args: Fields; give(item: WatchItem<never>): void };
+  | { call: "watchAgents"; push: "agentsChanged"; args: Fields; give(item: WatchItem<never>): void }
+  | { call: "watchSharedMemory"; push: "sharedMemoryChanged"; args: Fields; give(item: WatchItem<never>): void };
 
 interface Watched {
   subject: Subject;

@@ -333,7 +333,7 @@ pub fn default_base(repo: &Path) -> Option<String> {
 
 /// Whether `base` is a full commit id rather than a branch: a pull request can't target it, so it is not recorded as
 /// the branch's `gh-merge-base`.
-fn is_commit_id(base: &str) -> bool {
+pub(crate) fn is_commit_id(base: &str) -> bool {
     base.len() >= 40 && base.chars().all(|c| c.is_ascii_hexdigit())
 }
 
@@ -1216,15 +1216,19 @@ pub(crate) struct RevertStep {
 }
 
 impl RevertStep {
+    /// The snapshot of now does not have it: it is gone, or git ignores it, or it is too big.
+    pub fn is_missing(&self) -> bool {
+        self.now.starts_with("000000")
+    }
+
     /// Not a link, and not a repository inside the folder.
     pub fn is_plain_file(&self) -> bool {
         self.now.starts_with("100")
     }
 }
 
-/// What putting `dir`'s files back as they are in the checkpoint `target` would change.
-pub(crate) fn revert_steps(dir: &Path, target: &str) -> Result<Vec<RevertStep>, String> {
-    let now = snapshot(dir)?;
+/// What putting `dir`'s files back as they are in the checkpoint `target` would change. `now`: their [`snapshot`].
+pub(crate) fn revert_steps(dir: &Path, now: &str, target: &str) -> Result<Vec<RevertStep>, String> {
     let listed = git(
         dir,
         &[
@@ -1234,7 +1238,7 @@ pub(crate) fn revert_steps(dir: &Path, target: &str) -> Result<Vec<RevertStep>, 
             "--no-renames",
             "--relative",
             "-z",
-            &now,
+            now,
             target,
             "--",
         ],
@@ -1310,7 +1314,7 @@ pub(crate) fn restore_from<'a>(dir: &Path, target: &str, paths: impl Iterator<It
 /// are written from it, files it lacks are deleted. The index, HEAD and branches are left alone, so what the agent
 /// committed since stays committed and shows as a change. Returns how many files changed.
 pub fn revert_files(dir: &Path, target: &str) -> Result<usize, String> {
-    let steps = revert_steps(dir, target)?;
+    let steps = revert_steps(dir, &snapshot(dir)?, target)?;
     take_steps(dir, target, &steps)?;
     Ok(steps.len())
 }
@@ -3371,7 +3375,8 @@ esac"#
             git(&clone, args).unwrap_or_else(|e| panic!("{e}"));
         }
 
-        let steps = revert_steps(&root, target).unwrap_or_else(|e| panic!("{e}"));
+        let now = snapshot(&root).unwrap_or_else(|e| panic!("{e}"));
+        let steps = revert_steps(&root, &now, target).unwrap_or_else(|e| panic!("{e}"));
         let mut plan: Vec<_> = steps.into_iter().map(|step| (step.path, step.kept)).collect();
         plan.sort();
         let expected: Vec<(String, bool)> = vec![
@@ -3392,7 +3397,8 @@ esac"#
         // Ignored files are not the session's to revert; the person's staging stays as it was.
         assert_eq!(read("secret").as_deref(), Some("token\n"));
         assert_eq!(run(&["diff", "--cached", "--name-only"]), "a.txt");
-        assert!(revert_steps(&root, target).unwrap_or_else(|e| panic!("{e}")).is_empty());
+        let now = snapshot(&root).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(revert_steps(&root, &now, target), Ok(vec![]));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3423,7 +3429,8 @@ esac"#
         write("out/target/debug/next.o", "object\n");
         std::fs::write(root.join("big.bin"), "small\n").unwrap_or_else(|e| panic!("{e}"));
         write("made.txt", "new\n");
-        let steps = revert_steps(&root, target).unwrap_or_else(|e| panic!("{e}"));
+        let now = snapshot(&root).unwrap_or_else(|e| panic!("{e}"));
+        let steps = revert_steps(&root, &now, target).unwrap_or_else(|e| panic!("{e}"));
         let mut plan: Vec<_> = steps.into_iter().map(|step| (step.path, step.kept)).collect();
         plan.sort();
         assert_eq!(plan, [("made.txt".to_string(), false)]);
