@@ -128,6 +128,7 @@ pub mod mentions;
 pub mod moving;
 #[cfg(feature = "muse")]
 pub mod muse;
+mod new_session;
 pub mod nexus;
 pub mod nexus_runtime;
 pub mod open;
@@ -391,8 +392,8 @@ pub trait Host: Send + Sync + 'static {
         &provider::LocalProvidersOptIn::Disabled
     }
 
-    /// Why no new session starts here now, for the person: this host saves its sessions on a computer that keeps
-    /// nothing. None, the default: they start. The sessions already saved stay as they are.
+    /// Why no new session may be saved on this computer now, for the person: its organization keeps nothing here. None,
+    /// the default: it may. Sessions in memory start anyway, and those already saved stay as they are.
     fn refuses_new_sessions(&self) -> Option<&'static str> {
         None
     }
@@ -4160,15 +4161,6 @@ impl Workbench {
         }
     }
 
-    /// Before a start, a subsession, a fork and a side chat ([`Host::refuses_new_sessions`]). A handoff goes on with the
-    /// session that it replaces, so it does not ask.
-    pub(crate) fn check_new_session(&self) -> Result<()> {
-        self.inner
-            .host
-            .refuses_new_sessions()
-            .map_or(Ok(()), |why| Err(why.into()))
-    }
-
     async fn create_thread_id(
         &self,
         new: NewThread,
@@ -4178,7 +4170,7 @@ impl Workbench {
         expected_scope: Option<&api::StartAuthority>,
         account: Option<&accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
-        self.check_new_session()?;
+        new_session::check(self)?;
         local_acp::require_builtin(new.agent)?;
         if new.provider.is_some() {
             self.check_saved_provider_creation(guard.as_ref())?;
@@ -4666,7 +4658,7 @@ impl Workbench {
         turn: Option<i64>,
         subscription: Option<ForkSubscription>,
     ) -> Result<ThreadSummary> {
-        self.check_new_session()?;
+        new_session::check(self)?;
         // Capture one incarnation and its events together, before asynchronous filesystem work.
         let (source, all) = {
             let store = self.store();

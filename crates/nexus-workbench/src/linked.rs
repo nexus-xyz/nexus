@@ -847,7 +847,7 @@ impl Workbench {
                 account,
             });
         }
-        self.check_new_session()?;
+        crate::new_session::check(self)?;
         let prompt = child.prompt.clone();
         let (record, checkout, from, setup_authority) = match starter {
             Starter::Agent(origin) => {
