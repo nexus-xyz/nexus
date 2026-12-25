@@ -6,6 +6,7 @@
 #
 # It re-runs each workflow's newest run on the pull request's head. That run keeps its commit, its check names and the
 # read-only token it had, on a fork too. ci_changed.py then reads the label from the API and runs the tests.
+# The bot starts the re-run, so the four pick their machine by who started the first attempt (crates.yml).
 name: full-ci
 
 on:
