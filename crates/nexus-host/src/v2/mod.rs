@@ -220,6 +220,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::DeleteFile,
         Feature::RewindFiles,
         Feature::MessageDelivery,
+        Feature::QueueHeldBy,
     ];
     if server.local.as_ref().is_some_and(|host| host.pull_watch().is_some()) {
         features.push(Feature::PullRequestWatch);

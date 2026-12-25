@@ -299,6 +299,7 @@ impl FakeServer {
                 Feature::StartNotes,
                 Feature::KeepSignIn,
                 Feature::OwnWorktrees,
+                Feature::QueueHeldBy,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {

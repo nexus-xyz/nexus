@@ -165,6 +165,8 @@ The server answers:
   The app lists it too, when it can show a person the whole review. Without that the engine refuses these calls.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - A server lists `messageDelivery` when `sendSessionMessage` takes `delivery`: the message steers, or it waits.
+- A server lists `queueHeldBy` when it keeps the waiting messages itself after a stop, a failure, a limit or a crash,
+  and says in `heldBy` who holds each one.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
 - `limits` holds every limit and timing that the server applies. Each name is in `protocol.json`.
@@ -944,6 +946,13 @@ It is internal and owner-only.
   So does the end of a turn or of the agent's process, a restart, and a server that goes on by itself.
   On a message that a stop or a failure held, `held: false` lets that one go on some servers, and does nothing on others.
   So an app goes on with `sendNow`, and does not `hold` a message that is `held` already.
+- With `queueHeldBy`, each `held` message says who holds it, in `heldBy`. A message that is not `held` has none.
+  - `person`: a person's own `hold`. It counts first, also when the server keeps the message too.
+  - `engine`: the server keeps it, until a person goes on. An engine says it too for a hold from before it stored who.
+  - A new holder sends a `sessionQueue`, also when `held` stays `true`.
+  - An app's Resume sends the first message with `engine`, by `sendNow`. It leaves what a `person` holds.
+    It also leaves a message with a word that the app does not know. The person can still send that one now.
+    Without `heldBy` on a `held` message, the server does not say, and Resume takes it.
 - When the server cannot start a message, such as at a limit, the message is `held` and its `error` says why.
 - `changeQueuedMessage` takes a message by its `turn`: `sendNow` sends it, `cancel` takes it back.
   Whoever may read the session may read the queue. A change needs `sessions.steer`.

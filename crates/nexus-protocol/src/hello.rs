@@ -126,6 +126,7 @@ open_enum! {
         KeepSignIn = "keepSignIn",
         FixedGateway = "fixedGateway",
         OwnWorktrees = "ownWorktrees",
+        QueueHeldBy = "queueHeldBy",
     }
 }
 
