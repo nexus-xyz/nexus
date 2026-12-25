@@ -298,8 +298,11 @@ async fn a_sign_out_takes_them_from_the_list() {
 async fn an_update_waits_for_the_agents_turn_and_then_lets_no_message_in() {
     let (mut host, agent) = with_an_agent().await;
     let workbench = host.server.api.workbench().clone();
+    for other in ["a", "b"] {
+        host.sessions[other].rests().expect("at rest");
+    }
+    assert!(!workbench.lease().held_for(Reserve::Update), "no other work");
     let session = starts(&mut host, &agent, WORKS_ON).await;
-    host.sessions["a"].rests().expect("at rest");
     let busy = workbench.reserve(Reserve::Update).expect_err("the agent works");
     assert!(busy.to_string().contains("an agent is working"), "{busy}");
 
