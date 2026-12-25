@@ -4,6 +4,9 @@
 use nexus_protocol::args::{SignInAnswer, SignInEngineArgs};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops;
+use nexus_workbench::session_choice::sign_in_identity;
+use nexus_workbench::signed_out::LIMIT;
+use tokio::runtime::Handle;
 
 use super::calls::{Answer, Client, failed, ok, read};
 use crate::kept_sign_in::NotDone;
@@ -43,45 +46,73 @@ impl Client {
             let known = host.own_account().check_gateway(&gateway);
             known.map_err(|reason| ErrorObject::new("other_gateway", reason).with_param("gateway"))?;
         }
-        let (token, keep) = (args.token, args.keep);
-        let kept = self
-            .server
-            .local
-            .as_ref()
-            .and_then(|host| host.own_account().kept().cloned());
-        let Some(kept) = kept else {
-            let signed_in = self.server.sign_in_account(&gateway, token.expose(), &org);
-            signed_in.map_err(|reason| not_done(NotDone::Account(reason)))?;
-            let store_error =
-                keep.then(|| "This engine keeps no sign-in, so it signs you out when it stops.".to_owned());
-            return ok::<ops::SignInEngine>(&SignInAnswer { store_error });
-        };
-        let server = self.server.clone();
-        // Off the async threads: the credential store can be slow.
-        let store_error = read(self.workbench(), move |_| {
-            let keep = keep.then_some((gateway.as_str(), token.expose()));
-            kept.change(keep, || server.sign_in_account(&gateway, token.expose(), &org))
-                .map_err(not_done)
+        let (server, runtime) = (self.server.clone(), Handle::current());
+        // Off the async threads: the credential store can be slow, and the agents of someone else end first.
+        let answer = read(self.workbench(), move |_| {
+            let host = server.local.as_ref();
+            let kept = host.and_then(|host| host.own_account().kept().cloned());
+            let identity = sign_in_identity(args.token.expose());
+            let someone_else = host.zip(args.person.as_deref()).is_some_and(|(host, person)| {
+                let now = host.signed_in().1;
+                now != identity && !host.own_account().is_persons(&now, person)
+            });
+            let mut still_running = Vec::new();
+            let apply = || {
+                let sign_in = || server.sign_in_account(&gateway, args.token.expose(), &org);
+                match someone_else {
+                    true => without_agents(&server, &runtime, &mut still_running, sign_in),
+                    false => sign_in(),
+                }
+            };
+            let keep = args.keep.then_some((gateway.as_str(), args.token.expose()));
+            let store_error = match kept {
+                Some(kept) => kept.change(keep, apply),
+                None => apply().map_err(NotDone::Account).map(|()| {
+                    let said = "This engine keeps no sign-in, so it signs you out when it stops.";
+                    keep.map(|_| said.to_owned())
+                }),
+            };
+            let store_error = store_error.map_err(not_done)?;
+            if let Some((host, person)) = host.zip(args.person) {
+                host.own_account().set_person(identity, person);
+            }
+            Ok(SignInAnswer {
+                store_error,
+                still_running,
+            })
         });
-        ok::<ops::SignInEngine>(&SignInAnswer {
-            store_error: store_error.await?,
-        })
+        ok::<ops::SignInEngine>(&answer.await?)
     }
 
     pub(super) async fn sign_out_engine(&self) -> Answer {
-        let server = self.server.clone();
-        let store_error = read(self.workbench(), move |_| {
-            let kept = server
-                .local
-                .as_ref()
-                .and_then(|host| host.own_account().kept().cloned());
-            match kept {
-                Some(kept) => kept.end(|| server.sign_out_account()).map_err(not_done),
-                None => Ok(None),
-            }
+        let (server, runtime) = (self.server.clone(), Handle::current());
+        let answer = read(self.workbench(), move |_| {
+            let host = server.local.as_ref();
+            let kept = host.and_then(|host| host.own_account().kept().cloned());
+            let mut still_running = Vec::new();
+            let apply = || without_agents(&server, &runtime, &mut still_running, || server.sign_out_account());
+            let store_error = match kept {
+                Some(kept) => kept.end(apply),
+                None => apply().map_err(NotDone::Account).map(|()| None),
+            };
+            Ok(SignInAnswer {
+                store_error: store_error.map_err(not_done)?,
+                still_running,
+            })
         });
-        ok::<ops::SignOutEngine>(&SignInAnswer {
-            store_error: store_error.await?,
-        })
+        ok::<ops::SignOutEngine>(&answer.await?)
     }
+}
+
+/// Stops the agents of the accounts, then runs `change`. The account is still there while they end, so Gateway hears
+/// that each run ended. No agent of an account starts in between.
+fn without_agents(
+    server: &Server,
+    runtime: &Handle,
+    still_running: &mut Vec<String>,
+    change: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let stop = runtime.block_on(server.api.workbench().stop_account_agents(LIMIT));
+    *still_running = stop.still_running().to_vec();
+    change()
 }

@@ -65,20 +65,35 @@ pub trait LaunchSteps: Send {
 
 pub type StderrFilter = Box<dyn FnMut(&[u8], bool) -> Vec<u8> + Send>;
 
+/// Who waits for the end of what an agent left running outside its process group.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sweep {
+    /// Nobody.
+    Behind,
+    /// The run, for one sweep.
+    Once,
+    /// The run, until no process of it is left.
+    UntilNoneIsLeft,
+}
+
 /// Start cleanup at the reap, and let a run with steps wait for the sweep before dropping them.
 pub(crate) fn end_launch_leftovers(
     pid: Option<u32>,
     run: crate::run_mark::RunMark,
-    wait: bool,
+    sweep: Sweep,
 ) -> Option<tokio::task::JoinHandle<()>> {
     crate::process::end_leftovers(pid);
     #[cfg(unix)]
-    if wait {
+    if sweep != Sweep::Behind {
         return Some(nexus_task::spawn_blocking(move || {
-            crate::run_mark::end_run_blocking(run)
+            crate::run_mark::end_run_blocking(run.clone());
+            while sweep == Sweep::UntilNoneIsLeft && crate::run_mark::is_left(&run) {
+                std::thread::sleep(crate::run_mark::LEFTOVER_GRACE);
+                crate::run_mark::end_run_blocking(run.clone());
+            }
         }));
     }
-    let _ = wait;
+    let _ = sweep;
     crate::run_mark::end_run(run);
     None
 }

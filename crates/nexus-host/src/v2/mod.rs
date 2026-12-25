@@ -294,7 +294,7 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
         ours.features.push(Feature::McpServers);
     }
     if sign_in::offered(server, peer) {
-        ours.features.push(Feature::KeepSignIn);
+        ours.features.extend([Feature::KeepSignIn, Feature::SignOutStopsAgents]);
     }
     if sign_in::has_fixed_gateway(server, peer) {
         ours.features.push(Feature::FixedGateway);

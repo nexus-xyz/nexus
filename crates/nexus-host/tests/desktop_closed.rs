@@ -420,6 +420,54 @@ async fn a_plain_client_works_with_the_sign_in_that_the_engine_kept() {
     a_plain_client_works(root, gateway, local).await;
 }
 
+/// The agent goes on when its person moves to another organization, and stops for someone else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_persons_sign_in_stops_the_agents_and_another_organization_does_not() {
+    let root = common::root("closed-person");
+    let gateway = Gateway::start().await;
+    let mut local = service(&root, &gateway.url, Duration::from_secs(600));
+    let _ends = Ends(local.clone(), root.clone());
+    local.program = env!("CARGO_BIN_EXE_nexus-host").into();
+    let settings = root.join("saved/settings.json").display().to_string();
+    local.command = ["local", "--settings", &settings].map(String::from).into();
+    let sign_in = async |person: &str, token: &str, org: &str| {
+        let args = json!({"gateway": gateway.url, "token": token, "org": org, "person": person});
+        assert_eq!(call_v2(&local, "signInEngine", args).await["ok"], json!({}));
+    };
+    sign_in("usr_1", SAVED_TOKEN, "acme").await;
+
+    let cli = plain_client(&local).await;
+    let path = json!({ "path": root.join("repo") });
+    let project = cli.call("wb_project_add", path).await.expect("project");
+    let start = json!({
+        "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+        "effort": null, "via": "nexus", "text": "slow", "images": [], "worktree": null,
+    });
+    let session = cli.call("wb_thread_create", start).await.expect("a session")["id"].clone();
+    let log = async || {
+        let args = json!({ "threadId": session, "afterSeq": 0 });
+        let events = cli.call("wb_thread_events", args).await.ok()?;
+        events.as_array().cloned()
+    };
+    let has = |events: &[Value], kind: &str| events.iter().any(|event| event["event"]["kind"] == kind);
+    eventually("the turn", Duration::from_secs(20), async || {
+        log().await.filter(|events| has(events, "turnStart"))
+    })
+    .await;
+
+    sign_in("usr_1", "nxc_their_other_organization", "other").await;
+    sign_in("usr_1", SAVED_TOKEN, "acme").await;
+    assert!(!has(&log().await.expect("its log"), "turnEnd"), "it goes on");
+
+    sign_in("usr_2", "nxc_someone_else", "acme").await;
+    let events = log().await.expect("its log");
+    let end = events.iter().find(|event| event["event"]["kind"] == "turnEnd");
+    assert_eq!(end.expect("it ended")["event"]["status"], "interrupted");
+    let said = |event: &Value| event["event"]["noticeKind"]["type"] == "signedOut";
+    assert!(events.iter().any(said), "{events:?}");
+    cli.close();
+}
+
 const CALLS_AT: &str = "TEST_AGENT_CALLS_AT";
 const CALLS_TOKEN: &str = "TEST_AGENT_CALLS_TOKEN";
 

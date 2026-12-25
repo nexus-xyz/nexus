@@ -29,6 +29,8 @@ pub enum NoticeKind {
     Resumed { after: Resumed },
     /// The person restarted the agent: its next message starts a new process.
     AgentRestarted,
+    /// The account the agent ran on was signed out. Nothing resumes the turn but the person.
+    SignedOut,
     /// The Nexus agent starts without the model context from its earlier run.
     AgentContextReset,
     /// The agent stopped between turns, and what it left running in the background stopped with it.
@@ -120,7 +122,7 @@ impl NoticeKind {
     pub fn process_ended(&self) -> bool {
         matches!(
             self,
-            NoticeKind::Cut { .. } | NoticeKind::AgentRestarted | NoticeKind::BackgroundEnded
+            NoticeKind::Cut { .. } | NoticeKind::AgentRestarted | NoticeKind::SignedOut | NoticeKind::BackgroundEnded
         )
     }
 

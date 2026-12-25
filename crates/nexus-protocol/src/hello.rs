@@ -123,6 +123,7 @@ open_enum! {
         StartNotes = "startNotes",
         KeepSignIn = "keepSignIn",
         FixedGateway = "fixedGateway",
+        SignOutStopsAgents = "signOutStopsAgents",
     }
 }
 
