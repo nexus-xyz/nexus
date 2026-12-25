@@ -26,6 +26,7 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
         partial: Mutex::default(),
         marks: Mutex::default(),
         created: Mutex::default(),
+        timers: Mutex::default(),
         identity: Some("person-a".into()),
         recovery_identity: String::new(),
         agent,

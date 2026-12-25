@@ -11,6 +11,7 @@ mod api;
 #[cfg(unix)]
 mod checkpoint_revert;
 mod claude_session;
+mod claude_timers;
 mod claude_trust;
 mod claude_wake;
 mod code_control;
