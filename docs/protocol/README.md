@@ -550,7 +550,8 @@ No other answer has them. They change often while an agent works, so ask only wh
 - `pullRequests` holds every pull request of the session, and `pullRequest` is the one to show.
   A session that reviews a pull request has it in `review`.
 - `worktree.borrowed` says that another app made the folder and its branch. They stay when the session is deleted,
-  archived or cleaned up.
+  archived or cleaned up. The other app can remove the folder: `worktree.removed` is then `true` too, the session can be
+  read, and a message to it is refused with the reason. The server never makes the folder again.
 - `loaded` says that the agent's process runs, also between turns.
 - `source`, `startedBy`, `group` and `crossProject` say where the session comes from.
 - `openRequests`, `waitsOn` and `unreadResults` count or name what waits: requests to the person, the sessions that the

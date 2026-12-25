@@ -4939,8 +4939,7 @@ impl Workbench {
     /// Where the session's agent works: its worktree, else its project's folder. None when neither is there.
     fn workdir(&self, record: &ThreadRecord) -> Option<PathBuf> {
         match &self.worktree_of(record) {
-            Some(worktree) if !worktree.removed => Some(PathBuf::from(&worktree.path)),
-            Some(_) => None,
+            Some(worktree) => worktree.is_there().then(|| PathBuf::from(&worktree.path)),
             None => self
                 .store()
                 .project(&record.summary.project_id)
@@ -5282,13 +5281,9 @@ impl Workbench {
     /// that ended, was not reverted itself, and has its files recorded.
     fn revert_target(&self, thread_id: &str, turn: i64) -> Result<(PathBuf, String)> {
         let record = self.record(thread_id)?;
-        if record
-            .summary
-            .worktree
-            .as_ref()
-            .is_some_and(|worktree| worktree.removed)
-        {
-            return Err("This session's worktree was removed, so its files can't be reverted.".into());
+        let worktree = record.summary.worktree.as_ref();
+        if let Some(refusal) = worktree.and_then(|worktree| worktree.gone("its files can't be reverted")) {
+            return Err(refusal);
         }
         let events = self.reader().events_after(thread_id, 0)?;
         let (kept, _) = conversation(&events, record.summary.agent);
@@ -5540,12 +5535,9 @@ impl Workbench {
         {
             return Err(refusal.into());
         }
-        if self
-            .worktree_of(&record)
-            .as_ref()
-            .is_some_and(|worktree| worktree.removed)
-        {
-            return Err("This session's worktree was removed, so it can't run any more.".into());
+        let worktree = self.worktree_of(&record);
+        if let Some(refusal) = worktree.and_then(|worktree| worktree.gone("it can't run any more")) {
+            return Err(refusal);
         }
         if record.summary.parent_thread_id.is_some() && record.summary.worktree.is_none() {
             return Err(linked::NO_WORKTREE.into());
@@ -6288,7 +6280,7 @@ impl Workbench {
                 .as_ref()
                 .map_or(&project.path, |worktree| &worktree.path),
         );
-        if idle_result && self.worktree_of(&record).is_some_and(|tree| tree.removed) {
+        if idle_result && self.worktree_of(&record).is_some_and(|tree| !tree.is_there()) {
             return Ok(false);
         }
         let folder = cwd.to_string_lossy().into_owned();
