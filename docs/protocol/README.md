@@ -673,7 +673,7 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
   It answers the row, the `start` it used and the first message's `turn`.
 - The engine answers `createSession` as soon as the session exists, also when the project has a setup script.
   The first message is `queued` until the script ends, and `turn` stays its id.
-  If the message then cannot go to the agent, or the engine restarts, it waits in the session until the person sends it.
+  If the engine restarts before that, the message waits in the session until the person sends it.
 - Upload attachments first with `uploadAttachment`, with no `session`. Name them by id in `attachments`.
 - The engine's `account` names who is signed in, for the start that `resolveSessionStart` shows.
   Send it in `createSession`. After a change of account, the server starts nothing: `start_refused`, with `account` in `param`.

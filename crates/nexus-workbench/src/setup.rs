@@ -12,8 +12,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, OwnedMutexGuard, mpsc};
 
 use crate::default_setup::LocalSetup;
 use crate::event::{Image, SetupStatus, ThreadSummary, WbEvent};
@@ -310,6 +312,25 @@ fn running() -> std::sync::MutexGuard<'static, HashMap<String, Running>> {
     RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// A message's place in the line for session `thread_id`'s setup script. The message is in the line from here on, also
+/// when nothing polls this yet: the messages sent after it cannot overtake it. None: no setup runs.
+pub(crate) fn place(thread_id: &str) -> BoxFuture<'static, Option<OwnedMutexGuard<()>>> {
+    let gate = running().get(thread_id).map(|running| running.gate.clone());
+    let mut place = async move { Some(gate?.lock_owned().await) }.boxed();
+    match (&mut place).now_or_never() {
+        Some(ended) => std::future::ready(ended).boxed(),
+        None => place,
+    }
+}
+
+/// A new session's first message, logged while its setup runs ([`Workbench::send_after_setup`]).
+pub(crate) struct First {
+    /// Its `User` row.
+    pub(crate) seq: i64,
+    /// Its [`place`], ahead of every message sent later.
+    pub(crate) place: BoxFuture<'static, Option<OwnedMutexGuard<()>>>,
+}
+
 /// The script a new worktree of a project runs: a plain local project's saved one. A Gateway project's own copy has no
 /// worktrees: its setup runs once in its folder (`crate::folder_setup`).
 fn worktree_script(saved: Option<String>, own_copy: bool) -> Option<String> {
@@ -424,9 +445,8 @@ impl Workbench {
     /// Waits for the session's setup script, if one is running, and gives the place it held in line. The waiting
     /// messages take it one at a time in the order they came: the caller keeps the guard until its message reached
     /// the agent (`start` registered the run or queued the turn), so the next one cannot overtake it.
-    pub(crate) async fn wait_for_setup(&self, thread_id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
-        let gate = running().get(thread_id).map(|running| running.gate.clone())?;
-        Some(gate.lock_owned().await)
+    pub(crate) async fn wait_for_setup(&self, thread_id: &str) -> Option<OwnedMutexGuard<()>> {
+        place(thread_id).await
     }
 
     /// Stops the session's running setup script with its whole process group. It ends as
@@ -443,8 +463,8 @@ impl Workbench {
 
     /// A new session's first message while its setup runs. It is logged now, so it has its turn's id, a retry of the
     /// start finds it, and a restart keeps it. It is sent from a task of its own, so making the session doesn't wait for
-    /// the setup. Nobody waits for that send: a failure goes into the session's log, and the message is kept
-    /// ([`crate::kept_line`]).
+    /// the setup. Nobody waits for that send: a refusal goes into the session's log, and the message is kept
+    /// ([`crate::kept_line`]). An agent that cannot start fails the message's turn, as in every session.
     pub(crate) fn send_after_setup(
         &self,
         thread_id: String,
@@ -461,6 +481,10 @@ impl Workbench {
         };
         let logged = self.log_person(&thread_id, None, user)?;
         let seq = logged.ok_or("The first message was not logged.")?.seq;
+        let after_setup = Some(First {
+            seq,
+            place: place(&thread_id),
+        });
         let wb = self.clone();
         // The start's timing goes on in the spawned task: its line is written once the first message reached the agent.
         let timing = crate::start_timing::current();
@@ -471,7 +495,7 @@ impl Workbench {
                 creating: true,
                 typed_by_person: true,
                 admitted_execution: admitted.as_ref(),
-                after_setup: Some(seq),
+                after_setup,
                 ..SendContext::default()
             };
             if let Err(text) = wb.send_with(&thread_id, &text, images, None, true, first).await {

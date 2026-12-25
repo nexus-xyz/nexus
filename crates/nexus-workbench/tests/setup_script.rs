@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,8 +19,6 @@ use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, NewW
 struct TestHost {
     memory: PathBuf,
     launches: Mutex<Vec<LaunchRequest>>,
-    /// The next launches fail, as with no network.
-    offline: AtomicBool,
 }
 
 impl Host for TestHost {
@@ -30,9 +27,6 @@ impl Host for TestHost {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push(request.clone());
-        if self.offline.load(Ordering::SeqCst) {
-            return Box::pin(async { Err("No network.".to_string()) });
-        }
         let env: HashMap<String, String> = [
             (
                 "ANTHROPIC_BASE_URL".to_string(),
@@ -504,10 +498,10 @@ async fn start(workbench: &Workbench, root: &Path, project: &str) -> (String, St
     let args: CreateSessionArgs = serde_json::from_value(args).unwrap_or_else(|e| panic!("{e}"));
     let api = crate::api::api_for(workbench.clone(), root.join("home"));
     // A start that waits for the setup never answers here.
-    let started = tokio::time::timeout(Duration::from_secs(20), api.create_session(args)).await;
-    let started = started
-        .unwrap_or_else(|e| panic!("{e}"))
-        .unwrap_or_else(|e| panic!("{e:?}"));
+    let started = match tokio::time::timeout(Duration::from_secs(20), api.create_session(args)).await {
+        Ok(Ok(started)) => started,
+        other => panic!("{other:?}"),
+    };
     (started.session, started.turn)
 }
 
@@ -559,7 +553,7 @@ async fn a_start_answers_while_the_setup_runs_and_its_message_goes_once() {
 #[test]
 fn an_engine_that_restarts_during_the_setup_keeps_the_message_and_finds_the_session() {
     let runtime = || {
-        let mut runtime = tokio::runtime::Builder::new_multi_thread();
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
         runtime.enable_all().build().unwrap_or_else(|e| panic!("{e}"))
     };
     let first = runtime();
@@ -571,8 +565,8 @@ fn an_engine_that_restarts_during_the_setup_keeps_the_message_and_finds_the_sess
         let began = start(&b.workbench, &b.root, &b.project).await;
         (b, began)
     });
-    // The engine dies: all that it did ends in the middle.
-    first.shutdown_timeout(Duration::from_secs(5));
+    // The engine dies: nothing that it did goes on.
+    drop(first);
     end_setup(&b.root);
 
     runtime().block_on(async {
@@ -597,34 +591,17 @@ fn an_engine_that_restarts_during_the_setup_keeps_the_message_and_finds_the_sess
 async fn a_first_message_that_cannot_go_after_the_setup_is_kept() {
     let b = bench("kept");
     b.workbench
-        .set_project_setup(&b.project, Some("true"))
+        .set_project_setup(&b.project, Some(UNTIL_TOLD))
         .unwrap_or_else(|e| panic!("{e}"));
-    b.host.offline.store(true, Ordering::SeqCst);
-    let (session, _) = start(&b.workbench, &b.root, &b.project).await;
+    let (session, turn) = start(&b.workbench, &b.root, &b.project).await;
+    b.workbench.remove_project(&b.project).unwrap_or_else(|e| panic!("{e}"));
+    end_setup(&b.root);
     let events = wait_for(&b.workbench, &session, |events| {
-        events
-            .iter()
-            .any(|e| matches!(&e.event, WbEvent::Error { text, .. } if text.contains("No network")))
+        let refused = |e: &StoredEvent| matches!(&e.event, WbEvent::Error { text, .. } if text.contains("project"));
+        events.iter().any(refused)
     })
     .await;
-    let message = events.iter().find(|e| matches!(e.event, WbEvent::User { .. }));
-    let seq = message.map(|e| e.seq).unwrap_or_default();
-
-    b.host.offline.store(false, Ordering::SeqCst);
-    b.workbench.queue_steer(&session, seq).unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&b.workbench, &session, |events| {
-        let completed = |e: &StoredEvent| {
-            matches!(
-                e.event,
-                WbEvent::TurnEnd {
-                    status: TurnStatus::Completed,
-                    ..
-                }
-            )
-        };
-        events.iter().any(completed)
-    })
-    .await;
-    assert_eq!(said_and_started(&events).0, ["First"]);
+    assert_eq!(said_and_started(&events), (vec!["First"], vec![]));
+    assert_eq!(state(&b.workbench, &session, &turn).await, TurnState::Queued);
     let _ = std::fs::remove_dir_all(&b.root);
 }
