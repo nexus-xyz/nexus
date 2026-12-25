@@ -482,13 +482,15 @@ async fn a_cancelled_update_cannot_launch_an_expired_inbox_carrier() {
 /// A regression never yields, so the runtime has its own threads and the test waits outside of it.
 #[test]
 fn a_running_session_refuses_a_message_during_an_update_restart() {
+    use nexus_task::SpawnBoxed;
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .expect("a runtime");
     let (answer, answered) = std::sync::mpsc::channel();
-    runtime.spawn(async move {
+    runtime.handle().spawn_boxed(async move {
         let (workbench, live) = fixture();
         assert!(live.state().can_send_input());
         workbench
