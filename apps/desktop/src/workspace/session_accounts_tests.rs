@@ -2,7 +2,7 @@ use chrono::TimeZone as _;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plans::{Limit, PlanSource, PlanUsage};
 
-use super::{Chip, pick_for, reset_line, rows};
+use super::{Accounts, Chip, pick_for, reset_line, rows};
 
 fn plan(account: Option<&str>, email: &str) -> PlanUsage {
     PlanUsage {
@@ -95,4 +95,27 @@ fn says_when_each_limit_resets() {
     );
     assert_eq!(reset_line(&limit(Some(now)), now, &zone), "Resetting now");
     assert_eq!(reset_line(&limit(None), now, &zone), "Reset not reported");
+}
+
+#[test]
+fn offers_another_account_only_when_one_has_room_and_the_session_can_take_it() {
+    let own = plan(None, "work@x");
+    let mut extra = plan(Some("a_1"), "me@x");
+    let offers = |extra: &PlanUsage, moves: bool| {
+        Accounts {
+            agent: SessionAgent::Claude,
+            rows: rows(&[&own, extra], None, None),
+            moves,
+        }
+        .another_has_room()
+    };
+    assert!(offers(&extra, true));
+    assert!(!offers(&extra, false), "this agent keeps one account");
+    extra.limits = vec![Limit {
+        models: Vec::new(),
+        label: "Weekly".into(),
+        used_percent: 100.,
+        resets_at: None,
+    }];
+    assert!(!offers(&extra, true), "used up too");
 }

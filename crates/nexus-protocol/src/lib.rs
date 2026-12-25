@@ -26,6 +26,7 @@
 //! - [`project_settings`]: a project's name, its place in the list and its setup script.
 //! - [`projects`]: the list of projects as it changes, and the clones that become projects.
 //! - [`schedules`]: the scheduled sessions of the engine's computer.
+//! - [`shared_memory`]: the notes that a person's agents share on their computer.
 //! - [`turn_events`]: how a turn ended and what it gave, by the session's events.
 //! - [`wire`]: the wire rules every type follows.
 //! - [`lint`] and [`compat`]: the checks on `protocol.json`: the wire rules, and no breaking change to a stable operation.
@@ -58,10 +59,12 @@ pub mod prompt_events;
 pub mod pull_requests;
 pub mod related;
 pub mod requests;
+pub mod rewind;
 pub mod rows;
 pub mod schedules;
 pub mod schema;
 pub mod session;
+pub mod shared_memory;
 pub mod start;
 pub mod terminals;
 pub mod turn_events;

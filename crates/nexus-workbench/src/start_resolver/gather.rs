@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::model::DEFAULT;
-use super::{AgentFacts, ProjectFacts, SavedProvider, StartFacts, resolve};
+use super::{AgentFacts, PlanAccount, ProjectFacts, SavedProvider, StartFacts, resolve};
 use crate::Result;
 use crate::agent_models::Model;
 use crate::api::{AgentInfo, Api};
@@ -58,7 +58,7 @@ impl Ask {
             .all(|asked| asked.as_deref() == Some(DEFAULT));
         Ask {
             plans: intent.provider.as_deref() != Some(InstanceId::nexus().as_str()),
-            access: intent.provider.is_none(),
+            access: intent.provider.is_none() && intent.plan_account.is_none(),
             models: gateways && !names_none,
             agent,
             wait: START_WAIT,
@@ -116,12 +116,13 @@ impl Api {
     pub(super) async fn start_facts(&self, intent: &StartIntent, person: PersonPicks, ask: Ask) -> Result<StartFacts> {
         let wb = self.workbench().clone();
         let scope = wb.config().scope;
-        let id = intent.project.clone();
+        let (id, named) = (intent.project.clone(), intent.plan_account.clone());
         // Its git commands take as long as the look at the agent, so the two run side by side.
         let project = async {
             let read = nexus_task::spawn_blocking(move || {
                 let project = id.map(|id| project_facts(&wb, &id, &scope)).transpose()?;
-                Ok::<_, String>((project.unwrap_or_default(), saved_providers(&wb, &scope)))
+                let accounts = plan_accounts(&wb, named.as_deref());
+                Ok::<_, String>((project.unwrap_or_default(), saved_providers(&wb, &scope), accounts))
             });
             read.await.map_err(|error| error.to_string())?
         };
@@ -151,13 +152,14 @@ impl Api {
             fetch(ask.access, "/v1/agents/access"),
             fetch(ask.models, "/v1/models?status=all"),
         );
-        let (project, providers) = project?;
+        let (project, providers, accounts) = project?;
         let mut facts = StartFacts {
             agents: agents?.into_iter().map(agent_facts).collect(),
             gateway_models: catalog.as_ref().map(gateway_models).unwrap_or_default(),
             plans_allowed: plans.unwrap_or(false),
             plans_unheard: plans.is_none(),
             access: access.filter(|answer| answer.get("agents").is_some()),
+            accounts,
             signed_in: Vec::new(),
             signed_out: SessionScope::decode(&self.workbench().config().scope).is_local(),
             providers,
@@ -198,6 +200,29 @@ impl Api {
             .filter_map(|(agent, login)| on_plan(login).then_some(agent))
             .collect()
     }
+}
+
+/// The accounts of each agent. `named` is one that a list can leave out: an account that a cloud machine got for one
+/// session.
+fn plan_accounts(wb: &crate::Workbench, named: Option<&str>) -> Vec<PlanAccount> {
+    let agents = SessionAgent::ALL.into_iter().filter(|agent| agent.coding().is_some());
+    let of = |agent| {
+        let (mut accounts, starts) = (wb.accounts(agent), wb.starting_account(agent));
+        if let Some(named) = named.filter(|id| !accounts.iter().any(|known| known == id))
+            && wb.account_dir(agent, named).is_ok()
+        {
+            accounts.push(named.to_owned());
+        }
+        let extra = accounts.into_iter().map(Some);
+        let each = std::iter::once(None).chain(extra).map(move |account| PlanAccount {
+            agent,
+            signed_out: !wb.may_start_on(agent, &account),
+            starts: account == starts,
+            id: account.unwrap_or_default(),
+        });
+        each.collect::<Vec<_>>()
+    };
+    agents.flat_map(of).collect()
 }
 
 /// None can run while someone is signed in, or when this computer has them off.

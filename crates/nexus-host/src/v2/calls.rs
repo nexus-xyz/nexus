@@ -172,6 +172,7 @@ impl Client {
             name if name == ops::GetEngineSettings::INFO.name => self.engine_settings(call).await,
             name if name == ops::ListMcpServers::INFO.name => self.mcp_servers(call).await,
             name if super::schedules::CALLS.contains(&name) => self.schedules(call).await,
+            name if super::shared_memory::READS.contains(&name) => self.read_notes(call).await,
             name if super::extras::READS.contains(&name) => self.read_extras(call).await,
             name if super::workspace::is_read(name) => self.read_workspace(call).await,
             name => Err(ErrorObject::new(

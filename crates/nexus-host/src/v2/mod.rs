@@ -69,6 +69,9 @@ mod schedules_tests;
 mod security_tests;
 #[cfg(test)]
 mod session_facts_tests;
+mod shared_memory;
+#[cfg(test)]
+mod shared_memory_tests;
 #[cfg(test)]
 mod sign_in_tests;
 mod terminals;
@@ -203,8 +206,11 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::Schedules,
         Feature::Projects,
         Feature::NoProject,
+        Feature::PlanAccount,
         Feature::Agents,
         Feature::DeleteFile,
+        Feature::RewindFiles,
+        Feature::MessageDelivery,
     ];
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {
@@ -284,6 +290,9 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     }
     if custom_agents::offered(server, peer) {
         ours.features.push(Feature::CustomAgents);
+    }
+    if shared_memory::offered(server, peer) {
+        ours.features.push(Feature::SharedMemory);
     }
     Ok(Welcome {
         ours,

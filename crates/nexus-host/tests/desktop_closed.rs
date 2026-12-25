@@ -372,6 +372,26 @@ async fn a_plain_client_works_with_the_desktop_closed() {
     let root = common::root("closed-cli");
     let gateway = Gateway::start().await;
     let local = service(&root, &gateway.url, Duration::from_secs(600));
+    a_plain_client_works(root, gateway, local).await;
+}
+
+/// The same with the engine's own program, whose app only says on the command line where its settings and sign-in are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plain_client_works_with_the_sign_in_that_another_app_saved() {
+    let root = common::root("closed-named");
+    let gateway = Gateway::start().await;
+    let mut local = service(&root, &gateway.url, Duration::from_secs(600));
+    let settings = root.join("saved").join("settings.json").display().to_string();
+    local.program = env!("CARGO_BIN_EXE_nexus-host").into();
+    local.command = ["local", "--settings", &settings, "--saved-sign-in", &gateway.url]
+        .map(String::from)
+        .into();
+    // The file beside the settings on every system, and never this computer's own store.
+    local.env.push(("NEXUS_DESKTOP_KEYCHAIN".into(), "file".into()));
+    a_plain_client_works(root, gateway, local).await;
+}
+
+async fn a_plain_client_works(root: PathBuf, gateway: Gateway, local: LocalService) {
     let _ends = Ends(local.clone(), root.clone());
     local.start().await.expect("the service starts");
 

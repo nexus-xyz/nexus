@@ -26,6 +26,11 @@ pub fn launch_sharing(chosen: Sharing, review: bool) -> Sharing {
 }
 
 impl Workbench {
+    /// The notes that agents share here. None: this host keeps none.
+    pub fn shared_memory(&self) -> Option<nexus_agent_memory::Store> {
+        self.config().memory
+    }
+
     /// The project's Memory choice.
     pub fn memory_sharing(&self, project_id: &str) -> Result<Sharing> {
         let store = self.store();

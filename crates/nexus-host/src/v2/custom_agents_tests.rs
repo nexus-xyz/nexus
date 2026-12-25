@@ -133,7 +133,12 @@ async fn requests(host: &mut Host, session: &str, count: usize) -> Vec<Value> {
 
 /// The agent of `a` proposes `profile`. Answers the id of the request that the person gets.
 pub(super) async fn proposed(host: &mut Host, agents: &ServiceAgents, profile: &str) -> String {
-    assert_eq!(proposes(host, agents, profile).await, "pending");
+    host.sessions["a"].was_typed(&agents.typed().expect("the service"));
+    let answer = host.sessions["a"].proposes(profile).await;
+    if said(&answer) != "pending" {
+        let why = host.sessions["a"].proposal_help().await;
+        panic!("the proposal does not wait for the person: {answer}. The tool's help says now: {why}");
+    }
     let requests = requests(host, "a", 1).await;
     assert_eq!(requests[0]["kind"], "customAgent", "{requests:?}");
     requests[0]["id"].as_str().expect("an id").to_owned()
@@ -403,6 +408,26 @@ async fn an_agent_proposes_only_in_a_turn_that_the_person_typed_here() {
     let answer = said(&host.sessions["a"].proposes(&other).await);
     assert_eq!(answer, "unavailable", "typed in an app that shows none");
     drop(shows);
+}
+
+/// The engine takes the same sign-in again when its token is renewed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the test holds the sign-in while the agent proposes"
+)]
+async fn a_proposal_waits_while_the_sign_in_is_renewed() {
+    let (mut host, agents) = ready().await;
+    let hermes = profile(&peer("fresh"), &[]);
+    {
+        let renews = agents.switches();
+        let mut answer = std::pin::pin!(proposes(&host, &agents, &hermes));
+        let early = tokio::time::timeout(Duration::from_millis(300), &mut answer).await;
+        assert!(early.is_err(), "refused at once: {early:?}");
+        drop(renews);
+        assert_eq!(answer.await, "pending");
+    }
+    requests(&mut host, "a", 1).await;
 }
 
 /// An agent may ask for a revoke. The person answers it, as any other thing an agent asks for.

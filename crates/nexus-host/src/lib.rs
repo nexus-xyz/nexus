@@ -48,6 +48,7 @@ pub mod one_host;
 pub mod outputs;
 pub mod own_account;
 mod own_mcp;
+mod own_plans;
 mod owner_key;
 mod person_sandbox;
 pub mod personal_files;
@@ -59,6 +60,7 @@ pub mod pull_watch;
 pub mod relay;
 pub mod remote_control;
 mod saved_mcp;
+mod saved_sign_in;
 mod secrets;
 pub mod server;
 mod server_agents;
@@ -141,7 +143,7 @@ pub enum Mode {
     #[default]
     Server,
     /// The desktop app's own service on this computer ([`local`]).
-    Local(local::Options),
+    Local(Box<local::Options>),
 }
 
 /// Runs the host until `stop` turns true: one per person (the lock), the sessions of the organization it is signed in
@@ -405,7 +407,7 @@ pub async fn serve_locked(
     #[cfg(not(unix))]
     let token = files::token(&paths.token())?;
     let local = match &mode {
-        Mode::Local(options) => Some(options.clone()),
+        Mode::Local(options) => Some(options.as_ref().clone()),
         Mode::Server => None,
     };
     let credentials = match local {
@@ -521,6 +523,7 @@ pub async fn serve_locked(
             host.set_own_servers(own_mcp::OwnServers::new(file.clone(), vault.clone()));
         }
     }
+    let plans = local.as_ref().and_then(|_| own_plans::follow(workbench.clone()));
     // The person's own shells, which no agent sees.
     let shells = {
         let machine = machine.clone();
@@ -928,6 +931,9 @@ pub async fn serve_locked(
     let _ = stop.wait_for(|stopped| *stopped).await;
     let _ = accept.await;
     upkeep.abort();
+    if let Some(plans) = plans {
+        plans.abort();
+    }
     if let Some(own_account) = own_account {
         own_account.abort();
     }
@@ -1076,7 +1082,7 @@ mod tests {
         assert!(host.client().is_some());
         assert_eq!(host.token().as_deref(), Some("nx_newer_machine_token"));
 
-        let local = Mode::Local(local::Options {
+        let local = Mode::Local(Box::new(local::Options {
             data: "data".into(),
             socket: "socket".into(),
             worktrees: None,
@@ -1084,9 +1090,10 @@ mod tests {
             idle_exit: local::IDLE_EXIT,
             app_program: None,
             settings: None,
+            saved_sign_in: None,
             closed: Vec::new(),
             secret_service: false,
-        });
+        }));
         let app = build_host(
             &local,
             None,
@@ -1107,7 +1114,7 @@ mod tests {
         paths.create().expect("data");
         let legacy = "legacy-token".repeat(3);
         std::fs::write(paths.token(), &legacy).expect("legacy token");
-        let mode = Mode::Local(local::Options {
+        let mode = Mode::Local(Box::new(local::Options {
             data: paths.dir.clone(),
             socket: root.path().join("service.sock"),
             worktrees: None,
@@ -1115,9 +1122,10 @@ mod tests {
             idle_exit: local::IDLE_EXIT,
             app_program: None,
             settings: None,
+            saved_sign_in: None,
             closed: Vec::new(),
             secret_service: false,
-        });
+        }));
         let (plain, lock) = service_auth(&mode, &mut paths, |_| Ok(None))
             .await
             .expect("standalone local token");
@@ -1201,7 +1209,7 @@ mod tests {
     #[test]
     fn a_server_host_keeps_a_ceiling_and_the_app_service_follows_the_app() {
         use nexus_workbench::event::SessionAgent;
-        let local = Mode::Local(local::Options {
+        let local = Mode::Local(Box::new(local::Options {
             data: "data".into(),
             socket: "socket".into(),
             worktrees: None,
@@ -1209,9 +1217,10 @@ mod tests {
             idle_exit: local::IDLE_EXIT,
             app_program: None,
             settings: None,
+            saved_sign_in: None,
             closed: Vec::new(),
             secret_service: false,
-        });
+        }));
         assert_eq!(
             subsession_config(&local, None).orchestration,
             nexus_workbench::Limits::loop_guard()

@@ -65,6 +65,12 @@ impl EngineSettings {
         );
         // A prefix that git does not take, from a file edited by hand: the default stays.
         let _ = workbench.set_branch_prefix(&settings.branch_prefix_or_default());
+        workbench.apply_account_choices(&settings.account_choices());
+    }
+
+    /// New sessions start on the plan accounts that `org` chose, and switch near a limit as the person set it.
+    pub fn enter_org(&self, org: &str, workbench: &Workbench) {
+        workbench.apply_account_choices(&self.file.load().account_choices_in(org));
     }
 
     pub fn read(&self) -> Answer<wire::EngineSettings> {
