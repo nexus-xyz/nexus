@@ -205,6 +205,13 @@ impl Workbench {
                 }
                 continue;
             }
+            if crate::workspace::borrower(self, &thread.id, &dir)?.is_some() {
+                if let Some(rule) = local {
+                    let why = "Another session works in it.".into();
+                    report.kept.push(entry(rule, Some(why)));
+                }
+                continue;
+            }
             let repo = crate::worktree_repo(&repo, &dir);
             if local.is_none() {
                 lookups += 1;
@@ -293,12 +300,12 @@ fn worktree_folders(root: &Path) -> Vec<PathBuf> {
 }
 
 /// A path as compared: real when it exists.
-fn real(path: &Path) -> PathBuf {
+pub(crate) fn real(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The repository whose worktree `dir` is: the folder holding its common git folder (`<repo>/.git`).
-fn repository_of(dir: &Path) -> Result<PathBuf> {
+pub(crate) fn repository_of(dir: &Path) -> Result<PathBuf> {
     let common = git::git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
     let common = PathBuf::from(common);
     match common.file_name() {

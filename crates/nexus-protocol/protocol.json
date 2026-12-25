@@ -255,6 +255,24 @@
       }
     },
     {
+      "name": "ownSessionWorktrees",
+      "summary": "Makes folders that an older app made the sessions' own, after an update replaced that app. It deletes nothing.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "ownWorktrees",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/OwnSessionWorktreesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/OwnSessionWorktreesAnswer"
+      }
+    },
+    {
       "name": "getEngineSettings",
       "summary": "What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools.",
       "level": "internal",
@@ -2738,6 +2756,11 @@
       "code": "draft_failed",
       "type": "server_error",
       "meaning": "The model wrote no text. The message says why, for the person."
+    },
+    {
+      "code": "other_app_running",
+      "type": "invalid_request_error",
+      "meaning": "The other app, or its background service, still runs. Nothing changed. Close it, then call again."
     },
     {
       "code": "watch_elsewhere",
@@ -5594,6 +5617,7 @@
         "startNotes",
         "keepSignIn",
         "fixedGateway",
+        "ownWorktrees",
         "queueHeldBy",
         "signOutStopsAgents",
         "engineUpdate"
@@ -6617,6 +6641,26 @@
         "state"
       ],
       "description": "How a session's latest turn ended."
+    },
+    "LeftToTheOther": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "what": {
+          "$ref": "#/$defs/OtherAppsPart"
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why, in words for a log."
+        }
+      },
+      "required": [
+        "session",
+        "what",
+        "reason"
+      ]
     },
     "Limited": {
       "type": "object",
@@ -8864,6 +8908,60 @@
         "name"
       ],
       "description": "An organization."
+    },
+    "OtherAppsPart": {
+      "type": "string",
+      "enum": [
+        "folder",
+        "savedPoints"
+      ],
+      "x-nexus-open": true
+    },
+    "OwnSessionWorktreesAnswer": {
+      "type": "object",
+      "properties": {
+        "owned": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The sessions whose worktree is their own now, also the ones where it was before."
+        },
+        "left": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LeftToTheOther"
+          },
+          "description": "What stays the other app's. A session can be here for its saved points, and in `owned` for its folder."
+        }
+      },
+      "required": [
+        "owned",
+        "left"
+      ]
+    },
+    "OwnSessionWorktreesArgs": {
+      "type": "object",
+      "properties": {
+        "otherData": {
+          "type": "string",
+          "description": "The whole path of the data folder of the app that made the folders. That app must not run, nor its background\nservice."
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionToOwn"
+          }
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "otherData",
+        "sessions",
+        "idempotencyKey"
+      ]
     },
     "Person": {
       "type": "object",
@@ -12630,6 +12728,24 @@
       ],
       "x-nexus-open": true
     },
+    "SessionToOwn": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "was": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The id that the same session has in the other app, when it is not the same one. A later delete of the session then\nalso deletes the saved points under that id."
+        }
+      },
+      "required": [
+        "session"
+      ]
+    },
     "SessionTool": {
       "type": "object",
       "properties": {
@@ -12681,7 +12797,7 @@
         },
         "removed": {
           "type": "boolean",
-          "description": "It is off the disk. The session can be read, and runs no more."
+          "description": "It is off the disk. The session can be read, and runs no more. A `borrowed` one can come back, and then the session\nruns again."
         },
         "borrowed": {
           "type": "boolean",

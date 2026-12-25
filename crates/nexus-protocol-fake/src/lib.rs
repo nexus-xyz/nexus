@@ -36,6 +36,7 @@ mod lists;
 mod machines;
 mod mcp_servers;
 mod own_computer;
+mod own_worktrees;
 mod project_settings;
 mod projects;
 mod pull_requests;
@@ -300,6 +301,7 @@ impl FakeServer {
                 Feature::SharedMemory,
                 Feature::StartNotes,
                 Feature::KeepSignIn,
+                Feature::OwnWorktrees,
                 Feature::QueueHeldBy,
                 Feature::SignOutStopsAgents,
                 Feature::EngineUpdate,
