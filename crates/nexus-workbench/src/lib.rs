@@ -313,6 +313,8 @@ pub(crate) struct SendContext<'a> {
     goes_on: bool,
     /// The kept message this sends again: its `User` row is in the log already (`kept_line`).
     kept: Option<i64>,
+    /// The first message, whose `User` row was logged when its setup script started ([`setup`]).
+    after_setup: Option<setup::First>,
 }
 
 /// The row that stands for a turn Nexus starts by itself ([`SendContext::by_nexus`]).
@@ -3995,7 +3997,7 @@ impl Workbench {
                     .iter()
                     .all(|stored| !matches!(stored.event, WbEvent::User { .. }))
             {
-                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref())
+                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref(), None)
                     .await?;
                 return self.record(&id).map(|record| record.summary);
             }
@@ -4322,9 +4324,9 @@ impl Workbench {
                 self.check_start_scope(scope)?;
             }
             if self.begin_setup(&record.summary, &project.path)? {
-                self.send_after_setup(id.clone(), new.text, new.images, context, admitted);
+                self.send_after_setup(id.clone(), new.text, new.images, context, admitted)?;
             } else {
-                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref())
+                self.send_creation_message(&id, &new.text, new.images, &context, admitted.as_ref(), None)
                     .await?;
             }
             self.record(&id).map(|record| record.summary)
@@ -5438,31 +5440,6 @@ impl Workbench {
         self.send_message_as(thread_id, text, images, context, false).await
     }
 
-    async fn send_creation_message(
-        &self,
-        thread_id: &str,
-        text: &str,
-        images: Vec<Image>,
-        context: &str,
-        admitted_execution: Option<&AdmittedExecution>,
-    ) -> Result<()> {
-        self.send_with(
-            thread_id,
-            text,
-            images,
-            None,
-            true,
-            SendContext {
-                mentions: context,
-                creating: true,
-                typed_by_person: true,
-                admitted_execution,
-                ..Default::default()
-            },
-        )
-        .await
-    }
-
     /// [`Workbench::send_message_with`], as the person asked: `queued` (Ctrl+Enter) waits for the running turn to end
     /// and stays editable and cancellable ([`Workbench::queue_message`]); otherwise it joins the turn under way at the
     /// agent's next step. While no turn runs, both start one.
@@ -5572,6 +5549,7 @@ impl Workbench {
             by_nexus,
             goes_on,
             kept,
+            after_setup,
         } = context;
         let _update_activity = UpdateActivity::begin(self)?;
         let text = text.trim_end();
@@ -5722,6 +5700,7 @@ impl Workbench {
             (Some(ByNexus::Notice(row)), _) => self.append(thread_id, *row)?.seq,
             (None, Some(seq)) if self.take_kept(thread_id, seq)? => seq,
             (None, Some(_)) => return Ok(None),
+            (None, None) if let Some(first) = &after_setup => first.seq,
             (None, None) => match &mut inbox_delivery {
                 Some(admission) => admission.log(user)?.seq,
                 None if owed => match self.log_person(thread_id, message_id, user)? {
@@ -5760,7 +5739,9 @@ impl Workbench {
         // The worktree's setup script runs first (`setup`); the session may have changed while it ran.
         // Messages that waited leave in the order they came: each keeps its place until `start` has handed it over.
         start_timing::mark("message");
-        let (record, _in_line) = match self.wait_for_setup(thread_id).await {
+        let after_a_setup = after_setup.is_some();
+        let place = after_setup.map_or_else(|| setup::place(thread_id), |first| first.place);
+        let (record, _in_line) = match place.await {
             Some(place) => (self.record(thread_id)?, Some(place)),
             None => (record, None),
         };
@@ -5803,7 +5784,7 @@ impl Workbench {
         let started = Box::pin(self.start(record, say, user_seq, turn, 0, admitted_execution))
             .await
             .inspect_err(|_| {
-                if owed {
+                if owed && !after_a_setup {
                     self.settle_refused(thread_id, user_seq, kept.is_some());
                 }
             })?;
