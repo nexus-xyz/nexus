@@ -69,6 +69,7 @@
 //! - `wakeup`: sets a wake-up ten minutes on (`FAKE_CLAUDE_WAKE_SECONDS` when set; `ScheduleWakeup`, reason "watching
 //!   CI run", prompt "check CI" or `FAKE_CLAUDE_WAKE_PROMPT`) and reports it scheduled; with `wakeup-refused`, the call fails, as a denied tool does. It never wakes
 //!   by itself: `autoturn` begins the turn a wake-up would.
+//! - `repeating-timer`: sets a timer that repeats (`CronCreate`), with Claude Code 2.1.354's answer. It never comes.
 //! - `manycalls`: reports 500 more model calls' usage before the answer's own, as a long turn of many steps does.
 //! - `relay`: the turn runs until told to end, as a lead waiting on the app's tools does. Each time a file `relay`
 //!   appears in `$FAKE_CLAUDE_DIR`, it is taken, and its text comes back as a `wait_sessions` call's result (an error
@@ -1085,6 +1086,17 @@ fn main() {
                     out(
                         json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user", "content": [{"type": "tool_result",
                         "tool_use_id": call, "content": result, "is_error": refused}]}}),
+                    );
+                }
+                if text.contains("repeating-timer") {
+                    let call = format!("toolu_cron_{count}");
+                    out(
+                        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("cron-{count}"), "content": [{"type": "tool_use",
+                        "id": call, "name": "CronCreate", "input": {"cron": "* * * * *", "prompt": "tick", "recurring": true}}]}}),
+                    );
+                    out(
+                        json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user", "content": [{"type": "tool_result",
+                        "tool_use_id": call, "content": "Scheduled recurring job 86268602 (Every minute). Next run: Dec 25 3:14pm. Session-only (not written to disk, dies when Claude exits). Auto-expires after 30 days. Use CronDelete to cancel sooner."}]}}),
                     );
                 }
                 // Title tests provide the model's metadata response, without making a model call. A gate lets a

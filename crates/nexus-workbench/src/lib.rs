@@ -236,6 +236,7 @@ pub mod subscription_usage;
 pub mod sync;
 pub mod terminal;
 pub mod tied_spawn;
+mod timers;
 mod title;
 mod tool_images;
 pub use nexus_session_types::tool_rows;
@@ -1560,6 +1561,8 @@ struct Live {
     marks: Mutex<session_marks::Marks>,
     /// The shell commands of this run that may open a pull request, until their results come (created_pulls.rs).
     created: Mutex<created_pulls::Commands>,
+    /// The repeating timers this run set ([`timers`]).
+    timers: Mutex<timers::Timers>,
     identity: Option<String>,
     agent: SessionAgent,
     saved_provider: bool,
@@ -6531,6 +6534,7 @@ impl Workbench {
             partial: Mutex::default(),
             marks: Mutex::default(),
             created: Mutex::default(),
+            timers: Mutex::default(),
             identity: self.inner.host.session_choice_identity(),
             agent,
             saved_provider: record.summary.provider.is_some(),
@@ -7758,6 +7762,7 @@ impl Workbench {
                 self.observe_native_terminal(thread_id, live, &event)?;
                 self.observe_browser_routing(thread_id, live, &event)?;
                 self.observe_wake(thread_id, live, &event);
+                timers::observe(live, &event);
                 live.state().mcp_calls.observe(&event, now_ms());
                 if let WbEvent::Commands { commands } = &event {
                     if let Some(native) = harness::harness(live.agent).session_features().native_commands
@@ -8873,6 +8878,10 @@ impl Workbench {
                 (true, false) => ThreadStatus::Error,
                 (false, false) => ThreadStatus::Idle,
             };
+            // A cut turn goes on by itself after an update, and so do its timers.
+            let cut = stop == Some(StopReason::Quit) && mid_turn && self.config().resume_cut_turns;
+            let goes_on = crash_resume || resend.is_some() || cut;
+            timers::run_ended(self, thread_id, live, stop, goes_on);
             // Changes the agent never answered: kept, so the next start runs with them, unless a newer line's mode
             // was saved already.
             let _status = live.status_lock();
