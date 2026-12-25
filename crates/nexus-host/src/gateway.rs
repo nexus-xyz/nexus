@@ -722,6 +722,10 @@ impl HeadlessHost {
 }
 
 impl Host for HeadlessHost {
+    fn own_sandbox_starts(&self, inside: bool) -> Option<bool> {
+        crate::agent_sandbox::own_sandbox_starts(inside)
+    }
+
     fn with_local_acp_owner(&self, action: &mut dyn FnMut(&str, LocalScope)) -> Result<(), String> {
         self.custom_agents().ok_or(LOCAL_ONLY)?.with_owner(action)
     }
