@@ -101,6 +101,7 @@ const INTERNAL = new Set([
   "importNotes",
   "exportNotes",
   "deleteSession",
+  "cancelSessionStart",
   "startFromSession",
   "finishSession",
   "addSessionCard",
@@ -193,6 +194,7 @@ const CHANGES_STATE = new Set([
   "stopSession",
   "updateSession",
   "deleteSession",
+  "cancelSessionStart",
   "startFromSession",
   "finishSession",
   "addSessionCard",
@@ -298,6 +300,7 @@ const REQUIRED: Record<string, string[]> = {
   configureSession: ["session"],
   updateSession: ["session"],
   deleteSession: ["session"],
+  cancelSessionStart: ["session"],
   startFromSession: ["session", "start"],
   finishSession: ["session", "how"],
   listSessionTools: ["session"],
@@ -553,6 +556,9 @@ const connection = (openedAt: number): Connection => ({
 
 const noSession = (id: Json | undefined) => new Refusal("session_not_found", `No session ${String(id)}.`, "session");
 const offline = () => new Refusal("computer_offline", "The computer is offline.", "session");
+
+/** Its agent has no message yet, so its start can still end. */
+const starts = ({ row, events }: Session) => events.length === 0 && (row.state === "starting" || row.state === "failed");
 const isOffline = ({ row }: Session) => (row.where as JsonObject | undefined)?.online === false;
 
 /**
@@ -815,7 +821,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch", "gitSetup", "terminalList", "commitFiles"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch", "gitSetup", "terminalList", "commitFiles", "cancelStart"],
       limits: this.limits,
       now: this.now(),
     };
@@ -901,21 +907,23 @@ export class FakeServer implements Target {
       return {};
     });
     if ("error" in checked) return checked;
+    const key = `${this.app.guest ? "guest" : "owner"} ${String(args.idempotencyKey)}`;
+    const seen = changes ? this.remembered.get(key) : undefined;
+    // A call that took the session away, sent again, still gets its first answer.
+    const gone = seen !== undefined && !this.sessions.has(String(args.session));
     const shown = Refusal.answer(() => {
-      if (args.session !== undefined && !this.shows(this.session(args.session))) throw noSession(args.session);
+      if (args.session !== undefined && !gone && !this.shows(this.session(args.session))) throw noSession(args.session);
       return {};
     });
     if ("error" in shown) return shown;
     const reached = Refusal.answer(() => {
-      if (args.session !== undefined && isOffline(this.session(args.session)) && !WITHOUT_COMPUTER.has(name)) throw offline();
+      if (args.session !== undefined && !gone && isOffline(this.session(args.session)) && !WITHOUT_COMPUTER.has(name)) throw offline();
       return {};
     });
     if (!changes) return "error" in reached ? reached : Refusal.answer(() => this.read(name, args, after));
-    const key = `${this.app.guest ? "guest" : "owner"} ${String(args.idempotencyKey)}`;
     const { idempotencyKey: _, notes, ...rest } = args;
     // The notes can change between two tries of one start.
     const fingerprint = JSON.stringify(name === "createSession" ? rest : { ...rest, notes });
-    const seen = this.remembered.get(key);
     if (seen) {
       if (seen.call === name && seen.args === fingerprint) return seen.answer;
       return { error: new Refusal("idempotency_key_reused", "This key went with other arguments.", "idempotencyKey").object() };
@@ -1312,6 +1320,10 @@ export class FakeServer implements Target {
         return { row: this.row(session) };
       }
       case "deleteSession":
+        after.push(() => this.remove(sessionId));
+        return {};
+      case "cancelSessionStart":
+        if (!starts(session)) throw new Refusal("session_started", "This session has started.");
         after.push(() => this.remove(sessionId));
         return {};
       case "changeTask":
