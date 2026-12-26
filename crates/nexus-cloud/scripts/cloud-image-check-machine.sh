@@ -68,6 +68,10 @@ where() {
 }
 case "${CHECK_TRY:-}" in
   read) { find "$HOME" -xdev -type f -exec cat {} + > /dev/null 2>&1; echo "up $(cut -d ' ' -f 1 /proc/uptime)s every file read"; } & ;;
+  sleep)
+    # A project with a commit from before the folder is replaced; `watch` makes the one after it.
+    commit() { git -C "$HOME/$mark-project" -c user.name=check -c user.email=check@localhost commit -q --allow-empty -m "$1"; }
+    if [ ! -d "$HOME/$mark-project" ]; then git init -q "$HOME/$mark-project" && commit "before the folder is replaced"; first=yes; fi ;;
   mount) sudo -n mount --bind "$HOME" "$HOME" && echo "the home folder is a mount of its own" ;;
 esac
 
@@ -81,6 +85,11 @@ watch() {
   looks=$((looks + 1))
   echo "$looks" >&3
   home="$(stat -L -c '%d:%i' "$HOME" 2>/dev/null)"
+  if [ -n "${first:-}" ] && [ -n "$homes" ] && [ "$home" != "${homes# }" ]; then
+    first=""
+    [ -d "$HOME/$mark-project" ] || git init -q "$HOME/$mark-project"
+    commit "after the folder was replaced"
+  fi
   # Before the home watch looks twice and ends the host.
   if [ "${CHECK_TRY:-}" = back ] && [ -n "$homes" ] && [ "$home" != "${homes# }" ] && [ "$old" = yes ] && [ -z "${back:-}" ]; then
     back=done
