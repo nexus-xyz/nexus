@@ -11,7 +11,8 @@
 #   CHECK_IMAGE            the saved snapshot to start from
 #   CHECK_SECONDS          how long to watch (default 180); CHECK_EVERY_S the pause between looks (default 1)
 #   CHECK_TRY              what to try against the replaced folder, to measure it: nothing (default), `read` (read every
-#                          file of the home folder at once) or `mount` (mount the home folder on itself)
+#                          file of the home folder at once), `mount` (mount the home folder on itself) or `back` (once
+#                          the home folder was replaced, mount the retired one at its path again)
 #   CHECK_GRACE_S          how much longer to watch a host that does not answer at the end (default 60): the home folder
 #                          may have been replaced a moment before, and the host needs some seconds to start again
 #   CLOUD_IMAGE_POLL_S     as in cloud-image.sh
@@ -30,7 +31,7 @@ esac
 : "${CHECK_IMAGE:?CHECK_IMAGE is required}"
 seconds="${CHECK_SECONDS:-180}"
 try="${CHECK_TRY:-}"
-case "$try" in ""|read|mount) ;; *) echo "cloud-image-check: CHECK_TRY is read, mount or nothing" >&2; exit 1 ;; esac
+case "$try" in ""|read|mount|back) ;; *) echo "cloud-image-check: CHECK_TRY is read, mount, back or nothing" >&2; exit 1 ;; esac
 grace="${CHECK_GRACE_S:-60}"
 poll_s="${CLOUD_IMAGE_POLL_S:-3}"
 log_name="cloud-image-check${try:+ ($try)}"

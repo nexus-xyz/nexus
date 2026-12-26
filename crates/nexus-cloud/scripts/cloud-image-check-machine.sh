@@ -76,6 +76,11 @@ watch() {
   looks=$((looks + 1))
   echo "$looks" >&3
   home="$(stat -L -c '%d:%i' "$HOME" 2>/dev/null)"
+  # Before the home watch looks twice and ends the host.
+  if [ "${CHECK_TRY:-}" = back ] && [ -n "$homes" ] && [ "$home" != "${homes# }" ] && [ "$old" = yes ] && [ -z "${back:-}" ]; then
+    back=done
+    sudo -n mount --bind "$retired" "$HOME" && echo "up $(cut -d ' ' -f 1 /proc/uptime)s the retired folder is mounted at the home's path"
+  fi
   case " $homes " in *" $home "*) ;; *) homes="$homes $home" ;; esac
   [ "$state" = "$before" ] || say
   before="$state"
