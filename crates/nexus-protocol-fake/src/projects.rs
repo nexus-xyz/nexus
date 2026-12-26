@@ -4,11 +4,14 @@ use std::collections::BTreeMap;
 
 use nexus_protocol::args::ListProjectsArgs;
 use nexus_protocol::error::ErrorObject;
-use nexus_protocol::projects::{CloneProjectArgs, CloneState, ProjectClone};
+use nexus_protocol::projects::{
+    CloneCloudProjectArgs, CloneProjectArgs, CloneState, ProjectClone, RepositoryClone, RepositoryCloneState,
+};
 use nexus_protocol::rows::Project;
 use serde_json::{Value, json};
 
 use crate::calls::{Answer, Effect, parse};
+use crate::project_settings::CLOUD_PROJECT;
 use crate::{FakeServer, Follows, Watch};
 
 /// What a watch on the projects sent last, each by its id.
@@ -64,18 +67,47 @@ impl FakeServer {
             let error = ErrorObject::new("invalid_request", format!("{} is no repository.", args.source));
             return Err(error.with_param("source"));
         }
+        Ok(self.clone_starts(args.source, None, Vec::new(), after))
+    }
+
+    fn clone_starts(
+        &mut self,
+        source: String,
+        cloud: Option<String>,
+        repositories: Vec<RepositoryClone>,
+        after: &mut Vec<Effect>,
+    ) -> Value {
         let clone = ProjectClone {
             id: format!("cl_{}", self.clones.len() + 1),
-            source: args.source,
+            source,
             state: CloneState::Running,
             stage: Some("Connecting".into()),
             percent: None,
             project: None,
             error: None,
+            cloud,
+            repositories,
+            setup_error: None,
         };
         self.clones.insert(clone.id.clone(), clone.clone());
         after.push(Effect::CloneEnds(clone.id.clone()));
-        Ok(json!({ "clone": clone }))
+        json!({ "clone": clone })
+    }
+
+    /// `cloneCloudProject`: the fake's organization has one project, with two repositories.
+    pub(crate) fn clone_cloud_project(&mut self, args: &Value, after: &mut Vec<Effect>) -> Answer {
+        let args: CloneCloudProjectArgs = parse(args)?;
+        if args.cloud != CLOUD_PROJECT {
+            let error = ErrorObject::new("invalid_request", "You are in no such project of your organization.");
+            return Err(error.with_param("cloud"));
+        }
+        let waiting = |source: &str| RepositoryClone {
+            source: source.into(),
+            state: RepositoryCloneState::Waiting,
+            error: None,
+        };
+        let repositories = vec![waiting("acme/site"), waiting("acme/api")];
+        Ok(self.clone_starts("Website".into(), Some(args.cloud), repositories, after))
     }
 
     /// A clone of a repository that is a project already fails: its folder is there.
@@ -87,6 +119,25 @@ impl FakeServer {
         let name = github(&clone.source).unwrap_or_default().to_owned();
         let project = format!("pr_{name}");
         clone.stage = None;
+        if clone.cloud.is_some() {
+            for repository in &mut clone.repositories {
+                repository.state = RepositoryCloneState::Done;
+            }
+            // The same project again gets the folder it has.
+            if !self.projects.iter().any(|known| known.id == "pr_website") {
+                self.projects.push(Project {
+                    id: "pr_website".into(),
+                    name: clone.source.clone(),
+                    git: Some(false),
+                    cloud: clone.cloud.clone(),
+                    ..Project::default()
+                });
+            }
+            clone.state = CloneState::Done;
+            clone.project = Some("pr_website".into());
+            self.clones.insert(id.to_owned(), clone);
+            return;
+        }
         if self.projects.iter().any(|known| known.id == project) {
             clone.state = CloneState::Failed;
             clone.error = Some(ErrorObject::new(
