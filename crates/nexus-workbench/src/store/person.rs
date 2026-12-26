@@ -34,19 +34,21 @@ create index session_people_sign_in on session_people (sign_in) where sign_in is
 /// 1. The person it was stored in Gateway for: that was set when the session was made.
 /// 2. The person of its last run, in an organization where nobody else can have made it: each session there says who
 ///    ran it, Gateway named each of those sign-ins, and they and the sessions of 1 are all one person's.
+///    Each organization is decided once: a check per session would grow with the square of their number.
 const FILL: &str = "
 insert into session_people (thread_id, person)
   select t.id, s.owner from threads t join session_sync_threads s on s.thread_id = t.id and s.scope = t.scope
   where t.scope not in ('', '|') and s.owner <> '';
 insert or ignore into session_people (thread_id, person)
-  select t.id, p.person from threads t join sign_in_people p on p.identity = t.owner_identity
-  where t.scope not in ('', '|') and p.person <> '' and not exists (
-    select 1 from threads other
+  select t.id, one.person from threads t join (
+    select other.scope, min(ran.person) as person from threads other
       left join sign_in_people ran on ran.identity = other.owner_identity
       left join session_people made on made.thread_id = other.id
-    where other.scope = t.scope
-      and (coalesce(ran.person, '') <> p.person or coalesce(made.person, p.person) <> p.person)
-  );
+    where other.scope not in ('', '|')
+    group by other.scope
+    having count(ran.person) = count(*) and min(ran.person) <> '' and min(ran.person) = max(ran.person)
+      and total(made.person <> ran.person) = 0
+  ) one on one.scope = t.scope;
 ";
 
 /// The columns that [`read`] takes, for a query over sessions with an `id`. `Store::THREAD_COLUMNS` ends with them.
