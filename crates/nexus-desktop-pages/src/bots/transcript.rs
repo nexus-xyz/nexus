@@ -5,7 +5,7 @@
 //! for an older run not read yet. A run the person may not read (a company bot's, one on a computer, one with history
 //! off) shows its outcome line instead, and why its steps are hidden (design "Bot chat: runs you can't read").
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -35,7 +35,9 @@ use nexus_workbench::plans::PlanUsage;
 
 use super::BotPage;
 use super::closed_line::closed_line;
-use super::run_blocks::{ChatBlocks, chat_blocks, ms};
+use super::conv_blocks;
+use super::conv_rows::said;
+use super::run_blocks::{ChatBlocks, ms};
 use super::who_pays::PlanFix;
 use crate::palette::Palette;
 use crate::ui;
@@ -51,6 +53,10 @@ pub(super) struct BotChat {
     agent: Option<SessionAgent>,
     /// The runs the person asked to show, and when the chat saw Gateway refuse each.
     asked: HashMap<String, Option<Instant>>,
+    /// The folds of quiet turns the person opened, by their first run.
+    pub(super) folds: HashSet<String>,
+    /// The events whose payload the person opened, by run.
+    pub(super) payloads: HashSet<String>,
 }
 
 /// "Show this run" on a run's foot (design board M1).
@@ -88,6 +94,10 @@ struct Foot {
     arriving: bool,
     /// Where the next runs change model after this finished run. The run at work has its marks after its live line.
     marks: Vec<String>,
+    /// A conversation's turn the bot ended with nothing to say: why, or "" when it did not say.
+    quiet: Option<String>,
+    /// Where else the bot's answer went.
+    posted: Vec<String>,
 }
 
 /// The line of the run at work, at the chat's end.
@@ -144,11 +154,18 @@ impl TranscriptHost for BotPage {
 
     /// A run's foot under its last row: it changes the row's height as the run's state does.
     fn extra(&self, ix: usize, cx: &App) -> u64 {
-        let Some(foot) = self.foot_at(ix, cx) else {
+        let head = self.transcript.chat.head(ix);
+        let foot = self.foot_at(ix, cx);
+        if head.is_none() && foot.is_none() {
             return 0;
-        };
+        }
         let mut hasher = DefaultHasher::new();
         foot.hash(&mut hasher);
+        head.hash(&mut hasher);
+        // An event's payload opens without changing its blocks.
+        if let Some(conv_blocks::Head::Event(event)) = head {
+            self.transcript.payloads.contains(&event.run).hash(&mut hasher);
+        }
         hasher.finish()
     }
 
@@ -187,7 +204,15 @@ impl BotPage {
             self.standing(card, cx)
                 .is_none_or(|standing| standing.place == Place::Chat)
         };
-        let fresh = chat_blocks(&cards, shown, |run| bots.run_log(run));
+        let opened = &self.transcript.folds;
+        let fresh = conv_blocks::blocks(
+            bots.is_conversation(&self.id),
+            &cards,
+            shown,
+            |run| bots.run_log(run),
+            |card| bots.turn_events(&self.id, &card.run.id),
+            |key| opened.contains(key),
+        );
         let chat = &mut self.transcript;
         chat.agent = agent;
         for (run, refused) in chat.asked.iter_mut() {
@@ -243,7 +268,10 @@ impl BotPage {
             .map(|(place, _)| place.clone());
         let column = match place {
             Some(place) => {
-                let row = transcript::item(self, ix, &place, p, cx);
+                let row = match self.transcript.chat.head(ix).cloned() {
+                    Some(head) => self.conv_row(&head, p, cx),
+                    None => transcript::item(self, ix, &place, p, cx),
+                };
                 let foot = self.foot_at(ix, cx).map(|foot| self.render_foot(foot, p, cx));
                 column.child(row).children(foot)
             }
@@ -262,7 +290,8 @@ impl BotPage {
 
     /// The foot of the run whose last row is `ix`. None when there is nothing to say or do.
     fn foot_at(&self, ix: usize, cx: &App) -> Option<Foot> {
-        let run = &self.transcript.chat.foot(ix)?.run;
+        let segment = self.transcript.chat.foot(ix)?;
+        let run = &segment.run;
         let bots = self.bots.read(cx);
         let cards = &bots.chat(&self.id).ready()?.cards;
         let card = cards.iter().find(|card| card.run.id == *run)?;
@@ -306,8 +335,12 @@ impl BotPage {
             } else {
                 self.model_marks_after(run, cx)
             },
+            quiet: segment.quiet.clone(),
+            posted: segment.posted.clone(),
         };
-        let empty = !foot.read_only
+        let empty = foot.quiet.is_none()
+            && foot.posted.is_empty()
+            && !foot.read_only
             && foot.answer.is_none()
             && foot.note.is_none()
             && foot.closed.is_none()
@@ -372,11 +405,14 @@ impl BotPage {
         });
         let note = foot.note.map(|note| self.render_note(&run, note, p, cx));
         let marks = render_marks(&run, foot.marks, p);
+        let lines = BotPage::turn_lines(&run, foot.quiet.as_deref(), &foot.posted, p, cx);
+        let only_lines = foot.answer.is_none() && note.is_none() && closed.is_none() && row.is_none();
         v_flex()
             .debug_selector(move || format!("bot-run-foot-{run}"))
             .w_full()
-            .pt(px(10.))
+            .when(!only_lines, |foot| foot.pt(px(10.)))
             .gap(px(4.))
+            .children(lines)
             .children(
                 foot.answer
                     .map(|line| div().text_size(px(13.5)).text_color(p.foreground).child(line)),
@@ -445,8 +481,8 @@ impl BotPage {
                     .flex_1()
                     .min_w_0()
                     .text_size(px(13.))
-                    .child(div().text_color(p.foreground).child(note.title))
-                    .children(detail.map(|line| div().text_color(p.muted).child(line))),
+                    .child(div().text_color(p.foreground).child(said(&note.title)))
+                    .children(detail.map(|line| div().text_color(p.muted).child(said(&line)))),
             )
             .children(act)
             .into_any_element()
