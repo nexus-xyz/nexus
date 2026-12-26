@@ -398,6 +398,10 @@ pub async fn begin_setup(
         }
         tokio::time::sleep(SETUP_LOOK).await;
     };
+    #[cfg(target_os = "linux")]
+    if let Ok(Err(why)) = nexus_task::spawn_blocking(nexus_workbench::setup_user::without_services).await {
+        eprintln!("nexus-host: the setup's user may still have services of its own: {why}");
+    }
     let Some(mut repos) = file.setup.as_ref().and_then(SetupFile::repositories) else {
         return;
     };
