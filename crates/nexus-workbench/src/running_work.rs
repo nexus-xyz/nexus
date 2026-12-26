@@ -38,19 +38,20 @@ impl Workbench {
             return list(terminals.running(&scope, thread_id), Vec::new(), false);
         };
         let state = live.state();
-        let idle = !state.done && state.turns.is_empty() && state.unsent.is_empty();
+        let idle = !state.done && state.turns.is_empty() && state.line_is_empty();
         if !idle && !state.done {
             return RunningWork::default();
         }
         terminals.turn_over(&scope, thread_id, &state.book);
         let terminals = terminals.running(&scope, thread_id);
         let agent = if idle { agent_running(&state) } else { Vec::new() };
+        let agent = agent.into_iter().map(|(_, work)| work).collect();
         let owed = state.owed > 0 && state.owed_since.elapsed() < OWED_GRACE;
         list(terminals, agent, idle && (state.agents_running() || owed))
     }
 
-    /// Every shared-terminal command that runs now, in every organization, with its session.
-    pub(crate) fn terminal_commands(&self) -> Vec<(String, BackgroundWork)> {
+    /// Every shared-terminal command that runs now, in every organization.
+    pub(crate) fn terminal_commands(&self) -> Vec<TerminalCommand> {
         self.inner.terminals.running_everywhere()
     }
 
@@ -58,6 +59,15 @@ impl Workbench {
     pub fn serving_commands(&self) -> Vec<Serving> {
         self.inner.terminals.serving()
     }
+}
+
+/// A shared-terminal command that runs.
+pub(crate) struct TerminalCommand {
+    /// Its session.
+    pub(crate) thread: String,
+    /// Its terminal's id.
+    pub(crate) id: String,
+    pub(crate) work: BackgroundWork,
 }
 
 /// A command an agent left running on purpose (`keep_running`), such as a dev server.
@@ -80,8 +90,9 @@ impl Serving {
     }
 }
 
-/// What an idle agent left running: its book's tasks, then those its own list names.
-pub(super) fn agent_running(state: &crate::LiveState) -> Vec<BackgroundWork> {
+/// What an idle agent left running, each with its task's id: its book's tasks, then those its own list names. A task
+/// that no event named has no id here: nothing can stop it by one.
+pub(super) fn agent_running(state: &crate::LiveState) -> Vec<(Option<String>, BackgroundWork)> {
     agent_work(&state.book.running_tasks(), &state.background, |task| {
         state.book.known(task)
     })
@@ -109,33 +120,36 @@ fn agent_work<'a>(
     book: &[(&str, &str, &str, i64)],
     listed: &HashSet<String>,
     known: impl Fn(&str) -> Option<(&'a str, &'a str, i64)>,
-) -> Vec<BackgroundWork> {
+) -> Vec<(Option<String>, BackgroundWork)> {
     let running: HashSet<&str> = book.iter().map(|task| task.0).collect();
     let mut others: Vec<&String> = listed.iter().filter(|id| !running.contains(id.as_str())).collect();
     // The set has no order: sort, so the list does not reorder at each read.
     others.sort();
     book.iter()
-        .map(|(_, kind, title, at)| BackgroundWork {
-            kind: kind_of(kind),
-            title: (*title).to_string(),
-            started_at: Some(*at),
-            waits: true,
-        })
+        .map(|(id, kind, title, at)| named(id, kind, title, *at))
         .chain(others.into_iter().map(|id| match known(id) {
-            Some((kind, title, at)) => BackgroundWork {
-                kind: kind_of(kind),
-                title: title.to_string(),
-                started_at: Some(at),
-                waits: true,
-            },
-            None => BackgroundWork {
-                kind: BackgroundKind::Shell,
-                title: String::new(),
-                started_at: None,
-                waits: true,
-            },
+            Some((kind, title, at)) => named(id, kind, title, at),
+            None => {
+                let work = BackgroundWork {
+                    kind: BackgroundKind::Shell,
+                    title: String::new(),
+                    started_at: None,
+                    waits: true,
+                };
+                (None, work)
+            }
         }))
         .collect()
+}
+
+fn named(id: &str, kind: &str, title: &str, at: i64) -> (Option<String>, BackgroundWork) {
+    let work = BackgroundWork {
+        kind: kind_of(kind),
+        title: title.to_string(),
+        started_at: Some(at),
+        waits: true,
+    };
+    (Some(id.to_string()), work)
 }
 
 fn kind_of(kind: &str) -> BackgroundKind {
@@ -158,8 +172,12 @@ mod tests {
         }
     }
 
-    fn shown(work: &[BackgroundWork]) -> Vec<(BackgroundKind, &str, Option<i64>)> {
-        work.iter().map(|w| (w.kind, w.title.as_str(), w.started_at)).collect()
+    type Shown<'a> = (Option<&'a str>, BackgroundKind, &'a str, Option<i64>);
+
+    fn shown(work: &[(Option<String>, BackgroundWork)]) -> Vec<Shown<'_>> {
+        work.iter()
+            .map(|(id, w)| (id.as_deref(), w.kind, w.title.as_str(), w.started_at))
+            .collect()
     }
 
     #[test]
@@ -173,9 +191,9 @@ mod tests {
         assert_eq!(
             shown(&work),
             vec![
-                (BackgroundKind::Agent, "Explore the repo", Some(10)),
-                (BackgroundKind::Shell, "cargo test", Some(20)),
-                (BackgroundKind::Shell, "", None),
+                (Some("a1"), BackgroundKind::Agent, "Explore the repo", Some(10)),
+                (Some("b1"), BackgroundKind::Shell, "cargo test", Some(20)),
+                (None, BackgroundKind::Shell, "", None),
             ]
         );
         assert!(agent_work(&[], &HashSet::new(), |_| None).is_empty());
@@ -187,7 +205,10 @@ mod tests {
         let work = agent_work(&[], &listed, |id| {
             (id == "child").then_some(("agent", "Review the diff", 7))
         });
-        assert_eq!(shown(&work), vec![(BackgroundKind::Agent, "Review the diff", Some(7))]);
+        assert_eq!(
+            shown(&work),
+            vec![(Some("child"), BackgroundKind::Agent, "Review the diff", Some(7))]
+        );
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use nexus_protocol::args::{AnswerUiRequestArgs, ListSessionToolsArgs};
 use nexus_protocol::error::ErrorObject;
+use nexus_protocol::hello::Feature;
 use serde_json::{Value, json};
 
 use crate::FakeServer;
@@ -9,13 +10,24 @@ use crate::calls::{Effect, parse};
 use crate::text;
 use crate::workspace::page;
 
-/// A tool that waits for an app. Its prompt has the same id.
+/// A tool that waits for an app. Its prompt, when it has one, has the same id.
 #[derive(Debug, Clone)]
 pub struct UiWait {
     session: String,
     /// The `uiRequest` payload.
     request: Value,
     deadline: u64,
+}
+
+impl UiWait {
+    /// Whether it waits for a person, as an open prompt.
+    fn prompts(&self) -> bool {
+        opens_prompt(&self.request)
+    }
+}
+
+fn opens_prompt(ui: &Value) -> bool {
+    serde_json::from_value::<Feature>(ui["feature"].clone()).is_ok_and(|feature| feature.opens_prompt())
 }
 
 impl FakeServer {
@@ -43,7 +55,7 @@ impl FakeServer {
         Ok(json!({"tools": tools, "next": next}))
     }
 
-    /// A tool asks an app: an open prompt, and a `uiRequest` to an app that offers the feature.
+    /// A tool asks an app: an open prompt when a person must act, and a `uiRequest` to an app that offers the feature.
     pub(crate) fn ask_app(&mut self, session: &str, ui: &Value) {
         let event = json!({
             "kind": "approval",
@@ -55,7 +67,7 @@ impl FakeServer {
             "suggestions": [],
             "feature": ui["feature"],
         });
-        if self.store(session, event, None).is_err() {
+        if opens_prompt(ui) && self.store(session, event, None).is_err() {
             return;
         }
         let request = json!({
@@ -92,7 +104,12 @@ impl FakeServer {
         };
         self.must_offer(&text(&self.ui_waits[at].request, "feature"))?;
         let wait = self.ui_waits.remove(at);
-        after.push(closed(&wait, "allow", None));
+        if wait.prompts() {
+            after.push(match args.error {
+                Some(_) => closed(&wait, "deny", Some("ui_failed")),
+                None => closed(&wait, "allow", None),
+            });
+        }
         Ok(json!({}))
     }
 
@@ -117,8 +134,8 @@ impl FakeServer {
             .into_iter()
             .partition(|wait| wait.deadline <= now);
         self.ui_waits = waiting;
-        for wait in ended {
-            self.run(closed(&wait, "deny", Some("ui_unavailable")));
+        for wait in ended.iter().filter(|wait| wait.prompts()) {
+            self.run(closed(wait, "deny", Some("ui_unavailable")));
         }
     }
 }

@@ -183,6 +183,7 @@ fn the_machines_messages_go_first() {
         turn: turn.into(),
         text: turn.into(),
         held: false,
+        held_by: None,
         error: None,
     };
     assert!(queue.take(Some(vec![one("tu_1"), one("tu_2")])).is_empty());

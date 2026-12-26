@@ -12,7 +12,8 @@
 //! Gateway's relay. On a cloud machine, several of the person's apps may be connected: the first answer wins.
 //!
 //! A cloud session's `remember`, `edit` and `forget` go the same way (`MEMORY_TOOLS`): the app writes the person's
-//! notes and sends a fresh copy first. With no app connected, a cloud machine keeps the change for the next connect
+//! notes and sends a fresh copy first. They go only to the app that holds the session ([`crate::session_apps`]), when
+//! one does. While that app is not connected, a cloud machine keeps the change for its next connect
 //! ([`crate::memory_queue`]).
 //!
 //! The agents also get the MCP servers from the app's Settings, with their keychain values, which the app hands the
@@ -36,12 +37,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use nexus_protocol::hello::Feature;
 use nexus_workbench::app_actions::{WindowCall, window};
 use nexus_workbench::app_socket::{
     self, CALL_EVENT, Checked, Grant, Grants, Launchables, RUN_ENDED_EVENT, Relayed, WINDOW_EVENT, WindowRelayed,
     read_request, relayed,
 };
 use nexus_workbench::app_tools::{SECRET_MAX_NAME, SECRET_MAX_REASON, SECRET_TOOL_NAME, SECRET_TTL};
+use nexus_workbench::browser_routing;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::linked::OrchError;
 use nexus_workbench::mcp_servers::{
@@ -65,7 +68,7 @@ pub(crate) async fn launch_saved_provider(
     check_owner: &(dyn Fn() -> Result<(), String> + Sync),
 ) -> Result<nexus_workbench::Launch, String> {
     let settings = nexus_desktop_core::provider_settings::read_for_launch().await?;
-    let Handed { servers, values, .. } = tools.map(|tools| lock(&tools.servers).clone()).unwrap_or_default();
+    let Handed { servers, values, .. } = tools.map(AppTools::servers).unwrap_or_default();
     let mut native = nexus_workbench::local_provider::NativeMcp::default();
     let mut request = request.clone();
     files.apply_local_mcp(request.agent, &mut request.args, &mut native)?;
@@ -222,8 +225,9 @@ impl AppRelay {
         Some((self.address.to_string(), token))
     }
 
+    /// A run with no Gateway session ended. One that started while Nexus was out of reach has the app's tools too.
     pub(crate) fn end_local_run(&self, run: &str) {
-        lock(&self.grants).end_run(run);
+        self.end_run(run);
     }
 
     /// Initialize once after acquiring the session store.
@@ -339,6 +343,9 @@ impl AppRelay {
             // A browser call (no `tools`) on a cloud machine runs on the machine's own browser.
             Checked::Call(grant) => match self.browser.get() {
                 Some(browsers) if input["tools"].is_null() => browsers.answer(&grant.thread, &input["message"]),
+                _ if input["tools"].is_null() && self.nobody_answers() && self.hub.v2.offers(&Feature::Browser) => {
+                    self.browse_in_app(&grant, &input["message"])
+                }
                 _ => self
                     .alone
                     .get()
@@ -391,9 +398,16 @@ impl AppRelay {
                                "error": {"code": nexus_workbench::memory::NO_COPY_CODE, "message": "this host keeps no copy of the notes"}}),
             };
         }
+        // A session's write goes to the app that holds it alone: another app of the person's may have memory off, or
+        // another store. While that app is away, the change waits for it.
+        let holder = memory.then(|| self.hub.session_apps.of(&grant.thread)).flatten();
+        let connected = match &holder {
+            Some(app) => self.hub.has_app(app),
+            None => self.hub.clients() > 0,
+        };
         if memory
             && let Some(queue) = self.memory.get()
-            && let Some(kept) = queue.answer(&grant.thread, message, self.hub.clients() > 0)
+            && let Some(kept) = queue.answer(&grant.thread, message, connected)
         {
             return kept;
         }
@@ -404,7 +418,7 @@ impl AppRelay {
         }
         let local_secret =
             input["tools"] == SECRET_TOOLS && matches!(self.secret_files.get(), Some((FileLocation::Desktop(_), _)));
-        if !local_secret && self.nobody_answers() {
+        if !local_secret && (self.nobody_answers() || !connected) {
             if memory {
                 return nexus_workbench::memory::no_app(message);
             }
@@ -440,6 +454,8 @@ impl AppRelay {
                     },
                 );
             }
+        } else if let Some(app) = &holder {
+            self.hub.push_to(app, CALL_EVENT, &call.payload());
         } else {
             self.hub.push(CALL_EVENT, &call.payload());
         }
@@ -502,6 +518,7 @@ impl AppRelay {
                 }
                 None => "The Nexus app sent no secret. Ask again if you still need it.".to_owned(),
             },
+            Err(Unanswered::Failed(why)) => format!("The Nexus app could not ask for the secret: {why}"),
             Err(Unanswered::Denied) => {
                 "The person declined to give this secret. Continue without it, or say what you cannot do.".to_owned()
             }
@@ -513,6 +530,46 @@ impl AppRelay {
             Err(Unanswered::Refused(reason)) => reason,
         };
         Some(secret_error(message, &text))
+    }
+
+    /// A browser call runs in a version 2 app that offers `browser`, in the session's own tabs. A version 1 app that is
+    /// here goes first.
+    fn browse_in_app(&self, grant: &Grant, message: &Value) -> Value {
+        const GONE: &str = "ui_unavailable: the Nexus app closed before its browser answered. The page may have \
+            changed: read it before you try again.";
+        let Some((server, runtime)) = self
+            .server
+            .get()
+            .and_then(|(server, runtime)| Some((server.upgrade()?, runtime)))
+        else {
+            return relayed(message, Err(GONE.into()));
+        };
+        let ask = |command: String, args: Value| async move {
+            let known = |tool: &Value| tool["name"] == command.as_str();
+            if !browser_routing::tool_definitions().iter().any(known) {
+                return Err("Unknown browser tool.".to_owned());
+            }
+            let ask = UiAsk {
+                id: format!("ui_{}", uuid::Uuid::now_v7().simple()),
+                feature: "browser".into(),
+                summary: command.clone(),
+                command,
+                args,
+            };
+            let asked = self
+                .hub
+                .v2
+                .ask(server.api.workbench(), &grant.thread, ask, BROWSER_WAIT);
+            asked.await.map_err(|why| match why {
+                Unanswered::Failed(why) | Unanswered::Refused(why) => why,
+                Unanswered::Denied => "The person said no.".to_owned(),
+                Unanswered::Unavailable => GONE.to_owned(),
+                Unanswered::Ended => "The run ended.".to_owned(),
+            })
+        };
+        // This runs on the socket's own thread, never the runtime's.
+        let answer = runtime.block_on(browser_routing::server::handle(message, crate::VERSION, ask));
+        answer.unwrap_or(Value::Null)
     }
 
     /// Whether an app is connected now to take a window command.
@@ -638,6 +695,8 @@ pub struct AppTools {
     servers: Mutex<Handed>,
     /// A server's or a cloud machine's saved copy of `servers` (`mcp-servers.json`); None on the app's service.
     saved_servers: Option<PathBuf>,
+    /// The app's service that keeps the list itself; None: an app hands it over.
+    own_servers: Option<Arc<crate::own_mcp::OwnServers>>,
 }
 
 /// What a run starts with: arguments to put before the agent's own, variables for its environment, and the enabled
@@ -665,6 +724,7 @@ impl AppTools {
             relay,
             servers: Mutex::default(),
             saved_servers: None,
+            own_servers: None,
         }
     }
 
@@ -706,11 +766,28 @@ impl AppTools {
     }
 
     pub(crate) fn opencode_allow_mcp_reads(&self) -> bool {
-        lock(&self.servers).opencode_allow_mcp_reads
+        match &self.own_servers {
+            Some(own) => own.opencode_allow_mcp_reads(),
+            None => lock(&self.servers).opencode_allow_mcp_reads,
+        }
+    }
+
+    /// The service keeps the list itself, so what an app hands it does not count.
+    pub(crate) fn with_own_servers(mut self, own: Option<Arc<crate::own_mcp::OwnServers>>) -> Self {
+        self.own_servers = own;
+        self
+    }
+
+    /// What a run that starts now gets.
+    fn servers(&self) -> Handed {
+        match &self.own_servers {
+            Some(own) => own.handed(),
+            None => lock(&self.servers).clone(),
+        }
     }
 
     pub(crate) fn configure_local(&self, launch: &mut nexus_workbench::Launch, agent: SessionAgent) {
-        let Handed { servers, values, .. } = lock(&self.servers).clone();
+        let Handed { servers, values, .. } = self.servers();
         mcp_servers::configure_local(
             launch,
             agent,
@@ -741,10 +818,74 @@ impl AppTools {
         memory: nexus_agent_memory::Sharing,
         fence: &[(String, String)],
     ) -> Launched {
+        let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
+        let key = Some((gateway, tools_key.unwrap_or(token)));
+        self.launch_on(agent, thread, scope, run, &sign_in, key, memory, fence)
+    }
+
+    /// [`AppTools::launch`] for a run whose tools key Gateway refused: the tools that need Nexus are off, and the
+    /// built-in server gets no key. `token` only names whose run it is.
+    #[expect(clippy::too_many_arguments, reason = "each is one fact of the launch")]
+    pub(crate) fn launch_without_key(
+        &self,
+        agent: SessionAgent,
+        thread: &str,
+        scope: &str,
+        run: &str,
+        token: &str,
+        memory: nexus_agent_memory::Sharing,
+        fence: &[(String, String)],
+    ) -> Launched {
+        let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
+        self.launch_on(agent, thread, scope, run, &sign_in, None, memory, fence)
+    }
+
+    /// The tools of a run that started while Nexus could not be reached: [`AppTools::launch`]'s, without the tools
+    /// that need Nexus, and with no key.
+    pub(crate) fn configure_without_nexus(
+        &self,
+        launch: &mut nexus_workbench::Launch,
+        request: &nexus_workbench::LaunchRequest,
+        sign_in: &str,
+    ) {
+        let Some(run) = launch.local_run.clone() else {
+            return;
+        };
+        let launched = self.launch_on(
+            request.agent,
+            &request.thread_id,
+            request.scope.as_str(),
+            &run,
+            sign_in,
+            None,
+            request.memory_sharing,
+            &[],
+        );
+        launch.spawn.args.splice(0..0, launched.args);
+        mcp_servers::install_run_env(&mut launch.spawn.env, launched.env);
+        launch.session_mcp = launched.session;
+    }
+
+    /// `key`: the Gateway and the key of the built-in server. None: a run without the tools that need Nexus.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is one fact of the launch, as the gateway hands them over"
+    )]
+    fn launch_on(
+        &self,
+        agent: SessionAgent,
+        thread: &str,
+        scope: &str,
+        run: &str,
+        sign_in: &str,
+        key: Option<(&str, &str)>,
+        memory: nexus_agent_memory::Sharing,
+        fence: &[(String, String)],
+    ) -> Launched {
         let Some(relay) = self.relay.as_ref() else {
             let mut launched = Launched::default();
             if agent == SessionAgent::Codex {
-                launched.session = mcp_servers::SessionMcp::without_codex_relay(&lock(&self.servers).servers);
+                launched.session = mcp_servers::SessionMcp::without_codex_relay(&self.servers().servers);
             }
             return launched;
         };
@@ -756,18 +897,19 @@ impl AppTools {
             mut servers,
             mut values,
             ..
-        } = lock(&self.servers).clone();
+        } = self.servers();
         let program = self.program.to_string_lossy();
         let address = relay.address().to_string();
-        let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
         let mut app_servers = mcp_servers::AppServers::default();
-        if let Some((mut server, mut own)) =
-            mcp_servers::builtin(&servers, &program, gateway, tools_key.unwrap_or(token))
-        {
+        let builtin = match key {
+            Some((gateway, key)) => mcp_servers::builtin(&servers, &program, gateway, key),
+            None => mcp_servers::builtin_without_nexus(&servers, &program),
+        };
+        if let Some((mut server, mut own)) = builtin {
             if let Some(directory) = &self.redaction_dir {
                 crate::mcp::with_redaction(&mut server, &mut own, directory);
             }
-            let credential = relay.grant(thread, scope, run, &sign_in);
+            let credential = relay.grant(thread, scope, run, sign_in);
             mcp_servers::with_app_tools(&mut server, &mut own, &address, &credential);
             if mcp_servers::launcher_strips_fence(agent) {
                 mcp_servers::with_fence(&mut server, &mut own, fence);
@@ -782,7 +924,7 @@ impl AppTools {
             values.extend(own);
         }
         if !mcp_servers::named(&servers, BROWSER) {
-            let credential = relay.grant(thread, scope, run, &sign_in);
+            let credential = relay.grant(thread, scope, run, sign_in);
             if let Some((server, own)) = mcp_servers::browser(&servers, &program, &address, &credential) {
                 app_servers.browser = true;
                 servers.push(server);
@@ -792,7 +934,7 @@ impl AppTools {
         // Claude Code starts each local server through the launcher, which keeps the token out of it (`mcp_launch`).
         let launched =
             mcp_servers::through_launcher_or_builtin(agent, &program, &servers, &values, app_servers, |launchable| {
-                let token = relay.grant_launch(thread, scope, run, &sign_in, launchable);
+                let token = relay.grant_launch(thread, scope, run, sign_in, launchable);
                 Some((address.clone(), token))
             });
         let left_out = launched
@@ -805,7 +947,7 @@ impl AppTools {
         };
         let session = match mcp_servers::session(agent, &servers, &values) {
             Some(session) if in_session => {
-                let token = relay.grant_launch(thread, scope, run, &sign_in, session.launchable.clone());
+                let token = relay.grant_launch(thread, scope, run, sign_in, session.launchable.clone());
                 mcp_servers::session_entries(&program, &address, &token, &session).with_app_servers(app_servers)
             }
             // The servers that did not start, for the session's notice.
@@ -972,14 +1114,18 @@ mod tests {
     async fn local_service_secret_files_require_a_relay_and_expire_without_a_window() {
         let tmp = tempfile::tempdir().expect("temp dir");
         let data = tmp.path();
-        let mode = crate::Mode::Local(crate::local::Options {
+        let mode = crate::Mode::Local(Box::new(crate::local::Options {
             data: data.into(),
             socket: data.join("socket"),
             worktrees: None,
             reviews: None,
             idle_exit: Duration::from_secs(60),
             app_program: Some("desktop".into()),
-        });
+            settings: None,
+            closed: Vec::new(),
+            secret_service: false,
+            gateway: None,
+        }));
         let mut features = vec![];
         let custom = data.join("custom-store");
         let stale = secret_files::write(&custom, "session", "old").expect("stale file");

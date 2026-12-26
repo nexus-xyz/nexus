@@ -1,6 +1,8 @@
-//! Back and Forward in the window head take the keyboard when enabled and stay out of Tab when disabled.
-use super::nav_button;
+//! Back and Forward in the window head take the keyboard when enabled and stay out of Tab when disabled. The macOS
+//! window buttons center on the head's icons.
+use super::{lights_slot, nav_button, traffic_lights};
 use crate::palette::Palette;
+use crate::{frost, tokens};
 use core::prelude::v1::test;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::Root;
@@ -184,5 +186,20 @@ fn disabled_navigation_stays_out_of_focus(cx: &mut TestAppContext) {
             clicks.borrow().is_empty(),
             "disabled Back and Forward do not activate ({name})"
         );
+    }
+}
+
+#[test]
+fn the_traffic_lights_center_on_the_heads_icons_at_every_text_size() {
+    assert_eq!(traffic_lights(0., 1.), point(px(24.), px(15.)));
+    for zoom in [0.5, 0.8, 1., 1.3, 2.] {
+        let at = traffic_lights(frost::INSET, zoom);
+        let lights = f32::from(at.y) + tokens::TRAFFIC_LIGHT_SIZE / 2.;
+        let icons = (frost::INSET + tokens::HEAD / 2.) * zoom;
+        assert!((lights - icons).abs() < 0.01, "{zoom}: lights {lights}, icons {icons}");
+        // The first button starts after the last light.
+        let end = f32::from(at.x) + tokens::TRAFFIC_LIGHTS_SPAN;
+        let first = (10. + frost::INSET + lights_slot(zoom)) * zoom;
+        assert!(first > end + 8., "{zoom}: lights end {end}, the first button {first}");
     }
 }

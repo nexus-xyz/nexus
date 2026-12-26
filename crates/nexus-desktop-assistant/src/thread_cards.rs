@@ -23,8 +23,10 @@ use nexus_assistant::agent_cards::{
 };
 use nexus_assistant::decisions::{Decisions, Phase};
 use nexus_desktop_settings::kit as ui;
+use nexus_desktop_ui::aimed::aimed;
 use nexus_desktop_ui::assets::connector_named;
 use nexus_desktop_ui::palette::{Palette, current};
+use nexus_session_types::hidden_chars::show_hidden;
 
 /// The first open (A19), under the header's mark, Nexus and scope: one warm line, what the agent can read, and up to
 /// three starters that each send their line (ASSISTANT.md §2). No links under it. Never a wizard.
@@ -180,6 +182,9 @@ impl Approval {
             let at = ask.why_at.as_deref().and_then(clock);
             rows.push(("Why", cards::write_why_text(said, at.as_deref())));
         }
+        for (_, value) in &mut rows {
+            *value = show_hidden(value).into_owned();
+        }
         rows
     }
 
@@ -190,6 +195,16 @@ impl Approval {
         } else {
             "It can be undone. Nothing changes until you approve it."
         }
+    }
+}
+
+/// The exact text with its hidden characters written out.
+fn shown_text(parts: TextParts) -> TextParts {
+    let shown = |text: String| show_hidden(&text).into_owned();
+    TextParts {
+        subject: parts.subject.map(shown),
+        body: shown(parts.body),
+        end: parts.end.map(shown),
     }
 }
 
@@ -236,13 +251,13 @@ impl Approval {
             },
             edit,
             edited: cards::write_edited(message),
-            summary: write.summary.clone(),
+            summary: show_hidden(&write.summary).into_owned(),
             irreversible: write.effect == "irreversible",
             ask: cards::write_ask(message),
             via: Some(cards::connector_name(write.connector.trim())).filter(|name| !name.is_empty()),
             text: cards::write_ask(message)
                 .and_then(|ask| ask.text)
-                .map(|text| cards::write_text_parts(&text, &write.arguments)),
+                .map(|text| shown_text(cards::write_text_parts(&text, &write.arguments))),
             minutes_left: expires_at
                 .as_deref()
                 .and_then(|at| minutes_left(at, chrono::Utc::now())),
@@ -503,7 +518,7 @@ pub fn approval_card<V: Decides>(view: &V, id: usize, approval: Approval, cx: &m
             };
             let words = if working == Some(decision) { busy } else { label };
             if off {
-                return ui::disabled_button(button_id, words, palette);
+                return ui::disabled_button(button_id, words, palette).into_any_element();
             }
             let card = approval.card.clone();
             let button = match decision {
@@ -511,7 +526,12 @@ pub fn approval_card<V: Decides>(view: &V, id: usize, approval: Approval, cx: &m
                 Decision::Decline => ui::button(button_id, words, palette),
             }
             .debug_selector(|| button_id.0.into());
-            button.on_click(cx.listener(move |this: &mut V, _, window, cx| this.decide(&card, decision, window, cx)))
+            let button = button
+                .on_click(cx.listener(move |this: &mut V, _, window, cx| this.decide(&card, decision, window, cx)));
+            match decision {
+                Decision::Approve => aimed("agent-approve", &approval.card, button).into_any_element(),
+                Decision::Decline => button.into_any_element(),
+            }
         };
         let review = approval.review.clone().map(|url| {
             let button = if choices.decline {
@@ -705,6 +725,29 @@ mod tests {
         );
         card.via = None;
         assert_eq!(card.rows(), vec![("To", "Ada R.".to_string())]);
+    }
+
+    #[test]
+    fn a_hidden_character_shows_in_what_the_card_says() {
+        let message = serde_json::from_value(serde_json::json!({
+            "kind": "pending_action", "card": "card_1", "inChat": "approve-or-decline",
+            "detail": "It waits for you.", "approveUrl": "https://nexus.test/approve",
+            "asks": { "to": ["ada\u{200B}@example.com"], "text": "Pay \u{202E}001 now." },
+            "write": {
+                "summary": "Write\u{2066} to Ada", "connector": "slack", "operation": "post_message",
+                "effect": "reversible", "arguments": {},
+            },
+        }))
+        .expect("a write that waits");
+        let card = Approval::of(&message).expect("its card");
+        assert_eq!(card.summary, "Write⟨U+2066⟩ to Ada");
+        assert!(
+            card.rows().contains(&("To", "ada⟨U+200B⟩@example.com".to_string())),
+            "{:?}",
+            card.rows()
+        );
+        let text = card.text.expect("the exact text");
+        assert!(text.body.contains("Pay ⟨U+202E⟩001 now."), "{}", text.body);
     }
 
     #[test]

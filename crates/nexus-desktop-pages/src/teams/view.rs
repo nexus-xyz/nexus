@@ -13,15 +13,13 @@ fn item(id: String, label: &'static str, palette: Palette) -> Stateful<Div> {
         .debug_selector(|| id)
 }
 
-/// The corner of a card of teams under a band. Its rows round theirs to this less the card's 1 px ring.
-const CARD_RADIUS: f32 = 12.;
-
 fn create_team_button(palette: Palette, enabled: bool) -> Stateful<Div> {
-    if enabled {
+    let button = if enabled {
         ui::primary_button("teams-create-open", "Create team", palette)
     } else {
         ui::disabled_button("teams-create-open", "Create team", palette)
-    }
+    };
+    button.debug_selector(|| "teams-create-open".into())
 }
 
 pub(crate) fn build_locked(cx: &mut App) -> AnyView {
@@ -49,7 +47,7 @@ impl Render for TeamsPage {
         if self.open.is_some() {
             return self.render_team(&me, palette, window, cx);
         }
-        self.render_tree(&me, palette, cx)
+        self.render_tree(&me, palette, window, cx)
     }
 }
 
@@ -66,7 +64,7 @@ impl TeamsPage {
         ))
     }
 
-    fn render_tree(&self, me: &Me, palette: Palette, cx: &mut Context<Self>) -> Div {
+    fn render_tree(&self, me: &Me, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let lead = h_flex()
             .justify_between()
             .items_start()
@@ -117,32 +115,23 @@ impl TeamsPage {
             page = page
                 .child(
                     ui::head_row(palette)
-                        .child(div().flex_1().child("Team"))
-                        .child(div().w(px(200.)).flex_none().child("Leads"))
-                        .child(div().w(px(110.)).flex_none().text_right().child("Members"))
-                        .child(div().w(px(80.)).flex_none().child("You")),
+                        .child(div().flex_basis(px(220.)).flex_grow(2.).min_w(px(0.)).child("Team"))
+                        .child(div().flex_basis(px(100.)).flex_grow(1.).min_w(px(0.)).child("Leads"))
+                        .child(
+                            div()
+                                .flex_basis(px(100.))
+                                .flex_grow(1.)
+                                .min_w(px(0.))
+                                .text_right()
+                                .child("Members"),
+                        )
+                        .child(div().flex_basis(px(80.)).flex_grow(1.).min_w(px(0.)).child("You")),
                 )
-                .children(self.blocks.iter().enumerate().map(|(ix, block)| {
-                    match block {
-                        Block::Band(line) => self
-                            .render_band(line, &rows[line.row], ix > 0, palette, cx)
-                            .into_any_element(),
-                        Block::Card(lines) => v_flex()
-                            .mx(px(-ui::ROW_BLEED))
-                            .mb(px(10.))
-                            .rounded(px(CARD_RADIUS))
-                            .bg(palette.raised)
-                            .border_1()
-                            .border_color(palette.border)
-                            .shadow(ui::lift(palette))
-                            .overflow_hidden()
-                            .children(lines.iter().enumerate().map(|(at, line)| {
-                                let edge = ui::CardEdge::of(at, lines.len());
-                                self.render_line(edge, line, &rows[line.row], palette, cx)
-                            }))
-                            .into_any_element(),
-                    }
-                }))
+                .children(
+                    self.blocks
+                        .iter()
+                        .map(|line| self.render_row(line, &rows[line.row], palette, window, cx)),
+                )
                 .child(
                     ui::note(
                         concat!(
@@ -165,46 +154,17 @@ impl TeamsPage {
         page.child(ui::note("From a terminal: nexus team tree, nexus team use <slug>.", palette).mt(px(18.)))
     }
 
-    /// A top-level team with teams under it: a band with a rule above it (`rule`), over its cards.
-    fn render_band(&self, line: &Line, row: &TreeRow, rule: bool, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let slug = row.slug.clone();
-        let name = self.name_cell(line, row, palette, cx).child(ui::label(
-            format!("{} under it", plural(line.below as u64, "team", "teams")),
-            palette,
-        ));
-        let band = h_flex()
-            .id(SharedString::from(format!("teams-row-{}", line.row)))
-            .h(px(44.))
-            .mx(px(-ui::ROW_BLEED))
-            .px(px(ui::ROW_BLEED))
-            .gap(px(12.))
-            .rounded(px(8.))
-            .cursor_pointer()
-            .hover(|style| style.bg(palette.hover))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_team(slug.clone(), window, cx)))
-            .child(name)
-            .children(tail_cells(row, palette));
-        v_flex()
-            .mb(px(6.))
-            .when(rule, |wrap| {
-                wrap.mt(px(14.)).pt(px(10.)).border_t_1().border_color(palette.border)
-            })
-            .child(band)
-    }
-
-    /// A row on a card, at `edge` of it. Below the first, a head or an area has a hairline above it; leaves hang off
-    /// their guide instead. The hover fill rounds the corners the row shares with the card.
-    fn render_line(
+    /// A row of the tree: indented, with a disclosure when teams sit under it.
+    fn render_row(
         &self,
-        edge: ui::CardEdge,
         line: &Line,
         row: &TreeRow,
         palette: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let slug = row.slug.clone();
-        let divided = !edge.top;
-        ui::edge_corners(h_flex(), edge, CARD_RADIUS - 1.)
+        h_flex()
             .id(SharedString::from(format!("teams-row-{}", line.row)))
             .debug_selector(|| format!("teams-row-{}", line.row))
             .h(px(match line.kind {
@@ -212,20 +172,27 @@ impl TeamsPage {
                 Kind::Area => 40.,
                 Kind::Leaf => 36.,
             }))
+            .mb(px(2.))
+            .mx(px(-ui::ROW_BLEED))
             .px(px(ui::ROW_BLEED))
             .gap(px(12.))
+            .rounded(px(8.))
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover))
-            .when(divided && line.kind != Kind::Leaf, |line| {
-                line.border_t_1().border_color(palette.border)
-            })
             .on_click(cx.listener(move |this, _, window, cx| this.open_team(slug.clone(), window, cx)))
-            .child(self.name_cell(line, row, palette, cx))
+            .child(self.name_cell(line, row, palette, window, cx))
             .children(tail_cells(row, palette))
     }
 
     /// The Team column: the fold control, the name in its level's weight, the level and the slug.
-    fn name_cell(&self, line: &Line, row: &TreeRow, palette: Palette, cx: &mut Context<Self>) -> Div {
+    fn name_cell(
+        &self,
+        line: &Line,
+        row: &TreeRow,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (size, weight, color) = match line.kind {
             Kind::Band => (16., FontWeight::SEMIBOLD, palette.strong),
             Kind::Head => (14., FontWeight::MEDIUM, palette.strong),
@@ -234,9 +201,19 @@ impl TeamsPage {
         };
         let fold: AnyElement = match line.fold {
             Some(open) => {
+                let id = SharedString::from(format!("teams-fold-{}", line.row));
+                let focus = window
+                    .use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle().tab_stop(true))
+                    .read(cx)
+                    .clone();
                 let slug = row.slug.clone();
-                h_flex()
-                    .id(SharedString::from(format!("teams-fold-{}", line.row)))
+                let label = format!("Teams under {}", row.name);
+                ui::focusable(h_flex().id(id), palette)
+                    .debug_selector(|| format!("teams-fold-{}", line.row))
+                    .track_focus(&focus)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .aria_expanded(open)
                     .flex_none()
                     .size(px(18.))
                     .justify_center()
@@ -252,35 +229,45 @@ impl TeamsPage {
                         palette.icon,
                     ))
                     // Folding is not opening the team: the row's own click stays out of it.
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.toggle_fold(slug.clone(), cx);
+                        focus.focus(window, cx);
                     }))
                     .into_any_element()
             }
             None => div().flex_none().w(px(18.)).into_any_element(),
         };
         h_flex()
-            .flex_1()
+            .flex_basis(px(220.))
+            .flex_grow(2.)
             .h_full()
             .min_w(px(0.))
             .overflow_hidden()
             .gap(px(8.))
-            .pr(px(12.))
-            .when(line.kind == Kind::Leaf, |cell| {
-                cell.pl(px(16. * line.indent as f32)).child(guide(line.last, palette))
-            })
+            .pl(px(18. * line.indent as f32))
+            .when(line.kind == Kind::Leaf, |cell| cell.child(guide(line.last, palette)))
             .child(fold)
             .child(
                 div()
+                    .debug_selector(|| format!("teams-name-{}", line.row))
+                    .flex_1()
+                    .min_w(px(80.))
+                    .truncate()
                     .text_size(px(size))
                     .font_weight(weight)
                     .text_color(color)
-                    .flex_none()
                     .child(row.name.clone()),
             )
             .when(!row.level.is_empty(), |cell| {
-                cell.child(ui::badge(capitalize(&row.level), palette))
+                let level = capitalize(&row.level);
+                cell.child(
+                    ui::badge(level.clone(), palette)
+                        .id(SharedString::from(format!("teams-level-{}", line.row)))
+                        .debug_selector(|| format!("teams-level-{}", line.row))
+                        .role(Role::Label)
+                        .aria_label(level),
+                )
             })
             // The slug only when the name doesn't already say it (a child's slug is its parents' plus its name):
             // a long slug cut mid-word repeated the tree and crowded the row.
@@ -290,7 +277,7 @@ impl TeamsPage {
                         .text_size(px(12.))
                         .text_color(palette.faint)
                         .font_family(ui::MONO)
-                        .flex_1()
+                        .max_w(px(120.))
                         .min_w(px(0.))
                         .truncate()
                         .child(row.slug.clone()),
@@ -319,6 +306,15 @@ impl TeamsPage {
             }))
         });
         ui::card(palette)
+            .debug_selector(|| "teams-create-form".into())
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                    this.creating = false;
+                    this.create_outcome = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .mb(px(14.))
             .gap(px(10.))
             .child(
@@ -330,14 +326,42 @@ impl TeamsPage {
             )
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap(px(10.))
-                    .child(labeled("Name", field(&self.create.name, palette), palette))
-                    .child(labeled("Slug", field(&self.create.slug, palette), palette))
-                    .child(labeled("Level", field(&self.create.level, palette), palette)),
+                    .child(
+                        labeled(
+                            "Name",
+                            field(&self.create.name, palette).debug_selector(|| "teams-create-name".into()),
+                            palette,
+                        )
+                        .flex_basis(px(220.))
+                        .flex_grow(2.)
+                        .min_w(px(220.)),
+                    )
+                    .child(
+                        labeled(
+                            "Slug",
+                            field(&self.create.slug, palette).debug_selector(|| "teams-create-slug".into()),
+                            palette,
+                        )
+                        .flex_basis(px(150.))
+                        .flex_grow(1.)
+                        .min_w(px(150.)),
+                    )
+                    .child(
+                        labeled(
+                            "Level",
+                            field(&self.create.level, palette).debug_selector(|| "teams-create-level".into()),
+                            palette,
+                        )
+                        .flex_basis(px(150.))
+                        .flex_grow(1.)
+                        .min_w(px(150.)),
+                    ),
             )
             .child(labeled(
                 "Description",
-                field(&self.create.description, palette),
+                field(&self.create.description, palette).debug_selector(|| "teams-create-description".into()),
                 palette,
             ))
             .child(
@@ -360,11 +384,13 @@ impl TeamsPage {
                     .gap(px(8.))
                     .justify_end()
                     .child(
-                        ui::button("teams-create-cancel", "Cancel", palette).on_click(cx.listener(|this, _, _, cx| {
-                            this.creating = false;
-                            this.create_outcome = None;
-                            cx.notify();
-                        })),
+                        ui::button("teams-create-cancel", "Cancel", palette)
+                            .debug_selector(|| "teams-create-cancel".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.creating = false;
+                                this.create_outcome = None;
+                                cx.notify();
+                            })),
                     )
                     .child(
                         ui::primary_button(
@@ -372,6 +398,7 @@ impl TeamsPage {
                             if self.working { "Creating…" } else { "Create team" },
                             palette,
                         )
+                        .debug_selector(|| "teams-create-submit".into())
                         .on_click(cx.listener(|this, _, window, cx| this.create_team(window, cx))),
                     ),
             )
@@ -493,6 +520,8 @@ impl TeamsPage {
         let org = self.ctx.clone();
         section = section.child(
             h_flex()
+                .debug_selector(|| "teams-pending-note".into())
+                .flex_wrap()
                 .gap(px(4.))
                 .mb(px(8.))
                 .child(ui::note(
@@ -509,6 +538,7 @@ impl TeamsPage {
                 .child(
                     div()
                         .id("teams-pending-members")
+                        .debug_selector(|| "teams-pending-members".into())
                         .text_size(px(13.))
                         .text_color(palette.muted)
                         .cursor_pointer()
@@ -1093,15 +1123,58 @@ impl TeamsPage {
             )
             .child(
                 ui::card(palette)
+                    .debug_selector(|| "teams-edit-form".into())
+                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape"
+                            && !event.keystroke.modifiers.modified()
+                            && this.confirm == Some(Confirm::DeleteTeam)
+                        {
+                            this.confirm = None;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
                     .gap(px(10.))
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap(px(10.))
-                            .child(labeled("Name", field(&self.edit.name, palette), palette))
-                            .child(labeled("Slug", field(&self.edit.slug, palette), palette))
-                            .child(labeled("Level", field(&self.edit.level, palette), palette)),
+                            .child(
+                                labeled(
+                                    "Name",
+                                    field(&self.edit.name, palette).debug_selector(|| "teams-edit-name".into()),
+                                    palette,
+                                )
+                                .flex_basis(px(220.))
+                                .flex_grow(2.)
+                                .min_w(px(220.)),
+                            )
+                            .child(
+                                labeled(
+                                    "Slug",
+                                    field(&self.edit.slug, palette).debug_selector(|| "teams-edit-slug".into()),
+                                    palette,
+                                )
+                                .flex_basis(px(150.))
+                                .flex_grow(1.)
+                                .min_w(px(150.)),
+                            )
+                            .child(
+                                labeled(
+                                    "Level",
+                                    field(&self.edit.level, palette).debug_selector(|| "teams-edit-level".into()),
+                                    palette,
+                                )
+                                .flex_basis(px(150.))
+                                .flex_grow(1.)
+                                .min_w(px(150.)),
+                            ),
                     )
-                    .child(labeled("Description", field(&self.edit.description, palette), palette))
+                    .child(labeled(
+                        "Description",
+                        field(&self.edit.description, palette).debug_selector(|| "teams-edit-description".into()),
+                        palette,
+                    ))
                     .child(
                         v_flex()
                             .gap(px(4.))
@@ -1112,6 +1185,7 @@ impl TeamsPage {
                     .child(
                         h_flex().justify_end().child(
                             ui::button("teams-edit-save", "Save changes", palette)
+                                .debug_selector(|| "teams-edit-save".into())
                                 .on_click(cx.listener(|this, _, window, cx| this.save_team(window, cx))),
                         ),
                     )
@@ -1162,8 +1236,9 @@ fn tail_cells(row: &TreeRow, palette: Palette) -> [Div; 3] {
     let empty = row_is_empty(row);
     [
         div()
-            .w(px(200.))
-            .flex_none()
+            .flex_basis(px(100.))
+            .flex_grow(1.)
+            .min_w(px(0.))
             .truncate()
             .text_size(px(13.))
             .text_color(if row.leads.is_empty() {
@@ -1177,15 +1252,18 @@ fn tail_cells(row: &TreeRow, palette: Palette) -> [Div; 3] {
                 row.leads.join(", ")
             }),
         div()
-            .w(px(110.))
-            .flex_none()
+            .flex_basis(px(100.))
+            .flex_grow(1.)
+            .min_w(px(0.))
             .text_right()
             .text_size(px(13.))
             .text_color(if empty { palette.faint } else { palette.foreground })
             .child(row_counts(row)),
         div()
-            .w(px(80.))
-            .flex_none()
+            .flex_basis(px(80.))
+            .flex_grow(1.)
+            .min_w(px(0.))
+            .truncate()
             .text_size(px(13.))
             .text_color(palette.muted)
             .child(you),
@@ -1228,13 +1306,9 @@ fn parent_chips(
     blocked: &HashSet<String>,
     palette: Palette,
 ) -> Vec<(Stateful<Div>, Option<String>)> {
+    let top = format!("{id}-top");
     let mut chips = vec![(
-        ui::chip(
-            SharedString::from(format!("{id}-top")),
-            "Top level",
-            picked.is_none(),
-            palette,
-        ),
+        ui::chip(SharedString::from(top.clone()), "Top level", picked.is_none(), palette).debug_selector(move || top),
         None,
     )];
     // Gateway refuses a team deeper than 10 levels.
@@ -1244,13 +1318,15 @@ fn parent_chips(
         .filter(|(_, row)| !blocked.contains(&row.slug) && row.depth < 10)
     {
         let label = format!("{}{}", "· ".repeat(row.depth.saturating_sub(1)), row.name);
+        let chip_id = format!("{id}-{ix}");
         chips.push((
             ui::chip(
-                SharedString::from(format!("{id}-{ix}")),
+                SharedString::from(chip_id.clone()),
                 label,
                 picked == Some(row.slug.as_str()),
                 palette,
-            ),
+            )
+            .debug_selector(move || chip_id),
             Some(row.slug.clone()),
         ));
     }

@@ -1,5 +1,5 @@
 //! A Code session's runs of work, folded as the Nexus app's timeline folds them (`work-run.tsx`). The rule is
-//! `nexus_session_types::work_folds`: the calls between two answers share a card headed by what they did ("Explored 6
+//! `nexus_view_models::steps`: the calls between two answers share a card headed by what they did ("Explored 6
 //! files, ran 2 commands"). Cards start closed until the person opens them, including while work runs.
 //! Beside a step that matters (an edit, a sub-agent, a plan), four or more routine steps fold into
 //! one row. A card past 40 parts offers "Show N earlier steps". A thought reads "Thought for 14 s" and opens to its
@@ -9,22 +9,16 @@
 //! `ui::fold_rows`; the Code view and the side chat own the open states and the clicks.
 
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 use std::time::Duration;
 
 use web_time::Instant;
 
 use gpui_kit::{Div, Stateful};
-use nexus_session_types::event::QUESTION_TOOL;
-use nexus_session_types::work_folds::{self, Card, Segment, Step};
+use nexus_view_models::steps::{self, Entry, Part, Row};
+pub use nexus_view_models::steps::{hidden_tool, said_by_card};
 
-use crate::read::Block;
+use crate::read::{Block, beside_work};
 use nexus_desktop_ui::palette::Palette;
-
-/// A card's or a fold's header in the interface's language ("Used 2 tools").
-fn summary(steps: &[Step]) -> String {
-    work_folds::fold_summary_in(steps, &|text| nexus_desktop_ui::i18n::tr(text).to_string())
-}
 
 /// Cards and nested folds can start on the same block, but keep separate disclosure states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -75,17 +69,19 @@ pub fn in_run(block: &Block) -> bool {
     }
 }
 
-fn step_of(block: &Block, running: bool) -> Step {
+/// A block as the shared rule reads it.
+fn row_of(block: &Block) -> Row<'_> {
     match block {
+        block if beside_work(block) => Row::Message,
+        block if !in_run(block) => Row::Other,
         Block::Tool {
             name, error, images, ..
-        } => Step::Call {
-            name: name.clone(),
-            running,
+        } => Row::Call {
+            tool: name,
             failed: error.is_some(),
             marked: !images.is_empty(),
         },
-        _ => Step::Thinking,
+        _ => Row::Thought,
     }
 }
 
@@ -118,98 +114,53 @@ pub fn layout(blocks: &[Block], keys: &[i64], open: &HashMap<Key, bool>, all: &H
     debug_assert_eq!(blocks.len(), keys.len());
     let mut places = vec![Place::default(); blocks.len()];
     let key = |ix: usize| stable_key(keys, ix);
-    // The last block of the agent's work: a run that reaches it is the turn's work in progress.
-    let tail = crate::read::work_tail(blocks);
-    let mut ix = 0;
-    while ix < blocks.len() {
-        if !in_run(&blocks[ix]) {
-            ix += 1;
+    let rows: Vec<Row> = blocks.iter().map(row_of).collect();
+    // The headers in the interface's language ("Used 2 tools").
+    let entries = steps::entries_in(&rows, &|text| nexus_desktop_ui::i18n::tr(text).to_string());
+    for entry in entries {
+        let Entry::Card(card) = entry else {
+            continue;
+        };
+        let first = card.rows[0];
+        let card_key = key(first);
+        let is_open = open.get(&Key::Card(card_key)).copied().unwrap_or(false);
+        places[first].header = Some(Head {
+            key: Key::Card(card_key),
+            label: card.label,
+            facts: (card.failed > 0)
+                .then(|| nexus_desktop_ui::i18n::tr("{failed} failed").replace("{failed}", &card.failed.to_string())),
+            open: is_open,
+        });
+        for &at in &card.rows {
+            places[at].hidden = !is_open;
+            places[at].depth = u8::from(is_open);
+        }
+        if !is_open {
             continue;
         }
-        let mut members = Vec::new();
-        let mut end = ix;
-        while end < blocks.len() && in_run(&blocks[end]) {
-            if !matches!(&blocks[end], Block::Tool { name, .. } if hidden_tool(name)) {
-                members.push(end);
+        let earlier = card.earlier.filter(|_| !all.contains(&card_key));
+        if let Some(earlier) = earlier {
+            for &at in card.parts[..earlier.parts].iter().flat_map(Part::rows) {
+                places[at].hidden = true;
             }
-            end += 1;
+            places[first].earlier = Some((card_key, earlier.steps));
         }
-        ix = end;
-        let live = tail.is_some_and(|tail| tail < end);
-        let last = members.last().copied();
-        let steps: Vec<Step> = members
-            .iter()
-            .map(|&at| step_of(&blocks[at], live && Some(at) == last))
-            .collect();
-        for card in work_folds::cards(&steps, live) {
-            let Card::Tools {
-                steps: range, parts, ..
-            } = card
-            else {
+        for part in &card.parts[earlier.map_or(0, |earlier| earlier.parts)..] {
+            let Part::Fold(fold) = part else {
                 continue;
             };
-            if range.len() < 2 {
-                continue;
-            }
-            let run = &steps[range.clone()];
-            let first = members[range.start];
-            let card_key = key(first);
-            let is_open = open.get(&Key::Card(card_key)).copied().unwrap_or(false);
-            let failed = work_folds::fold_failures(run);
-            places[first].header = Some(Head {
-                key: Key::Card(card_key),
-                label: summary(run),
-                facts: (failed > 0)
-                    .then(|| nexus_desktop_ui::i18n::tr("{failed} failed").replace("{failed}", &failed.to_string())),
-                open: is_open,
+            let fold_first = fold.rows[0];
+            let fold_key = key(fold_first);
+            let fold_open = open.get(&Key::Fold(fold_key)).copied().unwrap_or(false);
+            places[fold_first].fold = Some(Head {
+                key: Key::Fold(fold_key),
+                label: fold.label.clone(),
+                facts: Some(fold.facts()),
+                open: fold_open,
             });
-            let rows: Vec<usize> = range.clone().map(|step| members[step]).collect();
-            if !is_open {
-                for at in rows {
-                    places[at].hidden = true;
-                }
-                continue;
-            }
-            for &at in &rows {
-                places[at].depth = 1;
-            }
-            let hidden = if all.contains(&card_key) {
-                0
-            } else {
-                parts.len().saturating_sub(work_folds::RUN_TAIL)
-            };
-            if hidden > 0 {
-                let mut count = 0;
-                for part in &parts[..hidden] {
-                    let steps_of: Range<usize> = match part {
-                        Segment::Step(at) => *at..*at + 1,
-                        Segment::Fold(fold) => fold.clone(),
-                    };
-                    count += steps_of.len();
-                    for step in steps_of {
-                        places[members[step]].hidden = true;
-                    }
-                }
-                places[first].earlier = Some((card_key, count));
-            }
-            for part in &parts[hidden..] {
-                let Segment::Fold(fold) = part else {
-                    continue;
-                };
-                let fold_first = members[fold.start];
-                let fold_key = key(fold_first);
-                let fold_open = open.get(&Key::Fold(fold_key)).copied().unwrap_or(false);
-                places[fold_first].fold = Some(Head {
-                    key: Key::Fold(fold_key),
-                    label: summary(&steps[fold.clone()]),
-                    facts: Some(work_folds::fold_facts(&steps[fold.clone()])),
-                    open: fold_open,
-                });
-                for step in fold.clone() {
-                    let place = &mut places[members[step]];
-                    place.hidden = !fold_open;
-                    place.depth = 2;
-                }
+            for &at in &fold.rows {
+                places[at].hidden = !fold_open;
+                places[at].depth = 2;
             }
         }
     }
@@ -234,21 +185,6 @@ pub fn changed_indices(old_keys: &[Option<i64>], old: &[Place], new_keys: &[Opti
             (was != place).then_some(ix)
         })
         .collect()
-}
-
-/// Tools whose calls take no row. `ToolSearch` is the agent's plumbing: it loads a deferred tool's definition (its
-/// summary reads `select:mcp__nexus__createPage`), and the tool's own call follows, and shows. A question's call is
-/// said by its "Asked you a question" line, as the Nexus app places no row for it (`timeline.ts`).
-/// Waiting on and messaging a subsession are said by its card (the app's `subsession_card.rs`), which updates in place.
-pub fn hidden_tool(name: &str) -> bool {
-    matches!(name, "ToolSearch" | QUESTION_TOOL) || said_by_card(name)
-}
-
-/// The nexus_app tools whose rows the card says instead: waiting on a subsession and messaging it. Their calls always
-/// concern the caller's own subsessions, so the row needs no reading of its input.
-pub fn said_by_card(tool: &str) -> bool {
-    let tool = tool.strip_prefix("mcp__nexus_app__").unwrap_or(tool);
-    matches!(tool, "wait_sessions" | "message_session")
 }
 
 /// The rows a card or fold just showed or hid, by key: when, and the rail depth they draw at while they ease

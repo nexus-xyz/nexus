@@ -18,6 +18,7 @@ mod answer_links;
 mod api_keys_view;
 mod approval_keys;
 mod archive;
+mod archive_ask;
 mod artifact_picker;
 mod assistant;
 mod assistant_conversations;
@@ -63,6 +64,7 @@ mod cloud_slept;
 mod cloud_stale_tests;
 mod cloud_start_account;
 mod cloud_starts;
+mod cloud_unmade;
 mod cloud_view;
 pub(crate) use crate::ui::code_block;
 mod code_dock;
@@ -101,6 +103,7 @@ mod local_mode_tests;
 mod missing_dialog;
 mod missing_view;
 mod new_project;
+pub(crate) use agent_folder_link::for_agent as agent_link_folder;
 pub(crate) use agent_project_create::Reply as AgentReply;
 mod new_project_clone;
 #[cfg(test)]
@@ -147,6 +150,7 @@ mod auto_preview;
 mod auto_route_preview;
 pub(crate) mod browser_detach;
 mod cloud_outgoing;
+mod cloud_unsent;
 mod code_session;
 #[cfg(test)]
 mod code_start_tests;
@@ -1014,7 +1018,15 @@ impl Workspace {
                 cx.notify();
             }),
             // A resize closes the cite toolbar over a selection (`cite_selection.rs`).
-            cx.observe_window_bounds(window, |this, window, cx| this.cite_window_changed(window, cx)),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                // A new text size moves the head's icons (`zoom::set`), and the traffic lights go with them.
+                #[cfg(target_os = "macos")]
+                if !this.panel {
+                    window
+                        .set_traffic_light_position(window_head::traffic_lights(crate::frost::INSET, gpui::ui_zoom()));
+                }
+                this.cite_window_changed(window, cx)
+            }),
             // The system went light or dark: the kit follows the choice, which may be System (`apply_kit_theme`).
             cx.observe_window_appearance(window, |this, window, cx| {
                 crate::appearance::seen(window.appearance());
@@ -1301,7 +1313,7 @@ impl Workspace {
             window,
             |this, _, event: &sidebar::SidebarEvent, window, cx| this.on_sidebar_event(event, window, cx),
         ));
-        let open_chat = open_chat::OpenChat::new("New chat".into(), cx, |_, cx| cx.notify());
+        let open_chat = open_chat::OpenChat::new("New session".into(), cx, |_, cx| cx.notify());
         let transcripts = pane::Transcripts::new(&this, &center_pane, open_chat.entries_entity(), cx);
         let title_bar = cx.new(|cx| title_bar::TitleBar::new(&this, cx));
         let code_transcript = cx.new(|cx| code_view::CodeTranscript::new(&this, cx));
@@ -2168,7 +2180,7 @@ impl Workspace {
             Event::ChatText(Err(error)) => {
                 self.artifact_failed();
                 self.library.opening = None;
-                let note: SharedString = format!("The chat did not open: {error}").into();
+                let note: SharedString = format!("The session did not open: {error}").into();
                 if !self.library_open_failed(note.clone()) {
                     self.library.note = Some(note);
                 }
@@ -2412,6 +2424,7 @@ impl Workspace {
         self.cloud_panel_follow(cx);
         cloud_saved::SavedStarts::go_on(self);
         cloud_saved::SavedStarts::sync(self);
+        self.place_going_starts();
         self.cloud_ui.codex_pages.open_once(&self.view, cx);
         self.refresh_code(cx);
         cx.notify();
@@ -2430,6 +2443,10 @@ impl Workspace {
             if matches!(self.view, View::Inbox) {
                 self.reload_inbox();
             }
+        }
+        // The bots list reads slowly while no window has the focus (`Bots::refresh`).
+        if let Some(bots) = self.org_scope.bots.clone() {
+            bots.update(cx, |bots, cx| bots.catch_up(cx));
         }
     }
 
@@ -2677,7 +2694,9 @@ impl Workspace {
             return;
         }
         // The modal still owns Escape when a control disappears and takes its focus path with it.
-        if let View::Settings(section @ SettingsSection::Page(crate::pages::PageId::Connectors)) = self.view
+        if let View::Settings(
+            section @ SettingsSection::Page(crate::pages::PageId::Connectors | crate::pages::PageId::ConnectorRules),
+        ) = self.view
             && let Some((_, Some(page))) = self.settings.shell.views.iter().find(|(id, _)| *id == section)
             && crate::pages::connector_details_key(page, keystroke, window, cx)
         {
@@ -3142,7 +3161,13 @@ impl Workspace {
         // The head starts and ends `frost::INSET` further in inside the sidebar card (`window_head::head`).
         let ide = self.ide_active();
         let open = self.sidebar.open && !ide && !compact_settings;
-        let head = window_head::head(open, show_navigation, self.sidebar_width()).when(show_navigation, |head| {
+        let head = window_head::head(open, show_navigation, self.sidebar_width());
+        // With no traffic lights, the first icon is the head's: over the rail's, whose hairline sets them 1.5 further in.
+        let head = head.when(
+            open && show_navigation && cfg!(not(target_os = "macos")) && crate::paths::new_design(),
+            |head| head.pl(px(window_head::lead(true) + 1.5)),
+        );
+        let head = head.when(show_navigation, |head| {
             head.children(self.render_ide_explorer_toggle(palette, cx))
                 .when(!ide, |head| {
                     let name = if open || self.settings.shell.nav_overlay {
@@ -3194,8 +3219,7 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
                 )
         });
-        // The rule under the session and the Workbench is `under_head`'s, beside the sidebar card. The head is
-        // art-free: a screen's art starts under it.
+        // The head is art-free: a screen's art starts under it.
         window_head::bar().child(
             window_head::content()
                 // A double click follows the desktop's setting (`title_bar.rs`), before GPUI Kit's bar maximizes.
@@ -3329,7 +3353,6 @@ impl Render for Workspace {
         let onboarding = matches!(self.auth, Auth::SignedIn) && self.onboarding.active();
         let show_navigation = self.workspace_open() && !onboarding;
         let board = show_navigation && self.org_scope.active_board().is_some();
-        let board_workspace = show_navigation && channels::ChannelsOpen::available(self, cx);
         let (side_pane, side_head) = if show_navigation && !board {
             self.render_side_pane(side_frame, palette, window, cx)
                 .map_or((None, None), |(pane, head)| (Some(pane), head))
@@ -3374,7 +3397,6 @@ impl Render for Workspace {
                 .size_full()
                 .child(self.render_sidebar(cx))
                 .child(with_bottom_panel(
-                    palette,
                     side_pane.into_iter().collect(),
                     bottom,
                     bottom_maximized,
@@ -3412,7 +3434,6 @@ impl Render for Workspace {
                     .size_full()
                     .when(!compact, |body| body.child(self.render_sidebar(cx)))
                     .child(with_bottom_panel(
-                        palette,
                         std::iter::once(main.into_any_element()).chain(side_pane).collect(),
                         bottom,
                         bottom_maximized,
@@ -3514,12 +3535,8 @@ impl Render for Workspace {
                             solid.raised
                         }))
                     })
-                    .when(!ide && !board_workspace, |root| {
-                        root.when(!compact, |root| root.children(self.render_sidebar_card(look)))
-                    })
-                    .when(!ide && board_workspace, |root| {
-                        root.children(self.render_board_sidebar_ground(palette))
-                    })
+                    // The same card for every organization, with or without Board.
+                    .when(!ide && !compact, |root| root.children(self.render_sidebar_card(look)))
             })
             .child(usage::listener(self.panel, &self.view, window))
             .child(crate::selection::release_ends_selection())
@@ -3579,6 +3596,7 @@ impl Render for Workspace {
             .children(self.render_link_menu())
             .children(self.render_feedback())
             .children(self.render_new_bot())
+            .children(archive_ask::ArchiveAsk::render(self, palette, window, cx))
             .children(self.render_project_dialog())
             .children(self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()))
@@ -3664,7 +3682,15 @@ impl Workspace {
             View::Page(_) => match &self.native_page {
                 // The Assistant's views, under the strip that moves between them; the thread without it (`assistant.rs`).
                 Some((id, view)) if self.assistant_strip(*id) => self.render_assistant(*id, view.clone(), palette, cx),
-                Some((_, view)) => div().size_full().child(view.clone()).into_any_element(),
+                Some((id, view)) => div()
+                    .debug_selector(|| "place-page".into())
+                    .size_full()
+                    // Usage draws no gutter of its own, because Settings gives it one.
+                    .when(*id == crate::pages::PageId::Usage, |pane| {
+                        pane.px(px(crate::pages::ui::PAGE_GUTTER))
+                    })
+                    .child(view.clone())
+                    .into_any_element(),
                 None => div().into_any_element(),
             },
         }
@@ -3715,11 +3741,11 @@ pub(super) fn hairline(palette: Palette) -> Div {
 pub(super) use nexus_desktop_ui::window_head::under_head;
 
 /// [`under_head`] holding `row`, with the bottom panel under it; maximized, the panel alone.
-fn with_bottom_panel(palette: Palette, row: Vec<AnyElement>, panel: Option<AnyElement>, maximized: bool) -> Div {
+fn with_bottom_panel(row: Vec<AnyElement>, panel: Option<AnyElement>, maximized: bool) -> Div {
     let Some(panel) = panel else {
-        return under_head(palette).children(row);
+        return under_head().children(row);
     };
-    under_head(palette).child(
+    under_head().child(
         v_flex()
             .flex_1()
             .min_w(px(0.))

@@ -5,25 +5,29 @@ use nexus_workbench::session_choice::StartChoice;
 
 use super::*;
 
+fn start_choice(location: Option<Location>, cloud: bool) -> StartChoice {
+    StartChoice {
+        id: "c_1".into(),
+        title: "Run the e2e suite".into(),
+        prompt: "Run the e2e suite".into(),
+        agent: SessionAgent::Codex,
+        via: None,
+        model: None,
+        permission_mode: PermissionMode::Default,
+        workspace: "/a/very/long/path/to/the/projects/folder/of/this/person/that/runs/past/the/card/edge/repo".into(),
+        can_remember: true,
+        cross_project: false,
+        review: None,
+        location,
+        cloud,
+    }
+}
+
 fn start(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, location: Option<Location>, cloud: bool) {
     cx.update(|_, cx| cx.set_reduce_motion(true));
     workspace.update(cx, |workspace, _| {
-        workspace.projects[0].sessions[0].start_choices.push(StartChoice {
-            id: "c_1".into(),
-            title: "Run the e2e suite".into(),
-            prompt: "Run the e2e suite".into(),
-            agent: SessionAgent::Codex,
-            via: None,
-            model: None,
-            permission_mode: PermissionMode::Default,
-            workspace: "/a/very/long/path/to/the/projects/folder/of/this/person/that/runs/past/the/card/edge/repo"
-                .into(),
-            can_remember: true,
-            cross_project: false,
-            review: None,
-            location,
-            cloud,
-        })
+        let choices = &mut workspace.projects[0].sessions[0].start_choices;
+        choices.push(start_choice(location, cloud));
     });
     draw(cx);
     present(cx);
@@ -45,6 +49,36 @@ fn assert_one_row(cx: &mut VisualTestContext) {
         |cx: &mut VisualTestContext, selector| f32::from(cx.debug_bounds(selector).expect("drawn").size.height);
     let (line, chip) = (height(cx, "start-runs-on-line"), height(cx, "start-runs-on"));
     assert!(line <= chip, "the line is {line}px, the chip {chip}px");
+}
+
+#[gpui_kit::test]
+fn a_press_right_after_the_card_came_up_starts_nothing(cx: &mut TestAppContext) {
+    let answers = with_card(cx, |workspace, cx| {
+        workspace.update(cx, |workspace, _| {
+            let choices = &mut workspace.projects[0].sessions[0].start_choices;
+            choices.push(start_choice(None, false));
+        });
+        cx.run_until_parked();
+        dirty(cx);
+        present(cx);
+        for button in ["start-new", "start-here"] {
+            let point = cx.debug_bounds(button).expect("drawn").center();
+            cx.simulate_click(point, Modifiers::none());
+            dirty(cx);
+            present(cx);
+        }
+    });
+    assert!(answers.is_empty(), "{answers:?}");
+}
+
+#[test]
+fn a_hidden_character_shows_in_what_a_start_card_says() {
+    let mut choice = start_choice(None, false);
+    choice.title = "Run\u{200B} the suite".into();
+    choice.prompt = "Run it, \u{2066}then push".into();
+    let (title, prompt) = crate::workspace::session_start::words(&choice);
+    assert_eq!(title, "Run⟨U+200B⟩ the suite");
+    assert_eq!(prompt, "Run it, ⟨U+2066⟩then push");
 }
 
 /// × is the card's way out: it closes the request before the card is armed, and while an answer hangs on "Saving…".

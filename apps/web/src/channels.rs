@@ -232,7 +232,7 @@ impl NexusWeb {
         self.leave_inbox();
         self.leave_assistant();
         self.leave_settings();
-        self.elsewhere = None;
+        self.leave_elsewhere();
         self.list_open = false;
         if self.channels.place != Place::Shown {
             self.channels.set(Place::Wanted);

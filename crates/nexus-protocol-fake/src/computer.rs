@@ -52,7 +52,7 @@ impl FakeServer {
         let Ok(session) = self.session_mut(id) else { return };
         session.row["where"]["online"] = online.into();
         if !online {
-            return self.end_watches(id, |follows| !matches!(follows, Follows::Events(_)), &offline());
+            return self.end_watches(id, |follows| !matches!(follows, Follows::Events { .. }), &offline());
         }
         // The first message that waited starts. The others wait for its turn, as on any engine.
         self.run_queue(id);
@@ -76,10 +76,12 @@ impl FakeServer {
     }
 
     /// Whether this connection may know the session. Gateway sees only what remote control includes, and Gateway shows
-    /// a computer's sessions to nobody but their owner.
+    /// a computer's sessions to nobody but their owner. One on an agent of the person's own needs an app that shows
+    /// reviews.
     pub(crate) fn shows(&self, session: &crate::engine::Session) -> bool {
         let on_computer = session.row["where"].get("online").is_some();
-        !(self.connects_out && session.not_included) && !(self.guest && on_computer)
+        let hidden = session.row.contains_key("customAgent") && !self.offers("customAgents");
+        !(self.connects_out && session.not_included) && !(self.guest && on_computer) && !hidden
     }
 
     pub(crate) fn shown(&self, id: &str) -> Result<&crate::engine::Session, ErrorObject> {

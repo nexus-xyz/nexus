@@ -62,6 +62,10 @@ pub struct ListProjectsArgs {
     /// Only this organization's projects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org: Option<String>,
+    /// `true`: only archived projects. Absent: only projects not archived. Only for a server with the `projects`
+    /// feature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -92,10 +96,32 @@ pub struct ProjectAnswer {
 pub struct SignInEngineArgs {
     /// Gateway's address, such as `https://gateway.example.com`.
     pub gateway: String,
-    /// The person's Gateway token. The engine keeps it in memory only.
+    /// The person's Gateway token. The engine keeps it in memory only, unless `keep` is true.
     pub token: Token,
     /// The organization's slug, or its id when it has no slug. New sessions belong to it.
     pub org: String,
+    /// The engine also saves the sign-in in the computer's credential store, and signs in with it when it starts.
+    /// It then forgets an earlier one, as it does with every sign-in. Only for a server with the `keepSignIn` feature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep: bool,
+    /// Who the person is, in a word that stays the same in each of their organizations, such as Gateway's id of the user.
+    /// When the engine worked for someone else, or does not know for whom, every agent of a session that belongs to an
+    /// account stops first. Absent: no agent stops. It is only a hint for whom to stop, and gives no right. Only for a server with the `signOutStopsAgents` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
+}
+
+/// What a sign-in or a sign-out left undone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInAnswer {
+    /// What the store did not do, for the person. Absent: everything was done. The call itself had its effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_error: Option<String>,
+    /// The sessions whose agent, or something it left running, did not end in time. The call still had its
+    /// effect, and the engine goes on trying.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub still_running: Vec<String>,
 }
 
 /// Which rows a list or a watch covers. Every filter is optional.
@@ -109,9 +135,13 @@ pub struct WatchSessionsArgs {
     /// `true`: only archived rows. `false`: only rows not archived. Absent: both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
-    /// Each row has its `details`. Only for a server with the `sessionDetails` feature.
+    /// Each row has its `details`. Only for a server with the `sessionDetails` feature, or in a list with `within`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub details: bool,
+    /// Only this session and every one below it, each with its `parent`. Only for a server with the `nestedSessions`
+    /// feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -140,10 +170,20 @@ pub struct SessionArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct GetSessionAnswer {
     pub row: SessionRow,
     pub prompts: Vec<OpenPrompt>,
     pub turn: Option<Turn>,
+    /// What the agent asks the person for beside its prompts, as in `sessionLive`. Absent: the server does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<Vec<crate::requests::SessionRequest>>,
+    /// What the agent changed in the app that can still be undone, as in `sessionLive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<crate::requests::SessionAction>>,
+    /// The message that the session starts with, while it has no event, as in `sessionLive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_message: Option<crate::first_message::FirstMessage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -252,14 +292,28 @@ pub struct SendSessionMessageArgs {
     /// Only for a server with the `chatSettings` feature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_search: Option<bool>,
+    /// When the message reaches the agent while a turn runs. Absent: `wait`.
+    /// Only for a server with the `messageDelivery` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<MessageDelivery>,
     pub idempotency_key: String,
+}
+
+open_enum! {
+    /// When a message reaches the agent. With no turn that runs, both start one.
+    pub enum MessageDelivery {
+        /// It joins the turn that runs, at the agent's next step. It waits instead when the agent cannot take it then.
+        Steer = "steer",
+        /// It waits in the queue for the end of the turn that runs.
+        Wait = "wait",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SendSessionMessageAnswer {
     /// The id the message's turn has, or will have.
     pub turn: String,
-    /// The message waits in the queue.
+    /// The message waits in the queue. `false`: it started a turn, or joined the one that runs.
     pub queued: bool,
     /// Its place in the queue, from 1, when it waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -517,4 +571,8 @@ pub struct AnswerUiRequestArgs {
     pub request: String,
     #[serde(default)]
     pub answer: Value,
+    /// The app could not do the work. The agent reads this, so say in plain words what went wrong. `answer` then counts
+    /// for nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }

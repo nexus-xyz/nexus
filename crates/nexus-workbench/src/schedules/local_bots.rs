@@ -350,7 +350,7 @@ pub fn first_turn(events: &[WbEvent], limit: PlanLimit) -> Option<TurnEnded> {
 /// stop recorded moves to another account (`Workbench::continue_elsewhere`), unless the move failed; or the
 /// stop is still being recorded, and the next tick reads it. Every wait ends: the retry or the move writes a later
 /// turn's end, a cancelled retry ends the agent ([`AGENT_GONE`]), and a failed move says so.
-fn continues(error: &str, after: &[WbEvent], limit: PlanLimit) -> bool {
+pub(super) fn continues(error: &str, after: &[WbEvent], limit: PlanLimit) -> bool {
     let moved_failed = || {
         after
             .iter()

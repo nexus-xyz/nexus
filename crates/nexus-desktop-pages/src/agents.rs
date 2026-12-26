@@ -678,7 +678,7 @@ impl AgentsPage {
     }
 
     /// One agent's section: its heading and state, who pays, this computer, and the setup steps or the command.
-    /// The `first` section's heading sits next to the Check again button, so it has no space above.
+    /// The `first` section's heading holds the page's Check again button and sits closer to the title above it.
     fn render_section(
         &self,
         entry: &AgentEntry,
@@ -895,7 +895,10 @@ impl AgentsPage {
         );
 
         let heading = h_flex()
-            .mt(px(if first { 0. } else { 28. }))
+            .when(first, |heading| {
+                heading.debug_selector(|| "agents-first-heading".into())
+            })
+            .mt(px(if first { 16. } else { 28. }))
             .mb(px(10.))
             .gap(px(10.))
             .child(
@@ -907,7 +910,16 @@ impl AgentsPage {
                     .text_color(palette.strong)
                     .child(entry.name.clone()),
             )
-            .child(status);
+            .child(status)
+            // The page's refresh. The negative margin keeps the heading at its height.
+            .when(first, |heading| {
+                heading.child(
+                    div()
+                        .debug_selector(|| "agents-check-page".into())
+                        .my(px(-(ui::CONTROL_HEIGHT - 20.) / 2.))
+                        .child(self.check_button("agents-check", cx)),
+                )
+            });
         let mut section = v_flex()
             .child(heading)
             .child(card)
@@ -1378,11 +1390,9 @@ impl Render for AgentsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
         let problem = self.plans.read(cx).problem.clone();
-        let check = self.check_button("agents-check", cx);
         let column = v_flex()
             .w_full()
             .min_w(px(0.))
-            .child(h_flex().justify_end().child(check))
             .when_some(problem, |column, problem| {
                 column.child(ui::error_line(problem, palette).mt(px(4.)))
             })

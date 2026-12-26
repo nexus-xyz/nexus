@@ -190,6 +190,7 @@ fn start_configured(name: &str, terminal: bool, cloud: bool) -> Running {
         scope: "gw|org".into(),
         // Linked sessions' worktrees (tests/orchestra.rs).
         worktrees: Some(root.join("worktrees")),
+        git_settings: Some(root.join("gitconfig")),
         accounts: cloud.then(|| root.join("accounts")),
         shell: nexus_workbench::process::Shell::sh(),
         terminal,
