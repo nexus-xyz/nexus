@@ -972,12 +972,12 @@ fn refresh(
         dest
     };
     // The copy's config came from Gateway's builder: it must hold nothing a fresh clone lacks.
-    let planted = take_out_planted_config(&dest, path).found;
-    if !planted.is_empty() {
-        return Err(failed(
-            &dest,
-            format!("the copy's git config had {}", planted.join(", ")),
-        ));
+    let TakenOut { found, clean } = take_out_planted_config(&dest, path);
+    if !found.is_empty() {
+        return Err(failed(&dest, format!("the copy's git config had {}", found.join(", "))));
+    }
+    if !clean {
+        return Err(failed(&dest, "the copy's git folder could not be checked".into()));
     }
     let github_https = on_path("gh", path);
     let git = |args: &[&str]| -> Result<(), String> {
@@ -1037,6 +1037,7 @@ pub fn project_setup(
         name,
         silence: crate::setup::SILENCE,
         separate: true,
+        end: END_SETUP_USER,
     };
     end_earlier_run(name)?;
     run_setup(dest, others, home, path, &run, secrets, progress, failure_report)
@@ -1067,6 +1068,7 @@ pub(crate) fn run_project_setup(
         name: SAVED_SETUP_NAME,
         silence,
         separate: false,
+        end: END_SETUP_USER,
     };
     run_setup(dest, others, home, path, &run, &Secrets::default(), progress, &mut None)
 }
@@ -1085,6 +1087,7 @@ pub(crate) fn run_project_setup_with(
         name: SAVED_SETUP_NAME,
         silence,
         separate: false,
+        end: END_SETUP_USER,
     };
     let result = run_setup(dest, &[], home, path, &run, secrets, &|_| {}, &mut report);
     (result, report)
@@ -1104,17 +1107,45 @@ pub(crate) fn run_project_setup_as_user(
         name: SAVED_SETUP_NAME,
         silence,
         separate: true,
+        end: END_SETUP_USER,
     };
     end_earlier_run(run.name)?;
     run_setup(dest, others, home, path, &run, secrets, &|_| {}, &mut None)
 }
 
-/// How one setup run goes: what it calls its script, how long it may print nothing, and whether it runs as its own OS
-/// user.
+/// [`run_project_setup_as_user`], with what ends the script's processes.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn run_project_setup_ending(
+    dest: &Path,
+    home: &Path,
+    path: &str,
+    silence: Duration,
+    end: EndAll,
+) -> Result<(), String> {
+    let run = Run {
+        name: SAVED_SETUP_NAME,
+        silence,
+        separate: true,
+        end,
+    };
+    run_setup(dest, &[], home, path, &run, &Secrets::default(), &|_| {}, &mut None)
+}
+
+/// Ends every process of the setup's user. An error when one may be left.
+type EndAll = fn() -> Result<(), String>;
+
+#[cfg(target_os = "linux")]
+const END_SETUP_USER: EndAll = crate::setup_user::end_all;
+#[cfg(not(target_os = "linux"))]
+const END_SETUP_USER: EndAll = || Ok(());
+
+/// How one setup run goes: what it calls its script, how long it may print nothing, whether it runs as its own OS user,
+/// and what ends that user's processes.
 struct Run<'a> {
     name: &'a str,
     silence: Duration,
     separate: bool,
+    end: EndAll,
 }
 
 /// Runs the script at `dest`'s [`SAVED_SETUP`] in the project's folder ([`project_folder`]); as its own OS user when
@@ -1135,6 +1166,7 @@ fn run_setup(
         name,
         silence,
         separate,
+        end,
     } = *run;
     let script = dest.join(SAVED_SETUP);
     if !executable(&script) {
@@ -1194,11 +1226,28 @@ fn run_setup(
             return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
         }
     }
+    let mut ended = Ok(());
     let ran = if separate {
         #[cfg(target_os = "linux")]
-        let ran = crate::setup_user::run(&script, folder.path(), path, SETUP_RUN_VAR, &run_id, silence, secrets);
+        let ran = {
+            let run = crate::setup_user::run(
+                &script,
+                folder.path(),
+                path,
+                SETUP_RUN_VAR,
+                &run_id,
+                silence,
+                secrets,
+                end,
+            );
+            ended = run.ended;
+            run.ran
+        };
         #[cfg(not(target_os = "linux"))]
-        let ran = Err(std::io::Error::other("a separate setup user needs Linux"));
+        let ran = {
+            ended = end();
+            Err(std::io::Error::other("a separate setup user needs Linux"))
+        };
         ran
     } else {
         let mut command = process::command(&script);
@@ -1256,6 +1305,17 @@ fn run_setup(
     let mut why = why.map(|why| secrets.redact(&why));
     // What left its process group (`setsid`, a double fork) still carries the run's mark: it ends too.
     end_marked(&run_id);
+    // While one of the script's processes may live, nothing here touches the clones: they stay the setup user's, and
+    // their history stays held.
+    if let Err(error) = ended {
+        *failure_report = None;
+        let why = format!("{name} ended, but its processes could not be stopped: {error}");
+        eprintln!("nexus-workbench: {why} in {}", dest.display());
+        if let Err(error) = write_log(&home.join(SETUP_LOG), &format!("failed\n{why}\n{said}")) {
+            eprintln!("nexus-workbench: could not write the setup log: {error}");
+        }
+        return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
+    }
     // The clone goes back to the host's user before git reads its config as that user. Until it does, the setup has
     // not ended: a clone left the setup user's is never the agent's.
     #[cfg(target_os = "linux")]
@@ -1284,6 +1344,7 @@ fn run_setup(
         }
     };
     let mut planted = Vec::new();
+    let mut unclean = Vec::new();
     for (at, repo) in repos.iter().enumerate() {
         let TakenOut { mut found, mut clean } = take_out_planted_config(repo, path);
         if let Some(before) = hooks_before.as_ref().and_then(|all| all.get(at)) {
@@ -1305,6 +1366,9 @@ fn run_setup(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if !clean {
+            unclean.push(name.clone());
+        }
         planted.extend(
             found
                 .into_iter()
@@ -1323,6 +1387,19 @@ fn run_setup(
             "failed\nthe setup changed the repository's git config or hooks ({}); those entries were removed\n{said}",
             planted.join(", ")
         )
+    };
+    // An agent never starts in a clone that git may read something of the setup's in.
+    let said = if unclean.is_empty() {
+        said
+    } else {
+        *failure_report = None;
+        let left = format!(
+            "{name} left a git folder that Nexus could not check or clean ({})",
+            unclean.join(", ")
+        );
+        let said = format!("failed\n{left}\n{said}");
+        why = Some(why.map_or_else(|| left.clone(), |why| format!("{why}. {left}")));
+        said
     };
     let log = home.join(SETUP_LOG);
     if let Err(error) = write_log(&log, &said) {
@@ -1812,18 +1889,24 @@ fn shares_a_git_folder(git_dir: &Path, path: &Path) -> bool {
     !(worktree && own)
 }
 
+/// How long git may take to say something about a clone that a setup worked in.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
+
+/// What git answers to `args` in `dest`, whole. None when it fails, or does not answer within `limit`: a config can name
+/// a file that never ends.
+fn asked<A: AsRef<std::ffi::OsStr>>(dest: &Path, path: &str, args: &[A], limit: Duration) -> Option<String> {
+    let mut command = git_command(path, false, None);
+    command.arg("-C").arg(dest).args(args);
+    let out = git::output_within(command, limit).ok().flatten()?;
+    (out.success && out.complete).then_some(out.stdout)
+}
+
 /// Whether git itself takes `dest`'s config and hooks from `dest`'s own git folder. It does in every clone.
 fn uses_its_own_git_folder(dest: &Path, path: &str) -> bool {
-    let out = git_command(path, false, None)
-        .arg("-C")
-        .arg(dest)
-        .args(["rev-parse", "--git-common-dir"])
-        .stdin(Stdio::null())
-        .output();
-    let Some(out) = out.ok().filter(|out| out.status.success()) else {
+    let Some(said) = asked(dest, path, &["rev-parse", "--git-common-dir"], ANSWERS_WITHIN) else {
         return false;
     };
-    let said = dest.join(String::from_utf8_lossy(&out.stdout).trim_end_matches(['\r', '\n']));
+    let said = dest.join(said.trim_end_matches(['\r', '\n']));
     match (said.canonicalize(), dest.join(".git").canonicalize()) {
         (Ok(said), Ok(own)) => said == own,
         _ => false,
@@ -2007,23 +2090,15 @@ fn take_out_planted_config(dest: &Path, path: &str) -> TakenOut {
     let mut planted = odd.found;
     let mut clean = true;
     for source in &sources {
-        let mut command = git_command(path, false, None);
-        command
-            .arg("-C")
-            .arg(dest)
-            .arg("config")
-            .args(source)
-            .args(["--list", "--name-only"])
-            .stdin(Stdio::null());
-        let out = match command.output() {
-            Ok(out) if out.status.success() => out,
-            // Unread, the config may still hold what the setup planted.
-            _ => {
-                clean = false;
-                continue;
-            }
+        let mut list: Vec<std::ffi::OsString> = vec!["config".into()];
+        list.extend(source.iter().cloned());
+        list.extend(["--list".into(), "--name-only".into()]);
+        // Unread, the config may still hold what the setup planted.
+        let Some(said) = asked(dest, path, &list, ANSWERS_WITHIN) else {
+            clean = false;
+            continue;
         };
-        let mut keys: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        let mut keys: Vec<String> = said
             .lines()
             .filter(|key| planted_key(key))
             .map(str::to_string)
@@ -2584,6 +2659,55 @@ mod tests {
         std::fs::create_dir_all(&linked).unwrap_or_else(|e| panic!("{e}"));
         std::os::unix::fs::symlink(&git_dir, linked.join(".git")).unwrap_or_else(|e| panic!("{e}"));
         assert!(!take_out_planted_config(&linked, &path).clean);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A script that ends well fails the setup when its clone cannot be checked, also with nothing to name.
+    #[cfg(unix)]
+    #[test]
+    fn a_setup_that_leaves_an_unchecked_git_folder_fails() {
+        let root = temp("setup-unchecked");
+        let repo = origin(&root);
+        let path = std::env::var("PATH").unwrap_or_default();
+        let written = process::command("sh")
+            .args([
+                "-c",
+                "printf '#!/bin/sh\\nrm origin/.git/HEAD\\n' > \"$1\" && chmod 755 \"$1\"",
+                "sh",
+            ])
+            .arg(repo.join(SAVED_SETUP))
+            .status();
+        assert!(written.is_ok_and(|status| status.success()));
+        let home = root.join("home");
+        let why = run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &|_| {})
+            .err()
+            .unwrap_or_default();
+        assert!(why.contains("could not check or clean (origin)"), "{why}");
+        assert!(!repo.join(".git/HEAD").exists(), "the script did not run");
+        let log = std::fs::read_to_string(home.join(SETUP_LOG)).unwrap_or_default();
+        assert!(log.starts_with("failed\n"), "{log}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The config includes a pipe that nobody writes to. Each question about the clone ends, and is not answered.
+    #[cfg(unix)]
+    #[test]
+    fn a_config_that_never_ends_is_not_waited_for() {
+        let root = temp("config-pipe");
+        let repo = origin(&root);
+        let path = std::env::var("PATH").unwrap_or_default();
+        let limit = Duration::from_secs(2);
+        let folder = ["rev-parse", "--git-common-dir"];
+        let keys = ["config", "--local", "--list", "--name-only"];
+        assert!(asked(&repo, &path, &folder, limit).is_some() && asked(&repo, &path, &keys, limit).is_some());
+        let pipe = root.join("pipe");
+        nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).unwrap_or_else(|e| panic!("{e}"));
+        git_in(&repo, &["config", "include.path", &pipe.display().to_string()]);
+        for question in [&folder[..], &keys[..]] {
+            let since = Instant::now();
+            assert_eq!(asked(&repo, &path, question, limit), None, "{question:?}");
+            assert!(since.elapsed() < Duration::from_secs(20));
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3320,7 +3444,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let root = temp("project-setup");
         let (home, repo) = (root.join("home"), root.join("repo"));
-        std::fs::create_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("{e}"));
+        git_in(&repo, &["init", "--quiet"]);
         let script = repo.join(SAVED_SETUP);
         // Written by another process: a file this one held open for writing can make the run fail with "text file
         // busy" when another test forks meanwhile. The script runs in the project's folder: it reaches the
@@ -3397,8 +3522,6 @@ mod tests {
             "the host's environment reached the script: {seen}"
         );
         // A setsid child leaves the group, and still ends; a planted git config is taken out.
-        std::fs::remove_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
-        git_in(&repo, &["init", "--quiet"]);
         write("setsid sleep 31 &\ngit config core.fsmonitor /tmp/x\ngit config credential.helper '!x'\n");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap_or_else(|e| panic!("{e}"));
         let why = run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &progress)
