@@ -32,14 +32,36 @@ fn heads(chat: &crate::bots::run_blocks::ChatBlocks) -> Vec<String> {
             Head::Event(event) => format!("event {}", event.run),
             Head::Fold(fold) => format!("fold {} of {}", fold.key, fold.count),
             Head::Worker(worker) => format!("worker {} done {}", worker.session, worker.done),
+            Head::Divider(run) => format!("divider {run}"),
         })
         .collect()
+}
+
+#[test]
+fn a_new_generation_opens_under_a_divider_and_its_quiet_turns_never_fold_with_the_last() {
+    let fresh = |id: &str, at: &str| {
+        let mut card = quiet(id, at, "time");
+        card.turn.as_mut().expect("a turn").generation = 2;
+        card
+    };
+    let cards = vec![
+        fresh("brun_4", "12:00"),
+        fresh("brun_3", "11:00"),
+        quiet("brun_2", "10:00", "time"),
+        quiet("brun_1", "09:00", "time"),
+    ];
+    assert_eq!(
+        heads(&draw(&cards, true, &[])),
+        ["fold brun_1 of 2", "divider brun_3", "fold brun_3 of 2"],
+        "the divider sits between the generations, and none sits above the first"
+    );
 }
 
 fn draw(cards: &[RunCard], conversation: bool, open: &[&str]) -> crate::bots::run_blocks::ChatBlocks {
     blocks(
         conversation,
         cards,
+        0,
         |_| true,
         |_| &RunLog::Unread,
         |_| &[] as &[RunEvent],
@@ -113,7 +135,7 @@ fn without_the_conversation_the_chat_is_drawn_run_by_run_as_before() {
         card("brun_1", "09:00", Some("hi"), None, json!([])),
     ];
     let off = draw(&cards, false, &[]);
-    assert_eq!(off, chat_blocks(&cards, |_| true, |_| &RunLog::Unread));
+    assert_eq!(off, chat_blocks(&cards, 0, |_| true, |_| &RunLog::Unread));
     assert!(off.heads.is_empty(), "no event rows");
     assert!(
         off.blocks
@@ -214,6 +236,7 @@ fn a_finished_worker_card_says_the_first_line_of_what_the_bot_said_of_its_end() 
     let chat = blocks(
         true,
         &[end, origin],
+        0,
         |_| true,
         |_| &RunLog::Unread,
         |card| match card.run.id.as_str() {
@@ -258,6 +281,7 @@ fn a_turn_shows_only_its_own_events_and_its_slack_answer_says_where_else_it_went
     let chat = blocks(
         true,
         &cards,
+        0,
         |_| true,
         |_| &RunLog::Unread,
         |_| events.as_slice(),
