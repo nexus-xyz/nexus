@@ -239,6 +239,17 @@ async fn an_unmarked_machine_asks_for_no_login_and_keeps_none() {
     assert!(asked.lock().expect("asked").is_empty());
 }
 
+/// A person's own server, which they paired, is no machine of Nexus: it asks for no login, whatever `cloud.json` says.
+#[tokio::test]
+async fn a_paired_server_asks_for_no_login() {
+    let (dir, _host, _gateway, asked) = machine(200, login()).await;
+    on_login(dir.path(), true);
+    std::fs::write(dir.path().join(crate::files::PAIRED), "").expect("paired");
+    let source = crate::plan_login::FromNexus::in_dir(dir.path());
+    assert_eq!(source.fetch(SessionAgent::Codex, None).await, Ok(None));
+    assert!(asked.lock().expect("asked").is_empty());
+}
+
 /// Nexus says no: the start stops in its words.
 #[tokio::test]
 async fn a_refusal_stops_the_start_in_nexus_words() {

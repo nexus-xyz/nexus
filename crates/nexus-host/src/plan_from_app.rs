@@ -44,13 +44,17 @@ impl std::fmt::Debug for FromApp {
     }
 }
 
-/// The machine whose session runs on a plan login, by the host's folder `dir`.
-fn marked(dir: &Path) -> Option<String> {
+/// The machine of the host whose folder is `dir`, when its session runs on a plan login. A person's own server, which
+/// they paired, is never one. Both ways to a login ask here ([`crate::plan_login`]).
+pub(crate) fn marked_file(dir: &Path) -> Option<CloudFile> {
     if dir.join(crate::files::PAIRED).exists() {
         return None;
     }
-    let file = CloudFile::load(&dir.join("cloud.json"))?;
-    file.plan_login.then_some(file.machine_id)
+    CloudFile::load(&dir.join("cloud.json")).filter(|file| file.plan_login)
+}
+
+fn marked(dir: &Path) -> Option<String> {
+    marked_file(dir).map(|file| file.machine_id)
 }
 
 /// Whether the host whose folder is `dir` waits for its person's app.

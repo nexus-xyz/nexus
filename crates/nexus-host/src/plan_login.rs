@@ -22,7 +22,6 @@ use nexus_workbench::event::SessionAgent;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::cloud::CloudFile;
 use crate::files::Credentials;
 
 /// How long one try waits for Nexus. Each start on the person's own plan waits for this answer.
@@ -68,7 +67,7 @@ fn maker_of(agent: SessionAgent) -> Option<&'static str> {
 /// Asks Nexus for the login, from the host's folder (`cloud.json`, `credentials`).
 #[derive(Debug, Clone)]
 pub struct FromNexus {
-    cloud: PathBuf,
+    dir: PathBuf,
     credentials: PathBuf,
 }
 
@@ -76,7 +75,7 @@ impl FromNexus {
     /// The source for the host whose folder is `dir`.
     pub fn in_dir(dir: &Path) -> FromNexus {
         FromNexus {
-            cloud: dir.join("cloud.json"),
+            dir: dir.to_path_buf(),
             credentials: dir.join(nexus_credentials::machine_key::CREDENTIALS_FILE),
         }
     }
@@ -87,7 +86,7 @@ impl FromNexus {
         let Some(maker) = maker_of(agent) else {
             return Ok(None);
         };
-        let Some(file) = CloudFile::load(&self.cloud).filter(|file| file.plan_login) else {
+        let Some(file) = crate::plan_from_app::marked_file(&self.dir) else {
             return Ok(None);
         };
         let credentials = Credentials::load(&self.credentials).ok_or("the machine has no Nexus key")?;
