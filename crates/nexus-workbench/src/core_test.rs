@@ -86,6 +86,7 @@ impl Workbench {
         let running = running.flatten();
         let status = if running.is_some() { "running" } else { "idle" };
         let mut logged = Vec::new();
+        let owner;
         {
             let store = self.store();
             store.set_folder_of_no_project(&facts.folder)?;
@@ -94,6 +95,7 @@ impl Workbench {
             if self.in_org(&facts.scope) {
                 record.scope = SessionOwner::new(&facts.scope, self.viewer().maker());
             }
+            owner = record.scope.clone();
             store.insert_thread(&record)?;
             for event in events {
                 logged.push(store.append(&facts.id, facts.updated_at, event)?);
@@ -116,7 +118,7 @@ impl Workbench {
             name: None,
         };
         let protocol = driver::protocol(SessionAgent::Claude, &start);
-        let (live, mut input) = test_live::live_in(protocol, &facts.scope);
+        let (live, mut input) = test_live::live_in(protocol, owner);
         {
             let mut state = live.state();
             state.spawned = true;

@@ -39,6 +39,8 @@ const APP_TOKEN: &str = "nxc_the_apps_own_token";
 /// `Authorization`, kept.
 struct Gateway {
     url: String,
+    /// Says whose a sign-in is while this has a permit.
+    names: Arc<tokio::sync::Semaphore>,
     seen: Arc<Mutex<Vec<(String, String)>>>,
 }
 
@@ -54,15 +56,16 @@ impl Gateway {
             .unwrap_or_else(|e| panic!("{e}"));
         let url = format!("http://{}", listener.local_addr().unwrap_or_else(|e| panic!("{e}")));
         let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let names = Arc::new(tokio::sync::Semaphore::new(1));
         nexus_task::spawn({
-            let seen = seen.clone();
+            let (seen, names) = (seen.clone(), names.clone());
             async move {
                 while let Ok((stream, _)) = listener.accept().await {
-                    nexus_task::spawn(answer(stream, seen.clone(), tools_key));
+                    nexus_task::spawn(answer(stream, seen.clone(), names.clone(), tools_key));
                 }
             }
         });
-        Gateway { url, seen }
+        Gateway { url, names, seen }
     }
 
     /// The `Authorization` of each `POST /v1/agents/sessions`, the call that opens an agent's Nexus session.
@@ -84,7 +87,12 @@ impl Gateway {
     }
 }
 
-async fn answer(mut stream: tokio::net::TcpStream, seen: Arc<Mutex<Vec<(String, String)>>>, tools_status: u16) {
+async fn answer(
+    mut stream: tokio::net::TcpStream,
+    seen: Arc<Mutex<Vec<(String, String)>>>,
+    names: Arc<tokio::sync::Semaphore>,
+    tools_status: u16,
+) {
     let mut request = Vec::new();
     let mut chunk = [0u8; 4096];
     let head_end = loop {
@@ -126,6 +134,9 @@ async fn answer(mut stream: tokio::net::TcpStream, seen: Arc<Mutex<Vec<(String, 
         line.starts_with("POST /v1/agent-links "),
     );
     let settings = line.starts_with("GET /v1/orgs/settings ");
+    if line.starts_with("GET /v1/auth/whoami ") {
+        drop(names.acquire().await);
+    }
     if let Ok(mut seen) = seen.lock() {
         seen.push((line, header("authorization")));
     }
@@ -1264,6 +1275,25 @@ async fn an_agent_starts_in_the_agent_sandbox_or_not_at_all() {
         assert_eq!(refusal(&view), "agent_sandbox_unavailable");
     }
     assert!(!written.exists(), "the agent reached the closed folder");
+    drop(app);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The stand-in Gateway says of the sign-in that it is no person's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_session_shows_on_when_gateway_says_whose_the_sign_in_is() {
+    let root = common::root("svc-named");
+    let gateway = Gateway::start().await;
+    let held = gateway.names.acquire().await.expect("the permit");
+    let local = service(&root, &gateway.url, Duration::from_secs(600), None);
+    let _stop = StopService(local.clone());
+    let (app, mut heard, mut view) = connected(&local).await;
+
+    started(&root, &app, &mut heard, &mut view, "slow", "text").await;
+    assert_eq!(view.turn_ends(), 0);
+    drop(held);
+    until(&mut heard, &mut view, |view| view.turn_ends() == 1).await;
+    assert_eq!(ends(&view), ["completed"]);
     drop(app);
     let _ = std::fs::remove_dir_all(&root);
 }

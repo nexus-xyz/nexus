@@ -79,3 +79,21 @@ fn only_certain_sessions_of_an_earlier_version_get_a_person() {
     expected.push(("later".into(), Maker::Anyone));
     assert_eq!(makers(&now()), expected);
 }
+
+/// A running session keeps the owner that it started with, also when Gateway says later whose that sign-in is.
+#[test]
+fn a_session_of_a_sign_in_follows_what_gateway_says_of_it() {
+    let store = Store::in_memory().expect("store");
+    let made_by = |sign_in: &str| SessionOwner::new("g|org", Maker::SignIn(sign_in.into()));
+    let sees = |viewer: &str, sign_in: &str| {
+        let reader = store.reader();
+        reader.sees(&reader.viewer(Some(viewer)), &made_by(sign_in))
+    };
+    assert!(sees("machine", "machine") && !sees("machine", "a1"));
+    // The credential is no person's, so the session names nobody.
+    store.set_sign_in_person("machine", None).expect("said");
+    store.set_sign_in_person("a1", Some("Ada")).expect("named");
+    store.set_sign_in_person("a2", Some("Ada")).expect("named");
+    assert!(sees("machine", "machine") && sees("a1", "machine"));
+    assert!(sees("a2", "a1") && !sees("machine", "a1") && !sees("b1", "a1"));
+}
