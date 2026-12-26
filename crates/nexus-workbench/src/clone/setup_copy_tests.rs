@@ -292,7 +292,7 @@ fn one_bad_folder_does_not_stop_the_rest() {
         "r1",
         |copy| {
             write(&copy.join("node_modules/locked/index.js"), "x");
-            let locked = std::fs::Permissions::from_mode(0);
+            let locked = std::fs::Permissions::from_mode(0o000);
             std::fs::set_permissions(copy.join("node_modules/locked"), locked).unwrap_or_else(|e| panic!("{e}"));
             // Longer than any path the system takes.
             let name = "d".repeat(200);
