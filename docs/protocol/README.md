@@ -142,6 +142,7 @@ The server answers:
 - An engine lists `cloudProjects` when `updateProject` takes `cloud`, and when it sends `cloud` in a project.
   An app sends `cloud` only to an engine that lists it. An older engine ignores the field, and a newer one
   that does not list it refuses the call.
+- An engine lists `cloudClones` when it offers `cloneCloudProject`.
 - An engine lists `folders` when it offers `listFolders`.
 - A server lists `startNotes` when `createSession` takes `notes`. Another server ignores them.
 - An engine lists `sharedMemory` when it offers `watchSharedMemory`, the operations on notes, and `sharedMemory` in the
@@ -253,6 +254,16 @@ Local engine:
     `getProjectSettings` and `updateProject` names the project's own secrets, so an app can say what a session lacks.
     It leaves out the secrets that the whole organization shares: only a manager can list those.
   - The link runs no setup script of the organization on the person's computer.
+- With `cloudClones`, that app also clones every repository of a project of the organization with `cloneCloudProject`.
+  They go side by side in one folder with the project's name, in the folder that `into` names.
+  - Follow it as a clone of `cloneProject`. `repositories` says where each one stands.
+  - One that fails does not stop the others, and the clone ends as `failed`. The same call with a new key continues:
+    it keeps the repositories that are there, and clones only the others.
+  - It never deletes, moves or writes over anything that was there. When the folder holds anything else, it uses the
+    next free name, such as `Website-2`.
+  - What a crash left of an earlier clone goes away, when it has the engine's own marker and no clone uses it.
+  - At the end the folder is a project with `cloud`. Its setup runs once: the script saved on this computer, else the
+    Nexus default, and never a script of the organization. A setup that fails gives `setupError`, and the project stays.
 - With `folders`, that app also shows the folders of the engine's computer with `listFolders`, for the person who looks
   for one to add. It reads names, branches and projects, and no file's content.
 - With `projects`, that app also clones a repository into a new folder with `cloneProject`, and the clone becomes a project.
@@ -317,6 +328,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `listProjects` | The projects the person can see. | both | `projects.use` | stable |
 | `watchProjects` | The projects the person can see, archived ones too, then each change. | both | `projects.use` | beta |
 | `cloneProject` | Clones a repository on the engine's computer, and adds the clone as a project. It answers when the clone starts. | engine | none | internal |
+| `cloneCloudProject` | Clones every repository of a project of the organization into one folder, and links the folder to the project. | engine | none | internal |
 | `addProject` | Adds a folder on the engine's computer as a project. A folder that is one already gives that project. | engine | none | internal |
 | `listFolders` | The folders in a folder of the engine's computer, for the person who looks for one to add as a project. | engine | none | internal |
 | `getProjectSettings` | A project's name, whether it is pinned or archived, its setup script, and what its agents share. | engine | none | internal |

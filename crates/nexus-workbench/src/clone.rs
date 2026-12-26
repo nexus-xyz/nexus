@@ -849,7 +849,7 @@ pub fn destination(parent: &str, name: &str, home: &Path) -> Result<PathBuf, Str
 }
 
 /// The folder `parent` names: a leading `~` is `home`, and an empty one is `home`.
-fn parent_folder(parent: &str, home: &Path) -> PathBuf {
+pub(crate) fn parent_folder(parent: &str, home: &Path) -> PathBuf {
     let parent = parent.trim();
     match parent.strip_prefix('~') {
         Some("") => home.to_path_buf(),

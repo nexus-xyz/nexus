@@ -65,6 +65,9 @@ pub fn skip_run(bot_id: &str, run_id: &str) -> String {
     format!("{}/runs/{}/skip", one(bot_id), segment(run_id))
 }
 
+/// The 409 code [`skip_run`] answers while another write holds the bot for a moment: try again.
+pub const BOT_BUSY: &str = "bot_busy";
+
 /// The body of [`sign_in`]. `account_id` is the cloud account the bot runs on here (`c_0` for the main one).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
