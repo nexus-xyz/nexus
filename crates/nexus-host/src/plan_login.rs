@@ -81,13 +81,13 @@ impl FromNexus {
         }
     }
 
-    /// The login `agent` starts on. None: this is no cloud machine, the session names no login, or the login is for
-    /// another maker's agent. An error is why the agent must not start, and never holds a token.
+    /// The login `agent` starts on. None: Nexus did not mark this machine as one on a stored login (`planLogin` in
+    /// `cloud.json`), so nothing is asked, or the session's login is for another maker's agent. An error is why the agent must not start, and never holds a token.
     pub async fn fetch(&self, agent: SessionAgent, refused: Option<&str>) -> Result<Option<PlanLogin>, String> {
         let Some(maker) = maker_of(agent) else {
             return Ok(None);
         };
-        let Some(file) = CloudFile::load(&self.cloud) else {
+        let Some(file) = CloudFile::load(&self.cloud).filter(|file| file.plan_login) else {
             return Ok(None);
         };
         let credentials = Credentials::load(&self.credentials).ok_or("the machine has no Nexus key")?;

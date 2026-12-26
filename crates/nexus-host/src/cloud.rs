@@ -95,6 +95,10 @@ pub struct CloudFile {
     /// The machine's git push at boot, when Gateway made it for a session that may push ([`PushFile`]).
     #[serde(default)]
     pub push: Option<PushFile>,
+    /// The machine's session runs on its person's stored plan login ([`crate::plan_login`]), from its start on. Only
+    /// then does the host ask for one: everywhere else a plan session starts as if there were no stored logins.
+    #[serde(default)]
+    pub plan_login: bool,
 }
 
 /// `cloud.json`'s `heldSetup`: `{ "forHost", "setup" }`. Gateway writes it instead of `setup` when the app that
@@ -882,8 +886,11 @@ mod tests {
                 check: None,
                 project: None,
                 push: None,
+                plan_login: false,
             })
         );
+        std::fs::write(&path, r#"{"machineId":"m1","planLogin":true}"#).unwrap_or_else(|e| panic!("{e}"));
+        assert!(CloudFile::load(&path).is_some_and(|file| file.plan_login));
         // A setup check's machine also names the project, the version and its script.
         std::fs::write(
             &path,

@@ -27,7 +27,22 @@ async fn machine(status: u16, body: Value) -> (tempfile::TempDir, Arc<HeadlessHo
     })
     .await;
     let (dir, host, gateway) = machine_on(gateway, Duration::from_millis(300));
+    on_login(dir.path(), true);
     (dir, host, gateway, asked)
+}
+
+/// Writes in `cloud.json` whether Nexus made this machine for a session on a stored login.
+fn on_login(dir: &Path, yes: bool) {
+    let path = dir.join("cloud.json");
+    let mut cloud: Value = serde_json::from_slice(&std::fs::read(&path).expect("cloud.json")).expect("JSON");
+    cloud
+        .as_object_mut()
+        .expect("an object")
+        .retain(|name, _| name != "planLogin");
+    if yes {
+        cloud["planLogin"] = json!(true);
+    }
+    std::fs::write(&path, cloud.to_string()).expect("cloud.json");
 }
 
 fn login() -> Value {
@@ -199,4 +214,40 @@ async fn a_login_refused_in_a_turn_is_reported() {
     .await
     .expect("Nexus did not hear of it");
     assert!(asked.lock().expect("asked")[1].contains(r#"{"refused":"v1"}"#));
+}
+
+/// While plan logins are off Nexus marks no machine. The host then asks for no login and keeps none, even from a Nexus
+/// that would give one, and starts or refuses on the machine's own sign-in as it always did.
+#[tokio::test]
+async fn an_unmarked_machine_asks_for_no_login_and_keeps_none() {
+    for agent in [SessionAgent::Claude, SessionAgent::Codex] {
+        let (dir, mut host, gateway, asked) = machine(200, login()).await;
+        Arc::get_mut(&mut host).expect("one host").device_sign_in_wait = Duration::from_millis(300);
+        on_login(dir.path(), false);
+        let launch = LaunchRequest {
+            agent,
+            ..request(&gateway, dir.path(), Via::Subscription)
+        };
+        let Err(refused) = host.launch(launch).await else {
+            panic!("started signed out");
+        };
+        assert!(!refused.contains(crate::plan_login::UNREACHABLE), "{refused}");
+        assert!(!host.plan_logins.has(agent));
+        assert_eq!(host.plan_login_refused("t", "Not logged in · Please run /login"), None);
+        assert!(asked.lock().expect("asked").is_empty());
+    }
+
+    let (dir, host, gateway, asked) = machine(200, login()).await;
+    on_login(dir.path(), false);
+    nexus_client::config::write_private(
+        &dir.path().join("agent.env"),
+        format!("{TOKEN}=fixture-own\n").as_bytes(),
+    )
+    .expect("agent.env");
+    let launch = host
+        .launch(request(&gateway, dir.path(), Via::Subscription))
+        .await
+        .expect("launched");
+    assert_eq!(launch.spawn.env.get(TOKEN).map(String::as_str), Some("fixture-own"));
+    assert!(asked.lock().expect("asked").is_empty());
 }
