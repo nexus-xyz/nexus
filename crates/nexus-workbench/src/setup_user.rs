@@ -649,6 +649,9 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         let text = "[alias]\n\tst = status\n";
         write(&own, text, 0o644);
         let own_at = own.display();
+        // In the last one, only the other repository has lost its git folder.
+        let beside_without = "true";
+        let mut used = Vec::new();
         for script in [
             format!("rm .git/config; ln -s {own_at} .git/config"),
             "rm .git/config; mkfifo .git/config".to_string(),
@@ -659,6 +662,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             format!("mkdir -p .git/logs/refs; ln -s {o} .git/logs/refs/remotes"),
             "mkdir .git/worktrees".to_string(),
             "rm -rf .git; chmod 500 .".to_string(),
+            beside_without.to_string(),
         ] {
             let clones = [home.join("cut"), home.join("beside"), home.join("never-cloned")];
             for clone in &clones[..2] {
@@ -670,14 +674,19 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
                 assert!(made, "git init");
             }
             write(&clones[1].join("work.txt"), "work\n", 0o644);
-            // The other repository is with the setup user too, and has lost its git folder.
+            if script == beside_without {
+                std::fs::remove_dir_all(clones[1].join(".git")).unwrap_or_else(|e| panic!("{e}"));
+            }
+            // The other repository is with the setup user too.
             hand_over(home, &clones[1]).unwrap_or_else(|e| panic!("{e}"));
-            sudo(&["rm".as_ref(), "-rf".as_ref(), clones[1].join(".git").as_os_str()])
-                .unwrap_or_else(|e| panic!("{e}"));
             cut_off(home, &clones[0], path, &format!("echo work > work.txt; {script}"));
             let taken = take_back_after_cut_setup(&clones, home, path);
             let Ok(TakenBack::SetAside(why)) = taken else {
-                panic!("{script}: {taken:?}");
+                used.push((script, taken));
+                for clone in &clones[..2] {
+                    remove(clone).unwrap_or_else(|e| panic!("{e}"));
+                }
+                continue;
             };
             let log = std::fs::read_to_string(home.join(crate::clone::SETUP_LOG)).unwrap_or_default();
             assert!(log.contains(&why), "{script}: {log}");
@@ -709,5 +718,6 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             }
             remove(&aside).unwrap_or_else(|e| panic!("{e}"));
         }
+        assert!(used.is_empty(), "not moved aside: {used:#?}");
     }
 }
