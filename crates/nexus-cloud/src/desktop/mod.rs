@@ -3193,6 +3193,15 @@ impl Inner {
             self.refused(owner, &e);
             self.stop(owner, id, CloudStep::Start, e)
         })?;
+        // Gateway's own view of it says it is a bot's (G42): stop before its SSH access and before any host, even when
+        // no list has marked it here yet.
+        if let Some(by) = &found.managed_by {
+            self.mark_managed(id, by);
+            return Err(OpenError {
+                heals: false,
+                message: managed::MANAGED.into(),
+            });
+        }
         let machine = found.machine();
         self.still(owner)?;
         self.check_state(owner, id, &live, &machine)?;
@@ -3386,6 +3395,10 @@ impl Inner {
         self.still(owner)?;
         if live.asleep.load(Ordering::SeqCst) {
             return Err(ASLEEP.into());
+        }
+        // Only Gateway replaces a bot's host (G42).
+        if self.managed(id) {
+            return Err(managed::MANAGED.into());
         }
         let cloud = self.cloud_setting(id)?;
         let provider = self.provider(owner)?;

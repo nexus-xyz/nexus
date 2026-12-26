@@ -11,6 +11,8 @@
 //! write applies only when it is newer than what the store has for that folder: by revision, then by time. A pick or
 //! drop from before revisions has revision 0, so any later one wins over it.
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -136,22 +138,133 @@ pub(crate) fn own_copy(db: &Connection, local: &str) -> crate::Result<bool> {
 /// Whether local project `local` is in a Gateway project of the ledger's `scope` (`gateway|organization`). Links name
 /// their Gateway with the person between the two (`gateway|person|organization`).
 pub(crate) fn in_gateway_project(db: &Connection, local: &str, scope: &str) -> crate::Result<bool> {
-    let Some((gateway, org)) = scope.rsplit_once('|').filter(|(gateway, _)| !gateway.is_empty()) else {
+    if parts_of(scope).is_none() {
         return Ok(false);
-    };
-    let gateway = gateway.trim_end_matches('/');
+    }
     let mut stmt = db
         .prepare("select distinct gateway from project_links where local_project_id = ?1")
         .map_err(sql)?;
     let keys = stmt.query_map([local], |row| row.get::<_, String>(0)).map_err(sql)?;
     for key in keys {
-        let key = key.map_err(sql)?;
-        let mut parts = key.rsplitn(3, '|');
-        if parts.next() == Some(org) && parts.next().is_some() && parts.next() == Some(gateway) {
+        if names(&key.map_err(sql)?, scope) {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// The Gateway, without a trailing `/`, and the organization of the ledger's `scope`. None: the local workspace.
+fn parts_of(scope: &str) -> Option<(&str, &str)> {
+    let (gateway, org) = scope.rsplit_once('|').filter(|(gateway, _)| !gateway.is_empty())?;
+    Some((gateway.trim_end_matches('/'), org))
+}
+
+/// Whether a link's key is of `scope`'s Gateway and organization, whoever the person is.
+fn names(key: &str, scope: &str) -> bool {
+    let Some((gateway, org)) = parts_of(scope) else {
+        return false;
+    };
+    let mut parts = key.rsplitn(3, '|');
+    parts.next() == Some(org) && parts.next().is_some() && parts.next() == Some(gateway)
+}
+
+/// What an app on the engine changes of a folder's place in the organization's projects. An app keeps no groups file
+/// here, so the store orders the change itself: after every pick and drop that it has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloudChange {
+    /// The folder becomes the person's own copy of `project`.
+    Link {
+        scope: String,
+        person: String,
+        project: String,
+    },
+    /// The folder leaves its project, whoever put it there.
+    Unlink { scope: String },
+}
+
+/// What Nexus keeps for every agent in a project, for a session in the person's own copy of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CloudInstructions {
+    pub text: Option<String>,
+    /// What the person must know, such as that Nexus could not be reached.
+    pub notice: Option<String>,
+}
+
+/// The keys of `scope` that have a pick, with the pick.
+fn picks(db: &Connection, scope: &str) -> crate::Result<Vec<(String, ProjectLink)>> {
+    let mut keys = db
+        .prepare("select distinct gateway from project_links where manual = 1")
+        .map_err(sql)?;
+    let keys = keys.query_map([], |row| row.get::<_, String>(0)).map_err(sql)?;
+    let mut picks = Vec::new();
+    for key in keys {
+        let key = key.map_err(sql)?;
+        if names(&key, scope) {
+            let manual = read(db, &key)?.into_iter().filter(|link| link.manual);
+            picks.extend(manual.map(|link| (key.clone(), link)));
+        }
+    }
+    Ok(picks)
+}
+
+/// The Gateway project of `scope` that each local project is the person's own copy of, by the local project's id: its
+/// newest pick. An automatic link only shares a repository, so it is not one ([`own_copy`]).
+pub(crate) fn cloud_projects(db: &Connection, scope: &str) -> crate::Result<HashMap<String, String>> {
+    let mut picks = picks(db, scope)?;
+    picks.sort_by_key(|(_, link)| link.order());
+    let newest = picks.into_iter();
+    Ok(newest
+        .map(|(_, link)| (link.local_project_id, link.gateway_project_id))
+        .collect())
+}
+
+/// Makes `change` for local project `local`, whose repository is `repo_key`, at time `at`. The Desktop app's window can
+/// send its older picks and drops again: they have an earlier order, so this change stays.
+pub(crate) fn change_cloud(
+    db: &Connection,
+    local: &str,
+    repo_key: &str,
+    change: &CloudChange,
+    at: i64,
+) -> crate::Result<()> {
+    let tx = db.unchecked_transaction().map_err(sql)?;
+    match change {
+        CloudChange::Link { scope, person, project } => {
+            if cloud_projects(&tx, scope)?.get(local) == Some(project) {
+                return Ok(());
+            }
+            let (gateway, org) = parts_of(scope).ok_or("Sign in to Nexus first.")?;
+            let key = format!("{gateway}|{person}|{org}");
+            let (rev, at) = after(&tx, &key, local, at)?;
+            let link = ProjectLink {
+                gateway_project_id: project.clone(),
+                repo_key: repo_key.to_owned(),
+                local_project_id: local.to_owned(),
+                manual: true,
+                linked_at: at,
+                rev,
+            };
+            put(&tx, &key, &link)?;
+        }
+        CloudChange::Unlink { scope } => {
+            for (key, _) in picks(&tx, scope)?
+                .iter()
+                .filter(|(_, link)| link.local_project_id == local)
+            {
+                let order = after(&tx, key, local, at)?;
+                drop_in(&tx, key, local, order)?;
+            }
+        }
+    }
+    tx.commit().map_err(sql)
+}
+
+/// The order of a change at time `at` that comes after `local`'s pick and drop in `gateway`, also when the clock went
+/// back since.
+fn after(db: &Connection, gateway: &str, local: &str, at: i64) -> crate::Result<(i64, i64)> {
+    let pick = pick_of(db, gateway, local)?.map(|(_, order)| order);
+    let last = pick.max(drop_order(db, gateway, local)?);
+    Ok(last.map_or((0, at), |(rev, made)| (rev, at.max(made.saturating_add(1)))))
 }
 
 /// Replace `gateway`'s automatic links with the automatic ones in `links`, in one transaction. Manual links stay. A

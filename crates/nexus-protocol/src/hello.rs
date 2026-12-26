@@ -99,6 +99,7 @@ open_enum! {
         AgentWork = "agentWork",
         SessionDetails = "sessionDetails",
         ProjectSettings = "projectSettings",
+        CloudProjects = "cloudProjects",
         Folders = "folders",
         Schedules = "schedules",
         NestedSessions = "nestedSessions",

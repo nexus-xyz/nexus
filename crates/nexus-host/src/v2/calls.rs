@@ -205,10 +205,13 @@ impl Client {
         if args.org.is_some() {
             return Ok(ListProjectsAnswer { projects: Vec::new() });
         }
+        let projects = self.listed_projects();
         read(self.workbench(), move |workbench| {
-            let projects = workbench.listed_projects().map_err(failed)?.into_iter();
             Ok(ListProjectsAnswer {
-                projects: projects.filter(|project| project.archived == args.archived).collect(),
+                projects: projects(workbench)?
+                    .into_iter()
+                    .filter(|project| project.archived == args.archived)
+                    .collect(),
             })
         })
         .await
