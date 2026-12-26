@@ -8,17 +8,19 @@
 //! The machine starts what waits there first, and Gateway sends the next one once the machine is free. So Gateway's
 //! come last in the list, and none of them moves before one of the machine's.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 
 use futures::FutureExt as _;
 use futures::future::{BoxFuture, join_all};
 use nexus_protocol::args::{ChangeQueuedMessageArgs, QueueChange};
 use nexus_protocol::ops::ChangeQueuedMessage;
-use nexus_protocol::session::QueuedMessage;
+use nexus_protocol::session::{HeldBy, QueuedMessage};
 use nexus_protocol_client::Client;
 use serde_json::Value;
 
 use super::core_calls::{Did, change};
+use super::own_holds::OwnHolds;
 use super::{Machines, Server};
 use crate::code::{Block, Transcript};
 
@@ -50,22 +52,46 @@ pub(super) struct CoreQueue {
     numbers: i64,
     /// The messages that a rewrite here holds back.
     holds: HashSet<String>,
-    /// The holds that an earlier run of the app left were let go.
-    settled: bool,
+    /// The holds that ended here. The server's list may still have them for a moment.
+    ended: HashSet<String>,
+}
+
+/// What the server's list means for the holds that this app has on record.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Left {
+    /// Holds of a rewrite that is over, such as when the app closed in the middle of it. Nobody else ends them.
+    pub(super) release: Vec<String>,
+    /// The app holds these no longer.
+    pub(super) over: Vec<String>,
 }
 
 impl CoreQueue {
-    /// Takes the server's whole list. A message keeps its number. Gives the messages that a rewrite held back when the
-    /// app closed in the middle of it: nobody would let them go.
-    pub(super) fn take(&mut self, queue: Option<Vec<QueuedMessage>>) -> Vec<String> {
-        self.told = queue.is_some();
-        let queue = queue.unwrap_or_default();
-        let left: Vec<String> = queue
-            .iter()
-            .filter(|one| one.held && !self.settled && !self.holds.contains(&one.turn))
-            .map(|one| one.turn.clone())
-            .collect();
-        self.settled |= self.told;
+    /// Takes the server's whole list. A message keeps its number. `own`: the messages that this app held, on record.
+    ///
+    /// A message goes only when the app held it and the server says that a person holds it. Whatever the server keeps
+    /// itself, such as after a Stop, waits for the person. So does a hold of a server that does not say whose it is.
+    pub(super) fn take(&mut self, queue: Option<Vec<QueuedMessage>>, own: &BTreeSet<String>) -> Left {
+        let Some(queue) = queue else {
+            self.forget();
+            return Left::default();
+        };
+        self.told = true;
+        let mut left = Left::default();
+        for turn in own.iter().filter(|turn| !self.holds.contains(*turn)) {
+            let held = queue.iter().find(|one| one.turn == **turn && one.held);
+            match held.map(|one| &one.held_by) {
+                None | Some(Some(HeldBy::Engine)) => left.over.push(turn.clone()),
+                Some(Some(HeldBy::Person)) if self.ended.insert(turn.clone()) => left.release.push(turn.clone()),
+                Some(_) => {}
+            }
+        }
+        let still = |turn: &String| {
+            let mut held = queue
+                .iter()
+                .filter(|one| one.held && one.held_by != Some(HeldBy::Engine));
+            held.any(|one| one.turn == *turn)
+        };
+        self.ended.retain(still);
         let known = std::mem::take(&mut self.waiting);
         for one in queue {
             let seq = known.iter().find(|held| held.turn == one.turn).map(|held| held.seq);
@@ -104,10 +130,17 @@ impl CoreQueue {
         self.waiting.iter().position(|one| one.seq == seq)
     }
 
-    /// The turns of message `seq` and of those behind it, now held back: none may pass it while it is rewritten.
+    /// The turns of message `seq` and of those behind it, now held back: none may pass it while it is rewritten. A
+    /// message that is held already waits anyway. To hold it too would end that hold with the rewrite.
     fn hold(&mut self, seq: i64) -> Vec<String> {
         let from = self.at(seq).unwrap_or(self.waiting.len());
-        let held: Vec<String> = self.waiting[from..].iter().map(|one| one.turn.clone()).collect();
+        let free = |one: &&Waiting| !one.held || self.ended.contains(&one.turn);
+        let held: Vec<String> = self.waiting[from..]
+            .iter()
+            .filter(free)
+            .map(|one| one.turn.clone())
+            .collect();
+        self.ended.retain(|turn| !held.contains(turn));
         self.holds.extend(held.iter().cloned());
         held
     }
@@ -116,7 +149,9 @@ impl CoreQueue {
     fn let_go(&mut self) -> Vec<String> {
         let holds = std::mem::take(&mut self.holds);
         let waiting = self.waiting.iter().map(|one| one.turn.clone());
-        waiting.filter(|turn| holds.contains(turn)).collect()
+        let free: Vec<String> = waiting.filter(|turn| holds.contains(turn)).collect();
+        self.ended.extend(free.iter().cloned());
+        free
     }
 
     /// The place, from 1, that puts message `seq` just before `before`, or last. None: one of them does not wait any more.
@@ -162,10 +197,21 @@ pub(super) async fn change_queued(client: Client, session: String, message: Stri
     change::<ChangeQueuedMessage>(client, args).await
 }
 
-/// Lets the messages `turns` go, the first one first.
-pub(super) async fn release(client: Client, session: String, turns: Vec<String>) {
-    let free = |turn| change_queued(client.clone(), session.clone(), turn, QueueChange::Hold { held: false });
-    join_all(turns.into_iter().map(free)).await;
+/// Lets the messages `turns` go, the first one first. What the server did not hear stays on record.
+pub(super) async fn release(client: Client, session: String, turns: Vec<String>, own: Arc<OwnHolds>) {
+    let free = |turn: &String| {
+        change_queued(
+            client.clone(),
+            session.clone(),
+            turn.clone(),
+            QueueChange::Hold { held: false },
+        )
+    };
+    let answers = join_all(turns.iter().map(free)).await;
+    let heard = |did: &Did| matches!(did, Ok(Ok(()) | Err(Some(_))));
+    let answers = turns.into_iter().zip(answers);
+    let over: Vec<String> = answers.filter(|(_, did)| heard(did)).map(|(turn, _)| turn).collect();
+    own.remove(&session, &over);
 }
 
 fn answered(did: Did) -> Result<(), String> {
@@ -214,19 +260,24 @@ impl Machines {
             let (client, session) = (client.clone(), session.clone());
             move |turn: String, change| change_queued(client.clone(), session.clone(), turn, change)
         };
+        let own = self.own_holds.clone();
         Some(match act {
             "hold" if args["on"] == true => {
                 let turns = self.with_queue(machine, thread, |queue| queue.hold(seq))?;
-                // All go out at once, so that letting them go cannot come between.
-                let holds = turns
-                    .into_iter()
-                    .map(move |turn| one(turn, QueueChange::Hold { held: true }));
-                let holds = join_all(holds);
-                async move { holds.await.into_iter().next().map_or(Ok(()), answered) }.boxed()
+                async move {
+                    // Before they go out: the app can close at any moment after that.
+                    own.add(&session, &turns);
+                    // All go out at once, so that letting them go cannot come between.
+                    let holds = turns
+                        .into_iter()
+                        .map(|turn| one(turn, QueueChange::Hold { held: true }));
+                    join_all(holds).await.into_iter().next().map_or(Ok(()), answered)
+                }
+                .boxed()
             }
             "hold" => {
                 let turns = self.with_queue(machine, thread, CoreQueue::let_go)?;
-                release(client, session, turns).map(Ok).boxed()
+                release(client, session, turns, own).map(Ok).boxed()
             }
             "edit" => {
                 let text = args["text"].as_str()?.to_owned();
@@ -241,7 +292,7 @@ impl Machines {
                     )
                     .await;
                     // The rewrite is over, whatever came of it.
-                    release(client, session, turns).await;
+                    release(client, session, turns, own).await;
                     answered(edited)
                 }
                 .boxed()
