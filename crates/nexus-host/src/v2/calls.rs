@@ -4,15 +4,16 @@ use std::sync::Arc;
 
 use nexus_protocol::args::{
     Empty, GetTurnArgs, ListModelsAnswer, ListProjectsAnswer, ListProjectsArgs, ListSessionEventsArgs,
-    ListSessionsAnswer, ListSessionsArgs, PingAnswer, SessionArgs, SignInEngineArgs,
+    ListSessionsAnswer, ListSessionsArgs, PingAnswer, SessionArgs,
 };
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::Limits;
 use nexus_protocol::ops::{self, Operation};
-use nexus_protocol::rows::{Place, Project};
+use nexus_protocol::rows::Place;
 use nexus_workbench::Workbench;
 use nexus_workbench::session_rows::{PageError, PageSize, agents_to_pick};
+use nexus_workbench::turn_results::TurnError;
 use serde_json::{Map, Value};
 
 use crate::server::{Peer, Server};
@@ -65,15 +66,6 @@ pub(super) fn no_session(id: &str) -> ErrorObject {
     ErrorObject::new("session_not_found", format!("This Nexus host has no session {id}.")).with_param("session")
 }
 
-/// A project here is a folder, which no organization owns.
-pub(super) fn project(project: nexus_workbench::event::Project) -> Project {
-    Project {
-        id: project.id,
-        name: project.name,
-        org: None,
-    }
-}
-
 /// Reads the store off the async threads.
 pub(super) async fn read<T: Send + 'static>(
     workbench: &Workbench,
@@ -90,10 +82,35 @@ impl Client {
         self.server.api.workbench()
     }
 
+    /// Until this host knows whose sessions it shows, for a call that needs it ([`crate::own_account`]). An app that
+    /// signs the service in does not wait for the service's own try.
+    pub(super) async fn knows_whose(&self, call: &str) {
+        let signs = [ops::SignInEngine::INFO.name, ops::SignOutEngine::INFO.name];
+        if !signs.contains(&call) && call != ops::Ping::INFO.name {
+            self.server.own_first_try().await;
+        }
+    }
+
+    /// [`crate::server::Server::signed_out`].
+    pub(super) fn signed_out(&self) -> bool {
+        self.server.signed_out()
+    }
+
+    /// `answer` to a call that began while the service was signed out, or not (`began_signed_out`). A signed-out service
+    /// cannot tell a session of an organization from one that does not exist, so it says that of both.
+    pub(super) fn as_known<T>(&self, began_signed_out: bool, answer: Answer<T>) -> Answer<T> {
+        answer.map_err(|error| {
+            if error.code != "session_not_found" || !(began_signed_out || self.signed_out()) {
+                return error;
+            }
+            let message = "This Nexus host has no sign-in now, so it cannot tell whether it has this session.";
+            ErrorObject::new("engine_signed_out", message).with_param("session")
+        })
+    }
+
     /// A service nobody signed in belongs to the computer's own user, who does not come through Gateway.
     pub(super) fn reachable(&self) -> Answer<()> {
-        let local = self.server.local.as_ref();
-        if self.peer == Peer::Relayed && local.is_some_and(|host| host.session_scope().is_local()) {
+        if self.peer == Peer::Relayed && self.signed_out() {
             return Err(ErrorObject::new(
                 "engine_signed_out",
                 "Only an app on this computer can use the signed-out service.",
@@ -103,7 +120,17 @@ impl Client {
     }
 
     pub(super) async fn answer(&self, call: Call) -> Answer {
+        self.knows_whose(&call.call).await;
         self.reachable()?;
+        let signed_out = self.signed_out();
+        let answer = nexus_task::boxed(|| self.read_call(call)).await;
+        self.as_known(signed_out, answer)
+    }
+
+    async fn read_call(&self, call: Call) -> Answer {
+        if let Some(answer) = self.on_own_session(&call).await {
+            return answer;
+        }
         match call.call.as_str() {
             name if name == ops::Ping::INFO.name => {
                 let Empty {} = args::<ops::Ping>(call.args)?;
@@ -114,17 +141,11 @@ impl Client {
             }
             // An app on this computer signs in the service of its own. A server and a cloud machine sign themselves in.
             name if name == ops::SignInEngine::INFO.name && self.peer == Peer::Local && self.server.local.is_some() => {
-                let SignInEngineArgs { gateway, token, org } = args::<ops::SignInEngine>(call.args)?;
-                let gateway = gateway.trim().trim_end_matches('/').to_owned();
-                for (param, value) in [("gateway", gateway.as_str()), ("org", org.trim())] {
-                    if value.is_empty() {
-                        let error = ErrorObject::new("invalid_request", format!("{param} is empty."));
-                        return Err(error.with_param(param));
-                    }
-                }
-                let signed_in = self.server.sign_in_account(&gateway, token.expose(), org.trim());
-                signed_in.map_err(|reason| ErrorObject::new("invalid_request", reason))?;
-                ok::<ops::SignInEngine>(&Empty {})
+                self.sign_in_engine(args::<ops::SignInEngine>(call.args)?).await
+            }
+            name if name == ops::SignOutEngine::INFO.name && super::sign_in::offered(&self.server, self.peer) => {
+                let Empty {} = args::<ops::SignOutEngine>(call.args)?;
+                self.sign_out_engine().await
             }
             name if name == ops::ListSessions::INFO.name => {
                 ok::<ops::ListSessions>(&self.sessions(args::<ops::ListSessions>(call.args)?).await?)
@@ -157,11 +178,19 @@ impl Client {
             name if name == ops::ListSessionTools::INFO.name => self.tools(call).await,
             name if name == ops::ListAppActions::INFO.name => self.list_actions(call),
             name if name == ops::AnswerUiRequest::INFO.name => self.answer_ui(call).await,
+            name if super::custom_agents::READS.contains(&name) => self.read_custom_agents(call).await,
+            name if name == ops::CheckAgents::INFO.name => self.check_agents(call),
             name if name == ops::ListTerminals::INFO.name => self.terminals(call).await,
             name if name == ops::ListAgentInputs::INFO.name => self.agent_inputs(call).await,
             name if super::agent_work::READS.contains(&name) => self.read_agent_work(call).await,
+            name if super::git_setup::READS.contains(&name) => self.read_git_setup(call).await,
+            name if name == ops::GetPullRequest::INFO.name => self.pull_request(call).await,
             name if name == ops::ListFolders::INFO.name => self.folders(call).await,
             name if name == ops::GetProjectSettings::INFO.name => self.project_settings(call).await,
+            name if name == ops::GetEngineSettings::INFO.name => self.engine_settings(call).await,
+            name if name == ops::ListMcpServers::INFO.name => self.mcp_servers(call).await,
+            name if super::schedules::CALLS.contains(&name) => self.schedules(call).await,
+            name if super::shared_memory::READS.contains(&name) => self.read_notes(call).await,
             name if super::extras::READS.contains(&name) => self.read_extras(call).await,
             name if super::workspace::is_read(name) => self.read_workspace(call).await,
             name => Err(ErrorObject::new(
@@ -171,24 +200,28 @@ impl Client {
         }
     }
 
-    /// An archived project is out of every picker, and no organization owns one here.
+    /// No organization owns a project here.
     async fn projects(&self, args: ListProjectsArgs) -> Answer<ListProjectsAnswer> {
         if args.org.is_some() {
             return Ok(ListProjectsAnswer { projects: Vec::new() });
         }
-        read(self.workbench(), |workbench| {
-            let projects = workbench.projects().map_err(failed)?.into_iter();
+        let projects = self.listed_projects();
+        read(self.workbench(), move |workbench| {
             Ok(ListProjectsAnswer {
-                projects: projects.filter(|project| !project.archived).map(project).collect(),
+                projects: projects(workbench)?
+                    .into_iter()
+                    .filter(|project| project.archived == args.archived)
+                    .collect(),
             })
         })
         .await
     }
 
     async fn sessions(&self, args: ListSessionsArgs) -> Answer<ListSessionsAnswer> {
-        let place = self.place.clone();
+        let (place, own) = (self.place.clone(), self.own_sessions());
         read(self.workbench(), move |workbench| {
-            let page = workbench.session_rows(&args, &place).map_err(failed)?;
+            let own = own.rows(workbench, None, &args.filter, &place)?;
+            let page = workbench.session_rows(&args, &place, own).map_err(failed)?;
             let (rows, next) = page.ok_or_else(|| {
                 ErrorObject::new("invalid_request", "cursor is not the next of a page.").with_param("cursor")
             })?;
@@ -198,13 +231,7 @@ impl Client {
     }
 
     async fn events(&self, args: ListSessionEventsArgs) -> Answer {
-        let most = PageSize::default();
-        let size = PageSize {
-            events: args
-                .limit
-                .map_or(most.events, |limit| (limit as usize).clamp(1, most.events)),
-            ..most
-        };
+        let size = page_size(args.limit);
         let page = read(self.workbench(), move |workbench| {
             if !workbench.holds_session(&args.session).map_err(failed)? {
                 return Err(no_session(&args.session));
@@ -226,11 +253,23 @@ impl Client {
         let turn = self.workbench().turn(&args, &self.limits).await;
         // The session can go, or its organization change, while the call waits.
         read(self.workbench(), held).await?;
-        let turn = turn.map_err(|error| match error.code() {
-            Some((code, param)) => ErrorObject::new(code, turn_message(param)).with_param(param),
-            None => failed("This Nexus host could not read the session."),
-        })?;
-        ok::<ops::GetTurn>(&turn)
+        ok::<ops::GetTurn>(&turn.map_err(no_turn)?)
+    }
+}
+
+/// The size of a page of a session's log that an app asks for with `limit`.
+pub(super) fn page_size(limit: Option<u32>) -> PageSize {
+    let most = PageSize::default();
+    PageSize {
+        events: limit.map_or(most.events, |limit| (limit as usize).clamp(1, most.events)),
+        ..most
+    }
+}
+
+pub(super) fn no_turn(error: TurnError) -> ErrorObject {
+    match error.code() {
+        Some((code, param)) => ErrorObject::new(code, turn_message(param)).with_param(param),
+        None => failed("This Nexus host could not read the session."),
     }
 }
 

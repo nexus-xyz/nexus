@@ -102,7 +102,7 @@ fn a_cache_left_by_a_failed_sign_out_is_never_restored_or_synced() {
 
     // The stuck entry goes: the sweep ends the cleanup, and the next open finds no cache.
     std::fs::remove_dir(&stuck).expect("unstick");
-    wait_until(|| matches!(target.open_existing(), Some(Ok(None))));
+    wait_until_cleared(&target);
     assert!(
         target.open().is_some_and(|opened| opened.is_ok()),
         "a fresh cache opens"
@@ -215,10 +215,17 @@ fn the_restore_waits_out_a_cache_held_for_a_moment() {
 /// Polls `done` for up to 10 s; the sweep runs on a thread of its own.
 fn wait_until(done: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !done() && std::time::Instant::now() < deadline {
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "not within 10 s");
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(done(), "not within 10 s");
+}
+
+/// Waits until the cleanup ended, its last sweep too, and an open finds no cache. Each open while the cleanup is
+/// pending asks for a sweep, and one asked for late goes round once more after the mark went: an open meanwhile is
+/// busy, which the app tries again. With no sweep left and no mark, nothing asks for another.
+fn wait_until_cleared(target: &Target) {
+    wait_until(|| !super::super::sweep::sweeping(&target.root) && matches!(target.open_existing(), Some(Ok(None))));
 }
 
 /// #2083 (D171/D172): the sweep removes outside the cache gate. A session that holds a cache's write lock keeps its
@@ -280,7 +287,7 @@ fn a_sign_in_before_the_sign_out_is_handled_still_finds_the_cleanup_pending() {
     assert!(!matches!(target.open(), Some(Ok(_))), "never opened");
     assert!(leftover.exists(), "the old cache is still there, unread");
     REFUSED.lock().expect("seam").remove(&leftover);
-    wait_until(|| matches!(target.open_existing(), Some(Ok(None))));
+    wait_until_cleared(&target);
     assert!(
         target.open().is_some_and(|opened| opened.is_ok()),
         "a fresh cache opens"

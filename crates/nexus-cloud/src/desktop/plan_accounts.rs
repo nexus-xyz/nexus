@@ -149,6 +149,10 @@ impl Cloud {
         if inner.cloud_setting(machine)?.provider == "own" {
             return Err(OWN_SERVER.into());
         }
+        // A bot's machine takes its account over SSH only, from the bot's sign-in (`managed.rs`).
+        if !inner.may_send_credentials(machine) {
+            return Err(super::managed::MANAGED.into());
+        }
         // Kept before it is sent, so a removal reaches the machine even when this answer is lost.
         inner
             .while_owner(owner, || {

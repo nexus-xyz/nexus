@@ -1,6 +1,8 @@
 //! Linked-session summaries join the native agent tree.
 use super::*;
+use crate::approval_preview::complete_action;
 use crate::event::{ThreadStatus, ThreadSummary};
+use crate::tool_rows::{RequestFolder, request_folder, shows_whole_line};
 
 impl Crew {
     /// Include descendants from this host. A child joins when it is in its parent's project, or when it is a
@@ -195,24 +197,24 @@ impl LinkedAsks {
     }
 }
 
-/// Whether `need` is answered with Allow or Deny, so its card can answer it in place: a tool request. A question or a
-/// plan to approve needs its own form, in the subsession's conversation, and a request with hidden characters is read
-/// whole there.
-pub fn answers_in_place(need: &NeedRef) -> bool {
-    need.tool != crate::event::QUESTION_TOOL && need.tool != crate::event::PLAN_TOOL && !hides(&need.input)
+/// The longest action a "Needs you" card says in its line.
+const SAID_CHARS: usize = 180;
+
+/// All of what `need` runs for `agent`, and the folder it reports, when a card's line can say it: one command or one
+/// address, on one line, with nothing beside it that changes what runs and no hidden character.
+pub fn whole_ask(agent: SessionAgent, need: &NeedRef) -> Option<(&str, Option<&str>)> {
+    let folder = match request_folder(&need.input) {
+        RequestFolder::Reported(folder) => Some(folder),
+        RequestFolder::Absent | RequestFolder::Uncertain => None,
+    };
+    let action = complete_action(Some(agent), &need.tool, &need.input, folder)?.trim();
+    shows_whole_line(action, &first_line(action, SAID_CHARS)).then_some((action, folder))
 }
 
-/// Whether a text anywhere in `input` holds a hidden character. Its JSON text would not do: that escapes some of them.
-fn hides(input: &serde_json::Value) -> bool {
-    use serde_json::Value;
-    match input {
-        Value::String(text) => crate::hidden_chars::has_hidden(text),
-        Value::Array(items) => items.iter().any(hides),
-        Value::Object(fields) => fields
-            .iter()
-            .any(|(key, value)| crate::hidden_chars::has_hidden(key) || hides(value)),
-        _ => false,
-    }
+/// Whether a card can answer `need` in place, with Allow or Deny: only when its line says all of what runs. A question,
+/// a plan, an edit or a longer request is read whole in the subsession's conversation, and answered there.
+pub fn answers_in_place(agent: SessionAgent, need: &NeedRef) -> bool {
+    whole_ask(agent, need).is_some()
 }
 
 /// A child that runs on another machine, as the app knows it: a cloud child under a local session.
@@ -255,6 +257,8 @@ pub const ASLEEP: &str = "asleep";
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     fn summary(id: &str, parent: Option<&str>, project: &str, status: &str) -> ThreadSummary {
         serde_json::from_value(serde_json::json!({"id":id,"projectId":project,"title":id,"agent":"claude","model":null,"permissionMode":"default","via":"nexus","status":status,"costUsd":1.0,"nexusSessions":[],"contextTokens":null,"contextWindow":null,"createdAt":1,"updatedAt":2,"archived":false,"parentThreadId":parent})).expect("valid linked session fixture")
@@ -369,6 +373,53 @@ mod tests {
     }
 
     #[test]
+    fn a_card_allows_only_what_its_line_says_whole() {
+        let need = |tool: &str, input: serde_json::Value| NeedRef {
+            request_id: "r".into(),
+            tool_use_id: None,
+            tool: tool.into(),
+            input,
+            description: Some("Run the tests".into()),
+            at: 0,
+        };
+        let (claude, codex) = (SessionAgent::Claude, SessionAgent::Codex);
+        let tests = need("Bash", json!({"command": "cargo test", "description": "Run the tests"}));
+        assert_eq!(whole_ask(claude, &tests), Some(("cargo test", None)));
+        let there = need(
+            "exec_command",
+            json!({"cmd": "make", "workdir": "/repo", "timeout_ms": 1000}),
+        );
+        assert_eq!(whole_ask(codex, &there), Some(("make", Some("/repo"))));
+        let page = need("WebFetch", json!({"url": "https://example.com"}));
+        assert_eq!(whole_ask(claude, &page), Some(("https://example.com", None)));
+        for (why, tool, input) in [
+            ("a second line", "Bash", json!({"command": "cd x\nrm -rf y"})),
+            ("a cut line", "Bash", json!({"command": "x".repeat(SAID_CHARS + 1)})),
+            (
+                "no sandbox",
+                "Bash",
+                json!({"command": "make", "dangerouslyDisableSandbox": true}),
+            ),
+            ("a hidden character", "Bash", json!({"command": "pnpm \u{202E}db"})),
+            ("a control character", "Bash", json!({"command": "pnpm \u{8}db"})),
+            (
+                "two folders",
+                "Bash",
+                json!({"command": "make", "cwd": "/a", "workdir": "/b"}),
+            ),
+            (
+                "an edit's change",
+                "Edit",
+                json!({"file_path": "a.rs", "old_string": "a", "new_string": "b"}),
+            ),
+            ("another tool", "mcp__linear__save_issue", json!({"title": "x"})),
+            ("a plan", crate::event::PLAN_TOOL, json!({"plan": "x"})),
+        ] {
+            assert!(!answers_in_place(claude, &need(tool, input)), "{why}");
+        }
+    }
+
+    #[test]
     fn a_subsessions_open_asks_fold_a_part_at_a_time() {
         let mut asks = LinkedAsks::default();
         asks.push(&[ask(1, "r1", "Bash"), ask(2, "r2", crate::event::QUESTION_TOOL)]);
@@ -376,13 +427,14 @@ mod tests {
         let open: Vec<&str> = asks.open.iter().map(|need| need.request_id.as_str()).collect();
         assert_eq!(open, ["r1", "r2"]);
         assert_eq!(asks.open[0].at, 10);
-        assert!(answers_in_place(&asks.open[0]), "a tool request: Allow or Deny");
-        assert!(!answers_in_place(&asks.open[1]), "a question needs its own form");
-        for command in ["pnpm \u{202E}db", "pnpm \u{8}db"] {
-            let mut hidden = asks.open[0].clone();
-            hidden.input = serde_json::json!({ "command": command });
-            assert!(!answers_in_place(&hidden), "its one line is not enough to allow it");
-        }
+        assert!(
+            answers_in_place(SessionAgent::Claude, &asks.open[0]),
+            "a tool request: Allow or Deny"
+        );
+        assert!(
+            !answers_in_place(SessionAgent::Claude, &asks.open[1]),
+            "a question needs its own form"
+        );
         // Resolved, then read again across the same seqs: nothing comes back.
         asks.push(&[stored(
             3,

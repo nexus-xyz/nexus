@@ -1,0 +1,20 @@
+{
+  "name": "clone-project",
+  "about": "A clone needs a repository's address and a key. A refused clone starts nothing, and no watch hears of it.",
+  "covers": ["projects", "errors"],
+  "needs": ["ownComputer"],
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "watchProjects", "args": {}}},
+    {"expect": {"id": 1, "ok": {"sub": "$save:sub"}}},
+    {"expect": {"event": "projectsChanged", "sub": "$var:sub", "payload": {"reset": true, "more": false, "projects": [], "removed": [], "clones": "$absent"}}},
+    {"send": {"id": 2, "call": "cloneProject", "args": {"source": "not a repository", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "source"}}},
+    {"send": {"id": 3, "call": "cloneProject", "args": {"idempotencyKey": "k-2"}}},
+    {"expect": {"id": 3, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "source"}}},
+    {"send": {"id": 4, "call": "cloneProject", "args": {"source": "acme/website"}}},
+    {"expect": {"id": 4, "error": {"type": "invalid_request_error", "code": "idempotency_key_required", "param": "idempotencyKey"}}},
+    {"expectQuiet": null}
+  ]
+}

@@ -12,6 +12,7 @@ mod bot_turns;
 #[cfg(unix)]
 mod checkpoint_revert;
 mod claude_session;
+mod claude_timers;
 mod claude_trust;
 mod claude_wake;
 mod code_control;
@@ -57,6 +58,7 @@ mod linked_unlimited;
 mod linked_watch_results;
 mod local_bot_runs;
 mod local_children;
+mod message_delivery;
 mod message_rewind;
 mod move_to_worktree;
 #[cfg(unix)]
@@ -73,6 +75,7 @@ mod project_place;
 #[cfg(unix)]
 mod pull_request_link;
 mod schedule_overlap;
+mod schedule_words;
 mod schedules;
 mod schedules_multi_repo;
 mod schedules_newer;
@@ -80,7 +83,11 @@ mod session_id;
 mod session_name;
 mod setup_script;
 mod shared_memory;
+mod signed_ins;
+#[cfg(unix)]
+mod signed_out;
 mod stand_in_words;
+mod start_waits;
 mod support;
 mod terminal;
 #[cfg(unix)]
@@ -98,6 +105,7 @@ mod terminal_watch_restart;
 mod terminal_watch_silence;
 mod turn_control;
 mod turn_token;
+mod work_owner;
 #[cfg(unix)]
 mod worktree_cleanup;
 

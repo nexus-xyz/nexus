@@ -1248,8 +1248,11 @@ export type WbEvent =
    * changed. The turns between it and this event are reverted: the agent no longer has them, and they can't be reverted to.
    */
   | { kind: "revert"; turn: number; files: number }
-  /** Start again before this user message, preserving the files and the dimmed history. */
-  | { kind: "rewind"; before: number }
+  /**
+   * Start again before this user message, preserving the dimmed history. `files`: how many went back too, as they were
+   * when the last turn before that message ended. Absent: they stayed as they were.
+   */
+  | { kind: "rewind"; before: number; files?: number }
   /**
    * Something the app says about the session ("Stopped when Nexus quit", "Agent stopped after 30 idle minutes").
    * `noticeKind` says what it means: decide by it, never by `text`, which may change. Absent: it only says something,
@@ -1263,29 +1266,44 @@ export type WbEvent =
   | ({ kind: "receipt" } & Receipt)
   /** The session's mode changed; it applies to this session alone. Label `mode` in your own words, or show `text`. */
   | { kind: "modeChanged"; agent: Agent; mode: PermissionMode; text: string }
-  | { kind: "error"; text: string; detail: string | null };
+  /** `code` says why, as a stable word: `agent_sandbox_unavailable`. Absent: `text` says it all. */
+  | { kind: "error"; text: string; detail: string | null; code?: string };
 
 /**
  * What a `notice` means. A reader skips a `type` it does not know, and shows the notice's `text`.
  * - `cut`: a stop of the host cut the turn: it died (`closed`), the app quit (`quit`), or the machine shut down.
  * - `resumed`: Nexus resumed the turn by itself, after a restart of Nexus or of the machine, or after a crash.
  * - `agentRestarted`, `backgroundEnded`: the agent's process ended, and its background work with it.
+ * - `signedOut`: the account the agent ran on was signed out. Only the person makes the session go on.
  * - `claudeSandboxDisabled`: Desktop applies its own sandbox to Claude Code.
  * - `moved`: the session moved into a new worktree. `spendStop`: the crew spend cap stopped an automatic turn.
  * - `compacted`: the agent compacted its conversation. `omitted`: Gateway's history did not keep this event.
  * - `watch`: a watched command ended. `delivered`: false when the agent was not told.
+ * - `appAction`: an agent ran an app action, or undid one with `app.undo`. `done` reads after a name ("archived 2
+ *   sessions"). `targets` carry the titles they had then. `undo` is the token `wb_app_action_undo` takes, and lasts
+ *   30 min from `atMs`. `undoes` names the token of the change this row undid.
  */
 export type NoticeKind =
   | { type: "cut"; by: "closed" | "quit" | "machineStop" }
   | { type: "resumed"; after: "restart" | "machineRestart" | "crash" }
   | { type: "agentRestarted" }
+  | { type: "signedOut" }
   | { type: "backgroundEnded" }
   | { type: "claudeSandboxDisabled" }
   | { type: "moved" }
   | { type: "spendStop" }
   | { type: "compacted" }
   | { type: "omitted" }
-  | { type: "watch"; id: string; name: string; end: "stopped" | "noCode" | { exited: number }; delivered: boolean };
+  | { type: "watch"; id: string; name: string; end: "stopped" | "noCode" | { exited: number }; delivered: boolean }
+  | {
+      type: "appAction";
+      action: string;
+      done: string;
+      targets?: { id: string; title?: string }[];
+      undo?: string;
+      undoes?: string;
+      atMs: number;
+    };
 
 /** A session's voice call as its end-of-call card shows it. Times are ms since 1970. */
 export interface VoiceCall {
@@ -1702,16 +1720,20 @@ export interface Commands {
    * Commits what changed (as `title`), pushes the branch, and opens its pull request with the GitHub CLI against the
    * worktree's base, or finds the open one (the push updated it). Fails while the agent is in a turn.
    */
-  wb_pull_request: { args: { threadId: string; title: string; body: string }; result: ThreadSummary };
+  wb_pull_request: { args: { threadId: string; title: string; body: string; files?: string[] | null }; result: ThreadSummary };
   /** `repo` (in every git command here): a repository inside the session's folder, by the name `GitState.repos` gave. */
   wb_git_state: { args: { threadId: string; repo?: string }; result: GitState };
-  /** Commits everything that changed as `message`, then pushes the branch when `push`; an empty message with `push` only pushes. Fails mid-turn. */
-  wb_commit: { args: { threadId: string; repo?: string; message: string; push: boolean }; result: GitState };
+  /**
+   * Commits everything that changed as `message`, then pushes the branch when `push`; an empty message with `push` only
+   * pushes. Fails mid-turn. `files` (here, in `wb_draft_context` and in `wb_pull_request`): only these, when the core's
+   * features have "commit-files"; an older core ignores it. For a pull request an empty list commits nothing.
+   */
+  wb_commit: { args: { threadId: string; repo?: string; message: string; push: boolean; files?: string[] | null }; result: GitState };
   /**
    * What "Write it" drafts from (`kind`): what isn't committed (a commit, in `repo` as `wb_commit` takes it), or the
    * session's worktree branch against its base (a pull request). Fails when there is nothing to describe.
    */
-  wb_draft_context: { args: { threadId: string; repo?: string; kind: DraftKind }; result: DraftContext };
+  wb_draft_context: { args: { threadId: string; repo?: string; kind: DraftKind; files?: string[] | null }; result: DraftContext };
   /**
    * The app's: one model call through Nexus Gateway with the person's token, drafting the text from `context`. `model`:
    * the session's on Gateway's route; null or `auto` lets Gateway pick (`nexus/auto`). Fails with Gateway's error.

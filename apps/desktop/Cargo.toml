@@ -111,7 +111,7 @@ nexus-desktop-updates = { path = "../../crates/nexus-desktop-updates", features 
 nexus-remote = { path = "../../crates/nexus-remote" }
 # "Keep agents running when Nexus quits": this binary is the background service too (`nexus-desktop-gpui service`,
 # `src/service.rs`).
-nexus-host = { path = "../../crates/nexus-host" }
+nexus-host = { path = "../../crates/nexus-host", default-features = false }
 # Cloud machines (`src/cloud.rs`): their list, create, wake, sleep and delete through Gateway, the relay to each one's
 # host, its setup and the Claude and GitHub sign-ins (`nexus_cloud::desktop`).
 nexus-cloud = { path = "../../crates/nexus-cloud" }

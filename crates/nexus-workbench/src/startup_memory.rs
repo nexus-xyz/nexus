@@ -6,6 +6,8 @@ use crate::driver;
 use crate::event::SessionAgent;
 use crate::harness::{Instructions, ToolNames, harness};
 use crate::mcp_servers::{BUILTIN, SessionMcp};
+use crate::project_links::CloudInstructions;
+use crate::store::ThreadRecord;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Channel {
@@ -99,6 +101,97 @@ impl SessionPrompt {
     }
 }
 
+/// What Nexus keeps for the organization's project that the session's folder is the person's own copy of, where the
+/// agent takes it: in the launch's inline prompt ([`Cloud::after`]), or in the session's own
+/// ([`Cloud::session_prompt`]). A review keeps to its repository.
+pub(crate) struct Cloud {
+    instructions: Instructions,
+    inline: Option<String>,
+    session: Option<String>,
+}
+
+impl Cloud {
+    /// What the inline prompt says after the shared memory: `before`, the project's instructions, then `footer`.
+    pub(crate) fn after(&self, before: [Option<&str>; 2], footer: Option<&str>) -> Option<String> {
+        let parts = before.into_iter().chain([self.inline.as_deref(), footer]);
+        let parts: Vec<&str> = parts.flatten().collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }
+
+    /// The session's own prompt: the shared memory, then the project's instructions. Each can be there alone.
+    pub(crate) fn session_prompt(self, memory: Option<&LaunchMemory<'_>>, mcp: &SessionMcp) -> Option<SessionPrompt> {
+        let memory = memory.and_then(|memory| memory.after_launch(mcp));
+        let Some(cloud) = self.session else {
+            return memory;
+        };
+        let channel = match self.instructions {
+            Instructions::SessionFile(_) => Channel::File,
+            _ => Channel::Metadata,
+        };
+        let mut prompt = memory.unwrap_or(SessionPrompt {
+            channel,
+            text: String::new(),
+        });
+        if prompt.text.is_empty() {
+            prompt.text = cloud;
+        } else {
+            append(&mut prompt.text, Some(&cloud));
+        }
+        Some(prompt)
+    }
+}
+
+pub(crate) async fn cloud(
+    workbench: &crate::Workbench,
+    record: &ThreadRecord,
+    instructions: Instructions,
+    review: bool,
+) -> Cloud {
+    let session = &record.summary;
+    let picked = workbench.store().cloud_projects(&record.scope);
+    let project = match picked {
+        Ok(mut picked) => picked.remove(&session.project_id).filter(|_| !review),
+        Err(error) => {
+            eprintln!("nexus-workbench: {}: {error}", session.id);
+            None
+        }
+    };
+    let Some(project) = project else {
+        return Cloud {
+            instructions,
+            inline: None,
+            session: None,
+        };
+    };
+    let kept = workbench.inner.host.cloud_instructions(&record.scope, &project);
+    let CloudInstructions { text, mut notice } = kept.await;
+    let text = text.filter(|text| !text.trim().is_empty());
+    let text = text.map(|text| format!("{CLOUD_INTRO}\n\n{}", text.trim_end()));
+    let (inline, session_text) = match instructions {
+        Instructions::All { .. } => (text, None),
+        Instructions::SessionTools(_) | Instructions::SessionFile(_) => (None, text),
+        Instructions::OwnPrompt => {
+            if text.is_some() {
+                notice = Some("This agent does not take the project's instructions from Nexus.".into());
+            }
+            (None, None)
+        }
+    };
+    if let Some(notice) = notice
+        && let Err(error) = workbench.append(&session.id, crate::event::WbEvent::notice(notice))
+    {
+        eprintln!("nexus-workbench: {}: {error}", session.id);
+    }
+    Cloud {
+        instructions,
+        inline,
+        session: session_text,
+    }
+}
+
+const CLOUD_INTRO: &str = "This folder is a copy of a project of the person's organization on Nexus. These are the \
+                           project's instructions for every agent in it.";
+
 pub(crate) fn inline_prompt(
     instructions: Instructions,
     memory: Option<&str>,
@@ -148,8 +241,12 @@ pub(crate) fn opencode_files(
             dir.display()
         ),
     }
-    if let (Some(text), Some(store)) = (memory.and_then(SessionPrompt::file), &config.memory) {
-        match store.prompt_file(text) {
+    if let Some(text) = memory.and_then(SessionPrompt::file) {
+        let file = match &config.memory {
+            Some(store) => store.prompt_file(text),
+            None => driver::instructions_file_with_text(&dir, text),
+        };
+        match file {
             Ok(file) => opencode::with_instructions(env, &file),
             Err(error) => eprintln!("nexus-workbench: could not write shared memory instructions: {error}"),
         }

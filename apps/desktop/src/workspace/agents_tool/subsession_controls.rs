@@ -1,8 +1,8 @@
 //! What the Overview offers for a subsession's node (`AgentKind::Linked`): its row's Stop, and how its "Needs you" card
 //! answers. A subsession is a session of its own, so both go to that session: Stop is the person's Stop on it
 //! (`runs.stop`, which reaches the subsessions it started and never the lead's turn), and a tool request it waits on is
-//! answered in place with the approval commands every session's own tray uses (`wb_approve`). A question or a plan
-//! needs its form in the subsession's conversation.
+//! answered in place with the approval commands every session's own tray uses (`wb_approve`), when the card's line says
+//! all of it. Anything else is read and answered in the subsession's conversation.
 use super::*;
 
 /// The session id a subsession's node stands for.
@@ -22,7 +22,7 @@ pub(super) fn row_stop(node: &AgentNode, controllable: bool) -> Option<String> {
 /// How a "Needs you" card answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CardAnswer {
-    /// Allow once or Deny, here: a subsession's tool request, `request` of session `session`.
+    /// Allow once or Deny, here: a subsession's tool request that the line says whole, `request` of session `session`.
     InPlace { session: String, request: String },
     /// The request waits in a conversation: the lead's, or the subsession's own.
     Conversation,
@@ -31,10 +31,12 @@ pub(super) enum CardAnswer {
 /// How `node`'s card answers, with commands for its session or not (`controllable`).
 pub(super) fn card_answer(node: &AgentNode, controllable: bool) -> CardAnswer {
     match (session_of(node), node.needs.first()) {
-        (Some(session), Some(need)) if controllable && crew_fold::answers_in_place(need) => CardAnswer::InPlace {
-            session: session.to_string(),
-            request: need.request_id.clone(),
-        },
+        (Some(session), Some(need)) if controllable && crew_fold::answers_in_place(node.provider, need) => {
+            CardAnswer::InPlace {
+                session: session.to_string(),
+                request: need.request_id.clone(),
+            }
+        }
         _ => CardAnswer::Conversation,
     }
 }

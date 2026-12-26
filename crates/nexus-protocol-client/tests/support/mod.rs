@@ -10,10 +10,16 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use futures::{Stream, StreamExt};
+use nexus_protocol::agents::AgentsChanged;
 use nexus_protocol::conformance::{AsyncTarget, Need, Received, Scenario, Setup, bundled};
+use nexus_protocol::engine_update::EngineUpdateChanged;
 use nexus_protocol::machines::MachinesChanged;
+use nexus_protocol::projects::ProjectsChanged;
+use nexus_protocol::pull_requests::PullRequestPush;
+use nexus_protocol::schedules::SchedulesChanged;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged, SubscriptionEnded};
-use nexus_protocol::terminals::TerminalPush;
+use nexus_protocol::shared_memory::SharedMemoryChanged;
+use nexus_protocol::terminals::{TerminalPush, TerminalsChanged};
 use nexus_protocol::wire::{Bytes, Seq};
 use nexus_protocol::workspace::SessionChanges;
 use nexus_protocol_client::transport::{Incoming, MemoryServer, ServerSide, Socket, Transport, pair};
@@ -22,7 +28,13 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 /// The scenarios this target does not play: work that an app does for the agent. Take a name out when it does.
-const NOT_YET: [&str; 4] = ["tools-list", "ui-prompt", "ui-ends", "ui-who-answers"];
+const NOT_YET: [&str; 5] = [
+    "tools-list",
+    "ui-prompt",
+    "ui-ends",
+    "ui-who-answers",
+    "browser-request",
+];
 
 /// Every scenario but [`NOT_YET`]. That list holds exactly the scenarios that need what the client lacks.
 pub fn scenarios() -> Vec<Scenario> {
@@ -74,6 +86,13 @@ enum Watching {
     Sessions(Watch<SessionsChanged>),
     Account(Watch<AccountChanged>),
     Machines(Watch<MachinesChanged>),
+    Agents(Watch<AgentsChanged>),
+    Projects(Watch<ProjectsChanged>),
+    PullRequests(Watch<PullRequestPush>),
+    Terminals(Watch<TerminalsChanged>),
+    Schedules(Watch<SchedulesChanged>),
+    SharedMemory(Watch<SharedMemoryChanged>),
+    EngineUpdate(Watch<EngineUpdateChanged>),
     Terminal(Watch<TerminalPush>),
 }
 
@@ -110,6 +129,18 @@ impl Watching {
             Watching::Sessions(watch) => list(watch, "sessionsChanged", cx),
             Watching::Account(watch) => list(watch, "accountChanged", cx),
             Watching::Machines(watch) => list(watch, "machinesChanged", cx),
+            Watching::Agents(watch) => list(watch, "agentsChanged", cx),
+            Watching::Projects(watch) => list(watch, "projectsChanged", cx),
+            Watching::Terminals(watch) => list(watch, "terminalsChanged", cx),
+            Watching::PullRequests(watch) => watch.poll_next_unpin(cx).map(|item| {
+                Some(named(item?, |push| match push {
+                    PullRequestPush::Changed(changed) => ("pullRequestsChanged", json!(changed)),
+                    PullRequestPush::News(news) => ("pullRequestNews", json!(news)),
+                }))
+            }),
+            Watching::Schedules(watch) => list(watch, "schedulesChanged", cx),
+            Watching::SharedMemory(watch) => list(watch, "sharedMemoryChanged", cx),
+            Watching::EngineUpdate(watch) => list(watch, "engineUpdateChanged", cx),
             Watching::Terminal(watch) => watch.poll_next_unpin(cx).map(|item| {
                 Some(named(item?, |push| match push {
                     TerminalPush::Output(output) => ("terminalOutput", json!(output)),
@@ -276,6 +307,10 @@ impl<T: Transport> ClientTarget<T> {
         let mut frame = self.take_held("a hello", |frame| frame.get("hello").is_some());
         // The client speaks one version. The scenario that asks for another is about the server's answer.
         frame["hello"]["protocol"] = hello["protocol"].clone();
+        // It names no feature either. The server answers some calls only to an app that names theirs.
+        if let Some(features) = hello.get("features") {
+            frame["hello"]["features"] = features.clone();
+        }
         self.outbox.push_back(frame.to_string());
     }
 
@@ -313,8 +348,18 @@ impl<T: Transport> ClientTarget<T> {
                             let filter = serde_json::from_value(real.clone()).expect("a filter");
                             Watching::Sessions(running.client.watch_sessions(filter))
                         }
+                        "watchTerminals" => Watching::Terminals(running.client.watch_terminals(named("session"))),
                         "watchAccount" => Watching::Account(running.client.watch_account()),
                         "watchMachines" => Watching::Machines(running.client.watch_machines()),
+                        "watchAgents" => {
+                            let args = serde_json::from_value(real.clone()).expect("whose agents");
+                            Watching::Agents(running.client.watch_agents(args))
+                        }
+                        "watchProjects" => Watching::Projects(running.client.watch_projects()),
+                        "watchPullRequests" => Watching::PullRequests(running.client.watch_pull_requests()),
+                        "watchSchedules" => Watching::Schedules(running.client.watch_schedules()),
+                        "watchEngineUpdate" => Watching::EngineUpdate(running.client.watch_engine_update()),
+                        "watchSharedMemory" => Watching::SharedMemory(running.client.watch_shared_memory()),
                         other => panic!("the client has no {other}"),
                     };
                     running.subscriptions.push(Subscription {

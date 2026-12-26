@@ -17,7 +17,7 @@ fn log(events: impl IntoIterator<Item = Value>) -> Store {
 }
 
 fn open(store: &Store) -> Vec<OpenPrompt> {
-    read(&store.reader(), "t").expect("prompts")
+    of(&store.reader(), "t").expect("prompts")
 }
 
 /// A sub-agent's request, recorded from Claude Code 2.1.292: it stays open after the turn that started the sub-agent,

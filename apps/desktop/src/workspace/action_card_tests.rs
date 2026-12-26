@@ -117,6 +117,12 @@ pub(in crate::workspace) fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     dirty(cx);
     present(cx);
+    aim(cx);
+}
+
+/// Time enough to aim at a button that just came up.
+fn aim(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(std::time::Duration::from_millis(400));
 }
 
 fn replace_request(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
@@ -196,6 +202,42 @@ fn a_current_click_approves(cx: &mut TestAppContext) {
         answers,
         vec![json!({"threadId":"lead","requestId":"r_1","approve":true})]
     );
+}
+
+#[gpui_kit::test]
+fn a_press_right_after_the_card_came_up_approves_nothing(cx: &mut TestAppContext) {
+    let answers = with_card(cx, |workspace, cx| {
+        replace_request(&workspace, cx);
+        cx.run_until_parked();
+        dirty(cx);
+        present(cx);
+        let press = |cx: &mut VisualTestContext| {
+            let point = cx.debug_bounds("action-approve").unwrap().center();
+            cx.simulate_click(point, Modifiers::none());
+        };
+        press(cx);
+        draw(cx);
+        assert!(cx.debug_bounds("card-missed").is_some(), "the card says to click again");
+        press(cx);
+    });
+    assert_eq!(
+        answers,
+        vec![json!({"threadId":"lead","requestId":"r_2","approve":true})]
+    );
+}
+
+#[test]
+fn a_hidden_character_shows_in_what_the_cards_say() {
+    let request = ActionRequest {
+        id: "r_1".into(),
+        action: "session.delete".into(),
+        question: "Delete “Old\u{200B}work”?".into(),
+        detail: "It goes \u{202E}for good.".into(),
+        schedule: None,
+    };
+    let (question, detail) = super::words(&request);
+    assert_eq!(question, "Delete “Old⟨U+200B⟩work”?");
+    assert_eq!(detail, "It goes ⟨U+202E⟩for good.");
 }
 
 #[gpui_kit::test]
