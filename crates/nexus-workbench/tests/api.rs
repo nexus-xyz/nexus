@@ -1919,28 +1919,40 @@ async fn a_session_works_while_the_setup_runs_and_hears_how_it_ended() {
             .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
             .collect::<String>()
     };
-    let hears = async |text: &str| {
-        for _ in 0..200 {
-            if prompts().contains(text) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+    for _ in 0..200 {
+        if prompts().contains("Read the code") {
+            break;
         }
-        panic!("the agent did not hear {text:?}: {}", prompts());
-    };
-    hears(".nexus/wait-setup").await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(prompts().contains(".nexus/wait-setup"), "{}", prompts());
     let rows = async || {
         let events = call(&s.api, "wb_thread_events", json!({ "threadId": id, "afterSeq": 0 })).await;
         let all = events.as_array().cloned().unwrap_or_default();
         all.iter()
             .filter(|stored| stored["event"]["kind"] == "setup")
-            .map(|stored| stored["event"]["status"].as_str().unwrap_or_default().to_string())
+            .map(|stored| stored["event"].clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(rows().await, ["running"]);
+    let before = rows().await;
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert_eq!(before[0]["status"], "running");
     go.notify_one();
-    hears("Nexus is away").await;
-    assert_eq!(rows().await.last().map(String::as_str), Some("failed"));
+    // The notice's row is logged once a turn of the agent took it.
+    wait_for(&s.api, &id, |events| {
+        events
+            .iter()
+            .any(|e| e["event"]["kind"] == "notice" && e["event"].to_string().contains("Nexus is away"))
+    })
+    .await;
+    let after = rows().await.pop().unwrap_or_default();
+    assert_eq!(after["status"], "failed", "{after}");
+    assert!(
+        after["output"]
+            .as_str()
+            .is_some_and(|output| output.contains("Nexus is away")),
+        "{after}"
+    );
     let view = call(&s.api, "wb_cloud_setup", json!({})).await;
     assert_eq!(
         (&view["state"], &view["setupRuns"]),

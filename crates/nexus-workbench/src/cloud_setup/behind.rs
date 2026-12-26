@@ -184,7 +184,12 @@ impl End {
             None => SetupStatus::Done,
             Some(_) => SetupStatus::Failed,
         };
-        let mut events = vec![row(thread_id, status, self.output.clone(), Some(self.took_ms))];
+        // The reason first: a script that never started printed nothing.
+        let output = match &self.failure {
+            None => self.output.clone(),
+            Some(why) => format!("{why}\n{}", self.output),
+        };
+        let mut events = vec![row(thread_id, status, output, Some(self.took_ms))];
         if let Some(changes) = &self.changes {
             events.extend(changes.for_person(thread_id));
         }
