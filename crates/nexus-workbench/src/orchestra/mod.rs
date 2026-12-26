@@ -13,6 +13,7 @@ pub mod handed_subsessions;
 pub mod http;
 pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
 pub mod bot_memory;
+mod bot_turn;
 pub mod bots;
 mod inbox_tools;
 pub mod keep_awake;
