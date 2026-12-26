@@ -6286,6 +6286,7 @@ dependencies = [
  "nexus-credentials",
  "nexus-desktop-values",
  "nexus-local-agents",
+ "nexus-process-tree",
  "nexus-providers",
  "nexus-remote",
  "nexus-task",

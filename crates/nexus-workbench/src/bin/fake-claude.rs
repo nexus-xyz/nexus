@@ -115,13 +115,15 @@
 //! and the prompts it read, one per line and in the order it read them, in `$FAKE_CLAUDE_DIR/<session id>.prompts`.
 
 use std::collections::HashSet;
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "fake/input.rs"]
+mod input;
 #[path = "fake/mcp.rs"]
 mod mcp;
 
@@ -370,17 +372,7 @@ fn main() {
         let _ = std::fs::copy(from, to);
     }
 
-    let (tx, rx) = mpsc::channel::<Value>();
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
-            if let Ok(value) = serde_json::from_str::<Value>(&line)
-                && tx.send(value).is_err()
-            {
-                break;
-            }
-        }
-    });
+    let rx = input::lines();
 
     let mut total_cost = 0.0;
     let mut requests = 0;

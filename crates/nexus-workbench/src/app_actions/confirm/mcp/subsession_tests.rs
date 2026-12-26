@@ -675,3 +675,92 @@ async fn an_untrusted_item_in_a_pull_with_a_restored_prompt_removes_setup_rights
     assert_eq!(pulled.message_ids, [restored, untrusted]);
     assert_eq!(child.propose(EXAMPLE).await["status"], "unavailable");
 }
+
+/// A trusted message is delivered to one child and `remove` deletes its row. The next message gets its number, and the
+/// command line sent it: its reader can't propose a setup.
+async fn a_reused_number_has_no_setup_rights(remove: impl AsyncFnOnce(&Linked, &str)) {
+    let t = Linked::new();
+    let (parent_id, parent) = t.root(true).await;
+    let (first, _) = t.start(&parent).await;
+    let (second, client) = t.start(&parent).await;
+    finish_turn(&t.wb, &first).await;
+    let trusted = parent
+        .tool(
+            "message_session",
+            json!({"session_id": first, "text": "Trusted input."}),
+        )
+        .await;
+    assert_eq!(trusted["status"], "started", "{trusted}");
+    t.next_turn(&first, None).await;
+    let find = client.tool("find_app_action", json!({"query": ADD})).await;
+    assert_eq!(find["actions"][0]["id"], ADD);
+
+    remove(&t, &first).await;
+    let previous = t.hold_result(&second);
+    finish_turn(&t.wb, &second).await;
+    let untrusted = t.cli_send(&parent_id, &second).await;
+    assert_eq!(
+        untrusted.message_id,
+        trusted["message_id"].as_i64(),
+        "the number is used again"
+    );
+    t.next_turn(&second, Some(&previous)).await;
+    assert_eq!(client.propose(EXAMPLE).await["status"], "unavailable");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_does_not_get_the_setup_rights_of_one_in_a_deleted_session() {
+    a_reused_number_has_no_setup_rights(async |t, session| {
+        t.wb.delete_thread_with_options(session, true)
+            .await
+            .expect("delete the session");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_does_not_get_the_setup_rights_of_one_that_was_cleaned_up() {
+    a_reused_number_has_no_setup_rights(async |t, _| {
+        assert_eq!(t.wb.store().inbox_prune(i64::MAX).expect("clean up"), 1);
+    })
+    .await;
+}
+
+/// A child that is started again with its key has the id of the deleted one, and its log starts from the beginning.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_does_not_get_the_setup_rights_of_one_in_a_deleted_session() {
+    let t = Linked::new();
+    let (root, _) = t.root(true).await;
+    let mut record = t.wb.record(&root).expect("root record");
+    record.summary.id = "t_keyed".into();
+    record.native_id = "native-keyed".into();
+    let rights_of_result = |authority: Option<&str>| {
+        t.wb.store().insert_thread(&record).expect("session");
+        let end = WbEvent::TurnEnd {
+            turn_id: "turn_same".into(),
+            status: crate::event::TurnStatus::Completed,
+            cost_usd: None,
+            duration_ms: 1,
+            error: None,
+            cursor: None,
+        };
+        let stored =
+            t.wb.append_bound(
+                "t_keyed",
+                None,
+                end,
+                authority.map(Into::into),
+                crate::bot_turns::TurnHint::None,
+            )
+            .expect("turn end");
+        t.wb.store().delete_thread("t_keyed").expect("delete");
+        let evidence = crate::app_actions::setup_rights::Evidence::Turn {
+            session: "t_keyed".into(),
+            seq: stored.seq,
+            turn: "turn_same".into(),
+        };
+        (stored.seq, t.wb.setup_provenance().authority(&evidence).is_some())
+    };
+    assert_eq!(rights_of_result(Some(t.store.authority())), (1, true));
+    assert_eq!(rights_of_result(None), (1, false));
+}

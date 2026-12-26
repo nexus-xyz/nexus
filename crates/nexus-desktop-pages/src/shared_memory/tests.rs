@@ -24,8 +24,10 @@ pub(super) fn git_checkout(parent: &Path, name: &str) -> PathBuf {
 }
 
 pub(super) fn git(checkout: &Path, args: &[&str]) {
+    // A commit starts git's maintenance in the background. It removes a worktree that `git worktree add` has half made.
     let result = Command::new("git")
         .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(checkout)
         .output()

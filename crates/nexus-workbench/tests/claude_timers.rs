@@ -48,9 +48,10 @@ async fn a_cut_turn_that_goes_on_by_itself_leaves_no_timer_resting() {
         });
         let id = root(&s, new_root(&s.project, "repeating-timer")).await.id;
         s.workbench.send(&id, "slow work").await.expect("send");
+        // The agent has the message: a stop before that cuts no work of it.
         wait_for(&s.workbench, &id, |events| {
-            let started = events.iter().filter(|e| matches!(e.event, WbEvent::TurnStart { .. }));
-            started.count() == 2
+            let read = events.iter().filter(|e| matches!(e.event, WbEvent::Read { .. }));
+            read.count() == 2
         })
         .await;
         s.workbench.shutdown().await;

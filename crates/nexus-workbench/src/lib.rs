@@ -252,6 +252,7 @@ mod turn_state;
 mod turn_stop;
 pub mod turn_token;
 pub mod ui_prompts;
+mod untaken;
 pub mod update_restart;
 pub mod usage;
 mod voice_call;
@@ -2985,7 +2986,7 @@ impl Workbench {
             settled = rows;
             Ok(stored)
         };
-        let stored = if let (Some(authority), WbEvent::TurnEnd { turn_id, .. }) = (setup_authority, &event) {
+        let stored = if let WbEvent::TurnEnd { turn_id, .. } = &event {
             // Readers that find the turn end wait for its provenance before they frame a result.
             let mut provenance = self.setup_provenance();
             let stored = append(&store, &event)?;
@@ -2995,7 +2996,7 @@ impl Workbench {
                     seq: stored.seq,
                     turn: turn_id.clone(),
                 },
-                authority,
+                setup_authority,
             );
             stored
         } else {
@@ -5558,7 +5559,9 @@ impl Workbench {
         // A bot's conversation (`gateway_owned`): only Gateway starts its turns, and each input is a turn of its own.
         let gateway = self.gateway_owned(thread_id);
         if gateway {
-            self.admit_send(thread_id, creating, by_nexus.is_some())?;
+            // A kept input that no one lets go is the host's own resume of it (`untaken`).
+            let resumes = by_nexus.is_some() || (kept.is_some() && !typed_by_person);
+            self.admit_send(thread_id, creating, resumes)?;
         }
         let queued = queued || gateway;
         let first_input = creating.then(|| self.take_first_input(thread_id)).flatten();
