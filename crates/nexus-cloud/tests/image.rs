@@ -156,6 +156,7 @@ async fn build_with(fake: &FakeBoat, host: &Path, version: &str, more: &[(&str, 
         .env("CHECK_GRACE_S", "2")
         .env("NEXUS_CLI_URL", format!("file://{}", cli.display()))
         .env("NEXUS_CLI_SHA256", sha)
+        .env("KEEP_NAMES", "nexus-cloud")
         .envs(more.iter().copied())
         .output()
         .await
@@ -445,6 +446,106 @@ async fn an_image_whose_host_does_not_answer_never_becomes_the_one_new_machines_
     assert_eq!(ids.len(), 4, "every machine is deleted, also after a failed check");
     assert!(ids.iter().all(|id| fake.state(id).is_none()));
     assert!(!said.contains("boat_fake"), "the key is in the log");
+}
+
+/// The versioned snapshots of a boat, without the alias.
+async fn versions(fake: &FakeBoat) -> Vec<String> {
+    let mut all = names(fake).await;
+    all.retain(|name| name != "nexus-cloud");
+    all
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_an_environment_names_or_named_before_is_never_deleted() {
+    let dir = Scratch::new("image-keep");
+    let (fake, _home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let first = build_with(&fake, &host, "0.1.0", &[("KEEP", "1")]).await;
+    assert!(first.status.success(), "{}", text(&first));
+    let before = versions(&fake).await[0].clone();
+    let second = build_with(&fake, &host, "0.2.0", &[("KEEP", "1"), ("KEEP_NAMES", &before)]).await;
+    assert!(second.status.success(), "{}", text(&second));
+    let now = versions(&fake).await[1].clone();
+
+    // Both are older than the one snapshot KEEP leaves; the list holds them, one per line as well as by spaces.
+    let named = format!("nexus-cloud {now}\n{before}");
+    for version in ["0.3.0", "0.4.0"] {
+        let built = build_with(&fake, &host, version, &[("KEEP", "1"), ("KEEP_NAMES", &named)]).await;
+        assert!(built.status.success(), "{}", text(&built));
+        assert!(text(&built).contains(&format!("keeping {now}")), "{}", text(&built));
+    }
+    let left = versions(&fake).await;
+    assert_eq!(left.len(), 3, "0.3.0 is on no list and old, so it is gone: {left:?}");
+    assert!(left.contains(&before) && left.contains(&now), "{left:?}");
+    assert!(left[2].starts_with("nexus-cloud-0-4-0-"), "{left:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_list_of_names_no_old_snapshot_is_deleted() {
+    let dir = Scratch::new("image-no-list");
+    let (fake, _home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    for version in ["0.1.0", "0.2.0"] {
+        let built = build_with(&fake, &host, version, &[("KEEP", "1"), ("KEEP_NAMES", "")]).await;
+        assert!(built.status.success(), "{}", text(&built));
+        assert!(text(&built).contains("no old snapshot is deleted"), "{}", text(&built));
+    }
+    assert_eq!(versions(&fake).await.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_build_deletes_the_snapshot_it_saved_and_no_other() {
+    let dir = Scratch::new("image-own");
+    let (fake, home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    for version in ["0.1.0", "0.2.0"] {
+        let good = build(&fake, &host, version).await;
+        assert!(good.status.success(), "{}", text(&good));
+    }
+    let before = names(&fake).await;
+
+    std::fs::remove_file(home.join(".nexus/host/run/git.sock")).unwrap_or_else(|e| panic!("{e}"));
+    let bad = build_with(&fake, &host, "0.3.0", &[("KEEP", "1")]).await;
+    assert!(!bad.status.success(), "{}", text(&bad));
+    assert_eq!(names(&fake).await, before, "{}", text(&bad));
+    let deleted: Vec<String> = fake
+        .calls()
+        .iter()
+        .filter(|c| c.method == "DELETE" && c.path.starts_with("/saved-snapshots/"))
+        .map(|c| c.path.clone())
+        .collect();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert!(deleted[0].contains("/nexus-cloud-0-3-0-"), "{deleted:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_build_of_the_same_inputs_leaves_the_first_ones_snapshot_as_it_was() {
+    let dir = Scratch::new("image-twice");
+    let (fake, home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let first = build(&fake, &host, "0.1.0").await;
+    assert!(first.status.success(), "{}", text(&first));
+    let name = versions(&fake).await[0].clone();
+    let saves = |fake: &FakeBoat| {
+        fake.calls()
+            .iter()
+            .filter(|c| c.method == "POST" && c.path == "/saved-snapshots" && c.body["name"] == json!(name))
+            .count()
+    };
+
+    let again = build_with(&fake, &host, "0.1.0", &[("FORCE", "1")]).await;
+    assert!(again.status.success(), "{}", text(&again));
+    let two = versions(&fake).await;
+    assert_eq!(two.len(), 2, "{two:?}");
+    let hash = name.rsplit('-').next().unwrap_or("");
+    assert!(two.contains(&format!("nexus-cloud-0-1-0-2-{hash}")), "{two:?}");
+
+    // One that fails takes only its own away.
+    std::fs::remove_file(home.join(".nexus/host/run/git.sock")).unwrap_or_else(|e| panic!("{e}"));
+    let bad = build_with(&fake, &host, "0.1.0", &[("FORCE", "1")]).await;
+    assert!(!bad.status.success(), "{}", text(&bad));
+    assert_eq!(versions(&fake).await, two);
+    assert_eq!(saves(&fake), 1, "the first snapshot was saved once");
 }
 
 #[tokio::test(flavor = "multi_thread")]
