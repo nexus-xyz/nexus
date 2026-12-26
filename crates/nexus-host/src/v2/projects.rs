@@ -8,6 +8,7 @@ use nexus_protocol::envelope::Call;
 use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::projects::{CloneProjectAnswer, CloneProjectArgs, ProjectClone, ProjectsChanged};
 use nexus_protocol::rows::Project;
+use nexus_workbench::Workbench;
 use nexus_workbench::session_feed::Moved;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::time::Instant;
@@ -53,8 +54,9 @@ impl Told {
 async fn now(client: &Client) -> Answer<Told> {
     client.reachable()?;
     let api = client.server.api.clone();
+    let projects = client.listed_projects();
     read(client.workbench(), move |workbench| {
-        let projects = workbench.listed_projects().map_err(failed)?.into_iter();
+        let projects = projects(workbench)?.into_iter();
         Ok(Told {
             projects: projects.map(|project| (project.id.clone(), project)).collect(),
             clones: api
@@ -128,6 +130,30 @@ async fn changes(moves: &mut broadcast::Receiver<Moved>, read_at: Instant) -> Re
 }
 
 impl Client {
+    /// Reads every project of this computer, each with the organization's project it is a copy of.
+    pub(super) fn listed_projects(&self) -> impl FnOnce(&Workbench) -> Answer<Vec<Project>> + Send + use<> {
+        let scope = self.server.cloud_scope();
+        move |workbench| {
+            let mut projects = workbench.listed_projects().map_err(failed)?;
+            if let Some(scope) = scope {
+                workbench.show_cloud_projects(&scope, &mut projects).map_err(failed)?;
+            }
+            Ok(projects)
+        }
+    }
+
+    /// `project` with the organization's project it is a copy of.
+    pub(super) async fn linked(&self, mut project: Project) -> Answer<Project> {
+        let Some(scope) = self.server.cloud_scope() else {
+            return Ok(project);
+        };
+        read(self.workbench(), move |workbench| {
+            let shown = workbench.show_cloud_projects(&scope, std::slice::from_mut(&mut project));
+            shown.map_err(failed).map(|()| project)
+        })
+        .await
+    }
+
     pub(super) async fn clone_project(&self, call: Call) -> Answer {
         let CloneProjectArgs { source, into, .. } = args::<ops::CloneProject>(call.args)?;
         let clone = self.server.api.clone_project(source, into).await.map_err(refused)?;

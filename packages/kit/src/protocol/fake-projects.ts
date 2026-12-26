@@ -5,6 +5,8 @@ import { Refusal } from "./fake-refusal";
 
 /** The one folder of the fake's computer. A scenario names it, and the fake needs no value for it. */
 export const FOLDER = "$var:folder";
+/** The one project of the organization that the fake's person is in. */
+const CLOUD_PROJECT = "prj_website";
 
 interface Kept {
   project: JsonObject;
@@ -115,17 +117,23 @@ export class FakeProjects {
   settings(id: unknown): JsonObject {
     const kept = this.kept(id);
     const { pinned, archived, setup, sharedMemory } = kept;
-    return { project: this.told(kept), pinned, archived, ...(setup && { setup }), sharedMemory };
+    return { project: this.told(kept), pinned, archived, ...(setup && { setup }), sharedMemory, ...(kept.project.cloud !== undefined && { missingSecrets: ["DATABASE_URL"] }) };
   }
 
-  update({ project: id, name, pinned, archived, setup, sharedMemory }: JsonObject): JsonObject {
+  update({ project: id, name, pinned, archived, setup, sharedMemory, cloud }: JsonObject): JsonObject {
     const kept = this.kept(id);
+    if (name !== undefined && !String(name).trim()) throw refused("A project needs a name.", "name");
     if (sharedMemory != null) {
       if (!["shared", "repository", "off"].includes(String(sharedMemory))) throw refused("There is no such choice.", "sharedMemory");
       kept.sharedMemory = String(sharedMemory);
     }
+    if (cloud !== undefined) {
+      const named = String(cloud).trim();
+      if (named && named !== CLOUD_PROJECT) throw refused("You are in no such project of your organization.", "cloud");
+      const { cloud: _, ...project } = kept.project;
+      kept.project = { ...project, ...(named && { cloud: named }) };
+    }
     if (name !== undefined) {
-      if (!String(name).trim()) throw refused("A project needs a name.", "name");
       kept.project = { ...kept.project, name: String(name).trim() };
     }
     if (pinned !== undefined) kept.pinned = pinned === true;
