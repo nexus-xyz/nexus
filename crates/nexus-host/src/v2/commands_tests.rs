@@ -15,13 +15,17 @@ use super::conformance_tests::{Host, SCOPE, on_a_still_clock};
 use super::watch_tests::{call, frame, host};
 use crate::app_relay::AppRelay;
 
-async fn command(host: &mut Host, name: &str, mut args: Value) -> Value {
+async fn command(host: &mut Host, name: &str, args: Value) -> Value {
+    call(host, name, keyed(args)).await
+}
+
+fn keyed(mut args: Value) -> Value {
     static KEYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     args["idempotencyKey"] = KEYS
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         .to_string()
         .into();
-    call(host, name, args).await
+    args
 }
 
 /// The session's events after its first two, of one kind.
@@ -146,6 +150,26 @@ async fn queue(host: &mut Host) -> Value {
     }
 }
 
+/// Sends a message that waits: its turn, and the queue then. A message can wait for its agent to start, so the pushes do
+/// not wait for its answer: either comes first.
+async fn waits(host: &mut Host, text: &str) -> (Value, Value) {
+    let args = keyed(json!({"session": "a", "text": text}));
+    host.send(json!({"id": 1, "call": "sendSessionMessage", "args": args}))
+        .await;
+    let (mut turn, mut now) = (None, None);
+    while turn.is_none() || now.is_none() {
+        let mut next = frame(host).await;
+        if next["id"] == 1 {
+            turn = Some(next["ok"]["turn"].take());
+        } else if next["event"] == "sessionQueue" {
+            now = Some(next["payload"]["queue"].take());
+        } else {
+            assert_eq!(next["event"], "sessionEvents", "{next}");
+        }
+    }
+    turn.zip(now).expect("both came")
+}
+
 /// An app that starts again has the words of what waits. It gets the whole list after each change, and only then.
 #[test]
 fn an_app_gets_the_words_of_the_messages_that_wait() {
@@ -169,10 +193,9 @@ fn an_app_gets_the_words_of_the_messages_that_wait() {
             "{live}"
         );
 
-        let send = json!({"session": "a", "text": "Then a swim"});
-        let two = command(&mut host, "sendSessionMessage", send).await["ok"]["turn"].take();
+        let (two, now) = waits(&mut host, "Then a swim").await;
         let both = json!([said(&one, "Add a run", false), said(&two, "Then a swim", false)]);
-        assert_eq!(queue(&mut host).await, both);
+        assert_eq!(now, both);
 
         let changes = [
             (
