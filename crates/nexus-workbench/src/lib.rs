@@ -4418,6 +4418,7 @@ impl Workbench {
             .map(|branch| branch.trim().to_string())
             .filter(|branch| !branch.is_empty())
             .unwrap_or_else(|| branch_for(&prefix, text, id));
+        let session = id.to_owned();
         let worktree = nexus_task::spawn_blocking(move || {
             let repo = worktree_source(
                 &repo,
@@ -4429,12 +4430,7 @@ impl Workbench {
                 .or_else(|| git::default_base(&repo))
                 .ok_or_else(|| format!("{} has no branch to start a worktree from.", repo.display()))?;
             let parent = root.join(repo.file_name().unwrap_or_default());
-            let name = branch.replace('/', "-");
-            let path = (1..)
-                .map(|n| parent.join(if n == 1 { name.clone() } else { format!("{name}-{n}") }))
-                .find(|path| !path.exists())
-                .unwrap_or_else(|| parent.join(&name));
-            git::add_worktree(&repo, &path, &branch, &base)?;
+            let (path, branch) = git::add_session_worktree(&repo, &parent, &branch, &base, &session)?;
             Ok::<_, String>(Worktree {
                 path: path.to_string_lossy().into_owned(),
                 branch,
