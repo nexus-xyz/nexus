@@ -1,7 +1,7 @@
 #!/bin/sh
 # Starts one machine from a saved cloud image, as a person's new session does, and watches it for its first minutes:
 # does nexus-host run, and does its socket still answer at its path after boat replaced the home folder under it
-# (see home_watch in cloud-image-install.sh)? Prints what changed and when. Fails when the host does not answer at the
+# (see host_run in cloud-image-install.sh)? Prints what changed and when. Fails when the host does not answer at the
 # end; a home folder that was not replaced in that time is only printed. Always deletes the machine, saves nothing.
 #
 #   BOAT_API_KEY=boat_... CHECK_IMAGE=dev-nexus-cloud scripts/cloud-image-check.sh
