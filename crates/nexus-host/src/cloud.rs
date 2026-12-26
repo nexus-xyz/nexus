@@ -140,6 +140,7 @@ impl std::fmt::Debug for PushFile {
 /// `cloud.json`'s `setup`: the primary repository, its grant and its base branch (null or missing: the default
 /// branch), and a project's repositories in order.
 #[derive(Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SetupFile {
     pub repo: String,
     pub grant: String,
@@ -147,6 +148,9 @@ pub struct SetupFile {
     pub branch: Option<String>,
     #[serde(default)]
     pub repos: Vec<SetupRepo>,
+    /// Whether the agent may start while the setup script runs. Missing (an older Gateway): it waits.
+    #[serde(default)]
+    pub start_early: bool,
 }
 
 /// GitHub's `owner/name`, Gateway's grant for the repository's token, its base branch (null or missing: the default
@@ -435,6 +439,9 @@ pub async fn begin_setup(
     // A setup check, or a session started from a project, runs the project's saved script when it has one, else the
     // Nexus default. A check also reports how it went.
     server.api.set_cloud_setup_script(file.setup_script());
+    // A check reports how the script went, so it waits for it.
+    let early = file.setup.as_ref().is_some_and(|setup| setup.start_early) && file.check.is_none();
+    server.api.set_cloud_setup_early(early);
     // A session started from a project clones every repository into the project's folder, and starts there.
     server
         .api

@@ -19,6 +19,7 @@
 # A missing path fails the hash, so a move or a rename shows up in the build, never as a silent skip.
 crates/nexus-host/src/cloud.rs
 crates/nexus-workbench/src/cloud_setup.rs
+crates/nexus-workbench/src/cloud_setup/behind.rs
 crates/nexus-workbench/src/clone.rs
 crates/nexus-workbench/src/clone/project_folder.rs
 crates/nexus-workbench/src/clone/setup_copy.rs

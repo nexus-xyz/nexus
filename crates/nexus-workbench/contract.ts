@@ -324,6 +324,8 @@ export interface CloudSetup {
   repos?: CloudSetupRepo[];
   /** The start's steps with their times. Null when the machine recorded none; an older host leaves it out. */
   start?: CloudStartSteps | null;
+  /** The setup script still runs while `state` is `ready`: a session may start. An older host leaves it out. */
+  setupRuns?: boolean;
 }
 
 /**

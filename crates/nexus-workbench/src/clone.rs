@@ -1020,7 +1020,8 @@ fn refresh(
 /// for the person: the clone stands either way. On a cloud machine the script runs in copies of the clones
 /// (`setup_copy`), and `report` says which of its changes the clones did not get. `others` are the project's other repositories beside `dest`: the
 /// setup's user gets them too, and they are checked alike. `secrets` are the project's ([`crate::project_env`]): only
-/// the script's environment gets them, and its log and failure never show one.
+/// the script's environment gets them, and its log and failure never show one. `early` lets an
+/// agent work in the clones meanwhile ([`Early`]).
 #[allow(clippy::too_many_arguments)]
 pub fn project_setup(
     dest: &Path,
@@ -1030,6 +1031,7 @@ pub fn project_setup(
     path: &str,
     secrets: &Secrets,
     progress: &dyn Fn(Progress),
+    early: Option<Early>,
     report: &mut RunReport,
 ) -> Result<(), String> {
     if !blobless() {
@@ -1039,6 +1041,7 @@ pub fn project_setup(
         name,
         silence: crate::setup::SILENCE,
         separate: true,
+        early,
     };
     run_setup(dest, others, home, path, &run, secrets, progress, report)
 }
@@ -1066,6 +1069,7 @@ pub(crate) fn run_project_setup(
         name: SAVED_SETUP_NAME,
         silence,
         separate: false,
+        early: None,
     };
     run_setup(
         dest,
@@ -1093,6 +1097,7 @@ pub(crate) fn run_project_setup_with(
         name: SAVED_SETUP_NAME,
         silence,
         separate: false,
+        early: None,
     };
     let result = run_setup(dest, &[], home, path, &run, secrets, &|_| {}, &mut report);
     (result, report.failure)
@@ -1112,10 +1117,43 @@ pub(crate) fn run_project_setup_as_user(
         name: SAVED_SETUP_NAME,
         silence,
         separate: true,
+        early: None,
     };
     let mut report = RunReport::default();
     let result = run_setup(dest, others, home, path, &run, secrets, &|_| {}, &mut report);
     (result, report)
+}
+
+/// [`run_project_setup_as_user`] while an agent works: `copied` is where it starts.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn run_project_setup_early(
+    dest: &Path,
+    home: &Path,
+    path: &str,
+    silence: Duration,
+    copied: &dyn Fn(),
+    working: bool,
+) -> (Result<(), String>, RunReport) {
+    let run = Run {
+        name: SAVED_SETUP_NAME,
+        silence,
+        separate: true,
+        early: Some(Early { copied, working }),
+    };
+    let mut report = RunReport::default();
+    let none = Secrets::default();
+    let result = run_setup(dest, &[], home, path, &run, &none, &|_| {}, &mut report);
+    (result, report)
+}
+
+/// A setup run that may go on while an agent works in the clones.
+#[derive(Clone, Copy)]
+pub struct Early<'a> {
+    /// Runs before the script starts, once it has copies of its own and cannot see the host's processes: an agent may
+    /// work in the clones from then on. Not called where the machine cannot give that.
+    pub copied: &'a dyn Fn(),
+    /// An agent works in the clones already (the host restarted): the script never runs in them, and fails instead.
+    pub working: bool,
 }
 
 /// How one setup run goes: what it calls its script, how long it may print nothing, and whether it runs as its own OS
@@ -1124,6 +1162,7 @@ struct Run<'a> {
     name: &'a str,
     silence: Duration,
     separate: bool,
+    early: Option<Early<'a>>,
 }
 
 /// Runs the script at `dest`'s [`SAVED_SETUP`] in the project's folder ([`project_folder`]); as its own OS user when
@@ -1144,6 +1183,7 @@ fn run_setup(
         name,
         silence,
         separate,
+        early: _,
     } = *run;
     let script = dest.join(SAVED_SETUP);
     if !executable(&script) {
@@ -1178,12 +1218,27 @@ fn run_setup(
     #[cfg(target_os = "linux")]
     let copies = if separate {
         prepared = crate::setup_user::prepare(home);
-        prepared.is_ok().then(|| setup_copies(home, &run_id, &repos)).flatten()
+        prepared
+            .is_ok()
+            .then(|| setup_copies(home, &run_id, &repos, path, run.early.is_some()))
+            .flatten()
     } else {
         None
     };
     #[cfg(target_os = "linux")]
     let in_clones = copies.is_none();
+    #[cfg(target_os = "linux")]
+    let (copies, hidden) = copies.map_or((None, false), |(copies, hidden)| (Some(copies), hidden));
+    #[cfg(target_os = "linux")]
+    if let Some(early) = run.early {
+        if hidden {
+            (early.copied)();
+        } else if early.working {
+            let why = format!("{name} could not run beside the session: this machine gave it no copy of its own");
+            let _ = write_log(&home.join(SETUP_LOG), &format!("failed\n{why}\n"));
+            return Err(format!("{why}."));
+        }
+    }
     #[cfg(not(target_os = "linux"))]
     let in_clones = true;
     if in_clones {
@@ -1223,6 +1278,7 @@ fn run_setup(
             &script,
             folder.path(),
             &copies.as_ref().map(setup_mounts).unwrap_or_default(),
+            hidden,
             path,
             SETUP_RUN_VAR,
             &run_id,
@@ -1377,9 +1433,16 @@ fn run_setup(
 }
 
 /// The run's own copies of `repos`, handed to its user. None where the machine cannot give them (a full disk, no private
-/// mounts): the setup then runs in the clones, as it did before there were copies.
+/// mounts): the setup then runs in the clones, as it did before there were copies. With `hide`, also whether the run can
+/// be kept from the host's processes.
 #[cfg(target_os = "linux")]
-fn setup_copies(home: &Path, run_id: &str, repos: &[&Path]) -> Option<setup_copy::Copies> {
+fn setup_copies(
+    home: &Path,
+    run_id: &str,
+    repos: &[&Path],
+    path: &str,
+    hide: bool,
+) -> Option<(setup_copy::Copies, bool)> {
     // A host that was killed leaves its script running, and its copies.
     if let Err(why) = crate::setup_user::end_all() {
         eprintln!("nexus-workbench: could not stop an earlier setup script: {why}");
@@ -1394,8 +1457,19 @@ fn setup_copies(home: &Path, run_id: &str, repos: &[&Path]) -> Option<setup_copy
             clone: repo.to_path_buf(),
         })
         .collect();
-    let made = crate::setup_user::can_mount(&own)
-        .and_then(|()| setup_copy::Copies::make(home, run_id, repos).map_err(|error| error.to_string()))
+    let hidden = hide
+        && crate::setup_user::can_mount(&own, true)
+            .inspect_err(|why| {
+                eprintln!("nexus-workbench: setup: it could see the host's processes ({why}); the agent waits")
+            })
+            .is_ok();
+    let made = if hidden {
+        Ok(())
+    } else {
+        crate::setup_user::can_mount(&own, false)
+    };
+    let made = made
+        .and_then(|()| setup_copy::Copies::make(home, run_id, repos, path).map_err(|error| error.to_string()))
         .and_then(|copies| {
             copies
                 .repos
@@ -1410,7 +1484,7 @@ fn setup_copies(home: &Path, run_id: &str, repos: &[&Path]) -> Option<setup_copy
                 repos.len(),
                 started.elapsed().as_millis()
             );
-            Some(copies)
+            Some((copies, hidden))
         }
         Err(why) => {
             eprintln!("nexus-workbench: setup: no copy of its own ({why}); it runs in the clones");

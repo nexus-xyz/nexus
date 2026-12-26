@@ -1857,6 +1857,96 @@ async fn the_machines_first_session_says_what_its_setup_left_out() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The project's secrets, held until the test lets them go; then Nexus cannot give them, so the setup fails.
+struct HeldSecrets(Arc<tokio::sync::Notify>);
+
+impl nexus_workbench::project_env::Source for HeldSecrets {
+    fn env(
+        &self,
+        _: nexus_workbench::project_env::Phase,
+    ) -> BoxFuture<'static, Result<nexus_workbench::project_env::Secrets, String>> {
+        let go = self.0.clone();
+        Box::pin(async move {
+            go.notified().await;
+            Err("Nexus is away".into())
+        })
+    }
+}
+
+/// A session that starts while the setup runs behind it: its agent hears that and how to wait, the person sees the row,
+/// and both hear how it failed. The machine stays ready.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_works_while_the_setup_runs_and_hears_how_it_ended() {
+    let s = setup("cloud-setup-behind");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    // As a host that restarted finds it.
+    let saved =
+        json!({ "repo": "acme/web", "state": "setup", "path": s.repo, "projectId": project["id"], "cloned": true });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let go = Arc::new(tokio::sync::Notify::new());
+    s.api.set_cloud_project_env(Arc::new(HeldSecrets(go.clone())));
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    s.api
+        .begin_cloud_setup("acme/web".into(), Vec::new(), file.clone(), Arc::new(Withdrawn(asks)));
+    let view = call(&s.api, "wb_cloud_setup", json!({})).await;
+    assert_eq!(
+        (&view["state"], &view["setupRuns"]),
+        (&json!("ready"), &json!(true)),
+        "{view}"
+    );
+    let thread = call(
+        &s.api,
+        "wb_thread_create_once",
+        json!({ "requestId": uuid::Uuid::new_v4().to_string(), "projectId": project["id"], "agent": "claude",
+                "permissionMode": "acceptEdits", "via": "nexus", "text": "Read the code", "images": [] }),
+    )
+    .await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    let prompts = || {
+        let files = std::fs::read_dir(&s.host.memory).map(|entries| entries.flatten().collect::<Vec<_>>());
+        files
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".prompts"))
+            .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
+            .collect::<String>()
+    };
+    let hears = async |text: &str| {
+        for _ in 0..200 {
+            if prompts().contains(text) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the agent did not hear {text:?}: {}", prompts());
+    };
+    hears(".nexus/wait-setup").await;
+    let rows = async || {
+        let events = call(&s.api, "wb_thread_events", json!({ "threadId": id, "afterSeq": 0 })).await;
+        let all = events.as_array().cloned().unwrap_or_default();
+        all.iter()
+            .filter(|stored| stored["event"]["type"] == "setup")
+            .map(|stored| stored["event"]["status"].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows().await, ["running"]);
+    go.notify_one();
+    hears("Nexus is away").await;
+    assert_eq!(rows().await.last().map(String::as_str), Some("failed"));
+    let view = call(&s.api, "wb_cloud_setup", json!({})).await;
+    assert_eq!(
+        (&view["state"], &view["setupRuns"]),
+        (&json!("ready"), &json!(false)),
+        "{view}"
+    );
+    let result = std::fs::read_to_string(s.machine.home.join(".nexus/setup-result")).unwrap_or_default();
+    assert!(result.contains("Nexus is away"), "{result}");
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// A schedule goes in as contract.ts's `ScheduleInput` and comes back as its `Schedule`, with no webhook token in the
 /// list.
 #[tokio::test]

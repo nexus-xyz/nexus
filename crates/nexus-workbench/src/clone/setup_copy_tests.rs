@@ -56,7 +56,13 @@ impl Rig {
 
     /// One run: `script` changes the copy, `agent` the clone meanwhile. The rest is what a machine does.
     fn run(&self, id: &str, script: impl FnOnce(&Path), agent: impl FnOnce(&Path)) -> Changes {
-        let copies = Copies::make(self.home.path(), id, &[&self.web]).unwrap_or_else(|e| panic!("{e}"));
+        let copies = Copies::make(
+            self.home.path(),
+            id,
+            &[&self.web],
+            &std::env::var("PATH").unwrap_or_default(),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
         script(&copies.repos[0].copy);
         agent(&self.web);
         let secrets = Secrets::new([("TOKEN".to_string(), "project-secret-value".to_string())]);
@@ -233,4 +239,33 @@ fn a_folder_nobody_may_write_in_is_moved_and_keeps_its_mode() {
     );
     closed(&made, 0o755);
     closed(&made.join("dep"), 0o755);
+}
+
+/// A host that restarted behind a session copies the agent's work with the clone.
+#[test]
+fn the_agents_earlier_work_is_not_told_as_the_scripts_and_never_comes_back() {
+    let rig = Rig::new();
+    write(&rig.web.join("lock.txt"), "agent\n");
+    write(&rig.web.join("draft.txt"), "draft");
+    write(&rig.web.join("notes.txt"), "notes");
+    let changes = rig.run(
+        "r1",
+        |copy| {
+            write(&copy.join("made.txt"), "made");
+            write(&copy.join("notes.txt"), "the script's notes");
+        },
+        |web| {
+            std::fs::remove_file(web.join("draft.txt")).unwrap_or_else(|e| panic!("{e}"));
+            write(&web.join("lock.txt"), "agent again\n");
+        },
+    );
+    assert!(
+        !rig.web.join("draft.txt").exists(),
+        "a file the agent removed came back"
+    );
+    assert_eq!(read(&rig.web.join("made.txt")), "made");
+    assert_eq!(read(&rig.web.join("notes.txt")), "notes");
+    assert_eq!(changes.files, Vec::<String>::new());
+    assert_eq!(changes.left.len(), 1, "{:?}", changes.left);
+    assert!(changes.left[0].contains("notes.txt"), "{:?}", changes.left);
 }

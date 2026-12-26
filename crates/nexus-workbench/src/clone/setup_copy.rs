@@ -45,6 +45,27 @@ const TOLD: usize = 20;
 /// The part of the difference that is told. The patch holds all of it.
 const DIFF_TOLD: usize = 6 * 1024;
 
+/// git's listing of the files that are new and not ignored.
+const NEW: [&str; 4] = ["ls-files", "-z", "-o", "--exclude-standard"];
+
+/// git's difference of the tracked files, with nothing of the person's settings.
+const DIFF: [&str; 6] = [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--no-color",
+    "--ignore-submodules=all",
+];
+
+/// A file's time and size. None: it is not there.
+type Stamp = Option<(i64, i64, u64)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    Some((meta.mtime(), meta.mtime_nsec(), meta.size()))
+}
+
 /// One repository of the run.
 #[derive(Debug)]
 pub(super) struct RepoCopy {
@@ -54,6 +75,9 @@ pub(super) struct RepoCopy {
     pub(super) copy: PathBuf,
     /// The clone's index as it was before the run.
     index: PathBuf,
+    /// The new and edited files the copy had before the run, with their stamps: a setup that runs again behind a
+    /// session copies the agent's work too, and that is no work of the script's.
+    before: BTreeMap<PathBuf, Stamp>,
 }
 
 /// The copies of one run. Dropping it removes them.
@@ -66,7 +90,7 @@ pub(super) struct Copies {
 
 impl Copies {
     /// Copies each of `repos` for run `run_id`. An error leaves nothing: the caller runs the setup in the clones.
-    pub(super) fn make(home: &Path, run_id: &str, repos: &[&Path]) -> std::io::Result<Copies> {
+    pub(super) fn make(home: &Path, run_id: &str, repos: &[&Path], path: &str) -> std::io::Result<Copies> {
         let root = home.join(COPIES).join(run_id);
         crate::private_fs::create_dir_all(&root)?;
         let mut copies = Copies {
@@ -80,10 +104,11 @@ impl Copies {
             if std::fs::symlink_metadata(repo)?.dev() != disk {
                 return Err(std::io::Error::other(format!("{} is on another disk", repo.display())));
             }
-            let made = RepoCopy {
+            let mut made = RepoCopy {
                 clone: repo.to_path_buf(),
                 copy: copies.root.join(at.to_string()),
                 index: copies.root.join(format!("{at}.index")),
+                before: BTreeMap::new(),
             };
             // `--reflink`: a disk that can share the blocks copies no data.
             let out = process::command("cp")
@@ -98,6 +123,7 @@ impl Copies {
                 return Err(std::io::Error::other(why));
             }
             std::fs::copy(repo.join(".git/index"), &made.index)?;
+            made.before = made.stamps(path)?;
             copies.repos.push(made);
         }
         Ok(copies)
@@ -183,7 +209,8 @@ impl RepoCopy {
             path,
             &["ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"],
         )?;
-        let new = self.list(path, &["ls-files", "-z", "-o", "--exclude-standard"])?;
+        let mut new = self.list(path, &NEW)?;
+        new.retain(|relative| !self.was_there(relative));
         let modules = self.submodules(path)?;
         let mut taken = Vec::new();
         for relative in ignored.iter().chain(&modules).chain(&new) {
@@ -315,19 +342,37 @@ impl RepoCopy {
         differs("config") || differs("config.worktree") || super::hooks_of(&self.clone) != super::hooks_of(&self.copy)
     }
 
-    /// Keeps the script's edits to tracked files as a patch, and tells them.
-    fn edits(&self, path: &str, name: &str, patches: &Path, changes: &mut Changes) -> std::io::Result<()> {
-        const DIFF: [&str; 6] = [
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--no-color",
-            "--ignore-submodules=all",
-        ];
+    /// The tracked files the copy has edited.
+    fn edited(&self, path: &str) -> std::io::Result<Vec<PathBuf>> {
         let mut names: Vec<&str> = DIFF.to_vec();
         names.extend(["--name-only", "-z"]);
-        let mut edited = self.list(path, &names)?;
+        self.list(path, &names)
+    }
+
+    /// The new and edited files of the copy now.
+    fn stamps(&self, path: &str) -> std::io::Result<BTreeMap<PathBuf, Stamp>> {
+        let mut files = self.list(path, &NEW)?;
+        files.extend(self.edited(path)?);
+        Ok(files
+            .into_iter()
+            .map(|relative| {
+                let stamp = stamp(&self.copy.join(&relative));
+                (relative, stamp)
+            })
+            .collect())
+    }
+
+    /// Whether the copy's `relative` is as it was before the run.
+    fn was_there(&self, relative: &Path) -> bool {
+        self.before
+            .get(relative)
+            .is_some_and(|before| *before == stamp(&self.copy.join(relative)))
+    }
+
+    /// Keeps the script's edits to tracked files as a patch, and tells them.
+    fn edits(&self, path: &str, name: &str, patches: &Path, changes: &mut Changes) -> std::io::Result<()> {
+        let mut edited = self.edited(path)?;
+        edited.retain(|relative| !self.was_there(relative));
         // An edit the clone has already is not news.
         edited.retain(|relative| !same(&self.copy.join(relative), &self.clone.join(relative)));
         if edited.is_empty() {
@@ -511,17 +556,12 @@ impl Made {
         }
     }
 
-    fn stamp(path: &Path) -> Option<(i64, i64, u64)> {
-        let meta = std::fs::symlink_metadata(path).ok()?;
-        Some((meta.mtime(), meta.mtime_nsec(), meta.size()))
-    }
-
     fn unchanged(&self, path: &Path) -> bool {
-        self.0.get(path).is_some_and(|stamp| Some(*stamp) == Made::stamp(path))
+        self.0.get(path).is_some_and(|made| Some(*made) == stamp(path))
     }
 
     fn add(&mut self, path: &Path) {
-        if let Some(stamp) = Made::stamp(path) {
+        if let Some(stamp) = stamp(path) {
             self.0.insert(path.to_path_buf(), stamp);
         }
     }
