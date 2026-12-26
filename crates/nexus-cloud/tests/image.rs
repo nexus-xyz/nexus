@@ -500,6 +500,100 @@ async fn a_check_can_put_the_machine_to_sleep_and_watch_it_wake_and_still_delete
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_check_with_a_session_that_cannot_run_fails_and_still_deletes_its_machine() {
+    let dir = Scratch::new("image-session");
+    let (fake, home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let built = build(&fake, &host, "0.1.0-internal.1").await;
+    assert!(built.status.success(), "{}", text(&built));
+    // Here no systemd starts the stand-in, so the session has nothing to talk to.
+    let output = nexus_workbench::process::async_command("sh")
+        .arg(script_path().with_file_name("cloud-image-check.sh"))
+        .env("BOAT_API_KEY", "boat_fake")
+        .env("BOAT_API_BASE", fake.url())
+        .env("CHECK_IMAGE", "nexus-cloud")
+        .env("CHECK_SESSION", "1")
+        .env("CHECK_SECONDS", "1")
+        .env("CHECK_GRACE_S", "1")
+        .env("CLOUD_IMAGE_POLL_S", "0.2")
+        .output()
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let said = text(&output);
+    assert!(!output.status.success(), "{said}");
+    for line in [
+        "FAILED: the stand-in is up",
+        "a person's session on a machine from nexus-cloud failed: new",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    assert!(home.join(".nexus-image-check/session.py").is_file());
+    let creates = fake.calls();
+    let machine = creates
+        .iter()
+        .rfind(|c| c.method == "POST" && c.path.ends_with("/sandboxes"))
+        .unwrap_or_else(|| panic!("no machine"));
+    // The machine's sign-in is made up and names nothing outside the machine.
+    let asked = machine.body.to_string();
+    assert!(
+        asked.contains("http://127.0.0.1:47800") && !asked.contains("nexus.inc"),
+        "{asked}"
+    );
+    assert!(builders(&fake).iter().all(|id| fake.state(id).is_none()));
+}
+
+/// The stand-in GitHub of the session check gives and takes nothing without the credential the host gets for a push.
+#[test]
+fn the_stand_in_github_refuses_a_push_without_the_credential() {
+    let dir = Scratch::new("image-standin");
+    let folder = dir.path().join("standin");
+    let mut standin = nexus_workbench::process::command("python3")
+        .arg(script_path().with_file_name("cloud-image-check-standin.py"))
+        .arg(&folder)
+        .spawn()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while std::net::TcpStream::connect("127.0.0.1:47801").is_err() && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap_or_else(|e| panic!("{e}"));
+    git(&project, &["init", "-q", "-b", "main"]);
+    git(&project, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let push = |helper: &str| {
+        let output = nexus_workbench::process::command("git")
+            .arg("-C")
+            .arg(&project)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["-c", "http.proxy=http://127.0.0.1:47801", "-c"])
+            .arg(format!("http.sslCAInfo={}", folder.join("cert.pem").display()))
+            .arg("-c")
+            .arg(format!("credential.helper={helper}"))
+            .args(["push", "https://github.com/check/project.git", "main"])
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        (output.status.success(), text(&output))
+    };
+    let without = push("");
+    let wrong = push("!printf 'username=x-access-token\\npassword=another\\n'; :");
+    let with = push(&format!(
+        "!printf 'username=x-access-token\\npassword=%s\\n' \"$(cat '{}')\"; :",
+        folder.join("credential").display()
+    ));
+    let _ = standin.kill();
+    let _ = standin.wait();
+    assert!(
+        !without.0 && without.1.contains("could not read Username"),
+        "{}",
+        without.1
+    );
+    assert!(!wrong.0 && wrong.1.contains("Authentication failed"), "{}", wrong.1);
+    assert!(with.0, "{}", with.1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_binary_that_names_the_token_prefix_is_not_a_secret() {
     // nexus-host and the Nexus CLI hold the text `sk-ant-oat` in their own strings (a hint and a schema pattern). The
     // check reads text files only, so the image still saves (the 2026-11-30 nightly failed here).

@@ -14,13 +14,16 @@
 #                          file of the home folder at once), `mount` (mount the home folder on itself), `back` (once
 #                          the home folder was replaced, mount the retired one at its path again) or `run` (the host's
 #                          sockets and locks outside the home folder). `back` and `run` switch the home watch off
+#   CHECK_SESSION          1: a person's session on the machine instead of the watch, with nobody signed in. A stand-in on
+#                          the machine itself plays Nexus, the model and GitHub; Claude Code, git and the host are the
+#                          image's own (cloud-image-check-session.py). Fails when anything a person would miss failed
 #   CHECK_WAKES            how many times to stop the machine, start it again and watch it once more (default 0)
 #   CHECK_ASLEEP_S         how long it sleeps each time (default 720): boat usually gives the same machine back, with
 #                          its memory, within ten minutes, and that says nothing about a real wake
 #   CHECK_GRACE_S          how much longer to watch a host that does not answer at the end (default 60): the home folder
 #                          may have been replaced a moment before, and the host needs some seconds to start again
 #   CLOUD_IMAGE_POLL_S     as in cloud-image.sh
-# The machine gets no environment, no secret and no session. boat stops it after 15 minutes should this script die
+# The machine gets no environment, no secret and no session of anyone's. boat stops it after 15 minutes should this script die
 # before its trap; the script itself never needs more than eight. Longer watches and each wake add their own time.
 set -eu
 
@@ -39,6 +42,9 @@ wakes="${CHECK_WAKES:-0}"
 try="${CHECK_TRY:-}"
 case "$try" in ""|read|mount|back|run) ;; *) echo "cloud-image-check: CHECK_TRY is read, mount, back, run or nothing" >&2; exit 1 ;; esac
 grace="${CHECK_GRACE_S:-60}"
+session="${CHECK_SESSION:-}"
+case "$session" in ""|1) ;; *) echo "cloud-image-check: CHECK_SESSION is 1 or nothing" >&2; exit 1 ;; esac
+[ -z "$session" ] || [ -z "$try" ] || { echo "cloud-image-check: CHECK_SESSION and CHECK_TRY do not go together" >&2; exit 1; }
 poll_s="${CLOUD_IMAGE_POLL_S:-3}"
 log_name="cloud-image-check${try:+ ($try)}"
 . "$here/cloud-image-boat.sh"
@@ -59,9 +65,18 @@ say "starting a machine from $CHECK_IMAGE"
 life=$((720 + seconds + wakes * (720 + seconds + asleep)))
 one="${try:-plain}-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 idem="cloud-image-check-$one"
-created="$(api POST /sandboxes "$(jq -n --argjson life "$life" --arg from "$CHECK_IMAGE" --arg n "nexus-cloud-image-check-$one" \
+files='[{"path": "/home/user/.nexus/host/nexus-image-check.created", "content": "x", "encoding": "utf8"}]'
+if [ -n "$session" ]; then
+  # What Gateway writes when it makes a machine for a session that may push, here for the stand-in on the machine.
+  files="$(jq -n '
+    {machineId: "cm_check", gatewayUrl: "http://127.0.0.1:47800", push: {grant: "made-up"}} as $cloud |
+    {gateway: "http://127.0.0.1:47800", token: "made-up", org: "check", label: "Cloud machine cm_check"} as $credentials |
+    [{path: "/home/user/.nexus/host/cloud.json", content: ($cloud | tojson), encoding: "utf8"},
+     {path: "/home/user/.nexus/host/credentials", content: ($credentials | tojson), encoding: "utf8"}]')"
+fi
+created="$(api POST /sandboxes "$(jq -n --argjson life "$life" --argjson files "$files" --arg from "$CHECK_IMAGE" --arg n "nexus-cloud-image-check-$one" \
   '{name: $n, from: $from, type: "small", noEnv: true, ttlSeconds: $life, labels: {purpose: "nexus-cloud-image"},
-    files: [{path: "/home/user/.nexus/host/nexus-image-check.created", content: "x", encoding: "utf8"}]}')")" || exit 1
+    files: $files}')")" || exit 1
 idem=""
 machine="$(printf '%s' "$created" | jq -r '.sandbox.id // empty')"
 [ -n "$machine" ] || fail "boat did not answer a machine id"
@@ -96,7 +111,14 @@ watch() {
     if [ "$now" != "$before" ]; then say "+$(( $(date +%s) - began ))s boat: $now"; before="$now"; fi
     sleep "$poll_s"
   done
-  end=$(( $(date +%s) + grace + 60 ))
+  ended "$dir" $((grace + 60)) || fail "nexus-host does not answer on a machine from $CHECK_IMAGE"
+  run_on "$machine" "rm -rf '$dir'" 30 >/dev/null || true
+}
+
+# ended DIR SECONDS: waits for the programs in DIR to write their result, prints their log, and says whether it is good.
+ended() {
+  dir="$1"
+  end=$(( $(date +%s) + $2 ))
   until run_on "$machine" "test -f '$dir/result'" 30 >/dev/null 2>&1; do
     if [ "$(date +%s)" -ge "$end" ]; then
       # What it saw so far says where it stopped.
@@ -105,9 +127,27 @@ watch() {
     fi
     sleep "$poll_s"
   done
-  run_on "$machine" "cat '$dir/log'; verdict=\$(cat '$dir/result'); rm -rf '$dir'; exit \"\$verdict\"" 60 >&2 || fail "nexus-host does not answer on a machine from $CHECK_IMAGE"
+  run_on "$machine" "cat '$dir/log'; exit \"\$(cat '$dir/result')\"" 60 >&2
 }
-watch
+
+# person new|again: a person's session on the machine, or after a sleep the same one again. Its programs stay in the home
+# folder, so the stand-in starts with the machine. A failure is said and kept in $bad: what a sleep does is still to see.
+bad=""
+person() {
+  say "a person's session ($1), up to ${seconds}s until the home folder changes"
+  programs="$(base64 < "$here/cloud-image-check-session.py" | tr -d '\n')"
+  standin="$(base64 < "$here/cloud-image-check-standin.py" | tr -d '\n')"
+  run_on "$machine" "cd / && d=\"\$HOME/.nexus-image-check\" && mkdir -p -m 700 \"\$d\" && rm -f \"\$d/result\" \
+    && printf %s '$programs' | base64 -d > \"\$d/session.py\" && printf %s '$standin' | base64 -d > \"\$d/standin.py\" \
+    && { CHECK_GRACE_S=$grace setsid nohup sh -c 'python3 \"\$0/session.py\" \"\$0\" $seconds $1; echo \$? > \"\$0/result.part\"; mv \"\$0/result.part\" \"\$0/result\"' \"\$d\" > \"\$d/log\" 2>&1 < /dev/null & } && echo \"\$d\"" 60 > "$auth.dir" \
+    || { rm -f "$auth.dir"; fail "could not start the session"; }
+  dir="$(sed -n 1p "$auth.dir")"
+  rm -f "$auth.dir"
+  case "$dir" in /*/.nexus-image-check) ;; *) fail "the session did not say where it writes" ;; esac
+  # Beyond the wait for the change: the agent, the terminal and the pushes end their work.
+  ended "$dir" $((seconds + grace * 2 + 240)) || { bad="$bad $1"; say "the session ($1) did not go well"; }
+}
+if [ -n "$session" ]; then person new; else watch; fi
 
 # look WHEN: the home folder and every retired one, the test commits in each, and where the host works.
 look() {
@@ -117,7 +157,9 @@ look() {
 date -u
 for d in /home/user /var/lib/ascii-lazy/retired/*; do
   stat -c "%i %w %n" "$d"
-  git -c safe.directory="*" -C "$d/nexus-image-check-project" log --format="  %ci %s" 2>&1
+  for project in "$d/nexus-image-check-project" "$d/nexus-image-check-session"; do
+    [ ! -d "$project" ] || git -c safe.directory="*" -C "$project" log --format="  %ci %s" 2>&1
+  done
 done
 for p in $(pgrep -f "nexus-host serve"); do readlink "/proc/$p/cwd"; done
 cat /proc/sys/kernel/random/boot_id
@@ -138,6 +180,7 @@ while [ "$wake" -lt "$wakes" ]; do
   api POST "/sandboxes/$machine/resume" '{}' >/dev/null || exit 1
   is_up
   look "right after wake $wake"
-  watch
+  if [ -n "$session" ]; then person again; else watch; fi
 done
+[ -z "$bad" ] || fail "a person's session on a machine from $CHECK_IMAGE failed:$bad"
 say "nexus-host answers on a machine from $CHECK_IMAGE"
