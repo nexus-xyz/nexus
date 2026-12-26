@@ -8,6 +8,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_client::bot_conversation::LegacyReason;
 use nexus_desktop_ui::buttons::{disclosure, focusable, ghost_button, status_glyph};
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::motion;
@@ -15,7 +16,7 @@ use nexus_desktop_ui::tokens::{GROUP_RADIUS, ROW_RADIUS};
 
 use super::BotPage;
 use super::conv_blocks::{EventHead, Fold, Head, SKIPPED, WorkerCard};
-use super::conv_words::{clock, fold_title, kind_words, source_name};
+use super::conv_words::{clock, fold_title, kind_words, legacy_words, source_name};
 use crate::palette::Palette;
 use crate::ui;
 
@@ -29,6 +30,7 @@ pub(super) fn said(line: &str) -> SharedString {
         _ if line == words::STOP_UNCERTAIN_DETAIL => tr("Part of it may have run."),
         _ if line == words::DELIVERY_UNCERTAIN => tr("Nexus can't tell if the bot got this message"),
         _ if line == words::DELIVERY_UNCERTAIN_DETAIL => tr("Send it again if you still need it."),
+        _ if line == words::WAITING_FOR_SIGN_IN => tr("Waiting for your computer"),
         _ if line == words::HISTORY_OFF => tr("This turn couldn't finish: cloud history was turned off"),
         _ if line == SKIP_BUSY => tr("The bot was busy, so these were not skipped. Try again."),
         _ if line == SKIP_STARTED => tr("It already started, so it was not skipped."),
@@ -53,6 +55,7 @@ impl BotPage {
             Head::Event(event) => self.event_row(event, p, cx),
             Head::Fold(fold) => self.fold_row(fold, p, cx),
             Head::Worker(worker) => self.worker_card(worker, p, cx),
+            Head::Divider(run) => new_conversation(run, p),
         }
     }
 
@@ -132,7 +135,9 @@ impl BotPage {
     fn worker_card(&self, worker: &WorkerCard, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let session = worker.session.clone();
         let (mark, state) = if worker.done {
-            (Lucide::Check, tr("Finished"))
+            // Its result: the first line of what the bot said of its end, else that it finished.
+            let result = worker.result.clone().map(SharedString::from);
+            (Lucide::Check, result.unwrap_or_else(|| tr("Finished")))
         } else {
             (Lucide::LoaderCircle, tr("Working…"))
         };
@@ -192,6 +197,7 @@ impl BotPage {
                             .text_size(px(META))
                             .line_height(px(LINE))
                             .text_color(p.muted)
+                            .truncate()
                             .child(state),
                     ),
             )
@@ -225,11 +231,13 @@ impl BotPage {
             .into_any_element()
     }
 
-    /// The faint lines under a turn: why the bot said nothing, and where else its answer went.
+    /// The faint lines under a turn: why the bot said nothing, where else its answer went, and why a run ran on its own
+    /// session (`legacy`).
     pub(super) fn turn_lines(
         run: &str,
         quiet: Option<&str>,
         posted: &[String],
+        legacy: Option<LegacyReason>,
         p: Palette,
         cx: &App,
     ) -> Vec<AnyElement> {
@@ -248,9 +256,11 @@ impl BotPage {
                 tr("Also posted in {places}.").replace("{places}", &posted.join(", ")),
             )
         });
+        let legacy = legacy.map(|reason| ("bot-legacy-line", tr(legacy_words(reason)).to_string()));
         quiet
             .into_iter()
             .chain(posted)
+            .chain(legacy)
             .map(|(id, words)| {
                 let line = h_flex()
                     .debug_selector(move || id.into())
@@ -385,6 +395,24 @@ fn payload(rows: &[(String, String)], p: Palette) -> AnyElement {
         .into_any_element()
 }
 
+/// The divider over the first turn of a new conversation (Start fresh, another agent, a lost machine, a long idle),
+/// drawn as the session's notices are.
+fn new_conversation(run: &str, p: Palette) -> AnyElement {
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(run, &mut hasher);
+    let key = std::hash::Hasher::finish(&hasher) as usize;
+    div()
+        .debug_selector(|| "bot-new-conversation".into())
+        .w_full()
+        .py(px(8.))
+        .child(nexus_desktop_composer::transcript_lines::notice_row(
+            key,
+            tr("New conversation").to_string(),
+            p,
+        ))
+        .into_any_element()
+}
+
 /// A payload row's label: the two the app names itself in the person's language, a payload's own key in words.
 fn label_words(label: &str) -> SharedString {
     match label {
@@ -405,3 +433,7 @@ pub(super) fn source_icon(source: &str) -> Lucide {
         _ => Lucide::Zap,
     }
 }
+
+#[cfg(test)]
+#[path = "conv_rows_tests.rs"]
+mod tests;

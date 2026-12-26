@@ -1810,3 +1810,39 @@ _version: 2
 "The bot is paused. These start when the pause ends.":
   es: "El bot está en pausa. Estos empiezan cuando termine la pausa."
   pt-BR: "O bot está pausado. Estes começam quando a pausa terminar."
+"This ran on its own: the bot's conversation can't take images.":
+  es: "Esto se ejecutó por separado: la conversación del bot no admite imágenes."
+  pt-BR: "Isto rodou separadamente: a conversa do bot não aceita imagens."
+"This ran on its own: the bot's conversation could not start.":
+  es: "Esto se ejecutó por separado: la conversación del bot no pudo iniciarse."
+  pt-BR: "Isto rodou separadamente: a conversa do bot não pôde começar."
+"This ran on its own: the bot's machine kept failing.":
+  es: "Esto se ejecutó por separado: la máquina del bot seguía fallando."
+  pt-BR: "Isto rodou separadamente: a máquina do bot continuava falhando."
+"This ran on its own, outside the bot's conversation.":
+  es: "Esto se ejecutó por separado, fuera de la conversación del bot."
+  pt-BR: "Isto rodou separadamente, fora da conversa do bot."
+"Start fresh…":
+  es: "Empezar de nuevo…"
+  pt-BR: "Começar do zero…"
+"Start fresh":
+  es: "Empezar de nuevo"
+  pt-BR: "Começar do zero"
+"Start a new conversation?":
+  es: "¿Empezar una conversación nueva?"
+  pt-BR: "Começar uma nova conversa?"
+"The bot forgets this conversation. Its history stays in History.":
+  es: "El bot olvida esta conversación. Su historial queda en History."
+  pt-BR: "O bot esquece esta conversa. O histórico fica em History."
+"Waiting for your computer":
+  es: "Esperando a tu computadora"
+  pt-BR: "Aguardando seu computador"
+"New conversation":
+  es: "Nueva conversación"
+  pt-BR: "Nova conversa"
+"A worker finished":
+  es: "Terminó un trabajador"
+  pt-BR: "Um worker terminou"
+"Worker":
+  es: "Trabajador"
+  pt-BR: "Worker"

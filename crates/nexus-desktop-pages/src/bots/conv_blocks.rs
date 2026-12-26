@@ -2,7 +2,8 @@
 //! person's message, or the event that woke the bot on its side, then the bot's answer from the conversation's history.
 //! A turn the bot ended with nothing to say keeps its event and one faint line; quiet events of one trigger in a row
 //! fold into one counted row, which opens in place. A worker session the bot started is a card under the turn that
-//! started it. A run with no turn (from before the conversation) draws as it always did.
+//! started it. Where the conversation begins anew (Start fresh, another agent, a lost machine, a long idle), a divider
+//! says so. A run with no turn (from before the conversation) draws as it always did.
 
 use nexus_client::bot_conversation::{Turn, TurnKind, TurnState};
 use nexus_client::bot_sessions::{CardRole, RunCard};
@@ -10,9 +11,10 @@ use nexus_desktop_models::bots::chat::live;
 use nexus_desktop_models::bots::runs::{RunEvent, RunLog};
 use nexus_desktop_models::code_blocks::Block;
 use nexus_desktop_sessions::transcript_reading::Receipt;
+use nexus_workbench::event::WbEvent;
 use serde_json::Value;
 
-use super::run_blocks::{ChatBlocks, Segment, answer, answered_at, base, chat_blocks, message, ms, push_run};
+use super::run_blocks::{ChatBlocks, Segment, answer, answered_at, base, chat_blocks, message, ms, numbered, push_run};
 
 /// The faint line of an event the person skipped while it waited.
 pub const SKIPPED: &str = "Skipped";
@@ -26,6 +28,9 @@ pub enum Head {
     Event(EventHead),
     Fold(Fold),
     Worker(WorkerCard),
+    /// "New conversation" over the first turn of a generation, keyed by that turn's run: the turns under it start from a
+    /// new context.
+    Divider(String),
 }
 
 /// The event that woke the bot for one turn, on the bot's side of the chat.
@@ -66,6 +71,29 @@ pub struct WorkerCard {
     /// Its title once it ended. None while it works.
     pub title: Option<String>,
     pub done: bool,
+    /// Once it ended: the first line of what the bot said of its end, when that was read.
+    pub result: Option<String>,
+}
+
+/// What the chat knows of a worker session's end, from the `worker_end` turn that reported it.
+struct WorkerEnd<'a> {
+    session: &'a str,
+    title: Option<String>,
+    result: Option<String>,
+}
+
+/// The first line of the bot's answer in a turn's `events`: its first top-level text, past the turn's own prompt. An
+/// answer that opens with a tool call gives the first text after it. The bot's `OUTCOME:` line is for its memory, not
+/// the person, so it is skipped, as the run's own answer skips it.
+pub fn result_line(events: &[RunEvent]) -> Option<String> {
+    events.iter().find_map(|(_, _, event)| match event {
+        Some(WbEvent::Text { text, parent: None, .. }) => text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with("OUTCOME:"))
+            .map(str::to_string),
+        _ => None,
+    })
 }
 
 /// The chat's blocks. `conversation` says the bot is one conversation here (`Bots::conversation`): without it the chat
@@ -73,17 +101,31 @@ pub struct WorkerCard {
 pub fn blocks<'a>(
     conversation: bool,
     cards: &[RunCard],
+    older: usize,
     shown: impl Fn(&RunCard) -> bool,
     log: impl Fn(&str) -> &'a RunLog,
     turn_events: impl Fn(&RunCard) -> &'a [RunEvent],
     open: impl Fn(&str) -> bool,
 ) -> ChatBlocks {
     if !conversation {
-        return chat_blocks(cards, shown, log);
+        return chat_blocks(cards, older, shown, log);
     }
-    let runs: Vec<(usize, &RunCard)> = cards.iter().rev().enumerate().filter(|(_, card)| shown(card)).collect();
-    let ends: Vec<&Turn> = cards.iter().filter_map(|card| card.turn.as_ref()).collect();
+    let runs: Vec<(usize, &RunCard)> = numbered(cards, older).filter(|(_, card)| shown(card)).collect();
+    let ends: Vec<WorkerEnd> = cards
+        .iter()
+        .filter_map(|card| {
+            // Only a worker's own end says it finished, as History does.
+            let turn = card.turn.as_ref().filter(|turn| turn.kind == TurnKind::WorkerEnd)?;
+            let worker = turn.worker.as_ref()?;
+            Some(WorkerEnd {
+                session: &worker.session_id,
+                title: worker.title.clone(),
+                result: result_line(turn_events(card)),
+            })
+        })
+        .collect();
     let mut chat = ChatBlocks::default();
+    let mut generation = None;
     let mut at = 0;
     while at < runs.len() {
         let (n, card) = runs[at];
@@ -92,6 +134,13 @@ pub fn blocks<'a>(
             at += 1;
             continue;
         };
+        // A turn not sent yet has no generation (0): it neither starts one nor ends one.
+        if turn.generation > 0 {
+            if generation.is_some_and(|last| last != turn.generation) {
+                head(&mut chat, Head::Divider(card.run.id.clone()));
+            }
+            generation = Some(turn.generation);
+        }
         let fold = runs[at..]
             .iter()
             .take_while(|(_, next)| folds(next) && next.turn.as_ref().is_some_and(|next| same_quiet(turn, next)))
@@ -135,9 +184,10 @@ fn folds(card: &RunCard) -> bool {
         .is_some_and(|turn| turn.quiet && !turn.kind.by_person() && !live(card.run.status))
 }
 
-/// Whether turn `next` is quiet and from the same trigger as `turn`.
+/// Whether turn `next` is quiet, from the same trigger as `turn`, and in its conversation.
 fn same_quiet(turn: &Turn, next: &Turn) -> bool {
     next.quiet
+        && next.generation == turn.generation
         && !next.kind.by_person()
         && source(next) == source(turn)
         && first_event(next).and_then(|event| event.kind.as_deref())
@@ -151,7 +201,7 @@ fn push_turn(
     card: &RunCard,
     events: &[RunEvent],
     runs: &[(usize, &RunCard)],
-    ends: &[&Turn],
+    ends: &[WorkerEnd],
 ) {
     let Some(turn) = &card.turn else {
         return;
@@ -174,6 +224,10 @@ fn push_turn(
                 session: worker.session_id.clone(),
                 title: worker.title.clone(),
                 done: true,
+                result: ends
+                    .iter()
+                    .find(|end| end.session == worker.session_id)
+                    .and_then(|end| end.result.clone()),
             }),
         ),
         _ => head(chat, Head::Event(event_head(card, turn, quiet))),
@@ -183,16 +237,14 @@ fn push_turn(
     }
     let workers = card.sessions.iter().filter(|session| session.role == CardRole::Worker);
     for session in workers {
-        let end = ends
-            .iter()
-            .filter_map(|turn| turn.worker.as_ref())
-            .find(|worker| worker.session_id == session.id);
+        let end = ends.iter().find(|end| end.session == session.id);
         head(
             chat,
             Head::Worker(WorkerCard {
                 session: session.id.clone(),
-                title: end.and_then(|worker| worker.title.clone()),
+                title: end.and_then(|end| end.title.clone()),
                 done: end.is_some(),
+                result: end.and_then(|end| end.result.clone()),
             }),
         );
     }
@@ -201,6 +253,7 @@ fn push_turn(
     }
     chat.segments.push(Segment {
         run: card.run.id.clone(),
+        base,
         first,
         last: chat.blocks.len() - 1,
         live: live(card.run.status),
@@ -211,6 +264,7 @@ fn push_turn(
             false => turn.quiet_reason.clone().unwrap_or_default(),
         }),
         posted: turn.posted.iter().map(|posted| posted.target.clone()).collect(),
+        legacy: None,
     });
 }
 
@@ -221,6 +275,7 @@ fn head(chat: &mut ChatBlocks, head: Head) {
         Head::Event(event) => event.run.clone(),
         Head::Fold(fold) => fold.key.clone(),
         Head::Worker(worker) => worker.session.clone(),
+        Head::Divider(run) => format!("{run}-new-conversation"),
     }));
     chat.heads.push((ix, head));
 }

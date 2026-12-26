@@ -1,6 +1,7 @@
 //! A bot's chat as the session transcript's blocks: each run, oldest first, is the person's message (or a trigger's
 //! notice), then what its own session did. The bot page draws them with the session's rows (`transcript.rs`).
 
+use nexus_client::bot_conversation::LegacyReason;
 use nexus_client::bot_sessions::{RunCard, RunReasonCode};
 use nexus_client::bots::BotRunStatus;
 use nexus_desktop_models::bots::chat::live;
@@ -24,6 +25,8 @@ pub const TRIGGERED: &str = "A trigger started this run.";
 #[derive(Debug, Clone, PartialEq)]
 pub struct Segment {
     pub run: String,
+    /// The number of its first row ([`base`]).
+    pub base: i64,
     /// Its first row and its last, which its foot goes under.
     pub first: usize,
     pub last: usize,
@@ -36,6 +39,8 @@ pub struct Segment {
     pub quiet: Option<String>,
     /// Where else the bot's answer went, such as a Slack channel.
     pub posted: Vec<String>,
+    /// Why a conversation bot's run ran on its own session (`legacyReason`).
+    pub legacy: Option<LegacyReason>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -68,6 +73,27 @@ impl ChatBlocks {
             .map(|segment| segment.receipt)
     }
 
+    /// Row `ix`'s number, which stays when older runs come in above it, so the list keeps its place and what is open.
+    /// A run's row numbers from its [`base`]; a row the page draws itself, outside a run, numbers from what it shows.
+    pub fn key(&self, ix: usize) -> i64 {
+        // Segments sort by their first row: the last that starts at or before `ix` is the only one that may hold it.
+        let at = self.segments.partition_point(|segment| segment.first <= ix);
+        if let Some(segment) = at
+            .checked_sub(1)
+            .map(|at| &self.segments[at])
+            .filter(|segment| ix <= segment.last)
+        {
+            return segment.base + (ix - segment.first) as i64;
+        }
+        let Some(Block::Notice(text)) = self.blocks.get(ix) else {
+            return ix as i64 | i64::MIN;
+        };
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(text, &mut hasher);
+        // Negative, so it never meets a run's row number.
+        (std::hash::Hasher::finish(&hasher) as i64) | i64::MIN
+    }
+
     /// The run whose foot goes under row `ix`.
     pub fn foot(&self, ix: usize) -> Option<&Segment> {
         self.segments.iter().find(|segment| segment.last == ix)
@@ -75,20 +101,32 @@ impl ChatBlocks {
 }
 
 /// The rows of `cards` (newest first, as Gateway answers), with what `log` read of each run. `shown` says which runs
-/// are in the chat: a message still on the composer's queue, or taken back, is not.
+/// are in the chat: a message still on the composer's queue, or taken back, is not. `older` of the cards came from
+/// older pages ([`numbered`]).
 pub fn chat_blocks<'a>(
     cards: &[RunCard],
+    older: usize,
     shown: impl Fn(&RunCard) -> bool,
     log: impl Fn(&str) -> &'a RunLog,
 ) -> ChatBlocks {
     let mut chat = ChatBlocks::default();
-    for (n, card) in cards.iter().rev().enumerate().filter(|(_, card)| shown(card)) {
+    for (n, card) in numbered(cards, older).filter(|(_, card)| shown(card)) {
         push_run(&mut chat, n, card, log(&card.run.id));
     }
     chat
 }
 
-/// The first row number of the `n`th run, oldest first.
+/// The number the newest page's oldest run takes. An older page numbers below it, so the runs that show keep their
+/// rows' numbers and the list keeps its place.
+const FIRST_RUN: usize = 1 << 20;
+
+/// `cards` (newest first) oldest first, each with its number: `older` of them came from older pages.
+pub(super) fn numbered(cards: &[RunCard], older: usize) -> impl Iterator<Item = (usize, &RunCard)> {
+    let first = FIRST_RUN.saturating_sub(older);
+    cards.iter().rev().enumerate().map(move |(at, card)| (first + at, card))
+}
+
+/// The first row number of the run numbered `n`.
 pub(super) fn base(n: usize) -> i64 {
     (n as i64 + 1) << RUN_BITS
 }
@@ -104,6 +142,7 @@ pub(super) fn push_run(chat: &mut ChatBlocks, n: usize, card: &RunCard, log: &Ru
     chat.blocks.extend(answer(card, log.events(), base));
     chat.segments.push(Segment {
         run: card.run.id.clone(),
+        base,
         first,
         last: chat.blocks.len() - 1,
         live: live(card.run.status),
@@ -111,6 +150,7 @@ pub(super) fn push_run(chat: &mut ChatBlocks, n: usize, card: &RunCard, log: &Ru
         receipt: receipt(card, log),
         quiet: None,
         posted: Vec::new(),
+        legacy: card.legacy_reason,
     });
 }
 

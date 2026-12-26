@@ -272,3 +272,25 @@ fn a_late_reply_for_a_conversation_the_chat_let_go_of_changes_nothing(cx: &mut T
     let after = f.gateway.paths().iter().filter(|path| path.starts_with(EVENTS)).count();
     assert_eq!(after, read, "the old conversation is not read again");
 }
+
+/// A read of turns that already ended fails once (G47: a new conversation's first turn showed no answer). The chat
+/// reads them again a little later, so the turn gets the bot's answer.
+#[gpui_kit::test]
+fn a_failed_read_of_turns_that_ended_is_tried_again(cx: &mut TestAppContext) {
+    let f = opened(cx, vec![turn_card("brun_1", "done", Some(1), Some(3))]);
+    follow(&f, cx);
+    f.gateway.answer(CS_SESSION, offline());
+    cx.run_until_parked();
+    assert!(turn_events(&f, cx, "brun_1").is_empty());
+
+    cx.executor().advance_clock(crate::bots::chat::RETRY_EVERY);
+    cx.run_until_parked();
+    f.gateway.answer(
+        CS_SESSION,
+        Ok(json!({ "id": CS, "state": "idle", "machine": { "id": "cm_1" }, "threadId": "t_1" })),
+    );
+    cx.run_until_parked();
+    f.gateway.answer(&events(0), Ok(page(1, 3)));
+    cx.run_until_parked();
+    assert_eq!(turn_events(&f, cx, "brun_1"), [1, 2, 3]);
+}

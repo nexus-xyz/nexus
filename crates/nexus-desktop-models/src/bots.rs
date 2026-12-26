@@ -64,6 +64,8 @@ pub(crate) const LIST_IDLE: Duration = Duration::from_secs(5 * 60);
 
 #[path = "bots_chat.rs"]
 pub mod chat;
+#[path = "bots_chat_pages.rs"]
+pub mod chat_pages;
 #[path = "bots_compose.rs"]
 pub mod compose;
 #[path = "bots_queue.rs"]
@@ -197,6 +199,8 @@ enum Call {
     /// A model, reasoning or speed pick.
     Pick(String),
     Chat(String),
+    /// An older page of the chat's runs.
+    ChatOlder(String),
     Send(String),
     /// The wait before a live chat is read again.
     Follow(String),
@@ -210,6 +214,8 @@ enum Call {
     TakeBack(String),
     /// The waiting group of run `id`, skipped.
     Skip(String),
+    /// Bot `id`'s conversation, started fresh.
+    Fresh(String),
     Triggers(String),
     TriggerWrite(String),
     SlackChannels,
