@@ -48,6 +48,41 @@ written() {
       -printf "$top/%P\t$2\t%s bytes\t%TT\n" 2>/dev/null
   done
 }
+# A program from before the folder is replaced, as an open terminal or a running agent is: it works in the small folder by
+# relative paths, adds a line and a database row on every look, and ends when it sees the file `stop`, which is made at the
+# home folder's path at the end. So it tells whether each side still sees what the other wrote.
+cat > "$here/before.py" <<'BEFORE'
+import os, sqlite3, sys, time
+os.chdir(sys.argv[1])
+db = sqlite3.connect("rows.sqlite3", isolation_level=None)
+db.execute("pragma journal_mode=wal"); db.execute("create table if not exists rows (n)")
+n = 0; was = ""; end = time.time() + 1800
+while time.time() < end and not os.path.exists("stop"):
+    n += 1
+    with open("lines", "a") as lines: lines.write("x\n")
+    db.execute("insert into rows values (?)", (n,))
+    at = os.getcwd()
+    now = at + (" (it can open that path)" if os.access(at, os.R_OK) else " (it cannot open that path)")
+    if now != was: print("works in", now, "from line", n, flush=True)
+    was = now
+    time.sleep(float(sys.argv[2]))
+print("saw the stop file" if os.path.exists("stop") else "never saw the stop file", "after", n, "lines", flush=True)
+os._exit(0)  # as a killed program: the database's log stays as it is
+BEFORE
+rm -f "$HOME/$mark.folder/stop" "$HOME/$mark.folder/lines" "$HOME/$mark.folder"/rows.sqlite3*
+python3 "$here/before.py" "$HOME/$mark.folder" "${CHECK_EVERY_S:-1}" > "$here/before.log" 2>&1 &
+program=$!
+program_ends() {
+  echo "a program from before the folder was replaced:"
+  if kill -0 "$program" 2>/dev/null; then echo "  was still running"; else echo "  had ended by itself"; fi
+  touch "$HOME/$mark.folder/stop"
+  sleep 3
+  kill -KILL "$program" 2>/dev/null && echo "  did not see a file made at the path within 3 s"
+  sed 's/^/  /' "$here/before.log"
+  echo "  at the path: $(wc -l < "$HOME/$mark.folder/lines") lines, $(python3 -c 'import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+print(db.execute("select count(*) from rows").fetchone()[0], "rows, database", db.execute("pragma integrity_check").fetchone()[0])' "$HOME/$mark.folder/rows.sqlite3" 2>&1 | tail -n 1)"
+}
 marks="0 5 20 40"
 began="$(date +%s)"
 write_marks() {
@@ -108,6 +143,7 @@ while [ "$good" -lt 5 ] && [ "$(date +%s)" -lt "$end" ]; do watch; done
 say
 set -- $homes
 if [ "$#" -gt 1 ]; then echo "the home folder was replaced $(($# - 1)) time(s)"; else echo "the home folder was not replaced while this ran"; fi
+program_ends
 echo "home folder: $(du -skx "$HOME" 2>/dev/null | cut -f 1)K, $(find "$HOME" -xdev 2>/dev/null | wc -l) entries"
 echo "early files:"
 under="${dir#"$HOME"/}"

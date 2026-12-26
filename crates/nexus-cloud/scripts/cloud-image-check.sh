@@ -20,7 +20,8 @@
 #                          may have been replaced a moment before, and the host needs some seconds to start again
 #   CLOUD_IMAGE_POLL_S     as in cloud-image.sh
 # The machine gets no environment, no secret and no session. boat stops it after 15 minutes should this script die
-# before its trap; the script itself never needs more than eight.
+# before its trap; the script itself never needs more than eight. With `sleep`, both
+# get the time asleep and ten minutes more.
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -95,7 +96,11 @@ watch() {
   done
   end=$(( $(date +%s) + grace + 60 ))
   until run_on "$machine" "test -f '$dir/result'" 30 >/dev/null 2>&1; do
-    [ "$(date +%s)" -lt "$end" ] || fail "the watch did not end"
+    if [ "$(date +%s)" -ge "$end" ]; then
+      # What it saw so far says where it stopped.
+      run_on "$machine" "cat '$dir/log'" 30 >&2 || say "its log could not be read either"
+      fail "the watch did not end"
+    fi
     sleep "$poll_s"
   done
   run_on "$machine" "cat '$dir/log'; verdict=\$(cat '$dir/result'); rm -rf '$dir'; exit \"\$verdict\"" 60 >&2 || fail "nexus-host does not answer on a machine from $CHECK_IMAGE"

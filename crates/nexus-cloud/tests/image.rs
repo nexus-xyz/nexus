@@ -466,6 +466,8 @@ async fn a_check_can_put_the_machine_to_sleep_and_watch_it_wake_and_still_delete
     for step in ["before the sleep", "right after the wake", "after the second watch"] {
         assert!(said.contains(step), "{step}: {said}");
     }
+    assert_eq!(said.matches("saw the stop file after").count(), 2, "{said}");
+    assert_eq!(said.matches("rows, database ok").count(), 2, "{said}");
     let calls = fake.calls();
     let stops = calls.iter().filter(|c| c.path.ends_with("/stop")).count();
     let wakes = calls.iter().filter(|c| c.path.ends_with("/resume")).count();
