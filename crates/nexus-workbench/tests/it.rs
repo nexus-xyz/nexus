@@ -16,6 +16,7 @@ mod claude_trust;
 mod claude_wake;
 mod code_control;
 mod codex_session;
+mod cut_before_read;
 #[cfg(unix)]
 mod device_link;
 mod dormant_sessions;

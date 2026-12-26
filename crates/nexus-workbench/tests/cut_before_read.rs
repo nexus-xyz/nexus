@@ -1,0 +1,213 @@
+//! Nexus stops while a message is on its way to the agent. The message is in the agent's input, and the agent has not
+//! read it. It must reach the agent after the restart, once, whatever stopped Nexus.
+//!
+//! The stand-ins read a `gated` line only when a file is there, so a test decides what the agent has, not a clock.
+
+use crate::support;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use nexus_workbench::event::{NoticeKind, SessionAgent, StoredEvent, ThreadStatus, TurnStatus, WbEvent};
+use nexus_workbench::store::Store;
+use nexus_workbench::{CONTINUE, Config, NewThread, Workbench};
+use support::*;
+
+/// How Nexus stops.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum End {
+    /// It is killed, or the computer loses power: the store stays as it is at that moment.
+    Death,
+    /// An ordinary stop: a quit, an update, a restart of the computer.
+    Stop,
+}
+
+/// Where the message is when Nexus stops.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum At {
+    /// In the agent's input.
+    Input,
+    /// With Codex, whose conversation is not open yet.
+    Opening,
+}
+
+struct Cut {
+    s: Setup,
+    id: String,
+    /// The workbench that was killed. Its agent still waits at the gate, and gets nothing more.
+    dead: Option<Workbench>,
+}
+
+fn resumes(config: Config) -> Config {
+    Config {
+        resume_cut_turns: true,
+        ..config
+    }
+}
+
+impl Cut {
+    async fn new(agent: SessionAgent, at: At, first: &str) -> Cut {
+        let s = setup_with("cut-before-read", bounded(), false, resumes);
+        let gate = match at {
+            At::Input => "FAKE_READ_GATE",
+            At::Opening => "FAKE_CODEX_THREAD_GATE",
+        };
+        let path = |name: &str| s.root.join(name).to_string_lossy().into_owned();
+        s.host.extra.lock().expect("extra").extend([
+            (gate.to_owned(), path("never")),
+            ("FAKE_READ_LOG".to_owned(), path("read-before")),
+        ]);
+        let new = NewThread {
+            agent,
+            ..new_root(&s.project, first)
+        };
+        let id = s.workbench.create_thread(new).await.expect("start").id;
+        Cut { s, id, dead: None }
+    }
+
+    /// Nexus stops by `end`, and starts again with agents that read at once.
+    async fn restart(&mut self, end: End) -> Workbench {
+        let root = &self.s.root;
+        let file = |dir: &PathBuf, end: &str| dir.join(format!("workbench.sqlite3{end}"));
+        let place = match end {
+            End::Stop => {
+                self.s.workbench.shutdown().await;
+                root.clone()
+            }
+            End::Death => {
+                let copy = root.join("after");
+                std::fs::create_dir_all(&copy).expect("folder");
+                for part in ["", "-wal"] {
+                    std::fs::copy(file(root, part), file(&copy, part)).expect("the store at that moment");
+                }
+                self.dead = Some(self.s.workbench.clone());
+                copy
+            }
+        };
+        let mut extra = self.s.host.extra.lock().expect("extra").clone();
+        extra.remove("FAKE_READ_GATE");
+        extra.remove("FAKE_CODEX_THREAD_GATE");
+        let log = root.join("read-after").to_string_lossy().into_owned();
+        extra.insert("FAKE_READ_LOG".into(), log);
+        *self.s.host.extra.lock().expect("extra") = extra;
+        let store = Store::open(&file(&place, "")).expect("store");
+        let config = resumes(Config {
+            scope: "gw|org".into(),
+            worktrees: Some(root.join("worktrees")),
+            shell: nexus_workbench::process::Shell::sh(),
+            ..Config::default()
+        });
+        Workbench::new(store, self.s.host.clone(), config).expect("start again")
+    }
+
+    /// How many messages with `words` the agents read, before the stop and after it.
+    fn read(&self, words: &str) -> [usize; 2] {
+        ["read-before", "read-after"].map(|name| {
+            let text = std::fs::read_to_string(self.s.root.join(name)).unwrap_or_default();
+            let given = |line: &&str| !line.contains("\"method\"") || line.contains("\"turn/start\"");
+            text.lines().filter(given).filter(|line| line.contains(words)).count()
+        })
+    }
+
+    async fn end(self, again: Workbench) {
+        again.shutdown().await;
+        if let Some(dead) = self.dead {
+            dead.shutdown().await;
+        }
+        let _ = std::fs::remove_dir_all(&self.s.root);
+    }
+}
+
+fn resumed(events: &[StoredEvent]) -> usize {
+    let kinds = events.iter().filter_map(|e| e.event.notice_kind());
+    kinds.filter(|kind| matches!(kind, NoticeKind::Resumed { .. })).count()
+}
+
+/// The log once `turns` turns ended and the session rests, or as it is after a while.
+async fn rests(workbench: &Workbench, id: &str, turns: usize) -> Vec<StoredEvent> {
+    for _ in 0..300 {
+        let events = workbench.events(id, 0).expect("events");
+        if turn_ends(&events).len() >= turns && thread(workbench, id).status == ThreadStatus::Idle {
+            return events;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    workbench.events(id, 0).expect("events")
+}
+
+/// The message that starts a turn. The agent has nothing to continue, so it gets the message, and no Continue.
+#[tokio::test]
+async fn a_message_the_agent_never_read_starts_its_turn_again() {
+    let cases = [
+        (SessionAgent::Claude, At::Input, End::Death),
+        (SessionAgent::Claude, At::Input, End::Stop),
+        (SessionAgent::Codex, At::Input, End::Death),
+        (SessionAgent::Codex, At::Input, End::Stop),
+        (SessionAgent::Codex, At::Opening, End::Death),
+        (SessionAgent::Codex, At::Opening, End::Stop),
+    ];
+    let runs = cases.map(|(agent, at, end)| async move {
+        let mut cut = Cut::new(agent, at, "gated hello").await;
+        let id = cut.id.clone();
+        cut.s
+            .wait_for_event(&id, |events| {
+                events.iter().any(|e| matches!(e.event, WbEvent::Session { .. }))
+            })
+            .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let again = cut.restart(end).await;
+        let events = rests(&again, &id, 2).await;
+        let found = (
+            turn_ends(&events),
+            resumed(&events),
+            cut.read("gated hello"),
+            cut.read(CONTINUE),
+        );
+        cut.end(again).await;
+        ((agent, at, end), found)
+    });
+    let whole = (vec![TurnStatus::Interrupted, TurnStatus::Completed], 1, [0, 1], [0, 0]);
+    let wrong: Vec<_> = futures::future::join_all(runs)
+        .await
+        .into_iter()
+        .filter(|(_, found)| *found != whole)
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A message for the turn that runs. The agent goes on with the turn, and then gets the message.
+#[tokio::test]
+async fn a_message_the_agent_never_read_in_its_turn_follows_the_turn() {
+    // Each is at work when Nexus stops.
+    let agents = [
+        (SessionAgent::Claude, "slow ticking"),
+        (SessionAgent::Codex, "slow subagent"),
+    ];
+    let cases = agents.map(|agent| [(agent, End::Death), (agent, End::Stop)]);
+    let runs = cases.into_iter().flatten().map(|((agent, first), end)| async move {
+        let mut cut = Cut::new(agent, At::Input, first).await;
+        let id = cut.id.clone();
+        let read = |events: &[StoredEvent]| events.iter().any(|e| matches!(e.event, WbEvent::Read { .. }));
+        cut.s.wait_for_event(&id, read).await;
+        cut.s.workbench.send(&id, "gated extra").await.expect("send");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let again = cut.restart(end).await;
+        let events = rests(&again, &id, 3).await;
+        let found = (
+            turn_ends(&events),
+            cut.read("slow"),
+            cut.read(CONTINUE),
+            cut.read("gated extra"),
+        );
+        cut.end(again).await;
+        ((agent, end), found)
+    });
+    let done = TurnStatus::Completed;
+    let whole = (vec![TurnStatus::Interrupted, done, done], [1, 0], [0, 1], [0, 1]);
+    let wrong: Vec<_> = futures::future::join_all(runs)
+        .await
+        .into_iter()
+        .filter(|(_, found)| *found != whole)
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

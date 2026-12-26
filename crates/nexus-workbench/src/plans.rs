@@ -859,7 +859,7 @@ fn window_label(minutes: Option<i64>) -> String {
 }
 
 /// Epoch milliseconds of an RFC 3339 time, as Anthropic writes them (`2026-10-21T20:09:59.868119+00:00`, `…Z`).
-fn rfc3339_ms(time: &str) -> Option<i64> {
+pub(crate) fn rfc3339_ms(time: &str) -> Option<i64> {
     let (date, clock) = time.split_once('T')?;
     let (clock, offset_minutes) = match clock.strip_suffix('Z') {
         Some(clock) => (clock, 0),

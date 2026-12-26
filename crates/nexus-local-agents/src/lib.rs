@@ -27,6 +27,7 @@ pub mod antigravity_permissions;
 pub mod claude_models;
 pub mod codex_models;
 mod codex_rollouts;
+pub use codex_rollouts::rollout;
 mod environment;
 pub mod grok;
 mod grok_models;
