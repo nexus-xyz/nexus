@@ -28,8 +28,6 @@ pub enum Kind {
     GithubSetup,
     PersonGithub,
     PlanSignIn(Provider),
-    /// A Claude login that Nexus keeps for its person.
-    PlanLoginAnthropic,
     /// A ChatGPT login that Nexus keeps for its person. A machine gets an access token only.
     PlanLoginOpenai,
     HostSocket,
@@ -40,14 +38,13 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 12] = [
         Self::MachineKey,
         Self::AgentSession,
         Self::AgentTools,
         Self::GithubSetup,
         Self::PersonGithub,
         Self::PlanSignIn(Provider::Anthropic),
-        Self::PlanLoginAnthropic,
         Self::PlanLoginOpenai,
         Self::HostSocket,
         Self::AgentLink,
@@ -68,7 +65,6 @@ impl Kind {
             Self::GithubSetup => "github-setup",
             Self::PersonGithub => "person-github",
             Self::PlanSignIn(Provider::Anthropic) => "plan-sign-in-anthropic",
-            Self::PlanLoginAnthropic => "plan-login-anthropic",
             Self::PlanLoginOpenai => "plan-login-openai",
             Self::HostSocket => "host-socket",
             Self::AgentLink => "agent-link",
@@ -86,7 +82,6 @@ impl Kind {
             Self::GithubSetup => &github_setup::GithubSetup,
             Self::PersonGithub => &person_github::PersonGithub,
             Self::PlanSignIn(Provider::Anthropic) => &plan_sign_in::Anthropic,
-            Self::PlanLoginAnthropic => &plan_login::Anthropic,
             Self::PlanLoginOpenai => &plan_login::Openai,
             Self::HostSocket => &host_socket::HostSocket,
             Self::AgentLink => &agent_link::AgentLink,

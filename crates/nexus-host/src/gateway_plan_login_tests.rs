@@ -1,5 +1,5 @@
-//! A plan launch on a cloud machine whose session names a login that its person connected to Nexus. The Gateway and
-//! the agent are fakes, and each token is a fixture.
+//! A plan launch on a cloud machine whose session runs on its person's plan login: ChatGPT's from Nexus, and Claude's
+//! from the person's own app. The Gateway, the app and the agent are fakes, and each token is a fixture.
 
 use std::sync::Mutex;
 
@@ -46,23 +46,47 @@ fn on_login(dir: &Path, yes: bool) {
 }
 
 fn login() -> Value {
-    json!({ "maker": "claude", "token": "fixture-plan", "version": "v1" })
+    json!({ "maker": "chatgpt", "token": "fixture-plan", "version": "v1", "accountId": "acct_1" })
 }
 
-/// The agent starts on the login at once, with the machine's own key as the proof, and nothing writes the token down.
+fn codex(gateway: &str, dir: &Path) -> LaunchRequest {
+    LaunchRequest {
+        agent: SessionAgent::Codex,
+        ..request(gateway, dir, Via::Subscription)
+    }
+}
+
+const CLAUDE: &str = "sk-ant-oat01-fixture-plan-fixture-plan";
+
+/// The person's app gives their Claude login, sealed to the machine's key.
+fn app_gives(host: &HeadlessHost) {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+    let asked = host.plan_key().expect("a key");
+    let key = B64.decode(asked["key"].as_str().expect("key")).expect("base64url");
+    let machine = asked["machine"].as_str().expect("machine");
+    let sealed = nexus_client::e2e::seal_plan_login(machine, &key.try_into().expect("32 bytes"), CLAUDE.as_bytes())
+        .expect("sealed");
+    host.take_plan_login(&json!({ "sealed": B64.encode(sealed) }))
+        .expect("taken");
+}
+
+/// Claude starts on what the person's app gave, while the start waits for it. Nexus is asked for nothing, and nothing
+/// writes the token down.
 #[tokio::test]
-async fn a_named_login_starts_claude_on_it() {
-    let (dir, host, gateway, asked) = machine(200, login()).await;
-    let launch = tokio::time::timeout(SOON, host.launch(request(&gateway, dir.path(), Via::Subscription)))
-        .await
-        .expect("waited for a sign-in")
-        .expect("launched");
-    assert_eq!(launch.spawn.env.get(TOKEN).map(String::as_str), Some("fixture-plan"));
+async fn claude_starts_on_the_login_the_persons_app_gives() {
+    let (dir, mut host, gateway, asked) = machine(200, login()).await;
+    Arc::get_mut(&mut host).expect("one host").plan_sign_in_wait = SOON;
+    let start = host.launch(request(&gateway, dir.path(), Via::Subscription));
+    let (launch, ()) = tokio::join!(start, async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        app_gives(&host);
+    });
+    let launch = launch.expect("launched");
+    assert_eq!(launch.spawn.env.get(TOKEN).map(String::as_str), Some(CLAUDE));
     assert!(launch.spawn.args.iter().all(|arg| !arg.contains("fixture-plan")));
     assert!(!format!("{launch:?}").contains("fixture-plan"));
-    let asked = asked.lock().expect("asked").clone();
-    assert_eq!(asked.len(), 1);
-    assert!(asked[0].contains("Bearer nx_test"), "{}", asked[0]);
+    assert!(asked.lock().expect("asked").is_empty());
     for file in files_in(dir.path()) {
         let text = std::fs::read(&file).unwrap_or_default();
         assert!(
@@ -71,6 +95,30 @@ async fn a_named_login_starts_claude_on_it() {
             file.display()
         );
     }
+
+    // Anthropic refuses it: the session says what to do, and the next start waits for an app again.
+    assert_eq!(host.plan_login_refused("t", "API Error: 500"), None);
+    assert_eq!(host.plan_key().expect("a key")["wanted"], false);
+    let said = host
+        .plan_login_refused("t", "OAuth token has expired · Please run /login")
+        .expect("the session says it");
+    assert!(said.contains("Connect it again"), "{said}");
+    assert_eq!(host.plan_key().expect("a key")["wanted"], true);
+}
+
+/// None of the person's apps is open: the start stops and says so. No sign-in on the machine takes its place.
+#[tokio::test]
+async fn claude_without_an_open_app_stops_and_takes_no_other_login() {
+    let (dir, host, gateway, _) = machine(200, login()).await;
+    nexus_client::config::write_private(
+        &dir.path().join("agent.env"),
+        format!("{TOKEN}=fixture-other\n").as_bytes(),
+    )
+    .expect("agent.env");
+    let Err(refused) = host.launch(request(&gateway, dir.path(), Via::Subscription)).await else {
+        panic!("started on another login");
+    };
+    assert!(refused.contains(crate::plan_from_app::NO_APP), "{refused}");
 }
 
 fn files_in(dir: &Path) -> Vec<PathBuf> {
@@ -85,28 +133,12 @@ fn files_in(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Nexus says no: the start stops in its words, and the sign-in that is on the machine is not used in its place.
-#[tokio::test]
-async fn a_refusal_stops_the_start_and_takes_no_other_login() {
-    let body = json!({ "error": { "message": "This Claude login ended", "code": "plan_login_reconnect" } });
-    let (dir, host, gateway, _) = machine(409, body).await;
-    nexus_client::config::write_private(
-        &dir.path().join("agent.env"),
-        format!("{TOKEN}=fixture-other\n").as_bytes(),
-    )
-    .expect("agent.env");
-    let Err(refused) = host.launch(request(&gateway, dir.path(), Via::Subscription)).await else {
-        panic!("started on another login");
-    };
-    assert!(refused.contains("This Claude login ended"), "{refused}");
-}
-
 /// Nexus gives no answer: the host asks once more, then the start stops in plain words. The next one that works starts.
 #[tokio::test]
 async fn no_answer_from_nexus_stops_the_start_in_plain_words() {
     let body = json!({ "error": { "message": "upstream connect error", "code": "bad_gateway" } });
     let (dir, host, gateway, asked) = machine(502, body).await;
-    let Err(refused) = host.launch(request(&gateway, dir.path(), Via::Subscription)).await else {
+    let Err(refused) = host.launch(codex(&gateway, dir.path())).await else {
         panic!("started without an answer");
     };
     assert!(refused.contains(crate::plan_login::UNREACHABLE), "{refused}");
@@ -114,33 +146,11 @@ async fn no_answer_from_nexus_stops_the_start_in_plain_words() {
     assert!(asked.lock().expect("asked").len() >= 2, "it asked once more");
 }
 
-/// A machine that runs on another key than its own gets no login: it starts as it did before.
-#[tokio::test]
-async fn a_machine_on_another_key_starts_as_before() {
-    let body = json!({ "error": { "message": "not this machine", "code": "not_machine_token" } });
-    let (dir, host, gateway, _) = machine(403, body).await;
-    nexus_client::config::write_private(
-        &dir.path().join("agent.env"),
-        format!("{TOKEN}=fixture-own\n").as_bytes(),
-    )
-    .expect("agent.env");
-    let launch = host
-        .launch(request(&gateway, dir.path(), Via::Subscription))
-        .await
-        .expect("launched");
-    assert_eq!(launch.spawn.env.get(TOKEN).map(String::as_str), Some("fixture-own"));
-}
-
 /// Codex starts behind `codex-login`, which asks for the token itself: the launch holds none.
 #[tokio::test]
 async fn a_named_login_puts_codex_behind_its_sign_in() {
-    let body = json!({ "maker": "chatgpt", "token": "fixture-plan", "version": "v1", "accountId": "acct_1" });
-    let (dir, host, gateway, _) = machine(200, body).await;
-    let codex = LaunchRequest {
-        agent: SessionAgent::Codex,
-        ..request(&gateway, dir.path(), Via::Subscription)
-    };
-    let launch = tokio::time::timeout(SOON, host.launch(codex))
+    let (dir, host, gateway, _) = machine(200, login()).await;
+    let launch = tokio::time::timeout(SOON, host.launch(codex(&gateway, dir.path())))
         .await
         .expect("waited for a sign-in")
         .expect("launched");
@@ -159,13 +169,10 @@ async fn a_named_login_puts_codex_behind_its_sign_in() {
 /// A login of the other maker is not this agent's: Codex signs in on the machine, as before, and never holds it.
 #[tokio::test]
 async fn codex_does_not_get_a_claude_login() {
-    let (dir, mut host, gateway, _) = machine(200, login()).await;
+    let claude = json!({ "maker": "claude", "token": "fixture-plan", "version": "v1" });
+    let (dir, mut host, gateway, _) = machine(200, claude).await;
     Arc::get_mut(&mut host).expect("one host").device_sign_in_wait = Duration::from_millis(300);
-    let codex = LaunchRequest {
-        agent: SessionAgent::Codex,
-        ..request(&gateway, dir.path(), Via::Subscription)
-    };
-    let Err(refused) = host.launch(codex).await else {
+    let Err(refused) = host.launch(codex(&gateway, dir.path())).await else {
         panic!("started on another maker's login");
     };
     assert!(refused.contains("not signed in"), "{refused}");
@@ -194,28 +201,6 @@ async fn only_the_persons_own_plan_asks() {
     assert!(asked.lock().expect("asked").is_empty());
 }
 
-/// Anthropic refuses the token during a turn: Nexus hears which token it was, and the session says what to do.
-#[tokio::test]
-async fn a_login_refused_in_a_turn_is_reported() {
-    let (dir, host, gateway, asked) = machine(200, login()).await;
-    host.launch(request(&gateway, dir.path(), Via::Subscription))
-        .await
-        .expect("launched");
-    assert_eq!(host.plan_login_refused("t", "API Error: 500"), None);
-    let said = host
-        .plan_login_refused("t", "OAuth token has expired · Please run /login")
-        .expect("the session says it");
-    assert!(said.contains("try it again or connect it again"), "{said}");
-    tokio::time::timeout(SOON, async {
-        while asked.lock().expect("asked").len() < 2 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("Nexus did not hear of it");
-    assert!(asked.lock().expect("asked")[1].contains(r#"{"refused":"v1"}"#));
-}
-
 /// While plan logins are off Nexus marks no machine. The host then asks for no login and keeps none, even from a Nexus
 /// that would give one, and starts or refuses on the machine's own sign-in as it always did.
 #[tokio::test]
@@ -233,6 +218,8 @@ async fn an_unmarked_machine_asks_for_no_login_and_keeps_none() {
         };
         assert!(!refused.contains(crate::plan_login::UNREACHABLE), "{refused}");
         assert!(!host.plan_logins.has(agent));
+        assert!(host.plan_key().is_err(), "it has no key for an app");
+        assert!(host.take_plan_login(&json!({ "sealed": "AAAA" })).is_err());
         assert_eq!(host.plan_login_refused("t", "Not logged in · Please run /login"), None);
         assert!(asked.lock().expect("asked").is_empty());
     }
@@ -250,4 +237,27 @@ async fn an_unmarked_machine_asks_for_no_login_and_keeps_none() {
         .expect("launched");
     assert_eq!(launch.spawn.env.get(TOKEN).map(String::as_str), Some("fixture-own"));
     assert!(asked.lock().expect("asked").is_empty());
+}
+
+/// Nexus says no: the start stops in its words.
+#[tokio::test]
+async fn a_refusal_stops_the_start_in_nexus_words() {
+    let body = json!({ "error": { "message": "This ChatGPT login ended", "code": "plan_login_reconnect" } });
+    let (dir, host, gateway, _) = machine(409, body).await;
+    let Err(refused) = host.launch(codex(&gateway, dir.path())).await else {
+        panic!("started on another login");
+    };
+    assert!(refused.contains("This ChatGPT login ended"), "{refused}");
+}
+
+/// A machine that runs on another key than its own gets no login: Codex signs in on the machine, as before.
+#[tokio::test]
+async fn a_machine_on_another_key_starts_as_before() {
+    let body = json!({ "error": { "message": "not this machine", "code": "not_machine_token" } });
+    let (dir, mut host, gateway, _) = machine(403, body).await;
+    Arc::get_mut(&mut host).expect("one host").device_sign_in_wait = Duration::from_millis(300);
+    let Err(refused) = host.launch(codex(&gateway, dir.path())).await else {
+        panic!("started signed out");
+    };
+    assert!(refused.contains("not signed in"), "{refused}");
 }

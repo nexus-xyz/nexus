@@ -1,21 +1,21 @@
 use super::*;
 
 fn answer() -> Value {
-    json!({ "maker": "claude", "token": "fixture-token", "version": "v1" })
+    json!({ "maker": "chatgpt", "token": "fixture-token", "version": "v1", "accountId": "acct_1" })
 }
 
 #[test]
 fn an_answer_is_read_for_its_own_maker_only() {
-    let login = read(answer(), "claude").expect("read").expect("a login");
+    let login = read(answer(), "chatgpt").expect("read").expect("a login");
     assert_eq!((login.token.as_str(), login.version.as_str()), ("fixture-token", "v1"));
     assert!(!format!("{login:?}").contains("fixture-token"));
-    assert_eq!(read(answer(), "chatgpt"), Ok(None));
+    assert_eq!(read(answer(), "claude"), Ok(None));
 }
 
 /// Codex takes the workspace beside the token: without it, the sign-in would fail inside Codex.
 #[test]
 fn a_chatgpt_answer_names_its_account() {
-    let mut chatgpt = json!({ "maker": "chatgpt", "token": "fixture-token", "version": "v1", "accountId": "acct_1" });
+    let mut chatgpt = answer();
     let login = read(chatgpt.clone(), "chatgpt").expect("read").expect("a login");
     assert_eq!(login.account_id.as_deref(), Some("acct_1"));
     chatgpt["accountId"] = Value::Null;
@@ -26,11 +26,11 @@ fn a_chatgpt_answer_names_its_account() {
 #[test]
 fn an_answer_it_cannot_read_is_an_error_with_no_token() {
     for wrong in [
-        json!({ "maker": "claude", "token": "fixture-token" }),
-        json!({ "maker": "claude", "token": { "fixture-token": 1 }, "version": "v1" }),
-        json!({ "maker": "claude", "token": "", "version": "v1" }),
+        json!({ "maker": "chatgpt", "accountId": "acct_1", "token": "fixture-token" }),
+        json!({ "maker": "chatgpt", "accountId": "acct_1", "token": { "fixture-token": 1 }, "version": "v1" }),
+        json!({ "maker": "chatgpt", "accountId": "acct_1", "token": "", "version": "v1" }),
     ] {
-        let why = read(wrong, "claude").expect_err("not a login");
+        let why = read(wrong, "chatgpt").expect_err("not a login");
         assert!(!why.contains("fixture-token"), "{why}");
     }
 }
@@ -39,8 +39,7 @@ fn an_answer_it_cannot_read_is_an_error_with_no_token() {
 #[test]
 fn a_refused_login_is_named_by_its_session() {
     let given = Given::default();
-    let login = read(answer(), "claude").expect("read");
-    given.started("on-login", SessionAgent::Claude, login.as_ref());
+    given.started("on-login", SessionAgent::Claude, Some("v1".into()));
     given.started("on-none", SessionAgent::Claude, None);
     let refused = |thread, error| given.refused(thread, error).map(|(_, version)| version);
     assert_eq!(

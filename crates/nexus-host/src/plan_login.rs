@@ -1,5 +1,6 @@
-//! The plan login of a cloud machine's session. A person connects their own plan to Nexus once, and Nexus keeps it for
-//! them. The session names the login it runs on, and the host asks Nexus for it at each start of the agent, with the
+//! The ChatGPT login of a cloud machine's session. A person connects their own plan to Nexus once, and Nexus keeps it for
+//! them. A Claude login never comes this way: the person's own app gives it ([`crate::plan_from_app`]). The session names
+//! the login it runs on, and the host asks Nexus for it at each start of the agent, with the
 //! machine's own Nexus key:
 //!
 //! `POST /v1/cloud/machines/{machineId}/plan-login` with `{}`, or `{ "refused": version }` for a token that the plan's
@@ -59,7 +60,6 @@ impl std::fmt::Debug for PlanLogin {
 /// The maker whose plan `agent` runs on, as Nexus names it. None: the agent takes no login from Nexus.
 fn maker_of(agent: SessionAgent) -> Option<&'static str> {
     match agent {
-        SessionAgent::Claude => Some("claude"),
         SessionAgent::Codex => Some("chatgpt"),
         _ => None,
     }
@@ -149,11 +149,11 @@ impl Given {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Records how the session's agent starts now: on `login`, or on none.
-    pub fn started(&self, thread: &str, agent: SessionAgent, login: Option<&PlanLogin>) {
-        match login {
-            Some(login) => {
-                self.all().insert(thread.into(), (agent, login.version.clone()));
+    /// Records how the session's agent starts now: on the token that `version` names, or on none.
+    pub fn started(&self, thread: &str, agent: SessionAgent, version: Option<String>) {
+        match version {
+            Some(version) => {
+                self.all().insert(thread.into(), (agent, version));
             }
             None => {
                 self.all().remove(thread);
@@ -161,7 +161,7 @@ impl Given {
         }
     }
 
-    /// Whether Nexus gave this machine a login for `agent` before.
+    /// Whether this run of the host had a login for `agent` before.
     pub fn has(&self, agent: SessionAgent) -> bool {
         self.all().values().any(|(given, _)| *given == agent)
     }
@@ -184,8 +184,8 @@ fn reads_refused(error: &str) -> bool {
 /// What the session says once its login was refused.
 pub fn ended(agent: SessionAgent) -> String {
     format!(
-        "The plan login of this {} session was refused. In Nexus's settings, try it again or connect it again. Then send \
-         your message again. Nexus did not use another login and did not change who pays.",
+        "The plan login of this {} session was refused. Connect it again in Nexus's settings, then send your message \
+         again. Nexus did not use another login and did not change who pays.",
         nexus_workbench::driver::label(agent)
     )
 }

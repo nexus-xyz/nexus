@@ -58,6 +58,7 @@ mod owner_key;
 mod person_sandbox;
 pub mod personal_files;
 mod plan_accounts;
+pub mod plan_from_app;
 pub mod plan_login;
 mod project_memory;
 pub mod project_secrets;
