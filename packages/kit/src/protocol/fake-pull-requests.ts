@@ -1,6 +1,6 @@
 // The `pullRequests` operations of the fake server, as the Rust fake's (crates/nexus-protocol-fake/src/pull_requests.rs).
 // Its code host has every pull request that is linked to a session: an open one with a check that passed and one review
-// thread, which a squash merges.
+// thread, which a squash merges. Its watch looks after every call.
 import type { Json, JsonObject } from "./conformance";
 import { Refusal } from "./fake-refusal";
 
@@ -26,6 +26,7 @@ const comments = (author: string, prefix: string, bodies: string[]): JsonObject[
 
 export class FakeCodeHost {
   private readonly pulls = new Map<string, OnHost>();
+  private readonly asked = new Map<string, JsonObject>();
 
   page({ pullRequests }: { pullRequests: string[] }, url: Json | undefined): JsonObject {
     const named = this.linked(pullRequests, url ?? pullRequests.at(-1));
@@ -105,6 +106,44 @@ export class FakeCodeHost {
     return {};
   }
 
+  /** Every session with a pull request, as the watch tells it. */
+  watched(sessions: Map<string, { pullRequests: string[] }>): Map<string, JsonObject> {
+    const linked = [...sessions].filter(([, { pullRequests }]) => pullRequests.length > 0);
+    return new Map(linked.map(([id, session]) => [id, this.watchedOne(id, session)]));
+  }
+
+  changeWatch(id: string, session: { pullRequests: string[] }, change: JsonObject): JsonObject {
+    const asked = this.asked.get(id) ?? { byAgent: false, byPerson: false, tellsAgent: false };
+    switch (change.kind) {
+      case "person":
+        this.asked.set(id, { ...asked, byPerson: change.on === true });
+        break;
+      case "stopAgent":
+        this.asked.set(id, { ...asked, byAgent: false });
+        break;
+      case "tellAgent":
+        this.asked.set(id, { ...asked, tellsAgent: change.on === true });
+        break;
+      case "seen":
+        break;
+      default:
+        throw new Refusal("invalid_request", `There is no change ${String(change.kind)}.`);
+    }
+    return this.watchedOne(id, session);
+  }
+
+  private watchedOne(id: string, { pullRequests }: { pullRequests: string[] }): JsonObject {
+    const pulls = [...pullRequests].reverse().map((url) => this.page({ pullRequests }, url).pullRequest as JsonObject);
+    return {
+      session: id,
+      pullRequests: pulls,
+      ...(pulls[0] && { shown: pulls[0].url }),
+      watching: pulls.some((pull) => pull.state === "open"),
+      needsYou: false,
+      asked: this.asked.get(id) ?? { byAgent: false, byPerson: false, tellsAgent: false },
+    };
+  }
+
   private linked(pullRequests: string[], url: Json | undefined): string {
     const named = pullRequests.find((linked) => linked === url);
     if (named) return named;
@@ -116,4 +155,26 @@ export class FakeCodeHost {
     this.pulls.set(url, now);
     return now;
   }
+}
+
+/** What a watch that sent `before` sends `now`: the sessions that changed, then each merge as news. */
+export function watchPushes(
+  before: Map<string, JsonObject>,
+  now: Map<string, JsonObject>,
+): { event: string; payload: JsonObject }[] {
+  const sessions = [...now].filter(([id, row]) => JSON.stringify(before.get(id)) !== JSON.stringify(row));
+  const removed = [...before.keys()].filter((id) => !now.has(id));
+  if (sessions.length === 0 && removed.length === 0) return [];
+  const pulls = (row: JsonObject | undefined, state: string) =>
+    ((row?.pullRequests ?? []) as JsonObject[]).filter((pull) => pull.state === state).map((pull) => String(pull.url));
+  const merges = sessions.flatMap(([id, row]) => {
+    const open = pulls(before.get(id), "open");
+    const merged = pulls(row, "merged").filter((url) => open.includes(url));
+    return merged.map((url) => ({ session: id, url, news: [{ kind: "merged" }], agentTold: false }));
+  });
+  const payload = { reset: false, more: false, sessions: sessions.map(([, row]) => row), removed };
+  return [
+    { event: "pullRequestsChanged", payload },
+    ...merges.map((news) => ({ event: "pullRequestNews", payload: news })),
+  ];
 }

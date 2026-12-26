@@ -28,6 +28,12 @@ struct Asked {
     deletes: Option<String>,
 }
 
+impl Asked {
+    fn is_proposal(&self, id: &str) -> bool {
+        self.request["id"] == id && self.request["kind"] == "customAgent"
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Asks {
     requests: Vec<Asked>,
@@ -41,6 +47,15 @@ impl Asks {
 
     pub(crate) fn actions(&self) -> Value {
         self.undoable.iter().map(|kept| kept.action.clone()).collect()
+    }
+
+    /// Whether the agent's proposal of a custom agent with this id waits.
+    pub(crate) fn proposes(&self, request: &str) -> bool {
+        self.requests.iter().any(|asked| asked.is_proposal(request))
+    }
+
+    pub(crate) fn proposal_ends(&mut self, request: &str) {
+        self.requests.retain(|asked| !asked.is_proposal(request));
     }
 }
 

@@ -78,12 +78,15 @@ impl Linked {
         (id, client)
     }
 
+    /// Waits for a turn after `previous`, on an agent whose process runs. The turn starts a moment before the process, and
+    /// a test that ends the turn in that moment leaves a session that takes no message yet.
     async fn next_turn(&self, id: &str, previous: Option<&str>) {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if self.wb.live(id).is_some_and(|live| {
                     let state = live.state();
                     state.grant.is_some()
+                        && state.spawned
                         && state
                             .turns
                             .front()

@@ -19,7 +19,11 @@ use nexus_pull_requests::pull_request::PullRequestStatus;
 use super::calls::{Answer, Client, args, failed, ok, read};
 use super::workspace::refused;
 
-pub(super) const COMMANDS: &[&str] = &[ops::ChangePullRequest::INFO.name, ops::MergePullRequest::INFO.name];
+pub(super) const COMMANDS: &[&str] = &[
+    ops::ChangePullRequest::INFO.name,
+    ops::MergePullRequest::INFO.name,
+    ops::ChangePullRequestWatch::INFO.name,
+];
 
 fn not_linked() -> ErrorObject {
     ErrorObject::new("pull_request_not_found", "The session has no such pull request linked.").with_param("url")
@@ -59,7 +63,7 @@ fn said(text: &str) -> Option<String> {
 }
 
 /// What a read of the host says of a pull request. `required`: the checks a merge needs, by name.
-fn facts(status: PullRequestStatus, required: &[String]) -> PullRequestFacts {
+pub(super) fn facts(status: PullRequestStatus, required: &[String]) -> PullRequestFacts {
     let state = match status.state.as_str() {
         "MERGED" => PullRequestState::Merged,
         "CLOSED" => PullRequestState::Closed,
@@ -224,6 +228,23 @@ impl Client {
     }
 
     pub(super) async fn change_pull_request(&self, call: Call) -> Answer {
+        if call.call == ops::ChangePullRequestWatch::INFO.name {
+            return self.change_pull_request_watch(call).await;
+        }
+        let session = call
+            .args
+            .get("session")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let answer = self.write_pull_request(call).await;
+        let watch = self.server.local.as_ref().and_then(|host| host.pull_watch());
+        if let (Ok(_), Some(session), Some(watch)) = (&answer, session, watch) {
+            watch.read_again(&session);
+        }
+        answer
+    }
+
+    async fn write_pull_request(&self, call: Call) -> Answer {
         if call.call == ops::MergePullRequest::INFO.name {
             let MergePullRequestArgs {
                 session,

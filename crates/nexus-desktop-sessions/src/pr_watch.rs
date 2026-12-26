@@ -287,6 +287,11 @@ impl Shell for GpuiShell {
         }
     }
 
+    /// This app sends the news of its own watch and nobody else does, so no key is needed.
+    fn queue_once(&self, thread_id: &str, text: &str, _key: &str) -> Changed {
+        self.queue(thread_id, text)
+    }
+
     /// A machine session's branches are read on its machine (`wb_pushed_branches`), which a sleeping cloud machine
     /// does not wake for (`machines/pull_sessions.rs`).
     fn pushed_branches(&self, thread_id: &str) -> nexus_pull_requests::watch::Branches {

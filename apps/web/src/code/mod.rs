@@ -347,6 +347,7 @@ impl CodeSession {
                 key: key.unwrap_or_default().to_owned(),
                 text: text.clone().into(),
                 held: false,
+                resumes: false,
                 error: None,
             }
         });

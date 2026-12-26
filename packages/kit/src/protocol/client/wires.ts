@@ -148,6 +148,12 @@ export class FakeClock implements Runtime {
     return this.#timers.size;
   }
 
+  /** The computer sleeps for `ms`: the timers that ended meanwhile fire only now. */
+  async sleepThrough(ms: number, settle: () => Promise<void>): Promise<void> {
+    this.#now += ms;
+    await this.advance(0, settle);
+  }
+
   /** Moves on by `ms`, and lets the client finish after each timer. */
   async advance(ms: number, settle: () => Promise<void>): Promise<void> {
     const end = this.#now + ms;

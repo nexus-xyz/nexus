@@ -39,7 +39,7 @@ pub fn store_changes() -> Option<(RecommendedWatcher, UnboundedReceiver<()>)> {
 
 /// A signal when approvals change in the registry.
 pub fn local_acp_profile_changes() -> Option<(RecommendedWatcher, UnboundedReceiver<()>)> {
-    sqlite_changes(&crate::local_acp::existing_profile_database().ok()?)
+    sqlite_changes(&crate::local_acp::registry().existing_profile_database().ok()?)
 }
 
 fn sqlite_changes(path: &std::path::Path) -> Option<(RecommendedWatcher, UnboundedReceiver<()>)> {

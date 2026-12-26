@@ -389,12 +389,17 @@ impl Workbench {
             eprintln!("nexus-workbench: inbox steers: {error}");
         }
         self.expire_inbox();
+        self.poke_waiting_inboxes();
+        self.settle_all_result_notes();
+    }
+
+    /// Every session with a message or a subscribed result waiting gets it.
+    pub(crate) fn poke_waiting_inboxes(&self) {
         match self.reader().inbox_recipients() {
             Ok(ids) => ids.iter().for_each(|id| self.poke_inbox(id)),
             Err(error) => eprintln!("nexus-workbench: inbox: {error}"),
         }
         self.resume_peer_results();
-        self.settle_all_result_notes();
     }
 
     /// The pump, under the session's message gate. The ids it delivered.
@@ -484,7 +489,7 @@ impl Workbench {
                 let state = live.state();
                 state.idle() && !state.settling_turn && !state.steered_notices.holds()
             }
-            None => record.summary.status != ThreadStatus::Starting,
+            None => record.summary.status != ThreadStatus::Starting && !crate::work_owner::waits(self, thread_id),
         })
     }
 

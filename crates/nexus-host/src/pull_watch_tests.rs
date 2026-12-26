@@ -9,26 +9,11 @@ const PULL: &str = "https://github.com/example/repo/pull/42";
 /// An open pull request, as `gh pr view` prints it.
 const OPEN: &str = r#"printf '%s' '{"number":42,"title":"Sample","url":"https://github.com/example/repo/pull/42","state":"OPEN","isDraft":false,"statusCheckRollup":[]}'"#;
 
-/// The app's settings, kept in memory.
-struct Kept(Mutex<Settings>);
-
-impl WatchSettings for Kept {
-    fn load(&self) -> Settings {
-        lock(&self.0).clone()
-    }
-
-    fn update(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<Settings, String> {
-        let mut settings = lock(&self.0);
-        change(&mut settings);
-        Ok(settings.clone())
-    }
-}
-
 /// The service's watch over one idle session in a shared folder, with a stand-in `gh` that runs `script`.
 struct Fixture {
     pulls: Arc<PullRequests>,
     hub: Hub,
-    settings: Arc<Kept>,
+    settings: SettingsFile,
     calls: std::path::PathBuf,
     _dir: tempfile::TempDir,
 }
@@ -65,10 +50,14 @@ impl Fixture {
         let host = server.local.clone().expect("the app's service");
         let workbench = Workbench::new(store, host, Config::default()).expect("workbench");
         let hub = Hub::new();
-        let settings = Arc::new(Kept(Mutex::new(Settings {
-            watch_pull_requests: Some(true),
-            ..Settings::default()
-        })));
+        let settings = SettingsFile {
+            path: dir.path().join("settings.json"),
+        };
+        let watches = settings.change(|settings| {
+            settings.watch_pull_requests = Some(true);
+            Ok(())
+        });
+        watches.expect("saved settings");
         let path = dir.path().to_string_lossy().into_owned();
         let pulls = PullRequests::start(workbench, hub.clone(), settings.clone(), move || {
             format!("{path}:/usr/bin:/bin")

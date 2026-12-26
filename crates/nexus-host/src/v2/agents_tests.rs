@@ -5,19 +5,25 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::channel::{
+    mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
+    oneshot,
+};
+use futures::future::BoxFuture;
+use nexus_client::local_agents::install::Failure;
 use nexus_client::local_agents::{self, LocalAgent};
 use nexus_desktop_core::settings::Settings;
+use nexus_desktop_core::settings_file::SettingsFile;
+use nexus_protocol::agent_installs::InstallKind;
 use nexus_protocol::conformance::{AsyncTarget, Received};
 use nexus_workbench::agent_login::{Command, Event, Runner};
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plans::{Limit, NoReading, PlanUsage, ResetOutcome, Resets};
 use serde_json::{Value, json};
 
-use super::agents::{Agents, Ask, Login, Programs, Reading};
+use super::agents::{Agents, Ask, Login, Programs, Reading, Update};
 use super::conformance_tests::{Host, on_a_still_clock};
 use super::watch_tests::{call, frame, made};
-use crate::pull_watch::WatchSettings;
 use crate::server::{Peer, Server};
 
 fn local(agent: SessionAgent, login: Option<local_agents::Login>) -> LocalAgent {
@@ -37,6 +43,7 @@ fn missing(agent: SessionAgent) -> Reading {
     Reading {
         local: local(agent, None),
         plans: Vec::new(),
+        update: None,
     }
 }
 
@@ -66,9 +73,25 @@ pub(super) struct Started {
     pub(super) told: UnboundedReceiver<Command>,
 }
 
+/// An installer that this host started.
+pub(super) struct Installs {
+    pub(super) agent: SessionAgent,
+    pub(super) kind: InstallKind,
+    pub(super) said: Arc<dyn Fn(&str) + Send + Sync>,
+    pub(super) ends: oneshot::Sender<Result<(), Failure>>,
+}
+
 #[derive(Default)]
 pub(super) struct Played {
-    missing: bool,
+    pub(super) missing: bool,
+    /// The version that is here, when it is not 2.1.0.
+    pub(super) version: Option<String>,
+    /// How the agents that are here are updated, and their newest version.
+    pub(super) update: Option<Update>,
+    pub(super) latest: Option<String>,
+    pub(super) installers: Vec<Installs>,
+    /// Claude Code is here too, on its plan.
+    pub(super) claude: bool,
     plans: Vec<PlanUsage>,
     asked: Vec<Ask>,
     pub(super) folder: Option<PathBuf>,
@@ -82,36 +105,54 @@ pub(super) struct Played {
     pub(super) reset: Option<Result<ResetOutcome, String>>,
 }
 
-/// The person's settings, in memory.
-#[derive(Default)]
-pub(super) struct Kept(pub(super) Mutex<Settings>);
+/// The person's settings, in a file of this test.
+pub(super) struct Kept {
+    file: SettingsFile,
+    _folder: tempfile::TempDir,
+}
 
-impl WatchSettings for Kept {
-    fn load(&self) -> Settings {
-        self.0.lock().expect("settings").clone()
-    }
-
-    fn update(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<Settings, String> {
-        let mut settings = self.0.lock().expect("settings");
-        change(&mut settings);
-        Ok(settings.clone())
+impl Default for Kept {
+    fn default() -> Kept {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("settings.json");
+        Kept {
+            file: SettingsFile { path },
+            _folder: folder,
+        }
     }
 }
 
-/// What Codex answers next, and what it was asked. No other agent is here.
+impl Kept {
+    /// The settings as another app reads them now.
+    pub(super) fn load(&self) -> Settings {
+        self.file.load()
+    }
+}
+
+/// What Codex answers next, and what it was asked. No other agent is here, unless `claude` says so.
 #[derive(Clone, Default)]
 pub(super) struct Codex(pub(super) Arc<Mutex<Played>>);
 
 impl Programs for Codex {
     fn read(&self, _: &Server, agent: SessionAgent, ask: Ask) -> Reading {
         let mut played = self.0.lock().expect("the stand-in");
+        if agent == SessionAgent::Claude && played.claude {
+            return Reading {
+                local: local(agent, Some(local_agents::Login::Plan)),
+                plans: Vec::new(),
+                update: played.update.clone(),
+            };
+        }
         if agent != SessionAgent::Codex || played.missing {
             return missing(agent);
         }
         played.asked.push(ask);
+        let mut local = local(agent, Some(local_agents::Login::Plan));
+        local.version = played.version.clone().or(local.version);
         Reading {
-            local: local(agent, Some(local_agents::Login::Plan)),
+            local,
             plans: played.plans.clone(),
+            update: played.update.clone(),
         }
     }
 
@@ -144,9 +185,32 @@ impl Programs for Codex {
         played.reset.take().unwrap_or(Ok(ResetOutcome::Reset))
     }
 
-    fn settings(&self) -> Option<Arc<dyn WatchSettings>> {
+    fn latest(&self, _: &Server, _: SessionAgent, _: Ask) -> BoxFuture<'static, Option<String>> {
+        let latest = self.0.lock().expect("the stand-in").latest.clone();
+        Box::pin(async move { latest })
+    }
+
+    fn install(
+        &self,
+        _: &Arc<Server>,
+        agent: SessionAgent,
+        kind: InstallKind,
+        said: Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> BoxFuture<'static, Result<(), Failure>> {
+        let (ends, ended) = oneshot::channel();
+        let installs = Installs {
+            agent,
+            kind,
+            said,
+            ends,
+        };
+        self.0.lock().expect("the stand-in").installers.push(installs);
+        Box::pin(async move { ended.await.expect("the test ends it") })
+    }
+
+    fn settings(&self) -> Option<SettingsFile> {
         let kept = self.0.lock().expect("the stand-in").settings.clone();
-        kept.map(|kept| kept as Arc<dyn WatchSettings>)
+        kept.map(|kept| kept.file.clone())
     }
 
     fn has_browser(&self, _: &Server) -> bool {

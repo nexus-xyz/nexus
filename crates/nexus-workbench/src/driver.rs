@@ -491,6 +491,8 @@ pub enum Out {
     /// Antigravity: whether agy offers its `auto` mode on this sign-in, as its session's answer or its refusal of
     /// `auto` said. Its next start's arguments depend on it ([`crate::harness::antigravity::args`]).
     AutoOffered(bool),
+    /// The person turned the agent's own sandbox on, and it did not start: the agent runs without it.
+    OwnSandboxOff,
 }
 
 /// A change to the agent's background work, by task id.
@@ -573,6 +575,10 @@ pub trait Protocol: Send {
     }
     /// The live protocol's steering capability when it negotiates or selects one.
     fn live_steering(&self) -> Option<bool> {
+        None
+    }
+    /// Whether the person's own message can join the turn under way. None: as the agent's features say.
+    fn person_steering(&self) -> Option<bool> {
         None
     }
     fn quiet_after(&self) -> Option<std::time::Duration> {

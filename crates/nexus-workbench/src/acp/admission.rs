@@ -241,7 +241,14 @@ impl Driver {
             self.session = None;
             self.deferred = None;
             self.waiting.clear();
-            return vec![Out::Event(WbEvent::Error { text, detail: None }), Out::Terminate];
+            return vec![
+                Out::Event(WbEvent::Error {
+                    text,
+                    detail: None,
+                    code: None,
+                }),
+                Out::Terminate,
+            ];
         }
         self.after_admission(next)
     }

@@ -18,12 +18,18 @@
 //!
 //! A shell nobody read, typed into or resized for [`Limits::orphan`] is closed ([`Shells::reap`]) when nothing runs
 //! in it: a dev server outlives a laptop that sleeps. A host keeps at most [`Limits::shells`].
+//!
+//! The desktop app's service hands its shells to the one that replaces it in an update ([`Shells::keep`],
+//! [`Shells::come_back`]).
 
+mod kept;
+mod old_text;
 mod output;
 #[cfg(feature = "core-test-support")]
 mod played;
 mod pty;
 pub mod session;
+pub(crate) use pty::runs_program;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -36,6 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::Result;
+use crate::lease::{Claim, Work};
 use crate::process::Shell;
 use pty::{Pty, Start};
 
@@ -130,6 +137,8 @@ pub struct Shells {
     /// The agents' `PATH`, asked at each open.
     path: Arc<dyn Fn() -> String + Send + Sync>,
     limits: Limits,
+    /// What an update closed ([`Shells::take_over`]).
+    waiting: Arc<Mutex<kept::Waiting>>,
     start: fn(Start<'_>) -> Result<Arc<Pty>>,
 }
 
@@ -172,6 +181,7 @@ impl Shells {
             shell,
             path,
             limits,
+            waiting: Arc::default(),
             start: Pty::start,
         }
     }
@@ -208,15 +218,25 @@ impl Shells {
         open.iter().any(|pty| pty.busy())
     }
 
-    /// Makes a job in these shells a `shell` claim in `workbench`'s lease, so it holds the machine
+    /// Makes each shell with a job in it a `shell` claim in `workbench`'s lease, so it holds the machine
     /// ([`crate::lease`]). A host that opens shells calls this once.
     pub fn claim_in(&self, workbench: &crate::Workbench) {
         let shells = self.clone();
-        workbench.add_lease_source(Box::new(move || {
-            shells
-                .any_busy()
-                .then(|| crate::lease::Claim::new("", crate::lease::Work::Shell))
-        }));
+        workbench.add_lease_claims(Box::new(move || shells.claims()));
+    }
+
+    fn claims(&self) -> Vec<Claim> {
+        let open: Vec<(String, Arc<Pty>)> = match self.open.lock() {
+            Ok(open) => open.iter().map(|(id, pty)| (id.clone(), pty.clone())).collect(),
+            Err(_) => return Vec::new(),
+        };
+        let mut busy: Vec<_> = open.into_iter().filter(|(_, pty)| pty.busy()).collect();
+        busy.sort_by_key(|(_, pty)| pty.created_at);
+        let claim = |(id, pty): (String, Arc<Pty>)| {
+            let command = pty.command.clone().unwrap_or_default();
+            Claim::titled(pty.session.as_deref().unwrap_or_default(), Work::Shell, &command).in_terminal(&id)
+        };
+        busy.into_iter().map(claim).collect()
     }
 
     /// Opens a shell in `folder`; its id.
@@ -241,6 +261,7 @@ impl Shells {
             path: (self.path)(),
             buffer: self.limits.buffer,
             session: args.thread_id.clone(),
+            kept: None,
         })?;
         let id = format!("sh_{}", uuid::Uuid::new_v4().simple());
         self.open.lock().map_err(|_| closed())?.insert(id.clone(), pty.clone());
@@ -296,6 +317,7 @@ impl Shells {
     /// Closes the shells nobody used for [`Limits::orphan`] and with nothing running in them: an app that went away
     /// without closing them. A shell whose command or job still runs stays, as the person left it.
     pub fn reap(&self) {
+        self.forget_waiting();
         let orphans: Vec<Arc<Pty>> = match self.open.lock() {
             Ok(mut open) => {
                 let ids: Vec<String> = open

@@ -1774,6 +1774,7 @@ mod tests {
                 WbEvent::Error {
                     text: reason.into(),
                     detail: Some(printed.into()),
+                    code: None,
                 },
             ),
         ]);
@@ -1802,6 +1803,7 @@ mod tests {
         let error = |detail: Option<&str>| WbEvent::Error {
             text: "Antigravity is not signed in. Run `agy` to sign in.".into(),
             detail: detail.map(Into::into),
+            code: None,
         };
         for detail in [None, Some(" \n ")] {
             assert_eq!(
@@ -1832,6 +1834,7 @@ mod tests {
         let error = || WbEvent::Error {
             text: reason.into(),
             detail: Some("exit 1".into()),
+            code: None,
         };
         let blocks = blocks(vec![
             (1, start()),
@@ -2027,6 +2030,7 @@ mod tests {
                 WbEvent::Rewind {
                     before: 2,
                     cursor: None,
+                    files: None,
                 },
             ),
             (5, user("again")),

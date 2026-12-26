@@ -1,4 +1,4 @@
-//! The `agentWork` operations, for `calls.rs` and `commands.rs`: the workbench does the work.
+//! The `agentWork` and `rewindFiles` operations, for `calls.rs` and `commands.rs`: the workbench does the work.
 
 use nexus_protocol::agent_work::{
     ChangeSessionWorktreeArgs, ChangeTaskAnswer, ChangeTaskArgs, CompactSessionArgs, GetSessionConnectionAnswer,
@@ -9,8 +9,9 @@ use nexus_protocol::args::{Empty, SessionArgs, SessionCommandArgs};
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
+use nexus_protocol::rewind::{RewindSessionWithFilesAnswer, RewindSessionWithFilesArgs};
 use nexus_protocol::wire::Bytes;
-use nexus_workbench::WentBack;
+use nexus_workbench::files_back::{FilesBack, NotBack};
 use nexus_workbench::session_feed::Moved;
 
 use super::calls::{Answer, Client, args, ok};
@@ -22,6 +23,7 @@ pub(super) const COMMANDS: &[&str] = &[
     ops::CompactSession::INFO.name,
     ops::StopSessionSetup::INFO.name,
     ops::RestoreSessionFiles::INFO.name,
+    ops::RewindSessionWithFiles::INFO.name,
     ops::ChangeSessionWorktree::INFO.name,
 ];
 
@@ -33,11 +35,16 @@ pub(super) const SLOW: &[&str] = &[
     ops::ChangeTask::INFO.name,
     ops::CompactSession::INFO.name,
     ops::RestoreSessionFiles::INFO.name,
+    ops::RewindSessionWithFiles::INFO.name,
     ops::ChangeSessionWorktree::INFO.name,
 ];
 
-/// The most paths that an answer names of the files that stay.
-const MOST_STAYED: usize = 200;
+/// The first paths that an answer names, and how many there are.
+fn named(mut paths: Vec<String>) -> (Vec<String>, u32) {
+    let count = u32::try_from(paths.len()).unwrap_or(u32::MAX);
+    paths.truncate(200);
+    (paths, count)
+}
 
 fn refused(reason: String) -> ErrorObject {
     ErrorObject::new("invalid_request", reason)
@@ -112,13 +119,49 @@ impl Client {
                     self.server.hub.moved(Moved::Session(session));
                     restored
                 };
-                let WentBack { files, mut stayed } = restored.map_err(refused)?;
-                let stayed_count = u32::try_from(stayed.len()).unwrap_or(u32::MAX);
-                stayed.truncate(MOST_STAYED);
+                let FilesBack { files, stayed, edited } = restored.map_err(refused)?;
+                let (stayed, stayed_count) = named(stayed);
+                let (edited, edited_count) = named(edited);
                 ok::<ops::RestoreSessionFiles>(&RestoreSessionFilesAnswer {
                     files,
                     stayed,
                     stayed_count,
+                    edited,
+                    edited_count: Some(edited_count),
+                })
+            }
+            name if name == ops::RewindSessionWithFiles::INFO.name => {
+                let RewindSessionWithFilesArgs {
+                    session,
+                    to,
+                    after,
+                    dry_run,
+                    ..
+                } = args::<ops::RewindSessionWithFiles>(call.args)?;
+                self.held(&session).await?;
+                let at = |seq: u64| i64::try_from(seq).unwrap_or(i64::MAX);
+                let (to, after) = (at(to.0), at(after.0));
+                let back = if dry_run {
+                    api.rewind_with_files_preview(&session, to, after)
+                        .await
+                        .map_err(refused)?
+                } else {
+                    let back = api.rewind_with_files(&session, to, after).await;
+                    // Also after a refusal: it can say that files are left changed.
+                    self.server.hub.moved(Moved::Session(session));
+                    back.map_err(|NotBack { reason, left }| match left.is_empty() {
+                        true => refused(reason),
+                        false => refused(reason).with_detail("left", left.into()),
+                    })?
+                };
+                let (stayed, stayed_count) = named(back.stayed);
+                let (edited, edited_count) = named(back.edited);
+                ok::<ops::RewindSessionWithFiles>(&RewindSessionWithFilesAnswer {
+                    files: back.files,
+                    stayed,
+                    stayed_count,
+                    edited,
+                    edited_count,
                 })
             }
             _ => {
