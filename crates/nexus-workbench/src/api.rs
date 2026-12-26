@@ -2301,11 +2301,11 @@ impl Api {
         };
         let siblings = self.setup.siblings();
         let sibling_auths = match start {
-            cloud_setup::Start::SetupAt(_) => Vec::new(),
+            cloud_setup::Start::SetupAt(_) | cloud_setup::Start::CutOff(_) => Vec::new(),
             cloud_setup::Start::Clone => cloud_setup::sibling_auths(&siblings).await,
         };
         let auth = match start {
-            cloud_setup::Start::SetupAt(_) => None,
+            cloud_setup::Start::SetupAt(_) | cloud_setup::Start::CutOff(_) => None,
             cloud_setup::Start::Clone => {
                 let token = match source.token().await {
                     Ok(token) => token,
@@ -2400,6 +2400,23 @@ impl Api {
         }
     }
 
+    /// For tests, which have no setup user: project `project_id`'s setup starts behind its sessions.
+    #[doc(hidden)]
+    pub fn pretend_setup_behind(&self, project_id: &str) {
+        if let Ok(home) = self.machine.home()
+            && let Err(error) = cloud_setup::behind::open_wait(&home)
+        {
+            eprintln!("nexus-workbench: {error}");
+        }
+        self.setup.ready_early(project_id.into());
+    }
+
+    /// For tests: that setup ends.
+    #[doc(hidden)]
+    pub fn pretend_setup_ended(&self, failure: Option<String>) {
+        self.setup_ended_behind(failure);
+    }
+
     /// The setup that ran behind the machine's sessions ended: its result for the command that waits for it, then each
     /// session's row, and its agent.
     fn setup_ended_behind(&self, failure: Option<String>) {
@@ -2436,7 +2453,9 @@ impl Api {
             if (works || end.matters())
                 && let Err(why) = self.wb.steer_notice(thread_id, &end.for_agent())
             {
-                eprintln!("nexus-workbench: {thread_id}: the agent did not hear how the setup ended: {why}");
+                // It hears it with its next message.
+                eprintln!("nexus-workbench: {thread_id}: the agent hears later how the setup ended: {why}");
+                self.wb.hold_notice(thread_id, &end.for_agent());
             }
         }
     }

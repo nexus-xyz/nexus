@@ -1,3 +1,5 @@
+use std::os::unix::fs::PermissionsExt;
+
 use super::*;
 
 fn write(path: &Path, text: &str) {
@@ -56,13 +58,7 @@ impl Rig {
 
     /// One run: `script` changes the copy, `agent` the clone meanwhile. The rest is what a machine does.
     fn run(&self, id: &str, script: impl FnOnce(&Path), agent: impl FnOnce(&Path)) -> Changes {
-        let copies = Copies::make(
-            self.home.path(),
-            id,
-            &[&self.web],
-            &std::env::var("PATH").unwrap_or_default(),
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
+        let copies = Copies::make(self.home.path(), id, &[&self.web]).unwrap_or_else(|e| panic!("{e}"));
         script(&copies.repos[0].copy);
         agent(&self.web);
         let secrets = Secrets::new([("TOKEN".to_string(), "project-secret-value".to_string())]);
@@ -173,22 +169,255 @@ fn nothing_of_git_and_nothing_through_a_link_is_moved() {
     );
 }
 
-/// Try again after a failure: the second run's install takes the place of the first's, but not of what was changed.
+/// A folder's own time says nothing about a change deeper inside.
 #[test]
-fn a_run_again_replaces_what_the_first_one_made() {
+fn a_run_again_replaces_nothing_that_somebody_worked_in() {
     let rig = Rig::new();
     let install = |text: &'static str| {
         move |copy: &Path| {
             let _ = std::fs::remove_dir_all(copy.join("node_modules"));
             write(&copy.join("node_modules/dep/index.js"), text);
             write(&copy.join("made.txt"), text);
+            write(&copy.join("more.txt"), text);
         }
     };
-    rig.run("r1", install("half"), |_| {});
-    write(&rig.web.join("made.txt"), "the agent's");
-    rig.run("r2", install("whole"), |_| {});
-    assert_eq!(read(&rig.web.join("node_modules/dep/index.js")), "whole");
-    assert_eq!(read(&rig.web.join("made.txt")), "the agent's");
+    rig.run("r1", install("first"), |_| {});
+    write(&rig.web.join("node_modules/dep/index.js"), "patched");
+    write(&rig.web.join("node_modules/dep/added.js"), "added");
+    std::fs::remove_file(rig.web.join("more.txt")).unwrap_or_else(|e| panic!("{e}"));
+    let changes = rig.run("r2", install("second"), |_| {});
+    assert_eq!(read(&rig.web.join("node_modules/dep/index.js")), "patched");
+    assert_eq!(read(&rig.web.join("node_modules/dep/added.js")), "added");
+    assert_eq!(read(&rig.web.join("made.txt")), "first");
+    assert_eq!(read(&rig.web.join("more.txt")), "second");
+    assert_eq!(changes.left.len(), 2, "{:?}", changes.left);
+}
+
+/// The agent makes the same files while they are moved: each keeps what the agent wrote.
+#[test]
+fn a_file_made_during_the_move_stays() {
+    const FILES: usize = 3000;
+    let rig = Rig::new();
+    let file = |folder: &Path, at: usize| folder.join(format!("f{at:04}.txt"));
+    let copies = Copies::make(rig.home.path(), "r1", &[&rig.web]).unwrap_or_else(|e| panic!("{e}"));
+    for at in 0..FILES {
+        write(&file(&copies.repos[0].copy, at), "the script's");
+    }
+    let made = std::thread::scope(|scope| {
+        let agent = scope.spawn(|| {
+            // Backwards and forwards, so the two meet.
+            let mut made = HashSet::new();
+            for at in (0..FILES).rev().chain(0..FILES) {
+                let new = std::fs::File::create_new(file(&rig.web, at));
+                if new.is_ok_and(|mut file| std::io::Write::write_all(&mut file, b"the agent's").is_ok()) {
+                    made.insert(at);
+                }
+            }
+            made
+        });
+        copies.deliver(&std::env::var("PATH").unwrap_or_default(), &Secrets::default());
+        agent.join().unwrap_or_default()
+    });
+    for at in 0..FILES {
+        let expected = if made.contains(&at) {
+            "the agent's"
+        } else {
+            "the script's"
+        };
+        assert_eq!(read(&file(&rig.web, at)), expected, "file {at}");
+    }
+}
+
+/// The index names `x/host`, and the script makes `x` a link to a folder of the host's.
+#[test]
+fn a_link_in_the_copy_never_leads_the_move_to_another_folder() {
+    let rig = Rig::new();
+    let host = rig.home.path().join(".nexus/host");
+    write(&host.join("token"), "secret");
+    write(&host.join(".git"), "kept");
+    let commit = git(&rig.web, &["rev-parse", "HEAD"]);
+    let entry = format!("160000,{},x/host", commit.trim());
+    git(&rig.web, &["update-index", "--add", "--cacheinfo", &entry]);
+    let link = |copy: &Path| {
+        let _ = std::fs::remove_dir_all(copy.join("x"));
+        std::os::unix::fs::symlink(rig.home.path().join(".nexus"), copy.join("x")).unwrap_or_else(|e| panic!("{e}"));
+    };
+    rig.run("r1", link, |_| {});
+    assert_eq!(read(&host.join("token")), "secret");
+    assert_eq!(read(&host.join(".git")), "kept");
+    // The link itself is a new file like any other.
+    assert!(rig.web.join("x").is_symlink());
+}
+
+/// Opening a pipe waits for a writer that never comes.
+#[test]
+fn a_pipe_or_a_socket_in_the_copy_holds_nothing_up() {
+    let rig = Rig::new();
+    let (done, ended) = std::sync::mpsc::channel();
+    let web = rig.web.clone();
+    std::thread::spawn(move || {
+        let changes = rig.run(
+            "r1",
+            |copy| {
+                for name in [".git/config", ".gitignore", ".gitattributes", "node_modules/pipe"] {
+                    let path = copy.join(name);
+                    let _ = std::fs::remove_file(&path);
+                    std::fs::create_dir_all(path.parent().unwrap_or(copy)).unwrap_or_else(|e| panic!("{e}"));
+                    let made = process::command("mkfifo").arg(&path).status();
+                    assert!(made.is_ok_and(|status| status.success()));
+                }
+                let _ = std::os::unix::net::UnixListener::bind(copy.join("socket"));
+                write(&copy.join("made.txt"), "x");
+            },
+            |_| {},
+        );
+        let _ = done.send((changes, rig));
+    });
+    let (changes, _rig) = ended
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .unwrap_or_else(|_| panic!("the move hangs"));
+    assert_eq!(read(&web.join("made.txt")), "x");
+    assert!(!web.join("socket").exists() && !web.join("node_modules/pipe").exists());
+    assert!(
+        changes.left.iter().any(|left| left.contains("settings")),
+        "{:?}",
+        changes.left
+    );
+}
+
+#[test]
+fn one_bad_folder_does_not_stop_the_rest() {
+    let rig = Rig::new();
+    let changes = rig.run(
+        "r1",
+        |copy| {
+            write(&copy.join("node_modules/locked/index.js"), "x");
+            let locked = std::fs::Permissions::from_mode(0);
+            std::fs::set_permissions(copy.join("node_modules/locked"), locked).unwrap_or_else(|e| panic!("{e}"));
+            // Longer than any path the system takes.
+            let name = "d".repeat(200);
+            let mut folder = rustix::fs::open(copy, rustix::fs::OFlags::RDONLY, rustix::fs::Mode::empty())
+                .unwrap_or_else(|e| panic!("{e}"));
+            for at in 0..30 {
+                let name = if at == 0 { "deep" } else { name.as_str() };
+                rustix::fs::mkdirat(&folder, name, rustix::fs::Mode::RWXU).unwrap_or_else(|e| panic!("{e}"));
+                folder = rustix::fs::openat(&folder, name, rustix::fs::OFlags::RDONLY, rustix::fs::Mode::empty())
+                    .unwrap_or_else(|e| panic!("{e}"));
+            }
+            rustix::fs::symlinkat("x", &folder, "last").unwrap_or_else(|e| panic!("{e}"));
+            write(&copy.join("deep/file.txt"), "x");
+            write(&copy.join("made.txt"), "x");
+            write(&copy.join("lock.txt"), "v2\n");
+        },
+        |_| {},
+    );
+    assert_eq!(read(&rig.web.join("node_modules/locked/index.js")), "x");
+    assert_eq!(read(&rig.web.join("made.txt")), "x");
+    assert_eq!(changes.files, ["web/lock.txt"], "{:?}", changes.left);
+}
+
+#[test]
+fn an_empty_folder_arrives_but_never_in_a_folder_that_stays_out() {
+    let rig = Rig::new();
+    rig.run(
+        "r1",
+        |copy| {
+            for folder in ["var/log", "node_modules/empty", "dist-real"] {
+                std::fs::create_dir_all(copy.join(folder)).unwrap_or_else(|e| panic!("{e}"));
+            }
+            write(&copy.join("node_modules/dep/index.js"), "x");
+        },
+        |clone| write(&clone.join("node_modules/other/index.js"), "the agent's"),
+    );
+    assert!(rig.web.join("var/log").is_dir() && rig.web.join("dist-real").is_dir());
+    assert!(!rig.web.join("node_modules/empty").exists());
+}
+
+/// git sees no difference between a large file and its pointer.
+#[test]
+fn large_files_the_script_fetched_are_told() {
+    let rig = Rig::new();
+    let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 7\n";
+    let clean = format!("cat >/dev/null; printf '%s' '{pointer}'");
+    git(&rig.web, &["config", "filter.lfs.clean", &clean]);
+    write(&rig.web.join(".gitattributes"), "*.bin filter=lfs\n");
+    write(&rig.web.join("model.bin"), pointer);
+    write(&rig.web.join("other.bin"), pointer);
+    git(&rig.web, &["add", "-A"]);
+    git(&rig.web, &["commit", "-qm", "large"]);
+    let changes = rig.run("r1", |copy| write(&copy.join("model.bin"), "content"), |_| {});
+    assert_eq!(read(&rig.web.join("model.bin")), pointer);
+    assert_eq!(changes.fetch, [format!("git -C {} lfs pull", rig.web.display())]);
+    assert!(changes.files.is_empty(), "{:?}", changes.files);
+    assert!(rig.run("r2", |_| {}, |_| {}).is_empty());
+}
+
+#[test]
+fn commits_and_tags_the_script_made_are_told() {
+    let rig = Rig::new();
+    let changes = rig.run(
+        "r1",
+        |copy| {
+            git(copy, &["tag", "v1"]);
+        },
+        |clone| {
+            git(clone, &["branch", "the-agents"]);
+        },
+    );
+    assert_eq!(changes.left.len(), 1, "{:?}", changes.left);
+    assert!(changes.left[0].contains("tags"), "{:?}", changes.left);
+    assert_eq!(git(&rig.web, &["tag"]), "");
+}
+
+/// A list that lets user 1 write stays when the owner changes.
+#[test]
+fn no_access_list_arrives() {
+    const LISTS: [&str; 2] = ["system.posix_acl_access", "system.posix_acl_default"];
+    let entry = |tag: u16, permissions: u16, id: u32| {
+        let mut bytes = tag.to_le_bytes().to_vec();
+        bytes.extend(permissions.to_le_bytes());
+        bytes.extend(id.to_le_bytes());
+        bytes
+    };
+    let mut list = 2u32.to_le_bytes().to_vec();
+    for (tag, permissions, id) in [
+        (1, 7, u32::MAX),
+        (2, 7, 1),
+        (4, 5, u32::MAX),
+        (16, 7, u32::MAX),
+        (32, 5, u32::MAX),
+    ] {
+        list.extend(entry(tag, permissions, id));
+    }
+    let rig = Rig::new();
+    rig.run(
+        "r1",
+        |copy| {
+            write(&copy.join("node_modules/dep/index.js"), "x");
+            let set = |name: &str, kind: &str| {
+                rustix::fs::setxattr(copy.join(name), kind, &list, rustix::fs::XattrFlags::empty())
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+            };
+            for kind in LISTS {
+                set("node_modules", kind);
+                set("node_modules/dep", kind);
+            }
+            set("node_modules/dep/index.js", LISTS[0]);
+        },
+        |_| {},
+    );
+    for name in ["node_modules", "node_modules/dep", "node_modules/dep/index.js"] {
+        for kind in LISTS {
+            let left = rustix::fs::getxattr(rig.web.join(name), kind, &mut [0u8; 0]);
+            assert_eq!(left.err(), Some(rustix::io::Errno::NODATA), "{name} {kind}");
+        }
+    }
+}
+
+#[test]
+fn a_copy_leaves_room_for_what_the_script_installs() {
+    assert!(fits(1 << 30, 7 << 30));
+    assert!(!fits(3 << 30, 7 << 30));
 }
 
 #[test]
@@ -239,33 +468,4 @@ fn a_folder_nobody_may_write_in_is_moved_and_keeps_its_mode() {
     );
     closed(&made, 0o755);
     closed(&made.join("dep"), 0o755);
-}
-
-/// A host that restarted behind a session copies the agent's work with the clone.
-#[test]
-fn the_agents_earlier_work_is_not_told_as_the_scripts_and_never_comes_back() {
-    let rig = Rig::new();
-    write(&rig.web.join("lock.txt"), "agent\n");
-    write(&rig.web.join("draft.txt"), "draft");
-    write(&rig.web.join("notes.txt"), "notes");
-    let changes = rig.run(
-        "r1",
-        |copy| {
-            write(&copy.join("made.txt"), "made");
-            write(&copy.join("notes.txt"), "the script's notes");
-        },
-        |web| {
-            std::fs::remove_file(web.join("draft.txt")).unwrap_or_else(|e| panic!("{e}"));
-            write(&web.join("lock.txt"), "agent again\n");
-        },
-    );
-    assert!(
-        !rig.web.join("draft.txt").exists(),
-        "a file the agent removed came back"
-    );
-    assert_eq!(read(&rig.web.join("made.txt")), "made");
-    assert_eq!(read(&rig.web.join("notes.txt")), "notes");
-    assert_eq!(changes.files, Vec::<String>::new());
-    assert_eq!(changes.left.len(), 1, "{:?}", changes.left);
-    assert!(changes.left[0].contains("notes.txt"), "{:?}", changes.left);
 }

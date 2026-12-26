@@ -20,7 +20,7 @@ fn behind(home: &Path) -> (Setup, PathBuf, PathBuf) {
 }
 
 #[test]
-fn a_host_that_restarts_runs_the_setup_again_behind_the_same_sessions() {
+fn a_host_that_restarts_says_the_setup_was_cut_off_and_never_runs_it_again() {
     let home = dir("behind-restart");
     let (setup, repo, file) = behind(&home);
     assert!(setup.running() && !setup.getting_ready());
@@ -32,19 +32,68 @@ fn a_host_that_restarts_runs_the_setup_again_behind_the_same_sessions() {
 
     let next = Setup::default();
     let start = next.claim("acme/web", file.clone(), Arc::new(NoToken), &home);
-    assert_eq!(start, Some(Start::SetupAt(repo)));
+    assert_eq!(start, Some(Start::CutOff(repo.clone())));
     assert_eq!(next.ready_project().as_deref(), Some("p1"), "the sessions go on");
     let (end, sessions) = next
-        .ended_behind(Some("it failed".into()), "output".into())
-        .unwrap_or_else(|| panic!("it did not run"));
+        .ended_behind(Some(CUT_OFF.into()), "an earlier run's".into())
+        .unwrap_or_else(|| panic!("nobody hears it"));
     assert_eq!(sessions, ["t1"]);
-    assert!(end.for_agent().contains("it failed") && end.for_agent().contains("output"));
+    let told = end.for_agent();
+    assert!(
+        told.contains("cut off") && told.contains(&clone::setup_command(&repo)),
+        "{told}"
+    );
+    assert!(!told.contains("earlier"), "{told}");
+    let row = format!("{:?}", end.for_person("t1"));
+    assert!(row.contains("Failed") && row.contains("cut off"), "{row}");
     assert!(next.untold_failure().is_none(), "t1 tells it");
 
     // Ended: the next host has nothing to run.
     let last = Setup::default();
     assert_eq!(last.claim("acme/web", file, Arc::new(NoToken), &home), None);
     assert!(!last.running());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A cut-off setup that no session heard of is still told after one more restart.
+#[test]
+fn a_failure_behind_no_session_waits_for_the_first_one() {
+    let home = dir("behind-untold");
+    let repo = home.join("web");
+    std::fs::create_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+    let file = home.join("setup.json");
+    let host = || {
+        let setup = Setup::default();
+        let start = setup.claim("acme/web", file.clone(), Arc::new(NoToken), &home);
+        (setup, start)
+    };
+    let (first, _) = host();
+    first.setting_up(&repo);
+    first.ready_early("p1".into());
+    let (second, _) = host();
+    assert!(second.ended_behind(Some(CUT_OFF.into()), String::new()).is_some());
+    let (third, start) = host();
+    assert_eq!(start, None);
+    let end = third.untold_failure().unwrap_or_else(|| panic!("it is lost"));
+    assert!(end.for_agent().contains("cut off"));
+    third.changes_told();
+    assert!(host().0.untold_failure().is_none(), "told once");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The command does what a run of ours does: the script finds each repository by its folder's name.
+#[cfg(unix)]
+#[test]
+fn the_command_for_a_cut_off_setup_runs_it() {
+    let home = dir("behind-command");
+    let repo = home.join("it's web");
+    std::fs::create_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+    let script = repo.join(clone::SAVED_SETUP);
+    crate::process::write_fake_script(&script, "#!/bin/sh\ncd \"it's web\" && echo x > ran\n");
+    let ran = crate::process::command("sh")
+        .args(["-c", &clone::setup_command(&repo)])
+        .status();
+    assert!(ran.is_ok_and(|status| status.success()) && repo.join("ran").exists());
     let _ = std::fs::remove_dir_all(&home);
 }
 

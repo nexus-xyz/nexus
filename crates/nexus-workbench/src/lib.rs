@@ -2975,7 +2975,7 @@ impl Workbench {
             settled = rows;
             Ok(stored)
         };
-        let stored = if let (Some(authority), WbEvent::TurnEnd { turn_id, .. }) = (setup_authority, &event) {
+        let stored = if let WbEvent::TurnEnd { turn_id, .. } = &event {
             // Readers that find the turn end wait for its provenance before they frame a result.
             let mut provenance = self.setup_provenance();
             let stored = append(&store, &event)?;
@@ -2985,7 +2985,7 @@ impl Workbench {
                     seq: stored.seq,
                     turn: turn_id.clone(),
                 },
-                authority,
+                setup_authority,
             );
             stored
         } else {
@@ -4420,6 +4420,7 @@ impl Workbench {
             .map(|branch| branch.trim().to_string())
             .filter(|branch| !branch.is_empty())
             .unwrap_or_else(|| branch_for(&prefix, text, id));
+        let session = id.to_owned();
         let worktree = nexus_task::spawn_blocking(move || {
             let repo = worktree_source(
                 &repo,
@@ -4431,12 +4432,7 @@ impl Workbench {
                 .or_else(|| git::default_base(&repo))
                 .ok_or_else(|| format!("{} has no branch to start a worktree from.", repo.display()))?;
             let parent = root.join(repo.file_name().unwrap_or_default());
-            let name = branch.replace('/', "-");
-            let path = (1..)
-                .map(|n| parent.join(if n == 1 { name.clone() } else { format!("{name}-{n}") }))
-                .find(|path| !path.exists())
-                .unwrap_or_else(|| parent.join(&name));
-            git::add_worktree(&repo, &path, &branch, &base)?;
+            let (path, branch) = git::add_session_worktree(&repo, &parent, &branch, &base, &session)?;
             Ok::<_, String>(Worktree {
                 path: path.to_string_lossy().into_owned(),
                 branch,
@@ -5582,14 +5578,11 @@ impl Workbench {
         }
         // Nexus's notices since the last input go to the agent with this one, not as the person's words. They stay
         // held unless this input's row is logged.
-        let taken = gateway.then(|| self.take_notices_for_input(thread_id));
-        let with_notices = taken
-            .as_ref()
-            .and_then(|taken| taken.text.clone())
-            .map(|notices| match context {
-                "" => notices,
-                context => format!("{context}\n\n{notices}"),
-            });
+        let taken = self.take_notices_for_input(thread_id);
+        let with_notices = taken.text.clone().map(|notices| match context {
+            "" => notices,
+            context => format!("{context}\n\n{notices}"),
+        });
         let context = with_notices.as_deref().unwrap_or(context);
         let _update_activity = UpdateActivity::begin(self)?;
         let text = text.trim_end();
@@ -5741,9 +5734,7 @@ impl Workbench {
                 Some(admission) => admission.log(user)?.seq,
                 None if owed => match self.log_person(thread_id, message_id, user)? {
                     Some(user) => {
-                        if let Some(taken) = &taken {
-                            taken.logged();
-                        }
+                        taken.logged();
                         user.seq
                     }
                     // A send with this id, made at the same time, logged it first.

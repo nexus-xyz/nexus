@@ -30,6 +30,7 @@ use crate::{git, process};
 
 mod history;
 mod project_folder;
+mod resume_author;
 #[cfg(target_os = "linux")]
 mod setup_copy;
 
@@ -1131,14 +1132,13 @@ pub(crate) fn run_project_setup_early(
     home: &Path,
     path: &str,
     silence: Duration,
-    copied: &dyn Fn(),
-    working: bool,
+    copied: Early,
 ) -> (Result<(), String>, RunReport) {
     let run = Run {
         name: SAVED_SETUP_NAME,
         silence,
         separate: true,
-        early: Some(Early { copied, working }),
+        early: Some(copied),
     };
     let mut report = RunReport::default();
     let none = Secrets::default();
@@ -1146,14 +1146,34 @@ pub(crate) fn run_project_setup_early(
     (result, report)
 }
 
-/// A setup run that may go on while an agent works in the clones.
-#[derive(Clone, Copy)]
-pub struct Early<'a> {
-    /// Runs before the script starts, once it has copies of its own and cannot see the host's processes: an agent may
-    /// work in the clones from then on. Not called where the machine cannot give that.
-    pub copied: &'a dyn Fn(),
-    /// An agent works in the clones already (the host restarted): the script never runs in them, and fails instead.
-    pub working: bool,
+/// Runs before the script starts, once it has copies of its own and cannot see the host's processes: an agent may work
+/// in the clones from then on. Not called where the machine cannot give that.
+pub type Early<'a> = &'a dyn Fn();
+
+/// The command that runs the setup script of the clone `dest` as a run of ours does, from the folder that holds the
+/// project's repositories.
+pub(crate) fn setup_command(dest: &Path) -> String {
+    let quoted = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"));
+    format!(
+        "cd {} && {}",
+        quoted(dest.parent().unwrap_or(dest)),
+        quoted(&dest.join(SAVED_SETUP))
+    )
+}
+
+/// After a host that stopped while the setup ran beside the agent: ends what is left of that run. The clone `dest` stays
+/// as it is.
+pub(crate) fn setup_cut_off(dest: &Path, home: &Path) {
+    #[cfg(target_os = "linux")]
+    {
+        if let Err(why) = crate::setup_user::end_all() {
+            eprintln!("nexus-workbench: could not stop an earlier setup script: {why}");
+        }
+        setup_copy::clear_left(home);
+    }
+    if let Err(error) = resume_author::cut_off(home, dest) {
+        eprintln!("nexus-workbench: could not compare {AGENTS_RESUME}: {error}");
+    }
 }
 
 /// How one setup run goes: what it calls its script, how long it may print nothing, and whether it runs as its own OS
@@ -1220,7 +1240,7 @@ fn run_setup(
         prepared = crate::setup_user::prepare(home);
         prepared
             .is_ok()
-            .then(|| setup_copies(home, &run_id, &repos, path, run.early.is_some()))
+            .then(|| setup_copies(home, &run_id, &repos, run.early.is_some()))
             .flatten()
     } else {
         None
@@ -1230,18 +1250,19 @@ fn run_setup(
     #[cfg(target_os = "linux")]
     let (copies, hidden) = copies.map_or((None, false), |(copies, hidden)| (Some(copies), hidden));
     #[cfg(target_os = "linux")]
-    if let Some(early) = run.early {
-        if hidden {
-            (early.copied)();
-        } else if early.working {
-            let why = format!("{name} could not run beside the session: this machine gave it no copy of its own");
-            let _ = write_log(&home.join(SETUP_LOG), &format!("failed\n{why}\n"));
-            return Err(format!("{why}."));
-        }
+    if let Some(early) = run.early.filter(|_| hidden) {
+        early();
     }
     #[cfg(not(target_os = "linux"))]
     let in_clones = true;
+    let note_resume =
+        || resume_author::before_setup(home, dest).map_err(|error| format!("could not note {AGENTS_RESUME}: {error}"));
     if in_clones {
+        if let Err(error) = note_resume() {
+            let why = format!("{name} could not run: {error}");
+            eprintln!("nexus-workbench: {why}");
+            return Err(why);
+        }
         // No history fetch until each clone is back and clean: a run that stops before that leaves them held.
         hold_history(&repos);
     }
@@ -1302,7 +1323,9 @@ fn run_setup(
             .env(SETUP_RUN_VAR, &run_id);
         git::output_ending_all_until_silent(command, None, silence, &|| {})
     };
-    // An error leaves open whether the script's processes all ended: its copies are then thrown away.
+    // An error leaves open whether the script's processes all ended: its copies are then thrown away. So are those of a
+    // script that failed: the next run starts from the clones as they were. Behind an agent there is no next run, and it
+    // gets what there is.
     #[cfg(target_os = "linux")]
     let ended = ran.is_ok();
     let (said, why) = match ran {
@@ -1366,9 +1389,19 @@ fn run_setup(
         }
         return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
     }
+    // Whether the clones may hold what the script made.
     #[cfg(target_os = "linux")]
-    if let Some(copies) = copies.filter(|_| ended) {
-        match deliver_copies(&copies, path, secrets) {
+    let mut arrived = in_clones;
+    #[cfg(not(target_os = "linux"))]
+    let arrived = in_clones;
+    #[cfg(target_os = "linux")]
+    if let Some(copies) = copies.filter(|_| ended && (why.is_none() || hidden)) {
+        // Noted only now: until here the script reached no clone.
+        let delivered = note_resume().and_then(|()| {
+            arrived = true;
+            deliver_copies(&copies, path, secrets)
+        });
+        match delivered {
             Ok(changes) => report.changes = changes,
             Err(error) => {
                 report.failure = None;
@@ -1378,6 +1411,15 @@ fn run_setup(
             }
         }
     }
+    let said = match arrived.then(|| resume_author::after_setup(home, dest)) {
+        None | Some(Ok(false)) => said,
+        Some(Ok(true)) => format!("{said}\n{AGENTS_RESUME}: the setup made or changed it, so Nexus does not run it\n"),
+        // The note still says that a setup runs, so the script stays held.
+        Some(Err(error)) => {
+            eprintln!("nexus-workbench: could not compare {AGENTS_RESUME}: {error}");
+            said
+        }
+    };
     let mut planted = Vec::new();
     for (at, repo) in repos.iter().enumerate().filter(|_| in_clones) {
         let TakenOut { mut found, mut clean } = take_out_planted_config(repo, path);
@@ -1436,13 +1478,7 @@ fn run_setup(
 /// mounts): the setup then runs in the clones, as it did before there were copies. With `hide`, also whether the run can
 /// be kept from the host's processes.
 #[cfg(target_os = "linux")]
-fn setup_copies(
-    home: &Path,
-    run_id: &str,
-    repos: &[&Path],
-    path: &str,
-    hide: bool,
-) -> Option<(setup_copy::Copies, bool)> {
+fn setup_copies(home: &Path, run_id: &str, repos: &[&Path], hide: bool) -> Option<(setup_copy::Copies, bool)> {
     // A host that was killed leaves its script running, and its copies.
     if let Err(why) = crate::setup_user::end_all() {
         eprintln!("nexus-workbench: could not stop an earlier setup script: {why}");
@@ -1469,7 +1505,7 @@ fn setup_copies(
         crate::setup_user::can_mount(&own, false)
     };
     let made = made
-        .and_then(|()| setup_copy::Copies::make(home, run_id, repos, path).map_err(|error| error.to_string()))
+        .and_then(|()| setup_copy::Copies::make(home, run_id, repos).map_err(|error| error.to_string()))
         .and_then(|copies| {
             copies
                 .repos
@@ -1587,6 +1623,7 @@ fn setup_report_never_holds_a_secret_the_script_printed() {
 /// Runs `.agents/resume` as the host user from `dest` for at most `limit`.
 /// Uses the supplied host environment and GitHub keys from `agent.env`, with agent plan sign-ins excluded.
 /// Returns `Ok` if the hook succeeds or is absent, and reports failures in the status line.
+/// A hook that the setup script made or changed does not run ([`resume_author`]).
 /// Writes hook output to [`AGENTS_RESUME_LOG`] and stops its remaining processes when it ends.
 /// The project's `secrets` whose names `env` lacks are added; its log and failure never show one.
 pub fn run_agents_resume(
@@ -1599,6 +1636,10 @@ pub fn run_agents_resume(
     let script = dest.join(AGENTS_RESUME);
     if !executable(&script) {
         return Ok(());
+    }
+    if let Some(why) = resume_author::held(home, dest) {
+        eprintln!("nexus-workbench: {why}: {}", dest.display());
+        return Err(format!("{why}."));
     }
     let added = secrets.absent_from(|name| env.iter().any(|(have, _)| have == name));
     let run_id = format!(

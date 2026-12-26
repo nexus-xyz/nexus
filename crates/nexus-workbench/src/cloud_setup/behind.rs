@@ -4,15 +4,20 @@
 //! Off unless Gateway asks for it ([`Setup::set_early`]). The machine keeps the old order, setup first, when the script
 //! has the line [`WAIT_MARK`], or when the script cannot have copies of its own ([`crate::clone`]).
 //!
-//! The saved state stays `setup` until the script ends. So a host that restarts runs it again, and the machine's
-//! preparation over SSH holds the person's sign-ins back as before.
+//! The saved state stays `setup` until the script ends, so the machine's preparation over SSH holds the person's
+//! sign-ins back as before. A host that restarts meanwhile does not run the script again: a new copy would hold what
+//! the agent made since. The setup then counts as cut off, and the agent gets the command that runs it.
 //!
 //! The agent hears it with its first message, with one command that waits for the end ([`WAIT`]). A session shows the
 //! setup's row while it runs and how it ended.
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
+use super::changes::fenced;
 use super::{Changes, Inner, Phase, Setup, save};
+use crate::clone;
 use crate::cloud_start::StepKind;
 use crate::event::{SetupStatus, WbEvent};
 use crate::now_ms;
@@ -25,6 +30,9 @@ const WAIT: &str = ".nexus/wait-setup";
 
 /// Under the home folder: how the setup ended. Not there while it runs.
 const RESULT: &str = ".nexus/setup-result";
+
+/// Why a setup that ran while the host stopped has no result.
+pub(super) const CUT_OFF: &str = "Nexus restarted while the setup ran, so the setup was cut off.";
 
 /// How much of the script, and of its output, is told.
 const TOLD: usize = 4 * 1024;
@@ -39,10 +47,12 @@ pub(super) struct Behind {
 }
 
 /// How a setup that ran behind its sessions ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct End {
     /// Why it failed.
     pub(crate) failure: Option<String>,
+    /// The command that runs it, when it was cut off ([`CUT_OFF`]).
+    pub(crate) again: Option<String>,
     /// The end of what it printed, with no secret.
     pub(crate) output: String,
     pub(crate) took_ms: u64,
@@ -77,8 +87,7 @@ impl Setup {
         let mut inner = self.inner();
         inner.phase = Some(Phase::Ready { project_id });
         inner.end = None;
-        // A host that restarted knows its sessions already.
-        inner.behind.get_or_insert_with(|| Behind {
+        inner.behind = Some(Behind {
             sessions: Vec::new(),
             since: now_ms(),
         });
@@ -111,9 +120,16 @@ impl Setup {
     pub(crate) fn ended_behind(&self, failure: Option<String>, output: String) -> Option<(End, Vec<String>)> {
         let mut inner = self.inner();
         let behind = inner.behind.take()?;
+        let again = inner
+            .path
+            .as_deref()
+            .filter(|_| failure.as_deref() == Some(CUT_OFF))
+            .map(clone::setup_command);
         let end = End {
+            // The log is an earlier run's then.
+            output: if again.is_some() { String::new() } else { tail(&output) },
+            again,
             failure,
-            output: tail(&output),
             took_ms: u64::try_from(now_ms() - behind.since).unwrap_or(0),
             changes: inner.changes.clone(),
         };
@@ -160,11 +176,18 @@ impl End {
     pub(crate) fn for_agent(&self) -> String {
         let mut text = match &self.failure {
             None => "The project's setup ended. What it installed is in the folder now.".to_string(),
-            Some(why) => format!(
-                "The project's setup failed: {why}\nWhat it made before that is in the folder. Install what the task \
-                 needs yourself.\nThe end of its output:\n{}",
-                self.output.trim_end()
-            ),
+            Some(why) => match &self.again {
+                Some(again) => format!(
+                    "{why} It did not finish, and Nexus does not run it again. What it should install may not be in \
+                     the folder. When the task needs it, run it yourself:\n{again}"
+                ),
+                // The reason holds the script's last line.
+                None => format!(
+                    "The project's setup failed. What it made before that is in the folder. Install what the task needs \
+                     yourself.\n{}",
+                    fenced(&format!("{why}\n\nThe end of its output:\n{}", self.output.trim_end()))
+                ),
+            },
         };
         if let Some(changes) = &self.changes {
             text.push('\n');
@@ -187,7 +210,7 @@ impl End {
         // The reason first: a script that never started printed nothing.
         let output = match &self.failure {
             None => self.output.clone(),
-            Some(why) => format!("{why}\n{}", self.output),
+            Some(why) => format!("{why}\n{}", self.again.as_ref().unwrap_or(&self.output)),
         };
         let mut events = vec![row(thread_id, status, output, Some(self.took_ms))];
         if let Some(changes) = &self.changes {
@@ -232,7 +255,8 @@ pub(crate) fn close_wait(home: &Path, text: &str) -> std::io::Result<()> {
     crate::private_fs::write(&home.join(RESULT), format!("{}\n", text.trim_end()).as_bytes())
 }
 
-/// The state to save for `state`: a machine that is ready while its setup runs must run it again after a restart.
+/// The state to save for `state`: a machine that is ready while its setup runs still holds the sign-ins back, and says
+/// after a restart that it was cut off.
 pub(super) fn saved_as<'a>(inner: &Inner, state: &'a str) -> &'a str {
     if inner.behind.is_some() && state == "ready" {
         "setup"
