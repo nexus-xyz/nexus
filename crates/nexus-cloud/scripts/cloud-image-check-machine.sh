@@ -2,7 +2,7 @@
 # Runs on a machine started from the cloud image (cloud-image-check.sh). Every CHECK_EVERY_S for CHECK_SECONDS it looks
 # at the home folder and nexus-host, and prints a line whenever something but the clock and the disk's use changed, and
 # the last one. Then it writes to `result` beside this script: 0 when the host's socket answered on the last five
-# looks, else 1.
+# looks, else 1. A host that does not answer at the end gets CHECK_GRACE_S more.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 seconds="${CHECK_SECONDS:-180}"
@@ -25,12 +25,30 @@ look() {
 }
 say() { echo "up $(cut -d ' ' -f 1 /proc/uptime)s disk=$(df -kP "$HOME" 2>/dev/null | awk 'NR == 2 { print $3 }')K $state"; }
 
-# Two files a program here writes before the folder may be replaced: one it closes at once, one it keeps open. At the
-# end their lines tell what a person's early work would have lost.
-closed="$HOME/.nexus-image-check.closed"
-open="$HOME/.nexus-image-check.open"
-echo early > "$closed"
-exec 3> "$open"
+# What a person's early work goes through. Files written at once, 5, 20 and 40 seconds later, one that stays open the
+# whole time, and `created`, which boat wrote when it made the machine (cloud-image-check.sh). At the end: which of them
+# are in the home folder, and which only in the retired one.
+mark="nexus-image-check"
+mkdir -p "$dir"
+exec 3> "$dir/$mark.open"
+marks="0 5 20 40"
+began="$(date +%s)"
+write_marks() {
+  # shellcheck disable=SC2086 # a list of numbers
+  set -- $marks
+  [ "$#" -gt 0 ] && [ $(( $(date +%s) - began )) -ge "$1" ] || return 0
+  echo x > "$HOME/$mark.$1" && echo x > "$dir/$mark.$1"
+  echo "up $(cut -d ' ' -f 1 /proc/uptime)s wrote the files of second $1"
+  shift
+  marks="$*"
+}
+# where NAME: whether that file, by its path under the home folder, is there and in the retired one.
+where() {
+  here_now=no; before_now=no
+  [ -e "$HOME/$1" ] && here_now=yes
+  sudo -n test -e "$retired/$1" 2>/dev/null && before_now=yes
+  echo "  $1: home=$here_now retired=$before_now"
+}
 case "${CHECK_TRY:-}" in
   read) { find "$HOME" -xdev -type f -exec cat {} + > /dev/null 2>&1; echo "up $(cut -d ' ' -f 1 /proc/uptime)s every file read"; } & ;;
   mount) sudo -n mount --bind "$HOME" "$HOME" && echo "the home folder is a mount of its own" ;;
@@ -40,8 +58,8 @@ good=0
 looks=0
 homes=""
 before=""
-end=$(( $(date +%s) + seconds ))
-while [ "$(date +%s)" -lt "$end" ]; do
+watch() {
+  write_marks
   look
   looks=$((looks + 1))
   echo "$looks" >&3
@@ -50,13 +68,22 @@ while [ "$(date +%s)" -lt "$end" ]; do
   [ "$state" = "$before" ] || say
   before="$state"
   sleep "${CHECK_EVERY_S:-1}"
-done
+}
+end=$(( $(date +%s) + seconds ))
+while [ "$(date +%s)" -lt "$end" ]; do watch; done
+# The home folder may have been replaced a moment ago: give the host the time to start again.
+end=$((end + ${CHECK_GRACE_S:-60}))
+while [ "$good" -lt 5 ] && [ "$(date +%s)" -lt "$end" ]; do watch; done
 say
 set -- $homes
 if [ "$#" -gt 1 ]; then echo "the home folder was replaced $(($# - 1)) time(s)"; else echo "the home folder was not replaced while this ran"; fi
 echo "home folder: $(du -skx "$HOME" 2>/dev/null | cut -f 1)K, $(find "$HOME" -xdev 2>/dev/null | wc -l) entries"
-echo "early file: $(cat "$closed" 2>/dev/null || echo gone); file kept open: $(cat "$open" 2>/dev/null | wc -l) of $looks lines"
-rm -f "$closed" "$open"
+echo "early files:"
+under="${dir#"$HOME"/}"
+for n in 0 5 20 40; do where "$mark.$n"; where "$under/$mark.$n"; done
+where "$under/$mark.created"
+echo "  the file kept open: $(cat "$dir/$mark.open" 2>/dev/null | wc -l) of $looks lines at its path"
+rm -f "$HOME/$mark".* "$dir/$mark".*
 echo "the home watch's log:"
 journalctl --user -b -u nexus-host-home.service -o short-monotonic --no-pager 2>/dev/null | tail -n 40
 if [ "$good" -ge 5 ]; then verdict=0; else verdict=1; fi

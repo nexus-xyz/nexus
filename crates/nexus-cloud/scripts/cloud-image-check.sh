@@ -12,9 +12,11 @@
 #   CHECK_SECONDS          how long to watch (default 180); CHECK_EVERY_S the pause between looks (default 1)
 #   CHECK_TRY              what to try against the replaced folder, to measure it: nothing (default), `read` (read every
 #                          file of the home folder at once) or `mount` (mount the home folder on itself)
-#   CLOUD_IMAGE_TIMEOUT_S, CLOUD_IMAGE_POLL_S   as in cloud-image.sh
-# The machine gets no environment, no secret and no session. boat stops it after 10 minutes should this script die
-# before its trap.
+#   CHECK_GRACE_S          how much longer to watch a host that does not answer at the end (default 60): the home folder
+#                          may have been replaced a moment before, and the host needs some seconds to start again
+#   CLOUD_IMAGE_POLL_S     as in cloud-image.sh
+# The machine gets no environment, no secret and no session. boat stops it after 15 minutes should this script die
+# before its trap; the script itself never needs more than eight.
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -29,7 +31,7 @@ esac
 seconds="${CHECK_SECONDS:-180}"
 try="${CHECK_TRY:-}"
 case "$try" in ""|read|mount) ;; *) echo "cloud-image-check: CHECK_TRY is read, mount or nothing" >&2; exit 1 ;; esac
-wait_s="${CLOUD_IMAGE_TIMEOUT_S:-600}"
+grace="${CHECK_GRACE_S:-60}"
 poll_s="${CLOUD_IMAGE_POLL_S:-3}"
 log_name="cloud-image-check${try:+ ($try)}"
 . "$here/cloud-image-boat.sh"
@@ -45,13 +47,17 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 say "starting a machine from $CHECK_IMAGE"
-idem="cloud-image-check-$$-$(date +%s)"
-created="$(api POST /sandboxes "$(jq -n --arg from "$CHECK_IMAGE" \
-  '{name: "nexus-cloud-image-check", from: $from, type: "small", noEnv: true, ttlSeconds: 600, labels: {purpose: "nexus-cloud-image"}}')")" || exit 1
+# Checks may start in the same second on alike computers. With one key boat would answer them all the same machine, and
+# the first to end would delete it under the others.
+one="${try:-plain}-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+idem="cloud-image-check-$one"
+created="$(api POST /sandboxes "$(jq -n --arg from "$CHECK_IMAGE" --arg n "nexus-cloud-image-check-$one" \
+  '{name: $n, from: $from, type: "small", noEnv: true, ttlSeconds: 900, labels: {purpose: "nexus-cloud-image"},
+    files: [{path: "/home/user/.nexus/host/nexus-image-check.created", content: "x", encoding: "utf8"}]}')")" || exit 1
 idem=""
 machine="$(printf '%s' "$created" | jq -r '.sandbox.id // empty')"
 [ -n "$machine" ] || fail "boat did not answer a machine id"
-end=$(( $(date +%s) + wait_s ))
+end=$(( $(date +%s) + 120 ))
 until machine_up "$machine"; do
   [ "$(date +%s)" -lt "$end" ] || fail "timed out waiting for the machine to be ready"
   sleep "$poll_s"
@@ -61,7 +67,7 @@ done
 say "watching it for ${seconds}s"
 script="$(base64 < "$here/cloud-image-check-machine.sh" | tr -d '\n')"
 run_on "$machine" "cd / && d=\$(mktemp -d /tmp/nexus-image-check.XXXXXX) && printf %s '$script' | base64 -d > \"\$d/watch.sh\" \
-  && { CHECK_SECONDS=$seconds CHECK_EVERY_S=${CHECK_EVERY_S:-1} CHECK_TRY=$try setsid nohup sh \"\$d/watch.sh\" > \"\$d/log\" 2>&1 < /dev/null & } && echo \"\$d\"" 60 > "$auth.dir" \
+  && { CHECK_SECONDS=$seconds CHECK_EVERY_S=${CHECK_EVERY_S:-1} CHECK_GRACE_S=$grace CHECK_TRY=$try setsid nohup sh \"\$d/watch.sh\" > \"\$d/log\" 2>&1 < /dev/null & } && echo \"\$d\"" 60 > "$auth.dir" \
   || { rm -f "$auth.dir"; fail "could not start the watch"; }
 dir="$(sed -n 1p "$auth.dir")"
 rm -f "$auth.dir"
@@ -75,7 +81,7 @@ while [ $(( $(date +%s) - began )) -lt "$seconds" ]; do
   if [ "$now" != "$before" ]; then say "+$(( $(date +%s) - began ))s boat: $now"; before="$now"; fi
   sleep "$poll_s"
 done
-end=$(( $(date +%s) + 60 ))
+end=$(( $(date +%s) + grace + 60 ))
 until run_on "$machine" "test -f '$dir/result'" 30 >/dev/null 2>&1; do
   [ "$(date +%s)" -lt "$end" ] || fail "the watch did not end"
   sleep "$poll_s"

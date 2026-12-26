@@ -130,8 +130,15 @@ snapshot_ready() {
   esac
 }
 
-# run_on_builder COMMAND [SECONDS]: the command on the builder; prints its output, fails on a non-zero exit.
-run_on_builder() { run_on "$builder" "$1" "${2:-60}" >&2; }
+# run_on_builder COMMAND [SECONDS]: the command on the builder; prints its output, fails on a non-zero exit. No
+# command may run past the whole build's limit: the script must still be there to delete the builder.
+run_on_builder() {
+  seconds="${2:-60}"
+  left=$(( deadline_s - $(date +%s) + started_at ))
+  [ "$left" -gt 0 ] || fail "past the ${deadline_s}s limit for the whole build"
+  [ "$seconds" -le "$left" ] || seconds="$left"
+  run_on "$builder" "$1" "$seconds" >&2
+}
 
 # Unchanged? The newest versioned snapshot carries this hash, and the alias was saved from the same builder.
 if [ "${FORCE:-}" != 1 ]; then
@@ -221,6 +228,8 @@ save() {
 # The version first, then a machine started from it, and only then the alias new machines start from: an image whose
 # host does not live through its first minutes stays a version nobody uses.
 save "$name"
+# The check takes about four minutes and seven at most, on top of the build's own limit.
+[ $(( $(date +%s) - started_at )) -lt $(( deadline_s - 300 )) ] || fail "too little time left to check $name: $alias_name was not changed"
 CHECK_IMAGE="$name" sh "$here/cloud-image-check.sh" || fail "a machine from $name failed its check: $alias_name was not changed"
 save "$alias_name"
 

@@ -15,7 +15,7 @@ printf 'Authorization: Bearer %s\n' "$BOAT_API_KEY" > "$auth"
 api() {
   method="$1"; path="$2"; body="${3:-}"
   out="$(mktemp)"
-  set -- -sS -m 120 -o "$out" -w '%{http_code}' -X "$method" -H "@$auth" \
+  set -- -sS -m "${limit:-120}" -o "$out" -w '%{http_code}' -X "$method" -H "@$auth" \
     -H 'Accept: application/json'
   [ -z "${BOAT_ORG:-}" ] || set -- "$@" -H "X-Boat-Org: $BOAT_ORG"
   [ -z "${confirm:-}" ] || set -- "$@" -H "X-Ascii-Confirm-Delete: $confirm"
@@ -40,9 +40,10 @@ machine_up() {
   esac
 }
 
-# run_on ID COMMAND SECONDS: the command on that machine; prints its output, fails on a non-zero exit.
+# run_on ID COMMAND SECONDS: the command on that machine; prints its output, fails on a non-zero exit. The
+# request lasts as long as the command, so curl waits a little longer than the command may take.
 run_on() {
-  answer="$(api POST "/sandboxes/$1/commands" "$(jq -n --arg c "$2" --argjson t "$3" '{command: $c, timeoutSeconds: $t}')")" || return 1
+  answer="$(limit=$(($3 + 30)) && api POST "/sandboxes/$1/commands" "$(jq -n --arg c "$2" --argjson t "$3" '{command: $c, timeoutSeconds: $t}')")" || return 1
   printf '%s\n' "$answer" | jq -r '.stdout, .stderr'
   [ "$(printf '%s' "$answer" | jq -r '.exitCode')" = 0 ] && [ "$(printf '%s' "$answer" | jq -r '.timedOut')" != true ]
 }
