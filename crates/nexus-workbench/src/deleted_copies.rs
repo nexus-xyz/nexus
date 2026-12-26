@@ -4,7 +4,8 @@
 //! key: the person's sign-in alone asks.
 //!
 //! To send only the person's own, it learns whose each sign-in is, once per sign-in. `linked::messages` reads that too:
-//! a stopped session stays reachable after the same person signs in again.
+//! a stopped session stays reachable after the same person signs in again. [`crate::work_owner`] reads it too: a person's
+//! own work goes on after they sign in again.
 
 use std::time::Duration;
 
@@ -121,11 +122,16 @@ impl Workbench {
             return Ok(None);
         };
         let identity = crate::session_choice::sign_in_identity(token);
-        if let Some(known) = self.reader().sign_in_person(&identity)? {
-            return Ok(known);
-        }
-        let person = person(client).await?;
-        self.store().set_sign_in_person(&identity, person.as_deref())?;
+        let known = self.reader().sign_in_person(&identity)?;
+        let person = match known {
+            Some(known) => known,
+            None => {
+                let person = person(client).await?;
+                self.store().set_sign_in_person(&identity, person.as_deref())?;
+                person
+            }
+        };
+        self.person_named(&identity);
         Ok(person)
     }
 

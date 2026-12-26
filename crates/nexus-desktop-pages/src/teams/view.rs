@@ -520,6 +520,8 @@ impl TeamsPage {
         let org = self.ctx.clone();
         section = section.child(
             h_flex()
+                .debug_selector(|| "teams-pending-note".into())
+                .flex_wrap()
                 .gap(px(4.))
                 .mb(px(8.))
                 .child(ui::note(
@@ -536,6 +538,7 @@ impl TeamsPage {
                 .child(
                     div()
                         .id("teams-pending-members")
+                        .debug_selector(|| "teams-pending-members".into())
                         .text_size(px(13.))
                         .text_color(palette.muted)
                         .cursor_pointer()

@@ -5,7 +5,7 @@
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
 use nexus_desktop_composer::message_editor;
-use nexus_desktop_sessions::code_run::NewSession;
+use nexus_desktop_sessions::code_run::{NewSession, Restored};
 use nexus_desktop_sessions::transcript_reading::MovedFrom;
 pub use nexus_desktop_transcript::rewind_card::Rewinding;
 
@@ -75,8 +75,8 @@ impl Editing {
 #[derive(Debug, Clone, PartialEq)]
 pub enum RestoreStep {
     Counting,
-    Ready(u32),
-    Restoring(u32),
+    Ready(Restored),
+    Restoring(Restored),
     Failed(SharedString),
 }
 

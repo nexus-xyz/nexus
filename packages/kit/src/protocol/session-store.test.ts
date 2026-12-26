@@ -3,9 +3,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { SessionPush } from "./client";
-import { AccountList, type Applied, SessionStore } from "./session-store";
+import { AccountList, type Applied, SessionList, SessionStore } from "./session-store";
 import { promptOf } from "./store/prompts";
-import type { AccountChanged, ErrorObject } from "./types";
+import type { AccountChanged, ErrorObject, SessionRow } from "./types";
 
 type Push = SessionPush | { event: "subscriptionEnded"; payload: { error: ErrorObject } };
 
@@ -27,6 +27,8 @@ const PARTS: Record<string, (store: SessionStore) => unknown> = {
   after: (store) => store.after,
   phase: ({ phase }) => (phase.kind === "ended" ? phase.error.code : phase.kind),
   partials: (store) => store.partials.map(({ id, text }) => [id, text]),
+  partialKinds: (store) => store.partials.map(({ kind }) => kind ?? null),
+  questions: (store) => store.prompts[0]?.questions,
   prompts: (store) => store.prompts.map(({ requestId }) => requestId),
   asks: (store) => store.prompts.map(({ kind, feature }) => [kind, feature ?? null]),
   options: (store) => store.prompts[0]?.options.map(({ decision }) => decision),
@@ -34,6 +36,7 @@ const PARTS: Record<string, (store: SessionStore) => unknown> = {
   queue: (store) => store.queue?.map(({ text }) => text) ?? null,
   requests: (store) => store.requests?.map(({ id }) => id) ?? null,
   actions: (store) => store.actions.map(({ run }) => run),
+  firstMessage: (store) => store.firstMessage?.text ?? null,
   turns: (store) => store.turns.map(({ id, state }) => [id, state]),
 };
 
@@ -122,6 +125,34 @@ describe("a list", () => {
     expect(names(list)).toEqual(["A"]);
     list.apply(page(true, false, [["b", "B"]]));
     expect(names(list)).toEqual(["B"]);
+  });
+
+  it("keeps the rows that say the same, and compares only the ones that came", () => {
+    const list = new SessionList();
+    const row = (id: string, title = id) => ({ id, title, where: { kind: "cloud", machine: "cm_1" }, listing: { pinned: false } }) as SessionRow;
+    const push = (rows: SessionRow[], reset = false) => list.apply({ reset, more: false, rows, removed: [] });
+    const guarded = row("a");
+    push([guarded, row("b"), row("c")], true);
+    const before = list.rows;
+    // The same words in new objects, with their fields in another order.
+    const { id, ...rest } = row("b");
+    expect(push([{ ...rest, id } as SessionRow])).toBe(false);
+    expect(list.rows).toBe(before);
+
+    // Nothing reads a row that did not come.
+    Object.defineProperty(guarded, "title", { enumerable: true, get: () => expect.unreachable("it read another row") });
+    expect(push([row("b", "B2")])).toBe(true);
+    expect(list.rows.map((kept, index) => kept === before[index])).toEqual([true, false, true]);
+    Object.defineProperty(guarded, "title", { enumerable: true, value: "a" });
+
+    // The whole list again, after a reconnect: what did not change is still the same object.
+    const shown = list.rows;
+    list.watchAgain();
+    expect(push([row("a"), row("b", "B2"), row("c")], true)).toBe(false);
+    expect(list.rows).toBe(shown);
+    list.watchAgain();
+    expect(push([row("a"), row("c", "C2")], true)).toBe(true);
+    expect(list.rows.map((kept) => shown.includes(kept))).toEqual([true, false]);
   });
 });
 

@@ -47,6 +47,13 @@ uuid = { version = "=1.28.0", features = ["v4"] }
 # The Assistant's times in the person's own zone (src/agent_privacy.rs, src/agent_vault.rs): the version both apps lock.
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 
+# The registry of approved local ACP agents (src/local_acp.rs): the folder's name, the identity file and its checks.
+sha2.workspace = true
+tempfile = "=3.27.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # Managed preferences on macOS (src/policy.rs): CFPreferences, the API configuration profiles write to.
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "=0.10.1"
@@ -62,6 +69,8 @@ zbus = "=5.19.0"
 # Group Policy on Windows (src/policy.rs): HKLM\Software\Policies\Nexus.
 [target.'cfg(windows)'.dependencies]
 winreg = "=0.56.0"
+# The list of the entries in Credential Manager (src/engine_vault.rs): the version `keyring` uses.
+keyring-core = "=1.0.1"
 # The sealed vault's DPAPI (src/dpapi.rs), with the agent sandbox on.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
@@ -70,8 +79,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 
 [lints.rust]
-# Denied, not forbidden: src/policy.rs's macOS reader calls CFPreferences (two FFI calls), and src/dpapi.rs calls DPAPI
-# on Windows; allowed in those modules alone.
+# Denied, not forbidden: src/policy.rs's macOS reader calls CFPreferences (two FFI calls), src/local_acp/acl.rs reads
+# macOS's file access lists, and src/dpapi.rs calls DPAPI on Windows; allowed in those modules alone.
 unsafe_code = "deny"
 
 [lints.clippy]

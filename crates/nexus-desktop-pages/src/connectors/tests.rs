@@ -128,6 +128,7 @@ fn groups_offered_tools_by_access_and_keeps_account_management() {
         level: "disabled".into(),
         teams: vec![],
         default: true,
+        version: None,
     }];
     let groups = group_cards(&connectors, &[], Some(&chosen), admin);
     let ids: Vec<Group> = groups.iter().map(|(group, _)| *group).collect();
@@ -275,6 +276,7 @@ fn a_row_says_one_status_or_offers_connect() {
         level: level.into(),
         teams: vec![],
         default: false,
+        version: None,
     };
     let everyone = chosen("enabled_for_all");
     let for_all = card(&jira, &[], Some(&everyone), admin);
@@ -511,6 +513,7 @@ fn each_answer_says_what_it_means() {
         level: level.into(),
         teams: vec![],
         default,
+        version: None,
     };
     assert_eq!(LEVELS.map(|(_, label)| label), ["Off", "Their own account", "Everyone"]);
     assert_eq!(

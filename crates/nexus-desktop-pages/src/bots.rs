@@ -38,6 +38,7 @@ pub(crate) mod model_panel;
 pub(crate) mod model_words;
 #[cfg(test)]
 mod open_tests;
+mod outcome_lines;
 pub(crate) mod pay_strip;
 mod queue;
 mod queue_rows;

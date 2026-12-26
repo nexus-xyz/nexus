@@ -1,0 +1,21 @@
+{
+  "name": "keep-sign-in",
+  "about": "An app asks the engine of its computer to keep the sign-in, and signs it out again. Both calls have no idempotency key. A sign-out with nothing kept is fine. A third-party app cannot call it.",
+  "covers": ["signIn", "access"],
+  "needs": ["ownComputer", "thirdParty"],
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "signInEngine", "args": {"gateway": "https://gateway.invalid", "token": "nx_first", "org": "acme", "keep": true}}},
+    {"expect": {"id": 1, "ok": {}}},
+    {"send": {"id": 2, "call": "signOutEngine", "args": {}}},
+    {"expect": {"id": 2, "ok": {}}},
+    {"send": {"id": 3, "call": "signOutEngine", "args": {}}},
+    {"expect": {"id": 3, "ok": {}}},
+    {"reconnect": null},
+    {"send": {"hello": {"protocol": 2, "token": "$var:appToken", "client": {"name": "third-party", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 4, "call": "signOutEngine", "args": {}}},
+    {"expect": {"id": 4, "error": {"type": "permission_error", "code": "client_scope"}}}
+  ]
+}

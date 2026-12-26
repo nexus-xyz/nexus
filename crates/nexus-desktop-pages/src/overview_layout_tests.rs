@@ -313,3 +313,27 @@ fn dismissal_hides_finish_setup_without_writing(cx: &mut TestAppContext) {
     assert_eq!(requests(&gateway), before, "dismissal sends no request");
     assert!(page.read_with(&visual.cx, |page, _| page.dismissed && page.setup.known()));
 }
+
+#[gpui_kit::test]
+fn figure_cards_in_one_row_share_a_height(cx: &mut TestAppContext) {
+    let (page, _, _, window) = fixture(cx);
+    page.update(cx, |page, cx| {
+        let budget = json!({"budgetUsd": 100, "periodSpentUsd": 0.002814, "remainingUsd": 99.997186});
+        page.spend = Load::Ready(Spend::parse(&budget).unwrap());
+        cx.notify();
+    });
+    let mut visual = VisualTestContext::from_window(window, cx);
+    for root in [588., 1008., 1408.] {
+        show(&mut visual, root);
+        let budget = bounds(&mut visual, "overview-budget");
+        let calls = bounds(&mut visual, "overview-calls");
+        assert!(
+            (budget.top() - calls.top()).abs() <= px(0.5),
+            "{root}: {budget:?} {calls:?}"
+        );
+        assert!(
+            (budget.bottom() - calls.bottom()).abs() <= px(0.5),
+            "{root}: {budget:?} {calls:?}"
+        );
+    }
+}

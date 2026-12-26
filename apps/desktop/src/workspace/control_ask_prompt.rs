@@ -12,6 +12,7 @@ use std::time::Duration;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_ui::aimed::aimed;
 use nexus_workbench::device_link::turn_on::TURN_ON_DETAIL;
 use nexus_workbench::session_sync::control::{CONTROL_ASK_DETAIL, ControlAsk, Settings};
 use nexus_workbench::session_sync::control_ask::ControllerAnswer;
@@ -214,7 +215,7 @@ impl Render for ControlAskPrompt {
                     ui::ghost_button("control-ask-decline", "Don't allow", palette)
                         .on_click(cx.listener(|this, _, _, cx| this.answer(ControllerAnswer::Decline, cx))),
                 )
-                .child(allow);
+                .child(aimed("control-ask-allow", &ask.device_id, allow));
             (ask.title(), CONTROL_ASK_DETAIL, actions)
         } else if let Some((phone, _)) = self.turn_on.clone() {
             let turn_on = if self.busy {
@@ -230,7 +231,7 @@ impl Render for ControlAskPrompt {
                     ui::ghost_button("turn-on-ask-not-now", "Not now", palette)
                         .on_click(cx.listener(|this, _, _, cx| this.turn_on_answer(false, cx))),
                 )
-                .child(turn_on);
+                .child(aimed("turn-on-ask-yes", &phone.device_id, turn_on));
             (phone.turn_on_title(), TURN_ON_DETAIL, actions)
         } else {
             return div().into_any_element();

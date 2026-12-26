@@ -87,7 +87,9 @@ impl Workbench {
                 continue;
             }
             let text = texts.join("\n");
-            let wakes = record.summary.parent_thread_id.is_some() && crate::linked::Halt::of(&record).is_none();
+            let wakes = record.summary.parent_thread_id.is_some()
+                && crate::linked::Halt::of(&record).is_none()
+                && !crate::work_owner::waits(self, &thread);
             match tokio::runtime::Handle::try_current() {
                 Ok(runtime) if wakes => {
                     let this = self.clone();

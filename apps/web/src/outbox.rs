@@ -4,6 +4,7 @@ use gpui_kit::SharedString;
 use nexus_protocol::session::{EventBody, QueuedMessage, StoredEvent};
 use nexus_protocol::wire::Seq;
 use nexus_session_types::event::WbEvent;
+use nexus_view_models::waiting::goes_with_resume;
 
 use crate::images::{Attached, Message};
 use crate::notice;
@@ -45,6 +46,8 @@ pub struct Waiting {
     pub taken: bool,
     /// It waits until a person lets it go: the last answer did not finish, or the server could not start it.
     pub held: bool,
+    /// It is held, and Resume lets it go: no person holds it.
+    pub resumes: bool,
     /// Why the server could not start it.
     pub error: Option<SharedString>,
 }
@@ -226,6 +229,7 @@ impl Outbox {
             text: message.text.clone().into(),
             taken: true,
             held: message.held,
+            resumes: goes_with_resume(message.held, message.held_by.as_ref()),
             error: message.error.as_ref().map(|error| notice::said(error).into()),
         });
         let sent = self.sent.iter().filter(|sent| sent.waits).map(|sent| Waiting {
@@ -233,6 +237,7 @@ impl Outbox {
             text: sent.text.clone(),
             taken: sent.turn.is_some(),
             held: false,
+            resumes: false,
             error: None,
         });
         listed.chain(sent).collect()
@@ -317,6 +322,7 @@ mod tests {
             turn: turn.into(),
             text: text.into(),
             held: false,
+            held_by: None,
             error: None,
         }
     }
