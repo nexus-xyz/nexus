@@ -63,6 +63,38 @@ fn a_kind_or_state_this_client_does_not_know_reads_as_unknown() {
 }
 
 #[test]
+fn a_per_run_card_is_no_turn_and_keeps_why_it_ran_on_its_own() {
+    // As Gateway sends a run of a conversation bot that runs on its own session.
+    let per_run = |reason: Value| {
+        read_card(&json!({
+            "id": "brun_5", "botId": "bot_1", "status": "queued", "queuedAt": "2026-12-21T12:00:00Z",
+            "turn": { "state": "per_run", "group": "brun_5", "legacyReason": reason }
+        }))
+        .expect("a card")
+    };
+    let card = per_run(json!("image"));
+    assert_eq!(card.turn, None, "a per-run card is not a turn of the conversation");
+    assert_eq!(card.legacy_reason, Some(LegacyReason::Image));
+    assert_eq!(
+        per_run(json!("generation_churn")).legacy_reason,
+        Some(LegacyReason::GenerationChurn)
+    );
+    assert_eq!(per_run(json!("something_new")).legacy_reason, Some(LegacyReason::Other));
+    assert_eq!(
+        per_run(Value::Null).legacy_reason,
+        Some(LegacyReason::Other),
+        "a per-run card without a reason"
+    );
+
+    let turn = read_card(&json!({
+        "id": "brun_6", "botId": "bot_1", "status": "queued", "queuedAt": "2026-12-21T12:01:00Z",
+        "turn": { "state": "queued", "group": "brun_6" }
+    }))
+    .expect("a card");
+    assert_eq!((turn.turn.is_some(), turn.legacy_reason), (true, None));
+}
+
+#[test]
 fn a_bot_session_carries_its_conversation() {
     let detail = read_detail(&json!({
         "session": { "id": "bss_1", "conversation": { "sessionId": "cs_c2", "generation": 2, "needsSignIn": true } },
@@ -156,6 +188,17 @@ fn gateways_quiet_turn_reads_with_its_reason() {
     );
     assert_eq!((turn.start_event, turn.end_event), (Some(52), Some(58)));
     assert!(turn.posted.is_empty());
+}
+
+#[test]
+fn gateways_per_run_card_is_no_turn_and_keeps_its_reason() {
+    let card = read_card(&fixture("run_card_per_run.json")).expect("a card");
+    assert_eq!(card.turn, None);
+    assert_eq!(card.legacy_reason, Some(LegacyReason::Image));
+    assert_eq!(card.message.as_deref(), Some("What is in this screenshot?"));
+    // Gateway writes a person's message in a bot session as `manual`.
+    assert_eq!(card.source, Some(crate::bot_sessions::RunSource::Manual));
+    assert!(card.sessions.is_empty());
 }
 
 #[test]
