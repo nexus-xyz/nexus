@@ -106,9 +106,16 @@ if [ "$try" = sleep ]; then
   # look WHEN: the home folder and every retired one, the test commits in each, and where the host works.
   look() {
     say "$1:"
-    run_on "$machine" 'date -u; for d in /home/user /var/lib/ascii-lazy/retired/*; do sudo -n stat -c "%i %w %n" "$d"
-      sudo -n git -c safe.directory="*" -C "$d/nexus-image-check-project" log --format="  %ci %s" 2>&1; done
-      for p in $(pgrep -f "nexus-host serve"); do sudo -n readlink "/proc/$p/cwd"; done; cat /proc/sys/kernel/random/boot_id' 60 >&2 || true
+    # As root: the retired folders are not the person's to list.
+    run_on "$machine" 'sudo -n sh -s <<"LOOK"
+date -u
+for d in /home/user /var/lib/ascii-lazy/retired/*; do
+  stat -c "%i %w %n" "$d"
+  git -c safe.directory="*" -C "$d/nexus-image-check-project" log --format="  %ci %s" 2>&1
+done
+for p in $(pgrep -f "nexus-host serve"); do readlink "/proc/$p/cwd"; done
+cat /proc/sys/kernel/random/boot_id
+LOOK' 60 >&2 || true
   }
   look "before the sleep"
   api POST "/sandboxes/$machine/stop" '{}' >/dev/null || exit 1
