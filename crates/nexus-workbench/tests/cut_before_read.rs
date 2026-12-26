@@ -86,6 +86,9 @@ impl Cut {
         let place = match end {
             End::Stop => {
                 self.s.workbench.shutdown().await;
+                // On a busy computer the agent can outlast the stop. A real Nexus is gone by the next start, and writes
+                // nothing more.
+                until_stopped(&self.s.workbench, &self.id).await;
                 root.clone()
             }
             End::Death => {
@@ -219,14 +222,14 @@ async fn a_message_the_agent_never_read_in_its_turn_follows_the_turn() {
             cut.read("gated extra"),
         );
         cut.end(again).await;
-        ((agent, end), found)
+        ((agent, end), found, events)
     });
     let done = TurnStatus::Completed;
     let whole = (vec![TurnStatus::Interrupted, done, done], [1, 0], [0, 1], [0, 1]);
     let wrong: Vec<_> = futures::future::join_all(runs)
         .await
         .into_iter()
-        .filter(|(_, found)| *found != whole)
+        .filter(|(_, found, _)| *found != whole)
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
