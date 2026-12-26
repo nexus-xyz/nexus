@@ -196,8 +196,12 @@ fn the_seatbelt_profile_denies_then_allows_again() {
     let held = BTreeSet::from([PathBuf::from("/Users/a")]);
     let profile = seatbelt_profile(&plan, &held);
     assert!(profile.starts_with("(version 1)\n(allow default)\n"));
-    let deny = profile.find("(deny file-read* file-write*").expect("a deny rule");
-    let allow = profile.find("(allow file-read* file-write*").expect("an allow rule");
+    let deny = profile
+        .find("(deny file-read* file-write* file-link file-clone\n")
+        .expect("a deny rule");
+    let allow = profile
+        .find("(allow file-read* file-write* file-link file-clone\n")
+        .expect("an allow rule");
     assert!(deny < allow, "the open folders come last, so they win");
     assert!(profile.contains("(subpath \"/Users/a/.nexus\")"));
     assert!(profile.contains("(deny network-outbound\n  (remote unix-socket (path-literal \"/run/bus\"))"));
@@ -205,7 +209,7 @@ fn the_seatbelt_profile_denies_then_allows_again() {
     assert!(profile.contains("(subpath \"/Users/a/we\\\"ird\\\\dir\")"), "{profile}");
     assert!(profile.contains("(literal \"/run/bus\")"));
     assert!(profile.contains("(subpath \"/Users/a/.nexus/pages\")"));
-    let read_only = "(allow file-read*\n  (subpath \"/Users/a/.nexus/bin\"))";
+    let read_only = "(allow file-read* file-clone\n  (subpath \"/Users/a/.nexus/bin\"))";
     assert!(profile.find(read_only).is_some_and(|at| deny < at));
     assert!(profile.contains("(deny file-write-unlink\n  (literal \"/Users/a\"))"));
     let clones = "(deny file-clone\n  (literal \"/Users\")\n  (literal \"/Users/a\")\n  (literal \"/run\"))\n";

@@ -174,6 +174,11 @@ fn seatbelt_keeps_the_way_to_a_closed_file_in_place() {
             "/usr/bin/perl -e 'exit(syscall(462, -2, $ARGV[0], -2, $ARGV[1], 0) ? 1 : 0)' \"$1\" \"$2\"",
         ),
         ("link", "/bin/mv \"$3\" \"$2\""),
+        ("second name", "/bin/ln \"$1/token\" \"$2\""),
+        (
+            "clone of the file",
+            "/usr/bin/perl -e 'exit(syscall(462, -2, $ARGV[0], -2, $ARGV[1], 0) ? 1 : 0)' \"$1/token\" \"$2\"",
+        ),
     ];
     for sandboxed in [false, true] {
         for (name, script) in ways {
@@ -214,7 +219,7 @@ fn seatbelt_keeps_the_way_to_a_closed_file_in_place() {
             );
             if sandboxed {
                 assert!(data.join("token").is_file() && link.is_symlink(), "{name}");
-                assert!(!other.join("token").exists(), "{name}");
+                assert!(!other.join("token").exists() && !other.is_file(), "{name}");
             }
         }
     }
@@ -227,12 +232,17 @@ fn seatbelt_leaves_other_work_beside_a_closed_file_alone() {
     fs::create_dir_all(root.join("project/src")).expect("a project");
     fs::write(root.join("token"), "closed words").expect("closed file");
     fs::write(root.join("project/src/main"), "plain words").expect("open file");
+    // An open folder in a closed one, such as an agent's worktree.
+    fs::create_dir_all(root.join("closed/open")).expect("an open folder");
     let plan = Plan {
+        closed: vec![root.join("closed")],
+        open: vec![root.join("closed/open")],
         files: vec![root.join("token")],
         ..Plan::default()
     };
     let script = "set -eu; cd \"$1\"; /bin/mv project moved; /bin/cp -cR moved copy; /bin/rm -r moved; \
-                  /bin/cat copy/src/main";
+                  cd closed/open; /bin/cp -cR ../../copy copy; /bin/cp -cR copy again; /bin/ln again/src/main second; \
+                  /bin/mv again moved; /bin/rm -r moved; /bin/cat second";
     let spawn = Spawn {
         program: "/bin/sh".into(),
         args: ["-c", script, "work", &root.display().to_string()]

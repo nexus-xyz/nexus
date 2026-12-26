@@ -317,7 +317,12 @@ pub fn seatbelt_profile(plan: &Plan, held: &BTreeSet<PathBuf>) -> String {
         )
         .collect();
     if !filters.is_empty() {
-        profile.push_str(&format!("(deny file-read* file-write*\n  {})\n", filters.join("\n  ")));
+        // A second name (a hard link) or a clone would be the same content at a path that no rule here names. Both are
+        // operations of their own.
+        profile.push_str(&format!(
+            "(deny file-read* file-write* file-link file-clone\n  {})\n",
+            filters.join("\n  ")
+        ));
     }
     // Seatbelt checks connections to Unix sockets separately from file access.
     let sockets = plan
@@ -334,7 +339,11 @@ pub fn seatbelt_profile(plan: &Plan, held: &BTreeSet<PathBuf>) -> String {
     if !sockets.is_empty() {
         profile.push_str(&format!("(deny network-outbound\n  {})\n", sockets.join("\n  ")));
     }
-    for (dirs, operations) in [(&plan.open, "file-read* file-write*"), (&plan.read_only, "file-read*")] {
+    // A second name for a read-only file could be written to, so those folders allow only a clone.
+    for (dirs, operations) in [
+        (&plan.open, "file-read* file-write* file-link file-clone"),
+        (&plan.read_only, "file-read* file-clone"),
+    ] {
         if dirs.is_empty() {
             continue;
         }
