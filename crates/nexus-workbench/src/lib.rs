@@ -40,6 +40,7 @@ pub mod attachments;
 pub use nexus_session_types::attention;
 pub mod attribution;
 pub mod awake;
+pub mod bot_turns;
 pub mod branch_changes;
 pub mod browser_routing;
 pub mod changes_source;
@@ -270,6 +271,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::agents::{Take, TaskBook};
+use crate::bot_turns::TurnHint;
 pub use crate::branch_changes::{BranchChanges, ChangedFile, DiffStat};
 use crate::changes_source::{checkpoint_prefix, seq_of};
 pub use crate::diff_source::{Commit, DiffSource, DiffTargets};
@@ -2884,8 +2886,10 @@ impl Workbench {
                 )?;
             }
             if let Some(turn_id) = self.open_turn(&id)? {
-                self.append(
+                // The host died under the turn: it may resume at this start (`restart_resume`).
+                self.append_turn(
                     &id,
+                    None,
                     WbEvent::TurnEnd {
                         turn_id,
                         status: TurnStatus::Interrupted,
@@ -2894,6 +2898,7 @@ impl Workbench {
                         error: None,
                         cursor: None,
                     },
+                    TurnHint::Cut,
                 )?;
             }
             self.append(&id, restart_resume::closed_notice())?;
@@ -2928,10 +2933,14 @@ impl Workbench {
     /// tasks (the agent's stream and a queue edit, say) are pushed in the order of their `seq`, so a client that keeps
     /// only seqs above the last it has never drops one.
     fn append(&self, thread_id: &str, event: WbEvent) -> Result<StoredEvent> {
-        self.append_bound(thread_id, None, event, None)
+        self.append_bound(thread_id, None, event, None, TurnHint::None)
     }
     fn append_from(&self, thread_id: &str, live: &Live, event: WbEvent) -> Result<StoredEvent> {
-        self.append_bound(thread_id, Some(live), event, None)
+        self.append_bound(thread_id, Some(live), event, None, TurnHint::None)
+    }
+    /// [`Workbench::append`] of a turn event, with what it says about its input (`bot_turns`).
+    fn append_turn(&self, thread_id: &str, live: Option<&Live>, event: WbEvent, hint: TurnHint) -> Result<StoredEvent> {
+        self.append_bound(thread_id, live, event, None, hint)
     }
     fn append_bound(
         &self,
@@ -2939,6 +2948,7 @@ impl Workbench {
         producer: Option<&Live>,
         mut event: WbEvent,
         setup_authority: Option<app_actions::setup_rights::Authority>,
+        hint: TurnHint,
     ) -> Result<StoredEvent> {
         orchestra::redact_arguments(&mut event);
         let store = self.store();
@@ -2947,10 +2957,18 @@ impl Workbench {
         if producer.is_some_and(|producer| live.is_none_or(|current| !std::ptr::eq(current.as_ref(), producer))) {
             return Err("The session's original process has retired.".into());
         }
+        // A Gateway-owned session's turn event may first settle an input that ended without its own end (`bot_turns`).
+        let mut settled = Vec::new();
+        let mut append = |store: &Store, event: &WbEvent| -> Result<StoredEvent> {
+            let mut rows = bot_turns::append(store, thread_id, now_ms(), event, hint)?;
+            let stored = rows.pop().ok_or("The event was not stored.")?;
+            settled = rows;
+            Ok(stored)
+        };
         let stored = if let (Some(authority), WbEvent::TurnEnd { turn_id, .. }) = (setup_authority, &event) {
             // Readers that find the turn end wait for its provenance before they frame a result.
             let mut provenance = self.setup_provenance();
-            let stored = store.append(thread_id, now_ms(), &event)?;
+            let stored = append(&store, &event)?;
             provenance.remember(
                 app_actions::setup_rights::Evidence::Turn {
                     session: thread_id.into(),
@@ -2961,7 +2979,7 @@ impl Workbench {
             );
             stored
         } else {
-            store.append(thread_id, now_ms(), &event)?
+            append(&store, &event)?
         };
         let mut created = created_pulls::Found::default();
         if let Some(live) = live {
@@ -2974,6 +2992,9 @@ impl Workbench {
         self.note_turn_moved(&event);
         let shown = self.shown(thread_id);
         if shown {
+            for row in &settled {
+                self.inner.host.emit(Emit::Event(row.clone()));
+            }
             self.inner.host.emit(Emit::Event(stored.clone()));
         }
         drop(store);
@@ -8319,9 +8340,9 @@ impl Workbench {
                             // person's spares it: it was meant for the turn that just ended (`stop_turn`).
                             state.releasing |= first.is_some();
                             state.line.release_queued |= first.is_some();
-                            (Some((turn_id, seq.filter(|_| parked))), first)
+                            (Some((turn_id, seq.filter(|_| parked), seq)), first)
                         }
-                        Some((turn_id, _, None, _)) => (Some((turn_id, None)), None),
+                        Some((turn_id, seq, None, _)) => (Some((turn_id, None, seq)), None),
                         None => (None, None),
                     };
                     // The session's turn ends the approvals asked inside it: its own agent's, and a foreground
@@ -8438,6 +8459,13 @@ impl Workbench {
                             })
                             .is_some_and(|record| record.summary.parent_thread_id.is_some())
                     });
+                    // An agent that ends its turn because the host stops: the next start resumes it or settles its
+                    // input (`bot_turns`).
+                    let hint = if status == TurnStatus::Interrupted && live.state().stop == Some(StopReason::Quit) {
+                        TurnHint::Cut
+                    } else {
+                        TurnHint::None
+                    };
                     let ended = self.append_bound(
                         thread_id,
                         Some(live),
@@ -8450,6 +8478,7 @@ impl Workbench {
                             cursor,
                         },
                         setup_authority,
+                        hint,
                     )?;
                     self.checkpoint_after(thread_id, ended.seq, written);
                     if let Some(wait) = busy_retry {
@@ -8458,11 +8487,12 @@ impl Workbench {
                     // Its agent may have merged a subsession's branch: that subsession archives itself.
                     self.after_turn_merges(thread_id);
                     self.keep_transcript(thread_id, live);
-                    if let Some((turn_id, released)) = next {
+                    if let Some((turn_id, released, seq)) = next {
                         if let Some(seq) = released {
                             self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: false })?;
                         }
-                        self.append_from(thread_id, live, WbEvent::TurnStart { turn_id })?;
+                        let start = WbEvent::TurnStart { turn_id };
+                        self.append_turn(thread_id, Some(live), start, TurnHint::Start { seq })?;
                     }
                     Ok((limited, moves))
                 })();
@@ -8848,9 +8878,13 @@ impl Workbench {
             self.keep(thread_id, &unread)?;
             if let Some(turn) = turns.first().filter(|_| had_turn) {
                 self.record_watch_turn(thread_id, live, Some(turn))?;
-                self.append_from(
+                // The turn may go on in a later one: a crash that resumes, a resend from Nexus's copy, or a host stop.
+                // The next start decides a host stop: it resumes the turn, or gives its input the last end
+                // (`bot_turns`).
+                let cut = crash_resume || resend.is_some() || (stop == Some(StopReason::Quit) && mid_turn);
+                self.append_turn(
                     thread_id,
-                    live,
+                    Some(live),
                     WbEvent::TurnEnd {
                         turn_id: turn.id.clone(),
                         // A resume that goes on from Nexus's copy did not fail: its message is sent again below. Nor
@@ -8865,6 +8899,7 @@ impl Workbench {
                         error: None,
                         cursor,
                     },
+                    if cut { TurnHint::Cut } else { TurnHint::None },
                 )?;
             }
             for seq in turns
