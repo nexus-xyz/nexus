@@ -29,6 +29,7 @@ use crate::project_env::Secrets;
 use crate::{git, process};
 
 mod history;
+mod leftovers;
 mod project_folder;
 mod resume_author;
 
@@ -1015,8 +1016,9 @@ fn refresh(
 /// On a cloud machine: runs the setup script written at `dest`'s [`SAVED_SETUP`] once, in the project's folder
 /// ([`project_folder`]), until it is silent for [`crate::setup::SILENCE`], with what it printed in [`SETUP_LOG`]. `name` is what the
 /// stage and a failure call the script ([`SAVED_SETUP_NAME`] or [`DEFAULT_SETUP_NAME`]). Ok when it finished well. A
-/// failure (a non-zero exit, a run stopped for its silence or that could not start, git config it planted) answers why,
-/// for the person: the clone stands either way. `others` are the project's other repositories beside `dest`: the
+/// failure (a non-zero exit, a run stopped for its silence or that could not start, a git folder that cannot be made
+/// clean) answers why, for the person: the clone stands either way. Git hooks and settings that the script added do not
+/// stay, and the log says so ([`leftovers`]). `others` are the project's other repositories beside `dest`: the
 /// setup's user gets them too, and they are checked alike. `secrets` are the project's ([`crate::project_env`]): only
 /// the script's environment gets them, and its log and failure never show one.
 #[allow(clippy::too_many_arguments)]
@@ -1203,7 +1205,7 @@ fn run_setup(
     // No history fetch until each clone is back and clean: a run that stops before that leaves them held.
     hold_history(&repos);
     // The clone's hooks before the setup user gets it: one it adds or changes would run later as the host's user.
-    let hooks_before: Option<Vec<_>> = separate.then(|| repos.iter().map(|repo| hooks_of(repo)).collect());
+    let hooks_before: Vec<_> = repos.iter().map(|repo| hooks_of(repo)).collect();
     if separate {
         #[cfg(target_os = "linux")]
         // A clone handed over in part goes back whole.
@@ -1343,14 +1345,20 @@ fn run_setup(
             said
         }
     };
-    let mut planted = Vec::new();
+    let mut not_kept = Vec::new();
+    let mut as_stored = false;
+    let mut broken = Vec::new();
     let mut unclean = Vec::new();
-    for (at, repo) in repos.iter().enumerate() {
+    for (at, (repo, hooks_before)) in repos.iter().zip(&hooks_before).enumerate() {
         let TakenOut { mut found, mut clean } = take_out_planted_config(repo, path);
-        if let Some(before) = hooks_before.as_ref().and_then(|all| all.get(at)) {
-            let hooks = take_out_planted_hooks(repo, before);
-            found.extend(hooks.found);
-            clean &= hooks.clean;
+        let hooks = take_out_planted_hooks(repo, hooks_before);
+        found.extend(hooks.found);
+        clean &= hooks.clean;
+        if clean && !found.is_empty() {
+            match leftovers::put_back_as_stored(repo, path) {
+                Some(some) => as_stored |= some,
+                None => clean = false,
+            }
         }
         // Only a clone with nothing of the setup's left in it fetches its history as the host's user.
         if clean {
@@ -1366,27 +1374,40 @@ fn run_setup(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        if !clean {
-            unclean.push(name.clone());
+        let mut entries = Vec::new();
+        for entry in found {
+            let odd = leftovers::breaks_the_clone(&entry);
+            // A key can hold a URL, and that a secret.
+            let entry = secrets.redact(&entry);
+            let entry = if at == 0 { entry } else { format!("{name}: {entry}") };
+            if !clean {
+                entries.push(entry);
+            } else if odd {
+                broken.push(entry);
+            } else {
+                not_kept.push(entry);
+            }
         }
-        planted.extend(
-            found
-                .into_iter()
-                .map(|entry| if at == 0 { entry } else { format!("{name}: {entry}") }),
-        );
+        if !clean {
+            unclean.push(if entries.is_empty() { name } else { entries.join(", ") });
+        }
     }
-    let said = if planted.is_empty() {
+    let said = if not_kept.is_empty() {
+        said
+    } else {
+        leftovers::below_first_line(&said, &leftovers::note(&not_kept, as_stored))
+    };
+    let said = if broken.is_empty() {
         said
     } else {
         *failure_report = None;
-        why = Some(format!(
-            "{name} changed the repository's git config or hooks ({}); those entries were removed",
-            planted.join(", ")
-        ));
-        format!(
-            "failed\nthe setup changed the repository's git config or hooks ({}); those entries were removed\n{said}",
-            planted.join(", ")
-        )
+        let changed = format!(
+            "{name} changed the repository's git folder ({}); those entries were removed",
+            broken.join(", ")
+        );
+        let said = format!("failed\n{changed}\n{said}");
+        why = Some(changed);
+        said
     };
     // An agent never starts in a clone that git may read something of the setup's in.
     let said = if unclean.is_empty() {
@@ -1683,8 +1704,7 @@ const BEGAN_AGAIN: &str = "The setup script began again: its earlier run did not
 pub(crate) fn log_began_again(home: &Path) {
     let log = home.join(SETUP_LOG);
     let said = std::fs::read_to_string(&log).unwrap_or_default();
-    let (went, printed) = said.split_once('\n').unwrap_or((&said, ""));
-    if let Err(error) = write_log(&log, &format!("{went}\n{BEGAN_AGAIN}\n{printed}")) {
+    if let Err(error) = write_log(&log, &leftovers::below_first_line(&said, BEGAN_AGAIN)) {
         eprintln!("nexus-workbench: could not write {}: {error}", log.display());
     }
 }
@@ -2093,18 +2113,16 @@ fn take_out_planted_config(dest: &Path, path: &str) -> TakenOut {
         let mut list: Vec<std::ffi::OsString> = vec!["config".into()];
         list.extend(source.iter().cloned());
         list.extend(["--list".into(), "--name-only".into()]);
+        let planted_keys = || {
+            let said = asked(dest, path, &list, ANSWERS_WITHIN)?;
+            let keys = said.lines().filter(|key| planted_key(key)).map(str::to_string);
+            Some(keys.collect::<std::collections::BTreeSet<_>>())
+        };
         // Unread, the config may still hold what the setup planted.
-        let Some(said) = asked(dest, path, &list, ANSWERS_WITHIN) else {
+        let Some(keys) = planted_keys() else {
             clean = false;
             continue;
         };
-        let mut keys: Vec<String> = said
-            .lines()
-            .filter(|key| planted_key(key))
-            .map(str::to_string)
-            .collect();
-        keys.sort();
-        keys.dedup();
         for key in &keys {
             let mut command = git_command(path, false, None);
             command
@@ -2122,6 +2140,8 @@ fn take_out_planted_config(dest: &Path, path: &str) -> TakenOut {
                 );
             }
         }
+        // git's own word that none is left.
+        clean &= keys.is_empty() || planted_keys().is_some_and(|left| left.is_empty());
         planted.extend(keys);
     }
     planted.sort();
@@ -3524,10 +3544,10 @@ mod tests {
         // A setsid child leaves the group, and still ends; a planted git config is taken out.
         write("setsid sleep 31 &\ngit config core.fsmonitor /tmp/x\ngit config credential.helper '!x'\n");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap_or_else(|e| panic!("{e}"));
-        let why = run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &progress)
-            .err()
-            .unwrap_or_default();
-        assert!(why.contains("core.fsmonitor"), "{why}");
+        assert_eq!(
+            run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &progress),
+            Ok(())
+        );
         std::thread::sleep(Duration::from_millis(300));
         let sleeping = std::fs::read_dir("/proc")
             .map(|d| {
@@ -3538,7 +3558,7 @@ mod tests {
             .unwrap_or(false);
         assert!(!sleeping, "a setsid child outlived the setup");
         let log = std::fs::read_to_string(home.join(SETUP_LOG)).unwrap_or_default();
-        assert!(log.starts_with("failed") && log.contains("core.fsmonitor"), "{log}");
+        assert!(log.starts_with("done") && log.contains("core.fsmonitor"), "{log}");
         write("env > env.txt\nsleep 30 &\necho $! > left.pid\n");
         assert_eq!(
             run_project_setup(&repo, &[], &home, &path, Duration::from_secs(30), &progress),

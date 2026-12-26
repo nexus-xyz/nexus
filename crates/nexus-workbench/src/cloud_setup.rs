@@ -8,8 +8,8 @@
 //! Where it stands lives here, on the machine: `idle`, `cloning` (git's stage and percent), `setup`, `ready` (its
 //! project) or `failed` (why). The apps read it (`wb_cloud_setup`) and wait for it instead of cloning, so a closed app
 //! or a dropped connection never stops it. A failure waits for the person's Try again (`wb_cloud_setup_retry`), which
-//! runs it again with a new token. A failed setup script (an exit other than 0, the time limit, git config it
-//! planted) fails it too, with why; its clone stays, and Try again runs only the script. An app's own clone of the
+//! runs it again with a new token. A failed setup script (an exit other than 0, the time limit, a git folder
+//! that cannot be made clean) fails it too, with why; its clone stays, and Try again runs only the script. An app's own clone of the
 //! same repository (`wb_project_clone`, an older app) waits
 //! for it too and answers its project, so the repository is never cloned twice.
 //!

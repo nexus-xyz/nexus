@@ -603,9 +603,30 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             "the clone is the host's again"
         );
 
+        a_run_that_adds_hooks_ends_well_without_them(&repo, &home, path, &secrets);
         a_run_that_did_not_end_keeps_its_clone(&repo, &home, path);
         a_cut_setup_is_taken_back(&root, &home, &repo, path, &secrets);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What an install adds to git does not stay in the clone, and the setup ends well. Part of the one test above.
+    fn a_run_that_adds_hooks_ends_well_without_them(repo: &Path, home: &Path, path: &str, secrets: &Secrets) {
+        write(
+            &repo.join(crate::clone::SAVED_SETUP),
+            "#!/bin/sh\ncd web\ngit config core.hooksPath .husky/_\n\
+             printf '#!/bin/sh\\n' > .git/hooks/pre-push\nchmod 700 .git/hooks/pre-push\n",
+            0o755,
+        );
+        crate::clone::run_project_setup_as_user(repo, &[], home, path, Duration::from_secs(30), secrets)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let log = std::fs::read_to_string(home.join(crate::clone::SETUP_LOG)).unwrap_or_default();
+        assert!(
+            log.starts_with("done\n") && log.contains("(core.hookspath, hook pre-push)"),
+            "{log}"
+        );
+        let config = std::fs::read_to_string(repo.join(".git/config")).unwrap_or_default();
+        assert!(!config.contains("husky"), "{config}");
+        assert!(!repo.join(".git/hooks/pre-push").exists());
     }
 
     /// While a process of the script lives, the clone stays the setup user's, and git does not read it as the host's.
