@@ -30,6 +30,7 @@ use crate::{git, process};
 
 mod history;
 mod project_folder;
+mod resume_author;
 #[cfg(target_os = "linux")]
 mod setup_copy;
 
@@ -1186,7 +1187,14 @@ fn run_setup(
     let in_clones = copies.is_none();
     #[cfg(not(target_os = "linux"))]
     let in_clones = true;
+    let note_resume =
+        || resume_author::before_setup(home, dest).map_err(|error| format!("could not note {AGENTS_RESUME}: {error}"));
     if in_clones {
+        if let Err(error) = note_resume() {
+            let why = format!("{name} could not run: {error}");
+            eprintln!("nexus-workbench: {why}");
+            return Err(why);
+        }
         // No history fetch until each clone is back and clean: a run that stops before that leaves them held.
         hold_history(&repos);
     }
@@ -1311,9 +1319,19 @@ fn run_setup(
         }
         return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
     }
+    // Whether the clones may hold what the script made.
+    #[cfg(target_os = "linux")]
+    let mut arrived = in_clones;
+    #[cfg(not(target_os = "linux"))]
+    let arrived = in_clones;
     #[cfg(target_os = "linux")]
     if let Some(copies) = copies.filter(|_| ended && why.is_none()) {
-        match deliver_copies(&copies, path, secrets) {
+        // Noted only now: until here the script reached no clone.
+        let delivered = note_resume().and_then(|()| {
+            arrived = true;
+            deliver_copies(&copies, path, secrets)
+        });
+        match delivered {
             Ok(changes) => report.changes = changes,
             Err(error) => {
                 report.failure = None;
@@ -1323,6 +1341,15 @@ fn run_setup(
             }
         }
     }
+    let said = match arrived.then(|| resume_author::after_setup(home, dest)) {
+        None | Some(Ok(false)) => said,
+        Some(Ok(true)) => format!("{said}\n{AGENTS_RESUME}: the setup made or changed it, so Nexus does not run it\n"),
+        // The note still says that a setup runs, so the script stays held.
+        Some(Err(error)) => {
+            eprintln!("nexus-workbench: could not compare {AGENTS_RESUME}: {error}");
+            said
+        }
+    };
     let mut planted = Vec::new();
     for (at, repo) in repos.iter().enumerate().filter(|_| in_clones) {
         let TakenOut { mut found, mut clean } = take_out_planted_config(repo, path);
@@ -1514,6 +1541,7 @@ fn setup_report_never_holds_a_secret_the_script_printed() {
 /// Runs `.agents/resume` as the host user from `dest` for at most `limit`.
 /// Uses the supplied host environment and GitHub keys from `agent.env`, with agent plan sign-ins excluded.
 /// Returns `Ok` if the hook succeeds or is absent, and reports failures in the status line.
+/// A hook that the setup script made or changed does not run ([`resume_author`]).
 /// Writes hook output to [`AGENTS_RESUME_LOG`] and stops its remaining processes when it ends.
 /// The project's `secrets` whose names `env` lacks are added; its log and failure never show one.
 pub fn run_agents_resume(
@@ -1526,6 +1554,10 @@ pub fn run_agents_resume(
     let script = dest.join(AGENTS_RESUME);
     if !executable(&script) {
         return Ok(());
+    }
+    if let Some(why) = resume_author::held(home, dest) {
+        eprintln!("nexus-workbench: {why}: {}", dest.display());
+        return Err(format!("{why}."));
     }
     let added = secrets.absent_from(|name| env.iter().any(|(have, _)| have == name));
     let run_id = format!(

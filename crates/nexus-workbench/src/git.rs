@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 pub mod editor;
 mod force_remove;
+mod start_again;
 
 pub(crate) use force_remove::{force_drop_worktree, own_linked_worktree};
 
@@ -461,7 +462,53 @@ pub fn add_worktree(repo: &Path, dir: &Path, branch: &str, base: &str) -> Result
     add_worktree_within(repo, dir, branch, base, FETCH_SILENCE)
 }
 
+/// [`add_worktree`] for the new session `session`, in a free folder under `parent`. Returns the folder and the branch: an
+/// earlier start of the session that stopped halfway can still have `branch` ([`start_again`]).
+pub fn add_session_worktree(
+    repo: &Path,
+    parent: &Path,
+    branch: &str,
+    base: &str,
+    session: &str,
+) -> Result<(PathBuf, String), String> {
+    let merge_base = ready_base(repo, branch, base, FETCH_SILENCE)?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    changing_worktrees(repo, || {
+        let branch = start_again::make_branch(repo, branch, base, session)?;
+        let name = branch.replace('/', "-");
+        let dir = (1..)
+            .map(|n| parent.join(if n == 1 { name.clone() } else { format!("{name}-{n}") }))
+            .find(|path| !path.exists())
+            .unwrap_or_else(|| parent.join(&name));
+        worktree_add(repo, &["worktree", "add", "--", &dir.to_string_lossy(), &branch])?;
+        record_merge_base(repo, &branch, merge_base);
+        Ok((dir, branch))
+    })
+}
+
 fn add_worktree_within(repo: &Path, dir: &Path, branch: &str, base: &str, silence: Duration) -> Result<(), String> {
+    let merge_base = ready_base(repo, branch, base, silence)?;
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    changing_worktrees(repo, || {
+        worktree_add(
+            repo,
+            &["worktree", "add", "-b", branch, "--", &dir.to_string_lossy(), base],
+        )?;
+        record_merge_base(repo, branch, merge_base);
+        Ok(())
+    })
+}
+
+fn record_merge_base(repo: &Path, branch: &str, merge_base: &str) {
+    if !is_commit_id(merge_base) {
+        let _ = git(repo, &["config", &format!("branch.{branch}.gh-merge-base"), merge_base]);
+    }
+}
+
+/// Checks the names, and fetches a remote `base`. Returns the base's name on its remote.
+fn ready_base<'a>(repo: &Path, branch: &str, base: &'a str, silence: Duration) -> Result<&'a str, String> {
     check_ref_arg("branch name", branch)?;
     git(repo, &["check-ref-format", "--branch", branch])
         .map_err(|_| format!("{branch} is not a valid branch name."))?;
@@ -477,19 +524,7 @@ fn add_worktree_within(repo: &Path, dir: &Path, branch: &str, base: &str, silenc
         _ => base,
     };
     has_commits(repo, base)?;
-    if let Some(parent) = dir.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    changing_worktrees(repo, || {
-        worktree_add(
-            repo,
-            &["worktree", "add", "-b", branch, "--", &dir.to_string_lossy(), base],
-        )?;
-        if !is_commit_id(merge_base) {
-            let _ = git(repo, &["config", &format!("branch.{branch}.gh-merge-base"), merge_base]);
-        }
-        Ok(())
-    })
+    Ok(merge_base)
 }
 
 /// `git fetch <remote> <name>` in `repo`. A fetch that fails (offline, say) is no error: the copy already here is

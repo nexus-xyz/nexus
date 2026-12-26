@@ -108,6 +108,8 @@ mod turn_token;
 mod work_owner;
 #[cfg(unix)]
 mod worktree_cleanup;
+#[cfg(unix)]
+mod worktree_start_again;
 
 /// `autotests` is off, so cargo never reports a file that has no `mod` line: its tests would just not run.
 #[test]

@@ -651,13 +651,17 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         // The next host runs it again: the earlier script and its copy are gone, and the whole install is there.
         write(
             &repo.join(crate::clone::SAVED_SETUP),
-            "#!/bin/sh\ncd web\n[ -e node_modules ] && exit 7\nmkdir -p node_modules/whole\n",
+            "#!/bin/sh\ncd web\n[ -e node_modules ] && exit 7\nmkdir -p node_modules/whole\nmkdir -p .agents && printf '#!/bin/sh\\necho x > resumed\\n' > .agents/resume && chmod 755 .agents/resume\n",
             0o755,
         );
         let (again, _) =
             crate::clone::run_project_setup_as_user(&repo, &[], &home, path, Duration::from_secs(30), &secrets);
         again.unwrap_or_else(|e| panic!("{e}"));
         assert!(repo.join("node_modules/whole").exists() && !repo.join("node_modules/half").exists());
+        // What the setup wrote to run at each wake arrives, and does not run.
+        assert!(repo.join(".agents/resume").exists());
+        let resumed = crate::clone::run_agents_resume(&repo, &home, &[], &secrets, Duration::from_secs(5));
+        assert!(resumed.is_err() && !repo.join("resumed").exists());
         assert_eq!(processes_of(uid), 0, "the earlier script still runs");
         assert_eq!(std::fs::read_dir(&copies).map(|entries| entries.count()).ok(), Some(0));
 
