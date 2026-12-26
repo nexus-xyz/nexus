@@ -29,6 +29,7 @@ use crate::project_env::Secrets;
 use crate::{git, process};
 
 mod history;
+mod index;
 mod leftovers;
 mod project_folder;
 mod resume_author;
@@ -1206,6 +1207,11 @@ fn run_setup(
     hold_history(&repos);
     // The clone's hooks before the setup user gets it: one it adds or changes would run later as the host's user.
     let hooks_before: Vec<_> = repos.iter().map(|repo| hooks_of(repo)).collect();
+    // A person can have edited files since an earlier run.
+    let differed: Vec<_> = repos
+        .iter()
+        .map(|repo| index::differing_without_filters(repo, path))
+        .collect();
     if separate {
         #[cfg(target_os = "linux")]
         // A clone handed over in part goes back whole.
@@ -1346,7 +1352,7 @@ fn run_setup(
         }
     };
     let mut not_kept = Vec::new();
-    let mut as_stored = false;
+    let mut files = index::Filtered::default();
     let mut broken = Vec::new();
     let mut unclean = Vec::new();
     for (at, (repo, hooks_before)) in repos.iter().zip(&hooks_before).enumerate() {
@@ -1355,8 +1361,17 @@ fn run_setup(
         found.extend(hooks.found);
         clean &= hooks.clean;
         if clean && !found.is_empty() {
-            match leftovers::put_back_as_stored(repo, path) {
-                Some(some) => as_stored |= some,
+            match index::put_back_as_stored(repo, path, differed[at].as_ref()) {
+                Some(done) => {
+                    // git wrote files here: the clone is still as it was found clean.
+                    if done.put_back {
+                        let nothing = TakenOut::of(Vec::new(), true);
+                        clean = take_out_planted_config(repo, path) == nothing
+                            && take_out_planted_hooks(repo, hooks_before) == nothing;
+                    }
+                    files.put_back |= done.put_back;
+                    files.left |= done.left;
+                }
                 None => clean = false,
             }
         }
@@ -1395,7 +1410,7 @@ fn run_setup(
     let said = if not_kept.is_empty() {
         said
     } else {
-        leftovers::below_first_line(&said, &leftovers::note(&not_kept, as_stored))
+        leftovers::below_first_line(&said, &leftovers::note(&not_kept, &files))
     };
     let said = if broken.is_empty() {
         said
@@ -2086,7 +2101,8 @@ fn executable_hook(_path: &Path) -> std::io::Result<()> {
 /// and says which keys. A fresh clone has none of them. The repository's config and each worktree's `config.worktree`
 /// (git reads it once `extensions.worktreeconfig` is set) are scanned alike. First everything in the git folder that no
 /// clone has goes ([`take_out_odd_entries`]). While some of it is left, or git uses another git folder, no config is read
-/// or changed.
+/// or changed. Last, git checks every path in the index ([`index::has_only_paths_git_takes`]): a clone with one that it
+/// refuses is not clean.
 fn take_out_planted_config(dest: &Path, path: &str) -> TakenOut {
     let git_dir = dest.join(".git");
     if !is_folder(&git_dir) {
@@ -2146,6 +2162,7 @@ fn take_out_planted_config(dest: &Path, path: &str) -> TakenOut {
     }
     planted.sort();
     planted.dedup();
+    clean = clean && index::has_only_paths_git_takes(dest, path);
     TakenOut::of(planted, clean)
 }
 

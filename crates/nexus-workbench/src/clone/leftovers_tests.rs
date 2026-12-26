@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use super::*;
 use crate::clone::{SAVED_SETUP, SETUP_LOG, run_project_setup_with};
@@ -6,9 +7,9 @@ use crate::process;
 use crate::project_env::Secrets;
 
 /// A clone, `web`, whose setup script a test writes.
-struct Project {
-    root: PathBuf,
-    web: PathBuf,
+pub(in crate::clone) struct Project {
+    pub(in crate::clone) root: PathBuf,
+    pub(in crate::clone) web: PathBuf,
 }
 
 impl Drop for Project {
@@ -18,7 +19,7 @@ impl Drop for Project {
 }
 
 impl Project {
-    fn new() -> Project {
+    pub(in crate::clone) fn new() -> Project {
         let root = std::env::temp_dir().join(format!("nexus-leftovers-{}", uuid::Uuid::new_v4().simple()));
         let web = root.join("web");
         std::fs::create_dir_all(&web).expect("folders");
@@ -28,7 +29,7 @@ impl Project {
     }
 
     /// Runs `script` in the clone as the agent would later, with none of the host's guards, and answers what it says.
-    fn sh(&self, script: &str) -> String {
+    pub(in crate::clone) fn sh(&self, script: &str) -> String {
         let out = process::command("sh")
             .args(["-ec", script])
             .current_dir(&self.web)
@@ -49,7 +50,7 @@ impl Project {
     }
 
     /// The setup with `script`, which runs in the clone: how it ended, and its log.
-    fn setup(&self, script: &str) -> (Result<(), String>, String) {
+    pub(in crate::clone) fn setup(&self, script: &str) -> (Result<(), String>, String) {
         let file = self.web.join(SAVED_SETUP);
         // Written by another process: one that this process holds open can fail to start.
         let written = process::command("sh")
@@ -172,7 +173,7 @@ fn a_setup_that_fails_says_why_and_what_did_not_stay() {
 #[test]
 fn a_long_list_is_cut() {
     let entries: Vec<String> = (0..12).map(|at| format!("alias.a{at}")).collect();
-    let note = note(&entries, false);
+    let note = note(&entries, &Filtered::default());
     assert!(
         note.contains("alias.a9 and 2 more") && !note.contains("alias.a10"),
         "{note}"

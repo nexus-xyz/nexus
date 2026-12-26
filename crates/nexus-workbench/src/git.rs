@@ -1986,7 +1986,7 @@ pub(crate) fn output_ending_all_until_silent(
 /// [`output_within`], with `input` written to the command's input (on a thread of its own, so a command that writes
 /// before it reads cannot stall on a full pipe). It runs the checkpoint's git listings, so each output is kept to
 /// [`GIT_LISTING_CAP`].
-fn output_within_input(
+pub(crate) fn output_within_input(
     command: std::process::Command,
     input: Option<Vec<u8>>,
     limit: Duration,
