@@ -1622,7 +1622,13 @@ export interface Commands {
   wb_schedule_webhook: { args: { scheduleId: string; on: boolean }; result: WebhookSecret | null };
   /** Stops the session's running setup script with what it started; its waiting messages then go on to the agent. Nothing when none runs. */
   wb_setup_stop: { args: { threadId: string }; result: null };
-  /** Fails, with nothing started, when `via` is `subscription` and the organization does not allow it. */
+  /**
+   * Fails, with nothing started, when `via` is `subscription` and the organization does not allow it.
+   *
+   * `wb_thread_create_once` takes the same arguments and answers the same `ThreadSummary`. It needs `requestId`: it
+   * fails without one, with nothing started. A retry with the same `requestId` answers the session the first call made.
+   * A session it creates also ends a cloud machine's setup wait.
+   */
   wb_thread_create: {
     args: {
       /**
@@ -1635,6 +1641,8 @@ export interface Commands {
       model: string | null;
       permissionMode: PermissionMode;
       effort: Effort | null;
+      /** Start in fast mode: only for a model with a fast speed. Absent: without it. Gateway sends it for bot runs. */
+      fast?: boolean;
       via: Via;
       /** Configured local provider instance on this computer. */
       provider?: string;
@@ -1649,6 +1657,15 @@ export interface Commands {
       worktree: { branch: string | null; base: string | null; review?: number; branchPrefix?: string } | null;
       /** Whether its agent may start subsessions; absent: the computer's switch, on by default. */
       orchestration?: boolean;
+      /**
+       * `"gateway"`: a bot's conversation that only Gateway's own stream changes. Needs `requestId`; other streams are
+       * refused with `gateway_owned:`. Absent: an ordinary session.
+       */
+      owner?: string;
+      /** With `owner`: the first message's id, carried as `inputId` on its `user` row and turn. */
+      messageId?: string;
+      /** With `owner` and `messageId`: the first input's turn token (`wb_turn_token`), kept in memory only. */
+      turnToken?: string;
       /** The session's unique name (ThreadSummary.name); absent or null: none. Refused when invalid or taken. */
       name?: string | null;
     };
@@ -1896,7 +1913,20 @@ export interface Commands {
    * waits for the turn instead, editable and cancellable, and its own turn starts (`turnStart`) when the one before
    * ends. If the agent stops before reaching it, a `notice` says so and the message has to be sent again.
    */
-  wb_send: { args: { threadId: string; text: string; images: WbImage[]; files?: SentFile[]; queued?: boolean }; result: null };
+  wb_send: {
+    args: {
+      threadId: string;
+      text: string;
+      images: WbImage[];
+      files?: SentFile[];
+      queued?: boolean;
+      /** The sender's id for this message: sent twice, it runs once. */
+      messageId?: string;
+      /** With `messageId`, in a session Gateway owns: its turn's token (`wb_turn_token`). */
+      turnToken?: string;
+    };
+    result: null;
+  };
   /**
    * What happened to the input Gateway sent with this message id, in a session Gateway owns. `unknown`: the core never
    * logged it. With `cancelIfUnknown`, an unknown id is recorded as cancelled, so a later delivery of it is refused.
@@ -1996,8 +2026,26 @@ export interface Commands {
    */
   wb_queue_hold: { args: { threadId: string; seq: number; on: boolean }; result: null };
   wb_queue_steer: { args: { threadId: string; seq: number }; result: null };
-  /** Stops the current turn; the agent keeps the conversation. */
-  wb_interrupt: { args: { threadId: string }; result: null };
+  /**
+   * Stops the current turn; the agent keeps the conversation. With `messageId`, in a session Gateway owns: stops that
+   * input's turn only, and sets no halt. `interrupted`: its turn ran and stops. `not_started`: it never began, and a
+   * later delivery of it is refused. `ended`: its turn had already ended.
+   */
+  wb_interrupt: {
+    args: { threadId: string; messageId?: string };
+    result: null | { result: "interrupted" | "not_started" | "ended" };
+  };
+  /**
+   * Closes a session Gateway owns for good: every later send, its resume included, is refused with `fenced:`, its
+   * waiting inputs are cancelled, and its running turn stops. Fencing again changes nothing more.
+   */
+  wb_thread_fence: { args: { threadId: string }; result: null };
+  /**
+   * In a session Gateway owns: the token input `messageId`'s turn lends to its own tool calls' Gateway calls
+   * (`x-nexus-bot-turn`), in place of any it had: a renewal, or a resumed turn's after a host restart. Kept in memory
+   * only. The create's and `wb_send`'s `turnToken` give it with the input.
+   */
+  wb_turn_token: { args: { threadId: string; messageId: string; token: string }; result: null };
   /**
    * Stops one sub-agent or background command, when `ThreadSummary.capabilities.stop` lists its kind. Claude Code
    * also stops its foreground sub-agents and commands and lets its background sub-agents run on; Codex ends a child's
@@ -2069,6 +2117,8 @@ export interface Commands {
       permissionMode?: PermissionMode;
       /** An effort level, or "" for the model's default (as `model`). */
       effort?: Effort | "";
+      /** Fast mode on or off: only for a model with a fast speed. Absent: left as it is. */
+      fast?: boolean;
       archived?: boolean;
       /** Whether its agent may start linked sessions. */
       orchestration?: boolean;

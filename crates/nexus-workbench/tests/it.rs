@@ -8,6 +8,7 @@ mod agent_switch;
 mod antigravity_app_tools;
 mod antigravity_session;
 mod api;
+mod bot_turn_races;
 mod bot_turns;
 #[cfg(unix)]
 mod checkpoint_revert;
@@ -20,6 +21,7 @@ mod codex_session;
 #[cfg(unix)]
 mod device_link;
 mod dormant_sessions;
+mod gateway_owned;
 #[cfg(feature = "grok")]
 mod grok_session;
 mod linked;
@@ -102,6 +104,8 @@ mod terminal_watch_gating;
 mod terminal_watch_restart;
 #[cfg(unix)]
 mod terminal_watch_silence;
+mod turn_control;
+mod turn_token;
 mod work_owner;
 #[cfg(unix)]
 mod worktree_cleanup;

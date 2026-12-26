@@ -98,6 +98,17 @@ impl Store {
             .map_err(sql)
     }
 
+    /// The sessions `owner` owns.
+    pub(crate) fn owned_threads(&self, owner: &str) -> Result<Vec<String>> {
+        self.db
+            .prepare_cached("select thread_id from thread_owner where owner = ?1")
+            .map_err(sql)?
+            .query_map([owner], |row| row.get(0))
+            .map_err(sql)?
+            .collect::<std::result::Result<Vec<String>, _>>()
+            .map_err(sql)
+    }
+
     /// Records that `owner` owns session `thread_id`. An owner, once set, stays.
     pub(crate) fn set_thread_owner(&self, thread_id: &str, owner: &str) -> Result<()> {
         self.db
@@ -106,6 +117,41 @@ impl Store {
                 params![thread_id, owner],
             )
             .map(drop)
+            .map_err(sql)
+    }
+
+    /// The sessions `owner` owns that are fenced: they take no more input.
+    pub(crate) fn fenced_threads(&self, owner: &str) -> Result<Vec<String>> {
+        self.db
+            .prepare_cached("select thread_id from thread_owner where owner = ?1 and fenced_at is not null")
+            .map_err(sql)?
+            .query_map([owner], |row| row.get(0))
+            .map_err(sql)?
+            .collect::<std::result::Result<Vec<String>, _>>()
+            .map_err(sql)
+    }
+
+    /// Fences owned session `thread_id` at `at`, for good. A second fence keeps the first time.
+    pub(crate) fn fence_thread(&self, thread_id: &str, at: i64) -> Result<()> {
+        self.db
+            .execute(
+                "update thread_owner set fenced_at = coalesce(fenced_at, ?2) where thread_id = ?1",
+                params![thread_id, at],
+            )
+            .map(drop)
+            .map_err(sql)
+    }
+
+    /// The inputs of session `thread_id` still waiting for their turn, oldest first.
+    pub(crate) fn queued_receipts(&self, thread_id: &str) -> Result<Vec<Receipt>> {
+        self.db
+            .prepare_cached(&format!(
+                "select {COLUMNS} from message_receipts where thread_id = ?1 and state = 'queued' order by turn_seq"
+            ))
+            .map_err(sql)?
+            .query_map([thread_id], receipt)
+            .map_err(sql)?
+            .collect::<rusqlite::Result<Vec<Receipt>>>()
             .map_err(sql)
     }
 

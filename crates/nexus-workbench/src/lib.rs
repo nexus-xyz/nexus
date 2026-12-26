@@ -50,6 +50,7 @@ pub use nexus_session_types::cite;
 pub mod claude;
 pub mod claude_transcripts;
 pub mod claude_trust;
+pub mod gateway_owned;
 pub use nexus_local_agents::claude_models;
 pub mod cleanup;
 pub mod cli_log;
@@ -244,10 +245,12 @@ mod timers;
 mod title;
 mod tool_images;
 pub use nexus_session_types::tool_rows;
+pub mod turn_control;
 pub mod turn_files;
 pub mod turn_results;
 mod turn_state;
 mod turn_stop;
+pub mod turn_token;
 pub mod ui_prompts;
 pub mod update_restart;
 pub mod usage;
@@ -1466,6 +1469,8 @@ struct LiveState {
     refused: Option<Option<i64>>,
     /// The passing provider fault the turn about to end failed on (`Out::Busy`); taken when it ends.
     busy: Option<provider_retry::Busy>,
+    /// The turn about to end failed on the agent's sign-in (`Out::AuthFailed`); taken when it ends.
+    auth_failed: bool,
     /// The turns run again after a passing provider fault since the person's last turn (`provider_retry`).
     busy_retries: usize,
     /// The login folder this run started on (`LaunchRequest::account_dir`), so the plan it reports is kept for that
@@ -1722,6 +1727,8 @@ impl Live {
 struct Inner {
     #[cfg(all(test, unix))]
     close_launch_stderr: std::sync::atomic::AtomicBool,
+    /// The sessions Gateway owns, for the per-call check ([`gateway_owned`]).
+    gateway: gateway_owned::Owned,
     session_sync: tokio::sync::Mutex<session_sync::Coordinator>,
     session_sync_threads: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     session_sync_stop: watch::Sender<bool>,
@@ -2603,6 +2610,7 @@ impl Workbench {
         agent_models: Option<Arc<agent_models::Cache>>,
     ) -> Result<Workbench> {
         let reader = store.reader();
+        let gateway = gateway_owned::Owned::load(&store)?;
         let store = Arc::new(Mutex::new(store));
         let terminals = if owner {
             terminal::Terminals::with_store(store.clone())?
@@ -2614,6 +2622,7 @@ impl Workbench {
             inner: Arc::new(Inner {
                 #[cfg(all(test, unix))]
                 close_launch_stderr: std::sync::atomic::AtomicBool::new(false),
+                gateway,
                 session_sync: tokio::sync::Mutex::new(session_sync::Coordinator::default()),
                 session_sync_threads: Mutex::new(HashMap::new()),
                 session_sync_stop: watch::channel(false).0,
@@ -4685,6 +4694,7 @@ impl Workbench {
         let _gate = gate.lock().await;
         self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted, None);
         self.store().delete_thread(thread_id)?;
+        self.forget_gateway_owner(thread_id);
         self.inner
             .host
             .moved(session_feed::Moved::Session(thread_id.to_owned()));
@@ -5553,6 +5563,29 @@ impl Workbench {
             kept,
             after_setup,
         } = context;
+        // A bot's conversation (`gateway_owned`): only Gateway starts its turns, and each input is a turn of its own.
+        let gateway = self.gateway_owned(thread_id);
+        if gateway {
+            self.admit_send(thread_id, creating, by_nexus.is_some())?;
+        }
+        let queued = queued || gateway;
+        let first_input = creating.then(|| self.take_first_input(thread_id)).flatten();
+        let message_id = message_id.or(first_input.as_deref());
+        // A halt or a spend trip since the last input cancels this one before it is logged (bot_turns.rs).
+        if gateway && let Some(id) = message_id {
+            self.cancel_if_stopped(thread_id, id)?;
+        }
+        // Nexus's notices since the last input go to the agent with this one, not as the person's words. They stay
+        // held unless this input's row is logged.
+        let taken = gateway.then(|| self.take_notices_for_input(thread_id));
+        let with_notices = taken
+            .as_ref()
+            .and_then(|taken| taken.text.clone())
+            .map(|notices| match context {
+                "" => notices,
+                context => format!("{context}\n\n{notices}"),
+            });
+        let context = with_notices.as_deref().unwrap_or(context);
         let _update_activity = UpdateActivity::begin(self)?;
         let text = text.trim_end();
         if text.trim().is_empty() && images.is_empty() {
@@ -5702,7 +5735,12 @@ impl Workbench {
             (None, None) => match &mut inbox_delivery {
                 Some(admission) => admission.log(user)?.seq,
                 None if owed => match self.log_person(thread_id, message_id, user)? {
-                    Some(user) => user.seq,
+                    Some(user) => {
+                        if let Some(taken) = &taken {
+                            taken.logged();
+                        }
+                        user.seq
+                    }
                     // A send with this id, made at the same time, logged it first.
                     None => return Ok(None),
                 },
@@ -6292,6 +6330,13 @@ impl Workbench {
         if text.trim().is_empty() {
             return Ok(());
         }
+        // A bot's conversation turns only on Gateway's inputs: the notice waits for the next one (`gateway_owned`).
+        if self.gateway_owned(thread_id) {
+            let row = row.map_or_else(|| WbEvent::notice(text.to_string()), |row| row.notice(text));
+            self.append(thread_id, row)?;
+            self.hold_notice(thread_id, text);
+            return Ok(());
+        }
         let live = self
             .live(thread_id)
             .ok_or("The agent is not running, so the notice can't reach it.")?;
@@ -6688,6 +6733,7 @@ impl Workbench {
                 grant: Some(orchestra::Grant::new()),
                 refused: None,
                 busy: None,
+                auth_failed: false,
                 busy_retries: 0,
                 account_dir: None,
                 browser: Default::default(),
@@ -8196,6 +8242,7 @@ impl Workbench {
             Out::TurnQueued(queued) => self.reserve_turn(thread_id, live, queued)?,
             Out::NoticeInjected { text } => self.notice_injected(thread_id, live, &text),
             Out::Busy(busy) => live.state().busy = Some(busy),
+            Out::AuthFailed => live.state().auth_failed = true,
             Out::OwnTurnStarted => self.begin_own_turn(thread_id, live)?,
             Out::OwnTurnResult {
                 duration_ms,
@@ -8226,6 +8273,8 @@ impl Workbench {
                 interrupted,
                 context_window,
             } => {
+                // Taken first, so a result that ends no turn leaves none for the next.
+                let auth_failed = std::mem::take(&mut live.state().auth_failed);
                 // A result can complete an automatic turn whose stream never opened one.
                 self.open_automatic_turn(thread_id, live, steered_notices::TurnCause::Own)?;
                 let turn_order = live.turn_order();
@@ -8464,6 +8513,9 @@ impl Workbench {
                     // input (`bot_turns`).
                     let hint = if status == TurnStatus::Interrupted && live.state().stop == Some(StopReason::Quit) {
                         TurnHint::Cut
+                    } else if status == TurnStatus::Error && auth_failed {
+                        // Gateway tells the bot's owner its sign-in is lost (`bot_turns::AGENT_AUTH`).
+                        TurnHint::AuthFailed
                     } else {
                         TurnHint::None
                     };
@@ -9379,6 +9431,7 @@ impl Workbench {
     /// The person's messages behind the turn wait until the person goes on (`kept_line`). A message sent after the
     /// Interrupt goes on: it runs once the turn has ended, and its turn lifts the halt as it begins.
     pub fn interrupt(&self, thread_id: &str) -> Result<()> {
+        self.admit_control(thread_id)?;
         // The turn is interrupted whether or not the halt could be saved; that error is said after.
         let halted = self.halt_for_interrupt(thread_id);
         let kept = self.keep_line(thread_id);
@@ -9553,6 +9606,7 @@ impl Workbench {
     /// process it reaches stopped, its own at least, and is said after. Idle, Move, Restart and Quit stop a process
     /// without this.
     pub fn stop(&self, thread_id: &str) -> Result<()> {
+        self.admit_control(thread_id)?;
         let kept = self.keep_line(thread_id);
         let stopped = self.stop_tree(thread_id, Some(linked::Halt::Person));
         // Each halt shows on its session's chip: one that was not running changes no status, so nothing else shows it.
@@ -9714,6 +9768,7 @@ impl Workbench {
     }
 
     fn update_inner(&self, thread_id: &str, patch: ThreadPatch, archiver: Option<&str>) -> Result<UpdatedThread> {
+        self.admit_control(thread_id)?;
         let mut patch = patch;
         let before = self.record(thread_id)?.summary;
         if let Some(model) = &patch.model

@@ -112,6 +112,7 @@ impl ProjectMemory {
 
     /// A session's memory call `tool` with `arguments`, from session `thread`. `fresh`: the session's tools made its
     /// `operationId` (see [`Call::fresh`]).
+    #[cfg(test)]
     pub(crate) async fn call(
         &self,
         thread: &str,
@@ -119,6 +120,20 @@ impl ProjectMemory {
         arguments: &Value,
         now_secs: u64,
         fresh: bool,
+    ) -> Handled {
+        self.call_in_turn(thread, tool, arguments, now_secs, fresh, None).await
+    }
+
+    /// [`ProjectMemory::call`], for a session Gateway owns: its write carries `turn`, the turn token of the input the
+    /// session serves.
+    pub(crate) async fn call_in_turn(
+        &self,
+        thread: &str,
+        tool: &str,
+        arguments: &Value,
+        now_secs: u64,
+        fresh: bool,
+        turn: Option<&str>,
     ) -> Handled {
         // An answer Gateway gave this call, kept even if the bound ends during the pull after it.
         let settled = std::sync::Mutex::new(None);
@@ -129,6 +144,7 @@ impl ProjectMemory {
             arguments,
             now_secs,
             fresh,
+            turn,
         };
         if let Ok(handled) = tokio::time::timeout(BOUND, self.unbounded(&call, &settled)).await {
             return handled;

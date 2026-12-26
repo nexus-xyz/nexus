@@ -187,7 +187,11 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
         Err(error) => return Some(result(Err(error.into()))),
     };
     let host = &workbench.inner.host;
-    call_with(host.bots_gateway(), host.cloud_session(caller), name, arguments, policy).await
+    let gateway = super::bot_turn::client(workbench, Some(caller), name, arguments, host.bots_gateway()).await;
+    match gateway {
+        Ok(gateway) => call_with(gateway, host.cloud_session(caller), name, arguments, policy).await,
+        Err(error) => Some(result(Err(error))),
+    }
 }
 
 /// One of [`ASKS`] runs only where the agent asks the person per tool call: not in Plan only, and not in a mode that

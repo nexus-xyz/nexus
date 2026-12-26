@@ -52,6 +52,7 @@ use nexus_workbench::Emit;
 use nexus_workbench::api::{Answer, Api, Push, Reply, Request};
 pub use nexus_workbench::api::{HostInfo, PROTOCOL};
 use nexus_workbench::event::{Delta, DeltaUpdate, ThreadStatus, ThreadSummary};
+use nexus_workbench::gateway_owned::Origin;
 use nexus_workbench::lease::{Lease, Reserve};
 use nexus_workbench::machine_awake::HeldBy;
 use nexus_workbench::machine_awake::running::{self, Running};
@@ -659,13 +660,24 @@ impl Server {
     /// A request's answer, from a client at the other end of `peer`: the host's own calls, else the shared `wb_*`
     /// commands.
     pub async fn answer(&self, mut request: Request, peer: Peer) -> Reply {
-        if peer == Peer::Relayed && self.local.as_ref().is_some_and(|host| host.session_scope().is_local()) {
+        if peer.relayed() && self.local.as_ref().is_some_and(|host| host.session_scope().is_local()) {
             return Reply {
                 id: request.id,
                 answer: Answer::Error("Only the desktop app can use the signed-out service.".into()),
             };
         }
         if let Err(reason) = nexus_workbench::api::check_legacy_create(&request.call, &request.args) {
+            return Reply {
+                id: request.id,
+                answer: Answer::Error(reason),
+            };
+        }
+        // A bot's conversation: only Gateway's own stream changes it, through the host's own calls as through `wb_*`.
+        if let Err(reason) = self
+            .api
+            .workbench()
+            .admit_call(peer.origin(), &request.call, &request.args)
+        {
             return Reply {
                 id: request.id,
                 answer: Answer::Error(reason),
@@ -720,7 +732,7 @@ impl Server {
             },
             nexus_workbench::lease::RESERVE_CALL => Reply {
                 id: request.id,
-                answer: match self.reserve(request.args) {
+                answer: match self.reserve(request.args, peer) {
                     Ok(value) => Answer::Ok(value),
                     Err(error) => Answer::Error(error),
                 },
@@ -836,7 +848,7 @@ impl Server {
                     Err(error) => Answer::Error(error),
                 },
             },
-            _ => self.api.answer(request).await,
+            _ => self.api.answer_as(request, peer.origin(), true).await,
         }
     }
 
@@ -1295,15 +1307,18 @@ impl Server {
 
     /// `host_reserve`: reserves the machine for a stop ([`nexus_workbench::Workbench::reserve`]). Refused, with what holds it, while
     /// work holds the machine. Granted, new turns stay out until the host stops, or for
-    /// [`nexus_workbench::lease::RESERVE_FOR`].
-    fn reserve(&self, args: Value) -> Result<Value, String> {
+    /// [`nexus_workbench::lease::RESERVE_FOR`]. On a bot's machine only Gateway's own stream reserves it for an update.
+    fn reserve(&self, args: Value, peer: Peer) -> Result<Value, String> {
         #[derive(Deserialize)]
         struct Args {
             #[serde(rename = "for")]
             why: Reserve,
         }
         let Args { why } = serde_json::from_value(args).map_err(|error| format!("Not a reservation: {error}."))?;
-        self.api.workbench().reserve(why).map_err(|busy| busy.to_string())?;
+        self.api
+            .workbench()
+            .reserve_from(why, peer.origin())
+            .map_err(|busy| busy.to_string())?;
         Ok(json!({ "reservedMs": nexus_workbench::lease::RESERVE_FOR.as_millis() as u64 }))
     }
 }
@@ -1420,6 +1435,10 @@ pub enum Peer {
     /// A client Gateway relays ([`crate::relay`]): Gateway checked who it is, so its hello's token is not. The host
     /// pings it every [`nexus_remote::relay::PING`] and drops it after [`nexus_remote::relay::SILENCE`] with no frame.
     Relayed,
+    /// Gateway's own stream ([`crate::relay`]: an `open` with `role: "gateway"` on the control connection, which only
+    /// Gateway can write). Served as [`Peer::Relayed`], and also the only peer that may change a session Gateway owns
+    /// (`nexus_workbench::gateway_owned`). Its hello answer says `role: "gateway"`, so Gateway knows this host heard it.
+    Gateway,
 }
 
 impl Peer {
@@ -1427,10 +1446,35 @@ impl Peer {
     /// of peer (an agent's, a shared viewer's) must decide here whether it may reach the person's shells.
     pub fn is_the_person(self) -> bool {
         match self {
-            Peer::Local | Peer::Relayed => true,
+            Peer::Local | Peer::Relayed | Peer::Gateway => true,
         }
     }
+
+    /// Whether Gateway relays the client: no token in its hello, and pings to keep it.
+    pub fn relayed(self) -> bool {
+        matches!(self, Peer::Relayed | Peer::Gateway)
+    }
+
+    /// Where its calls come from, for a session Gateway owns.
+    pub fn origin(self) -> Origin {
+        match self {
+            Peer::Gateway => Origin::Gateway,
+            Peer::Local | Peer::Relayed => Origin::Client,
+        }
+    }
+
+    /// The hello's answer to this peer: the host's facts, and to Gateway's own stream, its role.
+    fn hello_answer(self, info: &impl serde::Serialize) -> Value {
+        let mut hello = serde_json::to_value(info).unwrap_or_default();
+        if self == Peer::Gateway {
+            hello["role"] = json!(ROLE_GATEWAY);
+        }
+        json!({ "hello": hello })
+    }
 }
+
+/// The `role` of Gateway's own stream, in the relay's `open` and in the hello's answer.
+pub const ROLE_GATEWAY: &str = "gateway";
 
 struct Subscription {
     pushes: broadcast::Receiver<Arc<str>>,
@@ -1669,7 +1713,7 @@ pub async fn serve_socket<S>(
     };
     let controls = active
         && relayed_refusal(
-            peer == Peer::Relayed,
+            peer.relayed(),
             server.on_cloud(),
             nexus_workbench::secret_files::SNAPSHOT,
         )
@@ -1680,11 +1724,15 @@ pub async fn serve_socket<S>(
             .retain(|f| f != nexus_workbench::secret_files::ACTIVE_FEATURE);
     }
     let changed = json!({"event":nexus_workbench::secret_files::CHANGED,"payload":Value::Null}).to_string();
-    if sink.send(text(&json!({ "hello": info }))).await.is_err() {
+    // Gateway made this machine for a bot: from now on only Gateway replaces this host.
+    if peer == Peer::Gateway {
+        server.api.workbench().join_gateway();
+    }
+    if sink.send(text(&peer.hello_answer(&info))).await.is_err() {
         return;
     }
     let (replies, mut answered) = mpsc::unbounded_channel::<Reply>();
-    let relayed = peer == Peer::Relayed;
+    let relayed = peer.relayed();
     let on_cloud = server.on_cloud();
     let ping = nexus_remote::relay::PING;
     let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + ping, ping);
@@ -1940,6 +1988,87 @@ pub(crate) mod tests {
             .await;
         assert_eq!(reply.answer, Answer::Ok(Value::Null));
         assert_eq!(workbench.watch_notice_limit().cap(), Some(27));
+    }
+
+    /// A session Gateway owns: a client's change to it is refused before any host or `wb_*` call runs, whatever names
+    /// it; reads and answers to its agent still pass, and so does all of Gateway's own stream.
+    #[tokio::test]
+    async fn only_gateways_own_stream_changes_a_session_gateway_owns() {
+        let mut server = local_service(false);
+        server.local = None;
+        server.api.workbench().set_gateway_owner("t_bot").expect("owner");
+        let call = |name: &str, args: &Value| Request {
+            id: 1,
+            call: name.into(),
+            args: args.clone(),
+        };
+        let refused = |reply: Reply| matches!(&reply.answer, Answer::Error(e) if e.starts_with("gateway_owned:"));
+        let changes = [
+            ("wb_send", json!({"threadId": "t_bot", "text": "hi", "images": []})),
+            ("wb_interrupt", json!({"threadId": "t_bot"})),
+            ("wb_thread_update", json!({"threadId": "t_bot", "model": "other"})),
+            ("wb_queue_steer", json!({"threadId": "t_bot", "seq": 3})),
+            ("wb_stop", json!({"threadId": "t_bot", "restart": false})),
+            (
+                "wb_app_action",
+                json!({"client": "c", "id": "archive", "args": {"sessions": ["t_bot"]}}),
+            ),
+            (nexus_workbench::terminal::SERVICE_CALL, json!({"threadId": "t_bot"})),
+        ];
+        for (name, args) in &changes {
+            for peer in [Peer::Relayed, Peer::Local] {
+                assert!(
+                    refused(server.answer(call(name, args), peer).await),
+                    "{name} from {peer:?}"
+                );
+            }
+            assert!(
+                !refused(server.answer(call(name, args), Peer::Gateway).await),
+                "{name} from Gateway"
+            );
+        }
+        let open = [
+            ("wb_thread_page", json!({"threadId": "t_bot"})),
+            (
+                "wb_approve",
+                json!({"threadId": "t_bot", "requestId": "r", "decision": "allow"}),
+            ),
+            ("wb_interrupt", json!({"threadId": "t_other"})),
+        ];
+        for (name, args) in &open {
+            assert!(!refused(server.answer(call(name, args), Peer::Relayed).await), "{name}");
+        }
+    }
+
+    /// A fresh bot machine (G42): once Gateway's own stream has spoken, an app's `host_reserve` for an update is refused,
+    /// though no conversation is on the host yet; Gateway's own is granted.
+    #[tokio::test]
+    async fn after_gateway_joined_an_apps_update_reserve_is_refused() {
+        let mut server = local_service(false);
+        server.local = None;
+        let call = |name: &str, args: Value| Request {
+            id: 1,
+            call: name.into(),
+            args,
+        };
+        let update = || call(nexus_workbench::lease::RESERVE_CALL, json!({"for": "update"}));
+        server.answer(call("host_status", json!({})), Peer::Gateway).await;
+        let refused = server.answer(update(), Peer::Relayed).await;
+        assert!(
+            matches!(&refused.answer, Answer::Error(e) if e.ends_with("a bot runs on it.")),
+            "{:?}",
+            refused.answer
+        );
+        let granted = server.answer(update(), Peer::Gateway).await;
+        assert!(matches!(granted.answer, Answer::Ok(_)), "{:?}", granted.answer);
+    }
+
+    /// Gateway's own stream hears its role in the hello's answer; an app's stream hears nothing new.
+    #[test]
+    fn the_hello_answer_tells_gateways_stream_its_role() {
+        let info = json!({"version": "test"});
+        assert_eq!(Peer::Gateway.hello_answer(&info)["hello"]["role"], "gateway");
+        assert_eq!(Peer::Relayed.hello_answer(&info), json!({"hello": {"version": "test"}}));
     }
 
     /// A server or a cloud machine takes the app's subsession settings; the app's own service refuses them, because it

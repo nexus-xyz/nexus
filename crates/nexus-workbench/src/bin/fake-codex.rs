@@ -10,6 +10,8 @@
 //! - `queue-probe`: completes tools until interrupted and reads steering input at the next tool boundary.
 //! - `crash`: exits with code 3 at once.
 //! - `model`: says the model it runs (`-c model=…`).
+//! - `signedout`: the turn fails as Codex's does when its sign-in is refused (`codexErrorInfo: unauthorized`).
+//! - `failturn`: the turn fails for another reason (`codexErrorInfo: badRequest`).
 //! - `subagent`: spawns a sub-agent as Codex 0.164.0 reports one (`subAgentActivity`); its own thread answers. After
 //!   the turn's last call it reports a call's tokens of its own and ends, before the turn does.
 //!
@@ -25,6 +27,7 @@
 //! - `relay`: the turn runs until told to end, as a lead waiting on the app's tools does. Each time a file `relay`
 //!   appears in `$FAKE_CODEX_DIR`, it is taken, and its text comes back as a `nexus_app` `wait_sessions` call's
 //!   result (a failed call when it starts with `ERROR `); `END` ends the turn. An interrupt ends it too.
+//!   `OPEN <tool> <arguments>` starts a `nexus_app` call of `tool` with those JSON arguments and leaves it open.
 //!
 //! - `orchestrate`: as a lead given the app's `nexus_app` server (its `-c mcp_servers.nexus_app` override and
 //!   `NEXUS_APP_MCP_TOKEN`), calls it over HTTP within the turn: `initialize`, `tools/list`, `start_session` (a `codex`
@@ -703,6 +706,18 @@ fn main() {
                         if body == "END" {
                             break;
                         }
+                        // `OPEN <tool> <arguments>`: a `nexus_app` call that starts and stays open.
+                        if let Some(open) = body.strip_prefix("OPEN ") {
+                            let (tool, arguments) = open.split_once(' ').unwrap_or((open, "{}"));
+                            calls += 1;
+                            let arguments: Value = serde_json::from_str(arguments).unwrap_or_else(|_| json!({}));
+                            let item = json!({"type": "mcpToolCall", "id": format!("mcp-{count}-{calls}"),
+                                "server": "nexus_app", "tool": tool, "arguments": arguments, "status": "inProgress"});
+                            out(
+                                json!({"method": "item/started", "params": {"item": item, "threadId": thread, "turnId": turn}}),
+                            );
+                            continue;
+                        }
                         if body == "USAGE" {
                             out(json!({"method": "thread/tokenUsage/updated", "params": {
                                 "threadId": thread, "turnId": turn, "tokenUsage": {"last": {
@@ -785,7 +800,23 @@ fn main() {
                     );
                     late_child = Some((child, child_turn, call));
                 }
-                let status = if interrupted { "interrupted" } else { "completed" };
+                // "signedout": the turn fails as Codex's does when its sign-in is refused.
+                let signed_out = text.contains("signedout") && !interrupted;
+                let other_failure = text.contains("failturn") && !interrupted;
+                let status = if interrupted {
+                    "interrupted"
+                } else if signed_out || other_failure {
+                    "failed"
+                } else {
+                    "completed"
+                };
+                let error = if signed_out {
+                    Some(json!({"message": "unexpected status 401 Unauthorized", "codexErrorInfo": "unauthorized"}))
+                } else if other_failure {
+                    Some(json!({"message": "bad request", "codexErrorInfo": "badRequest"}))
+                } else {
+                    None
+                };
                 if !interrupted {
                     if let Ok(title) = std::env::var("FAKE_CODEX_TITLE")
                         && let Some(prefix) = text.lines().find(|line| line.starts_with("[nexus-title:"))
@@ -823,7 +854,7 @@ fn main() {
                     );
                 }
                 out(
-                    json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": status, "error": null,
+                    json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": status, "error": error,
                     "durationMs": started.elapsed().as_millis() as u64}}}),
                 );
                 if text.contains("autoturn") {

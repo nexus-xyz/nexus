@@ -7,18 +7,25 @@ use crate::{DeferredInterrupt, InterruptSource, Live, LiveState, Result, StopRea
 impl Workbench {
     /// Interrupt the current turn. A spend trip targets only the automatic turn that exceeded its cap.
     pub(super) fn stop_turn(&self, thread_id: &str, source: InterruptSource) -> Result<()> {
+        self.stop_turn_of(thread_id, source, None).map(drop)
+    }
+
+    /// [`Workbench::stop_turn`], and with `only` just when turn `only` is the one under way: false when it is not (it
+    /// ended, or never began), and nothing stops.
+    pub(super) fn stop_turn_of(&self, thread_id: &str, source: InterruptSource, only: Option<&str>) -> Result<bool> {
         let Some(live) = self.live(thread_id) else {
-            return Ok(());
+            return Ok(only.is_none());
         };
         let turn = {
             let state = live.state();
-            if !can_stop(&state, &source) {
-                return Ok(());
+            let front = state.turns.front().map(|turn| turn.id.as_str());
+            if !can_stop(&state, &source) || only.is_some_and(|only| front != Some(only)) {
+                return Ok(false);
             }
-            state.turns.front().map(|turn| turn.id.clone())
+            front.map(str::to_owned)
         };
         let Some((spawned, held)) = self.prepare_turn_stop(thread_id, &live, turn.as_deref(), &source) else {
-            return Ok(());
+            return Ok(false);
         };
         if matches!(source, InterruptSource::Spend(_))
             && let Err(error) = self.append_from(
@@ -33,10 +40,10 @@ impl Workbench {
         // interrupt after it. Cancel the launch instead.
         if !spawned {
             self.stop_live(&live, StopReason::Stop, None);
-            return Ok(());
+            return Ok(true);
         }
         let Some(turn) = turn else {
-            return Ok(());
+            return Ok(true);
         };
         if !held {
             source.interrupt(self, thread_id, &live, &turn);
@@ -47,7 +54,7 @@ impl Workbench {
             tokio::time::sleep(grace).await;
             this.stop_live(&live, StopReason::Stop, Some((&turn, &source)));
         });
-        Ok(())
+        Ok(true)
     }
 
     /// Confirm the captured turn in the same order as turn start and completion.

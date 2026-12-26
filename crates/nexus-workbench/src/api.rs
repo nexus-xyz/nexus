@@ -21,6 +21,7 @@ use serde_json::{Map, Value};
 use crate::attachments::{self, FileInput};
 use crate::draft;
 use crate::event::{Decision, Effort, Image, PermissionMode, Project, SessionAgent, StoredEvent, ThreadSummary, Via};
+use crate::gateway_owned::Origin;
 use crate::git::{self, PullRequestInfo};
 use crate::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use crate::scripts::ProjectScript;
@@ -168,6 +169,17 @@ pub struct CreateArgs {
     /// The session's unique name (session_name.rs); absent: none. Refused when invalid or taken.
     #[serde(default)]
     pub name: Option<String>,
+    /// `"gateway"`: a bot's conversation, which only Gateway's own stream creates and changes
+    /// ([`crate::gateway_owned`]). Needs `requestId`. Absent: the person's session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// The first message's id, as `wb_send`'s `messageId`, for a session Gateway owns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    /// With `messageId`, for a session Gateway owns: the first input's turn token (`turn_token`), as `wb_send`'s
+    /// `turnToken`. Kept in memory only, so never serialized.
+    #[serde(default, skip_serializing)]
+    pub turn_token: Option<String>,
 }
 
 /// Refuse custom starts before a host reserves resources for a legacy request.
@@ -364,6 +376,8 @@ pub const COMMANDS: &[&str] = &[
     "wb_queue_hold",
     "wb_queue_steer",
     "wb_interrupt",
+    "wb_thread_fence",
+    "wb_turn_token",
     "wb_task_stop",
     "wb_task_background",
     "wb_task_output",
@@ -847,6 +861,10 @@ struct SendArgs {
     /// The sender's id for this message ([`Api::send_once`]). An older host ignores it.
     #[serde(default)]
     message_id: Option<String>,
+    /// With `messageId`, in a session Gateway owns: the token its turn's tool calls carry (`turn_token`). Kept in
+    /// memory only.
+    #[serde(default)]
+    turn_token: Option<String>,
 }
 
 /// `wb_session_reach`: whether `nexus sessions send` from session `from`'s agent, with its run's send token, would
@@ -1735,8 +1753,41 @@ impl Api {
                 json(self.queue_steer(a.thread_id, a.seq).await)
             }
             "wb_interrupt" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    /// Gateway's Stop for this input's turn only (`turn_control`).
+                    #[serde(default)]
+                    message_id: Option<String>,
+                }
+                let a: Args = args_of(name, args)?;
+                match a.message_id {
+                    Some(id) => json(
+                        self.wb
+                            .interrupt_input(&a.thread_id, id.trim())
+                            .map(|result| serde_json::json!({ "result": result })),
+                    ),
+                    None => json(self.interrupt(&a.thread_id)),
+                }
+            }
+            "wb_thread_fence" => {
                 let a: ThreadArg = args_of(name, args)?;
-                json(self.interrupt(&a.thread_id))
+                json(self.wb.fence_thread(&a.thread_id))
+            }
+            "wb_turn_token" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    message_id: String,
+                    token: String,
+                }
+                let a: Args = args_of(name, args)?;
+                json(
+                    self.wb
+                        .set_turn_token(&a.thread_id, a.message_id.trim(), a.token.trim()),
+                )
             }
             "wb_task_stop" => {
                 let a: TaskArgs = args_of(name, args)?;
@@ -1912,6 +1963,19 @@ impl Api {
             }
             _ => Err(format!("Unknown command {name}.")),
         }
+    }
+
+    /// [`Api::answer`] for a call from `origin`: refused when it changes a session Gateway owns and is not Gateway's
+    /// ([`crate::gateway_owned`]). The host checks a call itself with [`Workbench::admit_call`] before its own calls,
+    /// then answers the rest here with `admitted`.
+    pub async fn answer_as(&self, request: Request, origin: Origin, admitted: bool) -> Reply {
+        if !admitted && let Err(error) = self.wb.admit_call(origin, &request.call, &request.args) {
+            return Reply {
+                id: request.id,
+                answer: Answer::Error(error),
+            };
+        }
+        crate::gateway_owned::scoped(origin, self.answer(request)).await
     }
 
     /// [`Api::call`] for one [`Request`].
@@ -2633,7 +2697,9 @@ impl Api {
         account: Option<&crate::accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         let project = self.wb.project(&args.project_id)?;
-        let orchestration = args.orchestration.unwrap_or(self.wb.config().subsessions);
+        let gateway = self.gateway_start(&args)?;
+        // A bot's conversation starts no subsessions; its bot tools do not need them (`orchestra::bots`).
+        let orchestration = !gateway && args.orchestration.unwrap_or(self.wb.config().subsessions);
         // Mentions come from the text as typed, not the file references prepare_files adds to `text`.
         let local_provider = args.provider.is_some();
         if local_provider {
@@ -2707,6 +2773,38 @@ impl Api {
                 .await
             }
             None => nexus_task::boxed(|| self.wb.create_thread_in_scope(new, context, expected_scope, account)).await,
+        }
+    }
+
+    /// Whether `args` start a session Gateway owns, readied before it starts ([`Workbench::prepare_gateway_session`]).
+    /// A client's create that names a Gateway-owned session's creation id is refused.
+    fn gateway_start(&self, args: &CreateArgs) -> Result<bool> {
+        let id = args.request_id.as_deref().map(crate::creation_thread_id).transpose()?;
+        let token = args
+            .turn_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty());
+        let first = args.message_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
+        match (args.owner.as_deref(), id) {
+            (None, _) if token.is_some() => Err("Only a session Gateway owns takes a turnToken.".into()),
+            (None, Some(id)) if self.wb.gateway_owned(&id) => Err(crate::gateway_owned::GATEWAY_OWNED_REFUSAL.into()),
+            (None, _) => Ok(false),
+            (Some(crate::bot_turns::OWNER_GATEWAY), Some(id)) => {
+                if token.is_some() && first.is_none() {
+                    return Err("A turnToken needs the messageId of the input it is for.".into());
+                }
+                self.wb.prepare_gateway_session(&id, args.message_id.as_deref())?;
+                // Kept before the first input's turn starts, so its first tool call finds it.
+                if let (Some(token), Some(first)) = (token, first) {
+                    self.wb.set_turn_token(&id, first, token)?;
+                }
+                Ok(true)
+            }
+            (Some(crate::bot_turns::OWNER_GATEWAY), None) => {
+                Err("A session Gateway owns needs a requestId, so its id is known before it starts.".into())
+            }
+            (Some(other), _) => Err(format!("{other} cannot own a session; only gateway can.")),
         }
     }
 
@@ -3238,7 +3336,15 @@ impl Api {
         // logs the message checks again, for a repeat that comes while the first is under way. A cancelled input is
         // refused, not answered as sent (bot_turns.rs).
         self.wb.refuse_cancelled(&a.thread_id, id)?;
-        if self.wb.sent_before(&a.thread_id, id)? {
+        let repeat = self.wb.sent_before(&a.thread_id, id)?;
+        // Kept before the turn can start, so its first tool call finds it. A repeat keeps a token Gateway renewed
+        // since, and gives one only when none is held (the host restarted since the first try).
+        if let Some(token) = a.turn_token.as_deref().map(str::trim).filter(|token| !token.is_empty())
+            && (!repeat || !self.wb.has_turn_token(&a.thread_id, id))
+        {
+            self.wb.set_turn_token(&a.thread_id, id, token)?;
+        }
+        if repeat {
             return Ok(answer);
         }
         self.send_files_once(&a.thread_id, &a.text, a.images, a.files, a.queued, Some(id))

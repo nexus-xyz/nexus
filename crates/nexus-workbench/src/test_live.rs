@@ -113,6 +113,7 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
             grant: Some(orchestra::Grant::new()),
             refused: None,
             busy: None,
+            auth_failed: false,
             busy_retries: 0,
             account_dir: None,
             browser: Default::default(),
