@@ -19,14 +19,32 @@ fn rows(groups: &[Vec<Item>]) -> Vec<Vec<Row>> {
 }
 
 #[test]
+fn a_conversation_that_has_begun_offers_start_fresh_among_the_changes() {
+    let mine = bot(BotOwnerKind::Person);
+    assert_eq!(
+        rows(&offer(&mine, false, false, true)),
+        [vec![Row::Rename, Row::Pause, Row::StartFresh], vec![Row::Delete]]
+    );
+    let company = bot(BotOwnerKind::Company);
+    assert_eq!(
+        rows(&offer(&company, false, false, true)),
+        [vec![Row::Open]],
+        "only who may change the bot starts it fresh"
+    );
+}
+
+#[test]
 fn the_persons_own_bot_offers_rename_and_pause_then_delete() {
     let mine = bot(BotOwnerKind::Person);
     assert_eq!(
-        rows(&offer(&mine, false, false)),
+        rows(&offer(&mine, false, false, false)),
         [vec![Row::Rename, Row::Pause], vec![Row::Delete]]
     );
     // The head keeps Pause as its own button.
-    assert_eq!(rows(&offer(&mine, false, true)), [vec![Row::Rename], vec![Row::Delete]]);
+    assert_eq!(
+        rows(&offer(&mine, false, true, false)),
+        [vec![Row::Rename], vec![Row::Delete]]
+    );
 }
 
 #[test]
@@ -34,13 +52,13 @@ fn a_company_bot_changes_only_for_an_owner_or_admin() {
     let company = bot(BotOwnerKind::Company);
     assert!(can_change(&company, true));
     assert!(!can_change(&company, false));
-    assert_eq!(rows(&offer(&company, false, false)), [vec![Row::Open]]);
+    assert_eq!(rows(&offer(&company, false, false, false)), [vec![Row::Open]]);
     assert!(
-        offer(&company, false, true).is_empty(),
+        offer(&company, false, true, false).is_empty(),
         "no menu in the head for a member"
     );
     assert_eq!(
-        rows(&offer(&company, true, false)),
+        rows(&offer(&company, true, false, false)),
         [vec![Row::Rename, Row::Pause], vec![Row::Delete]]
     );
     assert!(!can_change(&bot(BotOwnerKind::Unknown), true));
@@ -52,8 +70,8 @@ fn nexus_can_be_paused_but_not_renamed_or_deleted() {
         kind: BotKind::Nexus,
         ..bot(BotOwnerKind::Person)
     };
-    assert_eq!(rows(&offer(&nexus, false, false)), [vec![Row::Pause]]);
-    assert!(offer(&nexus, false, true).is_empty());
+    assert_eq!(rows(&offer(&nexus, false, false, false)), [vec![Row::Pause]]);
+    assert!(offer(&nexus, false, true, false).is_empty());
 }
 
 #[test]
@@ -63,7 +81,7 @@ fn resume_is_dimmed_with_its_reason_when_only_the_system_lifts_the_pause() {
         paused_reason: Some(reason),
         ..bot(BotOwnerKind::Person)
     };
-    let resume = |bot: &Bot| offer(bot, false, false)[0][1];
+    let resume = |bot: &Bot| offer(bot, false, false, false)[0][1];
     assert_eq!(resume(&paused(BotPauseReason::Owner)), Item::on(Row::Resume));
     assert_eq!(
         resume(&paused(BotPauseReason::Quota)).blocked,

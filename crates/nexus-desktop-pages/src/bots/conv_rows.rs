@@ -30,6 +30,7 @@ pub(super) fn said(line: &str) -> SharedString {
         _ if line == words::STOP_UNCERTAIN_DETAIL => tr("Part of it may have run."),
         _ if line == words::DELIVERY_UNCERTAIN => tr("Nexus can't tell if the bot got this message"),
         _ if line == words::DELIVERY_UNCERTAIN_DETAIL => tr("Send it again if you still need it."),
+        _ if line == words::WAITING_FOR_SIGN_IN => tr("Waiting for your computer"),
         _ if line == words::HISTORY_OFF => tr("This turn couldn't finish: cloud history was turned off"),
         _ if line == SKIP_BUSY => tr("The bot was busy, so these were not skipped. Try again."),
         _ if line == SKIP_STARTED => tr("It already started, so it was not skipped."),
@@ -133,7 +134,9 @@ impl BotPage {
     fn worker_card(&self, worker: &WorkerCard, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let session = worker.session.clone();
         let (mark, state) = if worker.done {
-            (Lucide::Check, tr("Finished"))
+            // Its result: the first line of what the bot said of its end, else that it finished.
+            let result = worker.result.clone().map(SharedString::from);
+            (Lucide::Check, result.unwrap_or_else(|| tr("Finished")))
         } else {
             (Lucide::LoaderCircle, tr("Working…"))
         };
@@ -193,6 +196,7 @@ impl BotPage {
                             .text_size(px(META))
                             .line_height(px(LINE))
                             .text_color(p.muted)
+                            .truncate()
                             .child(state),
                     ),
             )
@@ -410,3 +414,7 @@ pub(super) fn source_icon(source: &str) -> Lucide {
         _ => Lucide::Zap,
     }
 }
+
+#[cfg(test)]
+#[path = "conv_rows_tests.rs"]
+mod tests;
