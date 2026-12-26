@@ -162,15 +162,20 @@ impl Machines {
     fn told_over_core(&self, machine: &str, thread: &str, item: WatchItem<SessionPush>) -> bool {
         let source = DraftSource::Core(machine.into());
         let queue = |queue: Option<Vec<QueuedMessage>>| {
+            let there = self.over_core(machine, thread);
+            let own = there.as_ref().map(|(_, session)| self.own_holds.of(session));
+            let own = own.unwrap_or_default();
             let take = |server: &mut super::Server| {
                 let followed = server.followed.get_mut(thread)?;
-                Some(followed.queue.take(queue))
+                Some(followed.queue.take(queue, &own))
             };
             let left = self.with_server(machine, take).flatten().unwrap_or_default();
-            if !left.is_empty()
-                && let Some((client, session)) = self.over_core(machine, thread)
-            {
-                self.runtime.spawn_boxed(release(client, session, left));
+            if let Some((client, session)) = there {
+                self.own_holds.remove(&session, &left.over);
+                if !left.release.is_empty() {
+                    let own = self.own_holds.clone();
+                    self.runtime.spawn_boxed(release(client, session, left.release, own));
+                }
             }
         };
         let live = |live: bool| {

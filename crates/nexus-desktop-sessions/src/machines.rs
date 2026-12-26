@@ -48,6 +48,7 @@ mod core_shells;
 mod core_tabs;
 mod hooks;
 mod machine_browser;
+mod own_holds;
 mod server_tools;
 pub(crate) use core_calls::Unheard;
 pub(crate) use core_queue::waits_on_gateway;
@@ -204,6 +205,8 @@ pub struct Machines {
     core_rows: Mutex<Option<tokio::task::AbortHandle>>,
     /// Those rows.
     core_sessions: Mutex<core_rows::Rows>,
+    /// The waiting messages that a rewrite here holds back on Gateway (`machines/own_holds.rs`).
+    own_holds: Arc<own_holds::OwnHolds>,
     /// The shells that opened over it (`machines/core_shells.rs`).
     core_shells: core_shells::CoreShells,
     me: Weak<Machines>,
@@ -394,8 +397,15 @@ pub fn get() -> Arc<Machines> {
                 Arc::new(|machine: &MachineSetting| Arc::new(SshLink::new(installer(&machine.ssh))) as Arc<dyn Link>);
             let machines = Machines::new(links, Backoff::default(), crate::code_run::runtime());
             #[cfg(not(any(test, feature = "test-support")))]
-            if let Some(hooks) = MachineHooks::of_this_app() {
-                machines.set_hooks(hooks);
+            {
+                if let Some(hooks) = MachineHooks::of_this_app() {
+                    machines.set_hooks(hooks);
+                }
+                if crate::managed::local_cache(crate::managed::policy())
+                    && let Some(data) = crate::paths::own_data_dir()
+                {
+                    machines.own_holds.keep_in(data.join("held-messages.json"));
+                }
             }
             machines
         })
@@ -505,6 +515,7 @@ impl Machines {
             core_open: Mutex::default(),
             core_rows: Mutex::new(None),
             core_sessions: Mutex::default(),
+            own_holds: Default::default(),
             core_shells: Default::default(),
             me: me.clone(),
         })

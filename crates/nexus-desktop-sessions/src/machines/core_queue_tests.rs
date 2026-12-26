@@ -154,6 +154,108 @@ async fn a_message_that_the_app_did_not_hold_stays_held_after_a_start() {
     assert!(sent.is_empty(), "{sent:?}");
 }
 
+/// The app closes in the middle of a rewrite. After the next start it lets go what it held, and nothing else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rewrite_that_the_app_left_open_ends_after_a_start() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let started = |machine: &str| {
+        let machines = opened(machine);
+        machines.own_holds.keep_in(folder.path().join("data/held.json"));
+        machines
+    };
+    let hold = |on: bool| json!({"kind": "hold", "held": on});
+
+    let machines = started("crash1");
+    let (client, mut connections) = connect(&machines);
+    machines.transcript("crash1", "t1", false);
+    let mut side = watched(&mut connections, 2).await;
+    live_with(
+        &side,
+        &json!([waits("tu_1", "One", false), waits("tu_2", "Two", false)]),
+    );
+    until("the queue", || shown(&machines, "crash1").len() == 2).await;
+    let args = json!({"threadId": "t1", "seq": -1, "on": true});
+    let held = machines.call("crash1", "wb_queue_hold", args);
+    for turn in ["tu_1", "tu_2"] {
+        assert_eq!(changed(&mut side).await, (json!(turn), hold(true)));
+    }
+    assert_eq!(held.await.expect("an answer"), Ok(Value::Null));
+    client.close();
+
+    // A server that does not say who holds them: they stay, for the person to go on.
+    let machines = started("crash2");
+    let (client, mut connections) = connect(&machines);
+    machines.transcript("crash2", "t1", false);
+    let mut side = watched(&mut connections, 2).await;
+    live_with(&side, &json!([held_by("tu_1", None), held_by("tu_2", None)]));
+    until("the queue", || shown(&machines, "crash2").len() == 2).await;
+    assert!(paused(&machines, "crash2", -1));
+    assert_eq!(unasked(&mut side).await, None);
+    client.close();
+
+    // Stop keeps the second one too, and the person holds the third on another device.
+    let machines = started("crash3");
+    let (client, mut connections) = connect(&machines);
+    machines.transcript("crash3", "t1", false);
+    let mut side = watched(&mut connections, 2).await;
+    let list = json!([
+        held_by("tu_1", Some("person")),
+        held_by("tu_2", Some("engine")),
+        held_by("tu_3", Some("person")),
+    ]);
+    live_with(&side, &list);
+    assert_eq!(changed(&mut side).await, (json!("tu_1"), hold(false)));
+    assert_eq!(unasked(&mut side).await, None);
+    let own = || machines.own_holds.of("cs_1");
+    until("the record to be empty", || own().is_empty()).await;
+    client.close();
+
+    // The first one is held again, elsewhere.
+    let machines = started("crash4");
+    let (_client, mut connections) = connect(&machines);
+    machines.transcript("crash4", "t1", false);
+    let mut side = watched(&mut connections, 2).await;
+    live_with(&side, &list);
+    until("the queue", || shown(&machines, "crash4").len() == 3).await;
+    assert_eq!(unasked(&mut side).await, None);
+}
+
+/// To rewrite a paused message neither holds it nor lets it go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_message_stays_paused_through_a_rewrite() {
+    let machines = opened("rewrite1");
+    let (_client, mut connections) = connect(&machines);
+    machines.transcript("rewrite1", "t1", false);
+    let mut side = watched(&mut connections, 2).await;
+    live_with(
+        &side,
+        &json!([held_by("tu_1", Some("engine")), waits("tu_2", "Two", false)]),
+    );
+    until("the queue", || shown(&machines, "rewrite1").len() == 2).await;
+    let call = |call: &str, mut args: Value| {
+        args["threadId"] = json!("t1");
+        machines.call("rewrite1", call, args)
+    };
+    for save in [true, false] {
+        let held = call("wb_queue_hold", json!({"seq": -1, "on": true}));
+        let hold = changed(&mut side).await;
+        assert_eq!(hold, (json!("tu_2"), json!({"kind": "hold", "held": true})));
+        assert_eq!(held.await.expect("an answer"), Ok(Value::Null));
+        let ended = if save {
+            let saved = call("wb_queue_edit", json!({"seq": -1, "text": "One, again"}));
+            let edit = changed(&mut side).await;
+            assert_eq!(edit, (json!("tu_1"), json!({"kind": "edit", "text": "One, again"})));
+            saved
+        } else {
+            call("wb_queue_hold", json!({"seq": -1, "on": false}))
+        };
+        let hold = changed(&mut side).await;
+        assert_eq!(hold, (json!("tu_2"), json!({"kind": "hold", "held": false})));
+        assert_eq!(ended.await.expect("an answer"), Ok(Value::Null));
+    }
+    assert_eq!(unasked(&mut side).await, None);
+}
+
 /// A message for the turn that runs waits for a moment on the server, then goes into that turn. A server that does not
 /// say what waits gets none: it could hide one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -213,7 +315,8 @@ fn the_machines_messages_go_first() {
         held_by: None,
         error: None,
     };
-    assert!(queue.take(Some(vec![one("tu_1"), one("tu_2")])).is_empty());
+    let left = queue.take(Some(vec![one("tu_1"), one("tu_2")]), &BTreeSet::new());
+    assert_eq!(left, Left::default());
     assert_eq!(queue.place(-2, Some(7)), Some(1));
     assert_eq!(queue.place(-1, None), Some(2));
     assert_eq!(queue.place(-1, Some(-9)), None);
