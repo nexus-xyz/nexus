@@ -15,7 +15,8 @@
 //!    each clone through the home it may only pass through;
 //! 5. ends every process of the user ([`end_all`]): a `setsid`, a double fork or a dropped mark escapes a process group,
 //!    not a user;
-//! 6. gives the clone back to the host's user ([`take_back`]), before git reads its config as the host.
+//! 6. gives the clone back to the host's user ([`take_back`]), who alone may write in it from then on, before git reads
+//!    its config as the host.
 //!
 //! The host's state (`setup.json`) and the files the preparation waits on stay in `~/.nexus/host`, which the user can
 //! neither read nor write.
@@ -201,7 +202,8 @@ pub(crate) fn end_all() -> Result<(), String> {
     Err(format!("processes of {USER} are still running"))
 }
 
-/// Step 6: gives `dest` back to the host's user, links included (never what they point at).
+/// Step 6: gives `dest` back to the host's user, links included (never what they point at), with no right to write for
+/// anyone else ([`only_the_owner_writes`]).
 pub(crate) fn take_back(dest: &Path) -> Result<(), String> {
     let owner = format!("{}:{}", nix::unistd::getuid(), nix::unistd::getgid());
     sudo(&[
@@ -210,7 +212,42 @@ pub(crate) fn take_back(dest: &Path) -> Result<(), String> {
         owner.as_ref(),
         "--".as_ref(),
         dest.as_os_str(),
-    ])
+    ])?;
+    only_the_owner_writes(dest).map_err(|error| format!("could not set the rights in {}: {error}", dest.display()))
+}
+
+/// Leaves the right to write in `dest`, and in all that is in it, to its owner: a clone's files are the host's user's
+/// alone. Access lists go whole, also the ones that new files in a folder would get. Links are neither changed nor
+/// entered.
+fn only_the_owner_writes(dest: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    const LISTS: [&str; 2] = ["system.posix_acl_access", "system.posix_acl_default"];
+    let mut left = vec![dest.to_path_buf()];
+    while let Some(path) = left.pop() {
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.is_symlink() {
+            continue;
+        }
+        for list in LISTS.iter().take(if meta.is_dir() { 2 } else { 1 }) {
+            match rustix::fs::lremovexattr(&path, *list) {
+                // Without one, or on a file system that has none.
+                Ok(()) | Err(rustix::io::Errno::NODATA | rustix::io::Errno::OPNOTSUPP) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let mode = meta.permissions().mode() & 0o7777;
+        // A folder is listed below, so its owner must be able to.
+        let own = (mode & !0o022) | if meta.is_dir() { 0o500 } else { 0 };
+        if own != mode {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(own))?;
+        }
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(&path)? {
+                left.push(entry?.path());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Removes the folder `dest`, whatever its folders allow. `rm` enters no link.
@@ -306,6 +343,72 @@ mod tests {
 
     fn chmod(path: &Path, mode: u32) {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// An access list that lets the user `uid` read, write and enter, as the kernel keeps it.
+    fn list_for(uid: u32) -> Vec<u8> {
+        let mut list = 2_u32.to_le_bytes().to_vec();
+        for (tag, id) in [
+            (1_u16, u32::MAX),
+            (2, uid),
+            (4, u32::MAX),
+            (0x10, u32::MAX),
+            (0x20, u32::MAX),
+        ] {
+            list.extend(tag.to_le_bytes());
+            list.extend(if tag == 0x20 { 0_u16 } else { 7 }.to_le_bytes());
+            list.extend(id.to_le_bytes());
+        }
+        list
+    }
+
+    /// Gives the user `uid` that list on `path`, and on what is made in it later when it is a folder.
+    fn give_list(path: &Path, uid: u32) {
+        let lists = ["system.posix_acl_access", "system.posix_acl_default"];
+        for name in lists.into_iter().take(if path.is_dir() { 2 } else { 1 }) {
+            rustix::fs::lsetxattr(path, name, &list_for(uid), rustix::fs::XattrFlags::empty())
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        }
+    }
+
+    #[test]
+    fn only_the_owner_writes_in_a_clone_that_came_back() {
+        let root = std::env::temp_dir().join(format!("nexus-rights-{}", uuid::Uuid::new_v4().simple()));
+        let clone = root.join("clone");
+        write(&clone.join("sub/shared.txt"), "text\n", 0o666);
+        write(&clone.join("sub/run.sh"), "#!/bin/sh\n", 0o775);
+        write(&clone.join("closed/file"), "text\n", 0o600);
+        chmod(&clone.join("closed"), 0o077);
+        let outside = root.join("outside.txt");
+        write(&outside, "text\n", 0o666);
+        std::os::unix::fs::symlink(&outside, clone.join("link")).unwrap_or_else(|e| panic!("{e}"));
+        for path in ["", "sub", "sub/shared.txt"] {
+            give_list(&clone.join(path), 12_345);
+        }
+
+        only_the_owner_writes(&clone).unwrap_or_else(|e| panic!("{e}"));
+        let mode = |path: &Path| {
+            std::fs::metadata(path)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        for (path, right) in [("sub/run.sh", 0o755), ("closed", 0o555), ("closed/file", 0o600)] {
+            assert_eq!(mode(&clone.join(path)), right, "{path}");
+        }
+        // Made later, it takes nothing from its folder.
+        write(&clone.join("sub/later.txt"), "text\n", 0o644);
+        for path in ["", "sub", "sub/shared.txt", "sub/later.txt"] {
+            let path = clone.join(path);
+            assert_eq!(mode(&path) & 0o022, 0, "{}", path.display());
+            let mut names = [0_u8; 512];
+            let long = rustix::fs::llistxattr(&path, &mut names[..]).unwrap_or_else(|e| panic!("{e}"));
+            let names = String::from_utf8_lossy(&names[..long]).into_owned();
+            assert!(!names.contains("posix_acl"), "{}: {names}", path.display());
+        }
+        assert_eq!(mode(&outside), 0o666, "what a link points at");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// One test, so no other run of the user's ends while it ends them all.
@@ -573,6 +676,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             path,
             &format!(
                 "ln -s {o} out; ln -s {o}/kept.txt out.txt; mkdir half; \
+                 echo open > kept-open.txt; chmod 666 kept-open.txt .git/config; chmod 777 half; \
                  echo 'touch planted' > .git/hooks/post-commit; chmod 755 .git/hooks/post-commit; \
                  chmod 311 .git/hooks; git config alias.st '!touch planted'"
             ),
@@ -604,6 +708,24 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         assert!(config.contains("touch planted"), "{config}");
 
         assert_eq!(take_back_after_cut_setup(&clones, home, path), Ok(TakenBack::Ready));
+        // The setup user cannot write there any more.
+        let user = format!("--reuid={USER}");
+        let group = format!("--regid={USER}");
+        for file in ["kept-open.txt", "half/new.txt", ".git/config"] {
+            let tried = sudo(&[
+                "setpriv".as_ref(),
+                user.as_ref(),
+                group.as_ref(),
+                "--clear-groups".as_ref(),
+                "--".as_ref(),
+                "sh".as_ref(),
+                "-c".as_ref(),
+                "echo more >> \"$1\"".as_ref(),
+                "sh".as_ref(),
+                repo.join(file).as_os_str(),
+            ]);
+            assert!(tried.is_err(), "{file}");
+        }
         assert_eq!(processes_of(uid), 0, "the first run goes on");
         assert!(!is_handed_over(repo));
         for file in ["", ".git", ".git/config", ".git/hooks", "half", "out", "out.txt"] {
