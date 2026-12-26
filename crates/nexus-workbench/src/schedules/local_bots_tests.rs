@@ -213,6 +213,7 @@ fn each_known_cause_has_its_line() {
     let refused_payment = WbEvent::Error {
         text: "API Error: 402".into(),
         detail: Some("billing_error".into()),
+        code: None,
     };
     let cases = [
         // Claude Code prints an expired sign-in as its answer, or the turn's error says it.
