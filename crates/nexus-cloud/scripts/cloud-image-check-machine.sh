@@ -48,41 +48,6 @@ written() {
       -printf "$top/%P\t$2\t%s bytes\t%TT\n" 2>/dev/null
   done
 }
-# A program from before the folder is replaced, as an open terminal or a running agent is: it works in the small folder by
-# relative paths, adds a line and a database row on every look, and ends when it sees the file `stop`, which is made at the
-# home folder's path at the end. So it tells whether each side still sees what the other wrote.
-cat > "$here/before.py" <<'BEFORE'
-import os, sqlite3, sys, time
-os.chdir(sys.argv[1])
-db = sqlite3.connect("rows.sqlite3", isolation_level=None)
-db.execute("pragma journal_mode=wal"); db.execute("create table if not exists rows (n)")
-n = 0; was = ""; end = time.time() + 1800
-while time.time() < end and not os.path.exists("stop"):
-    n += 1
-    with open("lines", "a") as lines: lines.write("x\n")
-    db.execute("insert into rows values (?)", (n,))
-    at = os.getcwd()
-    now = at + (" (it can open that path)" if os.access(at, os.R_OK) else " (it cannot open that path)")
-    if now != was: print("works in", now, "from line", n, flush=True)
-    was = now
-    time.sleep(float(sys.argv[2]))
-print("saw the stop file" if os.path.exists("stop") else "never saw the stop file", "after", n, "lines", flush=True)
-os._exit(0)  # as a killed program: the database's log stays as it is
-BEFORE
-rm -f "$HOME/$mark.folder/stop" "$HOME/$mark.folder/lines" "$HOME/$mark.folder"/rows.sqlite3*
-python3 "$here/before.py" "$HOME/$mark.folder" "${CHECK_EVERY_S:-1}" > "$here/before.log" 2>&1 &
-program=$!
-program_ends() {
-  echo "a program from before the folder was replaced:"
-  if kill -0 "$program" 2>/dev/null; then echo "  was still running"; else echo "  had ended by itself"; fi
-  touch "$HOME/$mark.folder/stop"
-  sleep 3
-  kill -KILL "$program" 2>/dev/null && echo "  did not see a file made at the path within 3 s"
-  sed 's/^/  /' "$here/before.log"
-  echo "  at the path: $(wc -l < "$HOME/$mark.folder/lines") lines, $(python3 -c 'import sqlite3, sys
-db = sqlite3.connect(sys.argv[1])
-print(db.execute("select count(*) from rows").fetchone()[0], "rows, database", db.execute("pragma integrity_check").fetchone()[0])' "$HOME/$mark.folder/rows.sqlite3" 2>&1 | tail -n 1)"
-}
 marks="0 5 20 40"
 began="$(date +%s)"
 write_marks() {
@@ -101,30 +66,88 @@ where() {
   sudo -n test -e "$retired/$1" 2>/dev/null && before_now=yes
   echo "  $1: home=$here_now retired=$before_now"
 }
+# On a machine that slept: what it kept.
+project="$HOME/$mark-project"
+work="$HOME/$mark-work"
+if [ -d "$work" ]; then
+  echo "kept through the sleep: $(wc -l < "$work/lines") lines, commits: $(git -C "$project" log --format=%s 2>&1 | tr '\n' ';')"
+fi
+
+# `run` and `back` are for a host that nothing ends, so the home watch goes, for good.
+case "${CHECK_TRY:-}" in run|back) systemctl --user disable --now nexus-host-home.service >/dev/null 2>&1 ;; esac
+# `run`: the host's sockets and locks in the person's runtime folder, which is in memory and never replaced, and a link
+# at their old place. A unit of its own makes both before any other user unit starts, whichever unit runs the host.
+# Only on the first watch: after a sleep the machine has to do it by itself.
+units="$HOME/.config/systemd/user"
+if [ "${CHECK_TRY:-}" = run ] && [ ! -f "$units/nexus-host-run.service" ]; then
+  mkdir -p "$units"
+  cat > "$units/nexus-host-run.service" <<'UNIT'
+[Unit]
+Description=Nexus: the host's sockets and locks outside the home folder
+DefaultDependencies=no
+Before=basic.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/
+ExecStart=/bin/sh -c 'at="$XDG_RUNTIME_DIR/nexus-host/run"; run="$HOME/.nexus/host/run"; mkdir -p "$at" "$HOME/.nexus/host" && chmod 700 "$at" && { [ -L "$run" ] || rm -rf "$run"; } && ln -sfn "$at" "$run"'
+
+[Install]
+WantedBy=basic.target
+UNIT
+  systemctl --user daemon-reload
+  systemctl --user stop nexus-host.service
+  systemctl --user enable --now nexus-host-run.service 2>&1
+  systemctl --user start nexus-host.service
+  echo "up $(cut -d ' ' -f 1 /proc/uptime)s the host's run folder is outside the home folder"
+fi
+echo "the host's run folder: $(readlink "$dir/run" || echo "in the home folder")"
+
+# What a person has open while the folder is replaced (cloud-image-check-programs.py).
+programs="$here/programs.py"
+mkdir -p "$work"
+rm -f "$work/go" "$work/quiet" "$work/hold" "$work/tried" "$work/stop"
+if [ ! -d "$project" ]; then
+  git init -q "$project" && git -C "$project" -c user.name=check -c user.email=check@localhost commit -q --allow-empty -m "before the folder is replaced"
+fi
+( cd / && exec python3 "$programs" files "$work" "${CHECK_EVERY_S:-1}" ) > "$here/files.log" 2>&1 &
+( cd / && exec python3 "$programs" terminal "$project" "$work/stop" ) > "$here/terminal.log" 2>&1 &
+( cd / && exec python3 "$programs" socket "$dir/run/git.sock" "$work/stop" ) > "$here/socket.log" 2>&1 &
+programs_end() {
+  ( cd / && exec python3 "$programs" after "$work" "$dir/workbench.sqlite3" ) > "$here/after.log" 2>&1
+  touch "$work/stop"
+  sleep 4
+  for name in socket files terminal after; do
+    case "$name" in
+      socket) echo "the socket a push asks, five times a second:" ;;
+      files) echo "a program from before the folder was replaced:" ;;
+      terminal) echo "a terminal from before the folder was replaced:" ;;
+      after) echo "a new program at the home folder's path:" ;;
+    esac
+    sed 's/^/  /' "$here/$name.log"
+  done
+  echo "commits at the path: $(git -C "$project" log --format=%s 2>&1 | tr '\n' ';')"
+  echo "the host's processes, one after the other:$pids"
+}
+
 case "${CHECK_TRY:-}" in
   read) { find "$HOME" -xdev -type f -exec cat {} + > /dev/null 2>&1; echo "up $(cut -d ' ' -f 1 /proc/uptime)s every file read"; } & ;;
-  sleep)
-    # A project with a commit from before the folder is replaced; `watch` makes the one after it.
-    commit() { git -C "$HOME/$mark-project" -c user.name=check -c user.email=check@localhost commit -q --allow-empty -m "$1"; }
-    if [ ! -d "$HOME/$mark-project" ]; then git init -q "$HOME/$mark-project" && commit "before the folder is replaced"; first=yes; fi ;;
   mount) sudo -n mount --bind "$HOME" "$HOME" && echo "the home folder is a mount of its own" ;;
 esac
 
 good=0
 looks=0
+pids=""
 homes=""
 before=""
 watch() {
   write_marks
   look
   looks=$((looks + 1))
+  case "$pids " in *" ${unit%% *} "*) ;; *) pids="$pids ${unit%% *}" ;; esac
   echo "$looks" >&3
   home="$(stat -L -c '%d:%i' "$HOME" 2>/dev/null)"
-  if [ -n "${first:-}" ] && [ -n "$homes" ] && [ "$home" != "${homes# }" ]; then
-    first=""
-    [ -d "$HOME/$mark-project" ] || git init -q "$HOME/$mark-project"
-    commit "after the folder was replaced"
-  fi
   # Before the home watch looks twice and ends the host.
   if [ "${CHECK_TRY:-}" = back ] && [ -n "$homes" ] && [ "$home" != "${homes# }" ] && [ "$old" = yes ] && [ -z "${back:-}" ]; then
     back=done
@@ -143,7 +166,7 @@ while [ "$good" -lt 5 ] && [ "$(date +%s)" -lt "$end" ]; do watch; done
 say
 set -- $homes
 if [ "$#" -gt 1 ]; then echo "the home folder was replaced $(($# - 1)) time(s)"; else echo "the home folder was not replaced while this ran"; fi
-program_ends
+programs_end
 echo "home folder: $(du -skx "$HOME" 2>/dev/null | cut -f 1)K, $(find "$HOME" -xdev 2>/dev/null | wc -l) entries"
 echo "early files:"
 under="${dir#"$HOME"/}"
