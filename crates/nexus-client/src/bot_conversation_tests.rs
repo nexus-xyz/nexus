@@ -219,20 +219,35 @@ fn gateways_worker_end_turn_reads_with_the_turn_that_started_the_worker() {
 
 #[test]
 fn sign_ins_keep_only_what_this_client_can_sign_in() {
+    // Gateway's answer as its serializer writes it: the list is `entries`, a field it has no value for is null or left
+    // out, and each entry says whether its bot is enrolled.
     let read = read_sign_ins(&json!({
-        "signIns": [
-            { "kind": "generation", "botId": "bot_1", "generation": 1, "accountId": "c_0" },
-            { "kind": "worker", "botId": "bot_1", "workerSessionId": "cs_w", "machineId": "cm_w", "accountId": "c_0" },
-            { "kind": "future", "botId": "bot_1" },
-            { "kind": "generation" }
+        "entries": [
+            { "kind": "generation", "botId": "bot_1", "machineId": null, "accountId": null, "enrolled": false },
+            {
+                "kind": "generation", "botId": "bot_2", "generation": 2, "machineId": "cm_g2", "accountId": "acct_1",
+                "enrolled": true
+            },
+            {
+                "kind": "worker", "botId": "bot_1", "workerSessionId": "cs_w", "machineId": "cm_w", "accountId": "c_0",
+                "enrolled": true
+            },
+            { "kind": "future", "botId": "bot_1", "machineId": null, "accountId": null, "enrolled": true },
+            { "kind": "generation", "machineId": null, "accountId": null, "enrolled": true }
         ],
         "legacyWaiting": true
     }));
     let kinds: Vec<SignInKind> = read.sign_ins.iter().map(|entry| entry.kind).collect();
-    assert_eq!(kinds, [SignInKind::Generation, SignInKind::Worker]);
+    assert_eq!(
+        kinds,
+        [SignInKind::Generation, SignInKind::Generation, SignInKind::Worker]
+    );
+    assert_eq!(read.sign_ins[1].generation, Some(2));
+    assert_eq!(read.sign_ins[1].machine_id.as_deref(), Some("cm_g2"));
+    assert_eq!(read.sign_ins[2].worker_session_id.as_deref(), Some("cs_w"));
     assert!(read.legacy_waiting);
     assert!(
-        !read_sign_ins(&json!({ "signIns": [] })).legacy_waiting,
+        !read_sign_ins(&json!({ "entries": [] })).legacy_waiting,
         "left out: nothing to claim"
     );
 }
@@ -254,4 +269,24 @@ fn a_sign_in_answer_without_a_machine_does_not_read() {
         read_sign_in(&json!({ "generation": 1, "machineId": "", "accountId": "c_0" })),
         None
     );
+}
+
+/// Gateway's sign-in list as the shared fixture has it. Gateway's own test checks that it serializes exactly this.
+#[test]
+fn the_sign_ins_fixture_reads_whole() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/fixtures/bot_conversation/plan_sign_ins.json")).expect("JSON");
+    let read = read_sign_ins(&fixture);
+    let kinds: Vec<SignInKind> = read.sign_ins.iter().map(|entry| entry.kind).collect();
+    assert_eq!(
+        kinds,
+        [SignInKind::Generation, SignInKind::Generation, SignInKind::Worker]
+    );
+    assert_eq!(read.sign_ins[0].machine_id, None, "a conversation not reserved yet");
+    assert_eq!(read.sign_ins[1].generation, Some(2));
+    assert_eq!(read.sign_ins[1].machine_id.as_deref(), Some("cm_triage_2"));
+    assert_eq!(read.sign_ins[1].account_id.as_deref(), Some("acct_claude_main"));
+    assert_eq!(read.sign_ins[2].worker_session_id.as_deref(), Some("cs_worker_2"));
+    assert_eq!(read.sign_ins[2].machine_id.as_deref(), Some("cm_worker_2"));
+    assert!(read.legacy_waiting);
 }
