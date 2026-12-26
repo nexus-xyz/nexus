@@ -804,7 +804,16 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let text = limit_stop::text(stop, chrono::Utc::now().timestamp_millis(), &chrono::Local);
+        let mut text = limit_stop::text(stop, chrono::Utc::now().timestamp_millis(), &chrono::Local);
+        if self
+            .session_accounts()
+            .is_some_and(|accounts| accounts.another_has_room())
+            || self
+                .cloud_session_accounts()
+                .is_some_and(|rows| rows.iter().any(|row| !row.checked && row.offered))
+        {
+            text = format!("{text} {}", super::session_accounts::PICK_ANOTHER);
+        }
         let (now, schedule) = (view.id.clone(), view.id.clone());
         let scheduling = stop.resets_at.map(|_| {
             let on = !stop.scheduled;

@@ -1,19 +1,27 @@
 //! Requests to an app, beyond the shared scenarios: who gets one, and how it ends.
 
+use std::convert::Infallible;
+use std::panic::Location;
+use std::sync::Arc;
 use std::time::Duration;
 
+use futures::StreamExt;
+use futures::{sink, stream};
 use nexus_protocol::conformance::{AsyncTarget, Received};
 use nexus_workbench::app_socket;
 use nexus_workbench::event::Decision;
 use nexus_workbench::mcp_servers::{REPLY_WAIT, SECRET_TOOLS};
-use nexus_workbench::ui_prompts::UiAsk;
+use nexus_workbench::ui_prompts::{UiAnswer, UiAsk};
 use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::Message;
 
 use super::conformance_tests::{Host, on_a_still_clock};
 use super::ui::Unanswered;
 use super::watch_tests::{call, host, made};
 use crate::app_relay::{AppRelay, FileLocation};
+use crate::server::Peer;
 
 /// A tool of `session` asks for an app, as a scenario's `emit.ui` says.
 pub(super) fn asks(host: &Host, session: &str, ui: &Value) -> JoinHandle<Result<Value, Unanswered>> {
@@ -105,15 +113,19 @@ fn a_request_goes_on_to_the_next_app() {
     });
 }
 
-/// The next frame, on a clock that runs.
-pub(super) async fn comes(host: &mut Host) -> Value {
-    for _ in 0..500 {
-        if let Received::Frame(frame) = host.receive().await {
-            return frame;
+/// The next frame, on a clock that runs. When none comes, it names the line that waits.
+#[track_caller]
+pub(super) fn comes(host: &mut Host) -> impl Future<Output = Value> {
+    let waits = Location::caller();
+    async move {
+        for _ in 0..500 {
+            if let Received::Frame(frame) = host.receive().await {
+                return frame;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        panic!("no frame came for {waits}");
     }
-    panic!("no frame came");
 }
 
 /// The app that answers a request gets the answer to its call first, and then the event that its answer made. Here the
@@ -253,20 +265,14 @@ fn an_apps_own_work_waits_a_short_time_for_an_app() {
     });
 }
 
-/// An agent's browser calls, from its socket to the app and back.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_app_does_an_agents_browser_calls() {
-    let mut host = made(&["a"], json!({})).await;
+/// The socket of the agent of `a`, and a call of one of its browser tools.
+fn browser_tools(host: &Host) -> (Arc<AppRelay>, impl Fn(&str, Value) -> JoinHandle<Value> + use<>) {
     let current = || ("gw|org_1".to_owned(), "me".to_owned());
-    let relay = AppRelay::bind(host.server.hub.clone(), std::sync::Arc::new(current)).expect("bound");
+    let relay = AppRelay::bind(host.server.hub.clone(), Arc::new(current)).expect("bound");
     relay.serves(&host.server);
     let token = relay.grant("a", "gw|org_1", "run", "me");
     let address = relay.address();
-    host.connect().await;
-    host.send(json!({"hello": {"protocol": 2, "token": "t", "features": ["browser"]}}))
-        .await;
-    assert!(comes(&mut host).await["hello"].is_object());
-    let calls = |name: &str, arguments: Value| {
+    let calls = move |name: &str, arguments: Value| {
         let message = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
             "params": {"name": name, "arguments": arguments}});
         let request = json!({"token": token, "message": message});
@@ -275,6 +281,69 @@ async fn an_app_does_an_agents_browser_calls() {
             serde_json::from_str::<Value>(&reply).expect("JSON")["result"].clone()
         })
     };
+    (relay, calls)
+}
+
+/// An app that got the host's hello is connected: a call that an agent makes from then on is for it. Here the host
+/// has sent its hello, and does nothing more until the agent has called.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_app_gets_the_calls_from_its_hello_on() {
+    let host = made(&["a"], json!({})).await;
+    let (_relay, calls) = browser_tools(&host);
+    let (frames, mut app) = mpsc::unbounded_channel();
+    let (goes_on, held) = oneshot::channel::<()>();
+    let sink = sink::unfold(Some(held), move |held, message: Message| {
+        if let Message::Text(text) = message {
+            let _ = frames.send(serde_json::from_str::<Value>(&text).expect("JSON"));
+        }
+        async move {
+            if let Some(held) = held {
+                let _ = held.await;
+            }
+            Ok::<_, Infallible>(None)
+        }
+    });
+    let hello = json!({"hello": {"protocol": 2, "token": "t", "features": ["browser"]}});
+    let source = stream::iter([Ok(Message::text(hello.to_string()))]).chain(stream::pending());
+    let (_stop, stops) = watch::channel(false);
+    let limits = super::limits(&host.server);
+    let served = super::serve(Box::pin(sink), source, host.server.clone(), stops, Peer::Local, limits);
+    let served = nexus_task::spawn(served);
+    assert!(app.recv().await.expect("a frame")["hello"].is_object());
+
+    let agent = calls("browser_open", json!({"url": "https://example.com/"}));
+    let clients = &host.server.hub.v2;
+    let taken = async {
+        while clients.open() == 0 && !agent.is_finished() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), taken)
+        .await
+        .expect("the call");
+    if agent.is_finished() {
+        panic!("the app did not get the call: {}", agent.await.expect("joined"));
+    }
+    goes_on.send(()).expect("the host still serves");
+    let asked = app.recv().await.expect("a frame");
+    assert_eq!(asked["payload"]["command"], "browser_open", "{asked}");
+
+    let id = asked["payload"]["id"].as_str().expect("an id");
+    let workbench = host.server.api.workbench();
+    assert!(workbench.close_app_work("a", id, UiAnswer::Done(json!({"title": "Example"}))));
+    assert_eq!(agent.await.expect("joined")["isError"], false);
+    served.abort();
+}
+
+/// An agent's browser calls, from its socket to the app and back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_app_does_an_agents_browser_calls() {
+    let mut host = made(&["a"], json!({})).await;
+    let (_relay, calls) = browser_tools(&host);
+    host.connect().await;
+    host.send(json!({"hello": {"protocol": 2, "token": "t", "features": ["browser"]}}))
+        .await;
+    assert!(comes(&mut host).await["hello"].is_object());
 
     let agent = calls("browser_open", json!({"url": "https://example.com/"}));
     let asked = comes(&mut host).await;

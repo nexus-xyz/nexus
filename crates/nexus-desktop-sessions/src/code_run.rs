@@ -51,25 +51,27 @@ use nexus_workbench::app_actions::acp_setup::{Review as AcpReview, Unavailable a
 use nexus_workbench::cleanup;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{Decision, Effort, PermissionMode, SessionAgent, Usage, Via, WbEvent};
+use nexus_workbench::files_back::FilesBack;
 use nexus_workbench::owner::StoreOwner;
 use nexus_workbench::process::Shell;
 use nexus_workbench::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
-    Config, Emit, GitState, Host, Launch, LaunchRequest, ProcessEnd, WentBack, Workbench, accounts, nexus_runtime,
-    plan_rule,
+    Config, Emit, GitState, Host, Launch, LaunchRequest, ProcessEnd, Workbench, accounts, nexus_runtime, plan_rule,
 };
 use serde_json::{Map, Value, json};
 
 /// What "Restore to here" did to the files, or would do.
 pub use nexus_protocol::agent_work::RestoreSessionFilesAnswer as Restored;
 
-fn restored(WentBack { files, stayed }: WentBack) -> Restored {
-    let stayed_count = u32::try_from(stayed.len()).unwrap_or(u32::MAX);
+fn restored(FilesBack { files, stayed, edited }: FilesBack) -> Restored {
+    let count = |paths: &[String]| u32::try_from(paths.len()).unwrap_or(u32::MAX);
     Restored {
         files,
+        stayed_count: count(&stayed),
         stayed,
-        stayed_count,
+        edited_count: Some(count(&edited)),
+        edited,
     }
 }
 
@@ -77,14 +79,14 @@ mod local_session_projection;
 mod local_sessions;
 pub use local_sessions::{LocalSession, LocalSessions};
 
-mod acp_runs;
-pub use acp_runs::{AcpProfileStatus, AcpRunner};
+mod acp_sessions;
+pub use acp_sessions::{AcpProfileStatus, AcpRunner};
 
-mod acp_proposals;
+mod acp_account;
 #[cfg(all(feature = "test-support", target_os = "linux"))]
-pub use acp_proposals::PickerFixture;
-pub(crate) use acp_proposals::desktop_service_blocker;
-pub use acp_proposals::{
+pub use acp_account::PickerFixture;
+pub(crate) use acp_account::desktop_service_blocker;
+pub use acp_account::{
     AcpProposalDecline, AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError,
     AcpProposalSavePreview, AcpProposalSurface,
 };
@@ -421,6 +423,7 @@ where
 mod active_secrets;
 mod agent_work;
 pub mod app_hooks;
+mod cards;
 pub(crate) mod engine_start;
 mod local_commands;
 mod local_log;
@@ -457,7 +460,7 @@ fn outside_access(
         local_plans: host.local_providers_opt_in.clone(),
         sessions: LocalSessions::new(
             api.clone(),
-            AcpRunner::for_host(host, &api, runtime),
+            acp_sessions::runner_for(host, &api, runtime),
             loops.keep_running.clone(),
         ),
         api,
@@ -730,6 +733,8 @@ fn hand_sign_in(api: &Engine, host: &Arc<GpuiHost>, runtime: &tokio::runtime::Ha
     let marker = sign_in["token"].as_str().map(nexus_desktop_core::secrets::marker);
     let service_runtime = runtime.clone();
     runtime.spawn_boxed(async move {
+        // A card of the organization that the person leaves goes in first.
+        host.cards.written().await;
         let current = || authority() && host.token().as_deref().map(nexus_desktop_core::secrets::marker) == marker;
         match remote.call_if_current("host_sign_in", sign_in, &current).await {
             Ok(_) if authority() => {
@@ -784,7 +789,7 @@ impl CodeRunner {
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
         let data = crate::paths::data_dir().ok_or("This computer has no app data folder.")?;
         let loops = Loops::app(client, local_providers_opt_in);
-        let (worktrees, reviews) = worktree_roots(&home(), &(loops.settings)());
+        let (worktrees, reviews) = (loops.settings)().worktree_roots(&home());
         let service = data.clone();
         Self::start_with(data, gateway, scope, loops, move |host| {
             let host = host.clone();
@@ -815,7 +820,7 @@ impl CodeRunner {
         scope: &str,
         loops: Loops,
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
-        Self::start_in_with_acp(data, gateway, scope, loops, acp_proposals::Adapter::enabled)
+        Self::start_in_with_acp(data, gateway, scope, loops, acp_account::enabled)
     }
 
     fn start_in_with_acp(
@@ -823,7 +828,7 @@ impl CodeRunner {
         gateway: &str,
         scope: &str,
         loops: Loops,
-        acp: impl FnOnce(&Path, bool, mcp_setup::Slot) -> Result<Arc<acp_proposals::Adapter>, AcpUnavailable>,
+        acp: impl FnOnce(&Path, bool) -> Result<Arc<acp_account::Adapter>, AcpUnavailable>,
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
         // The Nexus app (or its background service) holds the lock while it runs: it keeps the sessions and runs the
         // schedules, and this build reads them.
@@ -838,7 +843,7 @@ impl CodeRunner {
             plan_rule::keep_in_memory(&data);
         }
         let mcp_setup = mcp_setup::Slot::default();
-        let acp_proposals = acp(&data, store.persistent(), mcp_setup.clone());
+        let acp_proposals = acp(&data, store.persistent());
         let kept = crate::local_store::keep(&data, &store)?;
         let runtime = runtime();
         let (events, receiver) = unbounded();
@@ -862,6 +867,7 @@ impl CodeRunner {
             mcp_setup,
             sync: Arc::default(),
             session_logs: Arc::default(),
+            cards: Default::default(),
             acp_proposals,
         });
         host.start_draft_admission(&runtime);
@@ -869,7 +875,7 @@ impl CodeRunner {
         // The Nexus app's choices for worktrees and plan accounts; Settings changes the folders and prefix later
         // (`apply_settings`).
         let settings = (loops.settings)();
-        let (worktrees, reviews) = worktree_roots(&home, &settings);
+        let (worktrees, reviews) = settings.worktree_roots(&home);
         let config = Config {
             scope: scope.to_string(),
             terminal: true,
@@ -1069,6 +1075,7 @@ impl CodeRunner {
             mcp_setup: Default::default(),
             sync: Arc::default(),
             session_logs: Arc::default(),
+            cards: Default::default(),
             acp_proposals: Err(desktop_service_blocker()),
         });
         host.start_draft_admission(&runtime);
@@ -1156,7 +1163,6 @@ impl CodeRunner {
             };
             let remote = nexus_remote::machine::Remote::start(Arc::new(local.clone()), sink.clone(), backoff);
             sink.attach(remote.clone());
-            runtime.spawn_boxed(nexus_remote::local::update_when_idle(remote.clone()));
             remote
         };
         // The pull request watch reads the sessions from the store and changes them through the service.
@@ -1383,7 +1389,7 @@ impl CodeRunner {
         machines: Arc<crate::machines::Machines>,
     ) {
         let workbench = self.api.workbench();
-        let (worktrees, reviews) = worktree_roots(&home(), settings);
+        let (worktrees, reviews) = settings.worktree_roots(&home());
         workbench.set_worktree_roots(Some(worktrees.clone()), Some(reviews.clone()));
         self.hand_worktree_roots(worktrees, reviews, settings.branch_prefix_or_default());
         {
@@ -1694,22 +1700,28 @@ impl CodeRunner {
         });
     }
 
-    /// Commit everything that changed in the session's folder (or `repo`, a repository directly inside it) as
-    /// `message`, with the person's own git identity.
+    /// Commit `files` as `message`, with the person's own git identity. None: everything that changed in the session's
+    /// folder (or `repo`, a repository directly inside it).
     pub fn commit(
         &self,
         thread_id: String,
         repo: Option<String>,
         message: String,
+        files: Option<Vec<String>>,
     ) -> futures::channel::oneshot::Receiver<Result<GitState, String>> {
         let workspace = self.workspace(&thread_id);
         self.ask(move |api| async move {
-            let args = json!({ "repo": repo, "message": message, "push": false });
+            let args = json!({ "repo": repo, "message": message, "push": false, "files": files });
             if let Some(done) = workspace.change("wb_commit", args).await {
                 return done;
             }
-            api.commit(&thread_id, repo.as_deref(), &message, false).await
+            api.commit(&thread_id, repo.as_deref(), &message, false, files).await
         })
+    }
+
+    /// Whether a commit and its drafted message take only some files, on every way that the call can go.
+    pub(crate) fn picks_files(&self) -> bool {
+        self.api.picks_files()
     }
 
     /// A git question or action for the top bar's git panel and pull request form (`workspace/git_panel.rs`).
@@ -1958,8 +1970,9 @@ impl CodeRunner {
 
     /// Record a voice call's end-of-call card in the session's log (`wb_voice_call`).
     pub fn voice_call(&self, thread_id: String, call: nexus_workbench::event::VoiceCall) {
-        let logs = self.session_logs();
+        let (logs, writing) = (self.session_logs(), self.host.cards.begin());
         self.run(move |api| async move {
+            let _writing = writing;
             match logs.add_card(&thread_id, WbEvent::VoiceCall(call.clone())).await {
                 Some(done) => done,
                 None => api.voice_call(thread_id, call).await,
@@ -1970,8 +1983,9 @@ impl CodeRunner {
 
     /// Record a purchase's receipt in the session's log (`wb_receipt`).
     pub fn receipt(&self, thread_id: String, receipt: nexus_workbench::event::Receipt) {
-        let logs = self.session_logs();
+        let (logs, writing) = (self.session_logs(), self.host.cards.begin());
         self.run(move |api| async move {
+            let _writing = writing;
             match logs.add_card(&thread_id, WbEvent::Receipt(receipt.clone())).await {
                 Some(done) => done,
                 None => api.receipt(thread_id, receipt).await,
@@ -2337,6 +2351,8 @@ impl CodeRunner {
                         orchestration: None,
                         name: None,
                         fast: None,
+                        owner: None,
+                        message_id: None,
                     },
                     prefix,
                     (guarded || custom).then_some(&source),
@@ -2496,16 +2512,22 @@ impl CodeRunner {
         answered
     }
 
-    /// Run a command on the runtime; its error, or what it reports, goes to the UI.
+    /// Run a command on the runtime; its error, or what it reports, goes to the UI. An error that comes after the
+    /// person changed the organization or signed out goes to the log only: it is about a session they left.
     fn run<F>(&self, command: impl FnOnce(Engine) -> F + Send + 'static)
     where
         F: Future<Output = Result<Option<CodeEvent>, String>> + Send + 'static,
     {
         let (api, events) = (self.api.clone(), self.host.events());
+        let same_account = self.source_guard();
         self.runtime.spawn_boxed(async move {
             let event = match command(api).await {
                 Ok(Some(event)) => event,
                 Ok(None) => CodeEvent::Changed,
+                Err(error) if !same_account() => {
+                    log::warn!("a command of the organization before: {error}");
+                    return;
+                }
                 Err(error) => CodeEvent::Failed(error),
             };
             let _ = events.unbounded_send(event);
@@ -2562,19 +2584,7 @@ fn apply_accounts(workbench: &Workbench, settings: &nexus_desktop_core::settings
 
 /// The worktrees and reviews folders that `settings` choose, as the sessions use them.
 pub fn worktree_roots_of(settings: &nexus_desktop_core::settings::Settings) -> (PathBuf, PathBuf) {
-    worktree_roots(&home(), settings)
-}
-
-fn worktree_roots(home: &Path, settings: &nexus_desktop_core::settings::Settings) -> (PathBuf, PathBuf) {
-    let chosen = |dir: &Option<String>, default: &str| {
-        dir.as_deref()
-            .filter(|dir| !dir.trim().is_empty())
-            .map_or_else(|| home.join(default), PathBuf::from)
-    };
-    (
-        chosen(&settings.worktrees_dir, "nexus-worktrees"),
-        chosen(&settings.reviews_dir, "nexus-reviews"),
-    )
+    settings.worktree_roots(&home())
 }
 
 /// The Gateway and its live client source change together when the app switches Gateway.
@@ -2610,11 +2620,13 @@ pub struct GpuiHost {
     /// The built-in server's socket: each run gets a credential for it at launch, which ends with the run.
     app: OnceLock<Arc<AppSocket>>,
     mcp_setup: mcp_setup::Slot,
-    acp_proposals: Result<Arc<acp_proposals::Adapter>, AcpUnavailable>,
+    acp_proposals: Result<Arc<acp_account::Adapter>, AcpUnavailable>,
     /// Session sync's backend for the current sign-in.
     sync: Arc<session_sync::Slot>,
     /// The open sessions, over the core protocol.
     session_logs: Arc<SessionLogs>,
+    /// The cards on their way to a session's log.
+    cards: cards::Cards,
 }
 
 /// The sign-in the background service runs agents on (`{ gateway, token, scope }`), with this computer's device key
@@ -2851,6 +2863,10 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
+    fn own_sandbox_starts(&self, inside: bool) -> Option<bool> {
+        nexus_host::agent_sandbox::own_sandbox_starts(inside)
+    }
+
     fn skill_environment(&self) -> HashMap<String, String> {
         agent_env()
     }
@@ -2928,9 +2944,9 @@ impl Host for GpuiHost {
         crate::services::phone_presence::person_active()
     }
     /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
-    /// source is for another Gateway. Archive ends a cloud child's machine as the sidebar's Archive does.
+    /// source is for another Gateway.
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
-        let sessions = crate::cloud::AppCloudSessions::new(self.client()?);
+        let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
         Some(Arc::new(sessions))
     }
     /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
@@ -3007,6 +3023,10 @@ impl Host for GpuiHost {
         self.token()
             .as_deref()
             .map(nexus_workbench::session_choice::sign_in_identity)
+    }
+
+    fn signs_in_a_person(&self) -> bool {
+        true
     }
 
     /// Every signed-in person, unless they turned it off (Settings › This computer › App).
@@ -3439,6 +3459,7 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
         mcp_setup: Default::default(),
         sync: Arc::default(),
         session_logs: Arc::default(),
+        cards: Default::default(),
         acp_proposals: Err(AcpUnavailable::NotReady),
     }
 }
@@ -3721,6 +3742,11 @@ impl Machine for GpuiMachine {
 
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
         agent_info(agent)
+    }
+
+    fn has_agent(&self, agent: SessionAgent) -> bool {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| home());
+        nexus_workbench::agent_launch::find(agent, &agent_env(), &cwd).is_some()
     }
 
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {

@@ -108,7 +108,14 @@ impl Workbench {
                     return false;
                 }
                 eprintln!("nexus-workbench: {thread_id}: {text}");
-                let shown = this.append(&thread_id, WbEvent::Error { text, detail: None });
+                let shown = this.append(
+                    &thread_id,
+                    WbEvent::Error {
+                        text,
+                        detail: None,
+                        code: None,
+                    },
+                );
                 let status = this.change(&thread_id, |record| record.summary.status = ThreadStatus::Error);
                 if let Err(error) = shown.and(status) {
                     eprintln!("nexus-workbench: {thread_id}: {error}");

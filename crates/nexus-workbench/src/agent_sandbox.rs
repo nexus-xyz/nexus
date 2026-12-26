@@ -8,13 +8,40 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use crate::event::{NoticeKind, SessionAgent};
+use crate::own_sandbox;
 use crate::process::Spawn;
+
+/// The code of a launch that the agent sandbox stopped, in the `error` event: an app has its own words for it.
+pub const UNAVAILABLE: &str = "agent_sandbox_unavailable";
+
+/// Why a hook could not start an agent in the sandbox, for the person. The session's `error` event has [`UNAVAILABLE`].
+#[derive(Debug)]
+pub struct Unavailable(pub String);
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unavailable {}
 
 /// The policy selected for an agent launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {
     Exempt,
     Desktop,
+}
+
+/// The sandboxes of one run of an agent's process: the Nexus one, and the agent's own ([`own_sandbox`]).
+#[derive(Default)]
+pub(crate) struct Run {
+    /// The Nexus sandbox's policy for it. None until its launch.
+    pub(crate) policy: Option<Policy>,
+    /// The agent said that its own sandbox did not start.
+    warned: bool,
+    /// The session said so.
+    said: bool,
 }
 
 pub enum Use<'a> {
@@ -113,6 +140,60 @@ impl crate::Workbench {
         Ok(())
     }
 
+    /// The agent said that its own sandbox did not start.
+    pub(crate) fn own_sandbox_off(&self, thread: &str, live: &crate::Live) {
+        live.state().sandbox.warned = true;
+        self.check_own_sandbox(thread, live, None);
+    }
+
+    /// Says in the session that the agent's own sandbox is off, if it is. Claude Code tells it by itself. For Codex,
+    /// Nexus tries at its start, and again when the person leaves the mode without a sandbox (`mode`, the new one).
+    pub(crate) fn check_own_sandbox(
+        &self,
+        thread: &str,
+        live: &crate::Live,
+        mode: Option<crate::event::PermissionMode>,
+    ) {
+        let agent = live.agent;
+        let asks_for_one = match agent {
+            SessionAgent::Claude => live.state().sandbox.warned,
+            SessionAgent::Codex => {
+                let mode = mode.or_else(|| Some(self.record(thread).ok()?.summary.permission_mode));
+                mode.is_some_and(|mode| mode != crate::event::PermissionMode::BypassPermissions)
+            }
+            _ => false,
+        };
+        if !asks_for_one {
+            return;
+        }
+        let protected = live.state().sandbox.policy == Some(Policy::Desktop);
+        let (workbench, thread) = (self.clone(), thread.to_owned());
+        // It starts a process or two: neither the launch nor the agent's next line waits for them.
+        nexus_task::spawn_blocking(move || {
+            let host = &workbench.inner.host;
+            let starts = host.own_sandbox_starts(protected);
+            let Some(live) = workbench.live(&thread) else {
+                return;
+            };
+            {
+                let heard = &mut live.state().sandbox;
+                // Codex's warning counts only where Nexus could not try. Claude Code warns again only after a change.
+                let off = agent == SessionAgent::Claude || starts.map_or(heard.warned, |starts| !starts);
+                if !off || (heard.said && agent != SessionAgent::Claude) {
+                    return;
+                }
+                heard.said = true;
+            }
+            let why = own_sandbox::why(protected, starts, own_sandbox::missing(agent, &host.tool_path()));
+            if let Err(error) = workbench.append(
+                &thread,
+                crate::event::WbEvent::notice(own_sandbox::notice(agent, protected, &why)),
+            ) {
+                eprintln!("nexus-workbench: saying that an agent's own sandbox is off: {error}");
+            }
+        });
+    }
+
     pub(crate) fn allow_nexus(
         &self,
         caller: &crate::store::ThreadRecord,
@@ -126,11 +207,12 @@ impl crate::Workbench {
             return Policy::Exempt;
         };
         self.live(thread)
-            .and_then(|live| live.state().sandbox)
+            .and_then(|live| live.state().sandbox.policy)
             .unwrap_or_else(|| classify(agent))
     }
 }
 
+pub use crate::own_sandbox::system_fix;
 pub use nexus_local_agents::probe::{Child as ProbeChild, End as ProbeEnd, remaining as probe_remaining};
 
 /// Give Desktop probes jobs even when the sandbox switch is off.

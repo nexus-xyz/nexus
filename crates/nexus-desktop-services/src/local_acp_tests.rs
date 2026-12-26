@@ -4,7 +4,7 @@ fn the_registry_stays_closed_on_every_sandbox_plan() {
     use std::path::Path;
 
     let home = crate::paths::test_root().join("home");
-    let registry = crate::paths::local_acp_dir(&home);
+    let registry = nexus_desktop_core::local_acp::dir(&home);
     for os in [Os::Linux, Os::Mac, Os::Windows] {
         let plan = plan(os, &home, &|_| None, None, false, None, Some(1000));
         assert!(plan.closed.iter().any(|dir| registry.starts_with(dir)), "{os:?}");
@@ -25,8 +25,10 @@ fn the_registry_stays_closed_on_every_sandbox_plan() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod storage {
-    use super::super::{current_installation, existing_profile_database, installation, profile_database, storage::*};
-    use crate::paths::local_acp_dir;
+    use super::super::registry;
+    use nexus_desktop_core::local_acp::{
+        dir as local_acp_dir, installation_directory, installation_in, profile_database_path,
+    };
     use std::{
         fs,
         os::unix::fs::{PermissionsExt, symlink},
@@ -284,19 +286,23 @@ mod storage {
         fs::create_dir(&second).expect("second data store");
         symlink(&first, &alias).expect("alias for the first data store");
 
-        let first_id = installation(&first).expect("first identity");
-        let db = profile_database().expect("create the shared database");
-        let second_id = installation(&second).expect("second identity");
+        let registry = registry();
+        let first_id = registry.installation(&first).expect("first identity");
+        let db = registry.profile_database().expect("create the shared database");
+        let second_id = registry.installation(&second).expect("second identity");
         assert_ne!(first_id, second_id);
-        assert!(installation(&alias).is_err());
-        assert!(current_installation(&alias).is_err());
-        assert_eq!(current_installation(&second).expect("second identity"), second_id);
-        assert_eq!(existing_profile_database().expect("shared database"), db);
+        assert!(registry.installation(&alias).is_err());
+        assert!(registry.current_installation(&alias).is_err());
+        assert_eq!(
+            registry.current_installation(&second).expect("second identity"),
+            second_id
+        );
+        assert_eq!(registry.existing_profile_database().expect("shared database"), db);
 
         let ancestor = stores.path().join("store-alias");
         symlink(stores.path(), &ancestor).expect("alias for the parent of both stores");
-        assert!(installation(&ancestor.join("first")).is_err());
-        assert!(current_installation(&ancestor.join("second")).is_err());
+        assert!(registry.installation(&ancestor.join("first")).is_err());
+        assert!(registry.current_installation(&ancestor.join("second")).is_err());
 
         for data in [first, second] {
             let dir = installation_directory(&home, &data, false).expect("installation directory");

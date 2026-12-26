@@ -130,6 +130,12 @@ impl Clients {
         self.lock().connected.iter().any(|app| app.offers.contains(feature))
     }
 
+    /// How many requests wait for an answer.
+    #[cfg(test)]
+    pub(super) fn open(&self) -> usize {
+        self.lock().open.len()
+    }
+
     #[cfg(test)]
     pub(super) fn play_tools(&self, session: &str, tools: Vec<super::tools::Listed>) {
         self.lock().played.insert(session.to_owned(), tools);

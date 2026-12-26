@@ -92,6 +92,8 @@ export class FakeTerminal {
     if (this.command !== undefined) view.command = this.command;
     if (this.startedAt !== undefined) view.startedAt = this.startedAt;
     if (this.endedAt !== undefined) view.endedAt = this.endedAt;
+    // The fake's shells run nothing, but a command that one was opened for.
+    if (this.kind === "shell" && this.isOpen) view.idle = this.command === undefined;
     if (this.agentInputs.length > 0) view.agentInputs = this.agentInputs.length;
     if (this.background) view.background = true;
     if (this.shared) view.shared = true;
@@ -175,4 +177,9 @@ export class FakeTerminal {
   private wrongState(): Refusal {
     return new Refusal("terminal_wrong_state", `Terminal ${this.id} is ${this.state}.`, "terminal");
   }
+}
+
+/** The rows by id, with no `head`: output alone is no change of the list. */
+export function withoutHead(rows: JsonObject[]): Map<string, string> {
+  return new Map(rows.map(({ head: _, ...row }) => [String(row.id), JSON.stringify(row)]));
 }

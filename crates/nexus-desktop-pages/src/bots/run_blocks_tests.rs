@@ -91,7 +91,7 @@ fn runs_read_oldest_first_with_the_persons_message_in_place_of_the_prompt() {
         ),
     ]);
     let unread = RunLog::Unread;
-    let chat = chat_blocks(&cards, |_| true, |run| logs.get(run).unwrap_or(&unread));
+    let chat = chat_blocks(&cards, 0, |_| true, |run| logs.get(run).unwrap_or(&unread));
     assert_eq!(
         texts(&chat.blocks),
         ["you: check CI", "All green.", "you: and now?", "Looking."]
@@ -122,7 +122,7 @@ fn runs_read_oldest_first_with_the_persons_message_in_place_of_the_prompt() {
 fn a_triggered_run_says_so_and_a_run_not_read_is_its_message_alone() {
     let cards = vec![card("brun_2", "queued", Some("later")), card("brun_1", "done", None)];
     let unread = RunLog::Unread;
-    let chat = chat_blocks(&cards, |_| true, |_| &unread);
+    let chat = chat_blocks(&cards, 0, |_| true, |_| &unread);
     assert_eq!(
         texts(&chat.blocks),
         [format!("notice: {TRIGGERED}"), "you: later".into()]
@@ -137,7 +137,7 @@ fn a_triggered_run_says_so_and_a_run_not_read_is_its_message_alone() {
 fn an_event_gateway_did_not_keep_holds_its_place_and_runs_never_share_a_number() {
     let cards = vec![card("brun_2", "done", Some("b")), card("brun_1", "done", Some("a"))];
     let log = read(vec![Some(user("prompt")), None, Some(text("Kept."))]);
-    let chat = chat_blocks(&cards, |_| true, |_| &log);
+    let chat = chat_blocks(&cards, 0, |_| true, |_| &log);
     assert_eq!(
         texts(&chat.blocks),
         ["you: a", "omitted", "Kept.", "you: b", "omitted", "Kept."]
@@ -174,12 +174,12 @@ fn a_run_the_budget_refused_says_so_once_and_another_failed_run_keeps_its_rows()
     .expect("a card")
     .reason;
     assert!(refused.reason.is_some(), "the card reads its reason");
-    let chat = chat_blocks(&[refused], |_| true, |_| &log);
+    let chat = chat_blocks(&[refused], 0, |_| true, |_| &log);
     assert_eq!(texts(&chat.blocks), ["you: ok?"]);
     assert!(!chat.blocks.iter().any(|block| matches!(block, Block::Turn { .. })));
     // A run that failed for another reason keeps what its agent said.
     let other = card("brun_1", "failed", Some("ok?"));
-    let chat = chat_blocks(&[other], |_| true, |_| &log);
+    let chat = chat_blocks(&[other], 0, |_| true, |_| &log);
     assert_eq!(texts(&chat.blocks), ["you: ok?", refusal]);
 }
 
@@ -205,7 +205,7 @@ fn the_agents_outcome_line_is_left_out_as_gateway_leaves_it_out_of_the_reply() {
         ),
     ]);
     let unread = RunLog::Unread;
-    let chat = chat_blocks(&cards, |_| true, |run| logs.get(run).unwrap_or(&unread));
+    let chat = chat_blocks(&cards, 0, |_| true, |run| logs.get(run).unwrap_or(&unread));
     assert_eq!(
         texts(&chat.blocks),
         ["you: a", "Fixed the build.", "you: b", "Looking."]
@@ -221,7 +221,7 @@ fn text_that_is_not_the_agents_outcome_line_stays() {
         parent: Some("task_1".into()),
     };
     let log = read(vec![Some(user("prompt")), Some(text(mention))]);
-    let chat = chat_blocks(&[card("brun_1", "done", Some("a"))], |_| true, |_| &log);
+    let chat = chat_blocks(&[card("brun_1", "done", Some("a"))], 0, |_| true, |_| &log);
     assert_eq!(texts(&chat.blocks), ["you: a", mention]);
     // Gateway reads the outcome only from the agent's own text, so a sub-agent's line stays.
     assert_eq!(

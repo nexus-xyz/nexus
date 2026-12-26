@@ -111,6 +111,18 @@ pub(crate) enum MessageTiming {
     Interrupt,
 }
 
+/// A session whose folder is gone never runs again, so its inbox takes no message: it would wait there for nothing.
+/// The sender reads this, so the words name no path of another session's.
+pub(super) fn has_folder(workbench: &Workbench, target: &ThreadRecord) -> Result<(), OrchError> {
+    if crate::gone_folder::refuse_message(workbench, target).is_ok() {
+        return Ok(());
+    }
+    refuse(
+        OrchCode::BadInput,
+        "That session's folder is not there any more, so it can't run any more.",
+    )
+}
+
 impl Workbench {
     fn subscriptions(&self) -> std::sync::MutexGuard<'_, Subscriptions> {
         let principal = (self.config().scope, self.inner.host.session_choice_identity());
@@ -244,7 +256,7 @@ impl Workbench {
                 "The person stopped that session. Only they can start it again.",
             );
         }
-        Ok(())
+        has_folder(self, target)
     }
 
     /// The trees in `roots` that a message just paused show the pause.
@@ -356,6 +368,16 @@ impl Workbench {
             .or_default()
             .insert(caller_id.into(), after);
         Ok(())
+    }
+
+    /// The session is deleted: what it waits for, and what others wait for from it, ends. A later session with its id
+    /// (a keyed child) starts with none.
+    pub(crate) fn forget_subscriptions(&self, id: &str) {
+        let mut subs = self.subscriptions();
+        subs.by_target.retain(|target, entries| {
+            entries.remove(id);
+            target != id && !entries.is_empty()
+        });
     }
 
     pub(crate) fn peer_turn_ended(&self, id: &str) {
@@ -498,6 +520,10 @@ impl Workbench {
         match self.reader().note_recipients(InboxKind::Subscription) {
             Ok(subscribers) => {
                 for subscriber in subscribers {
+                    // Kept for its person: a delivery drops what it may not hand over.
+                    if crate::work_owner::waits(self, &subscriber) {
+                        continue;
+                    }
                     let this = self.clone();
                     nexus_task::spawn(async move {
                         if let Err(error) = this.deliver_peer_result(&subscriber).await {
@@ -524,25 +550,7 @@ impl Workbench {
             return Ok(live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope));
         }
         let scope = self.config().scope;
-        let owner = self.reader().owner_identity(id, &scope)?;
-        if owner.as_ref() == Some(&active_identity) {
-            return Ok(true);
-        }
-        // Each sign-in makes a new account fingerprint, so another one may still be the same person. Only a person
-        // Gateway named on both sides counts.
-        let Some(active) = self.reader().sign_in_person(&active_identity)?.flatten() else {
-            return Ok(false);
-        };
-        let person = match owner {
-            Some(identity) => match self.reader().sign_in_person(&identity)? {
-                Some(person) => person,
-                // An earlier version's sign-in, which Gateway can no longer name.
-                None if self.reader().earlier_sign_in(&identity)? => self.reader().synced_owner(id, &scope)?,
-                None => None,
-            },
-            None => self.reader().synced_owner(id, &scope)?,
-        };
-        Ok(person == Some(active))
+        crate::work_owner::ran_by(self, id, &scope, &active_identity)
     }
 
     pub(super) fn other_session(&self, caller: &ThreadRecord, target_id: &str) -> Result<ThreadRecord, OrchError> {
@@ -678,3 +686,7 @@ impl Workbench {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "messages_tests.rs"]
+mod tests;

@@ -63,6 +63,38 @@ fn a_kind_or_state_this_client_does_not_know_reads_as_unknown() {
 }
 
 #[test]
+fn a_per_run_card_is_no_turn_and_keeps_why_it_ran_on_its_own() {
+    // As Gateway sends a run of a conversation bot that runs on its own session.
+    let per_run = |reason: Value| {
+        read_card(&json!({
+            "id": "brun_5", "botId": "bot_1", "status": "queued", "queuedAt": "2026-12-21T12:00:00Z",
+            "turn": { "state": "per_run", "group": "brun_5", "legacyReason": reason }
+        }))
+        .expect("a card")
+    };
+    let card = per_run(json!("image"));
+    assert_eq!(card.turn, None, "a per-run card is not a turn of the conversation");
+    assert_eq!(card.legacy_reason, Some(LegacyReason::Image));
+    assert_eq!(
+        per_run(json!("generation_churn")).legacy_reason,
+        Some(LegacyReason::GenerationChurn)
+    );
+    assert_eq!(per_run(json!("something_new")).legacy_reason, Some(LegacyReason::Other));
+    assert_eq!(
+        per_run(Value::Null).legacy_reason,
+        Some(LegacyReason::Other),
+        "a per-run card without a reason"
+    );
+
+    let turn = read_card(&json!({
+        "id": "brun_6", "botId": "bot_1", "status": "queued", "queuedAt": "2026-12-21T12:01:00Z",
+        "turn": { "state": "queued", "group": "brun_6" }
+    }))
+    .expect("a card");
+    assert_eq!((turn.turn.is_some(), turn.legacy_reason), (true, None));
+}
+
+#[test]
 fn a_bot_session_carries_its_conversation() {
     let detail = read_detail(&json!({
         "session": { "id": "bss_1", "conversation": { "sessionId": "cs_c2", "generation": 2, "needsSignIn": true } },
@@ -159,6 +191,17 @@ fn gateways_quiet_turn_reads_with_its_reason() {
 }
 
 #[test]
+fn gateways_per_run_card_is_no_turn_and_keeps_its_reason() {
+    let card = read_card(&fixture("run_card_per_run.json")).expect("a card");
+    assert_eq!(card.turn, None);
+    assert_eq!(card.legacy_reason, Some(LegacyReason::Image));
+    assert_eq!(card.message.as_deref(), Some("What is in this screenshot?"));
+    // Gateway writes a person's message in a bot session as `manual`.
+    assert_eq!(card.source, Some(crate::bot_sessions::RunSource::Manual));
+    assert!(card.sessions.is_empty());
+}
+
+#[test]
 fn gateways_worker_end_turn_reads_with_the_turn_that_started_the_worker() {
     let card = read_card(&fixture("run_card_worker_end.json")).expect("a card");
     let turn = card.turn.expect("a turn");
@@ -176,20 +219,35 @@ fn gateways_worker_end_turn_reads_with_the_turn_that_started_the_worker() {
 
 #[test]
 fn sign_ins_keep_only_what_this_client_can_sign_in() {
+    // Gateway's answer as its serializer writes it: the list is `entries`, a field it has no value for is null or left
+    // out, and each entry says whether its bot is enrolled.
     let read = read_sign_ins(&json!({
-        "signIns": [
-            { "kind": "generation", "botId": "bot_1", "generation": 1, "accountId": "c_0" },
-            { "kind": "worker", "botId": "bot_1", "workerSessionId": "cs_w", "machineId": "cm_w", "accountId": "c_0" },
-            { "kind": "future", "botId": "bot_1" },
-            { "kind": "generation" }
+        "entries": [
+            { "kind": "generation", "botId": "bot_1", "machineId": null, "accountId": null, "enrolled": false },
+            {
+                "kind": "generation", "botId": "bot_2", "generation": 2, "machineId": "cm_g2", "accountId": "acct_1",
+                "enrolled": true
+            },
+            {
+                "kind": "worker", "botId": "bot_1", "workerSessionId": "cs_w", "machineId": "cm_w", "accountId": "c_0",
+                "enrolled": true
+            },
+            { "kind": "future", "botId": "bot_1", "machineId": null, "accountId": null, "enrolled": true },
+            { "kind": "generation", "machineId": null, "accountId": null, "enrolled": true }
         ],
         "legacyWaiting": true
     }));
     let kinds: Vec<SignInKind> = read.sign_ins.iter().map(|entry| entry.kind).collect();
-    assert_eq!(kinds, [SignInKind::Generation, SignInKind::Worker]);
+    assert_eq!(
+        kinds,
+        [SignInKind::Generation, SignInKind::Generation, SignInKind::Worker]
+    );
+    assert_eq!(read.sign_ins[1].generation, Some(2));
+    assert_eq!(read.sign_ins[1].machine_id.as_deref(), Some("cm_g2"));
+    assert_eq!(read.sign_ins[2].worker_session_id.as_deref(), Some("cs_w"));
     assert!(read.legacy_waiting);
     assert!(
-        !read_sign_ins(&json!({ "signIns": [] })).legacy_waiting,
+        !read_sign_ins(&json!({ "entries": [] })).legacy_waiting,
         "left out: nothing to claim"
     );
 }
@@ -211,4 +269,24 @@ fn a_sign_in_answer_without_a_machine_does_not_read() {
         read_sign_in(&json!({ "generation": 1, "machineId": "", "accountId": "c_0" })),
         None
     );
+}
+
+/// Gateway's sign-in list as the shared fixture has it. Gateway's own test checks that it serializes exactly this.
+#[test]
+fn the_sign_ins_fixture_reads_whole() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/fixtures/bot_conversation/plan_sign_ins.json")).expect("JSON");
+    let read = read_sign_ins(&fixture);
+    let kinds: Vec<SignInKind> = read.sign_ins.iter().map(|entry| entry.kind).collect();
+    assert_eq!(
+        kinds,
+        [SignInKind::Generation, SignInKind::Generation, SignInKind::Worker]
+    );
+    assert_eq!(read.sign_ins[0].machine_id, None, "a conversation not reserved yet");
+    assert_eq!(read.sign_ins[1].generation, Some(2));
+    assert_eq!(read.sign_ins[1].machine_id.as_deref(), Some("cm_triage_2"));
+    assert_eq!(read.sign_ins[1].account_id.as_deref(), Some("acct_claude_main"));
+    assert_eq!(read.sign_ins[2].worker_session_id.as_deref(), Some("cs_worker_2"));
+    assert_eq!(read.sign_ins[2].machine_id.as_deref(), Some("cm_worker_2"));
+    assert!(read.legacy_waiting);
 }

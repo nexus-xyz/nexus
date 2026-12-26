@@ -58,7 +58,10 @@ fn exit_code(state: &State) -> Option<i32> {
     Some(code.cast_signed())
 }
 
+/// On Linux it reads every process of the computer: call it off the async threads.
 fn terminal(id: &str, pty: &Pty) -> Terminal {
+    // Before the state, which it locks too.
+    let busy = pty.busy();
     let now = pty.state();
     Terminal {
         id: id.to_owned(),
@@ -82,6 +85,9 @@ fn terminal(id: &str, pty: &Pty) -> Terminal {
         bypass: None,
         bypass_code: None,
         agent_inputs: 0,
+        // Never a guess: an app offers to close an idle one. On Windows a shell with no child process can still run a
+        // loop or a copy of its own.
+        idle: (cfg!(unix) && !now.exited).then_some(!busy),
         started_at: Some(wire_time(pty.created_at)),
         ended_at: now.ended_at.map(wire_time),
     }
@@ -229,6 +235,11 @@ impl Shells {
         Ok(terminal(id, &pty))
     }
 
+    /// Whether the session has this shell.
+    pub fn has_terminal(&self, session: &str, id: &str) -> bool {
+        self.in_session(session, id).is_ok()
+    }
+
     /// The shell as it is now.
     pub fn terminal(&self, session: &str, id: &str) -> Result<Terminal> {
         let pty = self.in_session(session, id)?;
@@ -243,6 +254,7 @@ impl Shells {
 
     /// Closes the shells of a session that was deleted. Waits a moment: call it off the async threads.
     pub fn close_all_in(&self, session: &str) {
+        self.forget_waiting_in(session);
         for (id, _) in self.all_in(session) {
             let _ = self.close(&id);
         }

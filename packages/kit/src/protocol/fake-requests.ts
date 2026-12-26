@@ -22,6 +22,15 @@ export class FakeAsks {
     this.asked.push(deletes === undefined ? { request } : { request, deletes });
   }
 
+  /** Whether the agent's proposal of a custom agent with this id waits. */
+  proposes(id: string): boolean {
+    return this.asked.some(({ request }) => request.id === id && request.kind === "customAgent");
+  }
+
+  proposalEnds(id: string): void {
+    this.asked = this.asked.filter(({ request }) => request.id !== id || request.kind !== "customAgent");
+  }
+
   /** The agent archived these sessions. Answers what it did, in words. */
   archived(run: string, ids: string[], clock: number, time: (clock: number) => string): string {
     const text = `archived ${ids.length} session${ids.length === 1 ? "" : "s"}`;

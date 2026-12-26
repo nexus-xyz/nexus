@@ -107,5 +107,7 @@ Each case gives fields of a session's `row`, over a session at rest.
 
 Resume, over the message box, for the messages that wait for the person.
 `held` says of each message that waits, the next one first, whether it is held.
+`heldBy` says who holds each one, when the case names it. `null`: the server does not say.
+`goes` says of each one whether Resume lets it go.
 `working` and `limited` say that a turn runs, and that the plan's usage limit stopped the session.
 `expect` is the place in `held` of the message that Resume sends, or `null` when Resume does not show.

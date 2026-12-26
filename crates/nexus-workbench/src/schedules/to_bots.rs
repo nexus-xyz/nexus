@@ -178,7 +178,7 @@ impl Workbench {
             else {
                 continue;
             };
-            if schedule.moved.is_some() {
+            if schedule.moved.is_some() || self.schedule_waits(&schedule) {
                 continue;
             }
             if schedule.webhook {
@@ -304,6 +304,7 @@ mod tests {
             webhook: false,
             moved: None,
             turned_on: None,
+            kept_by: None,
             overlap: Default::default(),
             timeout_minutes: None,
             queued: None,

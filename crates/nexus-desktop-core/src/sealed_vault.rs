@@ -34,34 +34,21 @@ impl Seal for Dpapi {
     }
 }
 
-type Map = BTreeMap<String, String>;
+pub(crate) type Map = BTreeMap<String, String>;
 
 /// Serializes the read-modify-write of the sealed file in this process.
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub struct SealedVault {
-    file: PathBuf,
-    seal: Box<dyn Seal>,
-    /// Where the secrets were before: Credential Manager, through the app's own keychain.
-    old: Vault,
+/// The sealed file: a map from account to secret.
+pub(crate) struct SealedFile {
+    pub(crate) file: PathBuf,
+    pub(crate) seal: Box<dyn Seal>,
 }
 
-impl std::fmt::Debug for SealedVault {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SealedVault")
-            .field("file", &self.file)
-            .finish_non_exhaustive()
-    }
-}
-
-impl SealedVault {
-    pub fn new(file: PathBuf, seal: Box<dyn Seal>, old: Vault) -> Self {
-        Self { file, seal, old }
-    }
-
+impl SealedFile {
     /// The entries: none when the file is not there, an `Err` for anything else, so an unreadable file never reads as
     /// an empty one that the next write replaces.
-    fn read(&self) -> Result<Map, String> {
+    pub(crate) fn read(&self) -> Result<Map, String> {
         let fail = |error: String| {
             format!(
                 "Nexus could not read its saved sign-ins ({}): {error}",
@@ -77,7 +64,7 @@ impl SealedVault {
         serde_json::from_slice(&plain).map_err(|error| fail(error.to_string()))
     }
 
-    fn edit(&self, change: impl FnOnce(&mut Map)) -> Result<(), String> {
+    pub(crate) fn edit(&self, change: impl FnOnce(&mut Map)) -> Result<(), String> {
         let _guard = LOCK.lock().map_err(|_| "sealed vault poisoned".to_string())?;
         let fail = |error: String| format!("Nexus could not save the sign-in: {error}");
         let mut map = self.read()?;
@@ -89,6 +76,29 @@ impl SealedVault {
         let sealed = self.seal.seal(&plain).map_err(fail)?;
         crate::atomic_file::write_atomic_private(&self.file, &sealed).map_err(|error| fail(error.to_string()))
     }
+}
+
+pub struct SealedVault {
+    sealed: SealedFile,
+    /// Where the secrets were before: Credential Manager, through the app's own keychain.
+    old: Vault,
+}
+
+impl std::fmt::Debug for SealedVault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SealedVault")
+            .field("file", &self.sealed.file)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SealedVault {
+    pub fn new(file: PathBuf, seal: Box<dyn Seal>, old: Vault) -> Self {
+        Self {
+            sealed: SealedFile { file, seal },
+            old,
+        }
+    }
 
     /// Remove `account` from the old store. A failure is logged: the file has the secret, and it wins.
     fn drop_old(&self, account: &str) {
@@ -98,13 +108,13 @@ impl SealedVault {
     }
 
     pub fn try_get(&self, account: &str) -> Result<Option<String>, String> {
-        if let Some(secret) = self.read()?.remove(account) {
+        if let Some(secret) = self.sealed.read()?.remove(account) {
             return Ok(Some(secret));
         }
         let Some(secret) = self.old.try_get(account)? else {
             return Ok(None);
         };
-        let moved = self.edit(|map| {
+        let moved = self.sealed.edit(|map| {
             map.insert(account.to_string(), secret.clone());
         });
         match moved {
@@ -115,7 +125,7 @@ impl SealedVault {
     }
 
     pub fn set(&self, account: &str, secret: &str) -> Result<(), String> {
-        self.edit(|map| {
+        self.sealed.edit(|map| {
             map.insert(account.to_string(), secret.to_string());
         })?;
         self.drop_old(account);
@@ -125,8 +135,8 @@ impl SealedVault {
     /// Delete the account in both places, so a sign-out never leaves a copy that the next read moves back.
     pub fn delete(&self, account: &str) -> Result<(), String> {
         self.old.delete(account)?;
-        if self.read()?.contains_key(account) {
-            self.edit(|map| {
+        if self.sealed.read()?.contains_key(account) {
+            self.sealed.edit(|map| {
                 map.remove(account);
             })?;
         }
@@ -135,13 +145,13 @@ impl SealedVault {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use super::*;
 
     /// Reverses the bytes: enough to prove the file is not written in the clear.
-    struct Mirror;
+    pub(crate) struct Mirror;
 
     impl Seal for Mirror {
         fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, String> {

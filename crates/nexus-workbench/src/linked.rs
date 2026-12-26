@@ -17,6 +17,7 @@ mod list_projects;
 pub mod local_child;
 mod loop_guard;
 pub mod merge;
+pub(crate) mod merge_back;
 pub mod merged;
 pub mod messages;
 pub(crate) use messages::MessageTiming;
@@ -846,6 +847,7 @@ impl Workbench {
                 account,
             });
         }
+        crate::new_session::check(self)?;
         let prompt = child.prompt.clone();
         let (record, checkout, from, setup_authority) = match starter {
             Starter::Agent(origin) => {

@@ -82,6 +82,14 @@ impl Reader {
         })
     }
 
+    /// Whether sign-ins of more than one person were named on this computer.
+    pub(crate) fn several_people(&self) -> Result<bool> {
+        self.with(|db| {
+            let people = "select count(distinct person) > 1 from sign_in_people where person <> ''";
+            db.query_row(people, [], |row| row.get(0)).map_err(sql)
+        })
+    }
+
     /// Whether an earlier version ran sessions under the sign-in `identity`, before anyone asked whose it is.
     pub(crate) fn earlier_sign_in(&self, identity: &str) -> Result<bool> {
         self.with(|db| {

@@ -129,7 +129,7 @@ pub struct Settings {
     /// Read conversations created outside Nexus for Computer > History. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_session_history: Option<bool>,
-    /// Where new Code sessions' worktrees go; None: `~/nexus-worktrees` (`workbench::worktree_roots`).
+    /// Where new Code sessions' worktrees go; None: `~/nexus-worktrees` (`Settings::worktree_roots`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktrees_dir: Option<String>,
     /// Where Code sessions that review a pull request check it out; None: `~/nexus-reviews`.
@@ -401,6 +401,18 @@ impl Settings {
         .collect()
     }
 
+    /// [`Settings::account_choices`] for the sessions of `org`. An account that `org` chose comes before the last one
+    /// chosen anywhere, so a personal organization does not start on a work login.
+    pub fn account_choices_in(&self, org: &str) -> Vec<nexus_workbench::accounts::Choice> {
+        let mut choices = self.account_choices();
+        for choice in &mut choices {
+            if let Some(account) = self.org_account(org, choice.agent.as_str()) {
+                choice.account = account;
+            }
+        }
+        choices
+    }
+
     /// The account `org` chose for `agent`: `Some(None)` for its own login, `None` when it chose none yet.
     pub fn org_account(&self, org: &str, agent: &str) -> Option<Option<String>> {
         let pick = self.org_accounts.get(org)?.get(agent)?;
@@ -573,6 +585,19 @@ impl Settings {
             WorktreeRoot::Reviews => self.reviews_dir = path,
         }
         Ok(())
+    }
+
+    /// The worktrees and reviews folders in effect: the person's, else `nexus-worktrees` and `nexus-reviews` in `home`.
+    pub fn worktree_roots(&self, home: &Path) -> (PathBuf, PathBuf) {
+        let chosen = |dir: &Option<String>, default: &str| {
+            dir.as_deref()
+                .filter(|dir| !dir.trim().is_empty())
+                .map_or_else(|| home.join(default), PathBuf::from)
+        };
+        (
+            chosen(&self.worktrees_dir, "nexus-worktrees"),
+            chosen(&self.reviews_dir, "nexus-reviews"),
+        )
     }
 
     /// The rules that remove worktrees by themselves. 0 idle days is off; none on keeps no rules at all.

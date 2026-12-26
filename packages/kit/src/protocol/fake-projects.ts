@@ -4,13 +4,16 @@ import type { JsonObject } from "./conformance";
 import { Refusal } from "./fake-refusal";
 
 /** The one folder of the fake's computer. A scenario names it, and the fake needs no value for it. */
-const FOLDER = "$var:folder";
+export const FOLDER = "$var:folder";
+/** The one project of the organization that the fake's person is in. */
+const CLOUD_PROJECT = "prj_website";
 
 interface Kept {
   project: JsonObject;
   pinned: boolean;
   archived: boolean;
   setup: string;
+  sharedMemory: string;
 }
 
 /** What a watch on the projects sent last, each by its id. */
@@ -34,6 +37,7 @@ export class FakeProjects {
       pinned: pinned === true,
       archived: archived === true,
       setup: "",
+      sharedMemory: "shared",
     }));
   }
 
@@ -50,14 +54,37 @@ export class FakeProjects {
   /** `cloneProject` answers when the clone starts. The clone ends after the answer. */
   clone({ source }: JsonObject): JsonObject {
     if (!GITHUB.test(String(source))) throw refused(`${String(source)} is no repository.`, "source");
-    const clone = { id: `cl_${this.clones.size + 1}`, source: String(source), state: "running", stage: "Connecting" };
+    return this.cloneStarts({ source: String(source) });
+  }
+
+  private cloneStarts(of: JsonObject): JsonObject {
+    const clone = { id: `cl_${this.clones.size + 1}`, ...of, state: "running", stage: "Connecting" };
     this.clones.set(clone.id, clone);
     return { clone };
   }
 
+  /** `cloneCloudProject`: the fake's organization has one project, with two repositories. */
+  cloneCloud({ cloud }: JsonObject): JsonObject {
+    if (cloud !== CLOUD_PROJECT) throw refused("You are in no such project of your organization.", "cloud");
+    const repositories = ["acme/site", "acme/api"].map((source) => ({ source, state: "waiting" }));
+    return this.cloneStarts({ source: "Website", cloud, repositories });
+  }
+
+  /** The same project again gets the folder it has. */
+  private cloudCloneEnds(id: string, clone: JsonObject): void {
+    const { source = "", cloud = "" } = clone;
+    if (!this.all.some((kept) => kept.project.id === "pr_website")) {
+      this.all.push({ project: { id: "pr_website", name: source, org: null, git: false, cloud }, pinned: false, archived: false, setup: "", sharedMemory: "shared" });
+    }
+    const repositories = (clone.repositories as JsonObject[]).map((repository) => ({ ...repository, state: "done" }));
+    this.clones.set(id, { id, source, cloud, repositories, state: "done", project: "pr_website" });
+  }
+
   /** A clone of a repository that is a project already fails: its folder is there. */
   cloneEnds(id: string): void {
-    const { source } = this.clones.get(id) as { source: string };
+    const clone = this.clones.get(id) as JsonObject;
+    if (clone.cloud) return this.cloudCloneEnds(id, clone);
+    const source = String(clone.source);
     const name = GITHUB.exec(source)?.[1] ?? "";
     const project = `pr_${name}`;
     if (this.all.some((kept) => kept.project.id === project)) {
@@ -66,7 +93,7 @@ export class FakeProjects {
       return;
     }
     const repositories = [`github.com/${source.toLowerCase()}`];
-    this.all.push({ project: { id: project, name, org: null, git: true, repositories }, pinned: false, archived: false, setup: "" });
+    this.all.push({ project: { id: project, name, org: null, git: true, repositories }, pinned: false, archived: false, setup: "", sharedMemory: "shared" });
     this.clones.set(id, { id, source, state: "done", project });
   }
 
@@ -82,6 +109,11 @@ export class FakeProjects {
     return kept;
   }
 
+  nameOf(id: string): string | undefined {
+    const kept = this.all.find(({ project }) => project.id === id);
+    return kept && String(kept.project.name);
+  }
+
   /** The id of a project the server has. */
   named(id: unknown): string {
     return String(this.kept(id).project.id);
@@ -91,7 +123,7 @@ export class FakeProjects {
   add({ folder }: JsonObject): JsonObject {
     if (folder !== FOLDER) throw refused(`${String(folder)} is not a folder.`, "folder");
     const known = this.all.find(({ project }) => project.id === "pr_folder");
-    const kept = known ?? { project: { id: "pr_folder", name: "folder", org: null, git: false }, pinned: false, archived: false, setup: "" };
+    const kept = known ?? { project: { id: "pr_folder", name: "folder", org: null, git: false }, pinned: false, archived: false, setup: "", sharedMemory: "shared" };
     if (!known) this.all.push(kept);
     kept.archived = false;
     return { project: this.told(kept) };
@@ -107,14 +139,24 @@ export class FakeProjects {
 
   settings(id: unknown): JsonObject {
     const kept = this.kept(id);
-    const { pinned, archived, setup } = kept;
-    return { project: this.told(kept), pinned, archived, ...(setup && { setup }) };
+    const { pinned, archived, setup, sharedMemory } = kept;
+    return { project: this.told(kept), pinned, archived, ...(setup && { setup }), sharedMemory, ...(kept.project.cloud !== undefined && { missingSecrets: ["DATABASE_URL"] }) };
   }
 
-  update({ project: id, name, pinned, archived, setup }: JsonObject): JsonObject {
+  update({ project: id, name, pinned, archived, setup, sharedMemory, cloud }: JsonObject): JsonObject {
     const kept = this.kept(id);
+    if (name !== undefined && !String(name).trim()) throw refused("A project needs a name.", "name");
+    if (sharedMemory != null) {
+      if (!["shared", "repository", "off"].includes(String(sharedMemory))) throw refused("There is no such choice.", "sharedMemory");
+      kept.sharedMemory = String(sharedMemory);
+    }
+    if (cloud !== undefined) {
+      const named = String(cloud).trim();
+      if (named && named !== CLOUD_PROJECT) throw refused("You are in no such project of your organization.", "cloud");
+      const { cloud: _, ...project } = kept.project;
+      kept.project = { ...project, ...(named && { cloud: named }) };
+    }
     if (name !== undefined) {
-      if (!String(name).trim()) throw refused("A project needs a name.", "name");
       kept.project = { ...kept.project, name: String(name).trim() };
     }
     if (pinned !== undefined) kept.pinned = pinned === true;
