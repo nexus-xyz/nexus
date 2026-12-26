@@ -7495,6 +7495,7 @@ impl Workbench {
         start_timing::mark("spawn");
         let mut child = match spawned {
             Ok(child) => {
+                self.note_agent_spawned(&thread_id);
                 if live.saved_provider
                     && let Some(spawned) = Gated::gate(self).saved_provider_starts.get_mut(&thread_id)
                 {
@@ -7708,6 +7709,9 @@ impl Workbench {
                             last_line = tokio::time::Instant::now();
                         }
                         for out in outs {
+                            if matches!(out, Out::Init { .. }) {
+                                this.note_agent_ready(&thread_id);
+                            }
                             if matches!(out, Out::Init { .. })
                                 && !stopped(&live)
                                 && let Some((reset, show_notice)) = context_reset.take()
