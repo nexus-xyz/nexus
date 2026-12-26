@@ -99,6 +99,8 @@ open_enum! {
         AgentWork = "agentWork",
         SessionDetails = "sessionDetails",
         ProjectSettings = "projectSettings",
+        CloudProjects = "cloudProjects",
+        CloudClones = "cloudClones",
         Folders = "folders",
         Schedules = "schedules",
         NestedSessions = "nestedSessions",
@@ -118,11 +120,18 @@ open_enum! {
         Agents = "agents",
         AgentAccounts = "agentAccounts",
         CustomAgents = "customAgents",
+        AgentInstalls = "agentInstalls",
         PlanAccount = "planAccount",
         RewindFiles = "rewindFiles",
         MessageDelivery = "messageDelivery",
         SharedMemory = "sharedMemory",
         StartNotes = "startNotes",
+        KeepSignIn = "keepSignIn",
+        FixedGateway = "fixedGateway",
+        OwnWorktrees = "ownWorktrees",
+        QueueHeldBy = "queueHeldBy",
+        SignOutStopsAgents = "signOutStopsAgents",
+        EngineUpdate = "engineUpdate",
     }
 }
 

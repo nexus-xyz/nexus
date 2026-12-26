@@ -16,15 +16,19 @@
 //! - [`workspace`] and [`terminals`]: a session's files, changes and git state, and its terminals.
 //! - [`agent_work`]: the agent's tasks, its context, its connection, and the files and the folder it works on.
 //! - [`agents`]: the coding agents of a server, their accounts and what is left of their plans.
+//! - [`agent_installs`]: installing and updating those agents on the person's computer.
 //! - [`extras`]: large saves, a session's pull requests and its project's commands.
 //! - [`facts`]: small facts of rows, prompts and streamed text.
+//! - [`first_message`]: what a session starts with, until it has its first event.
 //! - [`git_setup`]: a repository, a name to commit with, remotes, and drafted words.
 //! - [`engine_settings`]: what the person set for the engine of their computer.
+//! - [`engine_update`]: what an update of the engine waits for.
 //! - [`mcp_servers`]: the person's own MCP servers on their computer.
 //! - [`pull_requests`]: a pull request as its code host has it now, and what the person does on it.
 //! - [`folders`]: the folders of the engine's computer.
 //! - [`machines`]: the cloud machines that sessions run on.
 //! - [`project_settings`]: a project's name, its place in the list and its setup script.
+//! - [`own_worktrees`]: folders of an older app that become the sessions' own.
 //! - [`projects`]: the list of projects as it changes, and the clones that become projects.
 //! - [`schedules`]: the scheduled sessions of the engine's computer.
 //! - [`shared_memory`]: the notes that a person's agents share on their computer.
@@ -35,6 +39,7 @@
 //! - [`conformance`]: the scenario format and runner every server and client library must pass.
 //! - [`fuzz`]: broken frames, to test a server's reader with.
 
+pub mod agent_installs;
 pub mod agent_work;
 pub mod agents;
 pub mod args;
@@ -46,10 +51,12 @@ pub mod custom_agents;
 pub mod delete_file;
 pub mod details;
 pub mod engine_settings;
+pub mod engine_update;
 pub mod envelope;
 pub mod error;
 pub mod extras;
 pub mod facts;
+pub mod first_message;
 pub mod folders;
 pub mod fuzz;
 pub mod git_setup;
@@ -58,6 +65,7 @@ pub mod lint;
 pub mod machines;
 pub mod mcp_servers;
 pub mod ops;
+pub mod own_worktrees;
 pub mod project_settings;
 pub mod projects;
 pub mod prompt_events;

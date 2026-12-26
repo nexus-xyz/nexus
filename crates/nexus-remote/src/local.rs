@@ -230,7 +230,9 @@ impl LocalService {
         let found = nexus_task::spawn_blocking(move || local.observe());
         match found.await.map_err(|error| error.to_string())?? {
             Availability::Ready(access) => Ok(access),
-            Availability::Waiting | Availability::Ended => Err("The background service is not ready.".into()),
+            Availability::Waiting | Availability::Started | Availability::Ended => {
+                Err("The background service is not ready.".into())
+            }
             #[cfg(unix)]
             Availability::Mismatch(error) => Err(error.into()),
         }
@@ -247,27 +249,27 @@ impl LocalService {
         if let Some(paths) = self.wanted_protection() {
             paths.socket()?;
         }
-        let local = self.clone();
-        let ended = nexus_task::spawn_blocking(move || {
-            if local.is_running() {
-                return Ok(Arc::<AtomicBool>::default());
-            }
-            local.spawn()
-        })
-        .await
-        .map_err(|error| error.to_string())??;
-
+        // Turns true when the service that this call started ends. None: it has started none.
+        let started = Arc::<std::sync::OnceLock<Arc<AtomicBool>>>::default();
         let probe = self.clone();
         let access = wait_for_access(move || {
-            let (local, ended) = (probe.clone(), ended.clone());
+            let (local, started) = (probe.clone(), started.clone());
             async move {
                 nexus_task::spawn_blocking(move || {
                     // Read first, so a service that ends after it was seen to run is not missed.
-                    let ended = ended.load(Ordering::SeqCst);
-                    match local.observe()? {
-                        // Another app's service may run in its place.
-                        Availability::Waiting if ended && !local.is_running() => Ok(Availability::Ended),
-                        found => Ok(found),
+                    let ended = started.get().map(|ended| ended.load(Ordering::SeqCst));
+                    let found = local.observe()?;
+                    if !matches!(found, Availability::Waiting) || local.is_running() {
+                        return Ok(found);
+                    }
+                    match ended {
+                        // None ran, or the one that ran was on its way out and has let go of its lock now.
+                        None => {
+                            let _ = started.set(local.spawn()?);
+                            Ok(Availability::Started)
+                        }
+                        Some(true) => Ok(Availability::Ended),
+                        Some(false) => Ok(Availability::Waiting),
                     }
                 })
                 .await
@@ -416,6 +418,8 @@ impl SocketAccess {
 
 enum Availability {
     Waiting,
+    /// None ran, and one was started now.
+    Started,
     /// The service that was started ended, and none runs.
     Ended,
     #[cfg(unix)]
@@ -429,7 +433,7 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<Availability>> + Send,
 {
-    let started = tokio::time::Instant::now();
+    let mut started = tokio::time::Instant::now();
     #[cfg(unix)]
     let mut mismatch = None;
     while started.elapsed() < START_TIMEOUT {
@@ -443,10 +447,14 @@ where
                     return Err(error.into());
                 }
             }
-            Availability::Waiting => {
+            found @ (Availability::Waiting | Availability::Started) => {
                 #[cfg(unix)]
                 {
                     mismatch = None;
+                }
+                // The time that an earlier service took to stop does not count.
+                if matches!(found, Availability::Started) {
+                    started = tokio::time::Instant::now();
                 }
             }
         }
@@ -790,6 +798,27 @@ mod tests {
         let error = local.start().await.expect_err("it ended");
         assert_eq!(error, "The background service did not start: No room.");
         assert!(started.elapsed() < START_TIMEOUT / 2, "{:?}", started.elapsed());
+    }
+
+    /// A service that stops, or that was just killed, can hold its lock for a moment after it stopped answering.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_during_the_last_services_stop_starts_the_next_one() {
+        let temp = tempfile::tempdir().expect("a folder");
+        let mut local = service(temp.path().join("data"));
+        local.program = PathBuf::from("/bin/sh");
+        local.command = vec!["-c".into(), "echo 'The next one.' >&2; exit 1".into()];
+        std::fs::create_dir_all(local.data.join("run")).expect("run folder");
+        let stopping = hold_lock(&local.lock(), std::process::id());
+        let asked = std::time::Instant::now();
+        let (started, ()) = tokio::join!(local.start(), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(!local.log().exists(), "none starts while the lock is held");
+            drop(stopping);
+        });
+        let error = started.expect_err("the next one ends at once");
+        assert_eq!(error, "The background service did not start: The next one.");
+        assert!(asked.elapsed() < START_TIMEOUT / 2, "{:?}", asked.elapsed());
     }
 
     #[tokio::test]

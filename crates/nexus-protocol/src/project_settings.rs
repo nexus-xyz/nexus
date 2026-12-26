@@ -27,6 +27,10 @@ pub struct UpdateProjectArgs {
     /// As in [`ProjectSettings::setup`]. A blank one takes the script away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<String>,
+    /// Makes the folder the person's own copy of this project of their organization, under the `cloudProjects` feature.
+    /// A blank one takes the folder out of its project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<String>,
     /// Only for a server with the `sharedMemory` feature. The notes there are stay where they are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_memory: Option<ProjectMemory>,
@@ -51,6 +55,10 @@ pub struct ProjectSettings {
     /// The shell script that runs in each new worktree of the project before the agent's first turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<String>,
+    /// The names of the secrets that [`Project::cloud`] has. A cloud session gets them, and a session here does not.
+    /// Empty: that project has none of its own. Absent: the folder has no `cloud`, or the engine could not ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_secrets: Option<Vec<String>>,
     /// Only from a server with the `sharedMemory` feature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_memory: Option<ProjectMemory>,

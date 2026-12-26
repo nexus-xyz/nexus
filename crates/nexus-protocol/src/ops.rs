@@ -5,6 +5,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::agent_installs::*;
 use crate::agent_work::*;
 use crate::agents::*;
 use crate::args::*;
@@ -13,11 +14,13 @@ use crate::cloud_notes::*;
 use crate::custom_agents::*;
 use crate::delete_file::*;
 use crate::engine_settings::*;
+use crate::engine_update::EngineUpdateChanged;
 use crate::extras::*;
 use crate::folders::*;
 use crate::git_setup::{DraftSessionTextAnswer, DraftSessionTextArgs, GitIdentity, SetGitIdentityArgs};
 use crate::machines::*;
 use crate::mcp_servers::*;
+use crate::own_worktrees::*;
 use crate::project_settings::*;
 use crate::projects::*;
 use crate::pull_requests::*;
@@ -164,14 +167,19 @@ const CANCEL_START: Option<&str> = Some("cancelStart");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
 const PROJECTS: Option<&str> = Some("projects");
+const CLOUD_CLONES: Option<&str> = Some("cloudClones");
 const MACHINES: Option<&str> = Some("machines");
 const ENGINE_SETTINGS: Option<&str> = Some("engineSettings");
+const ENGINE_UPDATE: Option<&str> = Some("engineUpdate");
 const MCP_SERVERS: Option<&str> = Some("mcpServers");
+const KEEP_SIGN_IN: Option<&str> = Some("keepSignIn");
+const OWN_WORKTREES: Option<&str> = Some("ownWorktrees");
 const SCHEDULES: Option<&str> = Some("schedules");
 const AGENTS: Option<&str> = Some("agents");
 const SHARED_MEMORY: Option<&str> = Some("sharedMemory");
 const AGENT_ACCOUNTS: Option<&str> = Some("agentAccounts");
 const CUSTOM_AGENTS: Option<&str> = Some("customAgents");
+const AGENT_INSTALLS: Option<&str> = Some("agentInstalls");
 const TERMINALS: Option<&str> = Some("terminals");
 const SESSION_CARDS: Option<&str> = Some("sessionCards");
 const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
@@ -210,6 +218,10 @@ operations! {
     CloneProject = "cloneProject" (CloneProjectArgs => CloneProjectAnswer) {
         scope: None, level: Internal, servers: Engine, feature: PROJECTS, changes_state: true, pushes: []
     }
+    /// Clones every repository of a project of the organization into one folder, and links the folder to the project.
+    CloneCloudProject = "cloneCloudProject" (CloneCloudProjectArgs => CloneProjectAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: CLOUD_CLONES, changes_state: true, pushes: []
+    }
     /// Adds a folder on the engine's computer as a project. A folder that is one already gives that project.
     AddProject = "addProject" (AddProjectArgs => ProjectAnswer) {
         scope: None, level: Internal, servers: Engine, feature: None, changes_state: true, pushes: []
@@ -222,13 +234,18 @@ operations! {
     GetProjectSettings = "getProjectSettings" (GetProjectSettingsArgs => ProjectSettings) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: false, pushes: []
     }
-    /// Renames a project, pins it, archives it, or changes its setup script or what its agents share.
+    /// Renames a project, pins it, archives it, links it to a project of the organization, or changes its setup script
+    /// or what its agents share.
     UpdateProject = "updateProject" (UpdateProjectArgs => ProjectSettings) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: true, pushes: []
     }
     /// Takes a project off the list and archives its sessions. Its folder stays.
     RemoveProject = "removeProject" (RemoveProjectArgs => Empty) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: true, pushes: []
+    }
+    /// Makes folders that an older app made the sessions' own, after an update replaced that app. It deletes nothing.
+    OwnSessionWorktrees = "ownSessionWorktrees" (OwnSessionWorktreesArgs => OwnSessionWorktreesAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: OWN_WORKTREES, changes_state: true, pushes: []
     }
     /// What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools.
     GetEngineSettings = "getEngineSettings" (Empty => EngineSettings) {
@@ -237,6 +254,11 @@ operations! {
     /// Changes some of these settings. It keeps every setting that the call leaves out.
     UpdateEngineSettings = "updateEngineSettings" (UpdateEngineSettingsArgs => EngineSettings) {
         scope: None, level: Internal, servers: Engine, feature: ENGINE_SETTINGS, changes_state: true, pushes: []
+    }
+    /// What an update of this engine waits for, then each change.
+    WatchEngineUpdate = "watchEngineUpdate" (Empty => WatchAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: ENGINE_UPDATE, changes_state: false,
+        pushes: ["engineUpdateChanged", "lagged", "subscriptionEnded"]
     }
     /// The person's own MCP servers on this computer.
     ListMcpServers = "listMcpServers" (Empty => McpServers) {
@@ -393,6 +415,14 @@ operations! {
     /// Starts a session on an approved agent.
     StartCustomAgent = "startCustomAgent" (StartCustomAgentArgs => StartCustomAgentAnswer) {
         scope: None, level: Internal, servers: Engine, feature: CUSTOM_AGENTS, changes_state: true, pushes: []
+    }
+    /// Installs a missing agent, or updates one, on the engine's computer. It answers when the installer starts.
+    InstallAgent = "installAgent" (InstallAgentArgs => InstallAgentAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: AGENT_INSTALLS, changes_state: true, pushes: []
+    }
+    /// Stops an install or an update that runs.
+    CancelAgentInstall = "cancelAgentInstall" (CancelAgentInstallArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: AGENT_INSTALLS, changes_state: true, pushes: []
     }
     /// A page of session rows.
     ListSessions = "listSessions" (ListSessionsArgs => ListSessionsAnswer) {
@@ -558,8 +588,12 @@ operations! {
     }
     /// Signs the local engine in to an account.
     // No idempotency key, as `refreshAuth`: signing in twice changes nothing more, and no token goes in the store.
-    SignInEngine = "signInEngine" (SignInEngineArgs => Empty) {
+    SignInEngine = "signInEngine" (SignInEngineArgs => SignInAnswer) {
         scope: None, level: Internal, servers: Engine, feature: None, changes_state: false, pushes: []
+    }
+    /// Signs the local engine out, and forgets the sign-in that it kept. The agents that run on the account stop first.
+    SignOutEngine = "signOutEngine" (Empty => SignInAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: KEEP_SIGN_IN, changes_state: false, pushes: []
     }
     /// A page of the entries in a folder.
     ListSessionFiles = "listSessionFiles" (ListSessionFilesArgs => ListSessionFilesAnswer) {
@@ -790,6 +824,7 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
         g.subschema_for::<crate::session::AccountChanged>()
     }),
     ("machinesChanged", |g| g.subschema_for::<MachinesChanged>()),
+    ("engineUpdateChanged", |g| g.subschema_for::<EngineUpdateChanged>()),
     ("agentsChanged", |g| g.subschema_for::<AgentsChanged>()),
     ("sharedMemoryChanged", |g| g.subschema_for::<SharedMemoryChanged>()),
     ("sessionChanges", |g| g.subschema_for::<SessionChanges>()),

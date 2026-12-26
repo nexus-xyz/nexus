@@ -21,5 +21,6 @@ Each file is a list of cases. A case starts with an empty store for the session 
 | `queue` | The text of each message that waits, or `null` when the server does not say. |
 | `requests` | The `id` of each request to the person, or `null` when the server does not say. |
 | `actions` | The `run` of each change that can still be undone. |
+| `firstMessage` | The text that the session starts with, until its first event. Else `null`. |
 | `turn` | The id of the turn that runs now, or `null`. |
 | `turns` | Each turn as `[id, state]`. |

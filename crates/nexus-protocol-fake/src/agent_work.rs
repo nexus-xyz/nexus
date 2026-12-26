@@ -106,7 +106,7 @@ impl FakeServer {
                 turn: None,
             });
         }
-        Ok(json!({"files": 0}))
+        Ok(json!({"files": 0, "editedCount": 0}))
     }
 
     pub(crate) fn rewind_with_files(&mut self, args: &Value, after: &mut Vec<Effect>) -> Answer {

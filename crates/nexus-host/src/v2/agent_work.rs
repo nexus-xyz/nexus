@@ -11,8 +11,7 @@ use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::rewind::{RewindSessionWithFilesAnswer, RewindSessionWithFilesArgs};
 use nexus_protocol::wire::Bytes;
-use nexus_workbench::WentBack;
-use nexus_workbench::files_back::NotBack;
+use nexus_workbench::files_back::{FilesBack, NotBack};
 use nexus_workbench::session_feed::Moved;
 
 use super::calls::{Answer, Client, args, ok};
@@ -120,12 +119,15 @@ impl Client {
                     self.server.hub.moved(Moved::Session(session));
                     restored
                 };
-                let WentBack { files, stayed } = restored.map_err(refused)?;
+                let FilesBack { files, stayed, edited } = restored.map_err(refused)?;
                 let (stayed, stayed_count) = named(stayed);
+                let (edited, edited_count) = named(edited);
                 ok::<ops::RestoreSessionFiles>(&RestoreSessionFilesAnswer {
                     files,
                     stayed,
                     stayed_count,
+                    edited,
+                    edited_count: Some(edited_count),
                 })
             }
             name if name == ops::RewindSessionWithFiles::INFO.name => {

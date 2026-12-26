@@ -1274,6 +1274,7 @@ export type WbEvent =
  * - `cut`: a stop of the host cut the turn: it died (`closed`), the app quit (`quit`), or the machine shut down.
  * - `resumed`: Nexus resumed the turn by itself, after a restart of Nexus or of the machine, or after a crash.
  * - `agentRestarted`, `backgroundEnded`: the agent's process ended, and its background work with it.
+ * - `signedOut`: the account the agent ran on was signed out. Only the person makes the session go on.
  * - `claudeSandboxDisabled`: Desktop applies its own sandbox to Claude Code.
  * - `moved`: the session moved into a new worktree. `spendStop`: the crew spend cap stopped an automatic turn.
  * - `compacted`: the agent compacted its conversation. `omitted`: Gateway's history did not keep this event.
@@ -1286,6 +1287,7 @@ export type NoticeKind =
   | { type: "cut"; by: "closed" | "quit" | "machineStop" }
   | { type: "resumed"; after: "restart" | "machineRestart" | "crash" }
   | { type: "agentRestarted" }
+  | { type: "signedOut" }
   | { type: "backgroundEnded" }
   | { type: "claudeSandboxDisabled" }
   | { type: "moved" }
@@ -1647,6 +1649,13 @@ export interface Commands {
       worktree: { branch: string | null; base: string | null; review?: number; branchPrefix?: string } | null;
       /** Whether its agent may start subsessions; absent: the computer's switch, on by default. */
       orchestration?: boolean;
+      /**
+       * `"gateway"`: a bot's conversation that only Gateway's own stream changes. Needs `requestId`; other streams are
+       * refused with `gateway_owned:`. Absent: an ordinary session.
+       */
+      owner?: string;
+      /** With `owner`: the first message's id, carried as `inputId` on its `user` row and turn. */
+      messageId?: string;
       /** The session's unique name (ThreadSummary.name); absent or null: none. Refused when invalid or taken. */
       name?: string | null;
     };
@@ -1894,7 +1903,35 @@ export interface Commands {
    * waits for the turn instead, editable and cancellable, and its own turn starts (`turnStart`) when the one before
    * ends. If the agent stops before reaching it, a `notice` says so and the message has to be sent again.
    */
-  wb_send: { args: { threadId: string; text: string; images: WbImage[]; files?: SentFile[]; queued?: boolean }; result: null };
+  wb_send: {
+    args: {
+      threadId: string;
+      text: string;
+      images: WbImage[];
+      files?: SentFile[];
+      queued?: boolean;
+      /** The sender's id for this message: sent twice, it runs once. */
+      messageId?: string;
+      /** With `messageId`, in a session Gateway owns: its turn's token (`wb_turn_token`). */
+      turnToken?: string;
+    };
+    result: null;
+  };
+  /**
+   * What happened to the input Gateway sent with this message id, in a session Gateway owns. `unknown`: the core never
+   * logged it. With `cancelIfUnknown`, an unknown id is recorded as cancelled, so a later delivery of it is refused.
+   * A session Gateway does not own refuses the call.
+   */
+  wb_message_status: {
+    args: { threadId: string; messageId: string; cancelIfUnknown?: boolean };
+    result: {
+      state: "unknown" | "queued" | "accepted" | "ended" | "cancelled";
+      turnId?: string;
+      status?: string;
+      reason?: string;
+      cut?: boolean;
+    };
+  };
   /**
    * One piece (about 4 MB, `CHUNK_BYTES`) of a file attached in pieces. Pieces go in order, the first at `offset` 0. They are kept
    * in a temporary file; when all `size` bytes are there (and match `sha256`, the whole file's hash in hex, when given) the
@@ -1979,8 +2016,26 @@ export interface Commands {
    */
   wb_queue_hold: { args: { threadId: string; seq: number; on: boolean }; result: null };
   wb_queue_steer: { args: { threadId: string; seq: number }; result: null };
-  /** Stops the current turn; the agent keeps the conversation. */
-  wb_interrupt: { args: { threadId: string }; result: null };
+  /**
+   * Stops the current turn; the agent keeps the conversation. With `messageId`, in a session Gateway owns: stops that
+   * input's turn only, and sets no halt. `interrupted`: its turn ran and stops. `not_started`: it never began, and a
+   * later delivery of it is refused. `ended`: its turn had already ended.
+   */
+  wb_interrupt: {
+    args: { threadId: string; messageId?: string };
+    result: null | { result: "interrupted" | "not_started" | "ended" };
+  };
+  /**
+   * Closes a session Gateway owns for good: every later send, its resume included, is refused with `fenced:`, its
+   * waiting inputs are cancelled, and its running turn stops. Fencing again changes nothing more.
+   */
+  wb_thread_fence: { args: { threadId: string }; result: null };
+  /**
+   * In a session Gateway owns: the token input `messageId`'s turn lends to its own tool calls' Gateway calls
+   * (`x-nexus-bot-turn`), in place of any it had: a renewal, the first input's after its create, or a resumed turn's.
+   * Kept in memory only. `wb_send`'s `turnToken` gives it with the input.
+   */
+  wb_turn_token: { args: { threadId: string; messageId: string; token: string }; result: null };
   /**
    * Stops one sub-agent or background command, when `ThreadSummary.capabilities.stop` lists its kind. Claude Code
    * also stops its foreground sub-agents and commands and lets its background sub-agents run on; Codex ends a child's

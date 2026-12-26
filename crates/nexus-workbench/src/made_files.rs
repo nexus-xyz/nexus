@@ -13,17 +13,9 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::changes_source::{FILE_TOOLS, checkpoint_prefix, turn_refs};
 use crate::event::{StoredEvent, WbEvent};
+use crate::files_back::FilesBack;
 use crate::git::{self, RevertStep};
 use crate::{Result, Workbench, now_ms};
-
-/// What putting the files back did, or would do.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct WentBack {
-    /// How many files changed.
-    pub files: u32,
-    /// The files that came since the turn and are still there: nothing shows that the agent made them as they are.
-    pub stayed: Vec<String>,
-}
 
 /// What there is to know before the folder is read.
 pub(crate) struct PlanBack {
@@ -46,19 +38,14 @@ pub(crate) struct Going {
 
 impl PlanBack {
     /// Puts the files back. Not `now`: only says what that would do.
-    pub(crate) async fn take(self, now: bool) -> Result<WentBack> {
+    pub(crate) async fn take(self, now: bool) -> Result<FilesBack> {
         let taken = nexus_task::spawn_blocking(move || {
-            let Going {
-                now: copy,
-                steps,
-                stayed,
-            } = self.read()?;
-            if now && !steps.is_empty() {
-                self.keep_copy(&copy)?;
-                git::take_steps(&self.dir, &self.target, &steps)?;
+            let (going, back) = FilesBack::read(&self)?;
+            if now && !going.steps.is_empty() {
+                self.keep_copy(&going.now)?;
+                git::take_steps(&self.dir, &self.target, &going.steps)?;
             }
-            let files = u32::try_from(steps.len()).unwrap_or(u32::MAX);
-            Ok(WentBack { files, stayed })
+            Ok(back)
         });
         taken.await.map_err(|error| error.to_string())?
     }

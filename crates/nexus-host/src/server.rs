@@ -52,6 +52,7 @@ use nexus_workbench::Emit;
 use nexus_workbench::api::{Answer, Api, Push, Reply, Request};
 pub use nexus_workbench::api::{HostInfo, PROTOCOL};
 use nexus_workbench::event::{Delta, DeltaUpdate, ThreadStatus, ThreadSummary};
+use nexus_workbench::gateway_owned::Origin;
 use nexus_workbench::lease::{Lease, Reserve};
 use nexus_workbench::machine_awake::HeldBy;
 use nexus_workbench::machine_awake::running::{self, Running};
@@ -70,6 +71,10 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request a
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+/// The older calls' answer about a session that this host does not show while it has no sign-in. Apps show it as it is.
+const SIGNED_OUT: &str =
+    "Nexus is signed out on this computer, so it cannot look for this session. Sign in and try again.";
 
 /// How long a new connection has to say hello.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -614,6 +619,17 @@ impl Server {
             .as_ref()
             .is_some_and(|places| places.root.join(crate::files::CLOUD).exists())
     }
+
+    /// Whether this is an app's own service that says which folder is a copy of an organization's project.
+    pub(crate) fn links_projects(&self) -> bool {
+        self.local.as_ref().is_some_and(|host| host.links_projects())
+    }
+
+    /// The scope whose links the projects show. None: they show none.
+    pub(crate) fn cloud_scope(&self) -> Option<String> {
+        let host = self.local.as_ref().filter(|host| host.links_projects())?;
+        Some(host.scope())
+    }
 }
 
 /// A `host_worktree_roots` call's body: the folders as Settings chose them.
@@ -659,7 +675,7 @@ impl Server {
     /// A request's answer, from a client at the other end of `peer`: the host's own calls, else the shared `wb_*`
     /// commands.
     pub async fn answer(&self, mut request: Request, peer: Peer) -> Reply {
-        if peer == Peer::Relayed && self.local.as_ref().is_some_and(|host| host.session_scope().is_local()) {
+        if peer.relayed() && self.local.as_ref().is_some_and(|host| host.session_scope().is_local()) {
             return Reply {
                 id: request.id,
                 answer: Answer::Error("Only the desktop app can use the signed-out service.".into()),
@@ -671,8 +687,25 @@ impl Server {
                 answer: Answer::Error(reason),
             };
         }
+        // A bot's conversation: only Gateway's own stream changes it, through the host's own calls as through `wb_*`.
+        if let Err(reason) = self
+            .api
+            .workbench()
+            .admit_call(peer.origin(), &request.call, &request.args)
+        {
+            return Reply {
+                id: request.id,
+                answer: Answer::Error(reason),
+            };
+        }
         if let Some(runners) = &self.runners {
             runners.note(&request.call, &mut request.args);
+        }
+        if let Err(reason) = self.shows_session(&request.args).await {
+            return Reply {
+                id: request.id,
+                answer: Answer::Error(reason),
+            };
         }
         if !nexus_remote::activity::background(&request.call) {
             self.hub.interacted(now_ms());
@@ -836,7 +869,38 @@ impl Server {
                     Err(error) => Answer::Error(error),
                 },
             },
-            _ => self.api.answer(request).await,
+            _ => self.api.answer_as(request, peer.origin(), true).await,
+        }
+    }
+
+    /// Whether this is the service on a person's computer, with no organization now. A new sign-in reaches the host
+    /// first and the sessions a moment later.
+    pub(crate) fn signed_out(&self) -> bool {
+        let local = self.local.as_ref();
+        local.is_some_and(|host| host.session_scope().is_local() || self.api.workbench().scope().is_local())
+    }
+
+    /// A call names its session as `threadId`. For one that this host does not show now, the answer is the same as for
+    /// one it does not have, as in version 2: with no sign-in, that it cannot tell. A session of another store, such as
+    /// another computer's, is not decided here.
+    async fn shows_session(&self, args: &Value) -> Result<(), String> {
+        let Some(named) = args.get("threadId").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let id = named.to_owned();
+        let workbench = self.api.workbench().clone();
+        let began_signed_out = self.signed_out();
+        let shown = nexus_task::spawn_blocking(move || {
+            Ok::<_, String>(workbench.holds_session(&id)? || !workbench.has_session(&id)?)
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+        if shown {
+            Ok(())
+        } else if began_signed_out || self.signed_out() {
+            Err(SIGNED_OUT.into())
+        } else {
+            Err(format!("No session {named}."))
         }
     }
 
@@ -987,6 +1051,13 @@ impl Server {
         })
     }
 
+    /// An app signs the service out (`signOutEngine`), and the service keeps running.
+    pub(crate) fn sign_out_account(&self) -> Result<(), String> {
+        let host = self.own_service()?;
+        host.own_account().sign_out(|| self.end_sign_in(host));
+        Ok(())
+    }
+
     /// The service's own sign-in ([`crate::own_account`]). It does nothing once an app has signed the service in.
     pub(crate) fn sign_in_own(&self, body: &SignInBody) -> Result<(), String> {
         let host = self.own_service()?;
@@ -1054,6 +1125,7 @@ impl Server {
         if nexus_workbench::session_scope::SessionScope::decode(&body.scope).is_local() {
             return Err("Choose a Nexus organization to sign in to.".into());
         }
+        host.own_account().check_gateway(&body.gateway)?;
         if host.app_tools().is_some_and(|tools| tools.relay.is_none()) {
             return Err(
                 "The background service could not open its tools socket. Restart the service before signing in.".into(),
@@ -1412,6 +1484,10 @@ pub enum Peer {
     /// A client Gateway relays ([`crate::relay`]): Gateway checked who it is, so its hello's token is not. The host
     /// pings it every [`nexus_remote::relay::PING`] and drops it after [`nexus_remote::relay::SILENCE`] with no frame.
     Relayed,
+    /// Gateway's own stream ([`crate::relay`]: an `open` with `role: "gateway"` on the control connection, which only
+    /// Gateway can write). Served as [`Peer::Relayed`], and also the only peer that may change a session Gateway owns
+    /// (`nexus_workbench::gateway_owned`). Its hello answer says `role: "gateway"`, so Gateway knows this host heard it.
+    Gateway,
 }
 
 impl Peer {
@@ -1419,10 +1495,35 @@ impl Peer {
     /// of peer (an agent's, a shared viewer's) must decide here whether it may reach the person's shells.
     pub fn is_the_person(self) -> bool {
         match self {
-            Peer::Local | Peer::Relayed => true,
+            Peer::Local | Peer::Relayed | Peer::Gateway => true,
         }
     }
+
+    /// Whether Gateway relays the client: no token in its hello, and pings to keep it.
+    pub fn relayed(self) -> bool {
+        matches!(self, Peer::Relayed | Peer::Gateway)
+    }
+
+    /// Where its calls come from, for a session Gateway owns.
+    pub fn origin(self) -> Origin {
+        match self {
+            Peer::Gateway => Origin::Gateway,
+            Peer::Local | Peer::Relayed => Origin::Client,
+        }
+    }
+
+    /// The hello's answer to this peer: the host's facts, and to Gateway's own stream, its role.
+    fn hello_answer(self, info: &impl serde::Serialize) -> Value {
+        let mut hello = serde_json::to_value(info).unwrap_or_default();
+        if self == Peer::Gateway {
+            hello["role"] = json!(ROLE_GATEWAY);
+        }
+        json!({ "hello": hello })
+    }
 }
+
+/// The `role` of Gateway's own stream, in the relay's `open` and in the hello's answer.
+pub const ROLE_GATEWAY: &str = "gateway";
 
 struct Subscription {
     pushes: broadcast::Receiver<Arc<str>>,
@@ -1661,7 +1762,7 @@ pub async fn serve_socket<S>(
     };
     let controls = active
         && relayed_refusal(
-            peer == Peer::Relayed,
+            peer.relayed(),
             server.on_cloud(),
             nexus_workbench::secret_files::SNAPSHOT,
         )
@@ -1672,11 +1773,11 @@ pub async fn serve_socket<S>(
             .retain(|f| f != nexus_workbench::secret_files::ACTIVE_FEATURE);
     }
     let changed = json!({"event":nexus_workbench::secret_files::CHANGED,"payload":Value::Null}).to_string();
-    if sink.send(text(&json!({ "hello": info }))).await.is_err() {
+    if sink.send(text(&peer.hello_answer(&info))).await.is_err() {
         return;
     }
     let (replies, mut answered) = mpsc::unbounded_channel::<Reply>();
-    let relayed = peer == Peer::Relayed;
+    let relayed = peer.relayed();
     let on_cloud = server.on_cloud();
     let ping = nexus_remote::relay::PING;
     let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + ping, ping);
@@ -1910,6 +2011,82 @@ pub(crate) mod tests {
         ));
     }
 
+    /// The organization decides for every call that names a session, a read and a change alike.
+    #[tokio::test]
+    async fn a_call_reaches_only_a_session_that_this_host_shows() {
+        use nexus_workbench::store::{Store, ThreadRecord};
+        let dir = tempfile::tempdir().expect("folder");
+        let store = Store::in_memory().expect("store");
+        let project = store.add_project(dir.path(), 1).expect("project");
+        let summary = serde_json::from_value(json!({
+            "id": "t_acme", "projectId": project.id, "title": "Docs", "agent": "claude", "model": null,
+            "permissionMode": "default", "via": "nexus", "status": "idle", "costUsd": 0.0, "nexusSessions": [],
+            "contextTokens": null, "contextWindow": null, "createdAt": 1, "updatedAt": 1, "archived": false,
+        }));
+        let record = ThreadRecord {
+            summary: summary.expect("a session"),
+            native_id: "native".into(),
+            native_started: false,
+            scope: "gw|acme".into(),
+            fork_from: None,
+            seed: None,
+            automatic_title: false,
+            delivered_seq: 0,
+            halt: None,
+        };
+        store.insert_thread(&record).expect("saved");
+        let mut server = local_service(false);
+        let host = server.local.clone().expect("the app's service");
+        let workbench = nexus_workbench::Workbench::new(store, host.clone(), Default::default()).expect("workbench");
+        let machine = crate::gateway::HeadlessMachine {
+            home: dir.path().into(),
+            host: host.clone(),
+        };
+        server.api = Api::new(workbench.clone(), Arc::new(machine));
+        let ask = async |call: &str, more: Value| {
+            let mut args = json!({"threadId": "t_acme"});
+            args.as_object_mut()
+                .expect("fields")
+                .extend(more.as_object().cloned().unwrap_or_default());
+            let request = Request {
+                id: 1,
+                call: call.into(),
+                args,
+            };
+            server.answer(request, Peer::Local).await.answer
+        };
+
+        let calls = [
+            ("wb_thread_events", json!({"afterSeq": 0})),
+            ("wb_files", json!({})),
+            ("host_folder", json!({})),
+            ("wb_thread_update", json!({"title": "Mine"})),
+            ("wb_send", json!({"text": "Go on"})),
+            ("wb_thread_delete", json!({})),
+        ];
+        // With no organization it cannot tell. In another one it has no such session.
+        workbench.set_scope("|");
+        for (call, more) in calls.clone() {
+            assert_eq!(ask(call, more).await, Answer::Error(SIGNED_OUT.into()), "{call}");
+        }
+        host.sign_in("http://127.0.0.1:9", "nxs_t", "gw|other");
+        workbench.set_scope("gw|other");
+        for (call, more) in calls {
+            assert_eq!(
+                ask(call, more).await,
+                Answer::Error("No session t_acme.".into()),
+                "{call}"
+            );
+        }
+
+        workbench.set_scope("gw|acme");
+        assert_eq!(
+            ask("wb_thread_events", json!({"afterSeq": 0})).await,
+            Answer::Ok(json!([]))
+        );
+        assert_eq!(workbench.threads().expect("the sessions")[0].title, "Docs");
+    }
+
     #[tokio::test]
     async fn local_service_reloads_the_watch_notice_limit() {
         let server = local_service(false);
@@ -1932,6 +2109,64 @@ pub(crate) mod tests {
             .await;
         assert_eq!(reply.answer, Answer::Ok(Value::Null));
         assert_eq!(workbench.watch_notice_limit().cap(), Some(27));
+    }
+
+    /// A session Gateway owns: a client's change to it is refused before any host or `wb_*` call runs, whatever names
+    /// it; reads and answers to its agent still pass, and so does all of Gateway's own stream.
+    #[tokio::test]
+    async fn only_gateways_own_stream_changes_a_session_gateway_owns() {
+        let mut server = local_service(false);
+        server.local = None;
+        server.api.workbench().set_gateway_owner("t_bot").expect("owner");
+        let call = |name: &str, args: &Value| Request {
+            id: 1,
+            call: name.into(),
+            args: args.clone(),
+        };
+        let refused = |reply: Reply| matches!(&reply.answer, Answer::Error(e) if e.starts_with("gateway_owned:"));
+        let changes = [
+            ("wb_send", json!({"threadId": "t_bot", "text": "hi", "images": []})),
+            ("wb_interrupt", json!({"threadId": "t_bot"})),
+            ("wb_thread_update", json!({"threadId": "t_bot", "model": "other"})),
+            ("wb_queue_steer", json!({"threadId": "t_bot", "seq": 3})),
+            ("wb_stop", json!({"threadId": "t_bot", "restart": false})),
+            (
+                "wb_app_action",
+                json!({"client": "c", "id": "archive", "args": {"sessions": ["t_bot"]}}),
+            ),
+            (nexus_workbench::terminal::SERVICE_CALL, json!({"threadId": "t_bot"})),
+        ];
+        for (name, args) in &changes {
+            for peer in [Peer::Relayed, Peer::Local] {
+                assert!(
+                    refused(server.answer(call(name, args), peer).await),
+                    "{name} from {peer:?}"
+                );
+            }
+            assert!(
+                !refused(server.answer(call(name, args), Peer::Gateway).await),
+                "{name} from Gateway"
+            );
+        }
+        let open = [
+            ("wb_thread_page", json!({"threadId": "t_bot"})),
+            (
+                "wb_approve",
+                json!({"threadId": "t_bot", "requestId": "r", "decision": "allow"}),
+            ),
+            ("wb_interrupt", json!({"threadId": "t_other"})),
+        ];
+        for (name, args) in &open {
+            assert!(!refused(server.answer(call(name, args), Peer::Relayed).await), "{name}");
+        }
+    }
+
+    /// Gateway's own stream hears its role in the hello's answer; an app's stream hears nothing new.
+    #[test]
+    fn the_hello_answer_tells_gateways_stream_its_role() {
+        let info = json!({"version": "test"});
+        assert_eq!(Peer::Gateway.hello_answer(&info)["hello"]["role"], "gateway");
+        assert_eq!(Peer::Relayed.hello_answer(&info), json!({"hello": {"version": "test"}}));
     }
 
     /// A server or a cloud machine takes the app's subsession settings; the app's own service refuses them, because it

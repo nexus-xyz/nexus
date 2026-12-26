@@ -139,6 +139,10 @@ The server answers:
 - A server lists `pullRequestWatch` when it offers `watchPullRequests` and `changePullRequestWatch`. Of the engines,
   only the service on a person's computer does.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
+- An engine lists `cloudProjects` when `updateProject` takes `cloud`, and when it sends `cloud` in a project.
+  An app sends `cloud` only to an engine that lists it. An older engine ignores the field, and a newer one
+  that does not list it refuses the call.
+- An engine lists `cloudClones` when it offers `cloneCloudProject`.
 - An engine lists `folders` when it offers `listFolders`.
 - A server lists `startNotes` when `createSession` takes `notes`. Another server ignores them.
 - An engine lists `sharedMemory` when it offers `watchSharedMemory`, the operations on notes, and `sharedMemory` in the
@@ -151,16 +155,28 @@ The server answers:
 - A server lists `machines` when it offers `watchMachines` and `changeMachine`.
 - An engine lists `engineSettings` when it offers `getEngineSettings` and `updateEngineSettings`. It lists it only to an
   app on the same computer, and only when it knows where the person's settings are.
+- An engine lists `ownWorktrees` when it offers `ownSessionWorktrees`, to the same app.
 - An engine lists `mcpServers` when it offers `listMcpServers` and `changeMcpServer`, to the same app.
+- An engine lists `keepSignIn` when `signInEngine` takes `keep` and it offers `signOutEngine`, to the same app.
+- An engine lists `signOutStopsAgents` when `signOutEngine`, and a `signInEngine` for another person, stop the agents
+  that run on an account, to the same app.
+- An engine lists `fixedGateway` when it was started with the one Gateway that it signs in to (`--gateway`), to the
+  same app.
+- An engine that an app runs as its service lists `engineUpdate` when it offers `watchEngineUpdate`, to an app on the
+  same computer.
 - An engine lists `schedules` when it offers the operations on scheduled sessions.
 - A server lists `agents` when it offers `watchAgents` and `checkAgents`.
 - A server lists `agentAccounts` when it offers `signInAgent`, `continueAgentSignIn` and `changeAgent`.
+- An engine lists `agentInstalls` when it offers `installAgent` and `cancelAgentInstall`. It lists it only to an app on
+  the same computer, when that computer is the person's own.
 - A server lists `deleteFile` when it offers `deleteSessionFile`.
 - A server lists `rewindFiles` when it offers `rewindSessionWithFiles`.
 - An engine lists `customAgents` when it can run the person's own agents and the app is on the same computer.
   The app lists it too, when it can show a person the whole review. Without that the engine refuses these calls.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - A server lists `messageDelivery` when `sendSessionMessage` takes `delivery`: the message steers, or it waits.
+- A server lists `queueHeldBy` when it keeps the waiting messages itself after a stop, a failure, a limit or a crash,
+  and says in `heldBy` who holds each one.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
 - `limits` holds every limit and timing that the server applies. Each name is in `protocol.json`.
@@ -193,12 +209,61 @@ Local engine:
   It names Gateway, the person's token and the organization, and it changes no setting of the engine.
   Only an app on the same computer can call it. It has no `idempotencyKey`, so no token goes in the engine's store.
   An engine with no sign-in answers `engine_signed_out` to calls that need the account.
+- After a start, an engine can need some time to learn whose sessions it shows. It can also have no sign-in at all.
+  Until it knows, it shows only the sessions that were made without an account.
+  Any other session that a call names gets `engine_signed_out`, also one that does not exist.
+  Keep what you have of that session, and do not say that it was deleted.
+- Send a `watch…` call that got `engine_signed_out` again until it works. Nexus's client libraries do.
+  A subscription that ends because the person signed out has `access_revoked`, and does not come back by itself.
+- An app can start the engine with `--gateway <address>`. The engine then signs in to no Gateway with another scheme, host
+  or port, and answers `other_gateway`. Nothing changes then. To use another Gateway, the app starts the engine again.
+- With the agent sandbox off, an agent runs as the person. It can then call `signInEngine` and `signOutEngine` too.
+- With `keepSignIn`, `signInEngine` takes `keep`. Only an engine that was started with `--gateway` and `--settings` has it.
+  The engine then saves the sign-in in the computer's credential store, and signs itself in with it when it starts.
+  On Linux the store is the file beside the engine's settings.
+  - Without `keep`, the token is in memory only. Each sign-in and `signOutEngine` also make the engine forget the one it
+    kept, so an earlier account never comes back. The engine also forgets one that Gateway does not know any more
+    (a 401 with the code `invalid_credential`).
+  - `storeError` in the answer says what the store did not do, for the person. The sign-in or the sign-out still counts.
+  - An app never writes into the engine's store. The engine shows no dialog for it.
+- With `signOutStopsAgents`, `signOutEngine` first stops every running or starting agent of a session that belongs to an
+  account, with the processes of its run. So does a `signInEngine` whose `person` is not the one before.
+  - The answer comes when they ended, or after 12 seconds. `stillRunning` then names the sessions whose agent did not end.
+    The engine goes on trying to end them.
+  - A sign-out always ends. After that wait, the engine has neither the account nor the sign-in that it kept, also when
+    `stillRunning` names a session. No new turn or message starts on that account.
+  - `person` is only a hint for whom to stop. It gives no right.
+  - A turn that was cut ends as `interrupted`, with a notice whose `noticeKind` is `signedOut`. No later start or sign-in
+    resumes it. Messages that wait stay for the person.
+  - A session with no account goes on.
+  - The same person in another organization gives the same `person`. The agents then go on with the sign-in they started
+    with. An app that gives no `person` calls `signOutEngine` before it signs another person in.
 - A Nexus app adds a folder as a project with the internal operation `addProject`.
   It sets `picked` only when the person chose the folder themselves. The engine then trusts the folder,
   but only when the app is on the same computer. A folder from another device is added and waits for the person's yes.
 - With `projectSettings`, that app also reads a project with `getProjectSettings`, changes it with `updateProject` and
   takes it off the list with `removeProject`. An update keeps every field it leaves out, and a refused one changes
   nothing. The `setup` script runs in each new worktree of the project, as the person. The folder itself stays as it is.
+- With `cloudProjects`, a folder can be the person's own copy of a project of their organization.
+  - `cloud` in `updateProject` is the project's id at Gateway. A blank one takes the folder out of its project.
+    The engine asks Gateway first, with the person's sign-in. It refuses a project that the person is not in.
+  - A project has `cloud` only while the engine is signed in to the organization that the project belongs to.
+  - A new agent in the folder gets the project's instructions from Gateway. A session that runs keeps what it has.
+    With no connection, the agent gets the last instructions that this engine read, and the session says so.
+  - The link gives no secrets: Gateway sends no secret's value to a person's computer. `missingSecrets` in
+    `getProjectSettings` and `updateProject` names the project's own secrets, so an app can say what a session lacks.
+    It leaves out the secrets that the whole organization shares: only a manager can list those.
+  - The link runs no setup script of the organization on the person's computer.
+- With `cloudClones`, that app also clones every repository of a project of the organization with `cloneCloudProject`.
+  They go side by side in one folder with the project's name, in the folder that `into` names.
+  - Follow it as a clone of `cloneProject`. `repositories` says where each one stands.
+  - One that fails does not stop the others, and the clone ends as `failed`. The same call with a new key continues:
+    it keeps the repositories that are there, and clones only the others.
+  - It never deletes, moves or writes over anything that was there. When the folder holds anything else, it uses the
+    next free name, such as `Website-2`.
+  - What a crash left of an earlier clone goes away, when it has the engine's own marker and no clone uses it.
+  - At the end the folder is a project with `cloud`. Its setup runs once: the script saved on this computer, else the
+    Nexus default, and never a script of the organization. A setup that fails gives `setupError`, and the project stays.
 - With `folders`, that app also shows the folders of the engine's computer with `listFolders`, for the person who looks
   for one to add. It reads names, branches and projects, and no file's content.
 - With `projects`, that app also clones a repository into a new folder with `cloneProject`, and the clone becomes a project.
@@ -222,6 +287,9 @@ Local engine:
   - A schedule is a prompt on a project. It starts a new session at its times, by its webhook or with `runSchedule`.
   - It runs only while Nexus, or its background service, is open on that computer.
     With `catchUp`, a time that passed while it was closed runs once later.
+    On a person's own computer, its timed runs are for the person who last saved it or turned it on.
+    If it has no such person, the first person to press Run now keeps it.
+    While another person is signed in, a due run waits. `runs` says so once, as a skipped run with a `note`.
   - An agent has no token for these calls. A schedule that an agent adds with its own tool can wait for the person,
     and then has `waitsForPerson`.
   - `setScheduleWebhook` answers with a new token. No other answer or push has it.
@@ -260,13 +328,16 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `listProjects` | The projects the person can see. | both | `projects.use` | stable |
 | `watchProjects` | The projects the person can see, archived ones too, then each change. | both | `projects.use` | beta |
 | `cloneProject` | Clones a repository on the engine's computer, and adds the clone as a project. It answers when the clone starts. | engine | none | internal |
+| `cloneCloudProject` | Clones every repository of a project of the organization into one folder, and links the folder to the project. | engine | none | internal |
 | `addProject` | Adds a folder on the engine's computer as a project. A folder that is one already gives that project. | engine | none | internal |
 | `listFolders` | The folders in a folder of the engine's computer, for the person who looks for one to add as a project. | engine | none | internal |
 | `getProjectSettings` | A project's name, whether it is pinned or archived, its setup script, and what its agents share. | engine | none | internal |
-| `updateProject` | Renames a project, pins it, archives it, or changes its setup script or what its agents share. | engine | none | internal |
+| `updateProject` | Renames a project, pins it, archives it, links it to a project of the organization, or changes its setup script or what its agents share. | engine | none | internal |
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
+| `ownSessionWorktrees` | Makes folders that an older app made the sessions' own, after an update replaced that app. It deletes nothing. | engine | none | internal |
 | `getEngineSettings` | What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools. | engine | none | internal |
 | `updateEngineSettings` | Changes some of these settings. It keeps every setting that the call leaves out. | engine | none | internal |
+| `watchEngineUpdate` | What an update of this engine waits for, then each change. | engine | none | internal |
 | `listMcpServers` | The person's own MCP servers on this computer. | engine | none | internal |
 | `changeMcpServer` | Adds, changes, turns on or off, or removes one MCP server. Answers the whole list. | engine | none | internal |
 | `listSchedules` | The scheduled sessions of the engine's computer. | engine | none | internal |
@@ -304,6 +375,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `declineCustomAgent` | Declines a proposed agent. | engine | none | internal |
 | `revokeCustomAgent` | Takes an approval back. The agent's sessions stop, and no new one starts. | engine | none | internal |
 | `startCustomAgent` | Starts a session on an approved agent. | engine | none | internal |
+| `installAgent` | Installs a missing agent, or updates one, on the engine's computer. It answers when the installer starts. | engine | none | internal |
+| `cancelAgentInstall` | Stops an install or an update that runs. | engine | none | internal |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
 | `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |
 | `getSession` | One row, its open prompts and its current turn. | both | `sessions.read` | stable |
@@ -336,6 +409,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |
 | `answerUiRequest` | Answers a request that the server sent to this app. | both | none | internal |
 | `signInEngine` | Signs the local engine in to an account. | engine | none | internal |
+| `signOutEngine` | Signs the local engine out, and forgets the sign-in that it kept. The agents that run on the account stop first. | engine | none | internal |
 | `deleteSessionFile` | Deletes a file, if it still has the `sha256` the app read. So a person discards a new one. | both | none | internal |
 | `listAgentInputs` | What the agent typed in a shared shell, as the engine recorded it. | both | none | internal |
 
@@ -455,7 +529,8 @@ The list of a session's terminals as it changes, under the `terminalList` featur
 <!-- /protocol.json -->
 
 - A server that does not offer an operation answers `unknown_call`.
-- A server asked about a session it does not hold answers `session_not_found`.
+- A server asked about a session it does not show answers `session_not_found`. That is no proof that it was deleted:
+  it can belong to another organization. An engine with no sign-in answers `engine_signed_out`.
 - Gateway answers `session_local` for a session on a person's computer that remote control does not include.
   When Gateway does not know the session at all, it answers `session_not_found`.
 - The argument and answer schemas of every operation are in `protocol.json`.
@@ -549,6 +624,11 @@ No other answer has them. They change often while an agent works, so ask only wh
 - `provider` is who pays, by the id that a start takes. On a plan, `costUsd` is an estimate at API prices.
 - `pullRequests` holds every pull request of the session, and `pullRequest` is the one to show.
   A session that reviews a pull request has it in `review`.
+- `worktree.borrowed` says that another app made the folder and its branch. They stay when the session is deleted,
+  archived or cleaned up. The other app can remove the folder: `worktree.removed` is then `true` too, the session can be
+  read, and a message to it is refused with the reason. The server never makes the folder again. It does not watch the
+  folder: a list that is open says `removed` when the session changes, or when something is refused for this.
+  See [Folders of an older app](#folders-of-an-older-app) for how the folder becomes the session's own.
 - `loaded` says that the agent's process runs, also between turns.
 - `source`, `startedBy`, `group` and `crossProject` say where the session comes from.
 - `openRequests`, `waitsOn` and `unreadResults` count or name what waits: requests to the person, the sessions that the
@@ -556,6 +636,28 @@ No other answer has them. They change often while an agent works, so ask only wh
 - `halted`, `paused` and `spendLimit` say why a tree of sessions runs no turn by itself.
 - `sideChats` holds the state of the chats beside the session. They have no row. A change of one is a change of the row.
 - A field that is absent, false or 0 does not apply. No path of the computer is in them.
+
+### Folders of an older app
+
+An app can take the place of an older one, and bring the older app's sessions with it. While both are installed, these
+sessions only borrow the folders that the older app made. When an update has replaced the older app, the new app sends
+`ownSessionWorktrees` with these sessions, under the `ownWorktrees` feature. No engine does this by itself.
+
+- The call deletes nothing and moves nothing. It takes the `borrowed` mark off, and no call puts it back. From then on
+  delete, archive and clean-up treat the folder as every worktree of a session, with the same question about work that is
+  on no remote.
+- `otherData` is the data folder of the older app. While that app or its background service runs, the whole call is
+  refused with `other_app_running`, and nothing changes. The engine keeps both from starting while it works.
+- Send it only after an update that replaced the older app. The older app still has its own list of the same folders. If
+  the person can start it again, a delete in one app takes the folder from the other.
+- `was` is the id that the session had in the older app, when it was another one. A later delete of the session then also
+  takes the saved points under that id. The engine first reads the older app's sessions: that one must have worked in the
+  same folder of the same repository. If it did not, or if nobody can read them, these saved points stay.
+- `left` says what stayed the older app's, and why: `folder`, or only the `savedPoints`. `owned` has every session whose
+  folder is its own, also from before. So an app can send the same sessions again, with a new `idempotencyKey`.
+- Only one session can own a folder. A second one still borrows it, and is in `left`. While it does, a delete of the owner
+  leaves the folder and the branch, and says so. Send the second session again after that, and the folder is its own.
+- Only the person's own app on that computer has this call. An agent and a remote app do not.
 
 ### Sessions inside a session
 
@@ -592,6 +694,8 @@ An app sends `within` only to a server that lists `nestedSessions`.
 - `deleteSession` answers `confirmation_required` when work is only in the session's own folder.
   Ask the person. If they agree, send it again with `discardUncommitted` and a new key.
 - Its answer has `left` when something stays on the disk, in words for the person.
+- Two things say that a session is gone: this call's answer without an error, and a subscription that ends with
+  `session_deleted`. From an engine, `session_not_found` proves nothing.
 
 ### Pin, settle and snooze
 
@@ -633,6 +737,8 @@ They belong to the session, not to a device or a person. `listing` holds them:
 3. `sessionLive` ends the catch-up. It carries the streaming text as `partials`, the open `prompts`, the current turn
    and the messages that wait, as `queue`.
 4. Then the server sends each new event and each delta, in the order the engine made them.
+5. A server can send `sessionLive` again on the same subscription. It does so when something in it changed and no event
+   says so, such as when the machine of a session is lost with a prompt open. It replaces all that the last one said.
 
 Rules:
 
@@ -676,6 +782,41 @@ too, so an app filters them itself.
 
 `watchAgents` sends `agentsChanged` pushes. Each one has every agent: replace what you have. See
 [Agents](#agents).
+
+### What an update waits for
+
+An app that brings a newer engine replaces the one that runs. It does so only when nothing holds an update: an update cuts
+no turn by itself. `watchEngineUpdate` says what holds it, so the app can tell the person and let them end it.
+
+It sends `engineUpdateChanged` pushes with `waitsFor`. Each one is whole: replace what you have. An empty list means that
+nothing holds an update. The engine sends it whether an update waits or not: only the app knows that it has a newer one.
+
+```json
+{"event": "engineUpdateChanged", "sub": 4, "payload": {"waitsFor": [
+  {"kind": "turn", "session": "cs_…"},
+  {"kind": "terminal", "session": "cs_…", "title": "npm run dev", "terminal": "sh_…"}
+]}}
+```
+
+| `kind` | What it is | What ends it |
+|---|---|---|
+| `turn` | An agent works, or a message waits for it. | `interruptSession` |
+| `question` | The person has something to answer. | The answer. With `terminal`: `changeTerminal` with `run` or `decline`. |
+| `command` | A command that an agent runs apart from its turn. | With `task`: `changeTask` with `stop`. With `terminal`: `closeTerminal`. |
+| `terminal` | A program in one of the person's terminals. An idle shell holds nothing. | `closeTerminal` |
+| `subagent` | A subagent works. | `changeTask` with `stop` |
+| `wakeUp` | An agent set a time to go on. The engine does not wait for it today. | It ends at that time. |
+| `tool` | An agent waits for a tool. | What ends its turn or its subagent, which the list has too. |
+| `setup` | The computer sets a project up. | It ends by itself. |
+| `agentInstall` | An agent is installed or updated. `title` is its name. | `cancelAgentInstall` |
+
+`session`, `task` and `terminal` are the ids that these operations take. Work that this app cannot see has only its `kind`,
+and `since` when the engine knows it. So does work that belongs to no session, but for `agentInstall`. Offer a stop only for an entry that has the
+ids for it. Read an unknown `kind` as work that ends by itself.
+
+On Windows the engine looks for a program that the shell started. It does not see a loop that the person typed into the
+shell itself, and an update ends that loop. A shell that Windows does not let the engine read holds the update until the
+person closes it.
 
 ### When an app falls behind
 
@@ -774,6 +915,36 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
   a limit can still move the session as its agent starts. `details.account` says it later.
 - It changes nothing for other sessions. `changeAgent` with `startOn` picks where new ones start.
 
+### The first message, until the session has an event
+
+A cloud session has no event until its agent runs. Until then, `sessionLive` and the answer to `getSession` carry its
+first message, so each device of the person can show it:
+
+```json
+{"firstMessage": {"turn": "tu_…", "text": "Fix the login", "files": [{"name": "shot.png", "kind": "image"}]}}
+```
+
+- `turn` is the id that its turn has. `files` are names only, in the person's order. `kind` is `image` or `file`.
+- Drop it at the session's first event. No push says that it is gone. After that, the server leaves it out.
+- It stays after a start that failed, so the words are not lost.
+- Whoever may read the session may read it.
+- Absent: the session has an event, or the server does not say.
+
+### Try a failed start again
+
+A session with `state: failed` never goes on. To try again, create a new session and send the messages to it:
+
+1. Call `createSession` with the words of `firstMessage`. Make its `idempotencyKey` from the id of the session that failed.
+2. Send each message of the failed session's `queue`, in its order. Make each key from the message's old `turn`.
+
+- So two devices that try at the same time get one session, and each message goes once.
+  The device that tries with other words or settings gets `idempotency_key_reused`: the new session is there already.
+- When the new session fails too, it has another id. Then the next try has new keys.
+- After a failed start, a server that keeps the words still lists the waiting messages in `queue`, each one `held`.
+  They are only to read. `sendNow`, an edit and a new message get `session_ended`, and the row's `queued` is 0.
+  A server that does not keep them sends an empty `queue`.
+- `files` are only names, so a file goes with the new session only from a device that has it.
+
 ### End a start that is still going
 
 A cloud session can take minutes to start: it waits for a machine, clones the repository and runs the setup.
@@ -783,7 +954,8 @@ A cloud session can take minutes to start: it waits for a machine, clones the re
 - After `{}`, nothing of the session stays. Its machine is deleted, so it costs nothing more.
   The session leaves every list, with its first message and its files. A server that the person brought stays.
 - `session_started` means that the agent has the message. Nothing changed: offer to stop or to delete the session.
-- `session_not_found` means that the session is gone already. For the person that is the same as `{}`.
+- From Gateway, `session_not_found` means that the session is gone already. For the person that is the same as `{}`.
+  From an engine it proves nothing: the session can belong to another organization.
 - After any other error, the machine can still be there. Send the call again with the same key.
 - `createSession` gives the session's id. When its answer is lost, send it again with its own key, then end the start.
 - `stopSession` is for a session that has started, and keeps it. `deleteSession` deletes it in any state.
@@ -831,12 +1003,15 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
   - A new file goes when the session's events show that the agent made it, and it is still as the agent left it.
   - Every other new file stays, also one that a command made. An older file stays as it is when git ignores it now, or
     when it is over 16 MiB now. `stayed` names 200 of them at most, and `stayedCount` says how many there are.
+  - `edited` and `editedCount` say the same way which files changed after the agent's last turn and lose that change,
+    for an older one comes back. The server does not know who changed them. Ask with `dryRun` first, and warn the person
+    before the press. Without `editedCount`, an older server does not say it.
   - What goes or is written over is first kept in a hidden copy, next to the session's checkpoints. Without that copy,
     the call is refused and nothing changes.
   - When a file that stays is where an older one must come back, the call is refused and nothing changes.
 - `changeSessionWorktree` takes `move` or `remove`, and answers the row.
   `move` takes the changes that are not committed along, and leaves the project's folder clean.
-  `remove` is refused when work would be lost.
+  `remove` is refused when work would be lost, and for a worktree that is `borrowed`.
 - An act that the agent or the session cannot do now gets `invalid_request`, with the reason in its message.
   When no agent runs, that is the answer to `background`, `compactSession`, `readTaskOutput` and `getSessionConnection`.
 
@@ -900,6 +1075,13 @@ It is internal and owner-only.
   So does the end of a turn or of the agent's process, a restart, and a server that goes on by itself.
   On a message that a stop or a failure held, `held: false` lets that one go on some servers, and does nothing on others.
   So an app goes on with `sendNow`, and does not `hold` a message that is `held` already.
+- With `queueHeldBy`, each `held` message says who holds it, in `heldBy`. A message that is not `held` has none.
+  - `person`: a person's own `hold`. It counts first, also when the server keeps the message too.
+  - `engine`: the server keeps it, until a person goes on. An engine says it too for a hold from before it stored who.
+  - A new holder sends a `sessionQueue`, also when `held` stays `true`.
+  - An app's Resume sends the first message with `engine`, by `sendNow`. It leaves what a `person` holds.
+    It also leaves a message with a word that the app does not know. The person can still send that one now.
+    Without `heldBy` on a `held` message, the server does not say, and Resume takes it.
 - When the server cannot start a message, such as at a limit, the message is `held` and its `error` says why.
 - `changeQueuedMessage` takes a message by its `turn`: `sendNow` sends it, `cancel` takes it back.
   Whoever may read the session may read the queue. A change needs `sessions.steer`.
@@ -1081,9 +1263,10 @@ them.
   Any other agent keeps one account for the whole session, and `configureSession` refuses another.
   An older server never lists it, so offer no such control there.
 - `limits` is empty when the plan reports none, or when `problem` says why the server could not read it.
+- `signInCommand` is there when an installed agent has no `signIn` in `can`. The person runs it in a terminal.
 
 Under the `agentAccounts` feature, the app also changes them. `can` says what works for each agent.
-Without the feature, `can` has `moveSession` at most.
+Without this feature and `agentInstalls`, `can` has `moveSession` at most.
 The engine of a person's own computer offers it only to an app on that computer, not to one that comes through Gateway.
 
 `signInAgent` starts the agent's own sign-in, and answers its id. The rest comes in the agent's `signIn`:
@@ -1108,6 +1291,33 @@ The engine of a person's own computer offers it only to an app on that computer,
 - `signOut` signs an account out. An account that the person added goes away. A session on it needs another account.
 - `useReset` clears the account's limits now, for one of its `resets`. Ask the person first: nothing brings it back.
   Send the same `idempotencyKey` again after a lost answer, so that it uses one reset and no more.
+
+Under the `agentInstalls` feature, the app installs and updates the agents of the person's own computer.
+The app sends the agent's id and never a command. The engine runs the command that the agent's maker gives.
+
+- `install` in `can` means that the agent is missing, and that `installAgent` can install it.
+- `install.update` names a newer version. With `update` in `can`, `installAgent` updates the agent.
+- An update has a `byHand` when the engine cannot run it. Show its `command` for the person to copy:
+  - `otherInstaller`: another program installed the agent, such as Homebrew. The command updates it that same way.
+  - `needsPassword`: the update changes files that need an administrator's password.
+- The engine asks the agent's maker for the newest version, and keeps the answer for some hours.
+  `checkAgents` asks again. When the maker does not answer, no update shows, or the last one that the engine knew.
+
+`installAgent` answers its `run` at once. The rest comes in the agent's `install.run`:
+
+1. It is `running`. `stage` is the last line that the installer said. There is no percentage.
+2. It is `done`, `failed` with an `error`, or `cancelled`. `install` then has what is there now.
+
+- One install or update runs at a time, for all agents. A second one gets `install_running`.
+- `cancelAgentInstall` ends the installer. A stopped update can leave the agent missing. The app then installs it again.
+- An update gets `agent_in_use` while a session works on the agent: a turn, or a command that the agent left running.
+  A message that comes during the update waits for its end, and then starts the new version.
+- An installer never gets an administrator's rights and never asks for a password.
+  When it needs one, the run fails with `password_needed`, and the person can use the command.
+- The run goes on when the app disconnects. The engine stops an installer that takes more than some 10 minutes, and the
+  run fails with `install_failed`.
+- An update of the engine [waits for the run](#what-an-update-waits-for). Once the engine makes way for a newer one, no
+  run starts: the app asks again when the new engine is there.
 
 ## Agents of the person's own
 
@@ -1222,6 +1432,12 @@ For a session on a person's computer, Gateway forwards in the same way and answe
   - `pullRequestNews` says what is new, once, for a notification. It comes after the push with the new state.
     With `agentTold` the agent already has it as a message. News from before you watched does not come, and news you missed after
     a drop does not come again. `pullRequestsChanged` always has the full state.
+  - When `tellAgent` is turned on, the agent gets what it was not told, if that is still true: a check that is still red
+    on the same run, a review, a conflict. No second `pullRequestNews` comes for it.
+  - So an app does not have to send that news itself. One that does, for an older server, sends the failed checks of one
+    `pullRequestNews` in one message, with an `idempotencyKey` made of these lines, joined by a line feed:
+    `pullRequestNews`, the `url`, then the `url` of each `checkFailed`, or its `name` when it has no `url`, sorted. The
+    server uses the same key, so the agent gets that news once, whoever is first.
   - An older app of the computer can run the watch itself. While it is connected, no push comes and
     `changePullRequestWatch` answers `watch_elsewhere`. The next read comes after it left.
 - `changePullRequestWatch` takes a `change` with a `kind`: `person` and `tellAgent` with `on`, `stopAgent` or `seen`.
@@ -1250,6 +1466,8 @@ For a session on a person's computer, Gateway forwards in the same way and answe
   `truncated` is true when the server no longer keeps some bytes after your cursor.
   A cursor past the last byte gets `invalid_request`.
 - `terminalExit` carries the exit code, then the subscription ends.
+- An update of an app closes its engine's shells. The next engine opens each again, with its old `id`, in the same
+  folder: its old text, then a new shell. Watch it again from your cursor. Nothing runs again.
 - A server whose hello has no `limits.terminals` opens no shells. It can have shared commands.
 
 Shared commands:
@@ -1421,6 +1639,7 @@ An error is the object that Gateway's REST API returns under `error`:
 - Both servers and the REST API draw codes from one list.
 - Retry `rate_limit_error` after `nexus.retryAfterMs`.
   Retry `server_error` and `host_offline` only for a read or a call with an `idempotencyKey`.
+  Retry `engine_signed_out` once the engine has its sign-in, with the same `idempotencyKey`.
   Do not retry any other error unchanged.
 
 | Code | Meaning |
@@ -1435,6 +1654,7 @@ An error is the object that Gateway's REST API returns under `error`:
 | `start_refused` | The caller may not use this value for a new session. `param` names the field. |
 | `name_taken` | Another session has this name. |
 | `engine_signed_out` | The local engine has no sign-in. |
+| `other_gateway` | The local engine was started for another Gateway. Nothing changed. |
 | `access_revoked` | The person lost access to the session, or remote control went off. It ends a subscription. |
 | `session_deleted` | The session was deleted. It ends a subscription. |
 | `path_outside_session` | The path leaves the session's folder. |
@@ -1449,6 +1669,7 @@ An error is the object that Gateway's REST API returns under `error`:
 | `pull_request_changed` | The pull request changed after the app read it. Show it again before a merge. |
 | `merge_blocked` | The pull request cannot merge now. The message says why. |
 | `draft_failed` | The model wrote no text. The message says why, for the person. |
+| `other_app_running` | The other app, or its background service, still runs. Nothing changed. Close it, then call again. |
 | `watch_elsewhere` | An older app on that computer runs the watch of the pull requests. Change it there. |
 | `code_host_failed` | The code host did not do this. `nexus.reason` says why. |
 | `terminal_not_found` | No such terminal in the session. |

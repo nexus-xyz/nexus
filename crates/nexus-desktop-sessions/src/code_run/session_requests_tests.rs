@@ -90,6 +90,7 @@ async fn each_older_call_has_its_words() {
         // An older engine, or a session that is elsewhere: the older way asks.
         ("unknown_call", None),
         ("session_not_found", None),
+        ("engine_signed_out", None),
     ] {
         let error = json!({"error": {"type": "invalid_request_error", "code": code, "message": "No."}});
         assert_eq!(asked(&app, &mut side, id, undo(), error).await.1, heard, "{code}");

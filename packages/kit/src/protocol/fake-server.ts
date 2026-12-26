@@ -4,6 +4,7 @@
 import type { Json, JsonObject, Received, Setup, SetupSchedule, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { changeAgentWork, readAgentWork } from "./fake-agent-work";
 import { draftText, gitIdentity } from "./fake-git-setup";
+import { ownWorktrees } from "./fake-own-worktrees";
 import { FakeEngineSettings } from "./fake-engine-settings";
 import { FakeAgents, ownComputer } from "./fake-agents";
 import { FakeCustomAgents } from "./fake-custom-agents";
@@ -14,6 +15,7 @@ import { FakeProjects, projectsChange, type Told } from "./fake-projects";
 import { FakeMcpServers } from "./fake-mcp-servers";
 import { type Answer, Refusal } from "./fake-refusal";
 import { FakeAsks } from "./fake-requests";
+import { updateWaitsFor } from "./fake-engine-update";
 import { FakeSchedules, schedulesChange } from "./fake-schedules";
 import { refused, startOf } from "./fake-start";
 import { changeQueue, goOn, isHeld, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
@@ -63,10 +65,12 @@ const INTERNAL = new Set([
   "answerUiRequest",
   "addProject",
   "cloneProject",
+  "cloneCloudProject",
   "listFolders",
   "getProjectSettings",
   "updateProject",
   "removeProject",
+  "ownSessionWorktrees",
   "getEngineSettings",
   "updateEngineSettings",
   "listMcpServers",
@@ -80,13 +84,17 @@ const INTERNAL = new Set([
   "runSchedule",
   "setScheduleWebhook",
   "signInEngine",
+  "signOutEngine",
   "watchMachines",
   "changeMachine",
   "watchAgents",
   "checkAgents",
   "signInAgent",
   "continueAgentSignIn",
+  "installAgent",
+  "cancelAgentInstall",
   "changeAgent",
+  "watchEngineUpdate",
   "watchSharedMemory",
   "listNotes",
   "getNote",
@@ -165,10 +173,12 @@ const MEMORY_CHANGES = new Set([
 /** The operations that change state: each needs idempotencyKey. */
 const CHANGES_STATE = new Set([
   "cloneProject",
+  "cloneCloudProject",
   "addProject",
   "changeMachine",
   "updateProject",
   "removeProject",
+  "ownSessionWorktrees",
   "updateEngineSettings",
   "changeMcpServer",
   "addSchedule",
@@ -177,6 +187,8 @@ const CHANGES_STATE = new Set([
   "runSchedule",
   "signInAgent",
   "continueAgentSignIn",
+  "installAgent",
+  "cancelAgentInstall",
   "changeAgent",
   "approveCustomAgent",
   "declineCustomAgent",
@@ -243,6 +255,8 @@ const REQUIRED: Record<string, string[]> = {
   checkAgents: [],
   signInAgent: ["agent"],
   continueAgentSignIn: ["signIn", "step"],
+  installAgent: ["agent"],
+  cancelAgentInstall: ["run"],
   changeAgent: ["agent", "change"],
   listCustomAgents: [],
   reviewCustomAgent: ["request"],
@@ -250,6 +264,7 @@ const REQUIRED: Record<string, string[]> = {
   declineCustomAgent: ["request"],
   revokeCustomAgent: ["agent"],
   startCustomAgent: ["agent", "project", "text"],
+  watchEngineUpdate: [],
   watchSharedMemory: [],
   setSharedMemory: ["on"],
   listNotes: [],
@@ -266,11 +281,13 @@ const REQUIRED: Record<string, string[]> = {
   listProjects: [],
   watchProjects: [],
   cloneProject: ["source"],
+  cloneCloudProject: ["cloud"],
   addProject: ["folder"],
   listFolders: ["path"],
   getProjectSettings: ["project"],
   updateProject: ["project"],
   removeProject: ["project"],
+  ownSessionWorktrees: ["otherData", "sessions"],
   getEngineSettings: [],
   updateEngineSettings: [],
   listMcpServers: [],
@@ -284,6 +301,7 @@ const REQUIRED: Record<string, string[]> = {
   runSchedule: ["schedule"],
   setScheduleWebhook: ["schedule", "on"],
   signInEngine: ["gateway", "token", "org"],
+  signOutEngine: [],
   listSessions: [],
   watchSessions: [],
   getSession: ["session"],
@@ -467,6 +485,8 @@ interface Session {
   tools: SetupTool[];
   /** Remote control does not include it: it stays on its computer. */
   notIncluded: boolean;
+  /** The message it starts with. */
+  firstMessage?: JsonObject;
   /** Where it comes from. None: a person started it. */
   origin?: "fork" | "sideChat" | "child";
   /** The URLs of its linked pull requests, the latest last. */
@@ -500,6 +520,7 @@ interface Watch {
     | { kind: "machines" }
     | { kind: "schedules"; told: JsonObject[] }
     | { kind: "agents" }
+    | { kind: "engineUpdate"; told: string }
     | { kind: "notes"; told: ToldNotes }
     | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
@@ -521,7 +542,15 @@ function relist(session: Session, change: { pinned?: boolean; settled?: boolean;
 }
 
 /** A message that waits, as `sessionLive` and `sessionQueue` say it. */
-const said = (queued: QueuedMessage) => ({ turn: queued.id, text: queued.text, held: isHeld(queued) });
+const said = (queued: QueuedMessage) => ({
+  turn: queued.id,
+  text: queued.text,
+  held: isHeld(queued),
+  ...(isHeld(queued) ? { heldBy: queued.byPerson ? "person" : "engine" } : {}),
+});
+
+/** The message that a session starts with, until it has an event. */
+const first = ({ events, firstMessage }: Session): JsonObject => (firstMessage && events.length === 0 ? { firstMessage } : {});
 
 /** One app's connection. */
 export interface Connection {
@@ -629,12 +658,13 @@ export class FakeServer implements Target {
   }
 
   /** One more session. Each watch on the list hears of it. */
-  add({ row, events = [], workspace, terminals = [], tools = [], notIncluded = false }: SetupSession): void {
+  add({ row, events = [], workspace, terminals = [], tools = [], notIncluded = false, firstMessage }: SetupSession): void {
     const session: Session = {
       ...this.emptySession({ ...row }),
       workspace: new FakeWorkspace(workspace ?? {}, this.now()),
       tools,
       notIncluded,
+      ...(firstMessage && { firstMessage }),
       terminals: terminals.map(({ id, kind, command, state = "running", output = "", agentInputs = [] }) => {
         const terminal = new FakeTerminal(id, kind, state, 80, 24, this.now()).runs(command);
         terminal.agentInputs = agentInputs;
@@ -821,7 +851,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "pullRequestWatch", "gitSetup", "terminalList", "commitFiles", "cancelStart"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "cloudProjects", "cloudClones", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "agentInstalls", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "ownWorktrees", "pullRequestWatch", "gitSetup", "terminalList", "commitFiles", "cancelStart", "keepSignIn", "queueHeldBy", "signOutStopsAgents", "engineUpdate"],
       limits: this.limits,
       now: this.now(),
     };
@@ -1020,6 +1050,15 @@ export class FakeServer implements Target {
         });
         return { sub };
       }
+      case "watchEngineUpdate": {
+        const sub = this.newSub();
+        after.push(() => {
+          const all = updateWaitsFor(this.sessions, this.agents.list().agents as JsonObject[]);
+          this.app.watches.set(sub, { session: "", follows: { kind: "engineUpdate", told: JSON.stringify(all) }, read: 0 });
+          this.sendTo(sub, "engineUpdateChanged", all);
+        });
+        return { sub };
+      }
       case "watchSharedMemory": {
         const sub = this.newSub();
         after.push(() => {
@@ -1054,7 +1093,7 @@ export class FakeServer implements Target {
       }
       case "getSession": {
         const session = this.session(args.session);
-        return { row: this.row(session), prompts: [...session.prompts.values()] as unknown as Json[], turn: this.current(session), ...session.asks.now };
+        return { row: this.row(session), prompts: [...session.prompts.values()] as unknown as Json[], turn: this.current(session), ...session.asks.now, ...first(session) };
       }
       case "listSessionEvents": {
         const session = this.session(args.session);
@@ -1072,6 +1111,8 @@ export class FakeServer implements Target {
         for (const field of ["gateway", "org"]) {
           if (args[field] === "") throw new Refusal("invalid_request", `${field} is empty.`, field);
         }
+        return {};
+      case "signOutEngine":
         return {};
       case "listSessionTools": {
         const tools = this.session(args.session).tools.map(({ name: tool, server, requires = [] }): JsonObject => ({
@@ -1121,8 +1162,8 @@ export class FakeServer implements Target {
   private change(name: string, args: JsonObject, after: (() => void)[]): JsonObject {
     if (name === "createSession") return this.createSession(args, after);
     if (name === "uploadAttachment") return this.upload(args);
-    if (name === "cloneProject") {
-      const answer = this.projects.clone(args);
+    if (name === "cloneProject" || name === "cloneCloudProject") {
+      const answer = name === "cloneProject" ? this.projects.clone(args) : this.projects.cloneCloud(args);
       after.push(() => {
         this.sendProjects();
         this.projects.cloneEnds(String((answer.clone as JsonObject).id));
@@ -1140,6 +1181,12 @@ export class FakeServer implements Target {
     }
     if (name.endsWith("CustomAgent")) return this.customAgents(name, args, after);
     if (MEMORY_CHANGES.has(name)) return this.memory.change(name, args, this.now());
+    if (name === "installAgent" || name === "cancelAgentInstall") {
+      const { installs } = this.agents;
+      const answer = name === "installAgent" ? installs.install(args) : installs.cancel(args);
+      after.push(() => this.tellAgents());
+      return answer;
+    }
     if (name === "updateProject") return this.projects.update(args);
     if (name === "updateEngineSettings") return this.settings.update(args);
     if (name === "changeMcpServer") return this.mcp.change(args);
@@ -1148,6 +1195,7 @@ export class FakeServer implements Target {
       this.schedules.without(args.project);
       return removed;
     }
+    if (name === "ownSessionWorktrees") return ownWorktrees(args, (session) => this.sessions.has(session));
     if (name === "addSchedule") return this.schedules.add(args);
     if (name === "updateSchedule") return this.schedules.update(args);
     if (name === "deleteSchedule") return this.schedules.remove(args);
@@ -1701,6 +1749,7 @@ export class FakeServer implements Target {
     this.sendProjects();
     this.sendSchedules();
     this.sendNotes();
+    this.sendEngineUpdate();
   }
 
   /** The connection is one of the owner's Nexus apps. */
@@ -1740,6 +1789,17 @@ export class FakeServer implements Target {
         const change = notesChange(follows.told, now);
         follows.told = now;
         if (change) this.sendTo(sub, "sharedMemoryChanged", change);
+      }
+    });
+  }
+
+  private sendEngineUpdate(): void {
+    const now = updateWaitsFor(this.sessions, this.agents.list().agents as JsonObject[]);
+    this.each(() => {
+      for (const [sub, { follows }] of [...this.app.watches]) {
+        if (follows.kind !== "engineUpdate" || follows.told === JSON.stringify(now)) continue;
+        follows.told = JSON.stringify(now);
+        this.sendTo(sub, "engineUpdateChanged", now);
       }
     });
   }
@@ -1843,6 +1903,7 @@ export class FakeServer implements Target {
         turn: this.current(session),
         queue,
         ...asks,
+        ...first(session),
       };
       this.push({ frame: { event: "sessionLive", sub, payload: live }, sub });
     });

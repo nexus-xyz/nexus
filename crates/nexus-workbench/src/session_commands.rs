@@ -107,7 +107,7 @@ const CARDS: &str = "Only a voice call or a receipt can be added.";
 type Done<T = ()> = std::result::Result<T, Refusal>;
 
 /// A name of the app's as this host keeps it: plain, and of one length.
-fn plain_name(of: &str) -> String {
+pub(crate) fn plain_name(of: &str) -> String {
     let digest = Sha256::digest(of);
     digest.iter().take(16).map(|byte| format!("{byte:02x}")).collect()
 }

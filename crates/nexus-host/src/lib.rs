@@ -22,6 +22,7 @@
 
 pub mod agent_context;
 pub mod agent_files;
+mod agent_releases;
 pub mod agent_sandbox;
 mod alone;
 pub mod app_relay;
@@ -30,6 +31,7 @@ pub mod client;
 pub mod cloud;
 pub mod cloud_browser;
 pub mod cloud_history;
+mod cloud_projects;
 pub mod cloud_tools;
 pub mod custom_agents;
 mod engine_settings;
@@ -38,6 +40,8 @@ pub mod gateway;
 pub mod git_push;
 pub mod in_app;
 pub mod keep_awake;
+pub mod keeps_nothing;
+mod kept_sign_in;
 pub mod lifetime;
 pub mod local;
 pub mod local_sync;
@@ -60,7 +64,6 @@ pub mod pull_watch;
 pub mod relay;
 pub mod remote_control;
 mod saved_mcp;
-mod saved_sign_in;
 mod secrets;
 pub mod server;
 mod server_agents;
@@ -518,6 +521,9 @@ pub async fn serve_locked(
     if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
         workbench.set_hooks(source);
     }
+    if let Some(gateway) = local.as_ref().and_then(|options| options.gateway.clone()) {
+        host.own_account().set_gateway(gateway);
+    }
     // The settings the person's apps share. The folders of the command line win until one of the apps changes them.
     if let (Some(options), Some(file)) = (local.as_ref(), local::settings()) {
         let settings = engine_settings::EngineSettings::new(file.clone(), home.clone());
@@ -525,6 +531,9 @@ pub async fn serve_locked(
         host.set_settings(settings);
         if let Some(vault) = local::secrets() {
             host.set_own_servers(own_mcp::OwnServers::new(file.clone(), vault.clone()));
+        }
+        if let Some(kept) = kept_sign_in::served() {
+            host.own_account().set_kept(kept.clone());
         }
     }
     let plans = local.as_ref().and_then(|_| own_plans::follow(workbench.clone()));
@@ -712,6 +721,15 @@ pub async fn serve_locked(
             program,
             memory_copy: paths.memory_copy(),
         });
+    }
+
+    // The person's shells before an update. Not on a server or a cloud machine: a copy of its disk would have their text.
+    let keeps_shells = local.is_some().then(|| (home.clone(), paths.dir.clone()));
+    if let Some((home, data)) = keeps_shells.clone() {
+        let shells = shells.clone();
+        if let Err(error) = nexus_task::spawn_blocking(move || shells.take_over(&home, &data)).await {
+            eprintln!("nexus-host: the shells before this start: {error}");
+        }
     }
 
     // The service's own stop, when it has been idle long enough, joins the caller's.
@@ -934,6 +952,17 @@ pub async fn serve_locked(
 
     let _ = stop.wait_for(|stopped| *stopped).await;
     let _ = accept.await;
+    // Only for an update: the person's quit, a sign-out and an idle stop keep none. First, as what ends the service can
+    // lose patience with the rest.
+    if let Some((home, data)) = keeps_shells.filter(|_| workbench.stops_for_update()) {
+        let (shells, workbench) = (shells.clone(), workbench.clone());
+        let kept = move || shells.keep(&home, &data, |session| workbench.is_the_signed_ins(session));
+        match nexus_task::spawn_blocking(kept).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("nexus-host: the shells do not come back after this update: {error}"),
+            Err(error) => eprintln!("nexus-host: keeping the shells: {error}"),
+        }
+    }
     upkeep.abort();
     if let Some(plans) = plans {
         plans.abort();
@@ -1094,9 +1123,9 @@ mod tests {
             idle_exit: local::IDLE_EXIT,
             app_program: None,
             settings: None,
-            saved_sign_in: None,
             closed: Vec::new(),
             secret_service: false,
+            gateway: None,
         }));
         let app = build_host(
             &local,
@@ -1126,9 +1155,9 @@ mod tests {
             idle_exit: local::IDLE_EXIT,
             app_program: None,
             settings: None,
-            saved_sign_in: None,
             closed: Vec::new(),
             secret_service: false,
+            gateway: None,
         }));
         let (plain, lock) = service_auth(&mode, &mut paths, |_| Ok(None))
             .await
@@ -1221,9 +1250,9 @@ mod tests {
             idle_exit: local::IDLE_EXIT,
             app_program: None,
             settings: None,
-            saved_sign_in: None,
             closed: Vec::new(),
             secret_service: false,
+            gateway: None,
         }));
         assert_eq!(
             subsession_config(&local, None).orchestration,

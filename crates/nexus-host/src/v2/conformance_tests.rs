@@ -62,6 +62,12 @@ const SKIPPED: &[(&str, &str)] = &[
         "the host reads the agents of its own computer (agents_tests.rs plays them)",
     ),
     ("agent-accounts", "agent_accounts_tests.rs plays the sign-ins"),
+    ("agent-installs", "agent_installs_tests.rs plays the installers"),
+    (
+        "cloud-projects",
+        "Gateway says which projects the person is in (cloud_projects_tests.rs has a stand-in)",
+    ),
+    ("cloud-clone", "the same"),
     (
         "custom-agents",
         "a real agent proposes them (custom_agents_tests.rs plays them)",
@@ -80,6 +86,8 @@ const SKIPPED: &[(&str, &str)] = &[
     ),
     ("pull-request-owner-only", GUEST),
     ("pull-request-third-party", GUEST),
+    ("pull-request-watch-owner-only", GUEST),
+    ("pull-request-watch-third-party", GUEST),
     (
         "account",
         "this host has no list of the person's organizations and projects",
@@ -89,6 +97,7 @@ const SKIPPED: &[(&str, &str)] = &[
         "sign-in-engine",
         "a cloud machine signs itself in, and `sign_in_tests.rs` plays the service of a computer",
     ),
+    ("keep-sign-in", "as `sign-in-engine`"),
     (
         "terminal-lagged",
         "a slow app's output waits with the terminal, so no subscription ends",
@@ -312,6 +321,9 @@ pub(super) struct Host {
     /// Who the next client is.
     pub(super) peer: Peer,
     paused: bool,
+    /// How often a watch looks by itself, for a scenario whose steps say nothing of it. The clock moves this far when
+    /// nothing came. Zero: it stands still.
+    looks: std::time::Duration,
     stop: watch::Sender<bool>,
     root: tempfile::TempDir,
     folder: std::path::PathBuf,
@@ -386,6 +398,8 @@ impl Host {
             host: host.clone(),
         });
         let claude = machine.claude();
+        let shells = Shells::played(shell_pty::Limits::default());
+        shells.claim_in(&workbench);
         let server = Server {
             api: Api::new(workbench, Arc::new(machine)),
             hub,
@@ -399,7 +413,7 @@ impl Host {
             },
             local: None,
             provision: Some(Places::new(home.clone(), home)),
-            shells: Some(Shells::played(shell_pty::Limits::default())),
+            shells: Some(shells),
             runners: None,
             tools_host: Some(host),
         };
@@ -411,6 +425,7 @@ impl Host {
             app: None,
             peer: Peer::Local,
             paused: false,
+            looks: std::time::Duration::ZERO,
             stop: watch::channel(false).0,
             folder,
             root,
@@ -593,7 +608,20 @@ impl AsyncTarget for Host {
         if self.paused {
             return Received::Quiet;
         }
-        self.next().await.unwrap_or(Received::Quiet)
+        if let Some(read) = self.next().await {
+            return read;
+        }
+        // The first look can end the pause after a push, and the second one is the watch's own.
+        for _ in 0..2 {
+            if self.looks.is_zero() {
+                break;
+            }
+            tokio::time::advance(self.looks).await;
+            if let Some(read) = self.next().await {
+                return read;
+            }
+        }
+        Received::Quiet
     }
 
     async fn advance(&mut self, mut ms: u64) {
@@ -749,9 +777,16 @@ fn the_host_plays_every_scenario_it_offers() {
                 host.signs_out();
                 host.keeps_settings(nexus_desktop_core::policy::Policy::default);
             }
+            if scenario.name == "engine-update" {
+                host.signs_out();
+                host.looks = super::engine_update::EVERY;
+            }
             if scenario.name == "mcp-servers" {
                 host.signs_out();
                 host.keeps_servers();
+            }
+            if scenario.name == "own-worktrees" {
+                host.signs_out();
             }
             if scenario.name == "schedules" {
                 host.install_claude();

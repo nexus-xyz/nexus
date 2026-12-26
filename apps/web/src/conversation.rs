@@ -529,11 +529,11 @@ impl Conversation {
         .detach();
     }
 
-    /// The first held message goes now, and the others follow it.
+    /// The first message that no person holds goes now, and the others follow it.
     pub fn resume_waiting(&mut self, cx: &mut Context<Self>) {
         let waiting = self.waiting();
-        let held = waiting.iter().map(|message| message.held);
-        if let Some(at) = nexus_view_models::waiting::resume(held, self.is_stoppable(cx), false) {
+        let resumes = waiting.iter().map(|message| message.resumes);
+        if let Some(at) = nexus_view_models::waiting::resume(resumes, self.is_stoppable(cx), false) {
             self.change_waiting(&waiting[at].key, QueueChange::SendNow, cx);
         }
     }

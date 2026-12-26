@@ -39,6 +39,8 @@ const OFFERED: &[&str] = &[
     "declineCustomAgent",
     "revokeCustomAgent",
     "startCustomAgent",
+    "installAgent",
+    "cancelAgentInstall",
     "watchSharedMemory",
     "listNotes",
     "getNote",
@@ -55,13 +57,16 @@ const OFFERED: &[&str] = &[
     "listProjects",
     "watchProjects",
     "cloneProject",
+    "cloneCloudProject",
     "addProject",
     "listFolders",
     "getProjectSettings",
     "updateProject",
     "removeProject",
+    "ownSessionWorktrees",
     "getEngineSettings",
     "updateEngineSettings",
+    "watchEngineUpdate",
     "listMcpServers",
     "changeMcpServer",
     "listSchedules",
@@ -73,6 +78,7 @@ const OFFERED: &[&str] = &[
     "runSchedule",
     "setScheduleWebhook",
     "signInEngine",
+    "signOutEngine",
     "listSessions",
     "watchSessions",
     "getSession",
@@ -166,6 +172,8 @@ pub(crate) enum Effect {
     Schedules { sub: u32 },
     /// The first push of a new watch on the agents.
     WatchAgents { sub: u32 },
+    /// The first push of a new watch on what an update waits for.
+    EngineUpdate { sub: u32 },
     /// The first push of a new watch on the notes.
     Notes { sub: u32 },
     /// The agents changed.
@@ -317,10 +325,14 @@ impl FakeServer {
             "getSession" => {
                 let args: SessionArgs = parse(args)?;
                 let session = self.session(&args.session)?;
-                Ok(json!({
+                let mut answer = json!({
                     "row": session.row(), "prompts": session.prompts(), "turn": session.current(),
                     "requests": session.asks.requests(), "actions": session.asks.actions(),
-                }))
+                });
+                if let Some(first) = session.first_message() {
+                    answer["firstMessage"] = first.clone();
+                }
+                Ok(answer)
             }
             "listSessionEvents" => {
                 let args: ListSessionEventsArgs = parse(args)?;
@@ -348,6 +360,7 @@ impl FakeServer {
             }
             "listProjects" => self.list_projects(args),
             "signInEngine" => sign_in(args),
+            "signOutEngine" => Ok(json!({})),
             "listSessionTools" => self.list_tools(args),
             "resolveSessionStart" => self.resolve_start(args),
             "answerUiRequest" => self.answer_request(args, after),
@@ -380,6 +393,11 @@ impl FakeServer {
             "listSchedules" => self.list_schedules(args),
             "getSchedule" => self.get_schedule(args),
             "setScheduleWebhook" => self.set_webhook(args),
+            "watchEngineUpdate" => {
+                let sub = self.new_sub()?;
+                after.push(Effect::EngineUpdate { sub });
+                Ok(json!({"sub": sub}))
+            }
             "watchSchedules" => {
                 let sub = self.new_sub()?;
                 after.push(Effect::Schedules { sub });
@@ -633,10 +651,13 @@ impl FakeServer {
             "startFromSession" => self.start_from(args, after),
             "finishSession" => self.finish(args, after),
             "cloneProject" => self.clone_project(args, after),
+            "cloneCloudProject" => self.clone_cloud_project(args, after),
             "addProject" => self.add_project(args),
             "changeMachine" => self.change_machine(args, after),
             "signInAgent" => self.sign_in_agent(args, after),
             "continueAgentSignIn" => self.continue_sign_in(args, after),
+            "installAgent" => self.install_agent(args, after),
+            "cancelAgentInstall" => self.cancel_install(args, after),
             "changeAgent" => self.change_agent(args, after),
             "approveCustomAgent" => self.approve_custom_agent(args),
             "declineCustomAgent" => self.decline_custom_agent(args),
@@ -646,6 +667,7 @@ impl FakeServer {
             "updateEngineSettings" => self.update_engine_settings(args),
             "changeMcpServer" => self.change_mcp_server(args),
             "removeProject" => self.remove_project(args),
+            "ownSessionWorktrees" => self.own_session_worktrees(args),
             "addSchedule" => self.add_schedule(args),
             "updateSchedule" => self.update_schedule(args),
             "deleteSchedule" => self.delete_schedule(args),
@@ -788,7 +810,7 @@ impl FakeServer {
                     .chunks(PAGE)
                     .map(<[Value]>::to_vec)
                     .collect();
-                let live = json!({
+                let mut live = json!({
                     "session": session,
                     "head": state.head(),
                     "partials": state.partials(),
@@ -798,6 +820,9 @@ impl FakeServer {
                     "requests": asks.0,
                     "actions": asks.1,
                 });
+                if let Some(first) = state.first_message() {
+                    live["firstMessage"] = first.clone();
+                }
                 for page in pages {
                     let seq = page.last().and_then(|event| event.get("seq")).and_then(Value::as_u64);
                     let frame =
@@ -817,6 +842,7 @@ impl FakeServer {
             Effect::MachineChanged(machine) => self.tell_machine(&machine),
             Effect::Schedules { sub } => self.start_schedules(sub),
             Effect::WatchAgents { sub } => self.start_agents(sub),
+            Effect::EngineUpdate { sub } => self.start_engine_update(sub),
             Effect::Notes { sub } => self.start_notes(sub),
             Effect::Agents => self.tell_agents(),
             Effect::List { sub, filter } => self.start_list(sub, filter),

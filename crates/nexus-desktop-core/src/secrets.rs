@@ -171,6 +171,37 @@ impl Vault {
         }
     }
 
+    /// [`Vault::set`] for a process that nobody watches: a store that would have to ask the person is an `Err`.
+    pub fn set_unasked(&self, account: &str, secret: &str) -> Result<(), String> {
+        self.unasked_do(account, || self.set(account, secret))
+    }
+
+    /// [`Vault::delete`] for a process that nobody watches: a store that would have to ask the person is an `Err`.
+    pub fn delete_unasked(&self, account: &str) -> Result<(), String> {
+        self.unasked_do(account, || self.delete(account))
+    }
+
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(unused_variables, reason = "only Linux looks first")
+    )]
+    fn unasked_do(&self, account: &str, work: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        let _quiet = security_framework::os::macos::keychain::SecKeychain::disable_user_interaction()
+            .map_err(|error| error.to_string())?;
+        // A locked keyring shows its dialog at a write, and says so at this read without one.
+        #[cfg(target_os = "linux")]
+        match self {
+            Vault::Keyring(keyring) => drop(keyring.store.read_unasked(&keyring.service, account)?),
+            Vault::Os => {
+                use crate::own_keychain::Store as _;
+                drop(crate::own_keychain::OsStore.read_unasked(&service(), account)?);
+            }
+            _ => {}
+        }
+        work()
+    }
+
     /// Delete the entry; one that is not there is fine.
     pub fn delete(&self, gateway: &str) -> Result<(), String> {
         match self {

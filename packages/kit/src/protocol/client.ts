@@ -24,6 +24,7 @@ import {
   type Bytes,
   type ClientHello,
   type ClientInfo,
+  type EngineUpdateChanged,
   type ErrorObject,
   type Feature,
   type MachinesChanged,
@@ -105,7 +106,7 @@ export type Status =
 
 /** Calls about the connection they go out on. On the next one they mean something else, or nothing. */
 const OF_ONE_CONNECTION = new Set<string>([
-  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchAgents", "watchMachines", "watchProjects",
+  "answerUiRequest", "refreshAuth", "unwatch", "watchAccount", "watchAgents", "watchEngineUpdate", "watchMachines", "watchProjects",
   "watchPullRequests", "watchSchedules", "watchSession", "watchSessionChanges", "watchSessions", "watchSharedMemory",
   "watchTerminal", "watchTerminals",
 ] satisfies OperationName[]);
@@ -243,6 +244,14 @@ export class Client {
    */
   watchSharedMemory(onItem: (item: WatchItem<SharedMemoryChanged>) => void): Watch {
     return this.#watch(onItem, (give) => ({ call: "watchSharedMemory", push: "sharedMemoryChanged", args: {}, give }));
+  }
+
+  /**
+   * Watches what an update of the engine waits for. Each push brings all of it. Only on an engine with the
+   * `engineUpdate` feature.
+   */
+  watchEngineUpdate(onItem: (item: WatchItem<EngineUpdateChanged>) => void): Watch {
+    return this.#watch(onItem, (give) => ({ call: "watchEngineUpdate", push: "engineUpdateChanged", args: {}, give }));
   }
 
   /** Watches the files a session changed. Each change brings the whole list again, in pages, with `reset` on the first. */

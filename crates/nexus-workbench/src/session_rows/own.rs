@@ -156,6 +156,7 @@ impl History<'_> {
             turn,
             requests: Some(Vec::new()),
             actions: Some(Vec::new()),
+            first_message: None,
         }))
     }
 

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::{process, tests::terminal_test_store};
 
-const THREAD: &str = "pager";
+pub(super) const THREAD: &str = "pager";
 /// Prints the three pager variables, `-` for an unset one.
 const PRINT_PAGERS: &str = r#"printf '%s|%s|%s' "${PAGER:--}" "${GIT_PAGER:--}" "${GH_PAGER:--}""#;
 

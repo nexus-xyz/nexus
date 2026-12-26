@@ -165,6 +165,24 @@
       }
     },
     {
+      "name": "cloneCloudProject",
+      "summary": "Clones every repository of a project of the organization into one folder, and links the folder to the project.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "cloudClones",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/CloneCloudProjectArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/CloneProjectAnswer"
+      }
+    },
+    {
       "name": "addProject",
       "summary": "Adds a folder on the engine's computer as a project. A folder that is one already gives that project.",
       "level": "internal",
@@ -220,7 +238,7 @@
     },
     {
       "name": "updateProject",
-      "summary": "Renames a project, pins it, archives it, or changes its setup script or what its agents share.",
+      "summary": "Renames a project, pins it, archives it, links it to a project of the organization, or changes its setup script or what its agents share.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -252,6 +270,24 @@
       },
       "answer": {
         "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "ownSessionWorktrees",
+      "summary": "Makes folders that an older app made the sessions' own, after an update replaced that app. It deletes nothing.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "ownWorktrees",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/OwnSessionWorktreesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/OwnSessionWorktreesAnswer"
       }
     },
     {
@@ -288,6 +324,28 @@
       },
       "answer": {
         "$ref": "#/$defs/EngineSettings"
+      }
+    },
+    {
+      "name": "watchEngineUpdate",
+      "summary": "What an update of this engine waits for, then each change.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "engineUpdate",
+      "idempotencyKey": false,
+      "pushes": [
+        "engineUpdateChanged",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
       }
     },
     {
@@ -979,6 +1037,42 @@
       },
       "answer": {
         "$ref": "#/$defs/StartCustomAgentAnswer"
+      }
+    },
+    {
+      "name": "installAgent",
+      "summary": "Installs a missing agent, or updates one, on the engine's computer. It answers when the installer starts.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "agentInstalls",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/InstallAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/InstallAgentAnswer"
+      }
+    },
+    {
+      "name": "cancelAgentInstall",
+      "summary": "Stops an install or an update that runs.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "agentInstalls",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/CancelAgentInstallArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
       }
     },
     {
@@ -1728,7 +1822,25 @@
         "$ref": "#/$defs/SignInEngineArgs"
       },
       "answer": {
+        "$ref": "#/$defs/SignInAnswer"
+      }
+    },
+    {
+      "name": "signOutEngine",
+      "summary": "Signs the local engine out, and forgets the sign-in that it kept. The agents that run on the account stop first.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "keepSignIn",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
         "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/SignInAnswer"
       }
     },
     {
@@ -2506,6 +2618,12 @@
       }
     },
     {
+      "name": "engineUpdateChanged",
+      "payload": {
+        "$ref": "#/$defs/EngineUpdateChanged"
+      }
+    },
+    {
       "name": "agentsChanged",
       "payload": {
         "$ref": "#/$defs/AgentsChanged"
@@ -2599,6 +2717,31 @@
       "meaning": "The agent's sign-in is over."
     },
     {
+      "code": "install_running",
+      "type": "invalid_request_error",
+      "meaning": "An agent is being installed or updated already. One goes at a time."
+    },
+    {
+      "code": "install_not_running",
+      "type": "invalid_request_error",
+      "meaning": "The install or update is over."
+    },
+    {
+      "code": "install_failed",
+      "type": "server_error",
+      "meaning": "The agent's installer failed. The message has its reason."
+    },
+    {
+      "code": "agent_in_use",
+      "type": "invalid_request_error",
+      "meaning": "A session runs a turn on the agent, so it is not replaced now."
+    },
+    {
+      "code": "password_needed",
+      "type": "permission_error",
+      "meaning": "The installer needs an administrator's password. The person runs its command themself."
+    },
+    {
       "code": "no_reset_left",
       "type": "invalid_request_error",
       "meaning": "The account has no reset to use."
@@ -2612,6 +2755,11 @@
       "code": "engine_signed_out",
       "type": "authentication_error",
       "meaning": "The local engine has no sign-in."
+    },
+    {
+      "code": "other_gateway",
+      "type": "invalid_request_error",
+      "meaning": "The local engine was started for another Gateway. Nothing changed."
     },
     {
       "code": "access_revoked",
@@ -2687,6 +2835,11 @@
       "code": "draft_failed",
       "type": "server_error",
       "meaning": "The model wrote no text. The message says why, for the person."
+    },
+    {
+      "code": "other_app_running",
+      "type": "invalid_request_error",
+      "meaning": "The other app, or its background service, still runs. Nothing changed. Close it, then call again."
     },
     {
       "code": "watch_elsewhere",
@@ -3159,7 +3312,9 @@
         "startOn",
         "switchAccounts",
         "useReset",
-        "moveSession"
+        "moveSession",
+        "install",
+        "update"
       ],
       "x-nexus-open": true
     },
@@ -3378,11 +3533,71 @@
             "null"
           ],
           "description": "Why it does not answer, for people."
+        },
+        "update": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentUpdate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A newer version. The maker's own list of versions has it. Only with the `agentInstalls` feature."
+        },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentInstallRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The install or update that runs, or the last one. Only with the `agentInstalls` feature."
         }
       },
       "required": [
         "state"
       ]
+    },
+    "AgentInstallRun": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/InstallKind"
+        },
+        "state": {
+          "$ref": "#/$defs/InstallRunState"
+        },
+        "stage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the installer said last, for people. Only while it runs."
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorObject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it failed."
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "state"
+      ],
+      "description": "An install or an update of an agent: the one that runs, or the last one."
     },
     "AgentModels": {
       "type": "object",
@@ -3530,7 +3745,7 @@
           "items": {
             "$ref": "#/$defs/AgentAbility"
           },
-          "description": "What this server can do for the agent now. Without the `agentAccounts` feature it has `moveSession` at most."
+          "description": "What this server can do for the agent now. Without the `agentAccounts` and\n`agentInstalls` features it has `moveSession` at most."
         },
         "signIn": {
           "anyOf": [
@@ -3542,6 +3757,13 @@
             }
           ],
           "description": "The sign-in that runs, or the last one that ended."
+        },
+        "signInCommand": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The shell command that signs it in, on the server's computer. Absent when `can` has `signIn`, and when the agent\nis not installed."
         }
       },
       "required": [
@@ -3550,6 +3772,36 @@
         "install"
       ],
       "description": "An agent as the server has it."
+    },
+    "AgentUpdate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The shell command that updates it the way it was installed, for the person to copy."
+        },
+        "byHand": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ByHand"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the person runs `command` themself. Absent: `installAgent` can do it."
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "description": "A newer version of an installed agent."
     },
     "AgentsChanged": {
       "type": "object",
@@ -4120,6 +4372,14 @@
       ],
       "description": "The sha256 the app read, or null for a new file. If the file differs, the answer is file_changed."
     },
+    "ByHand": {
+      "type": "string",
+      "enum": [
+        "needsPassword",
+        "otherInstaller"
+      ],
+      "x-nexus-open": true
+    },
     "Bytes": {
       "type": "integer",
       "minimum": 0,
@@ -4150,6 +4410,22 @@
         "call"
       ],
       "description": "One call. Missing `args` means `{}`."
+    },
+    "CancelAgentInstallArgs": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "type": "string",
+          "description": "The `id` of the run."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run",
+        "idempotencyKey"
+      ]
     },
     "CancelSessionStartArgs": {
       "type": "object",
@@ -4635,6 +4911,30 @@
         "version"
       ],
       "description": "An app's name and version."
+    },
+    "CloneCloudProjectArgs": {
+      "type": "object",
+      "properties": {
+        "cloud": {
+          "type": "string",
+          "description": "The project's id at Gateway."
+        },
+        "into": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The folder that gets the project's folder, as in [`CloneProjectArgs::into`]."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cloud",
+        "idempotencyKey"
+      ],
+      "description": "A project of the person's organization, whose repositories the engine clones into one folder. The folder becomes\nthe person's own copy of the project."
     },
     "CloneProjectAnswer": {
       "type": "object",
@@ -5390,6 +5690,21 @@
       ],
       "description": "The settings as they apply now: a setting that the person never changed has its default."
     },
+    "EngineUpdateChanged": {
+      "type": "object",
+      "properties": {
+        "waitsFor": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UpdateHold"
+          }
+        }
+      },
+      "required": [
+        "waitsFor"
+      ],
+      "description": "`engineUpdateChanged`: all that an update waits for now. Replace what you have. Empty: nothing holds an update."
+    },
     "EntryKind": {
       "type": "string",
       "enum": [
@@ -5502,6 +5817,8 @@
         "agentWork",
         "sessionDetails",
         "projectSettings",
+        "cloudProjects",
+        "cloudClones",
         "folders",
         "schedules",
         "nestedSessions",
@@ -5521,11 +5838,18 @@
         "agents",
         "agentAccounts",
         "customAgents",
+        "agentInstalls",
         "planAccount",
         "rewindFiles",
         "messageDelivery",
         "sharedMemory",
-        "startNotes"
+        "startNotes",
+        "keepSignIn",
+        "fixedGateway",
+        "ownWorktrees",
+        "queueHeldBy",
+        "signOutStopsAgents",
+        "engineUpdate"
       ],
       "x-nexus-open": true
     },
@@ -5687,6 +6011,53 @@
         "idempotencyKey"
       ]
     },
+    "FirstMessage": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "type": "string",
+          "description": "The id its turn has, or will have."
+        },
+        "text": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FirstMessageFile"
+          },
+          "description": "The files that go with it, in the person's order."
+        }
+      },
+      "required": [
+        "turn",
+        "text"
+      ],
+      "description": "The message that a session starts with, until the session has its first event. Whoever may read the session may read\nit. Its files come by name only."
+    },
+    "FirstMessageFile": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/FirstMessageFileKind"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
+    "FirstMessageFileKind": {
+      "type": "string",
+      "enum": [
+        "image",
+        "file"
+      ],
+      "x-nexus-open": true
+    },
     "Folder": {
       "type": "object",
       "properties": {
@@ -5836,6 +6207,17 @@
             "$ref": "#/$defs/SessionAction"
           },
           "description": "What the agent changed in the app that can still be undone, as in `sessionLive`."
+        },
+        "firstMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FirstMessage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The message that the session starts with, while it has no event, as in `sessionLive`."
         }
       },
       "required": [
@@ -6208,6 +6590,14 @@
       ],
       "description": "The session that handed its work to another one, as it was then."
     },
+    "HeldBy": {
+      "type": "string",
+      "enum": [
+        "person",
+        "engine"
+      ],
+      "x-nexus-open": true
+    },
     "Hook": {
       "type": "object",
       "properties": {
@@ -6421,6 +6811,51 @@
         "idempotencyKey"
       ]
     },
+    "InstallAgentAnswer": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/AgentInstallRun"
+        }
+      },
+      "required": [
+        "run"
+      ]
+    },
+    "InstallAgentArgs": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "As in a session's `agent`."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "idempotencyKey"
+      ]
+    },
+    "InstallKind": {
+      "type": "string",
+      "enum": [
+        "install",
+        "update"
+      ],
+      "x-nexus-open": true
+    },
+    "InstallRunState": {
+      "type": "string",
+      "enum": [
+        "running",
+        "done",
+        "failed",
+        "cancelled"
+      ],
+      "x-nexus-open": true
+    },
     "InstallState": {
       "type": "string",
       "enum": [
@@ -6480,6 +6915,26 @@
         "state"
       ],
       "description": "How a session's latest turn ended."
+    },
+    "LeftToTheOther": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "what": {
+          "$ref": "#/$defs/OtherAppsPart"
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why, in words for a log."
+        }
+      },
+      "required": [
+        "session",
+        "what",
+        "reason"
+      ]
     },
     "Limited": {
       "type": "object",
@@ -8728,6 +9183,60 @@
       ],
       "description": "An organization."
     },
+    "OtherAppsPart": {
+      "type": "string",
+      "enum": [
+        "folder",
+        "savedPoints"
+      ],
+      "x-nexus-open": true
+    },
+    "OwnSessionWorktreesAnswer": {
+      "type": "object",
+      "properties": {
+        "owned": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The sessions whose worktree is their own now, also the ones where it was before."
+        },
+        "left": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LeftToTheOther"
+          },
+          "description": "What stays the other app's. A session can be here for its saved points, and in `owned` for its folder."
+        }
+      },
+      "required": [
+        "owned",
+        "left"
+      ]
+    },
+    "OwnSessionWorktreesArgs": {
+      "type": "object",
+      "properties": {
+        "otherData": {
+          "type": "string",
+          "description": "The whole path of the data folder of the app that made the folders. That app must not run, nor its background\nservice."
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionToOwn"
+          }
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "otherData",
+        "sessions",
+        "idempotencyKey"
+      ]
+    },
     "Person": {
       "type": "object",
       "properties": {
@@ -8919,6 +9428,13 @@
         "archived": {
           "type": "boolean",
           "description": "Out of the list. Its sessions and files stay."
+        },
+        "cloud": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The id of the organization's project that this folder is the person's own copy of. An engine with the\n`cloudProjects` feature sends it, for the organization the person is signed in to."
         }
       },
       "required": [
@@ -8946,7 +9462,7 @@
         },
         "source": {
           "type": "string",
-          "description": "The repository as `cloneProject` named it, with no credentials."
+          "description": "The repository as `cloneProject` named it, with no credentials. The project's name for `cloneCloudProject`."
         },
         "state": {
           "$ref": "#/$defs/CloneState"
@@ -8985,6 +9501,31 @@
             }
           ],
           "description": "Why it failed."
+        },
+        "cloud": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The organization's project that `cloneCloudProject` named."
+        },
+        "repositories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RepositoryClone"
+          },
+          "description": "Each repository of that project, in the project's order."
+        },
+        "setupError": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorObject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the setup of that project's folder failed. The project is there all the same."
         }
       },
       "required": [
@@ -9065,6 +9606,16 @@
             "null"
           ],
           "description": "The shell script that runs in each new worktree of the project before the agent's first turn."
+        },
+        "missingSecrets": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "The names of the secrets that [`Project::cloud`] has. A cloud session gets them, and a session here does not.\nEmpty: that project has none of its own. Absent: the folder has no `cloud`, or the engine could not ask."
         },
         "sharedMemory": {
           "anyOf": [
@@ -9919,6 +10470,17 @@
           "type": "boolean",
           "description": "It waits until a person lets it go: a person held it, or the turn before it was stopped or failed."
         },
+        "heldBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeldBy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who holds it, only while it is `held`, from a server with the `queueHeldBy` feature. A person's hold counts first.\nResume lets go what the engine keeps. It leaves what a person holds, or a holder that the app does not know."
+        },
         "error": {
           "anyOf": [
             {
@@ -10249,6 +10811,44 @@
       ],
       "description": "A repository inside a session's folder."
     },
+    "RepositoryClone": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "GitHub's `owner/name`."
+        },
+        "state": {
+          "$ref": "#/$defs/RepositoryCloneState"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorObject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it failed."
+        }
+      },
+      "required": [
+        "source",
+        "state"
+      ],
+      "description": "One repository of a project that the engine clones."
+    },
+    "RepositoryCloneState": {
+      "type": "string",
+      "enum": [
+        "waiting",
+        "running",
+        "done",
+        "failed"
+      ],
+      "x-nexus-open": true
+    },
     "ResizeTerminalArgs": {
       "type": "object",
       "properties": {
@@ -10325,6 +10925,22 @@
           "format": "uint32",
           "minimum": 0,
           "description": "How many stay."
+        },
+        "edited": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The files that changed after the agent's last turn, and lose that change because an older one comes back. Nothing\nshows who changed them. At most 200 paths."
+        },
+        "editedCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many files lose such a change. Absent: this server does not say, so there can be some."
         }
       },
       "required": [
@@ -10343,7 +10959,7 @@
         },
         "dryRun": {
           "type": "boolean",
-          "description": "Only counts the files, and names those that would stay."
+          "description": "Only counts the files, and names those that would stay and those that would lose a change."
         },
         "idempotencyKey": {
           "type": "string"
@@ -11860,6 +12476,17 @@
             "$ref": "#/$defs/SessionAction"
           },
           "description": "What the agent changed in the app that can still be undone. It comes with `requests`."
+        },
+        "firstMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FirstMessage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The message that the session starts with. Only while the session has no event, also after a start that failed.\nNo push says that it is gone: drop it at the session's first event. Absent: there is none, or the server does\nnot say."
         }
       },
       "required": [
@@ -12455,6 +13082,24 @@
       ],
       "x-nexus-open": true
     },
+    "SessionToOwn": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "was": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The id that the same session has in the other app, when it is not the same one. A later delete of the session then\nalso deletes the saved points under that id."
+        }
+      },
+      "required": [
+        "session"
+      ]
+    },
     "SessionTool": {
       "type": "object",
       "properties": {
@@ -12506,7 +13151,11 @@
         },
         "removed": {
           "type": "boolean",
-          "description": "It is off the disk. The session can be read, and runs no more."
+          "description": "It is off the disk. The session can be read, and runs no more. A `borrowed` one can come back, and then the session\nruns again."
+        },
+        "borrowed": {
+          "type": "boolean",
+          "description": "Another app made the folder and its branch, so they stay when the session goes. `changeSessionWorktree` does not\nremove it."
         },
         "changes": {
           "anyOf": [
@@ -12524,7 +13173,7 @@
         "branch",
         "base"
       ],
-      "description": "A session's own git worktree."
+      "description": "The git worktree that a session works in."
     },
     "SessionsChanged": {
       "type": "object",
@@ -12807,6 +13456,26 @@
         "idempotencyKey"
       ]
     },
+    "SignInAnswer": {
+      "type": "object",
+      "properties": {
+        "storeError": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the store did not do, for the person. Absent: everything was done. The call itself had its effect."
+        },
+        "stillRunning": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The sessions whose agent, or something it left running, did not end in time. The call still had its\neffect, and the engine goes on trying."
+        }
+      },
+      "description": "What a sign-in or a sign-out left undone."
+    },
     "SignInEngineArgs": {
       "type": "object",
       "properties": {
@@ -12816,11 +13485,22 @@
         },
         "token": {
           "type": "string",
-          "description": "The person's Gateway token. The engine keeps it in memory only."
+          "description": "The person's Gateway token. The engine keeps it in memory only, unless `keep` is true."
         },
         "org": {
           "type": "string",
           "description": "The organization's slug, or its id when it has no slug. New sessions belong to it."
+        },
+        "keep": {
+          "type": "boolean",
+          "description": "The engine also saves the sign-in in the computer's credential store, and signs in with it when it starts.\nIt then forgets an earlier one, as it does with every sign-in. Only for a server with the `keepSignIn` feature."
+        },
+        "person": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Who the person is, in a word that stays the same in each of their organizations, such as Gateway's id of the user.\nWhen the engine worked for someone else, or does not know for whom, every agent of a session that belongs to an\naccount stops first. Absent: no agent stops. It is only a hint for whom to stop, and gives no right. Only for a server with the `signOutStopsAgents` feature."
         }
       },
       "required": [
@@ -14266,6 +14946,72 @@
       ],
       "description": "Each absent field keeps what it has. The engine refuses the whole change or makes all of it."
     },
+    "UpdateHold": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/UpdateHoldKind"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The session it belongs to. Absent: it belongs to none, or this app cannot see that session."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A command's text, what a subagent does, or the name of the agent that is installed. Absent: the session's own name says enough."
+        },
+        "task": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent's task that this is: `changeTask` with `stop` ends it."
+        },
+        "terminal": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The terminal it runs in: `closeTerminal` ends it. For a `question`, the command that waits: `changeTerminal` runs\nor declines it."
+        },
+        "since": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent: nobody saw it start."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "description": "Work that ends with the engine."
+    },
+    "UpdateHoldKind": {
+      "type": "string",
+      "enum": [
+        "turn",
+        "question",
+        "command",
+        "terminal",
+        "subagent",
+        "wakeUp",
+        "tool",
+        "setup",
+        "agentInstall"
+      ],
+      "x-nexus-open": true
+    },
     "UpdateProjectArgs": {
       "type": "object",
       "properties": {
@@ -14297,6 +15043,13 @@
             "null"
           ],
           "description": "As in [`ProjectSettings::setup`]. A blank one takes the script away."
+        },
+        "cloud": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Makes the folder the person's own copy of this project of their organization, under the `cloudProjects` feature.\nA blank one takes the folder out of its project."
         },
         "sharedMemory": {
           "anyOf": [

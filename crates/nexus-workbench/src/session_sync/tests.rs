@@ -483,10 +483,14 @@ fn open(thread: &str, event: &Event) -> Result<Plaintext> {
 mod approval;
 #[path = "tests/archive.rs"]
 mod archive;
+#[path = "tests/borrowed.rs"]
+mod borrowed;
 #[path = "tests/forwarding.rs"]
 mod forwarding;
 #[path = "tests/gateway_trust.rs"]
 mod gateway_trust;
+#[path = "tests/own_worktrees.rs"]
+mod own_worktrees;
 #[path = "tests/policy_grace.rs"]
 mod policy_grace;
 #[path = "tests/presence.rs"]

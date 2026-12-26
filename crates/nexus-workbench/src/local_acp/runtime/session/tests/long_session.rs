@@ -23,13 +23,17 @@ fn head(wb: &Workbench, id: &str) -> u64 {
     head.expect("the head").unsigned_abs()
 }
 
-/// The live state for an app that has every event.
+/// The live state for an app that has every event. The agent's own process can write one more after the head was read:
+/// the app then gets that event first.
 fn live_state(wb: &Workbench, id: &str) -> SessionLive {
     let feed = wb.custom_acp_history().feed_session(id, head(wb, id));
     let (mut feed, _) = feed.expect("a read").expect("a session");
-    match feed.next(wb, true).expect("a read") {
-        Feed::Live(live) => *live,
-        other => panic!("not the live state: {other:?}"),
+    loop {
+        match feed.next(wb, true).expect("a read") {
+            Feed::Events(_) => {}
+            Feed::Live(live) => return *live,
+            other => panic!("not the live state: {other:?}"),
+        }
     }
 }
 

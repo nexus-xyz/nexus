@@ -745,8 +745,14 @@ async fn a_result_does_not_get_the_setup_rights_of_one_in_a_deleted_session() {
             cursor: None,
         };
         let stored =
-            t.wb.append_bound("t_keyed", None, end, authority.map(Into::into))
-                .expect("turn end");
+            t.wb.append_bound(
+                "t_keyed",
+                None,
+                end,
+                authority.map(Into::into),
+                crate::bot_turns::TurnHint::None,
+            )
+            .expect("turn end");
         t.wb.store().delete_thread("t_keyed").expect("delete");
         let evidence = crate::app_actions::setup_rights::Evidence::Turn {
             session: "t_keyed".into(),

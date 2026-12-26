@@ -12,7 +12,7 @@ use nexus_workbench::sync::Pull;
 use nexus_workbench::{GitState, Repo, git};
 use serde_json::{Value, json};
 
-use super::{CoreWorkspace, Got, Miss, json, text};
+use super::{CoreWorkspace, Got, Miss, json, picked, text};
 
 /// What git says when a commit has nothing to take.
 const NOTHING_TO_COMMIT: &str = "Nothing to commit.";
@@ -135,10 +135,14 @@ impl CoreWorkspace {
     /// Commits when there is a message, then pushes when `push`.
     pub(super) async fn commit(&self, repo: Option<&str>, args: &Value) -> Got<Value> {
         let (message, push) = (text(args, "message")?.trim(), args["push"].as_bool().unwrap_or(false));
+        let files = picked(args)?;
+        if files.is_some() && !self.picks_files() {
+            return Err(Miss::Elsewhere);
+        }
         let mut committed = false;
         if !message.is_empty() || !push {
             let message = message.to_owned();
-            match self.act(repo, GitAction::Commit { message, files: None }).await {
+            match self.act(repo, GitAction::Commit { message, files }).await {
                 Ok(git) if !push => return json(state(git)?),
                 Ok(_) => committed = true,
                 // There can be older commits to push.
@@ -183,8 +187,12 @@ impl CoreWorkspace {
         })
     }
 
-    /// Commits what is there, pushes, and opens the pull request. Answers its address.
+    /// Commits what is there, or only the named files, pushes, and opens the pull request. Answers its address.
     pub(super) async fn open_pull_request(&self, args: &Value) -> Got<Value> {
+        let files = picked(args)?;
+        if files.is_some() && !self.picks_files() {
+            return Err(Miss::Elsewhere);
+        }
         let footer: Option<PrFooter> = serde_json::from_value(args["footer"].clone()).map_err(|_| Miss::Elsewhere)?;
         let open = OpenSessionPullRequestArgs {
             session: self.session.clone(),
@@ -194,7 +202,7 @@ impl CoreWorkspace {
                 text: footer.text,
                 own_repos_only: footer.own_repos_only,
             }),
-            files: None,
+            files,
             idempotency_key: Client::new_key(),
         };
         let opened = self.change::<OpenSessionPullRequest>(&open).await?;

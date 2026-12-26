@@ -21,6 +21,7 @@ const OF_ONE_CONNECTION: &[&str] = &[
     "unwatch",
     "watchAccount",
     "watchAgents",
+    "watchEngineUpdate",
     "watchMachines",
     "watchProjects",
     "watchPullRequests",

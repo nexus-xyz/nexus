@@ -213,7 +213,12 @@ impl PlayedSession {
             }
             _ => false,
         };
+        // As when a real turn is stopped or fails: what waits behind it is kept.
+        let keeps = matches!(&event, WbEvent::TurnEnd { status, .. } if *status != crate::event::TurnStatus::Completed);
         self.workbench.append_from(&self.id, &self.live, event)?;
+        if keeps {
+            self.workbench.keep_line(&self.id)?;
+        }
         if moves {
             self.workbench.refresh_status(&self.id, &self.live)?;
         }

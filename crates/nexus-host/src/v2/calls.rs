@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use nexus_protocol::args::{
     Empty, GetTurnArgs, ListModelsAnswer, ListProjectsAnswer, ListProjectsArgs, ListSessionEventsArgs,
-    ListSessionsAnswer, ListSessionsArgs, PingAnswer, SessionArgs, SignInEngineArgs,
+    ListSessionsAnswer, ListSessionsArgs, PingAnswer, SessionArgs,
 };
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
@@ -85,15 +85,32 @@ impl Client {
     /// Until this host knows whose sessions it shows, for a call that needs it ([`crate::own_account`]). An app that
     /// signs the service in does not wait for the service's own try.
     pub(super) async fn knows_whose(&self, call: &str) {
-        if call != ops::SignInEngine::INFO.name && call != ops::Ping::INFO.name {
+        let signs = [ops::SignInEngine::INFO.name, ops::SignOutEngine::INFO.name];
+        if !signs.contains(&call) && call != ops::Ping::INFO.name {
             self.server.own_first_try().await;
         }
     }
 
+    /// [`crate::server::Server::signed_out`].
+    pub(super) fn signed_out(&self) -> bool {
+        self.server.signed_out()
+    }
+
+    /// `answer` to a call that began while the service was signed out, or not (`began_signed_out`). A signed-out service
+    /// cannot tell a session of an organization from one that does not exist, so it says that of both.
+    pub(super) fn as_known<T>(&self, began_signed_out: bool, answer: Answer<T>) -> Answer<T> {
+        answer.map_err(|error| {
+            if error.code != "session_not_found" || !(began_signed_out || self.signed_out()) {
+                return error;
+            }
+            let message = "This Nexus host has no sign-in now, so it cannot tell whether it has this session.";
+            ErrorObject::new("engine_signed_out", message).with_param("session")
+        })
+    }
+
     /// A service nobody signed in belongs to the computer's own user, who does not come through Gateway.
     pub(super) fn reachable(&self) -> Answer<()> {
-        let local = self.server.local.as_ref();
-        if self.peer == Peer::Relayed && local.is_some_and(|host| host.session_scope().is_local()) {
+        if self.peer == Peer::Relayed && self.signed_out() {
             return Err(ErrorObject::new(
                 "engine_signed_out",
                 "Only an app on this computer can use the signed-out service.",
@@ -105,6 +122,12 @@ impl Client {
     pub(super) async fn answer(&self, call: Call) -> Answer {
         self.knows_whose(&call.call).await;
         self.reachable()?;
+        let signed_out = self.signed_out();
+        let answer = nexus_task::boxed(|| self.read_call(call)).await;
+        self.as_known(signed_out, answer)
+    }
+
+    async fn read_call(&self, call: Call) -> Answer {
         if let Some(answer) = self.on_own_session(&call).await {
             return answer;
         }
@@ -118,17 +141,11 @@ impl Client {
             }
             // An app on this computer signs in the service of its own. A server and a cloud machine sign themselves in.
             name if name == ops::SignInEngine::INFO.name && self.peer == Peer::Local && self.server.local.is_some() => {
-                let SignInEngineArgs { gateway, token, org } = args::<ops::SignInEngine>(call.args)?;
-                let gateway = gateway.trim().trim_end_matches('/').to_owned();
-                for (param, value) in [("gateway", gateway.as_str()), ("org", org.trim())] {
-                    if value.is_empty() {
-                        let error = ErrorObject::new("invalid_request", format!("{param} is empty."));
-                        return Err(error.with_param(param));
-                    }
-                }
-                let signed_in = self.server.sign_in_account(&gateway, token.expose(), org.trim());
-                signed_in.map_err(|reason| ErrorObject::new("invalid_request", reason))?;
-                ok::<ops::SignInEngine>(&Empty {})
+                self.sign_in_engine(args::<ops::SignInEngine>(call.args)?).await
+            }
+            name if name == ops::SignOutEngine::INFO.name && super::sign_in::offered(&self.server, self.peer) => {
+                let Empty {} = args::<ops::SignOutEngine>(call.args)?;
+                self.sign_out_engine().await
             }
             name if name == ops::ListSessions::INFO.name => {
                 ok::<ops::ListSessions>(&self.sessions(args::<ops::ListSessions>(call.args)?).await?)
@@ -188,10 +205,13 @@ impl Client {
         if args.org.is_some() {
             return Ok(ListProjectsAnswer { projects: Vec::new() });
         }
+        let projects = self.listed_projects();
         read(self.workbench(), move |workbench| {
-            let projects = workbench.listed_projects().map_err(failed)?.into_iter();
             Ok(ListProjectsAnswer {
-                projects: projects.filter(|project| project.archived == args.archived).collect(),
+                projects: projects(workbench)?
+                    .into_iter()
+                    .filter(|project| project.archived == args.archived)
+                    .collect(),
             })
         })
         .await

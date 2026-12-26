@@ -137,7 +137,14 @@ impl Workbench {
 
     /// The person holds message `seq`, or no longer. Whether that changed.
     pub(crate) fn hold_message(&self, thread_id: &str, seq: i64, on: bool) -> Result<bool> {
-        self.store().hold_owed(thread_id, seq, on)
+        let changed = self.store().hold_owed(thread_id, seq, on)?;
+        if changed {
+            // No event says it, and an app that watches the queue shows who holds a message.
+            self.inner
+                .host
+                .moved(crate::session_feed::Moved::Session(thread_id.to_owned()));
+        }
+        Ok(changed)
     }
 
     /// The person's hold on message `seq` ends. It goes on with the line. Where the line is stopped, it waits with it.
@@ -272,6 +279,11 @@ impl Workbench {
         }
     }
 
+    /// The session is deleted. A later one with its id (a keyed child) counts its messages from the start again.
+    pub(crate) fn forget_words(&self, thread_id: &str) {
+        self.kept_words().retain(|(session, _), _| session != thread_id);
+    }
+
     /// The agent could not take message `seq`. A refused one is not owed: the sender has the error. One that was kept
     /// (`again`) is kept again, and so is one that a shutdown cut.
     pub(crate) fn settle_refused(&self, thread_id: &str, seq: i64, again: bool) {
@@ -285,8 +297,12 @@ impl Workbench {
         }
     }
 
-    /// The person stopped the turn: what waits behind it is kept, and so is a message that was about to start.
+    /// The person stopped the turn: what waits behind it is kept, and so is a message that was about to start. A bot's
+    /// conversation keeps nothing: its line is Gateway's inputs, each a turn of its own (`gateway_owned`).
     pub(crate) fn keep_line(&self, thread_id: &str) -> Result<()> {
+        if self.gateway_owned(thread_id) {
+            return Ok(());
+        }
         let Some(live) = self.live(thread_id) else {
             return Ok(());
         };
@@ -455,7 +471,7 @@ pub(crate) type KeptWords = std::collections::HashMap<(String, i64), Say>;
 /// A queued message whose turn began, and which still waits for the last turn's checkpoint, waits in the line again:
 /// the agent has nothing of it. Answers its turn's id.
 fn close_unread(state: &mut LiveState) -> Option<String> {
-    if !(state.spawned && state.releasing && state.release_queued && state.unsent.len() == 1) {
+    if !(state.spawned && state.releasing && state.line.release_queued && state.unsent.len() == 1) {
         return None;
     }
     let turn = state
@@ -465,7 +481,7 @@ fn close_unread(state: &mut LiveState) -> Option<String> {
     let input = state.unsent.pop_front_if(|input| input.seq == turn.seq)?;
     turn.held = Some(input.say);
     state.releasing = false;
-    state.release_queued = false;
+    state.line.release_queued = false;
     Some(turn.id.clone())
 }
 

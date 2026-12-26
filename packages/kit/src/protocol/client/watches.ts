@@ -59,6 +59,7 @@ export type Subject =
   | { call: "watchSchedules"; push: "schedulesChanged"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchAccount"; push: "accountChanged"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchAgents"; push: "agentsChanged"; args: Fields; give(item: WatchItem<never>): void }
+  | { call: "watchEngineUpdate"; push: "engineUpdateChanged"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchSharedMemory"; push: "sharedMemoryChanged"; args: Fields; give(item: WatchItem<never>): void };
 
 interface Watched {
@@ -69,6 +70,9 @@ interface Watched {
   tries: number;
   retryAt?: number;
 }
+
+/** The waits for the engine's sign-in grow no more after this many tries: up to 4 s with the usual limits. */
+const SIGN_IN_TRIES = 3;
 
 /** What a push means for its subscription. `new`: it brought something the app did not have. */
 interface Then {
@@ -197,6 +201,11 @@ export class Watches {
       return this.#start(watched);
     }
     if (passes(refusal)) return this.#later(watched, Math.min(retryAfter(refusal) ?? this.deps.waits().base, LONGEST_MS));
+    if (refusal.code === "engine_signed_out") {
+      // The engine does not know yet whose sessions it shows. It says nothing when it does, so ask often.
+      watched.tries = Math.min(watched.tries, SIGN_IN_TRIES);
+      return this.#later(watched, this.deps.waits().base);
+    }
     this.#end(watched, refusal);
   }
 

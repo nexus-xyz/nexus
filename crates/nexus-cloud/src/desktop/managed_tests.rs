@@ -210,6 +210,37 @@ async fn a_machine_that_turns_out_to_be_a_bots_closes_its_relay_and_stays_marked
     assert!(rig.cloud.inner.managed(&rig.id));
 }
 
+/// G42: a connect that starts before any list marked the machine reads Gateway's own view of it first. A bot's
+/// machine stops there: no SSH access is asked for and nothing is installed. Its host is never replaced either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connect_reads_gateways_mark_before_it_asks_for_ssh_access() {
+    let rig = Rig::new().await;
+    rig.cloud.sync().await.expect("the machine list");
+    rig.gateway.manage(&rig.id, "bot_conversation");
+    let access = || {
+        let calls = rig.gateway.calls();
+        calls
+            .iter()
+            .filter(|call| call.method == "POST" && call.path.ends_with("/access"))
+            .count()
+    };
+    let (asked, installs) = (access(), rig.env.installs.load(Ordering::SeqCst));
+    let owner = rig.cloud.inner.owner().expect("signed in");
+    let refused = rig.cloud.inner.open(owner, &rig.id).await.err().expect("no connect");
+    assert_eq!(refused.message, managed::MANAGED);
+    assert!(!refused.heals, "a refusal no retry fixes");
+    assert_eq!(access(), asked, "no SSH access was asked for");
+    assert_eq!(
+        rig.env.installs.load(Ordering::SeqCst),
+        installs,
+        "no host was installed"
+    );
+    assert!(rig.cloud.inner.managed(&rig.id), "it is saved as a bot's");
+    let updated = rig.cloud.inner.update(owner, &rig.id).await;
+    assert_eq!(updated, Err(managed::MANAGED.to_string()));
+    assert_eq!(access(), asked, "the update asked for no SSH access either");
+}
+
 #[test]
 fn managed_by_marks_anything_but_absent_null_false_or_empty() {
     let machine = |by: Value| gateway::GatewayMachine::from_json(&json!({ "id": "cm_5", "managedBy": by }));

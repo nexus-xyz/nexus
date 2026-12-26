@@ -9,6 +9,7 @@ use futures::Stream;
 use futures::channel::{mpsc, oneshot};
 use nexus_protocol::agents::{AgentsChanged, WatchAgentsArgs};
 use nexus_protocol::args::WatchSessionsArgs;
+use nexus_protocol::engine_update::EngineUpdateChanged;
 use nexus_protocol::error::{ErrorObject, ErrorType};
 use nexus_protocol::machines::MachinesChanged;
 use nexus_protocol::projects::ProjectsChanged;
@@ -202,6 +203,12 @@ impl Client {
     /// `sharedMemory` feature.
     pub fn watch_shared_memory(&self) -> Watch<SharedMemoryChanged> {
         self.watch(|items| Subject::SharedMemory { items })
+    }
+
+    /// Watches what an update of the engine waits for. Each push brings all of it. Only on an engine with the
+    /// `engineUpdate` feature.
+    pub fn watch_engine_update(&self) -> Watch<EngineUpdateChanged> {
+        self.watch(|items| Subject::EngineUpdate { items })
     }
 
     /// Watches the files a session changed. Each change brings the whole list again, in pages, with `reset` on the first.

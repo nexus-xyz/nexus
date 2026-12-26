@@ -12,6 +12,7 @@ use std::time::Duration;
 use futures::channel::oneshot;
 use nexus_protocol::agents::{AgentsChanged, WatchAgentsArgs};
 use nexus_protocol::args::WatchSessionsArgs;
+use nexus_protocol::engine_update::EngineUpdateChanged;
 use nexus_protocol::envelope::{CallId, SubId};
 use nexus_protocol::hello::{Limits, ServerKind};
 use nexus_protocol::machines::MachinesChanged;
@@ -108,6 +109,9 @@ pub(crate) enum Subject {
     },
     SharedMemory {
         items: Items<SharedMemoryChanged>,
+    },
+    EngineUpdate {
+        items: Items<EngineUpdateChanged>,
     },
     Changes {
         args: WatchSessionChangesArgs,

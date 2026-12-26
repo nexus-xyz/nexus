@@ -115,6 +115,22 @@ impl Workbench {
         }
     }
 
+    /// Halts the session and every session above it, whose turns wait for its result ([`crate::signed_out`]).
+    pub(crate) fn halt_up(&self, thread_id: &str) -> crate::Result<()> {
+        let _admissions = self.trees();
+        let mut seen = HashSet::new();
+        let mut next = Some(thread_id.to_string());
+        while let Some(id) = next.take().filter(|id| seen.insert(id.clone())) {
+            if let Some(record) = self.reader().thread(&id)? {
+                if Halt::of(&record) != Some(Halt::Fault) {
+                    self.put_halt(&record, Some(Halt::Person))?;
+                }
+                next = record.summary.parent_thread_id;
+            }
+        }
+        Ok(())
+    }
+
     /// The cascade: with `halt`, the session is halted with it, and every session below it with
     /// no halt of its own as [`Halt::Parent`]; then each running one stops, the deepest first, and each still starting
     /// ends as stopped at once. It walks the rows, so it reaches sessions that are starting or not running, and it runs
@@ -303,6 +319,18 @@ impl Workbench {
             eprintln!("nexus-workbench: {thread_id}: {failed}");
         }
         error
+    }
+
+    /// An input Gateway sends to its session `thread_id` meets the session's halt: the halt goes, since that input is
+    /// cancelled in its place (`bot_turns`). Under the run's state lock, where Interrupt writes its halt. Returns
+    /// whether there was one.
+    pub(crate) fn take_halt(&self, thread_id: &str) -> crate::Result<bool> {
+        let live = self.live(thread_id);
+        let _state = live.as_ref().map(|live| live.state());
+        match self.reader().thread(thread_id)? {
+            Some(record) if record.halt.is_some() => self.put_halt(&record, None).map(|()| true),
+            _ => Ok(false),
+        }
     }
 
     /// The turn of the person's own message begins, under its run's state lock: the session's halt goes, so an

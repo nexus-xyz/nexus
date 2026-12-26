@@ -31,6 +31,9 @@ pub(super) struct Watched {
     pub(super) retry_at: Option<Duration>,
 }
 
+/// The waits for the engine's sign-in grow no more after this many tries: up to 4 s with the usual limits.
+const SIGN_IN_TRIES: u32 = 3;
+
 /// What a push means for its subscription.
 enum Then {
     GoOn,
@@ -194,6 +197,11 @@ impl Connection {
             let wait = retry_after(&error).unwrap_or(self.waits().base).min(LONGEST);
             return self.watch_later(key, Some(wait), now);
         }
+        if error.code == "engine_signed_out" {
+            // The engine does not know yet whose sessions it shows. It says nothing when it does, so ask often.
+            watched.tries = watched.tries.min(SIGN_IN_TRIES);
+            return self.watch_later(key, Some(self.waits().base), now);
+        }
         self.remove_watch(key, error);
     }
 
@@ -255,6 +263,7 @@ impl Subject {
             Subject::Schedules { .. } => ("watchSchedules", Map::new()),
             Subject::Agents { args, .. } => ("watchAgents", object(json!(args))),
             Subject::SharedMemory { .. } => ("watchSharedMemory", Map::new()),
+            Subject::EngineUpdate { .. } => ("watchEngineUpdate", Map::new()),
             Subject::Changes { args, .. } => ("watchSessionChanges", object(json!(args))),
             Subject::Terminals { session, .. } => ("watchTerminals", object(json!({"session": session}))),
             Subject::Terminal {
@@ -280,6 +289,7 @@ impl Subject {
             Subject::Schedules { items } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Agents { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::SharedMemory { items } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::EngineUpdate { items } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Changes { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Terminals { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Terminal { after, items, .. } => items.send(WatchItem::Started {
@@ -300,6 +310,7 @@ impl Subject {
             Subject::Schedules { items } => items.send(WatchItem::Ended(error)),
             Subject::Agents { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::SharedMemory { items } => items.send(WatchItem::Ended(error)),
+            Subject::EngineUpdate { items } => items.send(WatchItem::Ended(error)),
             Subject::Changes { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::Terminals { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::Terminal { items, .. } => items.send(WatchItem::Ended(error)),
@@ -339,6 +350,7 @@ impl Subject {
             Subject::Schedules { items } => list_push(items, "schedulesChanged", push, bytes),
             Subject::Agents { items, .. } => list_push(items, "agentsChanged", push, bytes),
             Subject::SharedMemory { items } => list_push(items, "sharedMemoryChanged", push, bytes),
+            Subject::EngineUpdate { items } => list_push(items, "engineUpdateChanged", push, bytes),
             Subject::Changes { items, .. } => list_push(items, "sessionChanges", push, bytes),
             Subject::Terminals { items, .. } => list_push(items, "terminalsChanged", push, bytes),
             Subject::Terminal { after, items, .. } => terminal_push(after, items, push, bytes),
@@ -357,6 +369,7 @@ impl Subject {
             Subject::Schedules { items } => items.behind(),
             Subject::Agents { items, .. } => items.behind(),
             Subject::SharedMemory { items } => items.behind(),
+            Subject::EngineUpdate { items } => items.behind(),
             Subject::Changes { items, .. } => items.behind(),
             Subject::Terminals { items, .. } => items.behind(),
             Subject::Terminal { items, .. } => items.behind(),

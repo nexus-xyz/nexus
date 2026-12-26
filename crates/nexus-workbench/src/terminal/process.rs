@@ -376,6 +376,8 @@ pub(super) fn start(
     std::thread::spawn(move || {
         let pid = child.process_id();
         let mut stopped = false;
+        #[cfg(unix)]
+        let shell = entry.info().interactive;
         loop {
             while let Ok(command) = commands.try_recv() {
                 match command {
@@ -437,7 +439,16 @@ pub(super) fn start(
                     entry.changed();
                     break;
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+                Ok(None) => {
+                    #[cfg(unix)]
+                    if shell {
+                        let leader = master
+                            .process_group_leader()
+                            .and_then(|group| u32::try_from(group).ok());
+                        entry.state().foreground = leader.is_some() && leader != pid;
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
             }
         }
     });

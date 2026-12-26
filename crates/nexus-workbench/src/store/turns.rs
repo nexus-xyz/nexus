@@ -21,6 +21,10 @@ const TURN_START: &str = "select seq from events
 const PERSON_MESSAGES: &str = "select seq from events
                  where thread_id = ?1 and json_extract(body, '$.kind') = 'user' and json_extract(body, '$.from') is null
                  order by seq desc";
+const PERSON_WROTE_SINCE: &str = "select seq, at, body from events
+                 where thread_id = ?1 and at >= ?2 and json_extract(body, '$.kind') = 'user'
+                   and json_extract(body, '$.from') is null
+                 order by seq";
 
 const FROM: &str = "select seq, at, body from events where thread_id = ?1 and seq > ?2 order by seq limit ?3";
 const TURN_MARK: &str = "select seq, at, body from events
@@ -92,6 +96,14 @@ impl Reader {
                 .map_err(sql)?
                 .collect::<std::result::Result<_, _>>()
                 .map_err(sql)
+        })
+    }
+
+    /// The messages the person sent the session from `at` on, oldest first.
+    pub(crate) fn person_wrote_since(&self, thread_id: &str, at: i64) -> Result<Vec<StoredEvent>> {
+        self.with(|db| {
+            let mut statement = db.prepare_cached(PERSON_WROTE_SINCE).map_err(sql)?;
+            read_events(&mut statement, params![thread_id, at], thread_id)
         })
     }
 

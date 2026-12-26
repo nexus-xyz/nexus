@@ -10,7 +10,7 @@ use nexus_client::bot_conversation::{Conversation, Turn};
 use nexus_client::bot_sessions::RunCard;
 use nexus_cloud::desktop::history::HistoryPage;
 
-use super::chat::{FOLLOW_EVERY, live};
+use super::chat::{FOLLOW_EVERY, RETRY_EVERY, live};
 use super::runs::{self, Found, LATE_READS, Next, READ_AT_OPEN, RunEvent, RunEvents, RunLog};
 use super::{Bots, BotsEvent, Call};
 
@@ -175,6 +175,12 @@ impl Bots {
                 return Next::Done;
             }
             Found::Failed if running => return Next::After(FOLLOW_EVERY),
+            // A failed read of turns that ended is tried again a few times: nothing reads them again once it gives up,
+            // and the chat would show those turns without the bot's answers.
+            Found::Failed if *late < LATE_READS => {
+                *late += 1;
+                return Next::After(RETRY_EVERY);
+            }
             Found::Failed => {
                 if *log == RunLog::Reading {
                     *log = RunLog::Failed;

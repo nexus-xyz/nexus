@@ -117,6 +117,25 @@ impl Client {
         }
     }
 
+    /// Whether the app may use the session's terminals. The shells that an update closed are open from here on.
+    async fn held_here(&self, session: &str) -> Answer<()> {
+        self.held(session).await?;
+        self.bring_back(session).await
+    }
+
+    async fn bring_back(&self, session: &str) -> Answer<()> {
+        let shells = self.server.shells.clone();
+        let Some(shells) = shells.filter(|shells| shells.may_come_back(session)) else {
+            return Ok(());
+        };
+        let session = session.to_owned();
+        self.on(move |workbench| {
+            shells.come_back(&session, || workbench.is_the_signed_ins(&session));
+            Ok(())
+        })
+        .await
+    }
+
     /// Runs `work` off the async threads: the store, a shell or a program can keep it waiting.
     async fn on<T: Send + 'static>(
         &self,
@@ -136,7 +155,7 @@ impl Client {
     pub(super) async fn terminals(&self, call: Call) -> Answer {
         self.has_terminals(&call.call)?;
         let ListTerminalsArgs { session, cursor, limit } = args::<ops::ListTerminals>(call.args)?;
-        self.held(&session).await?;
+        self.held_here(&session).await?;
         let shells = self.server.shells.clone();
         let page = read(self.workbench(), move |workbench| {
             let commands = workbench.session_commands(&session, cursor.as_deref(), limit);
@@ -159,7 +178,7 @@ impl Client {
     pub(super) async fn agent_inputs(&self, call: Call) -> Answer {
         self.has_terminals(&call.call)?;
         let ListAgentInputsArgs { session, terminal } = args::<ops::ListAgentInputs>(call.args)?;
-        self.held(&session).await?;
+        self.held_here(&session).await?;
         let place = self.place(&session, &terminal);
         let inputs = self.on(move |workbench| match place {
             Place::Shell(_) => Err(Refusal::State(
@@ -206,6 +225,8 @@ impl Client {
 
     /// The first page of the session's terminals, and nothing about the ones on other pages.
     async fn listed(&self, session: &str) -> Answer<Vec<Terminal>> {
+        // A watch on the list goes on while the person signs in.
+        self.bring_back(session).await?;
         let (session, shells) = (session.to_owned(), self.server.shells.clone());
         read(self.workbench(), move |workbench| {
             let (commands, _) = workbench.session_commands(&session, None, None).map_err(refused)?;
@@ -246,7 +267,7 @@ impl Client {
         match call.call.as_str() {
             name if name == ops::OpenTerminal::INFO.name => {
                 let args = args::<ops::OpenTerminal>(call.args)?;
-                self.held(&args.session).await?;
+                self.held_here(&args.session).await?;
                 let terminal = self.open(args).await?;
                 ok::<ops::OpenTerminal>(&TerminalAnswer { terminal })
             }
@@ -257,7 +278,7 @@ impl Client {
                     data,
                     ..
                 } = args::<ops::WriteTerminal>(call.args)?;
-                self.held(&session).await?;
+                self.held_here(&session).await?;
                 let wrong = |message: String| ErrorObject::new("invalid_request", message).with_param("data");
                 let keys = STANDARD
                     .decode(data)
@@ -282,7 +303,7 @@ impl Client {
                     rows,
                     ..
                 } = args::<ops::ResizeTerminal>(call.args)?;
-                self.held(&session).await?;
+                self.held_here(&session).await?;
                 let place = self.place(&session, &terminal);
                 self.on(move |workbench| match place {
                     Place::Shell(shells) => shells.resize_terminal(&session, &terminal, cols, rows),
@@ -293,13 +314,13 @@ impl Client {
             }
             name if name == ops::ChangeTerminal::INFO.name => {
                 let args = args::<ops::ChangeTerminal>(call.args)?;
-                self.held(&args.session).await?;
+                self.held_here(&args.session).await?;
                 let terminal = self.change(args).await?;
                 ok::<ops::ChangeTerminal>(&TerminalAnswer { terminal })
             }
             _ => {
                 let CloseTerminalArgs { session, terminal, .. } = args::<ops::CloseTerminal>(call.args)?;
-                self.held(&session).await?;
+                self.held_here(&session).await?;
                 match self.place(&session, &terminal) {
                     Place::Shell(shells) => {
                         self.on(move |_| shells.close_terminal(&session, &terminal)).await?;
@@ -340,7 +361,7 @@ pub(super) async fn watch_list(
         client.reachable()?;
         client.has_terminals(&call)?;
         let SessionArgs { session } = args::<ops::WatchTerminals>(given)?;
-        client.held(&session).await?;
+        client.held_here(&session).await?;
         let now = client.listed(&session).await?;
         Ok::<_, ErrorObject>((session, now))
     };
@@ -424,7 +445,7 @@ pub(super) async fn watch(
             terminal,
             after,
         } = args::<ops::WatchTerminal>(given)?;
-        client.held(&session).await?;
+        client.held_here(&session).await?;
         let follow = match client.place(&session, &terminal) {
             Place::Shell(shells) => shells.follow(&session, &terminal).map(Follow::Shell),
             Place::Command => client

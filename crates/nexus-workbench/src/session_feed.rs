@@ -151,6 +151,7 @@ impl SessionFeed {
                 queue: Some(self.waiting.said.clone()),
                 requests: Some(asks.requests),
                 actions: Some(asks.actions),
+                first_message: None,
             }));
         }
         if queue_moved {

@@ -490,9 +490,42 @@ fn tool(deadline: Option<std::time::Instant>) -> io::Result<SandboxTool> {
             return Ok(bwrap);
         }
     }
-    Err(sandbox_start_error(&format!(
-        "Bubblewrap could not start a sandbox with its own process namespace here. {INSTALL}"
-    )))
+    Err(sandbox_start_error(&nexus_workbench::agent_sandbox::system_fix()))
+}
+
+/// Whether an agent's own sandbox can start on this computer: alone, or `inside` the Nexus one, as Codex and Claude
+/// Code need it (with processes and a network of its own). It starts one, for the system's rules decide and no version
+/// says them. None: not known, for example without a bubblewrap of the system.
+pub fn own_sandbox_starts(inside: bool) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        let own = trusted_executables(BWRAP_PATHS.map(Path::new)).next()?;
+        let own_args = [
+            "--dev-bind",
+            "/",
+            "/",
+            "--unshare-pid",
+            "--unshare-net",
+            "--proc",
+            "/proc",
+            "--",
+        ];
+        let mut command = if inside {
+            let mut command = nexus_workbench::process::command(tool(None).ok()?);
+            command.args(policy::bwrap_args(&Plan::default())).arg("--").arg(own);
+            command
+        } else {
+            nexus_workbench::process::command(own)
+        };
+        command.args(own_args).args(["/bin/sh", "-c", ":"]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        nexus_workbench::process::stdout_before(command, deadline).map(|(status, _)| status.success())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = inside;
+        None
+    }
 }
 
 #[cfg(target_os = "linux")]

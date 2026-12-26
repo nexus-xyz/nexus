@@ -16,6 +16,8 @@ mod actions;
 mod actions_tests;
 #[cfg(test)]
 mod agent_accounts_tests;
+#[cfg(test)]
+mod agent_installs_tests;
 mod agent_work;
 #[cfg(test)]
 mod agent_work_tests;
@@ -25,6 +27,8 @@ mod agents_tests;
 #[cfg(test)]
 mod bare_machine;
 mod calls;
+#[cfg(test)]
+mod cloud_projects_tests;
 mod commands;
 #[cfg(test)]
 mod commands_tests;
@@ -36,6 +40,9 @@ mod custom_agents_tests;
 mod engine_settings;
 #[cfg(test)]
 mod engine_settings_tests;
+mod engine_update;
+#[cfg(test)]
+mod engine_update_tests;
 mod extras;
 #[cfg(test)]
 mod extras_tests;
@@ -52,6 +59,9 @@ mod mcp_servers_tests;
 mod own_sessions;
 #[cfg(all(test, target_os = "linux"))]
 mod own_sessions_tests;
+mod own_worktrees;
+#[cfg(test)]
+mod own_worktrees_tests;
 #[cfg(test)]
 mod played_folder;
 mod project_settings;
@@ -74,6 +84,7 @@ mod session_facts_tests;
 mod shared_memory;
 #[cfg(test)]
 mod shared_memory_tests;
+mod sign_in;
 #[cfg(test)]
 mod sign_in_tests;
 mod terminals;
@@ -86,6 +97,8 @@ mod ui_tests;
 mod watch;
 #[cfg(test)]
 mod watch_tests;
+#[cfg(all(test, windows))]
+mod windows_shells_tests;
 mod workspace;
 #[cfg(test)]
 mod workspace_tests;
@@ -216,6 +229,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::DeleteFile,
         Feature::RewindFiles,
         Feature::MessageDelivery,
+        Feature::QueueHeldBy,
     ];
     if server.local.as_ref().is_some_and(|host| host.pull_watch().is_some()) {
         features.push(Feature::PullRequestWatch);
@@ -290,14 +304,32 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     if engine_settings::offered(server, peer).is_some() {
         ours.features.push(Feature::EngineSettings);
     }
+    if server.links_projects() {
+        ours.features.extend([Feature::CloudProjects, Feature::CloudClones]);
+    }
+    if engine_update::offered(server, peer) {
+        ours.features.push(Feature::EngineUpdate);
+    }
     if mcp_servers::offered(server, peer).is_some() {
         ours.features.push(Feature::McpServers);
+    }
+    if own_worktrees::offered(server, peer) {
+        ours.features.push(Feature::OwnWorktrees);
+    }
+    if sign_in::offered(server, peer) {
+        ours.features.extend([Feature::KeepSignIn, Feature::SignOutStopsAgents]);
+    }
+    if sign_in::has_fixed_gateway(server, peer) {
+        ours.features.push(Feature::FixedGateway);
     }
     if agents::offered(server, peer) {
         ours.features.push(Feature::AgentAccounts);
     }
     if custom_agents::offered(server, peer) {
         ours.features.push(Feature::CustomAgents);
+    }
+    if agents::installs_offered(server, peer) {
+        ours.features.push(Feature::AgentInstalls);
     }
     if shared_memory::offered(server, peer) {
         ours.features.push(Feature::SharedMemory);
@@ -384,12 +416,16 @@ pub(crate) async fn serve<Si, St>(
             return;
         }
     };
-    if sink.send(text(&ServerFrame::Hello { hello: ours })).await.is_err() {
-        return;
-    }
+    // Before the answer: an app that has it is connected, so from then on an agent's calls are for it. A request that
+    // comes now waits in `requests`, and goes out after the hello.
     let (joined, mut requests) = server.hub.v2.joins(offers.clone());
     let _joined = joined;
     let _shows_reviews = custom_agents::joins(&server, peer, &offers);
+    let quiet = Duration::from_millis(limits.quiet_timeout_ms.into());
+    let welcomed = sink.send(text(&ServerFrame::Hello { hello: ours }));
+    if !matches!(tokio::time::timeout(quiet, welcomed).await, Ok(Ok(()))) {
+        return;
+    }
     let (outbox, mut waiting) = mpsc::channel::<Out>(OUTBOX);
     let mut watches = watch::Watches::new(limits.subscriptions);
     let mut lanes = commands::Lanes::default();
@@ -409,7 +445,6 @@ pub(crate) async fn serve<Si, St>(
     };
     let every = Duration::from_millis(limits.ping_interval_ms.into());
     let mut pings = tokio::time::interval_at(Instant::now() + every, every);
-    let quiet = Duration::from_millis(limits.quiet_timeout_ms.into());
     let silence = tokio::time::sleep(quiet);
     tokio::pin!(silence);
     loop {
@@ -462,7 +497,7 @@ pub(crate) async fn serve<Si, St>(
                                     turn.comes().await;
                                     let runs = client.running.starts(&call);
                                     let (id, relists) = (call.id, terminals::relists(&call));
-                                    let frame = answered(id, client.command(call).await);
+                                    let frame = answered(id, nexus_task::boxed(|| client.command(call)).await);
                                     let _ = outbox.send(Out::answer(frame)).await;
                                     drop(runs);
                                     if let Some(session) = relists {
@@ -478,7 +513,7 @@ pub(crate) async fn serve<Si, St>(
                                         false => client.holds_for_ui(&call),
                                     };
                                     let id = call.id;
-                                    let frame = answered(id, client.answer(call).await);
+                                    let frame = answered(id, nexus_task::boxed(|| client.answer(call)).await);
                                     let _ = outbox.send(Out::answer(frame)).await;
                                     drop(runs);
                                 });

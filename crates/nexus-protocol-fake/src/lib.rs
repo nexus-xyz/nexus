@@ -21,6 +21,7 @@
     reason = "a test fake that answers errors as often as values"
 )]
 
+mod agent_installs;
 mod agent_work;
 mod agents;
 mod calls;
@@ -29,12 +30,14 @@ mod computer;
 mod custom_agents;
 mod engine;
 mod engine_settings;
+mod engine_update;
 mod extras;
 mod git_setup;
 mod lists;
 mod machines;
 mod mcp_servers;
 mod own_computer;
+mod own_worktrees;
 mod project_settings;
 mod projects;
 mod pull_requests;
@@ -126,6 +129,8 @@ enum Follows {
     Schedules(Vec<Schedule>),
     /// The agents of the server.
     Agents,
+    /// What an update of the engine waits for, as it sent it last.
+    EngineUpdate(Value),
     /// The notes that agents share.
     Notes(shared_memory::Told),
     /// The rows a filter takes, and each row it sent last, by id.
@@ -197,6 +202,7 @@ pub struct FakeServer {
     memory: shared_memory::Memory,
     /// The sign-ins of agents so far.
     sign_ins: u32,
+    installs: u32,
     /// By the project's id.
     kept_projects: BTreeMap<String, project_settings::Kept>,
     /// By id.
@@ -274,6 +280,8 @@ impl FakeServer {
                 Feature::AgentWork,
                 Feature::SessionDetails,
                 Feature::ProjectSettings,
+                Feature::CloudProjects,
+                Feature::CloudClones,
                 Feature::NestedSessions,
                 Feature::PullRequests,
                 Feature::PullRequestWatch,
@@ -291,11 +299,17 @@ impl FakeServer {
                 Feature::Agents,
                 Feature::AgentAccounts,
                 Feature::CustomAgents,
+                Feature::AgentInstalls,
                 Feature::PlanAccount,
                 Feature::RewindFiles,
                 Feature::MessageDelivery,
                 Feature::SharedMemory,
                 Feature::StartNotes,
+                Feature::KeepSignIn,
+                Feature::OwnWorktrees,
+                Feature::QueueHeldBy,
+                Feature::SignOutStopsAgents,
+                Feature::EngineUpdate,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
@@ -377,6 +391,7 @@ impl FakeServer {
                 Follows::Account
                 | Follows::Machines
                 | Follows::Agents
+                | Follows::EngineUpdate(_)
                 | Follows::Notes(_)
                 | Follows::Projects(_)
                 | Follows::Schedules(_)
@@ -476,6 +491,7 @@ impl Target for FakeServer {
             let mut session = Session::new(row, workspace);
             session.tools.clone_from(&start.tools);
             session.not_included = start.not_included;
+            session.first_message.clone_from(&start.first_message);
             for open in &start.terminals {
                 let state = open.state.as_deref().unwrap_or("running");
                 let mut terminal = Terminal::new(&open.id, &open.kind, state, (80, 24), &at);

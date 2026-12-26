@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::{GitCall, TopPanel};
 use crate::code::{CodeProject, Status};
+use crate::side::commit_pick::Outgoing;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::overlay::OverlaySlot;
 use crate::workspace::runs::Runs;
@@ -154,17 +155,55 @@ fn a_cloud_sessions_commit_and_push_runs_on_the_machine(cx: &mut TestAppContext)
     let commit = GitCall::Commit {
         message: "Fix the meter".into(),
         push: true,
+        files: Some(vec!["meter.rs".into()]),
     };
     workspace.update(cx, |workspace, cx| workspace.git_write(commit, cx));
     cx.run_until_parked();
     assert_eq!(machine.sent().last(), Some(&"wb_commit"));
     assert_eq!(
         machine.args("wb_commit"),
-        json!({ "threadId": ID, "repo": null, "message": "Fix the meter", "push": true })
+        json!({ "threadId": ID, "repo": null, "message": "Fix the meter", "push": true, "files": ["meter.rs"] })
     );
     assert_eq!(
         shown(&workspace, cx),
         (Some(0), None),
         "the panel shows the folder after the commit"
+    );
+}
+
+/// The machine's changes cannot be read in this fixture, so a commit would take every changed file.
+#[gpui_kit::test]
+fn a_commit_that_takes_more_than_the_form_said_waits_for_a_second_press(cx: &mut TestAppContext) {
+    let machine = Machine::default();
+    let (workspace, cx) = fixture(cx, &machine);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_git_panel(ID, cx);
+        workspace.open_commit_form(true, window, cx);
+    });
+    cx.run_until_parked();
+    let message = workspace.update(cx, |workspace, _| match workspace.overlay.code_top_mut() {
+        Some(TopPanel::Git(panel)) => {
+            let form = panel.commit.as_mut().expect("the form is open");
+            assert!(matches!(form.outgoing, Some(Outgoing::Unknown(_))), "the form says so");
+            form.outgoing = Some(Outgoing::Own);
+            form.message.clone()
+        }
+        _ => panic!("the panel is closed"),
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        message.update(cx, |state, cx| state.set_value("Fix the meter", window, cx));
+        workspace.submit_commit(cx);
+    });
+    cx.run_until_parked();
+    assert!(!machine.sent().contains(&"wb_commit"), "nothing went out");
+    assert_eq!(shown(&workspace, cx).1.as_deref(), Some(super::FILES_CHANGED));
+
+    workspace.update(cx, |workspace, cx| workspace.submit_commit(cx));
+    cx.run_until_parked();
+    assert_eq!(machine.args("wb_commit")["message"], "Fix the meter");
+    assert_eq!(
+        shown(&workspace, cx),
+        (Some(0), None),
+        "committed, with no problem left"
     );
 }

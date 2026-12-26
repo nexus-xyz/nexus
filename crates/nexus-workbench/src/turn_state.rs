@@ -110,7 +110,7 @@ impl Facts {
             paused: state.paused,
             settling: state.settling_turn,
             releasing: state.releasing,
-            release_queued: state.release_queued,
+            release_queued: state.line.release_queued,
             cut_short: state.cut_short,
             anything_in_line: !state.unsent.is_empty(),
             interrupt_for_first: state
