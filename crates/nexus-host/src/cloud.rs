@@ -40,8 +40,9 @@
 //! project. Missing (an older Gateway), the repositories go side by side in the home folder.
 //!
 //! Start timing. The host also tells Gateway when the clone is done (`POST /v1/cloud/machines/{machineId}/clone-done`,
-//! not for a saved copy) and when an agent first acts on a thread (`POST .../first-action`), each with no body and
-//! the machine's own Nexus token. Gateway only measures with them. An older Gateway answers 404, which is ignored.
+//! not for a saved copy) and when an agent first acts on a thread (`POST .../first-action`), each with the machine's
+//! own Nexus token. The second has the time that each part of the start took: `{ "stepsMs": { "asked", "prepared",
+//! "agentReady", "firstAction" } }`. Gateway only measures with them. An older Gateway answers 404, which is ignored.
 //!
 //! The grant is no credential by itself: Gateway sealed it for this machine, and it works only with the machine's
 //! own Nexus token. The token is kept in memory only, and never written or printed.
@@ -52,11 +53,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use nexus_client::Client;
 use nexus_workbench::cloud_setup::{Checkout, Sibling, TokenError, TokenSource};
+use nexus_workbench::first_action::StartTimes;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -424,6 +426,10 @@ pub async fn begin_setup(
     if file.plan_login {
         keep_memory_private();
     }
+    #[cfg(target_os = "linux")]
+    if let Ok(Err(why)) = nexus_task::spawn_blocking(nexus_workbench::setup_user::without_services).await {
+        eprintln!("nexus-host: the setup's user may still have services of its own: {why}");
+    }
     let Some(mut repos) = file.setup.as_ref().and_then(SetupFile::repositories) else {
         return;
     };
@@ -533,7 +539,7 @@ impl TokenSource for GatewayToken {
 
     fn clone_done(&self) -> BoxFuture<'static, ()> {
         let sources = self.sources.clone();
-        Box::pin(async move { report_step(&sources, Step::Clone).await })
+        Box::pin(async move { report_step(&sources, Step::Clone, json!({})).await })
     }
 
     fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
@@ -577,7 +583,7 @@ impl TokenSource for GatewayToken {
 /// Tells Gateway a step of this machine's start (`clone-done`, `first-action`), to time it. Best effort: a machine
 /// with no `cloud.json` or Nexus key says nothing, an older Gateway answers 404 and that is no error, and any other
 /// failure is only logged. The calls hold no grant and no credential beyond the machine's own Nexus token.
-async fn report_step(sources: &Sources, step: Step) {
+async fn report_step(sources: &Sources, step: Step, body: Value) {
     let Some(file) = CloudFile::load(&sources.cloud) else {
         return;
     };
@@ -598,15 +604,12 @@ async fn report_step(sources: &Sources, step: Step) {
     let sent = match step {
         Step::Clone => {
             client
-                .post(&format!("/v1/cloud/machines/{}/clone-done", file.machine_id), json!({}))
+                .post(&format!("/v1/cloud/machines/{}/clone-done", file.machine_id), body)
                 .await
         }
         Step::FirstAction => {
             client
-                .post(
-                    &format!("/v1/cloud/machines/{}/first-action", file.machine_id),
-                    json!({}),
-                )
+                .post(&format!("/v1/cloud/machines/{}/first-action", file.machine_id), body)
                 .await
         }
     };
@@ -632,9 +635,26 @@ impl Step {
     }
 }
 
-/// Tells Gateway an agent did its first action on a thread of this machine ([`report_step`]).
-pub async fn first_action(sources: Sources) {
-    report_step(&sources, Step::FirstAction).await;
+/// Tells Gateway an agent did its first action on a thread of this machine ([`report_step`]). `up` is when this host
+/// began.
+pub async fn first_action(sources: Sources, up: Instant, times: Option<StartTimes>) {
+    let body = times.map_or_else(|| json!({}), |times| start_body(up, times));
+    report_step(&sources, Step::FirstAction, body).await;
+}
+
+/// The parts of a start on this machine, in milliseconds, each from the end of the one before it. The first counts from
+/// this host's own start. Only times: nothing of the session.
+fn start_body(up: Instant, times: StartTimes) -> Value {
+    let ms = |took: Duration| u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+    let mut steps = json!({
+        "asked": ms(times.asked.saturating_duration_since(up)),
+        "prepared": ms(times.prepared),
+        "firstAction": ms(times.first_action),
+    });
+    if let Some(ready) = times.agent_ready {
+        steps["agentReady"] = json!(ms(ready));
+    }
+    json!({ "stepsMs": steps })
 }
 
 /// Gateway's refusal: a 403 or 404 means the grant is not good any more, so the app clones instead; anything else is
@@ -652,6 +672,29 @@ fn token_error(error: nexus_client::Error) -> TokenError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_starts_report_has_each_part_in_milliseconds() {
+        let up = Instant::now();
+        let times = StartTimes {
+            asked: up + Duration::from_millis(1500),
+            prepared: Duration::from_millis(700),
+            agent_ready: Some(Duration::from_secs(30)),
+            first_action: Duration::from_millis(1300),
+        };
+        assert_eq!(
+            start_body(up, times),
+            json!({"stepsMs": {"asked": 1500, "prepared": 700, "agentReady": 30000, "firstAction": 1300}})
+        );
+        let silent = StartTimes {
+            agent_ready: None,
+            ..times
+        };
+        assert_eq!(
+            start_body(up, silent),
+            json!({"stepsMs": {"asked": 1500, "prepared": 700, "firstAction": 1300}})
+        );
+    }
 
     #[test]
     fn reads_the_oom_kill_count_from_either_file() {

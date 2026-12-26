@@ -191,7 +191,7 @@ impl Saved {
             "sizeBytes": if ready { json!(1024) } else { Value::Null },
             "sourceSandboxId": self.source,
             "type": self.size,
-            "createdAt": format!("2026-11-04T00:00:{:02}Z", self.seq % 60),
+            "createdAt": format!("2026-11-04T{:02}:{:02}:{:02}Z", self.seq / 3600 % 24, self.seq / 60 % 60, self.seq % 60),
             "seq": self.seq,
         })
     }

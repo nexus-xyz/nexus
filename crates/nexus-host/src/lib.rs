@@ -854,8 +854,9 @@ pub async fn serve_locked(
             vmstat: cloud::VMSTAT.into(),
         };
         let runtime = tokio::runtime::Handle::current();
-        workbench.set_first_action(Arc::new(move |_thread: &str| {
-            runtime.spawn_boxed(cloud::first_action(sources.clone()));
+        let up = std::time::Instant::now();
+        workbench.set_first_action(Arc::new(move |_thread: &str, times| {
+            runtime.spawn_boxed(cloud::first_action(sources.clone(), up, times));
         }));
     }
 

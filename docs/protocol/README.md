@@ -1020,6 +1020,10 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
 - `getSessionConnection` asks the agent's process. `connection` has the fields of the `connection` event.
 - `stopSessionSetup` ends the project's setup script, and the first message goes to the agent. Without a script that runs,
   it does nothing.
+- On a cloud machine, the setup script starts again from the beginning when the engine stops in the middle of it. The
+  first run ends before the second one begins. Write a script that a second run does not harm.
+  When the first run left a git folder that is not like a clone's, the project moves whole to `~/set-aside`, and the
+  setup fails and says so. Then Try again clones the project anew.
 - `restoreSessionFiles` puts the files back as they were at the end of the turn `after`, and the agent forgets the later
   turns. It is refused while the agent works. With `dryRun: true` it only says what would happen.
   - A new file goes when the session's events show that the agent made it, and it is still as the agent left it.

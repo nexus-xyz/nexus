@@ -708,6 +708,54 @@ async fn a_message_sent_again_with_its_id_reaches_the_agent_once() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
+/// The first action of a new session is told with the time of each part of its start, and only once.
+#[tokio::test]
+async fn a_new_sessions_first_action_is_told_with_its_start_times() {
+    let s = setup("start-times");
+    let asked_after = std::time::Instant::now();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let heard = told.clone();
+    s.api.workbench().set_first_action(Arc::new(move |thread: &str, times| {
+        heard
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((thread.to_string(), times));
+    }));
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let created = call(
+        &s.api,
+        "wb_thread_create",
+        json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "Hello", "images": [], "worktree": null
+        }),
+    )
+    .await;
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s.api, &id, |events| turn_ends(events).len() == 1).await;
+    call(
+        &s.api,
+        "wb_send",
+        json!({ "threadId": id, "text": "Go on", "images": [] }),
+    )
+    .await;
+    wait_for(&s.api, &id, |events| turn_ends(events).len() == 2).await;
+
+    let told = told.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let [(thread, Some(times))] = told.as_slice() else {
+        panic!("one first action with its times: {told:?}");
+    };
+    assert_eq!(thread, &id);
+    let ready = times.agent_ready.expect("the agent said that it is ready");
+    let whole = times.prepared + ready + times.first_action;
+    assert!(
+        times.asked >= asked_after && times.asked + whole <= std::time::Instant::now(),
+        "{times:?}"
+    );
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
 /// Nexus and an app that tell the agent the same news use one key, and the agent hears it once.
 #[tokio::test]
 async fn a_queued_message_and_an_apps_message_with_one_key_are_one() {
