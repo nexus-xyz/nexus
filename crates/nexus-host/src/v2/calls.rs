@@ -96,14 +96,20 @@ impl Client {
         self.server.signed_out()
     }
 
-    /// `answer` to a call that began while the service was signed out, or not (`began_signed_out`). A signed-out service
-    /// cannot tell a session of an organization from one that does not exist, so it says that of both.
-    pub(super) fn as_known<T>(&self, began_signed_out: bool, answer: Answer<T>) -> Answer<T> {
+    /// [`crate::server::Server::cannot_tell`].
+    pub(super) fn cannot_tell(&self) -> bool {
+        self.server.cannot_tell()
+    }
+
+    /// `answer` to a call that began while the service could not tell which sessions it has, or could (`began_so`). It
+    /// says that of a session that it does not show and of one that does not exist.
+    pub(super) fn as_known<T>(&self, began_so: bool, answer: Answer<T>) -> Answer<T> {
         answer.map_err(|error| {
-            if error.code != "session_not_found" || !(began_signed_out || self.signed_out()) {
+            if error.code != "session_not_found" || !(began_so || self.cannot_tell()) {
                 return error;
             }
-            let message = "This Nexus host has no sign-in now, so it cannot tell whether it has this session.";
+            let message = "This Nexus host does not know now whose sessions it shows, so it cannot tell whether it has \
+                           this session.";
             ErrorObject::new("engine_signed_out", message).with_param("session")
         })
     }
@@ -122,9 +128,9 @@ impl Client {
     pub(super) async fn answer(&self, call: Call) -> Answer {
         self.knows_whose(&call.call).await;
         self.reachable()?;
-        let signed_out = self.signed_out();
+        let began_so = self.cannot_tell();
         let answer = nexus_task::boxed(|| self.read_call(call)).await;
-        self.as_known(signed_out, answer)
+        self.as_known(began_so, answer)
     }
 
     async fn read_call(&self, call: Call) -> Answer {
@@ -220,12 +226,18 @@ impl Client {
     async fn sessions(&self, args: ListSessionsArgs) -> Answer<ListSessionsAnswer> {
         let (place, own) = (self.place.clone(), self.own_sessions());
         read(self.workbench(), move |workbench| {
+            // Before the rows: a name that arrives between the two gives a list that is whole, and one more read.
+            let person_unknown = workbench.person_unknown();
             let own = own.rows(workbench, None, &args.filter, &place)?;
             let page = workbench.session_rows(&args, &place, own).map_err(failed)?;
             let (rows, next) = page.ok_or_else(|| {
                 ErrorObject::new("invalid_request", "cursor is not the next of a page.").with_param("cursor")
             })?;
-            Ok(ListSessionsAnswer { rows, next })
+            Ok(ListSessionsAnswer {
+                rows,
+                next,
+                person_unknown,
+            })
         })
         .await
     }

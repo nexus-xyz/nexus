@@ -252,8 +252,10 @@ impl SessionPush {
 }
 
 /// `sessionsChanged`: the first pushes carry `reset` and the whole list, in pages, with `more` until the last page.
-/// Later pushes carry `rows` to add or replace and `removed` ids.
+/// Later pushes carry `rows` to add or replace and `removed` ids. A removed session is not in this list now. That is no
+/// proof that it was deleted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionsChanged {
     #[serde(default)]
     pub reset: bool,
@@ -263,6 +265,10 @@ pub struct SessionsChanged {
     pub rows: Vec<SessionRow>,
     #[serde(default)]
     pub removed: Vec<String>,
+    /// The server has a sign-in and does not know yet whose it is, so sessions of that person can be missing.
+    /// Each push says it anew. Only from a server with the `sessionsByPerson` feature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person_unknown: bool,
 }
 
 /// `accountChanged`: organizations and projects, in the same way as `sessionsChanged`.

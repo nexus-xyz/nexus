@@ -141,7 +141,12 @@ struct Fake(u16);
 impl Launch for Fake {
     fn launch(&self, _profile: PathBuf) -> BoxFuture<'static, Result<Launched, String>> {
         let url = format!("ws://127.0.0.1:{}/devtools/browser/fake", self.0);
-        Box::pin(async move { Ok(Launched { url, process: None }) })
+        Box::pin(async move {
+            Ok(Launched {
+                devtools: super::devtools::Devtools::connect(&url).await?,
+                process: None,
+            })
+        })
     }
 }
 
@@ -559,11 +564,62 @@ fn the_browser_is_found_in_the_image_and_its_port_read() {
     }
     let flags = super::launch::arguments(std::path::Path::new("/tmp/p"));
     assert!(flags.contains(&"--headless=new".to_string()));
-    assert!(flags.contains(&"--remote-debugging-address=127.0.0.1".to_string()));
+    #[cfg(unix)]
+    assert!(
+        !flags.iter().any(|flag| flag.contains("remote-debugging-port")),
+        "no port that another user of the machine can reach"
+    );
     assert!(
         !flags.iter().any(|flag| flag.contains("no-sandbox")),
         "the sandbox stays on"
     );
+}
+
+/// A stand-in for Chromium: it answers each call on the pipes Chromium uses, and stops when they close.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_browser_is_reached_over_its_pipes() {
+    let home = tempfile::tempdir().expect("a folder");
+    let program = home.path().join("chrome");
+    nexus_workbench::process::write_fake_script(
+        &program,
+        r#"#!/usr/bin/env python3
+import json, os
+rest = b""
+while True:
+    part = os.read(3, 65536)
+    if not part:
+        break
+    rest += part
+    while b"\0" in rest:
+        call, rest = rest.split(b"\0", 1)
+        call = json.loads(call)
+        os.write(4, json.dumps({"method": "Seen", "params": call["method"]}).encode() + b"\0")
+        result = {"text": "\u00e9" * 200000}
+        reply = json.dumps({"id": call["id"], "result": result}).encode() + b"\0"
+        while reply:
+            reply = reply[os.write(4, reply):]
+"#,
+    );
+    let mut command = super::launch::command(&program, home.path());
+    let mut process = command.kill_on_drop(true).spawn().expect("a process");
+    let devtools = super::launch::ready(&mut process, home.path()).await.expect("ready");
+    let mut events = devtools.events();
+    let result = devtools.call(None, "Page.enable", json!({})).await.expect("an answer");
+    assert_eq!(result["text"].as_str().map(|text| text.chars().count()), Some(200_000));
+    assert_eq!(events.recv().await.expect("an event")["params"], "Page.enable");
+    drop(devtools);
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(10), process.wait()).await;
+    assert!(ended.is_ok(), "the browser outlives its connection");
+
+    // One that stops before it answers is no browser, and says so at once.
+    nexus_workbench::process::write_fake_script(&program, "#!/bin/sh\nexit 6\n");
+    let mut process = super::launch::command(&program, home.path())
+        .spawn()
+        .expect("a process");
+    let started = std::time::Instant::now();
+    assert!(super::launch::ready(&mut process, home.path()).await.is_none());
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
 
 #[cfg(unix)]

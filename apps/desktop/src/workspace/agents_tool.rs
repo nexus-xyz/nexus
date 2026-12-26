@@ -373,6 +373,7 @@ impl Workspace {
             });
         let request_id = id.clone();
         let outside = self.outside_children(&id);
+        let sign_in = self.gateway.signed_in_as();
         let read = cx.background_spawn(async move {
             let read = async {
                 let (new, summaries) = if let Some((events, threads)) = reads {
@@ -383,7 +384,7 @@ impl Workspace {
                     (new, summaries)
                 } else {
                     let store = crate::code::CodeStore::open(scope)?.ok_or("No session store on this computer.")?;
-                    store.reader().agent_tree_events(&request_id, after)?
+                    store.seen_by(sign_in).reader().agent_tree_events(&request_id, after)?
                 };
                 let summary = summaries.iter().find(|summary| summary.id == request_id).cloned();
                 compaction.push(&new);

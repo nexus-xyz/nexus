@@ -135,7 +135,7 @@ impl Workbench {
             };
             if !self.live(thread_id).is_some_and(|current| Arc::ptr_eq(&current, &live))
                 || !live.state().can_send_input()
-                || !self.in_scope(&scope)
+                || !self.in_org(&scope)
             {
                 return Err("The agent process changed.".into());
             }
@@ -154,7 +154,7 @@ impl Workbench {
         {
             return Err("The agent process started.".into());
         }
-        if !self.in_scope(&scope) || self.blocking_skill_spawn(&target).await? != Some((kind, spawn)) {
+        if !self.in_org(&scope) || self.blocking_skill_spawn(&target).await? != Some((kind, spawn)) {
             return Err("The agent's launch settings changed.".into());
         }
         Ok(result)

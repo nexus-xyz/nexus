@@ -262,7 +262,7 @@ impl Workbench {
         let running = self.inner.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let messages = running
             .get(thread_id)
-            .filter(|run| run.scope == record.scope)
+            .filter(|run| run.scope.scope() == record.scope.scope())
             .map(|run| {
                 run.partial
                     .lock()
