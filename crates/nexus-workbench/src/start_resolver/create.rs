@@ -157,6 +157,8 @@ impl Api {
                     permission_mode: start.mode.value.clone().unwrap_or_default(),
                     effort: start.effort.value.clone(),
                     fast: None,
+                    owner: None,
+                    message_id: None,
                     via: via.as_str().into(),
                     provider,
                     text: intent.text,

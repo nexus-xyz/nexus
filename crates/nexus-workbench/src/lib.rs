@@ -50,6 +50,7 @@ pub use nexus_session_types::cite;
 pub mod claude;
 pub mod claude_transcripts;
 pub mod claude_trust;
+pub mod gateway_owned;
 pub use nexus_local_agents::claude_models;
 pub mod cleanup;
 pub mod cli_log;
@@ -1726,6 +1727,8 @@ impl Live {
 struct Inner {
     #[cfg(all(test, unix))]
     close_launch_stderr: std::sync::atomic::AtomicBool,
+    /// The sessions Gateway owns, for the per-call check ([`gateway_owned`]).
+    gateway: gateway_owned::Owned,
     session_sync: tokio::sync::Mutex<session_sync::Coordinator>,
     session_sync_threads: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     session_sync_stop: watch::Sender<bool>,
@@ -2610,6 +2613,7 @@ impl Workbench {
         agent_models: Option<Arc<agent_models::Cache>>,
     ) -> Result<Workbench> {
         let reader = store.reader();
+        let gateway = gateway_owned::Owned::load(&store)?;
         let store = Arc::new(Mutex::new(store));
         let terminals = if owner {
             terminal::Terminals::with_store(store.clone())?
@@ -2621,6 +2625,7 @@ impl Workbench {
             inner: Arc::new(Inner {
                 #[cfg(all(test, unix))]
                 close_launch_stderr: std::sync::atomic::AtomicBool::new(false),
+                gateway,
                 session_sync: tokio::sync::Mutex::new(session_sync::Coordinator::default()),
                 session_sync_threads: Mutex::new(HashMap::new()),
                 session_sync_stop: watch::channel(false).0,
@@ -4692,6 +4697,7 @@ impl Workbench {
         let _gate = gate.lock().await;
         self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted, None);
         self.store().delete_thread(thread_id)?;
+        self.forget_gateway_owner(thread_id);
         self.inner
             .host
             .moved(session_feed::Moved::Session(thread_id.to_owned()));
@@ -5560,6 +5566,23 @@ impl Workbench {
             kept,
             after_setup,
         } = context;
+        // A bot's conversation (`gateway_owned`): only Gateway starts its turns, and each input is a turn of its own.
+        let gateway = self.gateway_owned(thread_id);
+        if gateway {
+            self.admit_send(creating, by_nexus.is_some())?;
+        }
+        let queued = queued || gateway;
+        let first_input = creating.then(|| self.take_first_input(thread_id)).flatten();
+        let message_id = message_id.or(first_input.as_deref());
+        // Nexus's notices since the last input go to the agent with this one, not as the person's words.
+        let with_notices = gateway
+            .then(|| self.take_held_notices(thread_id))
+            .flatten()
+            .map(|notices| match context {
+                "" => notices,
+                context => format!("{context}\n\n{notices}"),
+            });
+        let context = with_notices.as_deref().unwrap_or(context);
         let _update_activity = UpdateActivity::begin(self)?;
         let text = text.trim_end();
         if text.trim().is_empty() && images.is_empty() {
@@ -6297,6 +6320,13 @@ impl Workbench {
     ) -> Result<()> {
         let text = text.trim_end();
         if text.trim().is_empty() {
+            return Ok(());
+        }
+        // A bot's conversation turns only on Gateway's inputs: the notice waits for the next one (`gateway_owned`).
+        if self.gateway_owned(thread_id) {
+            let row = row.map_or_else(|| WbEvent::notice(text.to_string()), |row| row.notice(text));
+            self.append(thread_id, row)?;
+            self.hold_notice(thread_id, text);
             return Ok(());
         }
         let live = self
@@ -9381,6 +9411,7 @@ impl Workbench {
     /// The person's messages behind the turn wait until the person goes on (`kept_line`). A message sent after the
     /// Interrupt goes on: it runs once the turn has ended, and its turn lifts the halt as it begins.
     pub fn interrupt(&self, thread_id: &str) -> Result<()> {
+        self.admit_control(thread_id)?;
         // The turn is interrupted whether or not the halt could be saved; that error is said after.
         let halted = self.halt_for_interrupt(thread_id);
         let kept = self.keep_line(thread_id);
@@ -9555,6 +9586,7 @@ impl Workbench {
     /// process it reaches stopped, its own at least, and is said after. Idle, Move, Restart and Quit stop a process
     /// without this.
     pub fn stop(&self, thread_id: &str) -> Result<()> {
+        self.admit_control(thread_id)?;
         let kept = self.keep_line(thread_id);
         let stopped = self.stop_tree(thread_id, Some(linked::Halt::Person));
         // Each halt shows on its session's chip: one that was not running changes no status, so nothing else shows it.
@@ -9716,6 +9748,7 @@ impl Workbench {
     }
 
     fn update_inner(&self, thread_id: &str, patch: ThreadPatch, archiver: Option<&str>) -> Result<UpdatedThread> {
+        self.admit_control(thread_id)?;
         let mut patch = patch;
         let before = self.record(thread_id)?.summary;
         if let Some(model) = &patch.model
