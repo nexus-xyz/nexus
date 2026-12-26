@@ -71,6 +71,10 @@ esac"#
         &bin.join("curl"),
         "case \"$*\" in *astral.sh*) echo 'mkdir -p \"$UV_UNMANAGED_INSTALL\"; printf \"#!/bin/sh\\necho uv 0.13.7\\n\" > \"$UV_UNMANAGED_INSTALL/uv\"; chmod 755 \"$UV_UNMANAGED_INSTALL/uv\"' ;; *) exec /usr/bin/curl \"$@\" ;; esac",
     );
+    // Never this computer's own units or journal.
+    script(&bin.join("systemctl"), "echo 42; echo 0");
+    script(&bin.join("journalctl"), "echo 'watching the home'");
+    host_answers(&home);
     let fake = FakeBoat::start(Config {
         ready_after: Duration::from_millis(100),
         stop_after: Duration::from_millis(100),
@@ -86,6 +90,15 @@ esac"#
     .await
     .unwrap_or_else(|e| panic!("{e}"));
     (fake, home)
+}
+
+/// A stand-in for the running host on a machine started from the image: the socket a push asks, open in `home`.
+fn host_answers(home: &Path) -> tokio::task::JoinHandle<()> {
+    let run = home.join(".nexus/host/run");
+    std::fs::create_dir_all(&run).unwrap_or_else(|e| panic!("{e}"));
+    let _ = std::fs::remove_file(run.join("git.sock"));
+    let listener = tokio::net::UnixListener::bind(run.join("git.sock")).unwrap_or_else(|e| panic!("{e}"));
+    tokio::spawn(async move { while listener.accept().await.is_ok() {} })
 }
 
 /// The nexus-host the build installs: a script that says its version, gzipped as the release file is.
@@ -131,6 +144,8 @@ async fn build_with(fake: &FakeBoat, host: &Path, version: &str, more: &[(&str, 
         .env("IMAGE_HOST_VERSION", version)
         .env("CLOUD_IMAGE_POLL_S", "0.2")
         .env("CLOUD_IMAGE_TIMEOUT_S", "60")
+        .env("CHECK_SECONDS", "3")
+        .env("CHECK_EVERY_S", "0.1")
         .env("NEXUS_CLI_URL", format!("file://{}", cli.display()))
         .env("NEXUS_CLI_SHA256", sha)
         .envs(more.iter().copied())
@@ -331,7 +346,7 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
         );
     }
     let ids = builders(&fake);
-    assert_eq!(ids.len(), 4, "one builder per run, each deleted");
+    assert_eq!(ids.len(), 8, "a builder and a checked machine per run, each deleted");
     assert!(ids.iter().all(|id| fake.state(id).is_none()));
 
     // A new machine can start from the alias; an unknown image is boat's 404.
@@ -386,6 +401,36 @@ async fn a_secret_on_the_builder_stops_the_build_saves_nothing_and_still_deletes
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_image_whose_host_does_not_answer_never_becomes_the_one_new_machines_start_from() {
+    let dir = Scratch::new("image-check");
+    let (fake, home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let good = build(&fake, &host, "0.1.0-internal.1").await;
+    assert!(good.status.success(), "{}", text(&good));
+    assert!(text(&good).contains("socket=yes"), "{}", text(&good));
+    let alias = |calls: &[nexus_cloud::fake::Call]| {
+        calls
+            .iter()
+            .filter(|c| c.path == "/saved-snapshots" && c.body["name"] == json!("nexus-cloud"))
+            .count()
+    };
+    assert_eq!(alias(&fake.calls()), 1);
+
+    // As after boat replaced the home folder under a running host: the socket is gone from its path.
+    std::fs::remove_file(home.join(".nexus/host/run/git.sock")).unwrap_or_else(|e| panic!("{e}"));
+    let bad = build(&fake, &host, "0.2.0").await;
+    let said = text(&bad);
+    assert!(!bad.status.success(), "{said}");
+    assert!(said.contains("socket=no"), "{said}");
+    assert!(said.contains("nexus-cloud was not changed"), "{said}");
+    assert_eq!(alias(&fake.calls()), 1, "the name still means the good image");
+    let ids = builders(&fake);
+    assert_eq!(ids.len(), 4, "every machine is deleted, also after a failed check");
+    assert!(ids.iter().all(|id| fake.state(id).is_none()));
+    assert!(!said.contains("boat_fake"), "the key is in the log");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_binary_that_names_the_token_prefix_is_not_a_secret() {
     // nexus-host and the Nexus CLI hold the text `sk-ant-oat` in their own strings (a hint and a schema pattern). The
     // check reads text files only, so the image still saves (the 2026-11-30 nightly failed here).
@@ -418,7 +463,7 @@ async fn a_new_internal_build_of_the_same_release_does_not_rebuild_the_image() {
     let creates = fake
         .calls()
         .iter()
-        .filter(|c| c.method == "POST" && c.path == "/sandboxes")
+        .filter(|c| c.method == "POST" && c.path == "/sandboxes" && c.body["from"].is_null())
         .count();
     assert_eq!(creates, 1, "no second builder");
 }
@@ -441,7 +486,7 @@ fn logging_curl(dir: &Path) -> (String, PathBuf) {
 fn sandbox_creates(fake: &FakeBoat) -> usize {
     fake.calls()
         .iter()
-        .filter(|c| c.method == "POST" && c.path == "/sandboxes")
+        .filter(|c| c.method == "POST" && c.path == "/sandboxes" && c.body["from"].is_null())
         .count()
 }
 
@@ -852,7 +897,7 @@ async fn nothing_is_built_when_no_input_changed_unless_forced() {
     let creates = |fake: &FakeBoat| {
         fake.calls()
             .iter()
-            .filter(|c| c.method == "POST" && c.path == "/sandboxes")
+            .filter(|c| c.method == "POST" && c.path == "/sandboxes" && c.body["from"].is_null())
             .count()
     };
     let first = build(&fake, &host, "0.1.0-internal.1").await;
