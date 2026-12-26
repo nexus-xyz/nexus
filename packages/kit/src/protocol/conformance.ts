@@ -30,6 +30,8 @@ export interface SetupSession {
   tools?: SetupTool[];
   /** Remote control does not include it: it stays on its computer. */
   notIncluded?: boolean;
+  /** The message it starts with. A server tells it until the session has an event. */
+  firstMessage?: JsonObject;
 }
 
 /** A tool the session's agent has, and the app features it needs. */
@@ -72,6 +74,12 @@ export interface SetupTerminal {
   agentInputs?: string[];
 }
 
+/** A schedule and its prompt. */
+export interface SetupSchedule {
+  schedule: JsonObject;
+  prompt: string;
+}
+
 export interface Setup {
   token?: string;
   tokenExpiresMs?: number;
@@ -83,6 +91,14 @@ export interface Setup {
   orgs?: JsonObject[];
   /** The projects the person can see. */
   projects?: JsonObject[];
+  /** The person's cloud machines. */
+  machines?: JsonObject[];
+  /** The schedules of the engine's computer, for a fake: a real engine makes its own. */
+  schedules?: SetupSchedule[];
+  /** The agents of the server. */
+  agents?: JsonObject[];
+  /** The notes that agents saved on the computer, oldest first. Absent: shared memory was never on. */
+  notes?: { text: string; place: JsonObject }[];
   start?: SetupStart;
   /** The server is a computer's engine that opened the connection itself. The scenario is Gateway. */
   connectsOut?: boolean;

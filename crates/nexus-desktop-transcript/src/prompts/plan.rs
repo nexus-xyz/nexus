@@ -8,10 +8,12 @@ use gpui_kit::component::h_flex;
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_ui::aimed::aimed;
 use nexus_desktop_ui::card_buttons::{answer_button, card, card_head, reason_field, text_button};
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::palette::Palette;
 use nexus_session_types::event::PermissionMode;
+use nexus_session_types::hidden_chars::show_hidden;
 
 use super::fitted;
 
@@ -27,6 +29,8 @@ pub const KEEP_PLANNING: &str = "No, keep planning";
 
 /// What the card shows.
 pub struct PlanCard<'a> {
+    /// The request it answers.
+    pub request: &'a str,
     /// Who asks.
     pub name: &'a str,
     pub plan: &'a str,
@@ -58,6 +62,7 @@ pub type OnPlan = Rc<dyn Fn(PlanAct, &mut Window, &mut App)>;
 
 pub fn plan_card(card_: PlanCard<'_>, on: &OnPlan, palette: Palette) -> AnyElement {
     let PlanCard {
+        request,
         name,
         plan,
         body,
@@ -79,6 +84,7 @@ pub fn plan_card(card_: PlanCard<'_>, on: &OnPlan, palette: Palette) -> AnyEleme
             palette,
         ))
         .when_some(plan_title(plan), |card, title| {
+            let title = show_hidden(&title).into_owned();
             card.child(div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(title))
         })
         .when_some(body, |card, body| {
@@ -112,9 +118,10 @@ pub fn plan_card(card_: PlanCard<'_>, on: &OnPlan, palette: Palette) -> AnyEleme
             let row = h_flex().flex_wrap().gap(px(8.));
             if canon {
                 row.children(PLAN_ANSWERS.into_iter().enumerate().map(|(ix, (label, mode))| {
-                    answer_button(("plan-yes", ix), label, ix == 0, true, palette)
+                    let button = answer_button(("plan-yes", ix), label, ix == 0, true, palette)
                         .debug_selector(move || format!("plan-yes-{ix}"))
-                        .on_click(click(PlanAct::Implement(mode)))
+                        .on_click(click(PlanAct::Implement(mode)));
+                    aimed(&format!("plan-yes-{ix}"), request, button)
                 }))
                 .child(
                     answer_button("plan-keep", KEEP_PLANNING, false, true, palette)
@@ -123,12 +130,11 @@ pub fn plan_card(card_: PlanCard<'_>, on: &OnPlan, palette: Palette) -> AnyEleme
                         .on_click(click(PlanAct::KeepPlanning)),
                 )
                 .when(elsewhere, |row| {
-                    row.child(
-                        text_button("plan-elsewhere", "Implement in a new session", false, palette)
-                            .ml_auto()
-                            .when(empty, |button| button.opacity(0.4))
-                            .when(!empty, |button| button.on_click(click(PlanAct::Elsewhere))),
-                    )
+                    let button = text_button("plan-elsewhere", "Implement in a new session", false, palette)
+                        .ml_auto()
+                        .when(empty, |button| button.opacity(0.4))
+                        .when(!empty, |button| button.on_click(click(PlanAct::Elsewhere)));
+                    row.child(aimed("plan-elsewhere", request, button))
                 })
             } else {
                 row.child(
@@ -137,22 +143,18 @@ pub fn plan_card(card_: PlanCard<'_>, on: &OnPlan, palette: Palette) -> AnyEleme
                         .on_click(click(PlanAct::KeepPlanning)),
                 )
                 .when(elsewhere, |row| {
-                    row.child(
-                        answer_button(
-                            "plan-elsewhere",
-                            tr("Implement in a new session"),
-                            false,
-                            !empty,
-                            palette,
-                        )
-                        .on_click(click(PlanAct::Elsewhere)),
-                    )
+                    let label = tr("Implement in a new session");
+                    let button = answer_button("plan-elsewhere", label, false, !empty, palette)
+                        .on_click(click(PlanAct::Elsewhere));
+                    row.child(aimed("plan-elsewhere", request, button))
                 })
-                .child(
+                .child(aimed(
+                    "plan-implement",
+                    request,
                     answer_button("plan-implement", tr("Implement"), true, true, palette)
                         .debug_selector(|| "plan-implement".into())
                         .on_click(click(PlanAct::Implement(PermissionMode::AcceptEdits))),
-                )
+                ))
             }
         })
         .into_any_element()
@@ -185,8 +187,10 @@ fn heading(line: &str) -> Option<&str> {
     ((1..=6).contains(&hashes) && line[hashes..].starts_with(char::is_whitespace)).then(|| line[hashes..].trim())
 }
 
-/// The plan under its title: without the heading the title came from, when that heading leads (`planBody`).
+/// The plan under its title, as the card shows it: without the heading the title came from, when that heading leads
+/// (`planBody`), and with hidden characters written out.
 pub fn plan_body(plan: &str) -> String {
+    let plan = &show_hidden(plan);
     let lines: Vec<&str> = plan.lines().collect();
     let Some(first) = lines.iter().position(|line| !line.trim().is_empty()) else {
         return plan.to_string();

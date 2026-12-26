@@ -23,7 +23,7 @@ use super::history::{HistoryPage, Page};
 use super::{CloudRepo, MACHINE_ONLY_FOR_A_SESSION, bot_plan};
 
 /// Gateway's machine (`{id, name, sessionId, title, provider, size, state, error, createdAt, sleepingSince, queuedUntil,
-/// stopReason, hostOnline}`).
+/// stopReason, hostOnline, managedBy}`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GatewayMachine {
     pub id: String,
@@ -50,6 +50,9 @@ pub struct GatewayMachine {
     /// Whether its host's line to Gateway is up (the relay), so the app reaches it through Gateway.
     /// None from a Gateway that does not say (before the relay): the app reaches it over SSH at once.
     pub host_online: Option<bool>,
+    /// The bot it runs for (`managedBy`: `bot_conversation`, `bot_worker`); None for the person's own machine. The app
+    /// never connects to a bot's machine in the ordinary way (`managed.rs`).
+    pub managed_by: Option<String>,
 }
 
 /// Whether cloud machines can be used at all, as Gateway answered: the screens' `CloudAvailability`.
@@ -130,6 +133,17 @@ fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
+/// Gateway's `managedBy`. Anything but absent, null, `false` or empty marks a bot's machine, so a value this app does
+/// not know yet still keeps the person's setup off it.
+fn managed_by(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::Null | Value::Bool(false) => None,
+        Value::String(text) if text.trim().is_empty() => None,
+        Value::String(text) => Some(text.trim().to_string()),
+        _ => Some("unknown".into()),
+    }
+}
+
 impl GatewayMachine {
     pub fn from_json(value: &Value) -> Option<GatewayMachine> {
         let id = text(value, "id").filter(|id| valid_machine_id(id))?;
@@ -152,6 +166,7 @@ impl GatewayMachine {
             stop_reason: text(value, "stopReason").filter(|r| !r.is_empty()),
             // Present: a bool, and anything else counts as false.
             host_online: value.get("hostOnline").map(|online| online.as_bool().unwrap_or(false)),
+            managed_by: managed_by(value.get("managedBy")),
             id,
         })
     }
@@ -357,16 +372,30 @@ pub fn own_github_account_ids(connections: &Connections) -> std::collections::BT
         .collect()
 }
 
-/// Keep the API code and message for starts and connector requests. Machine errors use different wording.
+/// Keep the API code and message for starts and connector requests. Machine errors use different wording. A model
+/// that runs on another agent keeps that agent (`error.nexus.modelAgent`), so the start can name it.
 pub(super) fn start_error(error: ClientError) -> Error {
     match error {
-        ClientError::Core(core) => Error::Api {
-            status: core.status,
-            code: core.code.unwrap_or_default(),
-            message: core.message,
+        ClientError::Core(core) => match model_agent(&core) {
+            Some(agent) => Error::AgentModel { agent },
+            None => Error::Api {
+                status: core.status,
+                code: core.code.unwrap_or_default(),
+                message: core.message,
+            },
         },
         other => self::error(other),
     }
+}
+
+/// The agent a refused model runs on, from Gateway's `agent_model_mismatch`. None for another refusal, and for an
+/// agent this app does not know: the start then says the refusal without a name.
+fn model_agent(core: &CoreError) -> Option<nexus_workbench::event::SessionAgent> {
+    if core.code.as_deref() != Some(crate::AGENT_MODEL_MISMATCH) {
+        return None;
+    }
+    let id = core.details.as_ref()?.get("modelAgent")?.as_str()?;
+    nexus_workbench::event::SessionAgent::parse(id)
 }
 
 /// The cloud machines API of the Gateway the app is signed in to.
@@ -639,6 +668,31 @@ mod tests {
             details: None,
         }));
         assert!(matches!(missing, Error::Api { status: 404, code, .. } if code.is_empty()));
+    }
+
+    /// Gateway refused the start's model because it runs on another agent, and named that agent: the start says which
+    /// agent to pick. An agent this app does not know keeps the refusal without a name.
+    #[test]
+    fn a_model_on_another_agent_names_that_agent() {
+        let mismatch = |agent: &str| {
+            start_error(ClientError::from(CoreError {
+                status: 400,
+                message: "raw".into(),
+                code: Some("agent_model_mismatch".into()),
+                interval: None,
+                details: Some(json!({ "agent": "claude", "model": "gpt-5.5", "modelAgent": agent })),
+            }))
+        };
+        let named = mismatch("codex");
+        assert_eq!(named.code(), Some("agent_model_mismatch"));
+        assert!(!named.heals(), "only the person can pick another agent or model");
+        assert_eq!(
+            named.to_string(),
+            "This model runs on Codex. Pick Codex or choose another model."
+        );
+        let unknown = mismatch("someone-else");
+        assert_eq!(unknown.to_string(), "raw", "Gateway's own message, as for any refusal");
+        assert!(matches!(unknown, Error::Api { status: 400, .. }));
     }
 
     #[test]

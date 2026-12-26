@@ -4,7 +4,8 @@ name: desktop
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call: # full-ci.yml
   merge_group:
     types: [checks_requested]
   push:
@@ -17,9 +18,7 @@ permissions:
 # A pull request run cancels the one it replaces. A run on main never does: a release needs a finished green run
 # on the exact commit, so each push to main gets its own group.
 concurrency:
-  # A label that changes nothing here gets its own group, so it cancels no run. Its jobs skip under another name, so
-  # they replace no check.
-  group: desktop-${{ github.event_name == 'push' && github.sha || (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) && github.run_id || github.ref }}
+  group: desktop-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -29,8 +28,10 @@ env:
     .github/scripts/queue_proof.py
   # A push skips when a green merge queue run of this workflow on the same commit passed these (`job` or
   # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
+  # When the push's last commits touch no path, the run on an earlier commit of the push counts (push_ran).
   # The three systems, as release.yml's green() reads a merge queue run. A push skipped on this proof is a green push
-  # run, which green() accepts without reading its jobs: the commit is then one green() accepts through the queue.
+  # run, which green() accepts without reading its jobs. The queue passed the three systems on that commit, or on an
+  # earlier one with the same files in CI_PATHS.
   CI_QUEUE_PROOF: |-
     desktop (ubuntu-latest)
     desktop (macos-latest)
@@ -51,19 +52,19 @@ env:
 jobs:
   # Whether this change touches CI_PATHS (.github/scripts/ci_changed.py). The required checks must report on every pull
   # request and merge group, so those events have no `paths:` filter: this job decides, and a skipped job counts as
-  # passed. A push to main keeps its `paths:` filter, and runs unless the merge queue already ran the three systems on the
-  # same commit (CI_QUEUE_PROOF). A failed changes job runs the checks (outputs.run
+  # passed. A push to main keeps its `paths:` filter, and runs unless the merge queue already ran the three systems on
+  # the same desktop files (CI_QUEUE_PROOF). A failed changes job runs the checks (outputs.run
   # is then empty). Unlike cli.yml and crates.yml, the decision stays a job: the matrix needs it before its three
   # systems start. This job and desktop (all systems) run for seconds, so they take the small machine,
   # RUNNER_OPEN_XS, and RUNNER_OPEN_L while that variable is unset.
   changes:
-    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) && 'changes (label ignored)' || 'changes' }}
-    if: ${{ !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) }}
+    name: changes
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read # the merge queue's run on this commit, read by the decision on a push
+      pull-requests: read # whether a draft is still one, read by the decision
     outputs:
       run: ${{ steps.paths.outputs.run }}
       draft: ${{ steps.paths.outputs.draft }}
@@ -88,7 +89,7 @@ jobs:
     # Keeps the check names desktop (ubuntu-latest), desktop (macos-latest) and desktop (windows-latest).
     name: desktop (${{ matrix.os }})
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) }}
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -166,12 +167,11 @@ jobs:
 
   # The one desktop check the main ruleset requires. A matrix job that `if:` skips reports one check under its
   # unexpanded name, so the three desktop (<os>) checks would never report on a change outside CI_PATHS. This job
-  # always reports, except on a label that changes nothing: it passes when every system passed or the change skipped
-  # them, and fails otherwise.
+  # always reports: it passes when every system passed or the change skipped them, and fails otherwise.
   desktop-all:
-    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) && 'desktop (label ignored)' || 'desktop (all systems)' }}
+    name: desktop (all systems)
     needs: [changes, desktop]
-    if: ${{ always() && !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) }}
+    if: ${{ always() }}
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:

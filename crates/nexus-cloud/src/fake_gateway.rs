@@ -23,11 +23,11 @@
 //! - `/v1/sessions`: a start (`POST`, with a repository, a project or neither) makes the session and its machine, and
 //!   answers the session as Gateway does; `GET /v1/sessions/{id}` names the thread on its machine at the first read
 //!   ([`FakeGateway::thread`]) unless [`FakeGateway::hold_threads`] holds it, as Gateway does while it still waits for
-//!   the app, and `POST /v1/sessions/{id}/stop` stops it. A start with no `prompt`, or with a
-//!   project (the fake has none), is refused as Gateway refuses it.
+//!   the app, `POST /v1/sessions/{id}/stop` stops it, and `DELETE` deletes it with its machine. A start with no
+//!   `prompt`, or with a project (the fake has none), is refused as Gateway refuses it.
 //! - [`FakeGateway::host_online`] brings a machine's host online: the machine says `hostOnline`, and `GET …/{id}/connect`
 //!   upgrades to a host that takes every call ([`FakeGateway::host_calls`]). Before it, the machine has no
-//!   `hostOnline`, as a Gateway without the relay.
+//!   `hostOnline`, as a Gateway without the relay, or `hostOnline: false` after [`FakeGateway::host_offline`].
 //! - The connector routes: `GET /v1/connections` lists the person's connected accounts
 //!   ([`FakeGateway::set_connections`]), and `GET /v1/connections/github/repositories` pages their own repositories
 //!   ([`FakeGateway::set_own_repositories`]). Without a connection the route is 409 `github_connection_required`, as
@@ -135,6 +135,10 @@ struct Shared {
     own_repos: Mutex<Vec<Vec<Value>>>,
     /// The machines whose host is online here.
     hosts_online: Mutex<HashSet<String>>,
+    /// The machines whose host is not online yet, as a Gateway with the relay says ([`FakeGateway::host_offline`]).
+    hosts_offline: Mutex<HashSet<String>>,
+    /// The machines a bot runs on, and their `managedBy` ([`FakeGateway::manage`]).
+    managed: Mutex<HashMap<String, String>>,
     /// Each call a host took through `/connect`: the machine, the call and its arguments.
     host_calls: Mutex<Vec<(String, String, Value)>>,
     /// What a host answers to every call.
@@ -190,8 +194,10 @@ fn from_boat(error: &Error) -> (u16, Value) {
         Error::OverBudget => refusal(402, "budget_exceeded", &error.to_string()),
         Error::RateLimited { .. } => refusal(429, "rate_limited", &error.to_string()),
         Error::Api { status, code, message } => refusal(*status, code, message),
+        Error::AgentModel { .. } => refusal(400, crate::AGENT_MODEL_MISMATCH, &error.to_string()),
         Error::Unauthorized(_) => refusal(502, "provider_error", "The cloud provider refused Nexus's key."),
         Error::LocalHost(cause) => refusal(502, "provider_error", cause.message()),
+        Error::StillStopping(_) => refusal(409, "machine_stopping", &error.to_string()),
         Error::Network(message) | Error::Other(message) => refusal(502, "provider_error", message),
     }
 }
@@ -223,6 +229,8 @@ impl FakeGateway {
             connections: Mutex::new(Vec::new()),
             own_repos: Mutex::new(Vec::new()),
             hosts_online: Mutex::new(HashSet::new()),
+            hosts_offline: Mutex::new(HashSet::new()),
+            managed: Mutex::new(HashMap::new()),
             host_calls: Mutex::new(Vec::new()),
             host_answer: Mutex::new(json!({})),
             plan_runs: Mutex::new(None),
@@ -371,10 +379,25 @@ impl FakeGateway {
             .and_then(|record| record.thread.clone())
     }
 
+    /// A bot runs on machine `id`: Gateway lists it with `managedBy: by`.
+    pub fn manage(&self, id: &str, by: &str) {
+        if let Ok(mut managed) = self.shared.managed.lock() {
+            managed.insert(id.to_string(), by.to_string());
+        }
+    }
+
     /// Machine `id`'s host is online: the machine says so, and `/connect` reaches it.
     pub fn host_online(&self, id: &str) {
         if let Ok(mut online) = self.shared.hosts_online.lock() {
             online.insert(id.to_string());
+        }
+    }
+
+    /// Machine `id`'s host is not online yet, and the machine says so (`hostOnline: false`) until
+    /// [`FakeGateway::host_online`].
+    pub fn host_offline(&self, id: &str) {
+        if let Ok(mut offline) = self.shared.hosts_offline.lock() {
+            offline.insert(id.to_string());
         }
     }
 
@@ -692,6 +715,11 @@ async fn machine_json(shared: &Shared, id: &str) -> (u16, Value) {
         "queuedUntil": null, "stopReason": stop_reason });
     if shared.hosts_online.lock().is_ok_and(|online| online.contains(id)) {
         answer["hostOnline"] = json!(true);
+    } else if shared.hosts_offline.lock().is_ok_and(|offline| offline.contains(id)) {
+        answer["hostOnline"] = json!(false);
+    }
+    if let Some(by) = shared.managed.lock().ok().and_then(|managed| managed.get(id).cloned()) {
+        answer["managedBy"] = json!(by);
     }
     (200, answer)
 }
@@ -971,7 +999,7 @@ async fn claim_plan_run(shared: &Shared, body: &Value) -> (u16, Value) {
     )
 }
 
-/// `/v1/sessions`: a start, a session read and a stop.
+/// `/v1/sessions`: a start, a session read, a stop and a delete.
 async fn session_call(
     shared: &Shared,
     method: &str,
@@ -980,6 +1008,24 @@ async fn session_call(
     idempotency_key: Option<String>,
 ) -> (u16, Value) {
     match (method, segments) {
+        ("DELETE", [id]) => {
+            let Some(machine) = shared
+                .sessions
+                .lock()
+                .ok()
+                .and_then(|sessions| sessions.get(*id).map(|record| record.machine.clone()))
+            else {
+                return refusal(404, "not_found", "No such session.");
+            };
+            let (status, answer) = route_call(shared, "DELETE", &[machine.as_str()], Value::Null).await;
+            if status != 200 && status != 404 {
+                return (status, answer);
+            }
+            if let Ok(mut sessions) = shared.sessions.lock() {
+                sessions.remove(*id);
+            }
+            (200, json!({ "id": id, "deleted": true }))
+        }
         ("POST", []) => session_create(shared, body, idempotency_key).await,
         ("GET", [id]) => session_json(shared, id, true).await,
         ("POST", [id, "stop"]) => {

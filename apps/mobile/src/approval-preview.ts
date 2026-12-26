@@ -4,6 +4,7 @@
  * text. Any other tool falls back to its input. Pure: no React Native, so vitest runs it.
  */
 import { diffRows, firstLine, summarize, verbFor, type DiffRow } from "./code-timeline";
+import { showHidden } from "./hidden-chars";
 
 export type PreviewBody =
   | { kind: "command"; text: string }
@@ -54,7 +55,24 @@ function compactCommand(agent: string | undefined, tool: string, input: Record<s
   }
 }
 
+/** The preview, with the hidden characters of everything it shows written out. */
 export function approvalPreview(tool: string, raw: unknown, agent?: string): ApprovalPreview {
+  const preview = previewOf(tool, raw, agent);
+  return {
+    ...preview,
+    verb: showHidden(preview.verb),
+    detail: showHidden(preview.detail),
+    ...(preview.folder === undefined ? {} : { folder: showHidden(preview.folder) }),
+    ...(preview.body ? { body: shownBody(preview.body) } : {}),
+  };
+}
+
+function shownBody(body: PreviewBody): PreviewBody {
+  if (body.kind === "diff") return { ...body, rows: body.rows.map((row) => ({ ...row, text: showHidden(row.text) })) };
+  return { ...body, text: showHidden(body.text) };
+}
+
+function previewOf(tool: string, raw: unknown, agent?: string): ApprovalPreview {
   const input = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const text = (key: string) => (typeof input[key] === "string" ? (input[key] as string) : "");
   if (tool === PLAN_TOOL) {

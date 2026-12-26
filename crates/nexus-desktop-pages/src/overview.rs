@@ -1,10 +1,10 @@
 //! Overview (`ui/src/app/app/[org]/overview/page.tsx`): the organization's gateway today. Four figures (the budget,
 //! today's calls against yesterday's, the error rate and the agents working now), the live routes from callers through
-//! Gateway to the models, the Finish setup checklist, the newest agent sessions and the products strip. It reads again
+//! Gateway to the models, the Gateway setup checklist, the newest agent sessions and the products strip. It reads again
 //! every 30 seconds, as the web does.
 //!
 //! The routes are drawn as three columns (callers, Gateway, models) instead of the web's curves. The products open in
-//! the browser, since their pages are not drawn here. Dismissing Finish setup lasts until the app closes.
+//! the browser, since their pages are not drawn here. Dismissing Gateway setup lasts until the app closes.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -17,8 +17,8 @@ use serde_json::Value;
 use nexus_desktop_ui::format::share_percent;
 
 use super::usage::{
-    Me, Report, Spend, amount, budget_text, card_head, cents, encode, hue, iso_day, kpi, load_of, meter, month_name,
-    next_month, query, share, short_date, short_model, today,
+    Me, Report, Spend, amount, budget_text, card_head, encode, hue, iso_day, kpi, load_of, meter, month_name,
+    next_month, projected_text, query, share, short_date, short_model, spend_text, today,
 };
 use super::{Ctx, Load, PageId, palette, ui};
 use crate::library::chrono_lite;
@@ -29,6 +29,13 @@ pub const NATIVE: bool = true;
 
 /// How often the figures are read again.
 const LIVE: Duration = Duration::from_secs(30);
+
+const ROUTES_MIN_W: f32 = 600.;
+const LOGIN_COMMAND: &str = "nexus auth login";
+/// The setup card's heading: the Gateway setup, not only the CLI's.
+const SETUP_HEADING: &str = "Gateway setup";
+/// The CLI step's label; the command itself shows beside it.
+const CLI_SIGN_IN_LABEL: &str = "Sign in from the CLI";
 
 pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let _ = window;
@@ -199,7 +206,7 @@ fn product_copy(slug: &str, name: &str, description: &str) -> (String, String) {
     }
 }
 
-/// What Finish setup checks: each read's answer, or none while it runs. A failed read counts as not done.
+/// What the Gateway setup card checks: each read's answer, or none while it runs. A failed read counts as not done.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Setup {
     keys: Option<bool>,
@@ -494,6 +501,33 @@ fn versus(today: u64, yesterday: u64) -> String {
     }
 }
 
+/// The budget card's line: what is spent, its share, and when the budget starts again.
+fn budget_note(spent: f64, used: f64, resets: &str) -> String {
+    format!(
+        "{} used · {} · resets {}",
+        spend_text(spent),
+        share_percent(used),
+        short_date(resets)
+    )
+}
+
+/// What a session cost: an estimate on a personal plan, else the sum of its calls. A dash when it is not known.
+fn session_cost(session: &Session, spent: Option<f64>) -> String {
+    if session.via == "subscription" {
+        session.estimated.map(|cost| {
+            let text = projected_text(cost);
+            if text.starts_with('<') {
+                text
+            } else {
+                format!("~{text}")
+            }
+        })
+    } else {
+        spent.map(spend_text)
+    }
+    .unwrap_or_else(|| "–".into())
+}
+
 /// An error rate as the hero shows it: one decimal under 10%.
 fn rate_text(rate: f64) -> String {
     let value = rate * 100.;
@@ -536,6 +570,7 @@ struct OverviewPage {
     products: Load<Products>,
     setup: Setup,
     dismissed: bool,
+    copied_login: bool,
     _poll: Task<()>,
 }
 
@@ -562,6 +597,7 @@ impl OverviewPage {
             products: Load::Loading,
             setup: Setup::default(),
             dismissed: false,
+            copied_login: false,
             _poll: poll,
         };
         page.load_once(cx);
@@ -734,12 +770,14 @@ impl Render for OverviewPage {
             .unwrap_or_default();
         let mut middle = h_flex()
             .items_start()
+            .flex_wrap()
             .gap(px(16.))
             .child(self.render_routes(routes, palette, cx));
         if let Some(setup) = self.render_setup(palette, cx) {
             middle = middle.child(setup);
         }
         let body = v_flex()
+            .debug_selector(|| "overview-body".into())
             .gap(px(16.))
             .child(self.render_code_lead(palette, cx))
             .child(self.render_hero(palette))
@@ -758,7 +796,7 @@ impl OverviewPage {
                 // A member's answer has no budget: what is left for them.
                 None => kpi(
                     "Left for you",
-                    cents(spend.remaining.max(0.)),
+                    spend_text(spend.remaining.max(0.)),
                     spend
                         .resets_at
                         .as_deref()
@@ -777,19 +815,14 @@ impl OverviewPage {
                     let card = kpi(
                         format!("Org budget · {month}"),
                         if budget > 0. {
-                            format!("{} left of {}", cents(spend.remaining), budget_text(budget))
+                            format!("{} left of {}", spend_text(spend.remaining), budget_text(budget))
                         } else {
                             "No budget set".into()
                         },
                         if budget > 0. {
-                            format!(
-                                "{} used · {} · resets {}",
-                                cents(spend.spent),
-                                share_percent(used),
-                                short_date(&resets)
-                            )
+                            budget_note(spend.spent, used, &resets)
                         } else {
-                            format!("{} spent", cents(spend.spent))
+                            format!("{} spent", spend_text(spend.spent))
                         },
                         palette,
                     );
@@ -870,21 +903,27 @@ impl OverviewPage {
         };
         h_flex()
             .flex_wrap()
+            .items_stretch()
             .gap(px(10.))
-            .child(budget)
-            .child(calls)
+            .child(budget.debug_selector(|| "overview-budget".into()))
+            .child(calls.debug_selector(|| "overview-calls".into()))
             .child(errors)
             .child(agents)
     }
 
     fn render_routes(&self, routes: Option<(Routes, &'static str)>, palette: Palette, cx: &mut Context<Self>) -> Div {
         let span = routes.as_ref().map(|(_, s)| *s).unwrap_or("Last hour");
-        let mut card = ui::card(palette).flex_1().min_w(px(0.)).child(
-            card_head("Live routes", span, palette).child(
-                ui::web_link("overview-open-usage", "Open in Usage", palette)
-                    .on_click(cx.listener(|this, _, window, cx| this.open(PageId::Usage, window, cx))),
-            ),
-        );
+        let mut card = ui::card(palette)
+            .flex_1()
+            .flex_basis(px(ROUTES_MIN_W))
+            .min_w(px(0.))
+            .debug_selector(|| "overview-routes".into())
+            .child(
+                card_head("Live routes", span, palette).child(
+                    ui::web_link("overview-open-usage", "Open in Usage", palette)
+                        .on_click(cx.listener(|this, _, window, cx| this.open(PageId::Usage, window, cx))),
+                ),
+            );
         let Some((routes, _)) = routes else {
             if let Some(Load::Failed(error)) = &self.calls {
                 return card.child(ui::failed(error.clone(), palette));
@@ -984,7 +1023,7 @@ impl OverviewPage {
                         .child(div().text_size(px(11.)).text_color(palette.faint).child(format!(
                             "{} · {}",
                             calls_word(model.calls),
-                            cents(model.cost)
+                            spend_text(model.cost)
                         ))),
                 )
             }));
@@ -1067,13 +1106,7 @@ impl OverviewPage {
         type Link = (PageId, &'static str, &'static str);
         let all: [(&str, &str, bool, Option<&str>, Option<Link>); 5] = [
             ("install", "Install the nexus CLI", s.cli == Some(true), None, None),
-            (
-                "cli",
-                "Sign in with nexus auth login",
-                s.cli == Some(true),
-                Some("nexus auth login"),
-                None,
-            ),
+            ("cli", CLI_SIGN_IN_LABEL, s.cli == Some(true), Some(LOGIN_COMMAND), None),
             (
                 "keys",
                 "Add a provider key",
@@ -1105,19 +1138,25 @@ impl OverviewPage {
             return None;
         }
         let next = steps.iter().find(|step| !step.2).map(|step| step.0);
-        let mut card = ui::card(palette).w(px(320.)).flex_none().child(
-            card_head("Finish setup", format!("{done}/{}", steps.len()), palette).child(
-                div()
-                    .id("overview-setup-dismiss")
-                    .cursor_pointer()
-                    .aria_label("Dismiss")
-                    .child(ui::icon(gpui_kit::assets::IconName::Close, palette.icon))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.dismissed = true;
-                        cx.notify();
-                    })),
-            ),
-        );
+        let mut card = ui::card(palette)
+            .w(px(320.))
+            .max_w_full()
+            .flex_none()
+            .debug_selector(|| "overview-setup".into())
+            .child(
+                card_head(SETUP_HEADING, format!("{done}/{}", steps.len()), palette).child(
+                    div()
+                        .id("overview-setup-dismiss")
+                        .debug_selector(|| "overview-setup-dismiss".into())
+                        .cursor_pointer()
+                        .aria_label("Dismiss")
+                        .child(ui::icon(gpui_kit::assets::IconName::Close, palette.icon))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dismissed = true;
+                            cx.notify();
+                        })),
+                ),
+            );
         card = card.child(
             meter(
                 288.,
@@ -1136,18 +1175,51 @@ impl OverviewPage {
             };
             let action: AnyElement = match (is_done, command, link) {
                 (true, ..) => div().into_any_element(),
-                (false, Some(command), _) => div()
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .bg(palette.hover)
-                    .font_family("Geist Mono")
-                    .text_size(px(11.))
-                    .text_color(palette.foreground)
-                    .child(command)
-                    .into_any_element(),
+                (false, Some(command), _) => {
+                    let copied = self.copied_login;
+                    let clipboard = command.to_string();
+                    h_flex()
+                        .flex_none()
+                        .flex_wrap()
+                        .max_w_full()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .debug_selector(|| "overview-setup-command".into())
+                                .flex_none()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(palette.hover)
+                                .font_family("Geist Mono")
+                                .text_size(px(11.))
+                                .text_color(palette.foreground)
+                                .child(command),
+                        )
+                        .child(
+                            crate::row::icon_button(
+                                "overview-setup-copy",
+                                if copied {
+                                    gpui_kit::assets::IconName::Check
+                                } else {
+                                    gpui_kit::assets::IconName::Copy
+                                },
+                                if copied { "Copied" } else { "Copy login command" },
+                                palette,
+                            )
+                            .debug_selector(|| "overview-setup-copy".into())
+                            .role(Role::Button)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(clipboard.clone()));
+                                this.copied_login = true;
+                                cx.notify();
+                            })),
+                        )
+                        .into_any_element()
+                }
                 (false, None, Some((page, label, permission))) if self.can(permission) => h_flex()
                     .id(("overview-setup-go", ix))
+                    .debug_selector(move || format!("overview-setup-go-{key}"))
                     .gap(px(4.))
                     .text_size(px(12.))
                     .text_color(palette.muted)
@@ -1163,18 +1235,22 @@ impl OverviewPage {
                         .fix(label, crate::setup::Fix::open(page).needs(permission))
                         .ask(ask_step(title, &self.ctx.org_name))
                         .render(&self.ctx.fixer, palette, cx)
+                        .debug_selector(move || format!("overview-setup-locked-{key}"))
                         .into_any_element()
                 }
                 (false, None, None) => div().into_any_element(),
             };
             card = card.child(
                 h_flex()
+                    .flex_wrap()
                     .gap(px(8.))
                     .py(px(6.))
                     .child(mark)
                     .child(
                         div()
                             .flex_1()
+                            .flex_basis(px(106.))
+                            .min_w(px(0.))
                             .text_size(px(13.))
                             .text_color(if is_done {
                                 palette.faint
@@ -1262,17 +1338,7 @@ impl OverviewPage {
                     .unwrap_or_else(|| "–".into()),
                 _ => "–".into(),
             };
-            let cost = if session.via == "subscription" {
-                session
-                    .estimated
-                    .map(|e| format!("~{}", cents(e)))
-                    .unwrap_or_else(|| "–".into())
-            } else {
-                spent
-                    .get(session.id.as_str())
-                    .map(|c| cents(*c))
-                    .unwrap_or_else(|| "–".into())
-            };
+            let cost = session_cost(session, spent.get(session.id.as_str()).copied());
             let dot = match hues.get(&session.model) {
                 Some(slot) => hue(slot.unwrap_or(0), palette),
                 None => palette.faint,
@@ -1410,6 +1476,10 @@ impl OverviewPage {
 }
 
 #[cfg(test)]
+#[path = "overview_layout_tests.rs"]
+mod overview_layout_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     // The gpui_kit glob brings its own `test` macro; this is the standard one.
@@ -1444,6 +1514,34 @@ mod tests {
         assert_eq!(blocked.model.as_deref(), Some("claude-opus-5.5"));
         // The label opens the person's limit in Usage › Limits.
         assert_eq!(blocked.row, crate::limit_stop::PERSON_ROW);
+    }
+
+    #[test]
+    fn spend_under_a_cent_is_exact_and_only_an_estimate_is_a_bound() {
+        assert_eq!(
+            budget_note(0.002814, 0.00002814, "2027-01-01T00:00:00Z"),
+            "$0.002814 used · 0.0% · resets Jan 1"
+        );
+        let mut session = Session {
+            id: "s1".into(),
+            agent: "claude".into(),
+            model: "anthropic/claude-haiku-5.5".into(),
+            via: "gateway".into(),
+            access: None,
+            person: "ana@x.io".into(),
+            status: "succeeded".into(),
+            started_at: "2026-11-05T10:00:00Z".into(),
+            duration_ms: None,
+            estimated: Some(0.004),
+        };
+        assert_eq!(session_cost(&session, Some(0.000223)), "$0.000223");
+        assert_eq!(session_cost(&session, Some(1.5)), "$1.50");
+        assert_eq!(session_cost(&session, Some(0.)), "$0.00");
+        assert_eq!(session_cost(&session, None), "–");
+        session.via = "subscription".into();
+        assert_eq!(session_cost(&session, Some(9.)), "<$0.01");
+        session.estimated = Some(1.234);
+        assert_eq!(session_cost(&session, None), "~$1.23");
     }
 
     #[test]

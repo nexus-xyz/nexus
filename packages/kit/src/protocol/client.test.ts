@@ -6,7 +6,7 @@ import { CallError, Client, type Config, type SessionPush, type Status, type Wat
 import { FakeClock, type Side, WIRES, type Wire } from "./client/wires";
 import type { JsonObject } from "./conformance";
 import { FakeServer } from "./fake-server";
-import type { SendSessionMessageAnswer } from "./types";
+import type { SendSessionMessageAnswer, UiRequest, UpdateHoldKind } from "./types";
 
 const ENGINE = { kind: "engine", version: "1", connection: "co_1" };
 const GATEWAY = { kind: "gateway", version: "1", connection: "co_1" };
@@ -80,6 +80,21 @@ class Bench {
     const { id, args } = await this.take("watchSession");
     await this.send({ id, ok: { sub, head: 9 } });
     return args.after;
+  }
+
+  /** Lets `ms` pass on a server that answers each `ping` at once. Answers how many came. */
+  async alive(ms: number): Promise<number> {
+    let pings = 0;
+    for (let passed = 0; passed < ms; passed += 100) {
+      await this.pass(100);
+      for (const { id, call } of this.side.frames.filter((frame) => frame.call === "ping")) {
+        expect(call).toBe("ping");
+        this.side.frames.splice(this.side.frames.findIndex((frame) => frame.id === id), 1);
+        await this.send(ping(Number(id)));
+        pings += 1;
+      }
+    }
+    return pings;
   }
 
   events(sub: number, ...seqs: number[]): Promise<void> {
@@ -314,7 +329,7 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       expect(bench.client.status().kind, "nothing since the second one").toBe("waiting");
     });
 
-    it("reconnect() finds a dead connection that looks up within 5 s", async () => {
+    it("reconnect() finds a dead connection that looks up within 1.5 s", async () => {
       start();
       await bench.up();
       await bench.pass(3_000);
@@ -322,7 +337,7 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       bench.client.reconnect();
       await bench.take("ping");
       await bench.none();
-      await bench.pass(4_999);
+      await bench.pass(1_499);
       expect(bench.client.status().kind).toBe("up");
       await bench.pass(1);
       expect(bench.wire.sides[0]?.closed).toBe(true);
@@ -338,7 +353,7 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       await bench.take("ping");
       bench.client.reconnect();
       await bench.none();
-      await bench.pass(5_000);
+      await bench.pass(1_500);
       expect(bench.client.status().kind).toBe("waiting");
     });
 
@@ -354,6 +369,154 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       bench.client.reconnect();
       await bench.up();
       expect(bench.connections).toBe(2);
+    });
+
+    it("notices a dead connection within 5 s of a call, and sends the message once", async () => {
+      start();
+      const server = new FakeServer();
+      server.setup({ sessions: [{ row: { id: "cs_a" } }] });
+      server.connect();
+      server.send({ hello: { protocol: 2, client: { name: "test", version: "1" } } });
+      server.receive();
+      await bench.up();
+      await bench.pass(10_000);
+      const message = { session: "cs_a", text: "Hi", idempotencyKey: "k" };
+      const answer = bench.client.call("sendSessionMessage", message);
+      const { id, args } = await bench.take("sendSessionMessage");
+      // The server takes the message, and its answer is lost with the network.
+      server.send({ id, call: "sendSessionMessage", args });
+      server.receive();
+      await bench.pass(1_999);
+      await bench.none();
+      await bench.pass(1);
+      await bench.take("ping");
+      await bench.pass(2_999);
+      expect(bench.client.status().kind).toBe("up");
+      await bench.pass(1);
+      expect(bench.client.status()).toMatchObject({ kind: "waiting", retryInMs: 1_000 });
+
+      await bench.pass(1_000);
+      await bench.up();
+      const again = await bench.take("sendSessionMessage");
+      expect(again.args).toEqual(message);
+      server.send({ id: again.id, call: "sendSessionMessage", args: again.args });
+      const got = server.receive();
+      if ("frame" in got) await bench.send(got.frame);
+      expect(await answer).toEqual({ turn: "tu_100", queued: false });
+      server.send({ id: 99, call: "listSessionEvents", args: { session: "cs_a" } });
+      const { frame } = server.receive() as { frame: { ok: { events: { event: { kind: string } }[] } } };
+      expect(frame.ok.events.filter(({ event }) => event.kind === "user")).toHaveLength(1);
+    });
+
+    it("hurries a ping that waits already when the app asks for something", async () => {
+      start();
+      await bench.up();
+      await bench.pass(25_000);
+      await bench.take("ping");
+      const read = failure(bench.client.call("listOrgs"));
+      await bench.take("listOrgs");
+      await bench.pass(4_999);
+      expect(bench.client.status().kind).toBe("up");
+      await bench.pass(1);
+      expect(bench.client.status().kind).toBe("waiting");
+      bench.client.close();
+      expect(await read).toBe("notConnected");
+    });
+
+    it("keeps a server that takes a minute for a call, and asks it less and less", async () => {
+      start();
+      await bench.up();
+      const read = bench.client.call("getTurn", { session: "cs_a", turn: "tu_1", waitMs: 60_000 });
+      const { id } = await bench.take("getTurn");
+      expect(await bench.alive(60_000), "after 2, 6, 14, 30 and 55 s").toBe(5);
+      await bench.send({ id, ok: { turn: {} } });
+      await read;
+      expect(bench.connections).toBe(1);
+    });
+
+    it("ends a save of 10 s well, and sends it once", async () => {
+      start();
+      await bench.up();
+      const saved = bench.client.call("runSessionGit", { session: "cs_a", action: { kind: "push" }, idempotencyKey: "k" });
+      const { id } = await bench.take("runSessionGit");
+      expect(await bench.alive(10_000), "after 2 and 6 s").toBe(2);
+      await bench.none();
+      await bench.send({ id, ok: { branch: "main" } });
+      expect(await saved).toMatchObject({ branch: "main" });
+      expect(bench.connections).toBe(1);
+    });
+
+    it("on a slow line loses one connection at most, and then knows how long a page takes", async () => {
+      start();
+      await bench.up();
+      const read = bench.client.call("listSessionEvents", { session: "cs_a" });
+      await bench.take("listSessionEvents");
+      await bench.pass(5_000);
+      expect(bench.client.status().kind).toBe("waiting");
+      await bench.pass(1_000);
+      await bench.up();
+      // Each page takes 9 s, and the answer to a `ping` can only come after it.
+      const page = { ok: { events: [], head: 0 } };
+      const slow = async () => {
+        const { id } = await bench.take("listSessionEvents");
+        await bench.pass(9_000);
+        await bench.send({ id, ...page });
+        await bench.send(ping((await bench.take("ping")).id));
+      };
+      await slow();
+      await read;
+      for (let i = 0; i < 3; i++) {
+        const next = bench.client.call("listSessionEvents", { session: "cs_a" });
+        await slow();
+        await next;
+      }
+      expect(bench.connections).toBe(2);
+    });
+
+    it("gives a large message time to leave", async () => {
+      start();
+      await bench.up({ limits: { ...LIMITS, frameBytes: 1_000_000 } });
+      const upload = bench.client.request("uploadAttachment", { data: "x".repeat(320 * 1024), idempotencyKey: "k" });
+      const { id } = await bench.take("uploadAttachment");
+      await bench.pass(12_200);
+      await bench.none();
+      await bench.pass(100);
+      await bench.take("ping");
+      await bench.send({ id, ok: {} });
+      await upload;
+      expect(bench.connections).toBe(1);
+    });
+
+    it("asks at once when the computer slept, and does not judge by a timer that fires late", async () => {
+      start();
+      await bench.up();
+      await bench.clock.sleepThrough(3_600_000, bench.settle);
+      await bench.send(ping((await bench.take("ping")).id));
+      expect(bench.client.status().kind).toBe("up");
+
+      // It sleeps while a `ping` waits. The answer is there already, but the timer comes first.
+      await bench.pass(25_000);
+      await bench.take("ping");
+      await bench.clock.sleepThrough(3_600_000, bench.settle);
+      expect(bench.client.status().kind).toBe("up");
+      await bench.take("ping");
+      await bench.pass(1_499);
+      expect(bench.client.status().kind).toBe("up");
+      await bench.pass(1);
+      expect(bench.client.status().kind).toBe("waiting");
+    });
+
+    it("does not storm a server that takes every hello and answers nothing", async () => {
+      start();
+      const read = failure(bench.client.call("sendSessionMessage", { session: "cs_a", text: "Hi", idempotencyKey: "k" }));
+      await bench.settle();
+      for (let second = 0; second < 300; second++) {
+        const { hello } = bench.side.frames[0] ?? {};
+        if (hello) await bench.up();
+        await bench.pass(1_000);
+      }
+      expect(await read).toBe("timedOut");
+      expect(bench.connections, "in five minutes").toBeLessThan(12);
     });
   });
 
@@ -556,7 +719,9 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       await bench.watched(1);
       await bench.events(1, 1, 3);
       expect(brief(items), "nothing after the gap").toEqual(["after 0", [1]]);
-      expect((await bench.take("unwatch")).args).toEqual({ sub: 1 });
+      const unwatch = await bench.take("unwatch");
+      expect(unwatch.args).toEqual({ sub: 1 });
+      await bench.send({ id: unwatch.id, ok: {} });
       expect(await bench.watched(2)).toBe(1);
       await bench.events(2, 2, 3);
       expect(brief(items)).toEqual(["after 1", [2, 3]]);
@@ -604,6 +769,22 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       expect(brief(items)).toEqual(["ended session_not_found"]);
     });
 
+    it("watches again by itself once the engine has its sign-in", async () => {
+      start();
+      const items: WatchItem<SessionPush>[] = [];
+      bench.client.watchSession("cs_a", 0, (item) => items.push(item));
+      await bench.up();
+      const error = { type: "authentication_error", code: "engine_signed_out", message: "No sign-in." };
+      for (const wait of [1_000, 1_000, 2_000, 4_000, 4_000]) {
+        await bench.send({ id: (await bench.take("watchSession")).id, error });
+        await bench.pass(wait - 1);
+        await bench.none();
+        await bench.pass(1);
+      }
+      await bench.watched(1);
+      expect(brief(items), "the app hears of no refusal").toEqual(["after 0"]);
+    });
+
     it("waits at most ten minutes when the server asks for more", async () => {
       start();
       const error = { type: "server_error", code: "unavailable", message: "Wait.", nexus: { retryAfterMs: 2 ** 32 - 1 } };
@@ -626,7 +807,7 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       bench.client.watchSession("cs_a", 0, (item) => items.push(item));
       await bench.up({ limits: { ...LIMITS, pingIntervalMs: 1_000_000 } });
       const slow = await bench.take("watchSession");
-      await bench.pass(30_000);
+      await bench.alive(30_000);
       const second = await bench.take("watchSession");
       await bench.send({ id: slow.id, ok: { sub: 1, head: 9 } });
       expect((await bench.take("unwatch")).args).toEqual({ sub: 1 });
@@ -671,6 +852,148 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       await bench.send({ id: (await bench.take("watchSessions")).id, ok: { sub: 2 } });
       expect(seen).toEqual(["started", "started"]);
       expect(bench.client.status()).toEqual({ kind: "closed" });
+    });
+  });
+
+  describe("terminals", () => {
+    /** Takes the next `watchTerminal` and answers it. Gives the cursor it asked from. */
+    const terminal = async (sub: number): Promise<unknown> => {
+      const { id, args } = await bench.take("watchTerminal");
+      await bench.send({ id, ok: { sub, head: 99 } });
+      return args.after;
+    };
+    const output = (sub: number, at: number, data: string, truncated?: boolean) =>
+      bench.send({ event: "terminalOutput", sub, payload: { terminal: "tm_1", at, data, ...(truncated && { truncated }) } });
+    /** Watches from `after`. The items read as `start 4`, `4 oSBv` for output at 4, `restarted`, `lagged`, `terminalExit`. */
+    const watch = (after: number): string[] => {
+      const items: string[] = [];
+      start().client.watchTerminal("cs_a", "tm_1", after, (item) => {
+        if (item.kind === "started") items.push(`start ${item.after}`);
+        else if (item.kind !== "push") items.push(item.kind);
+        else items.push(item.push.event === "terminalOutput" ? `${item.push.payload.at} ${item.push.payload.data}` : item.push.event);
+      });
+      return items;
+    };
+
+    it("goes on from the last byte after a drop, a lag and a hole", async () => {
+      const items = watch(0);
+      await bench.up();
+      expect(await terminal(1)).toBe(0);
+      // "abc", then the first byte of "á": three, two and one bytes have other paddings.
+      await output(1, 0, "YWJj");
+      await output(1, 3, "ww==");
+      expect(items.splice(0)).toEqual(["start 0", "0 YWJj", "3 ww=="]);
+
+      await bench.end(1012);
+      await bench.pass(1_000);
+      await bench.up();
+      expect(await terminal(2), "from the byte after the last one").toBe(4);
+      await output(2, 4, "oSBvaw==");
+      expect(items.splice(0)).toEqual(["start 4", "4 oSBvaw=="]);
+
+      await bench.send({ event: "lagged", sub: 2, payload: { session: "cs_a", terminal: "tm_1" } });
+      expect(await terminal(3)).toBe(8);
+      // A hole that the server does not name: the app never sees what comes after it.
+      await output(3, 10, "eA==");
+      expect((await bench.take("unwatch")).args).toEqual({ sub: 3 });
+      await bench.pass(1_000);
+      expect(await terminal(4)).toBe(8);
+      // The server says that it no longer keeps bytes 8 and 9.
+      await output(4, 10, "eA==", true);
+      await output(4, 11, "eQ==");
+      expect(items).toEqual(["lagged", "start 8", "start 8", "10 eA==", "11 eQ=="]);
+    });
+
+    it("reads one that started over from its first byte, and its exit is the end", async () => {
+      const items = watch(50);
+      await bench.up();
+      const { id, args } = await bench.take("watchTerminal");
+      expect(args.after).toBe(50);
+      const past = { type: "invalid_request_error", code: "invalid_request", message: "Past the last byte.", param: "after" };
+      await bench.send({ id, error: past });
+      expect(await terminal(1)).toBe(0);
+      await output(1, 0, "YQ==");
+      await bench.send({ event: "terminalExit", sub: 1, payload: { terminal: "tm_1", exitCode: 0 } });
+      await output(1, 1, "YQ==");
+      expect(items).toEqual(["restarted", "start 0", "0 YQ==", "terminalExit"]);
+
+      await bench.end(1012);
+      await bench.pass(1_000);
+      await bench.up();
+      await bench.none();
+    });
+  });
+
+  it("gives a session's changed files, from the first page again after a drop", async () => {
+    const items: unknown[] = [];
+    const args = { session: "cs_a", against: { kind: "head" as const } };
+    start().client.watchSessionChanges(args, (item) => items.push(item.kind === "push" ? item.push : item.kind));
+    const page = { reset: true, more: false, files: [], filesChanged: 0, additions: 0, deletions: 0 };
+    for (const sub of [1, 2]) {
+      await bench.up();
+      const { id, args: sent } = await bench.take("watchSessionChanges");
+      expect(sent).toEqual(args);
+      await bench.send({ id, ok: { sub } });
+      await bench.send({ event: "sessionChanges", sub, payload: page });
+      await bench.end(1012);
+      await bench.pass(1_000);
+    }
+    expect(items).toEqual(["started", page, "started", page]);
+  });
+
+  it("gives work that holds an update of the engine, of a kind that it does not know too", async () => {
+    const items: unknown[] = [];
+    start().client.watchEngineUpdate((item) => items.push(item.kind === "push" ? item.push : item.kind));
+    await bench.up();
+    const { id } = await bench.take("watchEngineUpdate");
+    await bench.send({ id, ok: { sub: 1 } });
+    const kind: UpdateHoldKind = "someday";
+    const all = { waitsFor: [{ kind, title: "Codex", later: true }] };
+    await bench.send({ event: "engineUpdateChanged", sub: 1, payload: all });
+    expect(items).toEqual(["started", all]);
+  });
+
+  describe("screen work", () => {
+    const request = (feature: string, id = "rq_1") =>
+      ({ event: "uiRequest", payload: { id, session: "cs_a", feature, command: "ask", args: { name: "TOKEN" } } });
+
+    it("is offered in each hello, and each request goes to its feature", async () => {
+      const secrets: UiRequest[] = [];
+      const browsers: UiRequest[] = [];
+      start({ screenWork: { secret: (asked) => secrets.push(asked), browser: (asked) => browsers.push(asked) } });
+      expect((await bench.up()).features).toEqual(["secret", "browser"]);
+      await bench.send(request("secret"));
+      expect(secrets).toEqual([request("secret").payload]);
+
+      await bench.end(1012);
+      await bench.pass(1_000);
+      expect((await bench.up()).features).toEqual(["secret", "browser"]);
+      await bench.send(request("secret"));
+      expect(secrets.map(({ id }) => id), "one that still waits comes again").toEqual(["rq_1", "rq_1"]);
+      expect(browsers).toEqual([]);
+    });
+
+    it("is not offered by an app without it, and a request it cannot take does no harm", async () => {
+      start();
+      expect((await bench.up()).features).toEqual([]);
+      bench.client.close();
+      await bench.settle();
+
+      const taken: string[] = [];
+      const { client } = start({ screenWork: { secret: ({ id }) => {
+        taken.push(id);
+        if (id === "rq_2") client.close();
+      } } });
+      await bench.up();
+      for (const feature of ["valueOf", "browser"]) await bench.send(request(feature));
+      await bench.send({ event: "uiRequest", payload: { feature: "secret" } });
+      await bench.send({ event: "uiRequest", payload: null as unknown as JsonObject });
+      await bench.send(request("secret", "rq_1"));
+      expect(client.status()).toEqual({ kind: "up" });
+      bench.side.send(request("secret", "rq_2"));
+      bench.side.send(request("secret", "rq_3"));
+      await bench.settle();
+      expect(taken, "nothing comes after close").toEqual(["rq_1", "rq_2"]);
     });
   });
 

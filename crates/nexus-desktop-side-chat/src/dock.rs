@@ -2,9 +2,11 @@
 //! the composer.
 use super::*;
 use crate::palette::Palette;
+use crate::ui::aimed::aimed;
 use crate::ui::card_buttons::{answer_button, reason_field};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
+use nexus_workbench::hidden_chars::show_hidden;
 impl SideChat {
     pub(super) fn render_dock(&self, window: &Window, p: Palette, cx: &mut Context<Self>) -> Div {
         let id = self.summary.id.clone();
@@ -75,6 +77,7 @@ impl SideChat {
                 .child(self.render_tool_permission(block, p, cx))
                 .child(self.with_tray(composer, p, cx));
         } else if let Some(Block::Approval {
+            request_id,
             tool,
             input,
             description,
@@ -139,10 +142,14 @@ impl SideChat {
                 card = card.child(
                     div()
                         .text_color(p.muted)
-                        .child(crate::models::agent_questions::plan_of(input).to_string()),
+                        .child(show_hidden(crate::models::agent_questions::plan_of(input)).into_owned()),
                 );
             } else {
-                card = card.child(div().text_color(p.muted).child(input.to_string()));
+                card = card.child(
+                    div()
+                        .text_color(p.muted)
+                        .child(show_hidden(&input.to_string()).into_owned()),
+                );
             }
             dock = dock.child(
                 card.child(
@@ -159,7 +166,9 @@ impl SideChat {
                             )
                             .on_click(cx.listener(|this, _, window, cx| this.answer("deny", window, cx))),
                         )
-                        .child(
+                        .child(aimed(
+                            "side-allow",
+                            request_id,
                             answer_button(
                                 "side-allow",
                                 if question { "Send answers" } else { "Allow" },
@@ -168,7 +177,7 @@ impl SideChat {
                                 p,
                             )
                             .on_click(cx.listener(|this, _, window, cx| this.answer("allow", window, cx))),
-                        ),
+                        )),
                 ),
             );
         } else if self.editing.is_some() {

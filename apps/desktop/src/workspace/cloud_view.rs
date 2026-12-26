@@ -1025,7 +1025,7 @@ impl Workspace {
             pending.new.attachments = start.new.attachments.clone();
             pending.cloud = Some(start.clone());
         }
-        self.upload_view();
+        self.upload_view(cx);
         // Try again keeps the plain project it was for.
         let home = match self.cloud_ui.starts.take(&draft) {
             Some(before) => before.home,
@@ -1063,7 +1063,8 @@ impl Workspace {
             let machines = crate::machines::get();
             let made =
                 crate::cloud::project_start::start(&machines, &cloud, &crate::desktop_settings::load, &start).await;
-            // Every message went: a copy left on disk would send them again.
+            // The session runs. The messages that did not go yet wait for it on this computer (`cloud_unsent.rs`), in
+            // memory, as any message held behind one on its way. A copy left on disk would send again those that went.
             if made.is_ok()
                 && let Some(folder) = folder
             {
@@ -1187,10 +1188,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The Gateway project the new session starts from, when it does (`CloudUi::project_start`).
+    /// The Gateway project the new session starts from, when it does (`CloudUi::start_project`).
     pub(super) fn project_start(&self, cx: &App) -> Option<InProject> {
-        let mode = self.org_scope.projects_mode.read(cx);
-        self.cloud_ui.project_start(mode, &self.groups.groups)
+        self.cloud_ui
+            .start_project(|key| self.gateway_view(cx)?.only_owner(key))
     }
 
     /// The machine chip while the session follows the project's cloud default (`CloudUi::default_chip`).
@@ -1371,6 +1372,21 @@ impl Workspace {
         }
     }
 
+    /// Each project start that names its machine places it in its project's group now, not only once the start
+    /// succeeds: a session that runs while its start waits (a sign-in), or whose start failed, shows in its project
+    /// with its row, not in a group of its own under "On this computer".
+    pub(super) fn place_going_starts(&mut self) {
+        let open = self.starting_cloud().cloned();
+        let groups = &mut self.groups.groups;
+        let mut placed = false;
+        for start in self.cloud_ui.starts.iter().map(|one| &one.start).chain(open.as_ref()) {
+            placed |= super::cloud_default::place_project_start(groups, start);
+        }
+        if placed {
+            self.save_groups();
+        }
+    }
+
     /// The open view's cloud session while it starts.
     pub(super) fn starting_cloud(&self) -> Option<&CloudStart> {
         match &self.view {
@@ -1542,6 +1558,7 @@ impl Workspace {
         place: super::cloud_outgoing::Place,
         cx: &mut Context<Self>,
     ) {
+        self.message_leaves(&id, session, cx);
         let sent = crate::session_model::Sent {
             id,
             session: session.to_string(),
@@ -1597,6 +1614,8 @@ impl Workspace {
         cloud_ending::Ending::follow(self, cx);
         // The working line follows what is on its way.
         self.sync_working();
+        // A session may be routed now: the messages held for it go, one at a time (`held_back.rs`).
+        self.flush_all_held(cx);
         cx.notify();
     }
 
@@ -1911,6 +1930,21 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The title of session `session` on cloud machine `machine`, read or not.
+    pub(super) fn cloud_title(&self, session: &str, machine: &str) -> String {
+        self.session_by_id(session)
+            .map(|session| session.title.clone())
+            .or_else(|| {
+                self.cloud_ui
+                    .sessions
+                    .machines()
+                    .iter()
+                    .find(|candidate| candidate.id == machine)
+                    .and_then(|candidate| candidate.info.title.clone())
+            })
+            .unwrap_or_else(|| "Session".into())
+    }
+
     /// Archive or delete session `session` on cloud machine `machine`: its machine is deleted. When it holds commits
     /// that are on no remote, or could not be checked without waking it, nothing goes, and a question asks first
     /// (`endCloudSessions`).
@@ -1932,18 +1966,7 @@ impl Workspace {
         if self.cloud_ui.ending.holds(machine) {
             return;
         }
-        let title = self
-            .session_by_id(session)
-            .map(|session| session.title.clone())
-            .or_else(|| {
-                self.cloud_ui
-                    .sessions
-                    .machines()
-                    .iter()
-                    .find(|candidate| candidate.id == machine)
-                    .and_then(|candidate| candidate.info.title.clone())
-            })
-            .unwrap_or_else(|| "Session".into());
+        let title = self.cloud_title(session, machine);
         // Only this machine's question goes: another session of the same archive may still be asking.
         self.cloud_ui.questions.answered(machine);
         // The rows leave now, not when the call answers: a running machine is checked for commits first.

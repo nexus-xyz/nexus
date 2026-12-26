@@ -2,6 +2,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use nexus_protocol::delete_file::DeleteSessionFileArgs;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::terminals::{
     ChangeTerminalArgs, CloseTerminalArgs, ListAgentInputsArgs, ListTerminalsArgs, OpenTerminalArgs,
@@ -123,27 +124,7 @@ impl FakeServer {
             }
             "listTerminals" => {
                 let args: ListTerminalsArgs = parse(args)?;
-                let terminals = &self.session(&args.session)?.terminals;
-                let older = match args.cursor.as_deref() {
-                    None => terminals.len(),
-                    Some(cursor) => terminals.iter().position(|one| one.id == cursor).ok_or_else(|| {
-                        ErrorObject::new("invalid_request", "cursor is not from an earlier page.").with_param("cursor")
-                    })?,
-                };
-                let listed = || terminals[..older].iter().filter(|terminal| !terminal.off_the_list);
-                let ended: Vec<&str> = listed()
-                    .filter(|terminal| terminal.is_ended_command())
-                    .map(|terminal| terminal.id.as_str())
-                    .collect();
-                let most = args.limit.unwrap_or(COMMANDS).clamp(1, COMMANDS) as usize;
-                let page = &ended[ended.len().saturating_sub(most)..];
-                let shown = listed().filter(|terminal| match terminal.is_ended_command() {
-                    true => page.contains(&terminal.id.as_str()),
-                    false => args.cursor.is_none(),
-                });
-                let terminals: Vec<Value> = shown.map(Terminal::view).collect();
-                let next = (page.len() < ended.len()).then(|| page[0].to_owned());
-                Ok(with_next(json!({"terminals": terminals}), next))
+                self.terminal_page(&args.session, args.cursor.as_deref(), args.limit)
             }
             "listAgentInputs" => {
                 let args: ListAgentInputsArgs = parse(args)?;
@@ -174,6 +155,13 @@ impl FakeServer {
     pub(crate) fn change_workspace(&mut self, name: &str, args: &Value, after: &mut Vec<Effect>) -> Answer {
         let (at, limits) = (self.now(), self.limits);
         match name {
+            "deleteSessionFile" => {
+                let args: DeleteSessionFileArgs = parse(args)?;
+                let workspace = &mut self.session_mut(&args.session)?.workspace;
+                workspace.delete(&args.path, &args.base_sha256)?;
+                after.push(Effect::Changed { session: args.session });
+                Ok(json!({}))
+            }
             "writeSessionFile" => {
                 let args: WriteSessionFileArgs = parse(args)?;
                 let bytes = match args.encoding {
@@ -330,8 +318,14 @@ impl FakeServer {
             terminal.end(if code == Some(0) { "completed" } else { "failed" }, code, &at);
             let exit = terminal.exit();
             self.exited(&session, &exit);
+        } else if let Some(note) = emit.get("note") {
+            self.memory.agent_writes(note, &at);
         } else if let Some(ui) = emit.get("ui") {
             self.ask_app(&session, ui);
+        } else if let Some(request) = emit.get("request") {
+            self.agent_asks(&session, request.clone(), None);
+        } else if let Some(run) = emit.get("runs") {
+            self.agent_runs(&session, run);
         }
     }
 
@@ -339,44 +333,54 @@ impl FakeServer {
         let session = args.session.clone();
         let watch = Watch {
             session: session.clone(),
-            follows: Follows::Changes { args, sent: Vec::new() },
+            follows: Follows::Changes {
+                args,
+                sent: Vec::new(),
+                git: Value::Null,
+            },
             read: 0,
         };
         self.watches.insert(sub, watch);
         self.send_changes(sub, &session);
     }
 
-    /// What a watch of changes shows now, and the list it sent last. `None`: another watch, or a session that is gone.
-    fn watched_changes(&self, sub: u32) -> Option<(Vec<ChangedFile>, &[ChangedFile])> {
-        let Follows::Changes { args, sent } = &self.watches.get(&sub)?.follows else {
+    /// What a watch of changes shows now: the list, and git's state without what is not committed. Then if both are what
+    /// it sent last. `None`: another watch, or a session that is gone.
+    fn watched_changes(&self, sub: u32) -> Option<(Vec<ChangedFile>, Value, bool)> {
+        let Follows::Changes { args, sent, git: said } = &self.watches.get(&sub)?.follows else {
             return None;
         };
         let workspace = &self.session(&args.session).ok()?.workspace;
-        let now = workspace.changes(ask(&args.against, args.repo.as_deref(), self.reader()));
-        Some((now.ok()?, sent))
+        let (repo, reader) = (args.repo.as_deref(), self.reader());
+        let now = workspace.changes(ask(&args.against, repo, reader)).ok()?;
+        let git = workspace.git(repo, reader).ok()?;
+        let git = json!([git["branch"], git["branches"], git["commits"]]);
+        let same = now == *sent && git == *said;
+        Some((now, git, same))
     }
 
-    /// Sends the list again to each watch whose list differs now.
+    /// Sends the list again to each watch whose list differs now, or whose folder has another state of git.
     pub(crate) fn changed(&mut self, session: &str) {
         let watches = self.subs(session, |follows| matches!(follows, Follows::Changes { .. }));
         for sub in watches {
-            if self.watched_changes(sub).is_some_and(|(now, sent)| now != sent) {
+            if self.watched_changes(sub).is_some_and(|(.., same)| !same) {
                 self.send_changes(sub, session);
             }
         }
     }
 
     fn send_changes(&mut self, sub: u32, session: &str) {
-        let Some((files, _)) = self.watched_changes(sub) else {
+        let Some((files, now, _)) = self.watched_changes(sub) else {
             return;
         };
         let total = total(&files);
         if let Some(Watch {
-            follows: Follows::Changes { sent, .. },
+            follows: Follows::Changes { sent, git, .. },
             ..
         }) = self.watches.get_mut(&sub)
         {
             sent.clone_from(&files);
+            *git = now;
         }
         let size = most(self.limits.changed_files).max(1) as usize;
         let pages = files.len().div_ceil(size).max(1);
@@ -443,5 +447,29 @@ impl FakeServer {
         if self.send_to(sub, "terminalExit", exit.clone(), None) {
             self.watches.remove(&sub);
         }
+    }
+
+    pub(crate) fn terminal_page(&self, session: &str, cursor: Option<&str>, limit: Option<u32>) -> Answer {
+        let terminals = &self.session(session)?.terminals;
+        let older = match cursor {
+            None => terminals.len(),
+            Some(cursor) => terminals.iter().position(|one| one.id == cursor).ok_or_else(|| {
+                ErrorObject::new("invalid_request", "cursor is not from an earlier page.").with_param("cursor")
+            })?,
+        };
+        let listed = || terminals[..older].iter().filter(|terminal| !terminal.off_the_list);
+        let ended: Vec<&str> = listed()
+            .filter(|terminal| terminal.is_ended_command())
+            .map(|terminal| terminal.id.as_str())
+            .collect();
+        let most = limit.unwrap_or(COMMANDS).clamp(1, COMMANDS) as usize;
+        let page = &ended[ended.len().saturating_sub(most)..];
+        let shown = listed().filter(|terminal| match terminal.is_ended_command() {
+            true => page.contains(&terminal.id.as_str()),
+            false => cursor.is_none(),
+        });
+        let terminals: Vec<Value> = shown.map(Terminal::view).collect();
+        let next = (page.len() < ended.len()).then(|| page[0].to_owned());
+        Ok(with_next(json!({"terminals": terminals}), next))
     }
 }

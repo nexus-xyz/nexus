@@ -294,7 +294,7 @@ impl Workbench {
         match outcome {
             Ok(outcome) => {
                 let title = self.record(thread_id).map(|r| r.summary.title).unwrap_or_default();
-                self.tell_app_action(thread_id, &title, action, &outcome.result, None);
+                self.tell_app_action(thread_id, &title, action, &outcome.result, None, None);
                 let done = json!({"status": "done", "result": outcome.result});
                 self.tell_agent(thread_id, request, &done);
                 Ok(done)

@@ -98,7 +98,9 @@ fn fail_resumed_inbox_before_init(workbench: &Workbench, live: &Live, seq: i64) 
             StartTurn::INBOX,
         );
     }
-    workbench.send_lined_up("t", live).expect("send opening prompt");
+    workbench
+        .send_lined_up("t", live, live.line_owner())
+        .expect("send opening prompt");
     assert!(live.state().unsent.is_empty());
     live.mark_reaped();
 }
@@ -198,7 +200,7 @@ async fn reaped_cleanup_keeps_newer_settings() {
 }
 
 #[tokio::test]
-async fn launch_failure_counts_only_person_steers_as_unread() {
+async fn launch_failure_keeps_only_the_persons_steers() {
     let host = Arc::new(Quiet::default());
     let (workbench, live) = fixture_with(Store::in_memory().expect("store"), host.clone());
     workbench.finish("t", &live, (0, None), Instant::now()).await;
@@ -226,19 +228,7 @@ async fn launch_failure_counts_only_person_steers_as_unread() {
             .expect("test host rejected launch")
     );
 
-    let notices: Vec<_> = workbench
-        .events("t", 0)
-        .expect("events")
-        .into_iter()
-        .filter_map(|stored| match stored.event {
-            WbEvent::Notice { text, .. } => Some(text),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        notices,
-        ["The agent could not start, so it did not read your last message. Send it again to continue."]
-    );
+    assert_eq!(kept(&workbench), [3]);
 }
 
 #[tokio::test]
@@ -488,5 +478,43 @@ async fn a_cancelled_update_cannot_launch_an_expired_inbox_carrier() {
             .await
             .expect_err("refuse expired carrier"),
         crate::linked::inbox::QUIT,
+    );
+}
+
+/// A regression never yields, so the runtime has its own threads and the test waits outside of it.
+#[test]
+fn a_running_session_refuses_a_message_during_an_update_restart() {
+    use nexus_task::SpawnBoxed;
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let (answer, answered) = std::sync::mpsc::channel();
+    runtime.handle().spawn_boxed(async move {
+        let (workbench, live) = fixture();
+        assert!(live.state().can_send_input());
+        workbench
+            .inner
+            .update_restart
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let sent = workbench
+            .start(
+                workbench.record("t").expect("session"),
+                user_input("during the update"),
+                1,
+                StartTurn::PERSON,
+                0,
+                None,
+            )
+            .await;
+        let _ = answer.send(sent);
+    });
+    let sent = answered.recv_timeout(std::time::Duration::from_secs(20));
+    runtime.shutdown_background();
+    assert_eq!(
+        sent.expect("the message has an answer").expect_err("refused"),
+        crate::lease::UPDATE_RESTART
     );
 }
