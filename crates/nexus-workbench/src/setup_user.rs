@@ -602,7 +602,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         take_back(repo).unwrap_or_else(|e| panic!("{e}"));
         write(
             &repo.join(crate::clone::SAVED_SETUP),
-            "#!/bin/sh\nps -eo args | grep -c '^sleep 3[56]' > left.txt\ntrue\n",
+            "#!/bin/sh\nps -eo args | grep -c '^sleep 3[56]' > web/left.txt\ntrue\n",
             0o755,
         );
         crate::clone::run_project_setup_as_user(repo, &[], home, path, Duration::from_secs(30), secrets)
