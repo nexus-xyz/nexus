@@ -29,23 +29,30 @@ async fn an_update_waits_for_a_program_in_a_shared_shell_and_not_for_the_shell()
     let opened = wb.terminal(THREAD, "open", args, true).await.expect("a shell");
     let id = &opened["id"];
     let types = |data: &str| wb.terminal(THREAD, "input", json!({"id": id, "data": data}), true);
+    let says = async |text: &str| {
+        let started = Instant::now();
+        loop {
+            let read = wb
+                .terminal(THREAD, "read", json!({"id": id}), true)
+                .await
+                .expect("read");
+            if read["output"].as_str().is_some_and(|output| output.contains(text)) {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "{read}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
     // The shell answers, so it is at its prompt.
     types("echo ready-$((1+1))\n").await.expect("typed");
-    let started = Instant::now();
-    loop {
-        let read = wb
-            .terminal(THREAD, "read", json!({"id": id}), true)
-            .await
-            .expect("read");
-        if read["output"].as_str().is_some_and(|text| text.contains("ready-2")) {
-            break;
-        }
-        assert!(started.elapsed() < Duration::from_secs(10), "{read}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    says("ready-2").await;
     shell(&wb, false).await;
 
-    types("sleep 300\n").await.expect("typed");
+    // The program speaks once it has the terminal. A Ctrl+C before that goes to the shell, and the program stays.
+    types("sh -c 'echo began-$((1+1)); exec sleep 300'\n")
+        .await
+        .expect("typed");
+    says("began-2").await;
     shell(&wb, true).await;
     let claims = waits_for(&wb);
     assert_eq!(claims.len(), 1, "{claims:?}");
